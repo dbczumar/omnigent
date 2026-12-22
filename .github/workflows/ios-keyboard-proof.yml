@@ -1,0 +1,163 @@
+name: iOS keyboard proof
+
+# Throwaway proof run: records the web terminal's key row with the real iOS
+# software keyboard in Mobile Safari on an iPhone Simulator, before (base web
+# UI) and after (this branch's web UI).
+
+on:
+  push:
+    branches: ["4-ios-keyboard-proof"]
+
+permissions:
+  contents: read
+
+env:
+  OMNIGENT_SKIP_WEB_UI: "true"
+  UV_INDEX_URL: https://pypi.org/simple
+  TERM: xterm-256color
+  BASE_SHA: edb12560cf8df301ef00c99b1c7d66fabc910df5
+
+jobs:
+  proof:
+    name: iOS keyboard proof (${{ matrix.label }})
+    runs-on: macos-15
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        label: [before, after]
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Use the base web UI for the before run
+        if: matrix.label == 'before'
+        run: |
+          set -euo pipefail
+          git fetch --depth=1 https://github.com/omnigent-ai/omnigent.git "$BASE_SHA"
+          git checkout FETCH_HEAD -- web
+          if grep -rq "Terminal keys" web/src; then echo "base web UI unexpectedly has the key row"; exit 1; fi
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version-file: ".python-version"
+
+      - name: Set up pnpm
+        uses: ./.github/actions/setup-pnpm
+
+      - name: Set up uv
+        uses: ./.github/actions/setup-uv
+        with:
+          enable-cache: true
+
+      - name: Install tools
+        run: brew install tmux xcodegen
+
+      - name: Install Python dependencies
+        run: uv sync --locked --extra all --group test
+
+      - name: Build web UI
+        env:
+          NPM_CONFIG_REGISTRY: https://registry.npmjs.org/
+        run: |
+          pnpm install --frozen-lockfile --filter web
+          pnpm --filter web run build
+
+      - name: Generate the UI test project
+        working-directory: ios-proof/xcui
+        run: xcodegen generate
+
+      - name: Boot an iPhone Simulator with the software keyboard
+        run: |
+          set -euo pipefail
+          xcrun simctl list runtimes
+          UDID=$(xcrun simctl list devices available -j | python3 -c '
+          import json, sys
+          devices = json.load(sys.stdin)["devices"]
+          phones = [(rt, d) for rt, ds in devices.items() if "iOS" in rt for d in ds if d["name"].startswith("iPhone")]
+          phones.sort(key=lambda p: (p[0], p[1]["name"] == "iPhone 16"), reverse=True)
+          print(phones[0][1]["udid"])
+          ')
+          echo "UDID=$UDID" >> "$GITHUB_ENV"
+          xcrun simctl list devices | grep "$UDID"
+          defaults write com.apple.iphonesimulator ConnectHardwareKeyboard -bool false
+          xcrun simctl boot "$UDID"
+          xcrun simctl bootstatus "$UDID" -b
+          for key in DidShowContinuousPathIntroduction KeyboardDidShowProductivityTutorial DidShowGestureKeyboardIntroduction; do
+            xcrun simctl spawn "$UDID" defaults write com.apple.Preferences "$key" -bool true
+          done
+          open -a Simulator --args -CurrentDeviceUDID "$UDID"
+          sleep 10
+
+      - name: Build the UI test runner
+        working-directory: ios-proof/xcui
+        run: |
+          xcodebuild build-for-testing -project KeyProof.xcodeproj -scheme KeyProof \
+            -destination "id=$UDID" -derivedDataPath "$RUNNER_TEMP/dd" CODE_SIGNING_ALLOWED=NO \
+            | tail -20
+
+      - name: Start an isolated server with a terminal session
+        run: |
+          set -euo pipefail
+          PROOF="$RUNNER_TEMP/proof"; DEMO_HOME="$RUNNER_TEMP/demo-home"
+          mkdir -p "$PROOF" "$RUNNER_TEMP/tmp" "$RUNNER_TEMP/config" "$RUNNER_TEMP/data"
+          cp -R ios-proof/home "$DEMO_HOME"
+          cp ios-proof/test_zz_ios_hold.py tests/e2e_ui/mobile/
+          echo "PROOF=$PROOF" >> "$GITHUB_ENV"
+          env -i PATH="$PWD/.venv/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin" \
+            HOME="$DEMO_HOME" LANG=en_US.UTF-8 TERM=xterm-256color SHELL=/bin/bash \
+            TMPDIR="$RUNNER_TEMP/tmp" OMNIGENT_CONFIG_HOME="$RUNNER_TEMP/config" \
+            OMNIGENT_DATA_DIR="$RUNNER_TEMP/data" PROOF_DIR="$PROOF" \
+            BASH_SILENCE_DEPRECATION_WARNING=1 OMNIGENT_SKIP_WEB_UI=true \
+            nohup .venv/bin/python -m pytest tests/e2e_ui/mobile/test_zz_ios_hold.py \
+              --ui-skip-build --timeout=0 -p no:cacheprovider -s -v > "$PROOF/server.log" 2>&1 &
+          echo $! > "$PROOF/server.pid"
+          for _ in $(seq 1 240); do [ -s "$PROOF/url.txt" ] && break; sleep 1; done
+          if [ ! -s "$PROOF/url.txt" ]; then tail -80 "$PROOF/server.log"; exit 1; fi
+          cat "$PROOF/url.txt"
+
+      - name: Record Mobile Safari with the iOS keyboard
+        run: |
+          set -uo pipefail
+          URL=$(cat "$PROOF/url.txt")
+          xcrun simctl openurl "$UDID" "$URL"
+          sleep 3
+          xcrun simctl io "$UDID" recordVideo --codec=h264 --force "$PROOF/ios-${{ matrix.label }}.mp4" &
+          REC=$!
+          python3 -c 'import time; print(time.time())' > "$PROOF/record-start.txt"
+          sleep 1
+          cd ios-proof/xcui
+          TEST_RUNNER_PROOF_LABEL=${{ matrix.label }} xcodebuild test-without-building \
+            -project KeyProof.xcodeproj -scheme KeyProof -destination "id=$UDID" \
+            -derivedDataPath "$RUNNER_TEMP/dd" -resultBundlePath "$PROOF/result.xcresult" \
+            CODE_SIGNING_ALLOWED=NO > "$PROOF/xcodebuild.log" 2>&1
+          echo "xcodebuild exit $?" | tee "$PROOF/xcodebuild-exit.txt"
+          sleep 1
+          kill -INT "$REC"; wait "$REC" || true
+          grep -E "PROOF-|error:|failed|XCTAssert" "$PROOF/xcodebuild.log" | head -80
+
+      - name: Collect the shell's command log
+        if: always()
+        run: |
+          touch "$PROOF/done"
+          for _ in $(seq 1 60); do [ -f "$PROOF/demo-log.txt" ] && break; sleep 1; done
+          kill "$(cat "$PROOF/server.pid")" 2>/dev/null || true
+          echo "--- shell command log (exit, command)"; cat "$PROOF/demo-log.txt" || true
+          xcrun xcresulttool export attachments --path "$PROOF/result.xcresult" --output-path "$PROOF/screenshots" || true
+          rm -f tests/e2e_ui/mobile/test_zz_ios_hold.py
+
+      - name: Upload proof
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: ios-keyboard-proof-${{ matrix.label }}
+          path: |
+            ${{ env.PROOF }}/*.mp4
+            ${{ env.PROOF }}/*.txt
+            ${{ env.PROOF }}/*.log
+            ${{ env.PROOF }}/screenshots/
+          retention-days: 7
+          if-no-files-found: warn

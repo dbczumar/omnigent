@@ -1,0 +1,35 @@
+name: KeyProof
+options:
+  bundleIdPrefix: dev.example.keyproof
+  deploymentTarget:
+    iOS: "17.0"
+targets:
+  KeyProofHost:
+    type: application
+    platform: iOS
+    sources: [Host]
+    info:
+      path: Host/Info.plist
+      properties:
+        UILaunchScreen: {}
+    settings:
+      base:
+        CODE_SIGNING_ALLOWED: NO
+  KeyProofUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [UITests]
+    dependencies:
+      - target: KeyProofHost
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        CODE_SIGNING_ALLOWED: NO
+schemes:
+  KeyProof:
+    build:
+      targets:
+        KeyProofHost: all
+        KeyProofUITests: [test]
+    test:
+      targets: [KeyProofUITests]
