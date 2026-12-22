@@ -20,7 +20,7 @@ env:
 jobs:
   proof:
     name: iOS keyboard proof (${{ matrix.label }})
-    runs-on: macos-15
+    runs-on: macos-15-intel
     timeout-minutes: 75
     strategy:
       fail-fast: false
