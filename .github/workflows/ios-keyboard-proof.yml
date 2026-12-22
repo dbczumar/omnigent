@@ -117,6 +117,10 @@ jobs:
           mkdir -p "$PROOF" "$RUNNER_TEMP/tmp" "$RUNNER_TEMP/config" "$RUNNER_TEMP/data"
           cp -R ios-proof/home "$DEMO_HOME"
           cp ios-proof/test_zz_ios_hold.py tests/e2e_ui/mobile/
+          # The Intel runner starts the server more slowly than the conftest's 30s budget.
+          sed -i '' 's/^_HEALTH_TIMEOUT_S = 30.0$/_HEALTH_TIMEOUT_S = 300.0/' tests/e2e_ui/conftest.py
+          grep -n '^_HEALTH_TIMEOUT_S' tests/e2e_ui/conftest.py
+          .venv/bin/python -m compileall -q omnigent > /dev/null || true
           env -i PATH="$PWD/.venv/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin" \
             HOME="$DEMO_HOME" LANG=en_US.UTF-8 TERM=xterm-256color SHELL=/bin/bash \
             TMPDIR="$RUNNER_TEMP/tmp" OMNIGENT_CONFIG_HOME="$RUNNER_TEMP/config" \
@@ -125,7 +129,7 @@ jobs:
             nohup .venv/bin/python -m pytest tests/e2e_ui/mobile/test_zz_ios_hold.py \
               --ui-skip-build --timeout=0 -p no:cacheprovider -s -v > "$PROOF/server.log" 2>&1 &
           echo $! > "$PROOF/server.pid"
-          for _ in $(seq 1 240); do [ -s "$PROOF/url.txt" ] && break; sleep 1; done
+          for _ in $(seq 1 600); do [ -s "$PROOF/url.txt" ] && break; sleep 1; done
           if [ ! -s "$PROOF/url.txt" ]; then tail -80 "$PROOF/server.log"; exit 1; fi
           cat "$PROOF/url.txt"
 
