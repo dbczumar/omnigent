@@ -27,6 +27,9 @@ jobs:
       matrix:
         label: [before, after]
     steps:
+      - name: Proof directory
+        run: echo "PROOF=$RUNNER_TEMP/proof" >> "$GITHUB_ENV" && mkdir -p "$RUNNER_TEMP/proof"
+
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -37,8 +40,9 @@ jobs:
         run: |
           set -euo pipefail
           git fetch --depth=1 https://github.com/omnigent-ai/omnigent.git "$BASE_SHA"
-          git checkout FETCH_HEAD -- web
-          if grep -rq "Terminal keys" web/src; then echo "base web UI unexpectedly has the key row"; exit 1; fi
+          git restore --source=FETCH_HEAD --staged --worktree -- web
+          if [ -e web/src/components/blocks/TerminalKeyBar.tsx ]; then echo "base web UI unexpectedly has the key row"; exit 1; fi
+          git status --short | head -20
 
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
@@ -102,11 +106,10 @@ jobs:
       - name: Start an isolated server with a terminal session
         run: |
           set -euo pipefail
-          PROOF="$RUNNER_TEMP/proof"; DEMO_HOME="$RUNNER_TEMP/demo-home"
+          DEMO_HOME="$RUNNER_TEMP/demo-home"
           mkdir -p "$PROOF" "$RUNNER_TEMP/tmp" "$RUNNER_TEMP/config" "$RUNNER_TEMP/data"
           cp -R ios-proof/home "$DEMO_HOME"
           cp ios-proof/test_zz_ios_hold.py tests/e2e_ui/mobile/
-          echo "PROOF=$PROOF" >> "$GITHUB_ENV"
           env -i PATH="$PWD/.venv/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin" \
             HOME="$DEMO_HOME" LANG=en_US.UTF-8 TERM=xterm-256color SHELL=/bin/bash \
             TMPDIR="$RUNNER_TEMP/tmp" OMNIGENT_CONFIG_HOME="$RUNNER_TEMP/config" \
@@ -144,7 +147,7 @@ jobs:
         run: |
           touch "$PROOF/done"
           for _ in $(seq 1 60); do [ -f "$PROOF/demo-log.txt" ] && break; sleep 1; done
-          kill "$(cat "$PROOF/server.pid")" 2>/dev/null || true
+          [ -f "$PROOF/server.pid" ] && kill "$(cat "$PROOF/server.pid")" 2>/dev/null || true
           echo "--- shell command log (exit, command)"; cat "$PROOF/demo-log.txt" || true
           xcrun xcresulttool export attachments --path "$PROOF/result.xcresult" --output-path "$PROOF/screenshots" || true
           rm -f tests/e2e_ui/mobile/test_zz_ios_hold.py
