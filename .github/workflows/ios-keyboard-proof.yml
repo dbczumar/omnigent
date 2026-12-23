@@ -150,21 +150,38 @@ jobs:
         run: |
           set -uo pipefail
           URL=$(cat "$PROOF/url.txt")
-          xcrun simctl openurl "$UDID" "$URL"
-          sleep 3
+          # A cold Simulator starts Safari slowly; launch it first, then retry opening the page.
+          xcrun simctl launch "$UDID" com.apple.mobilesafari || true
+          sleep 45
+          for attempt in 1 2 3 4; do
+            xcrun simctl openurl "$UDID" "$URL" && break
+            echo "openurl attempt $attempt failed"; sleep 30
+          done
+          sleep 20
+          # Job control, so the background recorder gets SIGINT and finalizes the file.
+          set -m
           xcrun simctl io "$UDID" recordVideo --codec=h264 --force "$PROOF/ios-${{ matrix.label }}.mp4" &
           REC=$!
+          set +m
           python3 -c 'import time; print(time.time())' > "$PROOF/record-start.txt"
-          sleep 1
+          sleep 2
           cd ios-proof/xcui
-          TEST_RUNNER_PROOF_LABEL=${{ matrix.label }} xcodebuild test-without-building \
-            -project KeyProof.xcodeproj -scheme KeyProof -destination "id=$UDID" \
-            -derivedDataPath "$RUNNER_TEMP/dd" -resultBundlePath "$PROOF/result.xcresult" \
-            CODE_SIGNING_ALLOWED=NO > "$PROOF/xcodebuild.log" 2>&1
-          echo "xcodebuild exit $?" | tee "$PROOF/xcodebuild-exit.txt"
-          sleep 1
+          rc=1
+          for attempt in 1 2 3; do
+            TEST_RUNNER_PROOF_LABEL=${{ matrix.label }} xcodebuild test-without-building \
+              -project KeyProof.xcodeproj -scheme KeyProof -destination "id=$UDID" \
+              -derivedDataPath "$RUNNER_TEMP/dd" -resultBundlePath "$PROOF/result-$attempt.xcresult" \
+              CODE_SIGNING_ALLOWED=NO > "$PROOF/xcodebuild-$attempt.log" 2>&1
+            rc=$?
+            echo "xcodebuild attempt $attempt exit $rc" | tee -a "$PROOF/xcodebuild-exit.txt"
+            grep -q "failed to initialize for UI testing" "$PROOF/xcodebuild-$attempt.log" || break
+            sleep 30
+          done
+          sleep 2
           kill -INT "$REC"; wait "$REC" || true
-          grep -E "PROOF-|error:|failed|XCTAssert" "$PROOF/xcodebuild.log" | head -80
+          ls -la "$PROOF"
+          grep -hE "PROOF-|error:|failed|XCTAssert" "$PROOF"/xcodebuild-*.log | head -80
+          exit $rc
 
       - name: Collect the shell's command log
         if: always()
@@ -173,7 +190,9 @@ jobs:
           for _ in $(seq 1 60); do [ -f "$PROOF/demo-log.txt" ] && break; sleep 1; done
           [ -f "$PROOF/server.pid" ] && kill "$(cat "$PROOF/server.pid")" 2>/dev/null || true
           echo "--- shell command log (exit, command)"; cat "$PROOF/demo-log.txt" || true
-          xcrun xcresulttool export attachments --path "$PROOF/result.xcresult" --output-path "$PROOF/screenshots" || true
+          for r in "$PROOF"/result-*.xcresult; do
+            xcrun xcresulttool export attachments --path "$r" --output-path "$PROOF/screenshots/$(basename "$r" .xcresult)" || true
+          done
           rm -f tests/e2e_ui/mobile/test_zz_ios_hold.py
 
       - name: Upload proof
