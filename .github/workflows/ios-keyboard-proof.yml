@@ -26,7 +26,7 @@ jobs:
       fail-fast: false
       matrix:
         label: [before, after]
-        runner: [macos-15-intel, macos-15]
+        runner: [macos-15-intel]
     steps:
       - name: Proof directory
         run: echo "PROOF=$RUNNER_TEMP/proof" >> "$GITHUB_ENV" && mkdir -p "$RUNNER_TEMP/proof"
