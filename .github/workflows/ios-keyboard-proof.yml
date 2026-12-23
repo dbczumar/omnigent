@@ -19,13 +19,14 @@ env:
 
 jobs:
   proof:
-    name: iOS keyboard proof (${{ matrix.label }})
-    runs-on: macos-15-intel
-    timeout-minutes: 75
+    name: iOS keyboard proof (${{ matrix.label }}, ${{ matrix.runner }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 170
     strategy:
       fail-fast: false
       matrix:
         label: [before, after]
+        runner: [macos-15-intel, macos-15]
     steps:
       - name: Proof directory
         run: echo "PROOF=$RUNNER_TEMP/proof" >> "$GITHUB_ENV" && mkdir -p "$RUNNER_TEMP/proof"
@@ -65,7 +66,19 @@ jobs:
           enable-cache: true
 
       - name: Install tools
-        run: brew install tmux xcodegen
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_UPGRADE: "1"
+          HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: "1"
+        run: |
+          set -euo pipefail
+          brew install tmux
+          curl -fsSL -o "$RUNNER_TEMP/xcodegen.zip" https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip
+          unzip -q "$RUNNER_TEMP/xcodegen.zip" -d "$RUNNER_TEMP/xcodegen"
+          BIN=$(dirname "$(find "$RUNNER_TEMP/xcodegen" -type f -name xcodegen -perm -u+x | head -1)")
+          echo "$BIN" >> "$GITHUB_PATH"
+          "$BIN/xcodegen" --version
+          tmux -V
 
       - name: Install Python dependencies
         run: uv sync --locked --extra all --group test
@@ -167,7 +180,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
-          name: ios-keyboard-proof-${{ matrix.label }}
+          name: ios-keyboard-proof-${{ matrix.label }}-${{ matrix.runner }}
           path: |
             ${{ env.PROOF }}/*.mp4
             ${{ env.PROOF }}/*.txt

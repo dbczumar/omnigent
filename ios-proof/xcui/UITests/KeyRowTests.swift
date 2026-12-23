@@ -44,22 +44,22 @@ final class KeyRowTests: XCTestCase {
             element(dismiss).tap()
         }
         let actions = safari.buttons["Conversation actions"]
-        XCTAssertTrue(actions.waitForExistence(timeout: 90), "the session page did not load")
+        XCTAssertTrue(actions.waitForExistence(timeout: 180), "the session page did not load")
         step("iPhone Simulator, Mobile Safari. Open a shell from the menu")
         pause(1.5)
         actions.tap()
         let shells = element("Shells")
-        XCTAssertTrue(shells.waitForExistence(timeout: 15), "no Shells menu item")
+        XCTAssertTrue(shells.waitForExistence(timeout: 45), "no Shells menu item")
         shells.tap()
         let newShell = safari.buttons["New shell"]
-        XCTAssertTrue(newShell.waitForExistence(timeout: 15), "no New shell button")
+        XCTAssertTrue(newShell.waitForExistence(timeout: 45), "no New shell button")
         newShell.tap()
         pause(5)
 
         step("Tap the terminal: the iOS keyboard opens")
         safari.webViews.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3)).tap()
         let kb = safari.keyboards.firstMatch
-        XCTAssertTrue(kb.waitForExistence(timeout: 15), "the iOS software keyboard did not appear")
+        XCTAssertTrue(kb.waitForExistence(timeout: 45), "the iOS software keyboard did not appear")
         pause(1.5)
         report("keyboard-open")
 

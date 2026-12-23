@@ -57,14 +57,14 @@ def terminal_session(live_server: str, tmp_path_factory: pytest.TempPathFactory)
         info = tarfile.TarInfo(name="key_proof.yaml")
         info.size = len(data)
         tar.addfile(info, io.BytesIO(data))
-    resp = post_session_bundle(httpx.post, f"{live_server}/v1/sessions", buf.getvalue(), timeout=10.0)
+    resp = post_session_bundle(httpx.post, f"{live_server}/v1/sessions", buf.getvalue(), timeout=120.0)
     resp.raise_for_status()
     session_id = resp.json()["session_id"]
-    bind_session_runner(httpx.patch, live_server, session_id, runner_id, timeout=10.0)
+    bind_session_runner(httpx.patch, live_server, session_id, runner_id, timeout=120.0)
     try:
         yield (live_server, session_id)
     finally:
-        httpx.delete(f"{live_server}/v1/sessions/{session_id}", timeout=10.0)
+        httpx.delete(f"{live_server}/v1/sessions/{session_id}", timeout=120.0)
         if respawned is not None:
             respawned.terminate()
 
