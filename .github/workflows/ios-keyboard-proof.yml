@@ -132,7 +132,8 @@ jobs:
           cp ios-proof/test_zz_ios_hold.py tests/e2e_ui/mobile/
           # The Intel runner starts the server more slowly than the conftest's 30s budget.
           sed -i '' 's/^_HEALTH_TIMEOUT_S = 30.0$/_HEALTH_TIMEOUT_S = 300.0/' tests/e2e_ui/conftest.py
-          grep -n '^_HEALTH_TIMEOUT_S' tests/e2e_ui/conftest.py
+          sed -i '' 's/    deadline = time.monotonic() + 10.0$/    deadline = time.monotonic() + 180.0/' tests/e2e_ui/conftest.py
+          grep -n '^_HEALTH_TIMEOUT_S\|deadline = time.monotonic() + 180.0' tests/e2e_ui/conftest.py
           .venv/bin/python -m compileall -q omnigent > /dev/null || true
           env -i PATH="$PWD/.venv/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin" \
             HOME="$DEMO_HOME" LANG=en_US.UTF-8 TERM=xterm-256color SHELL=/bin/bash \
@@ -159,8 +160,14 @@ jobs:
           done
           sleep 20
           # Job control, so the background recorder gets SIGINT and finalizes the file.
+          mkdir -p "$PROOF/shots"
+          ( while [ ! -f "$PROOF/stop-shots" ]; do
+              xcrun simctl io "$UDID" screenshot --type=jpeg "$PROOF/shots/$(python3 -c 'import time; print(f"{time.time():.2f}")').jpg" >/dev/null 2>&1
+              sleep 1
+            done ) &
+          SHOTS=$!
           set -m
-          xcrun simctl io "$UDID" recordVideo --codec=h264 --force "$PROOF/ios-${{ matrix.label }}.mp4" &
+          xcrun simctl io "$UDID" recordVideo --codec=h264 --force "$PROOF/ios-${{ matrix.label }}.mp4" > "$PROOF/recorder.log" 2>&1 &
           REC=$!
           set +m
           python3 -c 'import time; print(time.time())' > "$PROOF/record-start.txt"
@@ -178,7 +185,9 @@ jobs:
             sleep 30
           done
           sleep 2
-          kill -INT "$REC"; wait "$REC" || true
+          touch "$PROOF/stop-shots"; wait "$SHOTS" || true
+          kill -INT "$REC"; wait "$REC"; echo "recorder exit $?" >> "$PROOF/recorder.log"
+          ls "$PROOF/shots" | wc -l
           ls -la "$PROOF"
           grep -hE "PROOF-|error:|failed|XCTAssert" "$PROOF"/xcodebuild-*.log | head -80
           exit $rc
@@ -205,5 +214,6 @@ jobs:
             ${{ env.PROOF }}/*.txt
             ${{ env.PROOF }}/*.log
             ${{ env.PROOF }}/screenshots/
+            ${{ env.PROOF }}/shots/
           retention-days: 7
           if-no-files-found: warn
