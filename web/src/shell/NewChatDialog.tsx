@@ -3,10 +3,17 @@ import {
   updateNestedSessionDraft,
   removeNestedSessionDraft,
 } from "@/lib/nestedSessionDrafts";
-import { OMNI_AGENT_THREAD_LABEL } from "@/lib/omniAgentsApi";
+import {
+  listOmniAgents,
+  OMNI_AGENT_THREAD_LABEL,
+  OMNI_AGENTS_QUERY_KEY,
+} from "@/lib/omniAgentsApi";
 import { PROMPT_APPEND_PARAM, SPACE_START_PARAM } from "@/spaces/host/spacePages";
 import { landingDrafts } from "./landingDrafts";
 import { NewSessionFactory, NewSessionGreeting } from "./newSessionHome/NewSessionHome";
+import { AgentGreeting, AgentNeedsHost } from "./agentLanding/AgentLanding";
+import { agentIntro, agentStarters } from "./agentLanding/agentStarters";
+import { AgentIcon } from "./agentLanding/AgentIcon";
 import {
   HomeProjectCloseButton,
   HomeProjectFolderMenu,
@@ -3642,6 +3649,30 @@ function NewChatLandingContent({
   const allHosts = hosts ?? [];
   const onlineHosts = allHosts.filter((h) => h.status === "online");
   const offlineHosts = allHosts.filter((h) => h.status === "offline");
+
+  // An agent's empty thread: the composer filed into the agent's hidden project
+  // shows the agent's greeting and starters instead of the project heading.
+  const landingAgentId =
+    !floating && !onProjectHome && !siblingSourceId && selectedProject === projectParam
+      ? (resolvedProject?.omni_agent_id ?? null)
+      : null;
+  const { data: omniAgents } = useQuery({
+    queryKey: OMNI_AGENTS_QUERY_KEY,
+    queryFn: ({ signal }) => listOmniAgents(signal),
+    enabled: landingAgentId !== null,
+  });
+  const landingAgent =
+    landingAgentId === null
+      ? null
+      : (omniAgents?.find((agent) => agent.id === landingAgentId) ?? null);
+  // With nowhere to run, the thread shows the connect-a-host steps until a host
+  // comes online; the default-host effect then picks it.
+  const landingAgentNeedsHost =
+    landingAgent !== null &&
+    !hostsLoading &&
+    info !== "loading" &&
+    onlineHosts.length === 0 &&
+    !managedSandboxesEnabled;
 
   // Identify this machine exactly through Electron. A standalone browser cannot
   // read local host config, so a loopback server with exactly one online host
@@ -7907,19 +7938,30 @@ function NewChatLandingContent({
     setWorkflowToSend(null);
     void handleCreateRef.current();
   }, [workflowToSend, message]);
+  // A starter card sends once the composer holds its text and can start.
+  const [starterToSend, setStarterToSend] = useState<string | null>(null);
+  useEffect(() => {
+    if (starterToSend === null || message !== starterToSend || !canSubmit) return;
+    setStarterToSend(null);
+    void handleCreateRef.current();
+  }, [starterToSend, message, canSubmit]);
 
   const sendLabel = homeProjectDraft !== null ? "Create project" : "Start session";
   const placeholderText = siblingSourceId
     ? "What should this agent work on?"
-    : homeProjectDraft?.custom
-      ? "Describe what your factory should do…"
-      : homeProjectDraft !== null
-        ? "Describe what this project should do…"
-        : isMobileViewport
-          ? "Describe a task..."
-          : selectedProject
-            ? `Start a new session in ${selectedProject}`
-            : "Describe a task to start a new session…";
+    : landingAgentNeedsHost
+      ? "Connect a host to start"
+      : landingAgent !== null
+        ? `Ask ${landingAgent.name} anything…`
+        : homeProjectDraft?.custom
+          ? "Describe what your factory should do…"
+          : homeProjectDraft !== null
+            ? "Describe what this project should do…"
+            : isMobileViewport
+              ? "Describe a task..."
+              : selectedProject
+                ? `Start a new session in ${selectedProject}`
+                : "Describe a task to start a new session…";
 
   const isCloudHostEntry = (host: Host) =>
     !!host.sandbox_provider || host.name.toLowerCase().includes("cloud");
@@ -8584,6 +8626,30 @@ function NewChatLandingContent({
         {/* The panel has its own header, so it shows no heading. */}
         {floating ? null : onProjectHome ? (
           isMobileViewport && workspaceControls
+        ) : landingAgent !== null ? (
+          <>
+            {landingAgentNeedsHost ? (
+              <AgentNeedsHost
+                icon={<AgentIcon agent={landingAgent} />}
+                agentName={landingAgent.name}
+                instructions={<ConnectHostInstructions serverUrl={serverUrl} />}
+              />
+            ) : (
+              <AgentGreeting
+                icon={<AgentIcon agent={landingAgent} />}
+                agentName={landingAgent.name}
+                heading="What can I take off your plate?"
+                intro={agentIntro(landingAgent, agentStarters(landingAgent.builtin).length > 0)}
+                starters={agentStarters(landingAgent.builtin)}
+                disabled={creating || starterToSend !== null}
+                onSend={(starter) => {
+                  replaceHomePrompt(starter.prompt);
+                  setStarterToSend(starter.prompt);
+                }}
+              />
+            )}
+            {isMobileViewport && workspaceControls}
+          </>
         ) : showNewSessionHome ? (
           <NewSessionGreeting heading={heading} showGreeting={branding.heading === null} />
         ) : (

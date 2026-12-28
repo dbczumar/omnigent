@@ -1,0 +1,74 @@
+import { CalendarClockIcon } from "lucide-react";
+import { Link } from "@/lib/routing";
+import { describeSchedule } from "@/lib/scheduleText";
+
+/** The tool an agent calls to make an automation, under each harness's naming. */
+export const SCHEDULED_TASK_CREATE_NAMES = new Set([
+  "sys_scheduled_task_create",
+  "mcp__omnigent__sys_scheduled_task_create",
+]);
+
+export interface CreatedAutomation {
+  id: string;
+  name: string;
+  schedule: string;
+}
+
+function parseJson(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The automation a finished `sys_scheduled_task_create` call made, or `null`
+ * when it failed. Native harnesses hand back MCP text content, so a
+ * `[{type: "text", text}]` wrapper is unwrapped first.
+ */
+export function createdAutomation(output: string | null): CreatedAutomation | null {
+  if (output === null) return null;
+  let value = parseJson(output);
+  if (Array.isArray(value)) {
+    const text = value.find(
+      (part): part is { text: string } =>
+        typeof part === "object" && part !== null && typeof part.text === "string",
+    );
+    value = text ? parseJson(text.text) : null;
+  }
+  if (typeof value !== "object" || value === null) return null;
+  const task = value as Record<string, unknown>;
+  if (typeof task.id !== "string" || typeof task.name !== "string" || "error" in task) return null;
+  return {
+    id: task.id,
+    name: task.name,
+    schedule: describeSchedule(
+      typeof task.rrule === "string" ? task.rrule : null,
+      typeof task.timezone === "string" ? task.timezone : undefined,
+    ),
+  };
+}
+
+/** One line in an agent's reply for the automation it just made. */
+export function AutomationChip({ automation }: { automation: CreatedAutomation }) {
+  return (
+    <div
+      className="my-1 inline-flex max-w-full items-center gap-2 rounded-full border bg-muted/40 px-3 py-1 text-sm"
+      data-testid="automation-chip"
+    >
+      <CalendarClockIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+      <span className="text-muted-foreground">Automation</span>
+      <span className="truncate font-medium">{automation.name}</span>
+      {automation.schedule ? (
+        <span className="truncate text-muted-foreground">· {automation.schedule}</span>
+      ) : null}
+      <Link
+        to={`/tasks/${encodeURIComponent(automation.id)}`}
+        className="shrink-0 text-primary hover:underline"
+      >
+        Edit
+      </Link>
+    </div>
+  );
+}
