@@ -90,6 +90,9 @@ class SessionSwitchHarnessResponse(BaseModel):
     item_id: str | None
 
 
+_PRODUCT_NAMES = {"claude-native": "Claude Code"}
+
+
 def harness_display_name(agent_name: str | None) -> str | None:
     """
     Return the user-facing harness name for a built-in agent name.
@@ -100,7 +103,8 @@ def harness_display_name(agent_name: str | None) -> str | None:
     """
     native = native_coding_agent_for_agent_name(agent_name)
     if native is not None:
-        return native.display_name
+        # The web UI names the product, not the plugin; match what the composer shows.
+        return _PRODUCT_NAMES.get(native.harness, native.display_name)
     return agent_name or None
 
 
@@ -205,7 +209,7 @@ def register_harness_switch_routes(
         try:
             persisted = await asyncio.to_thread(conversation_store.append, session_id, [item])
             item_id = persisted[0].id if persisted else None
-        except Exception:  # noqa: BLE001 — the switch itself already happened
+        except Exception:  # the switch itself already happened
             _logger.exception(
                 "harness switch: could not record the switch for session=%s",
                 session_id,

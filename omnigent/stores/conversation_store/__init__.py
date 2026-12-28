@@ -3384,7 +3384,6 @@ class ConversationStore(ABC):
         """
         ...
 
-    @abstractmethod
     def switch_conversation_harness(
         self,
         conversation_id: str,
@@ -3415,6 +3414,7 @@ class ConversationStore(ABC):
         """
         raise NotImplementedError
 
+    @abstractmethod
     def set_external_session_id(
         self,
         conversation_id: str,
