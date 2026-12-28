@@ -170,6 +170,14 @@ class OmniAgentService:
                 identity=user_id,
             )
         }
+        if existing is not None:
+            # Omni's project lost its marker (e.g. a generic project config write);
+            # restore it rather than colliding on the fixed id.
+            repaired = self._projects.update(
+                project_id, user_id=user_id, config={**(existing.config or {}), **config}
+            )
+            if repaired is not None and (agent := OmniAgent.from_project(repaired)):
+                return agent
         for name in (OMNI_NAME, OMNI_FALLBACK_NAME):
             try:
                 project = self._projects.create(project_id, name, user_id, config)
@@ -352,10 +360,11 @@ class OmniAgentThreads:
         )
 
     def current(self, user_id: str | None, agent: OmniAgent) -> str | None:
-        """The caller's thread with *agent*, keeping the oldest if two exist."""
+        """The caller's thread with *agent*: the oldest live labeled chat.
+
+        Read-only, so viewing the thread never archives a chat the person opened.
+        """
         live = self._live(user_id, agent)
-        for extra in live[1:]:
-            self._archive(agent, extra.id)
         return live[0].id if live else None
 
     def claim(

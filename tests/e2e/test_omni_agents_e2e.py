@@ -107,7 +107,8 @@ def test_omni_first_then_created_agent_with_one_thread(env: _Env) -> None:
     thread = client.get(thread_url)
     assert thread.status_code == 200, thread.text
     assert thread.json()["conversation_id"] == first
-    assert client.get(f"/v1/sessions/{second}").json()["archived"] is True
+    # Reading the thread never archives a chat the person has open.
+    assert client.get(f"/v1/sessions/{second}").json()["archived"] is False
 
     # Claiming another chat keeps the existing thread and archives the newcomer.
     third = _start_chat(env, agent["project_id"], {})

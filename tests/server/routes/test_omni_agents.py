@@ -220,3 +220,19 @@ async def test_update_keeps_block_keys_it_does_not_own(
         "Ship it.",
         "codex",
     )
+
+
+async def test_omni_comes_back_after_its_marker_is_dropped(
+    client: httpx.AsyncClient, db_uri: str
+) -> None:
+    omni = (await client.get("/v1/omni-agents", headers=_as(ALICE))).json()["data"][0]
+    projects = SqlAlchemyProjectStore(db_uri)
+    project = projects.get(omni["id"], user_id=ALICE)
+    assert project is not None
+    # A generic project config write that doesn't know about the agent block.
+    projects.update(omni["id"], user_id=ALICE, config={})
+
+    listed = await client.get("/v1/omni-agents", headers=_as(ALICE))
+    assert listed.status_code == 200, listed.text
+    first = listed.json()["data"][0]
+    assert (first["id"], first["builtin"]) == (omni["id"], omni["builtin"])
