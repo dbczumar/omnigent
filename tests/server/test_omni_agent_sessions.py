@@ -1,0 +1,173 @@
+"""An Omni Agent's sessions: activation, Omni's guidance and the one-call task tool.
+
+Runs through the real server app: the activation route, the Factory MCP gateway a
+native harness reaches over its tool bridge, and the session-init instructions a
+runner passes to the CLI at launch.
+"""
+
+from __future__ import annotations
+
+import uuid
+from typing import Any
+
+import pytest
+
+from omnigent.entities import Conversation
+from omnigent.factory.instructions import UNTRUSTED_INPUT_NOTICE, FactoryInstructionsProvider
+from omnigent.factory.project_settings import SqlAlchemyFactorySettingsStore, factory_settings
+from omnigent.factory.ticket_store import SqlAlchemyProjectTicketStore
+from omnigent.factory.tools import FactoryTools
+from omnigent.omni_agents.guidance import OMNI_GUIDANCE, OmniGuidanceProvider
+from omnigent.omni_agents.tools import TASK_LABEL_KEY, OmniTaskTools
+from omnigent.runner.identity import ORCHESTRATION_SOURCE_HEADER
+from omnigent.server.session_instructions import (
+    current_session_instructions,
+    register_session_instructions_provider,
+)
+from omnigent.stores.conversation_store import PROJECT_IDENTITY_LABEL_KEY
+from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConversationStore
+from omnigent.stores.project_store.sqlalchemy_store import SqlAlchemyProjectStore
+from tests.server.routes.test_factory_identity_sessions import (
+    ALICE,
+    HEADERS,
+    _agent_in,
+    client_for,  # noqa: F401
+)
+from tests.server.routes.test_factory_routes import BOB
+from tests.server.test_factory_tools import _call, _rpc
+
+pytestmark = pytest.mark.asyncio
+
+INSTRUCTIONS = "Keep Alice's release work moving."
+
+
+def _agent_project(db_uri: str, *, owner: str = ALICE) -> str:
+    """An Omni Agent's hidden project, stored the way agent creation stores it."""
+    project = SqlAlchemyProjectStore(db_uri).create(
+        uuid.uuid4().hex,
+        name="Omni",
+        user_id=owner,
+        config={"omni_agent": {"v": 1, "instructions": INSTRUCTIONS, "builtin": "omni"}},
+    )
+    return project.id
+
+
+def _register(client: Any) -> list[Any]:
+    """Register the providers as server startup does; these test apps skip startup."""
+    factory = client._transport.app.state.factory
+    return [
+        register_session_instructions_provider(OmniGuidanceProvider(factory)),
+        register_session_instructions_provider(FactoryInstructionsProvider(factory)),
+        factory.register_tool_provider(FactoryTools(factory)),
+        factory.register_tool_provider(OmniTaskTools(factory)),
+    ]
+
+
+async def test_track_message_records_a_task_on_the_agents_board(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client = client_for("factory")
+    unregister = _register(client)
+    try:
+        project_id = _agent_project(db_uri)
+        # Before activation, the agent's sessions get neither guidance nor board tools.
+        thread = _agent_in(db_uri, project_id)
+        conversations = SqlAlchemyConversationStore(db_uri)
+        conv = conversations.get_conversation(thread[ORCHESTRATION_SOURCE_HEADER])
+        assert conv is not None
+        assert current_session_instructions(conv) is None
+
+        activated = await client.post(f"/v1/omni-agents/{project_id}/activate", headers=HEADERS)
+        assert activated.status_code == 200, activated.text
+        assert activated.json()["active"] is True
+        # Idempotent: a second open changes nothing.
+        again = await client.post(f"/v1/omni-agents/{project_id}/activate", headers=HEADERS)
+        assert again.status_code == 200, again.text
+        stored = SqlAlchemyProjectStore(db_uri).get(project_id, user_id=ALICE)
+        assert stored is not None
+        assert factory_settings(stored.config).get("mandate") == INSTRUCTIONS
+        assert SqlAlchemyFactorySettingsStore(db_uri).lead_exists(project_id)
+
+        # The native launch text: Omni's guidance, then Factory's notice and mandate.
+        text = current_session_instructions(conv)
+        assert text is not None
+        guidance = OMNI_GUIDANCE.format(name="Omni")
+        assert text.startswith(guidance)
+        assert text.index(UNTRUSTED_INPUT_NOTICE) > text.index(guidance)
+        assert INSTRUCTIONS in text
+
+        # The bridge offers the task tool next to the board tools.
+        listed = await _rpc(client, thread, "tools/list")
+        names = [tool["name"] for tool in listed.json()["result"]["tools"]]
+        assert "omni_task_record" in names and "ticket_create" in names
+
+        failed, receipt = await _call(
+            client,
+            thread,
+            "omni_task_record",
+            title="Renew the staging certificate",
+            details="It expires Friday.",
+        )
+        assert not failed, receipt
+        assert receipt["reference"] == f"T-{receipt['number']}"
+        assert receipt["title"] == "Renew the staging certificate"
+        ticket = SqlAlchemyProjectTicketStore(db_uri).get_ticket(project_id, receipt["id"])
+        assert ticket is not None
+        assert ticket.title == "Renew the staging certificate"
+        assert ticket.description == "It expires Friday."
+        assert {label["key"] for label in ticket.labels} >= {TASK_LABEL_KEY}
+
+        # Role sessions on the agent's board get Factory's text, without Omni's.
+        conversations.set_labels(conv.id, {PROJECT_IDENTITY_LABEL_KEY: "0" * 32})
+        role = conversations.get_conversation(conv.id)
+        assert role is not None
+        assert not (current_session_instructions(role) or "").startswith("## Omni Agent")
+    finally:
+        for stop in unregister:
+            stop()
+
+
+async def test_task_tool_refuses_outside_an_agents_project(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client = client_for("factory")
+    unregister = _register(client)
+    try:
+        created = await client.post(
+            "/v1/projects", json={"name": "Board", "config": {}}, headers=HEADERS
+        )
+        assert created.status_code == 200, created.text
+        project_id = created.json()["id"]
+        SqlAlchemyFactorySettingsStore(db_uri).update(
+            project_id, actor_user_id=ALICE, changes={"enabled": True}
+        )
+        session = _agent_in(db_uri, project_id)
+        failed, text = await _call(
+            client, session, "omni_task_record", parse_json=False, title="Anything"
+        )
+        assert failed and "only works in an Omni Agent" in text
+        conv = SqlAlchemyConversationStore(db_uri).get_conversation(
+            session[ORCHESTRATION_SOURCE_HEADER]
+        )
+        assert isinstance(conv, Conversation)
+        assert "## Omni Agent" not in (current_session_instructions(conv) or "")
+    finally:
+        for stop in unregister:
+            stop()
+
+
+async def test_only_the_owner_activates_an_agent(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client = client_for("factory")
+    project_id = _agent_project(db_uri)
+    denied = await client.post(
+        f"/v1/omni-agents/{project_id}/activate", headers={"X-Forwarded-Email": BOB}
+    )
+    assert denied.status_code == 404, denied.text
+    ordinary = await client.post("/v1/projects", json={"name": "P", "config": {}}, headers=HEADERS)
+    plain = await client.post(f"/v1/omni-agents/{ordinary.json()['id']}/activate", headers=HEADERS)
+    assert plain.status_code == 404, plain.text
