@@ -66,12 +66,29 @@ export const Open: Story = {
   },
 };
 
+export const EffortSubmenu: Story = {
+  play: async ({ canvasElement }) => {
+    const page = within(canvasElement.ownerDocument.body);
+    await userEvent.click(within(canvasElement).getByTestId("composer-config-gear"));
+    await userEvent.hover(await page.findByTestId("composer-agent-model-opus"));
+    await page.findByTestId("composer-agent-effort-menu");
+  },
+};
+
+export const HarnessSubmenu: Story = {
+  play: async ({ canvasElement }) => {
+    const page = within(canvasElement.ownerDocument.body);
+    await userEvent.click(within(canvasElement).getByTestId("composer-config-gear"));
+    await userEvent.hover(await page.findByTestId("composer-harness-row"));
+    await page.findByTestId("composer-harness-menu");
+  },
+};
+
 export const SmartRouting: Story = {
   args: { costRoutingEligible: true },
   play: async ({ canvasElement }) => {
     const page = within(canvasElement.ownerDocument.body);
     await userEvent.click(within(canvasElement).getByTestId("composer-config-gear"));
-    await userEvent.click(await page.findByTestId("composer-agent-edit"));
     await page.findByRole("menuitem", { name: "Smart Routing" });
   },
 };

@@ -1,9 +1,11 @@
 import { type KeyboardEvent, type ReactNode, useLayoutEffect, useRef, useState } from "react";
-import { ChevronRightIcon } from "lucide-react";
+import { CheckIcon, ChevronRightIcon } from "lucide-react";
 import {
   DropdownMenuCheckboxItem,
   DropdownMenuItem,
   DropdownMenuSeparator,
+  DropdownMenuSub,
+  DropdownMenuSubTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { type NativeModelLabelFields, nativeModelLabel } from "@/lib/composerModelLabel";
@@ -33,6 +35,11 @@ export interface ComposerConfigChoice {
   // The catalog row a model choice selects. Long catalogs search and group by
   // its creator; rows without one (Default, "(current)") stay ungrouped.
   modelOption?: NativeModelLabelFields;
+  // Muted text shown at the row's end, e.g. a model's current effort.
+  hint?: ReactNode;
+  // A flyout opened from this row (e.g. a model's Effort levels). The row stays
+  // one click to select; hovering or ArrowRight opens the flyout.
+  submenu?: ReactNode;
 }
 
 /** A single labeled section (Models or Effort) of the harness config menu. */
@@ -45,10 +52,42 @@ export interface ComposerConfigSection {
   choices: ComposerConfigChoice[];
 }
 
+function ChoiceWithSubmenu({ choice }: { choice: ComposerConfigChoice }) {
+  return (
+    <DropdownMenuSub>
+      <DropdownMenuSubTrigger
+        disabled={choice.disabled}
+        onClick={() => {
+          if (!choice.disabled) choice.onSelect?.();
+        }}
+        data-testid={choice.testId}
+        data-active={choice.checked ? "true" : undefined}
+        aria-current={choice.checked ? "true" : undefined}
+        title={choice.title}
+        className={cn(
+          "mobile-touch-target text-13 data-disabled:pointer-events-none data-disabled:opacity-50",
+          choice.className,
+        )}
+        {...choice.data}
+      >
+        <span className="min-w-0 flex-1">{choice.label}</span>
+        {choice.hint != null && (
+          <span className="shrink-0 text-xs text-muted-foreground">{choice.hint}</span>
+        )}
+        <CheckIcon className={cn("size-4", !choice.checked && "invisible")} aria-hidden="true" />
+      </DropdownMenuSubTrigger>
+      {choice.submenu}
+    </DropdownMenuSub>
+  );
+}
+
 function ConfigChoices({ choices }: { choices: readonly ComposerConfigChoice[] }) {
   return (
     <>
-      {choices.map((choice) => (
+      {choices.map((choice) =>
+        choice.submenu ? (
+          <ChoiceWithSubmenu key={choice.key} choice={choice} />
+        ) : (
         <DropdownMenuCheckboxItem
           key={choice.key}
           checked={choice.checked}
@@ -62,7 +101,8 @@ function ConfigChoices({ choices }: { choices: readonly ComposerConfigChoice[] }
         >
           {choice.label}
         </DropdownMenuCheckboxItem>
-      ))}
+        ),
+      )}
     </>
   );
 }
@@ -131,7 +171,9 @@ function ModelCatalogChoices({
   const revealedSelection = useRef(false);
   useLayoutEffect(() => {
     if (revealedSelection.current) return;
-    const selected = listRef.current?.querySelector<HTMLElement>('[aria-checked="true"]');
+    const selected = listRef.current?.querySelector<HTMLElement>(
+      '[aria-checked="true"], [data-active="true"]',
+    );
     if (!selected) return;
     revealedSelection.current = true;
     const reveal = () => selected.scrollIntoView?.({ block: "nearest" });
