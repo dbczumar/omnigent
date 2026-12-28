@@ -162,3 +162,43 @@ async def test_an_ordinary_project_has_no_worker_harness(
         client.put(_path(project_id), json={"harness": "codex"}, headers=HEADERS),
     ):
         assert (await call).status_code == 404
+
+
+@pytest.mark.parametrize(
+    "reported",
+    [None, {"claude-native": True, "codex-native": "needs-auth"}],
+    ids=["unreported", "advisory"],
+)
+async def test_the_choice_applies_on_hosts_without_a_definite_report(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    monkeypatch: pytest.MonkeyPatch,
+    reported: dict[str, Any] | None,
+) -> None:
+    """A host that hasn't reported Codex as missing still gets the chosen harness: a save
+    isn't refused and the next worker starts on it."""
+    monkeypatch.setitem(
+        AGENT_SPECS, uuid.uuid4().hex, (CODEX_NATIVE_AGENT_NAME, "harness: codex-native")
+    )
+    client = client_for("factory")
+    app = client._transport.app
+    project_id, role = await _project_without_agents(client, db_uri)
+    host_id = _online_host(app, monkeypatch)
+    if reported is not None:
+        app.state.host_store.upsert_on_connect(
+            host_id, "Agent host", ALICE, configured_harnesses=reported
+        )
+    SqlAlchemyProjectStore(db_uri).update(
+        project_id,
+        user_id=ALICE,
+        config={"workspace": "/work/p", "host_id": host_id, "omni_agent": dict(AGENT_BLOCK)},
+    )
+    SqlAlchemyProjectIdentityStore(db_uri).update_identity(
+        project_id, role, actor_user_id=ALICE, session_overrides={"workspace": "/work/reviewer"}
+    )
+    saved = await client.put(_path(project_id), json={"harness": "codex"}, headers=HEADERS)
+    assert saved.status_code == 200, saved.text
+    started = await _start(client, project_id, role)
+    assert started.status_code == 200, started.text
+    session = app.state.factory.conversation_store.get_conversation(started.json()["session_id"])
+    assert session.agent_id == _native_copy_id(project_id, role, CODEX_NATIVE_AGENT_NAME)

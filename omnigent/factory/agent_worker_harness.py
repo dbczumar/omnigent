@@ -33,7 +33,7 @@ from omnigent.native.native_coding_agents import (
 from omnigent.server.auth import LEVEL_MANAGE
 from omnigent.stores.project_store import ProjectStore
 
-# Kept in step with ``omnigent.server.omni_agents``, which owns the block.
+# The agent block's key, as the Omni Agents service writes it.
 OMNI_AGENT_CONFIG_KEY = "omni_agent"
 WORKER_HARNESS_KEY = "worker_harness"
 DEFAULT_WORKER_HARNESS = CLAUDE_NATIVE_CODING_AGENT.harness
@@ -85,9 +85,10 @@ def _host_harnesses(request: Request, project: Project) -> Any:
     return host.configured_harnesses if host is not None else None
 
 
-def _view(request: Request, project: Project) -> dict[str, Any]:
+def _view(request: Request, project: Project, *, show_host: bool) -> dict[str, Any]:
     saved = saved_worker_harness(project.config)
-    configured = _host_harnesses(request, project)
+    # The host is the owner's; only those who may change the setting see its readiness.
+    configured = _host_harnesses(request, project) if show_host else None
     options = []
     for native in NATIVE_CODING_AGENTS:
         ready = harness_launch_availability(native.harness, configured)[0] if configured else None
@@ -120,19 +121,24 @@ def set_worker_harness(
     :raises OmnigentError: ``INVALID_INPUT`` for an unknown or non-native harness, one
         the agent's host doesn't have, or one whose agent skips approval.
     """
-    project = caller.project
-    block = _require_agent(project)
+    _require_agent(caller.project)
     native = _native_for(harness)
     if native is None:
         raise _invalid(f"{harness!r} isn't a native harness workers can start on")
-    configured = _host_harnesses(request, project)
-    if configured and not harness_launch_availability(native.harness, configured)[0]:
+    configured = _host_harnesses(request, caller.project)
+    # Needs-auth and similar advisory reports read as None and can still launch.
+    if configured and harness_launch_availability(native.harness, configured)[0] is False:
         raise _invalid(f"{native.display_name} isn't set up on this agent's host")
     agent = factory.agent_store.get_by_name(native.agent_name) if factory.agent_store else None
     if agent is None or not agent.operator_authored:
         raise _invalid(f"{native.display_name} isn't registered on this server")
     # The same rule role launches enforce: no worker runs with approval skipped.
     require_agent_keeps_approval(factory, agent, "this agent's workers")
+    # Reread just before writing, so a config saved since the gate's read isn't reverted.
+    project = project_store.get(caller.project.id, user_id=caller.project.user_id)
+    if project is None:
+        raise OmnigentError("Agent not found", code=ErrorCode.NOT_FOUND)
+    block = _require_agent(project)
     config = {
         **project.config,
         OMNI_AGENT_CONFIG_KEY: {**block, WORKER_HARNESS_KEY: native.harness},
@@ -140,7 +146,7 @@ def set_worker_harness(
     updated = project_store.update(project.id, user_id=project.user_id, config=config)
     if updated is None:
         raise OmnigentError("Agent not found", code=ErrorCode.NOT_FOUND)
-    return _view(request, updated)
+    return _view(request, updated, show_host=True)
 
 
 class WorkerHarnessRequest(BaseModel):
@@ -162,7 +168,9 @@ def create_worker_harness_router(access: FactoryAccess, project_store: ProjectSt
     @router.get(path)
     async def get_worker_harness(request: Request, caller: reader) -> dict[str, Any]:
         _require_agent(caller.project)
-        return await asyncio.to_thread(_view, request, caller.project)
+        return await asyncio.to_thread(
+            lambda: _view(request, caller.project, show_host=caller.level >= LEVEL_MANAGE)
+        )
 
     @router.put(path)
     async def put_worker_harness(

@@ -395,12 +395,10 @@ def default_project_agent(
             host.configured_harnesses if host and host.sandbox_provider else None
         )
     curation = getattr(request.app.state, "picker_curation", None) if request else None
-    # An Omni Agent's chosen worker harness outranks the deployment's default.
-    preferred = worker_default_agent_name(project) or (
-        curation.default_agent_name if curation else None
-    )
     return resolve_fallback_agent(
-        default_agent_name=preferred,
+        # An Omni Agent's chosen worker harness outranks the deployment's default.
+        preferred_agent_name=worker_default_agent_name(project),
+        default_agent_name=curation.default_agent_name if curation else None,
         lookup=lookup,
         usable=lambda agent: usable_by_identities(agent, project),
         configured_harnesses=configured_harnesses if host_id else None,
