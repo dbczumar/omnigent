@@ -22,14 +22,11 @@ built on top of `omnigent-ai/omnigent` `main` and is not an upstream release.
 
 ## Upstream sync
 
-`.github/workflows/sync-omni-agents.yml` merges upstream `main` into this branch
-every six hours and on demand (Actions → "Sync omni-agents with upstream main" →
-Run workflow). It only ever merges and fast-forward pushes; it never rebases or
-force-pushes, so open pull requests stay valid.
+A scheduled job outside this repository merges upstream `main` into this branch
+every six hours. It only ever merges and fast-forward pushes; it never rebases
+or force-pushes, so open pull requests stay valid.
 
-When a sync fails, the workflow opens (or comments on) one issue titled
-"omni-agents: upstream main sync failed" with the run link, and closes it on the
-next successful sync. To resolve a conflict:
+When it hits a conflict, resolve it by hand:
 
 ```sh
 git fetch origin omni-agents
@@ -42,8 +39,3 @@ git push origin HEAD
 Open a pull request from that branch into `omni-agents` and merge it with
 "Create a merge commit". Squash or rebase would drop the upstream parent and the
 next sync would conflict again.
-
-If the failure says the push was rejected for changes under
-`.github/workflows/`, the `OMNI_AGENTS_SYNC_TOKEN` secret is not set; if the
-checkout step fails with an authentication error, the secret has expired.
-The same manual merge above works around either until the secret is fixed.
