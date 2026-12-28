@@ -379,9 +379,8 @@ export const SessionHarnessPicker = memo(function SessionHarnessPicker({
       ? buildEffortSection(availableEfforts, selectedEffort, routingOn, selectEffort)
       : undefined;
   // Desktop menu: models first, each opening its own Effort flyout to the right.
-  const effortsNested = !isMobile && modelSection !== undefined && effortSection !== undefined;
-  const nestedModelSection: ComposerConfigSection | undefined =
-    effortsNested && modelSection
+  const nestedModelCandidate: ComposerConfigSection | undefined =
+    !isMobile && modelSection && effortSection
       ? {
           ...modelSection,
           header: "Model",
@@ -414,7 +413,12 @@ export const SessionHarnessPicker = memo(function SessionHarnessPicker({
             };
           }),
         }
-      : modelSection;
+      : undefined;
+  // Only when the current model's row carries the flyout; otherwise (no catalog, a
+  // current model outside it, or none known) the Effort section stays top-level.
+  const effortsNested =
+    nestedModelCandidate?.choices.some((choice) => choice.checked && choice.submenu) ?? false;
+  const nestedModelSection = effortsNested ? nestedModelCandidate : modelSection;
   const fusionSections: readonly ComposerConfigSection[] | undefined =
     composerFusion !== undefined && fusionSelected && !routingOn
       ? buildFusionSections({

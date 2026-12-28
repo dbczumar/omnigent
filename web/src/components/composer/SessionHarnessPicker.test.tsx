@@ -297,6 +297,8 @@ it("picks a model in one click and an effort from the model's flyout", async () 
     expect(setModel).toHaveBeenCalledWith("sonnet", { expectConfirmation: true }),
   );
   expect(setEffort).not.toHaveBeenCalled();
+  // As with today's items, the menu stays open after a pick.
+  expect(screen.getByTestId("composer-agent-menu")).toBeInTheDocument();
 
   // The current model's flyout changes only the effort.
   fireEvent.keyDown(screen.getByTestId("composer-agent-model-opus"), { key: "ArrowRight" });
@@ -359,4 +361,22 @@ it("the Harness row lists Claude Code, Codex, Pi and Other…, checking the curr
   fireEvent.click(screen.getByTestId("composer-harness-codex"));
   expect(screen.getByTestId("composer-harness-menu")).toBeInTheDocument();
   expect(setModel).not.toHaveBeenCalled();
+});
+
+it("keeps the Effort section in the menu when the current model has no row of its own", async () => {
+  // A model outside the catalog shows as a disabled "(current)" row with no flyout.
+  useChatStore.setState({
+    conversationId: "active",
+    sessionHarness: "claude-native",
+    llmModel: "claude-future-unknown",
+    sessionReasoningEffort: "high",
+  });
+  const setEffort = vi.spyOn(useChatStore.getState(), "setEffort").mockResolvedValue();
+  renderDesktopPicker();
+  fireEvent.keyDown(screen.getByTestId("composer-config-gear"), { key: "ArrowDown" });
+
+  const efforts = await screen.findByTestId("composer-agent-efforts");
+  expect(screen.getByTestId("composer-agent-config-menu")).toContainElement(efforts);
+  fireEvent.click(screen.getByTestId("composer-agent-effort-low"));
+  await waitFor(() => expect(setEffort).toHaveBeenCalledWith("low"));
 });

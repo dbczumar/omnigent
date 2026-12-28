@@ -420,13 +420,18 @@ function composerProps(overrides: Partial<Parameters<typeof Composer>[0]> = {}) 
 
 async function openSessionModels() {
   if (!screen.queryByTestId("composer-agent-menu")) openSessionConfig();
-  fireEvent.click(screen.getByTestId("composer-agent-edit"));
   await screen.findByTestId("composer-agent-config-menu");
 }
 
+/** Opens the Effort flyout of the current model (or the only effort list when there are no models). */
 async function openSessionEfforts() {
-  if (!screen.queryByTestId("composer-agent-menu")) openSessionConfig();
-  fireEvent.click(screen.getByTestId("composer-agent-edit"));
+  await openSessionModels();
+  if (screen.queryByTestId("composer-agent-efforts")) return;
+  const models = screen.getByTestId("composer-agent-models");
+  const row =
+    models.querySelector<HTMLElement>('[data-active="true"][aria-haspopup="menu"]') ??
+    models.querySelector<HTMLElement>('[aria-haspopup="menu"]');
+  if (row) fireEvent.keyDown(row, { key: "ArrowRight" });
   await screen.findByTestId("composer-agent-efforts");
 }
 
@@ -3519,9 +3524,9 @@ describe("Composer slash-command submit routing", () => {
     if (row.kind !== null) {
       await openSessionModels();
       expect(screen.queryByRole("menuitem", { name: "Use default model" })).toBeNull();
-      expect(screen.queryByRole("menuitemcheckbox", { name: "Default" })).toBeNull();
+      expect(screen.queryByTestId("composer-agent-model-default")).toBeNull();
       setModel.mockClear();
-      fireEvent.click(screen.getByRole("menuitemcheckbox", { name: "Primary" }));
+      fireEvent.click(screen.getByTestId("composer-agent-model-primary"));
       await waitFor(() =>
         expect(setModel).toHaveBeenCalledWith(row.reset ? null : "primary", expect.anything()),
       );
@@ -3960,10 +3965,11 @@ describe("Composer cached model labels", () => {
     const tooltip = await screen.findByTestId("composer-config-gear-tooltip");
     expect(tooltip).toHaveTextContent("Team model");
     expect(tooltip).not.toHaveTextContent(model);
-    openSessionConfig();
-    expect(screen.getByTestId("composer-agent-model-summary")).toHaveTextContent("Team model");
-    fireEvent.click(screen.getByTestId("composer-agent-edit"));
-    expect(await screen.findByTestId("composer-agent-model-alias-a")).toBeEnabled();
+    await openSessionModels();
+    const hostRow = screen.getByTestId("composer-agent-model-alias-a");
+    expect(hostRow).toHaveTextContent("Team model");
+    expect(hostRow).not.toHaveTextContent(model);
+    expect(hostRow).toBeEnabled();
 
     view.rerender(
       <TooltipProvider>
@@ -4073,7 +4079,7 @@ describe("Composer model/effort label", () => {
 
   const label = () => screen.getByTestId("composer-agent-config-value");
 
-  it("opens directly to one config row whose submenu holds Models and Effort", () => {
+  it("opens directly to the models, each with its own Effort flyout, and one Harness row", () => {
     useChatStore.setState({
       llmModel: "system.ai.claude-opus-4-6",
       sessionHarness: "claude-native",
@@ -4095,16 +4101,17 @@ describe("Composer model/effort label", () => {
     const menu = within(screen.getByTestId("composer-agent-menu"));
     expect(menu.queryByText("Harnesses")).toBeNull();
     expect(menu.queryByText("Edit")).toBeNull();
-    expect(menu.getAllByRole("menuitem")).toHaveLength(1);
-    const row = menu.getByRole("menuitem", { name: "Claude Code: Opus" });
-    expect(within(row).getByText("Opus")).toHaveClass("text-right");
-    expect(screen.queryByRole("menuitemcheckbox")).toBeNull();
+    expect(screen.queryByTestId("composer-agent-edit")).toBeNull();
+    const row = screen.getByTestId("composer-agent-model-opus");
+    const harnessRow = menu.getByRole("menuitem", { name: "Harness: Claude Code" });
+    expect(menu.getAllByRole("menuitem")).toEqual([row, harnessRow]);
+    expect(row).toHaveTextContent("Opus");
+    expect(row).toHaveTextContent("xHigh");
+    expect(row).toHaveAttribute("data-active", "true");
+    expect(row).toHaveAttribute("title", "system.ai.claude-opus-4-6");
+    // Effort lives in the model's own flyout, not the top level.
+    expect(screen.queryByTestId("composer-agent-efforts")).toBeNull();
     fireEvent.keyDown(row, { key: "ArrowRight" });
-    expect(screen.getByTestId("composer-agent-model-opus")).toHaveTextContent("Opus");
-    expect(screen.getByTestId("composer-agent-model-opus")).toHaveAttribute(
-      "title",
-      "system.ai.claude-opus-4-6",
-    );
     expect(screen.getByTestId("composer-agent-efforts")).toBeVisible();
     expect(screen.getByTestId("composer-agent-effort-high")).toBeVisible();
   });
@@ -4511,7 +4518,7 @@ describe("Composer model/effort label", () => {
     expect(label()).toHaveTextContent("High");
   });
 
-  it("opens model configuration from Edit in the shared picker", async () => {
+  it("opens model configuration directly from the shared picker", async () => {
     // The pill-wide hover highlight advertises one clickable control, so the
     // label half must perform the same action as the gear beside it.
     useChatStore.setState({ llmModel: "opus", sessionReasoningEffort: "high" });
@@ -4528,7 +4535,6 @@ describe("Composer model/effort label", () => {
     );
 
     openSessionConfig();
-    fireEvent.click(screen.getByTestId("composer-agent-edit"));
     expect(await screen.findByTestId("composer-agent-config-menu")).toBeTruthy();
     expect(screen.getByTestId("composer-agent-model-opus")).toBeInTheDocument();
   });
@@ -11750,50 +11756,65 @@ describe("Composer config gear", () => {
   ])(
     "hides unavailable Smart Routing and its separator ($costRoutingEligible, $showModels)",
     async ({ costRoutingEligible, showModels }) => {
+      useChatStore.setState({ llmModel: "opus" });
       renderWithTooltips(
         <Composer
-          {...composerProps({ costRoutingEligible, showModels, modelPickerKind: "claude" })}
+          {...composerProps({
+            costRoutingEligible,
+            showModels,
+            modelPickerKind: "claude",
+            codexModelOptions: CLAUDE_MODEL_OPTIONS,
+          })}
         />,
       );
-      openSessionConfig();
-      const rootMenu = within(screen.getByTestId("composer-agent-menu"));
-      expect(rootMenu.queryByRole("separator")).toBeNull();
       await openSessionModels();
       expect(screen.queryByRole("menuitem", { name: "Smart Routing" })).toBeNull();
+      // Only the divider above the Harness row remains.
+      const rootMenu = within(screen.getByTestId("composer-agent-menu"));
+      expect(rootMenu.getAllByRole("separator")).toHaveLength(1);
       const configMenu = within(screen.getByTestId("composer-agent-config-menu"));
-      // Only the Models | Effort divider remains.
-      expect(configMenu.queryAllByRole("separator")).toHaveLength(showModels ? 1 : 0);
-      expect(configMenu.getByTestId("composer-agent-efforts")).toBeVisible();
+      expect(configMenu.queryAllByRole("separator")).toHaveLength(0);
+      await openSessionEfforts();
+      expect(screen.getByTestId("composer-agent-efforts")).toBeVisible();
     },
   );
 
   it.each(["off", "on"] as const)(
-    "shows available Smart Routing only in the Model submenu when routing is %s",
+    "shows available Smart Routing above the models when routing is %s",
     async (costControlModeOverride) => {
-      useChatStore.setState({ costControlModeOverride });
+      useChatStore.setState({ costControlModeOverride, llmModel: "opus" });
       renderWithTooltips(
         <Composer
           {...composerProps({
             costRoutingEligible: true,
             showModels: true,
             modelPickerKind: "claude",
+            codexModelOptions: CLAUDE_MODEL_OPTIONS,
           })}
         />,
       );
-      openSessionConfig();
-      const rootMenu = within(screen.getByTestId("composer-agent-menu"));
-      expect(rootMenu.queryByRole("menuitem", { name: "Smart Routing" })).toBeNull();
-      expect(rootMenu.queryByRole("separator")).toBeNull();
       await openSessionModels();
       const menu = within(screen.getByTestId("composer-agent-config-menu"));
-      expect(menu.getByRole("menuitem", { name: "Smart Routing" })).not.toHaveAttribute(
-        "data-disabled",
-      );
-      // Smart Routing | Models, then Models | Effort.
-      expect(menu.getAllByRole("separator")).toHaveLength(2);
+      const routingRow = menu.getByRole("menuitem", { name: "Smart Routing" });
+      expect(routingRow).not.toHaveAttribute("data-disabled");
+      // Smart Routing comes first, then a divider, then the models.
+      expect(
+        routingRow.compareDocumentPosition(screen.getByTestId("composer-agent-models")) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+      // Routing on checks no model row, so Effort stays a section of its own:
+      // Smart Routing | Models (| Effort), then a divider above Harness.
+      const configSeparators = costControlModeOverride === "on" ? 2 : 1;
+      expect(menu.getAllByRole("separator")).toHaveLength(configSeparators);
+      expect(
+        within(screen.getByTestId("composer-agent-menu")).getAllByRole("separator"),
+      ).toHaveLength(configSeparators + 1);
       expect(useChatStore.getState().costControlModeOverride).toBe(costControlModeOverride);
       if (costControlModeOverride === "on") {
-        for (const choice of menu.getAllByRole("menuitemcheckbox")) {
+        await openSessionEfforts();
+        for (const choice of within(screen.getByTestId("composer-agent-efforts")).getAllByRole(
+          "menuitemcheckbox",
+        )) {
           if (choice.getAttribute("data-effort-level")) {
             expect(choice).toHaveAttribute("data-disabled");
           }
@@ -11803,27 +11824,42 @@ describe("Composer config gear", () => {
   );
 
   it("omits Advanced settings and its trailing separator from the picker", () => {
+    useChatStore.setState({ llmModel: "opus" });
     renderWithTooltips(
       <Composer
-        {...composerProps({ showEffort: true, showModels: true, modelPickerKind: "claude" })}
+        {...composerProps({
+          showEffort: true,
+          showModels: true,
+          modelPickerKind: "claude",
+          codexModelOptions: CLAUDE_MODEL_OPTIONS,
+        })}
       />,
     );
     openSessionConfig();
     expect(screen.queryByTestId("composer-advanced-settings")).toBeNull();
     expect(screen.queryByText("Advanced settings…")).toBeNull();
     const menu = screen.getByTestId("composer-agent-menu");
-    expect(menu.lastElementChild).toBe(screen.getByTestId("composer-agent-edit"));
-    expect(within(menu).queryByRole("separator")).toBeNull();
+    // The Harness row ends the menu, with only its own divider above it.
+    expect(menu.lastElementChild).toBe(screen.getByTestId("composer-harness-row"));
+    expect(within(menu).getAllByRole("separator")).toHaveLength(1);
   });
 
-  it("opens the combined Model and Effort flyout on hover and returns to typing on outside click", async () => {
+  it("opens a model's Effort flyout on hover and returns to typing on outside click", async () => {
     const user = userEvent.setup();
+    useChatStore.setState({ llmModel: "opus" });
     renderWithTooltips(
-      <Composer {...composerProps({ showModels: true, modelPickerKind: "claude" })} />,
+      <Composer
+        {...composerProps({
+          showModels: true,
+          modelPickerKind: "claude",
+          codexModelOptions: CLAUDE_MODEL_OPTIONS,
+        })}
+      />,
     );
     await user.click(screen.getByTestId("composer-config-gear"));
-    await user.hover(screen.getByTestId("composer-agent-edit"));
     expect(await screen.findByTestId("composer-agent-models")).toBeVisible();
+    await user.hover(screen.getByTestId("composer-agent-model-opus"));
+    expect(await screen.findByTestId("composer-agent-effort-menu")).toBeVisible();
     expect(screen.getByTestId("composer-agent-efforts")).toBeVisible();
     await user.click(textarea());
     expect(screen.queryByTestId("composer-agent-menu")).toBeNull();
@@ -11880,8 +11916,9 @@ describe("Composer config gear", () => {
       />,
     );
     fireEvent.keyDown(screen.getByTestId("composer-config-gear"), { key: "ArrowDown" });
-    fireEvent.keyDown(screen.getByTestId("composer-agent-edit"), { key: "ArrowRight" });
     expect(await screen.findByTestId("composer-agent-models")).toBeVisible();
+    expect(screen.getByTestId("composer-agent-model-opus")).toHaveTextContent("xHigh");
+    fireEvent.keyDown(screen.getByTestId("composer-agent-model-opus"), { key: "ArrowRight" });
     expect(await screen.findByTestId("composer-agent-effort-xhigh")).toHaveAttribute(
       "aria-checked",
       "true",
@@ -12217,6 +12254,7 @@ describe("Composer config gear", () => {
     useChatStore.setState({
       setModel,
       setEffort,
+      llmModel: "opus",
       sessionReasoningEffort: "high",
       codexModelOptions: options,
     });
@@ -12236,8 +12274,7 @@ describe("Composer config gear", () => {
     fireEvent.click(
       document.querySelector('[data-testid="composer-agent-model-sonnet"]') as Element,
     );
-    const configRow = screen.getByTestId("composer-agent-edit");
-    expect(configRow).toHaveAttribute("data-disabled");
+    expect(screen.getByTestId("composer-agent-model-opus")).toHaveAttribute("data-disabled");
     for (const choice of screen.queryAllByRole("menuitemcheckbox")) {
       if (choice.getAttribute("data-effort-level")) expect(choice).toHaveAttribute("data-disabled");
     }
@@ -12249,9 +12286,12 @@ describe("Composer config gear", () => {
       expect(setModel).toHaveBeenCalledWith("sonnet", { expectConfirmation: true }),
     );
     expect(setEffort).not.toHaveBeenCalled();
-    resolveModel();
+    act(() => {
+      resolveModel();
+      useChatStore.setState({ llmModel: "sonnet" });
+    });
     await waitFor(() =>
-      expect(screen.getByTestId("composer-agent-edit")).not.toHaveAttribute("data-disabled"),
+      expect(screen.getByTestId("composer-agent-model-opus")).not.toHaveAttribute("data-disabled"),
     );
     await openSessionEfforts();
     fireEvent.click(screen.getByTestId("composer-agent-effort-low"));
@@ -12304,7 +12344,9 @@ describe("Composer config gear", () => {
 
       act(() => resolveModel());
       await waitFor(() =>
-        expect(screen.getByTestId("composer-agent-edit")).not.toHaveAttribute("data-disabled"),
+        expect(screen.getByTestId("composer-agent-model-opus")).not.toHaveAttribute(
+          "data-disabled",
+        ),
       );
       expect(screen.queryByTestId("composer-agent-starting-session")).toBeNull();
     },
@@ -12347,7 +12389,9 @@ describe("Composer config gear", () => {
       expect(setModel).toHaveBeenCalledWith("sonnet", { expectConfirmation: true });
       if (entry === "menu") {
         await waitFor(() =>
-          expect(screen.getByTestId("composer-agent-edit")).not.toHaveAttribute("data-disabled"),
+          expect(screen.getByTestId("composer-agent-model-opus")).not.toHaveAttribute(
+            "data-disabled",
+          ),
         );
       } else {
         expect(screen.getByTestId("composer-agent-model-opus")).toHaveAttribute(
@@ -12546,7 +12590,7 @@ describe("Composer config gear", () => {
 
     it("still commits a real pick made from the catalog", async () => {
       const setModel = await openModalOnRoutedSession();
-      fireEvent.click(screen.getByRole("menuitemcheckbox", { name: "Sonnet" }));
+      fireEvent.click(screen.getByTestId("composer-agent-model-sonnet"));
       await waitFor(() =>
         expect(setModel).toHaveBeenCalledWith("sonnet", { expectConfirmation: true }),
       );
