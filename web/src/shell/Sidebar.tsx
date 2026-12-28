@@ -196,6 +196,7 @@ import {
   useRebasePath,
 } from "@/lib/routing";
 import { SidebarHeaderActions, SidebarSearchButton } from "./SidebarHeaderActions";
+import { AgentsSection } from "./AgentsSection";
 import omnigentWordmark from "@/assets/omnigent-wordmark.svg";
 import { Button } from "@/components/ui/button";
 import { OmniGlassSurface } from "@/components/OmniGlassSurface";
@@ -3440,7 +3441,13 @@ function ConversationList({
   const workingIds = useSidebarWorkingIds(allConversations, startingId, statusView);
 
   // First-class project folders for grouping sessions.
-  const { data: projects = EMPTY_PROJECTS } = useProjects();
+  const { data: allProjects = EMPTY_PROJECTS } = useProjects();
+  // Agents own hidden projects; the Agents section lists them and their threads instead.
+  const projects = useMemo(() => allProjects.filter((p) => !p.omni_agent_id), [allProjects]);
+  const agentProjectIds = useMemo(
+    () => new Set(allProjects.flatMap((p) => (p.omni_agent_id ? [p.id] : []))),
+    [allProjects],
+  );
   const projectOrder = useProjectOrder();
   const saveOrder = useSaveProjectOrder();
   const [draggedProject, setDraggedProject] = useState<string | null>(null);
@@ -3667,7 +3674,12 @@ function ConversationList({
     // The remainder — not pinned, not filed — splits into Shared (other owners')
     // and Sessions (the viewer's own).
     const allOrdered = sortConversations(
-      tabScoped.filter((c) => !pinnedIdSet.has(c.id) && !filedIds.has(c.id)),
+      tabScoped.filter(
+        (c) =>
+          !pinnedIdSet.has(c.id) &&
+          !filedIds.has(c.id) &&
+          !(c.project_id && agentProjectIds.has(c.project_id)),
+      ),
       activeOverride,
       frozenKeys,
       sortBy,
@@ -3755,6 +3767,7 @@ function ConversationList({
     frozenKeys,
     frozenStatus,
     projects,
+    agentProjectIds,
     projectOrder.data?.sort_mode,
     activeTab,
     ownerFilter,
@@ -5010,6 +5023,7 @@ function ConversationList({
                   {/* Projects: one collapsible folder per project. With sidebar_grouping_ui on
               it holds the one filter menu; Shared and grouped views hide it, and the
               first list section takes its place. */}
+                  {activeTab !== "archived" && <AgentsSection />}
                   {!grouped && (
                     <SectionGroup
                       title="Projects"
