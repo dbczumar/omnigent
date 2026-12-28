@@ -6352,6 +6352,20 @@ def create_app(
             prefix="/v1",
             tags=["projects"],
         )
+        # Omni Agents live on hidden projects.
+        from omnigent.server.omni_agents import OmniAgentService
+        from omnigent.server.routes.omni_agents import create_omni_agents_router
+
+        app.include_router(
+            create_omni_agents_router(
+                OmniAgentService(project_store),
+                auth_provider=auth_provider,
+                conversation_store=conversation_store,
+                permission_store=permission_store,
+            ),
+            prefix="/v1",
+            tags=["omni-agents"],
+        )
     # Mounted on every server; each Factory route answers 404 while Factory is gated off.
     factory_module.register(
         app,
