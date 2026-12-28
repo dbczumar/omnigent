@@ -171,3 +171,26 @@ async def test_only_the_owner_activates_an_agent(
     ordinary = await client.post("/v1/projects", json={"name": "P", "config": {}}, headers=HEADERS)
     plain = await client.post(f"/v1/omni-agents/{ordinary.json()['id']}/activate", headers=HEADERS)
     assert plain.status_code == 404, plain.text
+
+
+async def test_an_agent_cannot_activate_and_a_cleared_mandate_stays_clear(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client = client_for("factory")
+    project_id = _agent_project(db_uri)
+    from_agent = await client.post(
+        f"/v1/omni-agents/{project_id}/activate",
+        headers={**HEADERS, ORCHESTRATION_SOURCE_HEADER: "0" * 32},
+    )
+    assert from_agent.status_code == 403, from_agent.text
+    assert (
+        await client.post(f"/v1/omni-agents/{project_id}/activate", headers=HEADERS)
+    ).is_success
+    factory = client._transport.app.state.factory
+    factory.settings.update(project_id, actor_user_id=ALICE, changes={"mandate": ""})
+    again = await client.post(f"/v1/omni-agents/{project_id}/activate", headers=HEADERS)
+    assert again.is_success, again.text
+    stored = SqlAlchemyProjectStore(db_uri).get(project_id, user_id=ALICE)
+    assert stored is not None
+    assert not factory_settings(stored.config).get("mandate")

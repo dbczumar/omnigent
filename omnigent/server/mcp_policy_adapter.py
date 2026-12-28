@@ -303,6 +303,7 @@ class McpPolicyAdapter:
             and params["name"]
             in {
                 "ticket_create",
+                "omni_task_record",
                 "ticket_update",
                 "ticket_comment",
                 "ticket_link_session",
