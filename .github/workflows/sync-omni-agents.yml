@@ -1,0 +1,136 @@
+# Keeps the omni-agents prototype branch of this fork current with
+# omnigent-ai/omnigent main. It merges (never rebases or force-pushes) so open
+# PRs into omni-agents stay valid. GitHub runs schedules only from the default
+# branch, so this fork's default branch must be omni-agents for the cron to fire.
+#
+# A merge that brings in upstream changes to .github/workflows/ can only be
+# pushed with a token that has the "workflows" permission, which GITHUB_TOKEN
+# never has. Set the OMNI_AGENTS_SYNC_TOKEN secret (a fine-grained token for
+# this repository with contents and workflows write) to cover that case.
+name: Sync omni-agents with upstream main
+
+on:
+  schedule:
+    - cron: "23 */6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  issues: write
+
+concurrency:
+  group: sync-omni-agents
+  cancel-in-progress: false
+
+env:
+  BRANCH: omni-agents
+  UPSTREAM_REPO: omnigent-ai/omnigent
+  UPSTREAM_BRANCH: main
+  ISSUE_TITLE: "omni-agents: upstream main sync failed"
+
+jobs:
+  sync:
+    if: github.repository == 'dbczumar/omnigent'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.BRANCH }}
+          fetch-depth: 0
+          token: ${{ secrets.OMNI_AGENTS_SYNC_TOKEN || github.token }}
+
+      - name: Merge upstream main and push
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          # Retry only for a push race with a PR merged into the branch meanwhile;
+          # every attempt is a plain fast-forward push.
+          for attempt in 1 2 3; do
+            git fetch --no-tags origin "$BRANCH"
+            git checkout -q -B "$BRANCH" "origin/$BRANCH"
+            git fetch --no-tags "https://github.com/${UPSTREAM_REPO}.git" "$UPSTREAM_BRANCH"
+            upstream_sha="$(git rev-parse FETCH_HEAD)"
+            if git merge-base --is-ancestor "$upstream_sha" HEAD; then
+              echo "Already contains ${UPSTREAM_REPO}@${upstream_sha}." | tee -a "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            if ! git merge --no-ff --no-edit --signoff \
+                -m "Merge ${UPSTREAM_REPO}@${upstream_sha:0:12} into ${BRANCH}" FETCH_HEAD \
+                2> "$RUNNER_TEMP/merge.err"; then
+              cat "$RUNNER_TEMP/merge.err" >&2
+              {
+                if git rev-parse -q --verify MERGE_HEAD > /dev/null; then
+                  echo "Merge conflict with ${UPSTREAM_REPO}@${upstream_sha} in:"
+                  echo '```'
+                  git diff --name-only --diff-filter=U
+                  echo '```'
+                else
+                  echo "Merging ${UPSTREAM_REPO}@${upstream_sha} failed:"
+                  echo '```'
+                  cat "$RUNNER_TEMP/merge.err"
+                  echo '```'
+                fi
+              } | tee -a "$GITHUB_STEP_SUMMARY" > "$RUNNER_TEMP/failure.md"
+              git merge --abort || true
+              exit 1
+            fi
+            if git push origin "HEAD:refs/heads/${BRANCH}" 2> "$RUNNER_TEMP/push.err"; then
+              echo "Merged ${UPSTREAM_REPO}@${upstream_sha} into ${BRANCH}." | tee -a "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            cat "$RUNNER_TEMP/push.err" >&2
+            if grep -Eq "non-fast-forward|fetch first|cannot lock ref" "$RUNNER_TEMP/push.err" && [ "$attempt" -lt 3 ]; then
+              echo "Push attempt ${attempt} lost a race; retrying." >&2
+              sleep $((attempt * 10))
+              continue
+            fi
+            {
+              if grep -q "workflow" "$RUNNER_TEMP/push.err"; then
+                echo "Push rejected: the merge changes files under .github/workflows/,"
+                echo "which needs the OMNI_AGENTS_SYNC_TOKEN secret (contents and workflows write)."
+              else
+                echo "Push failed:"
+              fi
+              echo '```'
+              cat "$RUNNER_TEMP/push.err"
+              echo '```'
+            } | tee -a "$GITHUB_STEP_SUMMARY" > "$RUNNER_TEMP/failure.md"
+            exit 1
+          done
+
+      - name: Open or refresh the sync-failure issue
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          {
+            echo "The scheduled merge of \`${UPSTREAM_REPO}\` \`${UPSTREAM_BRANCH}\` into \`${BRANCH}\` failed: ${RUN_URL}"
+            echo
+            cat "$RUNNER_TEMP/failure.md" 2>/dev/null || echo "See the run log for details."
+            echo
+            echo "To resolve it, see the sync section of OMNI_AGENTS.md on the \`${BRANCH}\` branch."
+          } > "$RUNNER_TEMP/issue.md"
+          number="$(gh issue list -R "$GITHUB_REPOSITORY" --state open --search "\"${ISSUE_TITLE}\" in:title" \
+            --json number,title --jq "map(select(.title == env.ISSUE_TITLE)) | .[0].number // empty")"
+          if [ -n "$number" ]; then
+            gh issue comment "$number" -R "$GITHUB_REPOSITORY" --body-file "$RUNNER_TEMP/issue.md"
+          else
+            gh issue create -R "$GITHUB_REPOSITORY" --title "$ISSUE_TITLE" --body-file "$RUNNER_TEMP/issue.md"
+          fi
+
+      - name: Close the sync-failure issue
+        if: success()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          for number in $(gh issue list -R "$GITHUB_REPOSITORY" --state open --search "\"${ISSUE_TITLE}\" in:title" \
+              --json number,title --jq "map(select(.title == env.ISSUE_TITLE)) | .[].number"); do
+            gh issue close "$number" -R "$GITHUB_REPOSITORY" --comment "Sync succeeded: ${RUN_URL}"
+          done
