@@ -29,6 +29,8 @@ export interface GlobalTask {
   updated_at: number;
   ask: TicketAsk | null;
   needs_you: boolean;
+  /** The ticket's `needs-human` label value, while its ask is open. */
+  needs_human: string | null;
   mine: boolean;
   stuck: boolean;
 }
@@ -91,30 +93,40 @@ export function replyToTask(task: GlobalTask, text: string): Promise<unknown> {
 }
 
 /**
- * Approve a task's open ask. A pending ticket sign-off the caller may give is recorded as
- * the sign-off itself; any other ask is answered with an approving comment.
+ * Approve a task's open sign-off ask by recording the sign-off itself. A comment would
+ * answer the ask without giving the sign-off, so one the caller can't give here fails.
  */
 export async function approveTask(task: GlobalTask): Promise<unknown> {
-  if (task.ask && task.ask.reason !== "question") {
-    const signOffs = await getTicketSignOffs(task.project_id, task.id);
-    const pending = signOffs.pending.find(
-      (item) =>
-        item.id === task.ask?.reason &&
-        item.eligible &&
-        item.action === "approve" &&
-        item.scope === "ticket",
-    );
-    if (pending) {
-      return approveTicketSignOff(task.project_id, task.id, {
-        id: pending.id,
-        snapshot: signOffs.snapshot,
-      });
-    }
-  }
-  return commentOnTicket(task.project_id, task.id, "Approved.");
+  const reason = task.ask?.reason;
+  if (!reason || reason === "question") throw new Error("Nothing here to approve.");
+  const signOffs = await getTicketSignOffs(task.project_id, task.id);
+  const pending = signOffs.pending.find(
+    (item) =>
+      item.id === reason && item.eligible && item.action === "approve" && item.scope === "ticket",
+  );
+  if (!pending) throw new Error("Open the task to give this sign-off.");
+  return approveTicketSignOff(task.project_id, task.id, {
+    id: pending.id,
+    snapshot: signOffs.snapshot,
+  });
 }
 
-/** Hold a task's open ask: answer it without approving, so the work waits. */
-export function holdTask(task: GlobalTask): Promise<unknown> {
-  return commentOnTicket(task.project_id, task.id, "Hold: not approved yet.");
+/**
+ * Hold a task's open ask: comment while restating its `needs-human` label, so the write
+ * doesn't count as the answer and the ask stays open with you.
+ */
+export async function holdTask(task: GlobalTask): Promise<unknown> {
+  const res = await authenticatedFetch(
+    `/v1/projects/${encodeURIComponent(task.project_id)}/tickets/${encodeURIComponent(task.id)}`,
+    {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        add_labels: [{ key: "needs-human", value: task.needs_human ?? "" }],
+        comment: "On hold: not approved yet.",
+      }),
+    },
+  );
+  if (!res.ok) throw await apiErrorFromResponse(res);
+  return res.json();
 }

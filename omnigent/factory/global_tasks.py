@@ -96,6 +96,7 @@ def _task_row(
         "updated_at": ticket.updated_at,
         "ask": ask.view(owner=project.user_id) if ask is not None else None,
         "needs_you": needs_you,
+        "needs_human": needs_human(ticket.labels),
         "mine": mine,
         "stuck": not done and now - ticket.updated_at >= STUCK_AFTER_SECONDS,
     }

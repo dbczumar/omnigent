@@ -333,7 +333,18 @@ function AppRoutes({ basename }: AppProps) {
               </FeatureGatedPage>
             }
           />
-          <Route path={`${prefix}/inbox`} element={<GlobalTasksPage />} />
+          <Route
+            path={`${prefix}/inbox`}
+            element={
+              info === "loading" ? (
+                <PaneLoading />
+              ) : info.factory_available === true ? (
+                <GlobalTasksPage />
+              ) : (
+                <InboxPage />
+              )
+            }
+          />
           <Route path={`${prefix}/inbox/legacy`} element={<InboxPage />} />
           <Route
             path={`${prefix}/main`}

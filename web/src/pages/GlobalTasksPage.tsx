@@ -273,6 +273,12 @@ export function GlobalTasksPage() {
           No tasks here yet. Use New task to hand one off.
         </p>
       )}
+      {tasks.data?.truncated && (
+        <p className="pb-2 text-xs text-muted-foreground" data-testid="global-tasks-truncated">
+          Showing the most recently updated tasks only. Filter by project to see older ones on a
+          board.
+        </p>
+      )}
 
       <div className="flex flex-col gap-3" data-testid="global-tasks-list">
         {groups.needsYou.length > 0 && (

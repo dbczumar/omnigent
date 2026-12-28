@@ -28,6 +28,7 @@ function task(id: string, overrides: Partial<GlobalTask> = {}): GlobalTask {
     updated_at: 100,
     ask: null,
     needs_you: false,
+    needs_human: null,
     mine: true,
     stuck: false,
     ...overrides,

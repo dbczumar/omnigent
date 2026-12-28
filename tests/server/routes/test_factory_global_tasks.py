@@ -77,3 +77,21 @@ async def test_tasks_list_spans_projects_with_needs_you_and_mine(server: Any, db
     # Done older than the window drops out.
     recent = await client.get("/v1/factory/tasks", params={"done_days": 0}, headers=AS_ALICE)
     assert finished not in {row["id"] for row in recent.json()["data"]}
+
+    # Hold restates the ask's label with its comment, so the ask stays open with Alice.
+    assert rows[asked]["needs_human"] == "CSV or JSON?"
+    held = await client.patch(
+        f"/v1/projects/{second}/tickets/{asked}",
+        json={
+            "add_labels": [{"key": "needs-human", "value": rows[asked]["needs_human"]}],
+            "comment": "On hold: not approved yet.",
+        },
+        headers=AS_ALICE,
+    )
+    assert held.status_code == 200, held.text
+    after = (
+        await client.get("/v1/factory/tasks", params={"show": "all"}, headers=AS_ALICE)
+    ).json()
+    still = next(row for row in after["data"] if row["id"] == asked)
+    assert still["needs_you"] is True
+    assert still["latest_update"] == "On hold: not approved yet."

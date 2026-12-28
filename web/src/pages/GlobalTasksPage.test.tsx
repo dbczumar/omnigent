@@ -32,6 +32,7 @@ function task(overrides: Partial<GlobalTask>): GlobalTask {
     updated_at: now - 10,
     ask: null,
     needs_you: false,
+    needs_human: null,
     mine: true,
     stuck: false,
     ...overrides,
