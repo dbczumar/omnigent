@@ -95,6 +95,13 @@ const InboxPage = withPageView(
   "inbox",
   withPaneLoading(lazy(() => import("@/pages/InboxPage").then((m) => ({ default: m.InboxPage })))),
 );
+// The global Tasks list replaces Inbox at its route; the old Inbox stays reachable below it.
+const GlobalTasksPage = withPageView(
+  "inbox",
+  withPaneLoading(
+    lazy(() => import("@/pages/GlobalTasksPage").then((m) => ({ default: m.GlobalTasksPage }))),
+  ),
+);
 // The shell owns the board so selecting a conversation never unmounts it.
 const CanvasLandingPage = withPageView("canvas", () => null);
 const GridPage = withPageView("grid", () => null);
@@ -326,7 +333,8 @@ function AppRoutes({ basename }: AppProps) {
               </FeatureGatedPage>
             }
           />
-          <Route path={`${prefix}/inbox`} element={<InboxPage />} />
+          <Route path={`${prefix}/inbox`} element={<GlobalTasksPage />} />
+          <Route path={`${prefix}/inbox/legacy`} element={<InboxPage />} />
           <Route
             path={`${prefix}/main`}
             element={
