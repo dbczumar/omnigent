@@ -75,6 +75,7 @@ class OmniAgent:
     instructions: str
     builtin: str | None
     identity: str | None
+    worker_harness: str | None = None
 
     @property
     def id(self) -> str:
@@ -89,12 +90,14 @@ class OmniAgent:
         instructions = block.get("instructions")
         builtin = block.get("builtin")
         identity = block.get("identity")
+        worker_harness = block.get("worker_harness")
         return cls(
             project=project,
             description=description if isinstance(description, str) else "",
             instructions=instructions if isinstance(instructions, str) else "",
             builtin=builtin if isinstance(builtin, str) else None,
             identity=identity if isinstance(identity, str) else project.user_id,
+            worker_harness=worker_harness if isinstance(worker_harness, str) else None,
         )
 
     def to_response(self) -> dict[str, Any]:
@@ -108,6 +111,7 @@ class OmniAgent:
             "builtin": self.builtin,
             "owner": self.project.user_id,
             "identity": self.identity,
+            "worker_harness": self.worker_harness,
             "access": "owner",
             "icon": "starfish" if self.builtin == OMNI_BUILTIN else None,
             "created_at": self.project.created_at,
@@ -248,16 +252,20 @@ class OmniAgentService:
             return None
         if name is not None and agent.builtin == OMNI_BUILTIN:
             raise OmnigentError("Omni can't be renamed", code=ErrorCode.INVALID_INPUT)
-        block = _block(
-            description=agent.description
-            if description is None
-            else _clean(description, field="description", max_chars=DESCRIPTION_MAX_CHARS),
-            instructions=agent.instructions
-            if instructions is None
-            else _clean(instructions, field="instructions", max_chars=INSTRUCTIONS_MAX_CHARS),
-            builtin=agent.builtin,
-            identity=agent.identity,
-        )
+        # Keep keys other features store in the block (e.g. the worker harness).
+        block = {
+            **(agent_block(agent.project) or {}),
+            **_block(
+                description=agent.description
+                if description is None
+                else _clean(description, field="description", max_chars=DESCRIPTION_MAX_CHARS),
+                instructions=agent.instructions
+                if instructions is None
+                else _clean(instructions, field="instructions", max_chars=INSTRUCTIONS_MAX_CHARS),
+                builtin=agent.builtin,
+                identity=agent.identity,
+            ),
+        }
         config = {**agent.project.config, OMNI_AGENT_CONFIG_KEY: block}
         project = self._projects.update(
             agent.id,
