@@ -63,6 +63,7 @@ import {
   CompactionMarker,
   CONTINUE_TURN_ERROR_CODES,
   ErrorBanner,
+  HarnessSwitchMarker,
   RoutingDecisionCard,
 } from "@/components/blocks/StatusBlocks";
 import { SystemMessageView } from "@/components/blocks/SystemMessage";
@@ -767,6 +768,7 @@ export function bubbleKey(bubble: Bubble): string {
   if (bubble.kind === "user") return `user:${bubble.stableKey ?? bubble.itemId}`;
   if (bubble.kind === "compaction_loading") return `compaction_loading:${bubble.itemId}`;
   if (bubble.kind === "compaction") return `compaction:${bubble.itemId}`;
+  if (bubble.kind === "harness_switch") return `harness_switch:${bubble.itemId}`;
   if (bubble.kind === "routing_decision") return `routing_decision:${bubble.itemId}`;
   if (bubble.kind === "subagent_activity") return `subagent_activity:${bubble.itemId}`;
   return `assistant:${bubble.stableId}`;
@@ -1139,6 +1141,9 @@ export const BubbleView = memo(
       return <CompactionLoadingIndicator createdAtS={bubble.createdAtS} />;
     }
     if (bubble.kind === "compaction") return <CompactionMarker />;
+    if (bubble.kind === "harness_switch") {
+      return <HarnessSwitchMarker from={bubble.from} to={bubble.to} />;
+    }
     if (bubble.kind === "subagent_activity") {
       return <ActivityNotice data={bubble.data} />;
     }

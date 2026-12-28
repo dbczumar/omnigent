@@ -13,6 +13,7 @@ import type { StreamEvent } from "@/lib/events";
 import { BlockRenderer } from "./BlockRenderer";
 import {
   ErrorBanner,
+  HarnessSwitchMarker,
   RetryIndicator,
   RoutingDecisionCard,
   SAFETY_CHECK_UNAVAILABLE_CODE,
@@ -1637,5 +1638,16 @@ describe("RetryIndicator", () => {
       "Waiting for the safety check · attempt 2/4 · retrying in 2.0s · mcp__omnigent__sys_os_read",
     );
     expect(line?.title).toBe(SAFETY_CHECK_MESSAGE);
+  });
+});
+
+describe("HarnessSwitchMarker", () => {
+  it("renders the divider text between two rules", () => {
+    render(<HarnessSwitchMarker from="Claude Code" to="Codex" />);
+
+    const divider = screen.getByTestId("harness-switch-divider");
+    expect(divider.textContent).toBe(
+      "Switched from Claude Code to Codex · thread, tasks and memory carried over",
+    );
   });
 });

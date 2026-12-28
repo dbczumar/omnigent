@@ -8,6 +8,7 @@
 // - CompactionMarker: permanent marker shown after compaction completes.
 //   The in-progress state renders as a Shimmer in ChatPage, mirroring
 //   the "Working…" indicator.
+// - HarnessSwitchMarker: divider where the session moved to another harness.
 
 import {
   BrainCircuitIcon,
@@ -1028,6 +1029,25 @@ export function CompactionMarker() {
     <div className="flex items-center gap-2 text-muted-foreground text-sm italic">
       <ShrinkIcon className="size-3" />
       <span>Conversation compacted</span>
+    </div>
+  );
+}
+
+/**
+ * Divider where the session moved to another harness mid-thread. Rules on both
+ * sides keep it a break in the transcript, not a message.
+ */
+export function HarnessSwitchMarker({ from, to }: { from: string; to: string }) {
+  return (
+    <div
+      className="not-prose flex w-full items-center gap-3 py-2 text-xs text-muted-foreground"
+      data-testid="harness-switch-divider"
+    >
+      <span aria-hidden="true" className="min-w-0 flex-1 border-t border-border" />
+      <span className="min-w-0 text-center break-words">
+        Switched from {from} to {to} · thread, tasks and memory carried over
+      </span>
+      <span aria-hidden="true" className="min-w-0 flex-1 border-t border-border" />
     </div>
   );
 }

@@ -10,6 +10,7 @@ import { parseNativePermissionDelivery } from "./nativePermissionDelivery";
 // catch — please add an SSE-parser test when you touch this.
 
 import { assistantMessagePhase, terminalCommandSubmission } from "./conversationItems";
+import { readHarnessSwitch } from "./harnessSwitch";
 import type { JournalEntry } from "./sessionJournal";
 import { readSubagentActivity } from "./subagentActivity";
 import { readTaskActivity } from "./taskActivity";
@@ -22,6 +23,7 @@ import type {
   ElicitationRequest,
   ElicitationResolved,
   ErrorEvent,
+  HarnessSwitched,
   MessageDone,
   ReasoningDone,
   NativeToolCall,
@@ -1412,6 +1414,17 @@ function parseOutputItem(data: Record<string, unknown>): StreamEvent | null {
       itemId,
       responseId,
     } satisfies TerminalCommandEvent;
+  }
+
+  const harnessSwitch = readHarnessSwitch(rec);
+  if (harnessSwitch) {
+    return {
+      type: "harness_switched",
+      from: harnessSwitch.from,
+      to: harnessSwitch.to,
+      itemId,
+      responseId,
+    } satisfies HarnessSwitched;
   }
 
   // Task markers place and fold like sub-agent markers, so they share the notice kind.
