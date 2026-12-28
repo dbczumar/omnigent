@@ -10406,6 +10406,122 @@ class SqlAlchemyConversationStore(ConversationStore):
         )
         return _to_conversation(ap_row, meta, labels)
 
+    def switch_conversation_harness(
+        self,
+        conversation_id: str,
+        *,
+        target_agent_id: str,
+        copy_model_settings: bool,
+        carry_history_into_native: bool,
+        presentation_labels: dict[str, str],
+        dropped_label_keys: frozenset[str] = frozenset(),
+    ) -> Conversation:
+        """
+        Rebind a session in place to another built-in agent (a harness switch).
+
+        See :meth:`ConversationStore.switch_conversation_harness`. The
+        conversation phase (agent binding, overrides, labels) commits before
+        the metadata phase (native session id, launch args). No agent row is
+        created or deleted: built-in agents are shared, so the session binds
+        the target directly.
+
+        :param conversation_id: Session to switch, e.g. ``"conv_abc123"``.
+        :param target_agent_id: Built-in agent to bind, e.g. the
+            ``codex-native-ui`` agent's id.
+        :param copy_model_settings: Keep ``model_override`` and
+            ``reasoning_effort`` when ``True``; a cross-provider switch
+            passes ``False`` because model ids are provider-bound.
+        :param carry_history_into_native: Stamp
+            :data:`FORK_CARRY_HISTORY_LABEL_KEY` so the runner rebuilds the
+            target CLI's transcript from this session's items; ``False``
+            clears it.
+        :param presentation_labels: The target harness's UI/wrapper labels.
+        :param dropped_label_keys: Extra source-harness labels to drop, e.g.
+            Claude Code's permission-mode labels.
+        :returns: The updated :class:`Conversation`.
+        :raises ConversationNotFoundError: If *conversation_id* does not exist.
+        """
+        now = now_epoch()
+        drop_keys = (
+            set(_INSTANCE_SCOPED_LABEL_KEYS)
+            | {FORK_SOURCE_LABEL_KEY, FORK_SOURCE_EXTERNAL_SESSION_LABEL_KEY}
+            | {UI_MODE_LABEL_KEY, WRAPPER_LABEL_KEY}
+            | set(dropped_label_keys)
+        )
+        upserts: dict[str, str] = dict(presentation_labels)
+        if carry_history_into_native:
+            upserts[FORK_CARRY_HISTORY_LABEL_KEY] = "1"
+        else:
+            drop_keys.add(FORK_CARRY_HISTORY_LABEL_KEY)
+        drop_keys -= set(upserts)
+
+        def update_ap(ap_sess: Session) -> None:
+            row_query = select(SqlConversation).where(
+                SqlConversation.workspace_id == current_workspace_id(),
+                SqlConversation.id == conversation_id,
+            )
+            if self._supports_for_update:
+                row_query = row_query.with_for_update()
+            row = ap_sess.scalar(row_query)
+            if row is None:
+                raise ConversationNotFoundError(
+                    f"conversation {conversation_id!r} does not exist",
+                )
+            row.agent_id = target_agent_id
+            overrides = _decode_session_overrides(row.session_overrides)
+            if not copy_model_settings:
+                overrides["model_override"] = None
+                overrides["reasoning_effort"] = None
+            # The brain-harness override belongs to the previous agent.
+            overrides["harness_override"] = None
+            row.session_overrides = _encode_session_overrides(overrides)
+            row.updated_at = now
+            existing = _fetch_labels(ap_sess, conversation_id)
+            present_drop = [key for key in drop_keys if key in existing]
+            if present_drop:
+                ap_sess.execute(
+                    delete(SqlConversationLabel).where(
+                        SqlConversationLabel.workspace_id == current_workspace_id(),
+                        SqlConversationLabel.conversation_id == conversation_id,
+                        SqlConversationLabel.key.in_(present_drop),
+                    )
+                )
+            if upserts:
+                _upsert_labels(ap_sess, conversation_id, upserts, now)
+
+        run_write_transaction(
+            self._conv_session_immediate,
+            "switch_conversation_harness_conversation",
+            update_ap,
+        )
+
+        def update_metadata(session: Session) -> None:
+            meta_query = select(SqlConversationMetadata).where(
+                SqlConversationMetadata.workspace_id == current_workspace_id(),
+                SqlConversationMetadata.id == conversation_id,
+            )
+            if self._meta_supports_for_update:
+                meta_query = meta_query.with_for_update()
+            meta = session.scalar(meta_query)
+            if meta is None:
+                return
+            # The old CLI's native session can't be resumed by the new one.
+            meta.external_session_id = None
+            # Launch flags are CLI-specific (Claude Code's --permission-mode
+            # makes another CLI exit at launch), so the new CLI starts with
+            # its own defaults.
+            meta.terminal_launch_args = None
+
+        run_write_transaction(
+            self._session_immediate,
+            "switch_conversation_harness_metadata",
+            update_metadata,
+        )
+        conv = self.get_conversation(conversation_id)
+        if conv is None:
+            raise ConversationNotFoundError(f"conversation {conversation_id!r} does not exist")
+        return conv
+
     def create_session_with_agent(
         self,
         *,
