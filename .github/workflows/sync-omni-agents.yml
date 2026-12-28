@@ -58,14 +58,23 @@ jobs:
               exit 0
             fi
             if ! git merge --no-ff --no-edit --signoff \
-                -m "Merge ${UPSTREAM_REPO}@${upstream_sha:0:12} into ${BRANCH}" FETCH_HEAD; then
+                -m "Merge ${UPSTREAM_REPO}@${upstream_sha:0:12} into ${BRANCH}" FETCH_HEAD \
+                2> "$RUNNER_TEMP/merge.err"; then
+              cat "$RUNNER_TEMP/merge.err" >&2
               {
-                echo "Merge conflict with ${UPSTREAM_REPO}@${upstream_sha}:"
-                echo '```'
-                git diff --name-only --diff-filter=U
-                echo '```'
+                if git rev-parse -q --verify MERGE_HEAD > /dev/null; then
+                  echo "Merge conflict with ${UPSTREAM_REPO}@${upstream_sha} in:"
+                  echo '```'
+                  git diff --name-only --diff-filter=U
+                  echo '```'
+                else
+                  echo "Merging ${UPSTREAM_REPO}@${upstream_sha} failed:"
+                  echo '```'
+                  cat "$RUNNER_TEMP/merge.err"
+                  echo '```'
+                fi
               } | tee -a "$GITHUB_STEP_SUMMARY" > "$RUNNER_TEMP/failure.md"
-              git merge --abort
+              git merge --abort || true
               exit 1
             fi
             if git push origin "HEAD:refs/heads/${BRANCH}" 2> "$RUNNER_TEMP/push.err"; then
@@ -73,17 +82,24 @@ jobs:
               exit 0
             fi
             cat "$RUNNER_TEMP/push.err" >&2
-            if grep -q "workflow" "$RUNNER_TEMP/push.err"; then
-              {
+            if grep -Eq "non-fast-forward|fetch first|cannot lock ref" "$RUNNER_TEMP/push.err" && [ "$attempt" -lt 3 ]; then
+              echo "Push attempt ${attempt} lost a race; retrying." >&2
+              sleep $((attempt * 10))
+              continue
+            fi
+            {
+              if grep -q "workflow" "$RUNNER_TEMP/push.err"; then
                 echo "Push rejected: the merge changes files under .github/workflows/,"
                 echo "which needs the OMNI_AGENTS_SYNC_TOKEN secret (contents and workflows write)."
-              } | tee -a "$GITHUB_STEP_SUMMARY" > "$RUNNER_TEMP/failure.md"
-              exit 1
-            fi
-            echo "Push attempt ${attempt} failed; retrying." >&2
+              else
+                echo "Push failed:"
+              fi
+              echo '```'
+              cat "$RUNNER_TEMP/push.err"
+              echo '```'
+            } | tee -a "$GITHUB_STEP_SUMMARY" > "$RUNNER_TEMP/failure.md"
+            exit 1
           done
-          echo "Push failed after 3 attempts." | tee -a "$GITHUB_STEP_SUMMARY" > "$RUNNER_TEMP/failure.md"
-          exit 1
 
       - name: Open or refresh the sync-failure issue
         if: failure()

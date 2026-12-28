@@ -44,5 +44,6 @@ Open a pull request from that branch into `omni-agents` and merge it with
 next sync would conflict again.
 
 If the failure says the push was rejected for changes under
-`.github/workflows/`, the `OMNI_AGENTS_SYNC_TOKEN` secret is missing or expired;
-the same manual merge above also works around it.
+`.github/workflows/`, the `OMNI_AGENTS_SYNC_TOKEN` secret is not set; if the
+checkout step fails with an authentication error, the secret has expired.
+The same manual merge above works around either until the secret is fixed.
