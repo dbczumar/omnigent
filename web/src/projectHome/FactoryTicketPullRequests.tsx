@@ -198,7 +198,7 @@ export function FactoryTicketPullRequests({
             ref={attachButton}
             type="button"
             variant="ghost"
-            size="xs"
+            size="sm"
             aria-expanded={showForm}
             aria-controls={showForm ? formId : undefined}
             onClick={() => {
