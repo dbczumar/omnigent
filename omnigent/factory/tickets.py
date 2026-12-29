@@ -106,7 +106,6 @@ from omnigent.factory.signoffs import (
     label_values,
     pending_sign_offs,
 )
-from omnigent.factory.stall import WAITING_LABEL, check_wait_value, wait_ticket_number
 from omnigent.factory.stages import (
     CANCELLED,
     DONE,
@@ -115,6 +114,7 @@ from omnigent.factory.stages import (
     project_stages,
     stage_settings_fingerprint,
 )
+from omnigent.factory.stall import WAITING_LABEL, check_wait_value, wait_ticket_number
 from omnigent.factory.system_actors import TASK_PROGRESS_AGENT_ID
 from omnigent.factory.ticket_outputs import (
     OUTPUT_EVENT,
