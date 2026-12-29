@@ -6,6 +6,10 @@ goes to that ticket's session, Done archives it, and reopening brings it back. R
 work the same way: each ticket in review gets its own session from the reviewer role,
 which signs off on that ticket only and resumes for a re-review. A board that isn't an
 agent's keeps the roles' one session.
+
+The board's coordinator stays one session: routine news reaches it in one digest at
+most every ten minutes, a question wakes it at once, and a killed coordinator is started
+again and told to rebuild from the board.
 """
 
 from __future__ import annotations
@@ -16,11 +20,14 @@ from typing import Any
 import pytest
 
 from omnigent.errors import OmnigentError
-from omnigent.factory import tickets
+from omnigent.factory import notifications as notifications_module
+from omnigent.factory import ticket_store, tickets
 from omnigent.factory.access import FactoryCaller
-from omnigent.factory.identity_store import SqlAlchemyProjectIdentityStore
+from omnigent.factory.identity_store import LEAD_IDENTITY_UUID, SqlAlchemyProjectIdentityStore
 from omnigent.factory.notifications import FactoryNotifications
+from omnigent.factory.runtime import collect_ticket_writes
 from omnigent.factory.ticket_workers import (
+    COORDINATOR_RESTART_TEXT,
     TICKET_WORKER_LABEL_KEY,
     TicketWorkers,
     open_ticket_worker,
@@ -65,6 +72,11 @@ async def _board(client: Any, db_uri: str, *, agent: bool) -> tuple[Any, str, st
         )
     turns = _Turns()
     app.state.turn_delivery = turns
+    if agent:
+        # An agent's board keeps its coordinator running; start it before the test's writes.
+        project = app.state.factory.project(project_id)
+        await TicketWorkers(app, app.state.factory).keep_coordinator(project)
+        turns.sent.clear()
     return app, project_id, role_id, turns
 
 
@@ -546,5 +558,160 @@ async def test_a_reviewer_role_that_builds_reviews_from_a_session_of_its_own(
         assert [text for session, text in turns.sent if session == review.id] == [
             review_kickoff_text(ticket["number"], "Renew the cert")
         ]
+    finally:
+        await workers.stop()
+
+
+def _coordinator(factory: Any, project_id: str) -> str | None:
+    lead = factory.identities.get_identity(project_id, LEAD_IDENTITY_UUID)
+    assert lead is not None
+    return lead.active_session_id
+
+
+async def test_a_killed_coordinator_restarts_and_picks_up_the_open_tickets(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client = client_for("factory")
+    app, project_id, _role_id, turns = await _board(client, db_uri, agent=True)
+    factory = app.state.factory
+    workers = TicketWorkers(app, factory)
+    workers.start()
+    conversations = SqlAlchemyConversationStore(db_uri)
+    notifications, sent = _recording_notifications(factory)
+    try:
+        first = _coordinator(factory, project_id)
+        assert first is not None
+        open_ticket = tickets.create_ticket(
+            factory, _caller(app, project_id), title="Renew the cert"
+        )
+        await _settled(workers)
+        # A live coordinator is left alone.
+        assert _coordinator(factory, project_id) == first
+        assert not any(text == COORDINATOR_RESTART_TEXT for _, text in turns.sent)
+
+        conversations.update_conversation(first, archived=True)
+        # The next write on the board starts it again, once, however many writes land.
+        filed = tickets.create_ticket(factory, _caller(app, project_id), title="Book the room")
+        tickets.comment_on_ticket(
+            factory, _caller(app, project_id), open_ticket["id"], text="Any news?"
+        )
+        await _settled(workers)
+        second = _coordinator(factory, project_id)
+        assert second is not None and second != first
+        restarted = conversations.get_conversation(second)
+        assert restarted is not None and not restarted.archived
+        assert restarted.labels[PROJECT_IDENTITY_LABEL_KEY] == LEAD_IDENTITY_UUID
+        assert [session for session, text in turns.sent if text == COORDINATOR_RESTART_TEXT] == [
+            second
+        ]
+
+        # What the board holds reaches the new session: the ticket filed meanwhile.
+        await notifications.run_pass()
+        assert any(session == second and "Book the room" in text for session, text in sent), sent
+        assert filed["id"]
+    finally:
+        await workers.stop()
+
+
+async def test_the_coordinator_gets_routine_news_in_one_digest_and_questions_at_once(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    now = [1_800_000_001]
+    monkeypatch.setattr(ticket_store, "now_epoch", lambda: now[0])
+    client = client_for("factory")
+    app, project_id, role_id, _turns = await _board(client, db_uri, agent=True)
+    factory = app.state.factory
+    workers = TicketWorkers(app, factory)
+    workers.start()
+    notifications, sent = _recording_notifications(factory)
+    monkeypatch.setattr(notifications, "_clock", lambda: now[0])
+    try:
+        coordinator = _coordinator(factory, project_id)
+        assert coordinator is not None
+        assigned = [{"key": "assignee", "value": role_id}]
+        filed = [
+            tickets.create_ticket(factory, _caller(app, project_id), title=title, labels=assigned)
+            for title in ("Renew the cert", "Book the room", "Order the badges", "Plan the trip")
+        ]
+        await _settled(workers)
+        await notifications.run_pass()
+        sent.clear()
+        project = factory.project(project_id)
+        worker_ids = []
+        for ticket in filed:
+            worker = open_ticket_worker(factory, project, ticket["id"], role_id)
+            assert worker is not None
+            worker_ids.append(worker.id)
+
+        # Three workers finish within ten minutes: nothing reaches the coordinator yet.
+        for step, ticket, worker_id in zip((0, 120, 240), filed, worker_ids, strict=False):
+            now[0] += step
+            with collect_ticket_writes() as changes:
+                tickets.update_ticket(
+                    factory,
+                    FactoryCaller(ALICE, project, LEVEL_MANAGE, worker_id),
+                    ticket["id"],
+                    stage_id="done",
+                )
+            await notifications.after_write(changes)
+            await notifications.run_pass()
+        assert [session for session, _ in sent if session == coordinator] == []
+
+        # A question for the coordinator wakes it at once.
+        with collect_ticket_writes() as changes:
+            tickets.comment_on_ticket(
+                factory,
+                FactoryCaller(ALICE, project, LEVEL_MANAGE, worker_ids[3]),
+                filed[3]["id"],
+                text="@Lead which venue should I book?",
+            )
+        await notifications.after_write(changes)
+        to_coordinator = [text for session, text in sent if session == coordinator]
+        assert len(to_coordinator) == 1 and "which venue" in to_coordinator[0]
+
+        # When the window closes, the three finished tickets come as one digest turn.
+        now[0] += notifications_module.BACKGROUND_DIGEST_SECONDS
+        await notifications.run_pass()
+        await notifications.run_pass()
+        to_coordinator = [text for session, text in sent if session == coordinator]
+        assert len(to_coordinator) == 2, to_coordinator
+        assert all(ticket["id"] in to_coordinator[1] for ticket in filed[:3])
+    finally:
+        await workers.stop()
+
+
+async def test_a_failing_coordinator_start_backs_off_and_never_holds_up_workers(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = client_for("factory")
+    app, project_id, role_id, turns = await _board(client, db_uri, agent=True)
+    factory = app.state.factory
+    workers = TicketWorkers(app, factory)
+    attempts = []
+
+    async def failing(project: Any) -> None:
+        attempts.append(project.id)
+        raise RuntimeError("no runner")
+
+    monkeypatch.setattr(workers, "keep_coordinator", failing)
+    workers.start()
+    try:
+        assigned = [{"key": "assignee", "value": role_id}]
+        filed = [
+            tickets.create_ticket(factory, _caller(app, project_id), title=title, labels=assigned)
+            for title in ("Renew the cert", "Book the room", "Order the badges")
+        ]
+        await _settled(workers)
+        # Each ticket still got its worker, and the failed start wasn't retried at once.
+        project = factory.project(project_id)
+        for ticket in filed:
+            assert open_ticket_worker(factory, project, ticket["id"], role_id) is not None
+        assert attempts == [project_id]
+        assert len(turns.sent) == 3
     finally:
         await workers.stop()
