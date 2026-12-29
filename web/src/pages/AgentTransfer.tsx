@@ -161,6 +161,7 @@ export function AgentTransfer({
       {history}
       <TransferDialog
         open={open}
+        agentName={agent.name}
         onOpenChange={setOpen}
         onTransfer={async (to) => {
           const updated = await transferOmniAgent(agent.id, to);
@@ -173,24 +174,44 @@ export function AgentTransfer({
 
 function TransferDialog({
   open,
+  agentName,
   onOpenChange,
   onTransfer,
 }: {
   open: boolean;
+  agentName: string;
   onOpenChange: (open: boolean) => void;
   onTransfer: (to: string) => Promise<void>;
 }) {
   const [to, setTo] = useState("");
+  // The recipient awaiting an explicit second click; a transfer is hard to undo.
+  const [confirming, setConfirming] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const submit = async (event: FormEvent) => {
+  const changeOpen = (next: boolean) => {
+    if (!next) {
+      // Stay open while the transfer is in flight, so its outcome is seen.
+      if (saving) return;
+      setConfirming(null);
+      setError(null);
+    }
+    onOpenChange(next);
+  };
+
+  const submit = (event: FormEvent) => {
     event.preventDefault();
+    setError(null);
+    setConfirming(to.trim());
+  };
+
+  const confirm = async (recipient: string) => {
     setSaving(true);
     setError(null);
     try {
-      await onTransfer(to.trim());
+      await onTransfer(recipient);
       setTo("");
+      setConfirming(null);
       onOpenChange(false);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -199,8 +220,56 @@ function TransferDialog({
     }
   };
 
+  if (confirming !== null) {
+    return (
+      <Dialog open={open} onOpenChange={changeOpen}>
+        <DialogContent>
+          <div className="flex flex-col gap-3" data-testid="agent-transfer-confirm-step">
+            <DialogHeader>
+              <DialogTitle>Transfer {agentName}?</DialogTitle>
+              <DialogDescription>
+                <span
+                  className="font-medium text-foreground"
+                  data-testid="agent-transfer-recipient"
+                >
+                  {confirming}
+                </span>{" "}
+                becomes its owner once they accept, and you become an Editor. Until they accept, it
+                keeps running as you.
+              </DialogDescription>
+            </DialogHeader>
+            {error && (
+              <span className="text-sm text-destructive" role="alert">
+                {error}
+              </span>
+            )}
+            <DialogFooter>
+              <Button
+                type="button"
+                variant="outline"
+                disabled={saving}
+                onClick={() => setConfirming(null)}
+                data-testid="agent-transfer-confirm-cancel"
+              >
+                Cancel
+              </Button>
+              <Button
+                type="button"
+                disabled={saving}
+                onClick={() => void confirm(confirming)}
+                data-testid="agent-transfer-confirm"
+              >
+                Transfer to {personName(confirming)}
+              </Button>
+            </DialogFooter>
+          </div>
+        </DialogContent>
+      </Dialog>
+    );
+  }
+
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={changeOpen}>
       <DialogContent>
         <form onSubmit={(event) => void submit(event)} className="flex flex-col gap-3">
           <DialogHeader>
@@ -245,15 +314,11 @@ function TransferDialog({
             </span>
           )}
           <DialogFooter>
-            <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
+            <Button type="button" variant="outline" onClick={() => changeOpen(false)}>
               Cancel
             </Button>
-            <Button
-              type="submit"
-              disabled={saving || to.trim() === ""}
-              data-testid="agent-transfer-submit"
-            >
-              Transfer
+            <Button type="submit" disabled={to.trim() === ""} data-testid="agent-transfer-submit">
+              Continue
             </Button>
           </DialogFooter>
         </form>
