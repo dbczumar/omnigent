@@ -493,6 +493,15 @@ describe("stripAgentRunBrief", () => {
     expect(stripAgentRunBrief(stripAutomationContext(text))).toBe("Check the queue.");
   });
 
+  it("hides a brief stored before it named a thread", () => {
+    const older = agentRunBrief("Triage incidents").replace(
+      /If what you handled[^]*?instead of making a new one\.\n/,
+      "",
+    );
+    expect(older).not.toContain("THREAD:");
+    expect(stripAgentRunBrief(`Check the queue.\n\n${older}`)).toBe("Check the queue.");
+  });
+
   it("leaves a tampered brief visible", () => {
     const tampered = agentRunBrief("Triage incidents").replace(
       "Handle what it found.",
