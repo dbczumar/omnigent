@@ -13,7 +13,7 @@ from urllib.parse import urlparse
 
 import httpx
 import pytest
-from playwright.sync_api import Page, Route, expect
+from playwright.sync_api import Locator, Page, Route, expect
 
 from omnigent.harnesses.claude_native.bridge import (
     BRIDGE_ID_LABEL_KEY,
@@ -47,6 +47,17 @@ from tests.e2e_ui.messages.test_native_claude_render_parity import (
     _wait_terminal_connected,
 )
 from tests.helpers.ui_configuration import validate_native_claude_mock_routing
+
+# The session menu's model rows: checkboxes, or (on desktop, when the model has an Effort
+# flyout) submenu triggers whose current one is marked data-active.
+_MODEL_ROWS = '[data-testid="composer-agent-models"] [data-model-id]'
+_CURRENT_MODEL_ROW = f'{_MODEL_ROWS}:is([aria-checked="true"], [data-active="true"])'
+
+
+def _model_row(page: Page, model_id: str) -> Locator:
+    """The session menu's row for ``model_id``."""
+    return page.locator(f'[data-testid="composer-agent-models"] [data-model-id="{model_id}"]')
+
 
 _EXPECTED_ROWS = [
     ("opus", "Opus 4.10"),
@@ -200,11 +211,10 @@ def test_claude_native_picker_lists_only_live_databricks_models(
     gear = page.get_by_test_id("composer-config-gear")
     expect(gear).to_be_visible(timeout=15_000)
     gear.click()
-    page.get_by_test_id("composer-agent-edit").click()
 
     # The model options carry the same data-model-id rows as before (plus the
     # "Default" sentinel row the modal always offers).
-    rows = page.locator('[role="menuitemcheckbox"][data-model-id]')
+    rows = page.locator(_MODEL_ROWS)
     expect(rows).to_have_count(len(_EXPECTED_ROWS))
     for index, (model_id, label) in enumerate(_EXPECTED_ROWS):
         row = rows.nth(index)
@@ -213,10 +223,9 @@ def test_claude_native_picker_lists_only_live_databricks_models(
 
     # The bound system.ai.claude-sonnet-5 model implicitly selects the "sonnet"
     # (Sonnet 5) row; fable / sonnet_5 aren't in the live catalog at all.
-    sonnet_row = page.locator('[role="menuitemcheckbox"][data-model-id="sonnet"]')
-    expect(sonnet_row).to_have_attribute("aria-checked", "true")
-    expect(page.locator('[role="menuitemcheckbox"][data-model-id="fable"]')).to_have_count(0)
-    expect(page.locator('[role="menuitemcheckbox"][data-model-id="sonnet_5"]')).to_have_count(0)
+    expect(page.locator(_CURRENT_MODEL_ROW)).to_have_attribute("data-model-id", "sonnet")
+    expect(_model_row(page, "fable")).to_have_count(0)
+    expect(_model_row(page, "sonnet_5")).to_have_count(0)
     _screenshot(page, "pinned-catalog-picker")
 
 
@@ -287,6 +296,8 @@ def test_claude_native_picker_updates_after_delayed_catalog(
     page.add_init_script(_LABEL_RECORDER)
     page.add_init_script("window.localStorage.setItem('omnigent.picker.model', 'opus')")
     page.set_viewport_size({"width": viewport[0], "height": viewport[1]})
+    # Below the md breakpoint the menu keeps its config row; desktop lists models at the top level.
+    mobile = viewport[0] < 1181
 
     page.goto(f"{base_url}/c/{session_id}")
 
@@ -298,7 +309,8 @@ def test_claude_native_picker_updates_after_delayed_catalog(
     gear = page.get_by_test_id("composer-config-gear")
     expect(gear).to_be_enabled()
     gear.click()
-    page.get_by_test_id("composer-agent-edit").click()
+    if mobile:
+        page.get_by_test_id("composer-agent-edit").click()
     expect(page.get_by_test_id("composer-agent-config-menu")).to_be_visible()
     expect(page.get_by_test_id("composer-agent-config-menu")).not_to_contain_text("system.ai.")
 
@@ -310,9 +322,7 @@ def test_claude_native_picker_updates_after_delayed_catalog(
     expect(label).to_contain_text("Sonnet 5", timeout=10_000)
     expect(spinner).to_have_count(0)
     assert not any("model_override" in body for body in patch_bodies)
-    expect(page.locator('[role="menuitemcheckbox"][data-model-id]')).to_have_count(
-        len(_EXPECTED_ROWS)
-    )
+    expect(page.locator(_MODEL_ROWS)).to_have_count(len(_EXPECTED_ROWS))
     log = page.evaluate("window.__modelLabelLog")
     assert any(entry["loading"] for entry in log), "never recorded the cold loading state"
     assert not any("system.ai." in entry["text"] for entry in log), log
@@ -331,9 +341,13 @@ def test_claude_native_picker_updates_after_delayed_catalog(
     log = page.evaluate("window.__modelLabelLog")
     assert not any(entry["loading"] or "system.ai." in entry["text"] for entry in log), log
     gear.click()
-    expect(page.get_by_test_id("composer-agent-model-summary")).to_have_text("Sonnet 5")
+    if mobile:
+        expect(page.get_by_test_id("composer-agent-model-summary")).to_have_text("Sonnet 5")
+    else:
+        expect(page.locator(_CURRENT_MODEL_ROW)).to_contain_text("Sonnet 5")
     page.screenshot(path=str(tmp_path / "session-model-cached-menu.png"))
-    page.get_by_test_id("composer-agent-edit").click()
+    if mobile:
+        page.get_by_test_id("composer-agent-edit").click()
     expect(page.get_by_test_id("composer-agent-config-menu")).to_be_visible()
 
     new_tab = page.context.new_page()
@@ -427,7 +441,6 @@ def test_claude_native_alias_selection_persists(
     gear = page.get_by_test_id("composer-config-gear")
     expect(gear).to_be_visible(timeout=15_000)
     gear.click()
-    page.get_by_test_id("composer-agent-edit").click()
 
     # Selecting only drafts the pick; the PATCH fires on Save.
     with page.expect_response(
@@ -437,7 +450,7 @@ def test_claude_native_alias_selection_persists(
             and response.status == 200
         )
     ):
-        page.locator('[role="menuitemcheckbox"][data-model-id="opus"]').click()
+        _model_row(page, "opus").click()
 
     assert patch_bodies[-1] == {"model_override": "opus"}
     # The read-only composer label keeps the reported model — a request is
@@ -534,12 +547,9 @@ def test_claude_native_picker_saves_model_while_host_asleep(
     gear = page.get_by_test_id("composer-config-gear")
     expect(gear).to_have_attribute("aria-disabled", "false")
     gear.click()
-    page.get_by_test_id("composer-agent-edit").click()
     expect(page.get_by_test_id("composer-agent-config-menu")).to_be_visible()
     # The catalog still populates the dropdown while the session sleeps.
-    expect(page.locator('[role="menuitemcheckbox"][data-model-id]')).to_have_count(
-        len(_EXPECTED_ROWS)
-    )
+    expect(page.locator(_MODEL_ROWS)).to_have_count(len(_EXPECTED_ROWS))
     _screenshot(page, "asleep-config-gear")
 
     with page.expect_response(
@@ -549,7 +559,7 @@ def test_claude_native_picker_saves_model_while_host_asleep(
             and response.status == 200
         )
     ):
-        page.locator('[role="menuitemcheckbox"][data-model-id="opus"]').click()
+        _model_row(page, "opus").click()
 
     assert patch_bodies[-1] == {"model_override": "opus"}
 
@@ -597,17 +607,15 @@ def test_claude_native_unpinned_gateway_catalog_offers_only_the_routable_default
 
     page.get_by_test_id("composer-config-gear").click()
 
-    page.get_by_test_id("composer-agent-edit").click()
-
     # Exactly one row — the provider's routable default, pre-selected — so no
     # alias row exists to canonicalize into an id the gateway rejects. Picking
     # it can only ever PATCH the concrete gateway id, which the launch
     # resolver passes through verbatim.
-    rows = page.locator('[role="menuitemcheckbox"][data-model-id]')
+    rows = page.locator(_MODEL_ROWS)
     expect(rows).to_have_count(1)
     expect(rows.first).to_have_text("claude-sonnet-4-5")
     expect(rows.first).to_have_attribute("data-model-id", default_model)
-    expect(rows.first).to_have_attribute("aria-checked", "true")
+    expect(page.locator(_CURRENT_MODEL_ROW)).to_have_attribute("data-model-id", default_model)
     _screenshot(page, "unpinned-gateway-picker")
 
 
@@ -917,8 +925,7 @@ def test_union_catalog_pick_patches_the_row_id_verbatim(
     gear = page.get_by_test_id("composer-config-gear")
     expect(gear).to_be_visible(timeout=15_000)
     gear.click()
-    page.get_by_test_id("composer-agent-edit").click()
-    bracket_row = page.locator('[role="menuitemcheckbox"][data-model-id="sonnet[1m]"]')
+    bracket_row = _model_row(page, "sonnet[1m]")
     expect(bracket_row).to_contain_text("Sonnet 5 (1M context)")
     with page.expect_response(
         lambda response: (
@@ -955,17 +962,10 @@ def test_claude_native_picker_highlights_the_reported_model(
     gear = page.get_by_test_id("composer-config-gear")
     expect(gear).to_be_visible(timeout=15_000)
     gear.click()
-    page.get_by_test_id("composer-agent-edit").click()
 
-    expect(page.locator('[role="menuitemcheckbox"][data-model-id="sonnet"]')).to_have_attribute(
-        "aria-checked", "true"
-    )
-    expect(page.locator('[role="menuitemcheckbox"][data-model-id="opus"]')).not_to_have_attribute(
-        "aria-checked", "true"
-    )
-    expect(page.locator('[role="menuitemcheckbox"][data-model-id="haiku"]')).not_to_have_attribute(
-        "aria-checked", "true"
-    )
+    current = page.locator(_CURRENT_MODEL_ROW)
+    expect(current).to_have_count(1)
+    expect(current).to_have_attribute("data-model-id", "sonnet")
 
 
 def test_claude_native_permission_mode_switch_persists(
@@ -1074,7 +1074,6 @@ def _open_live_claude_model_menu(page: Page, entry: str = "gear") -> None:
     else:
         trigger = "composer-agent-config-value" if entry == "pill" else "composer-config-gear"
         page.get_by_test_id(trigger).click()
-        page.get_by_test_id("composer-agent-edit").click()
     expect(page.get_by_test_id("composer-agent-config-menu")).to_be_visible()
 
 
@@ -1162,7 +1161,7 @@ def test_claude_native_picker_repeated_pins_reach_the_real_terminal(
             ),
             timeout=60_000,
         ) as switched:
-            page.locator(f'[role="menuitemcheckbox"][data-model-id="{alias}"]').click()
+            _model_row(page, alias).click()
         response = switched.value
         assert response.status == 200, response.text()
         expected_override = (
@@ -1249,7 +1248,7 @@ def test_claude_native_refusal_preserves_a_newer_same_model_selection(
             assert snapshot["llm_model"] == _PINNED_CLAUDE_MODELS["sonnet"]
             assert snapshot["llm_model"] != _PINNED_CLAUDE_MODELS["opus"]
             _open_live_claude_model_menu(page)
-            opus = page.locator('[role="menuitemcheckbox"][data-model-id="opus"]')
+            opus = _model_row(page, "opus")
             expect(opus).to_be_enabled()
             advert = _tmux_advert(live_server, session_id)
             assert advert is not None, "The owned Claude terminal advertised no tmux pane"

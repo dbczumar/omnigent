@@ -20,8 +20,20 @@ def _open_models(page: Page) -> None:
     gear = page.get_by_test_id("composer-config-gear")
     expect(gear).to_be_visible(timeout=20_000)
     gear.click()
-    page.get_by_test_id("composer-agent-edit").click()
     expect(page.get_by_test_id("composer-agent-config-menu")).to_be_visible()
+
+
+# Model rows are checkboxes, or Effort-flyout triggers when the harness has efforts.
+_MODEL_ROWS = '[data-testid="composer-agent-models"] [data-model-id]'
+
+
+def _expect_current_model(page: Page, model_id: str, current: bool = True) -> None:
+    """Expect ``model_id``'s row to be (or not be) the checked model."""
+    selected = page.locator(
+        f'[data-testid="composer-agent-models"] [data-model-id="{model_id}"]'
+        ':is([aria-checked="true"], [data-active="true"])'
+    )
+    expect(selected).to_have_count(1 if current else 0)
 
 
 def test_catalog_rows_render_for_every_native_picker(
@@ -59,7 +71,7 @@ def test_catalog_rows_render_for_every_native_picker(
             expect(page.get_by_test_id("composer-agent-model-value")).to_have_text("Primary")
         _open_models(page)
 
-        rows = page.locator('[role="menuitemcheckbox"][data-model-id]')
+        rows = page.locator(_MODEL_ROWS)
         expect(rows).to_have_count(2)
         expect(rows.nth(0)).to_have_attribute("data-model-id", "primary")
         expect(rows.nth(0)).to_contain_text("Primary")
@@ -83,8 +95,8 @@ def test_reported_model_highlights_only_an_exact_catalog_match(
     )
     page.goto(chat.url)
     _open_models(page)
-    expect(page.locator('[data-model-id="sonnet"]')).to_have_attribute("aria-checked", "true")
-    expect(page.locator('[data-model-id="opus"]')).to_have_attribute("aria-checked", "false")
+    _expect_current_model(page, "sonnet")
+    _expect_current_model(page, "opus", current=False)
 
     chat.set_catalog(
         harness="claude-native",
@@ -96,8 +108,8 @@ def test_reported_model_highlights_only_an_exact_catalog_match(
     current = page.locator('[data-model-id="claude-opus-4-8[1m]"]')
     expect(current).to_have_count(1)
     expect(current).to_contain_text("(current)")
-    expect(current).to_have_attribute("aria-checked", "true")
-    expect(page.locator('[data-model-id="opus"]')).to_have_attribute("aria-checked", "false")
+    _expect_current_model(page, "claude-opus-4-8[1m]")
+    _expect_current_model(page, "opus", current=False)
 
 
 def test_selecting_a_catalog_row_patches_its_exact_id(
@@ -126,7 +138,7 @@ def test_selecting_a_catalog_row_patches_its_exact_id(
     ) as patch_info:
         page.locator('[data-model-id="provider/alternate"]').click()
 
-    expect(page.get_by_test_id("composer-agent-model-summary")).to_have_text("Alternate")
+    _expect_current_model(page, "provider/alternate")
     assert patch_info.value.request.post_data_json == {"model_override": "provider/alternate"}
     assert chat.session_patches == [{"model_override": "provider/alternate"}]
 
@@ -163,7 +175,8 @@ def test_long_catalog_groups_by_creator_and_searches_by_keyboard(
     chat.update_session(model_override="openai/gpt-5.5")
     page.goto(chat.url)
     _open_models(page)
-    menu = page.get_by_test_id("composer-agent-config-menu")
+    # The models sit in the top-level menu, which is the scroll container.
+    menu = page.get_by_test_id("composer-agent-menu")
     expect(menu.get_by_role("menuitem", name="OpenAI 5")).to_have_attribute(
         "aria-expanded", "true"
     )
@@ -176,7 +189,7 @@ def test_long_catalog_groups_by_creator_and_searches_by_keyboard(
     label_left, row_left = menu.evaluate(
         """menu => [
             menu.querySelector('[aria-expanded="true"] span'),
-            menu.querySelector('[role="group"] [role="menuitemcheckbox"]'),
+            menu.querySelector('[role="group"] [data-model-id]'),
         ].map(element => {
             const range = document.createRange();
             range.selectNodeContents(element);
@@ -216,7 +229,7 @@ def test_long_catalog_groups_by_creator_and_searches_by_keyboard(
     ):
         page.keyboard.press("Enter")
 
-    expect(page.get_by_test_id("composer-agent-model-summary")).to_have_text("Kimi K2.7 Code")
+    _expect_current_model(page, "omnigent/databricks-kimi-k2-7-code")
     assert chat.session_patches == [{"model_override": "omnigent/databricks-kimi-k2-7-code"}]
 
 
@@ -257,7 +270,7 @@ def test_picker_open_and_selection_do_not_refetch_catalog_or_session(
         )
     ) as patch_info:
         page.locator('[data-model-id="alternate"]').click()
-    expect(page.get_by_test_id("composer-agent-model-summary")).to_have_text("Alternate")
+    _expect_current_model(page, "alternate")
     page.wait_for_timeout(500)
 
     assert patch_info.value.request.post_data_json == {"model_override": "alternate"}
@@ -328,7 +341,7 @@ def test_launching_sandbox_offers_its_provider_catalog(
     )
     _open_models(page)
 
-    rows = page.locator('[role="menuitemcheckbox"][data-model-id]')
+    rows = page.locator(_MODEL_ROWS)
     expect(rows).to_have_count(2)
     expect(rows.nth(0)).to_contain_text("Opus via gateway")
     expect(rows.nth(1)).to_contain_text("Sonnet via gateway")
@@ -364,7 +377,7 @@ def test_session_catalog_replaces_the_launch_preview(
     page.goto(chat.url)
     chat.wait_for_stream()
     _open_models(page)
-    rows = page.locator('[role="menuitemcheckbox"][data-model-id]')
+    rows = page.locator(_MODEL_ROWS)
     expect(rows).to_have_count(2)
     expect(rows.nth(0)).to_have_attribute("data-model-id", "gateway/opus")
 
@@ -398,7 +411,7 @@ def test_bound_host_catalog_replaces_the_launch_preview(
     page.goto(chat.url)
     chat.wait_for_stream()
     _open_models(page)
-    rows = page.locator('[role="menuitemcheckbox"][data-model-id]')
+    rows = page.locator(_MODEL_ROWS)
     expect(rows.nth(0)).to_have_attribute("data-model-id", "gateway/opus")
 
     # The host lists its catalog while the session's own catalog is still empty.
@@ -489,7 +502,7 @@ def test_new_session_picker_offers_a_running_sandbox_catalog(
     chat.wait_for_stream()
     _deliver_session_catalog(chat)
     _open_models(page)
-    rows = page.locator('[role="menuitemcheckbox"][data-model-id]')
+    rows = page.locator(_MODEL_ROWS)
     expect(rows.nth(0)).to_have_attribute("data-model-id", "opus")
     expect(rows).to_have_count(2)
     page.keyboard.press("Escape")

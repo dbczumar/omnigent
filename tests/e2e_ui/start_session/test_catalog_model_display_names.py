@@ -96,10 +96,21 @@ async def _drive(base_url: str, session_id: str, viewport_width: int) -> None:
             await page.reload()
             await expect(label).to_have_text(_DISPLAY_NAME)
             await page.get_by_test_id("composer-config-gear").click()
-            await page.get_by_test_id("composer-agent-edit").click()
-            row = page.locator(f'[role="menuitemcheckbox"][data-model-id="{_MODEL_ID}"]')
-            await expect(row).to_have_text(_DISPLAY_NAME)
-            await expect(row).to_have_attribute("aria-checked", "true")
+            if viewport_width < 1181:
+                # Phones keep a config row; desktop lists the models directly.
+                await page.get_by_test_id("composer-agent-edit").click()
+                row = page.locator(f'[role="menuitemcheckbox"][data-model-id="{_MODEL_ID}"]')
+                await expect(row).to_have_text(_DISPLAY_NAME)
+                await expect(row).to_have_attribute("aria-checked", "true")
+            else:
+                row = page.get_by_test_id("composer-agent-models").locator(
+                    f'[data-model-id="{_MODEL_ID}"]'
+                )
+                await expect(row).to_contain_text(_DISPLAY_NAME)
+                # Checked as a checkbox, or as the current row of an Effort flyout.
+                await expect(
+                    row.locator('xpath=self::*[@aria-checked="true" or @data-active="true"]')
+                ).to_have_count(1)
             await _capture_demo(page, f"catalog-composer-{viewport_width}")
         finally:
             await page.unroute_all(behavior="wait")

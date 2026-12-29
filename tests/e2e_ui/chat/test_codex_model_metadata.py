@@ -157,15 +157,15 @@ def test_codex_native_picker_uses_raw_model_metadata(
     page.get_by_test_id("composer-config-gear").hover()
     expect(page.get_by_test_id("composer-config-gear-tooltip")).to_contain_text("Codex")
 
-    # The Model submenu renders Codex's displayName raw.
+    # The Model section renders Codex's displayName raw.
     page.get_by_test_id("composer-config-gear").click()
-    page.get_by_test_id("composer-agent-edit").click()
     expect(page.get_by_test_id("composer-agent-config-menu")).to_be_visible()
 
-    model_row = page.locator('[role="menuitemcheckbox"][data-model-id="gpt-5.5"]')
+    model_row = page.locator('[data-testid="composer-agent-models"] [data-model-id="gpt-5.5"]')
     expect(model_row).to_be_visible()
     expect(model_row).to_contain_text("Codex Pretty 5.5")
-    # The Effort section shares the Model submenu.
+    # The Effort section is the model row's flyout.
+    model_row.hover()
     expect(page.get_by_test_id("composer-agent-efforts")).to_be_visible()
 
     effort_row = page.locator('[role="menuitemcheckbox"][data-effort-level="xhigh"]')
@@ -191,13 +191,12 @@ def test_codex_native_unknown_model_keeps_raw_label(
     expect(label).to_have_text("gpt-unlisted", timeout=15_000)
 
     page.get_by_test_id("composer-config-gear").click()
-    page.get_by_test_id("composer-agent-edit").click()
     unknown_row = page.locator('[role="menuitemcheckbox"][data-model-id="gpt-unlisted"]')
     expect(unknown_row).to_have_text("gpt-unlisted (current)")
     expect(unknown_row).to_have_attribute("aria-checked", "true")
-    expect(page.locator('[role="menuitemcheckbox"][data-model-id="gpt-5.5"]')).to_contain_text(
-        "Codex Pretty 5.5"
-    )
+    expect(
+        page.locator('[data-testid="composer-agent-models"] [data-model-id="gpt-5.5"]')
+    ).to_contain_text("Codex Pretty 5.5")
 
 
 def test_custom_codex_native_agent_keeps_model_and_effort_controls(
@@ -229,8 +228,8 @@ def test_custom_codex_native_agent_keeps_model_and_effort_controls(
     gear = page.get_by_test_id("composer-config-gear")
     expect(gear).to_be_visible()
     gear.click()
-    page.get_by_test_id("composer-agent-edit").click()
     expect(page.get_by_test_id("composer-agent-models")).to_be_visible()
+    page.locator('[data-testid="composer-agent-models"] [data-active="true"]').hover()
     expect(page.get_by_test_id("composer-agent-efforts")).to_contain_text("xHigh")
 
 
@@ -405,11 +404,11 @@ def test_offline_codex_model_label_matches_gateway_id_to_host_catalog(
     expect(gear).to_contain_text("GPT-5.6-Luna", timeout=15_000)
     expect(page.get_by_role("status", name="Loading model")).to_have_count(0)
     gear.click()
-    expect(page.get_by_test_id("composer-agent-model-summary")).to_have_text("GPT-5.6-Luna")
-    page.get_by_test_id("composer-agent-edit").click()
-    row = page.locator('[role="menuitemcheckbox"][data-model-id="gpt-5.6-luna"]')
-    expect(row).to_have_attribute("aria-checked", "true")
+    row = page.locator('[data-testid="composer-agent-models"] [data-model-id="gpt-5.6-luna"]')
     expect(row).to_contain_text("GPT-5.6-Luna")
+    # A model row with an Effort flyout marks the current pick with data-active.
+    checked = row.locator('xpath=self::*[@aria-checked="true" or @data-active="true"]')
+    expect(checked).to_have_count(1)
 
 
 def test_codex_gear_offers_host_probe_rows_before_the_session_catalog(
@@ -440,16 +439,18 @@ def test_codex_gear_offers_host_probe_rows_before_the_session_catalog(
     gear = page.get_by_test_id("composer-config-gear")
     expect(gear).to_be_visible(timeout=15_000)
     gear.click()
-    page.get_by_test_id("composer-agent-edit").click()
     expect(page.get_by_test_id("composer-agent-config-menu")).to_be_visible()
 
-    # The Effort section is present although the session catalog is still empty.
-    expect(page.get_by_test_id("composer-agent-efforts")).to_be_visible(timeout=10_000)
-
     # The Model section lists the host probe row under its display name.
-    model_row = page.locator('[role="menuitemcheckbox"][data-model-id="gpt-5.6-luna"]')
+    model_row = page.get_by_test_id("composer-agent-models").locator(
+        '[data-model-id="gpt-5.6-luna"]'
+    )
     expect(model_row).to_be_visible()
     expect(model_row).to_contain_text("GPT-5.6-Luna")
+
+    # The row's Effort flyout is present although the session catalog is still empty.
+    model_row.hover()
+    expect(page.get_by_test_id("composer-agent-efforts")).to_be_visible(timeout=10_000)
     # The Effort section offers exactly the host row's reasoning efforts.
     for level in ("low", "medium", "xhigh"):
         expect(
