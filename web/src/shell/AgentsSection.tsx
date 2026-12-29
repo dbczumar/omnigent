@@ -350,8 +350,9 @@ function AgentRow({
             active && SIDEBAR_ACTIVE_HIGHLIGHT,
             "flex w-full items-center border-0 text-left text-foreground transition-colors",
             nested && "pl-7",
-            (caret || menu) && "pr-8",
-            caret && menu && "pr-14",
+            // On a phone each row action is a 44px target, so the label leaves room for them.
+            (caret || menu) && "pr-8 max-md:pr-12",
+            caret && menu && "pr-14 max-md:pr-[5.5rem]",
           )}
         >
           <AgentIcon agent={agent} />
@@ -375,7 +376,7 @@ function AgentRow({
           }
           aria-expanded={caret.open}
           data-testid={`${testId}-caret`}
-          className="absolute top-1/2 right-1 size-6 -translate-y-1/2"
+          className="mobile-touch-target absolute top-1/2 right-1 size-6 -translate-y-1/2 max-md:right-0"
           onClick={caret.toggle}
         >
           <ChevronRightIcon
@@ -427,8 +428,8 @@ function AgentRowMenu({
           aria-label={`${agent.name} actions`}
           data-testid={`${testId}-menu`}
           className={cn(
-            "absolute top-1/2 size-6 -translate-y-1/2",
-            besideCaret ? "right-7" : "right-1",
+            "mobile-touch-target absolute top-1/2 size-6 -translate-y-1/2",
+            besideCaret ? "right-7 max-md:right-11" : "right-1 max-md:right-0",
           )}
         >
           <MoreHorizontalIcon className="ui-icon" />

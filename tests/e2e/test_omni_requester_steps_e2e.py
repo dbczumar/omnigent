@@ -115,7 +115,7 @@ async def test_the_worker_hands_the_approval_back_to_the_requester_and_carries_o
     assert waiting["project_id"] == authoring
     assert waiting["ask"]["question"] == question
     # ...and in his Omni's Tasks panel, marked with the agent that asks, next to his own
-    # task. Alice's ticket that isn't waiting on him stays off it.
+    # task. Alice's ticket, which isn't his, stays off it.
     panel = await _tasks(client, project=bob_omni)
     shown = _row(panel, filed["id"])
     assert shown is not None and shown["needs_you"] is True
@@ -133,8 +133,10 @@ async def test_the_worker_hands_the_approval_back_to_the_requester_and_carries_o
     )
     assert answered.status_code == 200, answered.text
     assert "needs-human" not in {label["key"] for label in answered.json()["ticket"]["labels"]}
+    # It's Bob's request, so it stays in his Omni's list, no longer waiting on him.
     panel = await _tasks(client, project=bob_omni)
-    assert _row(panel, filed["id"]) is None
+    answered_row = _row(panel, filed["id"])
+    assert answered_row is not None and answered_row["needs_you"] is False
 
     # The worker sees the answer and carries on to the end.
     failed, ticket = await _call(client, worker, "ticket_get", ticket_id=filed["id"])
