@@ -1626,11 +1626,16 @@ class OmniTaskTools:
                     thread = self._start_thread(
                         conversation, agent, person, threads, permissions, hosts
                     )
-                except OmnigentError:
+                except Exception:
                     # One agent that can't start a thread shouldn't hide the rest; asked
                     # for by itself, its reason is the answer.
                     if agent_id is not None:
                         raise
+                    _logger.warning(
+                        "agent_list couldn't start a thread with agent %s",
+                        agent.id,
+                        exc_info=True,
+                    )
             rows.append(
                 {
                     "id": agent.id,
