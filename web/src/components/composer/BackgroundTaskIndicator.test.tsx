@@ -357,7 +357,9 @@ describe("BackgroundTaskIndicator", () => {
     expect(trigger).toHaveAttribute("aria-expanded", "true");
     expect(screen.getByRole("list")).toBeInTheDocument();
     expect(
-      screen.getByRole("dialog", { name: "2 background commands" }).contains(document.activeElement),
+      screen
+        .getByRole("dialog", { name: "2 background commands" })
+        .contains(document.activeElement),
     ).toBe(true);
     expect(onSubmit).not.toHaveBeenCalled();
   });
