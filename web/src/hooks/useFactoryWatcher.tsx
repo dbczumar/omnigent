@@ -4,7 +4,7 @@ import {
   RUN_IN_PROGRESS,
   type AutomationDetailFacts,
 } from "@/components/scheduled/automationDetailActions";
-import { isTriggerPrompt, triggerServiceName } from "@/components/scheduled/triggerTemplates";
+import { triggerServiceName } from "@/components/scheduled/triggerTemplates";
 import { createContext, useContext, useMemo, type ReactNode } from "react";
 import { showActionFailed } from "@/lib/actionFailedToast";
 import { showToast } from "@/components/ui/toast";
@@ -86,7 +86,6 @@ export function automationTaskFacts(
     watcherLock: factoryWatcherValue(task).lock,
     agentLock: agentManagerLock(task),
     managerActs: managerActsOn(task),
-    triggerMode: task.sessionMode === "continue" && isTriggerPrompt(task.prompt),
     runStarting: false,
     paused: task.state === "paused",
     ...options,

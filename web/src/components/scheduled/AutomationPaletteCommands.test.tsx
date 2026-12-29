@@ -16,7 +16,6 @@ import { OWNER_ONLY_REASONS } from "./ownerOnlyActions";
 const FACTS: AutomationDetailFacts = {
   readOnly: false,
   busy: false,
-  triggerMode: false,
   runStarting: false,
   paused: false,
   canShare: true,

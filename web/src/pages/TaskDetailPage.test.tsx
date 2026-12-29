@@ -716,6 +716,25 @@ describe("header actions", () => {
     expect(container.querySelector(".animate-message-highlight")).toBeNull();
   });
 
+  it("Run now on an event automation starts one check, shown in its runs", () => {
+    runNowMutate.mockImplementation((_id: string, opts?: { onSuccess?: (runId: string) => void }) =>
+      opts?.onSuccess?.("run_check"),
+    );
+    setTask(
+      task({
+        prompt: "This automation watches Jira and starts one Omnigent session",
+        rrule: "FREQ=MINUTELY;INTERVAL=10",
+        sessionMode: "continue",
+      }),
+    );
+    const { rerender } = renderPage();
+    fireEvent.click(screen.getByTestId("task-detail-run-now"));
+    expect(runNowMutate).toHaveBeenCalledWith("st_1", expect.anything());
+    setRuns([run({ id: "run_check", status: "running" })]);
+    rerender(pageTree());
+    expect(screen.getAllByTestId("task-detail-run")).toHaveLength(1);
+  });
+
   it("Run now shows error toast on a generic (non-409) failure", () => {
     runNowMutate.mockImplementation(
       (_id: string, opts?: { onSuccess?: () => void; onError?: (err: unknown) => void }) =>
@@ -1986,7 +2005,8 @@ it.each(["continue", "new"] as const)(
       expect(schedule).toHaveTextContent("Runs when new items match");
       expect(schedule).not.toHaveTextContent("Every 10 minutes");
       expect(schedule).not.toHaveTextContent("Next run");
-      expect(screen.queryByTestId("task-detail-run-now")).not.toBeInTheDocument();
+      // Run now still does one check for new items.
+      expect(screen.getByTestId("task-detail-run-now")).toBeInTheDocument();
     } else {
       expect(schedule).toHaveTextContent("Every 10 minutes");
       expect(schedule).toHaveTextContent("Next run");

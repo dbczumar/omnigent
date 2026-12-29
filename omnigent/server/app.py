@@ -3603,6 +3603,9 @@ def create_app(
             runner_router,
             agent_store=agent_store,
         )
+        from omnigent.server.activity_measures import install_activity_measures
+
+        _uninstall_activity_measures = install_activity_measures(app_inst.state.factory)
 
         from omnigent.runner.resource_registry import (
             SessionResourceRegistry,
@@ -4139,6 +4142,7 @@ def create_app(
                 await host_session_recoverer.shutdown()
             await background_title_coordinator.shutdown()
             _uninstall_subagent_block_notifier()
+            _uninstall_activity_measures()
             set_resource_registry(None)
             set_runner_ws_factory(None)
             set_runner_direct_attach_resolver(None)
@@ -5008,11 +5012,12 @@ def create_app(
         session_live_state.add_turn_ended_hook(
             lambda conversation_id: note_answered_turn(conversation_store, conversation_id)
         )
-        session_live_state.add_run_succeeded_hook(
-            lambda run: (
-                run.conversation_id and note_answered_turn(conversation_store, run.conversation_id)
-            )
-        )
+
+        def _note_run_answered(run: Any) -> None:
+            if run.conversation_id:
+                note_answered_turn(conversation_store, run.conversation_id)
+
+        session_live_state.add_run_succeeded_hook(_note_run_answered)
     # Extend a managed sandbox while its runner tunnel is live (the managed-path
     # caller for SandboxHostLauncher.keep_alive); no-op without a sandbox config.
     managed_host_keepalive.configure(conversation_store, host_store, sandbox_config)
