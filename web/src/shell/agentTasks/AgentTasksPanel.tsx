@@ -135,7 +135,9 @@ function WaitingCard({ task, onOpen }: { task: GlobalTask; onOpen: (task: Global
     >
       <div className="text-sm font-semibold">{task.ask?.question ?? task.needs_human ?? task.title}</div>
       <div className="mt-0.5 truncate text-xs text-muted-foreground">
-        {[task.title, target ? `due ${target}` : null].filter(Boolean).join(" · ")}
+        {[task.title, task.via ? `via ${task.via}` : null, target ? `due ${target}` : null]
+          .filter(Boolean)
+          .join(" · ")}
       </div>
       <AnswerInPlace task={task} />
     </div>
@@ -161,6 +163,7 @@ function TaskItem({ task, onOpen }: { task: GlobalTask; onOpen: (task: GlobalTas
       )}
       <div className="mt-1 flex items-center gap-2 text-xs">
         <StateChip task={task} />
+        {task.via && <span className="text-muted-foreground">via {task.via}</span>}
         {target && <span className="text-muted-foreground">{target}</span>}
       </div>
     </div>
