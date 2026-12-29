@@ -3,8 +3,9 @@
 Runs against a real ``omnigent server`` subprocess, the way ``test_omni_agent_list_e2e``
 does. Claude Code asks before an Omnigent tool it hasn't been told to allow, and its
 ``PermissionRequest`` hook turns that into a card the chat waits on. The front lead's
-record call is answered at once; every other prompt, and a role session's record call,
-still waits for a person.
+own calls are answered at once, and any other call is refused at once with a line telling
+it to hand the work off, so the chat never waits. A role session's prompts still wait for
+a person.
 """
 
 from __future__ import annotations
@@ -16,7 +17,10 @@ import httpx
 
 from omnigent.mcp_selection import FACTORY_MCP_SERVICE
 from omnigent.omni_agents.guidance import SOURCES_TOOL_NAME, TASK_TOOL_NAME
-from omnigent.omni_agents.unprompted import FRONT_LEAD_UNPROMPTED_CLAUDE_TOOLS
+from omnigent.omni_agents.unprompted import (
+    FRONT_LEAD_HAND_OFF_MESSAGE,
+    FRONT_LEAD_UNPROMPTED_CLAUDE_TOOLS,
+)
 from omnigent.runner.identity import ORCHESTRATION_SOURCE_HEADER
 from tests.e2e.test_omni_agent_person_scope_e2e import factory_server  # noqa: F401
 from tests.server.routes.test_factory_identity_sessions import ALICE, HEADERS
@@ -26,7 +30,8 @@ from tests.server.test_omni_agent_sessions import _agent_project
 
 RECORD_TOOL = f"mcp__omnigent__{FACTORY_MCP_SERVICE}__{TASK_TOOL_NAME}"
 SOURCES_TOOL = f"mcp__omnigent__{FACTORY_MCP_SERVICE}__{SOURCES_TOOL_NAME}"
-assert {RECORD_TOOL, SOURCES_TOOL} <= FRONT_LEAD_UNPROMPTED_CLAUDE_TOOLS
+EDIT_TOOL = f"mcp__omnigent__{FACTORY_MCP_SERVICE}__ticket_update"
+assert {RECORD_TOOL, SOURCES_TOOL, EDIT_TOOL} <= FRONT_LEAD_UNPROMPTED_CLAUDE_TOOLS
 
 
 def _hook(session_id: str, tool_name: str, client: httpx.AsyncClient) -> Any:
@@ -76,7 +81,7 @@ async def _parks_a_card(client: httpx.AsyncClient, session_id: str, tool_name: s
         call.cancel()
 
 
-async def test_the_front_lead_records_a_hand_off_with_no_prompt_and_workers_still_ask(
+async def test_the_front_lead_never_waits_on_a_prompt_and_workers_still_ask(
     factory_server: tuple[httpx.AsyncClient, str],  # noqa: F811
 ) -> None:
     client, db_uri = factory_server
@@ -108,9 +113,32 @@ async def test_the_front_lead_records_a_hand_off_with_no_prompt_and_workers_stil
     assert shown.status_code == 200, shown.text
     assert shown.json()["title"] == "Write haiku about tickets"
 
-    # Approval stays on: the chat's other prompts and a worker's record call still ask.
-    await _parks_a_card(client, chat_id, "Bash")
+    # So is an edit on its own board.
+    edited = await asyncio.wait_for(_hook(chat_id, EDIT_TOOL, client), timeout=30)
+    assert edited.json()["hookSpecificOutput"]["decision"] == {"behavior": "allow"}
+
+    # Any other call that would prompt is refused at once, telling it to hand the work off.
+    for tool_name in ("Bash", "Write", "WebFetch", "mcp__omnigent__sys_terminal_launch"):
+        refused = await asyncio.wait_for(_hook(chat_id, tool_name, client), timeout=30)
+        assert refused.status_code == 200, refused.text
+        assert refused.json() == {
+            "hookSpecificOutput": {
+                "hookEventName": "PermissionRequest",
+                "decision": {"behavior": "deny", "message": FRONT_LEAD_HAND_OFF_MESSAGE},
+            }
+        }
+    # A helper the chat started is refused the same way.
+    chat_helper = _session(db_uri, omni_id, ALICE, parent=chat_id)[ORCHESTRATION_SOURCE_HEADER]
+    refused = await asyncio.wait_for(_hook(chat_helper, "Bash", client), timeout=30)
+    assert refused.json()["hookSpecificOutput"]["decision"]["behavior"] == "deny"
+    assert await _pending(client, chat_id) == []
+    assert await _pending(client, chat_helper) == []
+    # Leaving plan mode is the person's call, so it still asks them.
+    await _parks_a_card(client, chat_id, "ExitPlanMode")
+
+    # A worker's prompts, and its helpers', still ask a person.
     worker = _session(db_uri, omni_id, ALICE, role=True)
+    await _parks_a_card(client, worker[ORCHESTRATION_SOURCE_HEADER], "Bash")
     await _parks_a_card(client, worker[ORCHESTRATION_SOURCE_HEADER], RECORD_TOOL)
     await _parks_a_card(client, worker[ORCHESTRATION_SOURCE_HEADER], SOURCES_TOOL)
     helper = _session(db_uri, omni_id, ALICE, parent=worker[ORCHESTRATION_SOURCE_HEADER])
