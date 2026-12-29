@@ -58,6 +58,8 @@ from tests.server.routes.test_factory_identity_sessions import (
 from tests.server.test_omni_agent_sessions import _agent_project
 
 NOW = 1_900_000_000.0
+#: How long a started worker may write nothing before its task is flagged.
+OWN_WORK_QUIET_SECONDS = 600
 STALL = 60 * 60.0
 
 
@@ -588,6 +590,97 @@ async def test_own_work_no_worker_starts_is_retried_then_flagged_to_the_chat_and
     assert _watch_events(tickets, project_id, ticket.id)[-1].payload["text"] == (
         "Work on it has started."
     )
+
+
+@pytest.mark.asyncio
+async def test_own_work_whose_worker_went_quiet_is_flagged_to_the_chat_and_cleared(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client = client_for("factory")
+    factory = client._transport.app.state.factory
+    project_id = _agent_project(db_uri)
+    activated = await client.post(f"/v1/omni-agents/{project_id}/activate", headers=HEADERS)
+    assert activated.status_code == 200, activated.text
+    conversations = SqlAlchemyConversationStore(db_uri)
+    chat = conversations.create_conversation(
+        title="Omni", agent_id=IDENTITY_AGENT_ID, project_id=project_id
+    )
+    tickets = SqlAlchemyProjectTicketStore(db_uri)
+    ticket = tickets.create_ticket(
+        project_id,
+        title="Write the soak test",
+        description="",
+        actor=EventActor(user_id=ALICE),
+        stage_id=_first_stage(db_uri, project_id),
+        labels=[
+            {"key": TASK_LABEL_KEY, "value": ""},
+            {"key": "assignee", "value": identity_assignee(BACK_OFFICE_IDENTITY_UUID)},
+            {"key": HAND_OFF_CHAT_LABEL, "value": chat.id},
+        ],
+    )
+    # The worker made a couple of calls, then its process died: nothing more is written,
+    # and the task never moves on.
+    worker = _ticket_worker(db_uri, project_id, ticket.id, BACK_OFFICE_IDENTITY_UUID)
+    _say(conversations, worker, "user")
+    _say(conversations, worker, "assistant")
+    wrote = time.time()
+
+    def stuck() -> list[str]:
+        stored = tickets.get_ticket(project_id, ticket.id)
+        assert stored is not None
+        return [label["value"] for label in stored.labels if label["key"] == STUCK_LABEL]
+
+    clock = [wrote + OWN_WORK_QUIET_SECONDS - 30]
+    delivery = _RecordingDelivery()
+    watch = FailureWatch(factory, conversations, delivery, clock=lambda: clock[0])
+    await watch.check_once()
+    assert stuck() == [] and delivery.sent == []
+
+    # Quiet past the window: Stuck, and the chat that recorded it hears once.
+    clock[0] = wrote + OWN_WORK_QUIET_SECONDS + 30
+    await watch.check_once()
+    await watch.check_once()
+    assert stuck() == ["Work on it stopped 10 min ago"]
+    assert [target for target, _ in delivery.sent] == [chat.id]
+    notice = delivery.sent[0][1].text
+    assert notice.startswith(
+        f"[System: Task stopped]\nWork on T-{ticket.number} stopped 10 min ago and the task "
+        "hasn't moved, so the task is marked Stuck."
+    )
+    assert "Write the soak test" in notice and "try the task again" in notice
+
+    # Once it writes again, the flag comes off and the chat isn't told again.
+    _say(conversations, worker, "assistant")
+    clock[0] = time.time() + 60
+    await watch.check_once()
+    assert stuck() == []
+    assert len(delivery.sent) == 1
+    assert _watch_events(tickets, project_id, ticket.id)[-1].payload["text"] == (
+        "Work on it is moving again."
+    )
+
+    # A worker that's waiting on the person is quiet by design.
+    asked = tickets.create_ticket(
+        project_id,
+        title="Pick the region",
+        description="",
+        actor=EventActor(user_id=ALICE),
+        stage_id=_first_stage(db_uri, project_id),
+        labels=[
+            {"key": TASK_LABEL_KEY, "value": ""},
+            {"key": "assignee", "value": identity_assignee(BACK_OFFICE_IDENTITY_UUID)},
+            {"key": HAND_OFF_CHAT_LABEL, "value": chat.id},
+            {"key": "needs-human", "value": "Which region?"},
+        ],
+    )
+    asking = _ticket_worker(db_uri, project_id, asked.id, BACK_OFFICE_IDENTITY_UUID)
+    _say(conversations, asking, "assistant")
+    clock[0] = time.time() + OWN_WORK_QUIET_SECONDS + 60
+    await watch.check_once()
+    flagged = tickets.get_ticket(project_id, asked.id)
+    assert flagged is not None and STUCK_LABEL not in [label["key"] for label in flagged.labels]
+    assert not any("Pick the region" in request.text for _, request in delivery.sent)
 
 
 @pytest.mark.asyncio

@@ -65,10 +65,13 @@ from omnigent.omni_agents.hand_offs import (
     HAND_OFF_CHAT_LABEL,
     HAND_OFF_STALL_SECONDS,
     HAND_OFF_THREAD_LABEL,
+    OWN_WORK_QUIET_SECONDS,
     OWN_WORK_RETRY_SECONDS,
     hand_off_progress,
     hand_off_stall_reason,
+    own_work_quiet_reason,
     own_work_stall_reason,
+    worker_last_active,
     worker_started,
 )
 from omnigent.omni_agents.scope import TASK_LABEL_KEY
@@ -496,11 +499,14 @@ class FailureWatch:
         waited = self._clock() - ticket.created_at
         if waited < OWN_WORK_RETRY_SECONDS:
             return
-        flag_prefix = own_work_stall_reason(0).rsplit(" after ", 1)[0]
+        unstarted_prefix = own_work_stall_reason(0).rsplit(" after ", 1)[0]
+        quiet_prefix = own_work_quiet_reason(0).rsplit(" ", 3)[0]
         stuck = label_value(ticket, STUCK_LABEL)
-        ours = stuck is not None and stuck.startswith(flag_prefix)
+        ours = stuck is not None and stuck.startswith((unstarted_prefix, quiet_prefix))
         if stuck is not None and not ours:
             return
+        # Seconds since a worker that started last wrote, while the task hasn't moved.
+        quiet: float | None = None
         if ticket.stage_id != initial:
             # The back office moved it on: it's under way.
             started: bool | None = True
@@ -521,6 +527,13 @@ class FailureWatch:
                 started = False
             else:
                 started = await asyncio.to_thread(worker_started, self._conversations, worker.id)
+                if started and not _waits_on_someone(ticket):
+                    # A worker that died mid-call writes nothing more, and the task sits.
+                    last = await asyncio.to_thread(
+                        worker_last_active, self._conversations, worker.id
+                    )
+                    if last is not None and self._clock() - last >= OWN_WORK_QUIET_SECONDS:
+                        quiet = self._clock() - last
             if started is False:
                 # No worker, or one with no output yet: a failed start is only logged, so
                 # try again. A live worker is kept; one that never got a host is replaced.
@@ -533,23 +546,39 @@ class FailureWatch:
                         )
         if started is None or (not started and waited < HAND_OFF_STALL_SECONDS):
             return
-        if started != ours:
+        moving = started and quiet is None
+        if moving != ours:
             return
+        unstarted_flag = stuck is not None and stuck.startswith(unstarted_prefix)
         reference = _reference(ticket)
+        if quiet is not None:
+            header = watch_notice_header("Task stopped")
+            reason = own_work_quiet_reason(quiet)
+            what = (
+                f"Work on {reference} stopped {_minutes(quiet)} min ago and the task hasn't moved"
+            )
+        else:
+            header = watch_notice_header("Task not started", waited)
+            reason = own_work_stall_reason(waited)
+            what = (
+                f"Work on {reference} hasn't started {_minutes(waited)} min after you "
+                "recorded it here"
+            )
         await self._start_flag(
             workspace,
             project,
             ticket,
-            started=started,
-            flag_prefix=flag_prefix,
-            reason=own_work_stall_reason(waited),
+            started=moving,
+            flag_prefix=unstarted_prefix if unstarted_flag else quiet_prefix,
+            reason=reason,
             applies=lambda locked: locked.stage_id in open_stages and _own_work(locked),
-            started_text="Work on it has started.",
+            started_text="Work on it has started."
+            if unstarted_flag
+            else "Work on it is moving again.",
             marker=("own_work_started", "own_work_stalled"),
             notice=(
-                f"{watch_notice_header('Task not started', waited)}\n"
-                f"Work on {reference} hasn't started {_minutes(waited)} min after you recorded "
-                "it here, so the task is marked Stuck.\n\n{details}\n\nTell the person now, "
+                f"{header}\n"
+                f"{what}, so the task is marked Stuck.\n\n{{details}}\n\nTell the person now, "
                 "warmly and in a line or two, and ask whether to try the task again or have you "
                 "do it here instead. "
                 "Call it a task; don't mention workers, sessions or the back office."
@@ -876,6 +905,11 @@ class FailureWatch:
 
 def _tries(count: int) -> str:
     return f"{count} restart{'s' if count != 1 else ''}"
+
+
+def _waits_on_someone(ticket: Ticket) -> bool:
+    """A task waiting on an answer or another task, so its worker is quiet by design."""
+    return has_label(ticket, NEEDS_HUMAN_LABEL) or has_label(ticket, WAITING_LABEL)
 
 
 def _own_work(ticket: Ticket) -> bool:
