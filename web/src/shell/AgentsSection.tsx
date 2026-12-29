@@ -42,6 +42,7 @@ import {
   getOmniAgentThread,
   listDeletedOmniAgents,
   listOmniAgents,
+  omniAgentSettingsPath,
   promoteOmniAgent,
   restoreOmniAgent,
   type OmniAgent,
@@ -250,8 +251,8 @@ function AgentRow({
   onDelete?: () => void;
 }) {
   const testId = `sidebar-agent-${agent.builtin ?? agent.id}`;
-  // Omni can't be deleted, only reset, so its row has no menu.
-  const menu = agent.builtin !== "omni" && (onPromote || onDelete);
+  // Omni can't be deleted, only reset from its Settings page, so its row has no menu.
+  const menu = agent.builtin !== "omni";
   return (
     <div className="group/agent relative flex items-center">
       <button
@@ -323,6 +324,7 @@ function AgentRowMenu({
   onPromote?: () => void;
   onDelete?: () => void;
 }) {
+  const navigate = useNavigate();
   const link = () => `${window.location.origin}${agentDestination(agent, null)}`;
   return (
     <DropdownMenu>
@@ -347,12 +349,15 @@ function AgentRowMenu({
             Promote
           </DropdownMenuItem>
         )}
-        {/* Sharing and settings land separately. */}
+        {/* Sharing lands separately. */}
         <DropdownMenuItem disabled>
           <UserPlusIcon />
           Share…
         </DropdownMenuItem>
-        <DropdownMenuItem disabled>
+        <DropdownMenuItem
+          data-testid={`${testId}-settings`}
+          onSelect={() => navigate(omniAgentSettingsPath(agent.id))}
+        >
           <SlidersHorizontalIcon />
           Agent settings
         </DropdownMenuItem>

@@ -137,6 +137,24 @@ it("offers the agent row actions and Promote moves the agent to the top level", 
   await waitFor(() => expect(screen.queryByTestId("sidebar-agent-deploys-promote")).toBeNull());
 });
 
+it("gives every top-level agent a menu whose Agent settings opens its Settings page", async () => {
+  api.listOmniAgents.mockResolvedValue([omni, agent("shared", { access: "viewer" })]);
+  renderSection();
+
+  fireEvent.pointerDown(await screen.findByTestId("sidebar-agent-shared-menu"), {
+    button: 0,
+    ctrlKey: false,
+  });
+  const items = (await screen.findAllByRole("menuitem")).map((item) => item.textContent);
+  expect(items).toEqual(["Share…", "Agent settings", "Copy link", "Delete agent"]);
+  // A viewer can't delete it.
+  expect(screen.getByTestId("sidebar-agent-shared-delete").getAttribute("aria-disabled")).toBe(
+    "true",
+  );
+  fireEvent.click(screen.getByTestId("sidebar-agent-shared-settings"));
+  expect(navigate).toHaveBeenCalledWith("/agents/shared");
+});
+
 it("gives Omni no menu, since it can only be reset", async () => {
   api.listOmniAgents.mockResolvedValue([omni, agent("authoring")]);
   renderSection();
