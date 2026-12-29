@@ -274,6 +274,10 @@ it("asks for the new agent's owner, which is you until service principals are su
   // A purpose and instructions are set later, in Agent settings.
   expect(screen.queryByLabelText("Description")).toBeNull();
   expect(screen.queryByLabelText("Instructions")).toBeNull();
+  // It says which model its chats start on, rather than leaving the harness's choice unsaid.
+  expect(screen.getByTestId("new-agent-model").textContent).toContain(
+    "Strongest available · Medium effort",
+  );
   expect(screen.getByTestId("new-agent-owner-me").getAttribute("aria-checked")).toBe("true");
   const servicePrincipal = screen.getByTestId("new-agent-owner-service-principal");
   expect(servicePrincipal.hasAttribute("disabled")).toBe(true);

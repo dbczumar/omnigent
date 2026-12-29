@@ -4443,6 +4443,13 @@ def create_app(
     )
     if app.state.factory is not None:
         app.state.factory.configure_slack_managers(app.state)
+    from omnigent.omni_agents.launch_defaults import register_project_reader
+
+    register_project_reader(
+        (lambda project_id: app.state.factory.project(project_id, refresh_gate=False))
+        if app.state.factory is not None
+        else None
+    )
     app.state.session_events = (
         session_events
         if session_events is not None
