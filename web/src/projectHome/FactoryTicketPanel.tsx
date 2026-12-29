@@ -101,7 +101,7 @@ import { useLoadedTicketEvents } from "./useFactoryTicketActivity";
 import { TaskSubtasks } from "@/shell/agentTasks/TaskSubtasks";
 import { AgentMark } from "@/pages/globalTasks/AgentMark";
 import type { OmniAgent } from "@/lib/omniAgentsApi";
-import { globalTaskKeys, type Milestone, type TaskHandOff } from "@/lib/globalTasksApi";
+import { globalTaskKeys, type Subtask, type TaskHandOff } from "@/lib/globalTasksApi";
 import type { FocusedTaskRef } from "@/lib/taskFocusHint";
 import { factoryTicketPath } from "@/lib/factoryTicketReferences";
 import { FactoryTicketSignOffs } from "./FactoryTicketSignOffs";
@@ -267,7 +267,7 @@ function FactoryTicketPanelBody({
       },
     [agent],
   );
-  const openSubtask = (subtask: Milestone) => {
+  const openSubtask = (subtask: Subtask) => {
     if (onOpenTicket)
       onOpenTicket({
         projectId: subtask.project_id,
@@ -279,7 +279,7 @@ function FactoryTicketPanelBody({
       setSearch(new URLSearchParams(projectTicketPanelSearch(subtask.ticket_id, search)));
     else if (subtask.number) navigate(factoryTicketPath(subtask.project_id, `T-${subtask.number}`));
   };
-  const canOpenSubtask = (subtask: Milestone) =>
+  const canOpenSubtask = (subtask: Subtask) =>
     Boolean(onOpenTicket) || subtask.project_id === projectId || Boolean(subtask.number);
   // A role chat can change data while ticket activity is paused.
   // Refresh the ticket, attachments, linked pull requests and statuses on return.
