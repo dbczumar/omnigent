@@ -617,6 +617,10 @@ class FailureWatch:
         chat = label_value(ticket, HAND_OFF_CHAT_LABEL)
         if started or chat is None:
             return
+        # The chat's stuck line states the stall; the note below only prompts the agent.
+        from omnigent.omni_agents.task_outcomes import post_stuck
+
+        await asyncio.to_thread(post_stuck, self._factory, project, ticket.id)
         title = defuse_tags(ticket.title or "Untitled", WRAPPER_TAGS)
         text = notice.replace("{details}", fenced_data("HANDED_OFF_TASK", "Task title", title))
         stable = f"{seed}:{ticket.id}:{written[1][-1].position}"

@@ -205,14 +205,8 @@ def _post_outcome(factory: FactoryRuntime, project: Project, event: TicketEvent)
         key = event.id
     elif _label(ticket, STUCK_LABEL) is not None:
         # Read from the ticket, not the edit: the failure watch's flag records no label change.
-        outcome = "stuck"
-        stuck = _label(ticket, STUCK_LABEL) or ""
-        chat = _chat_for(factory, project, ticket, direct_only=False)
-        if chat is None:
-            return
-        reason = stuck
-        # The reason stands for the flag, so a label edit that leaves it stuck posts once.
-        key = f"stuck:{stuck}"
+        _post_stuck(factory, project, ticket)
+        return
     else:
         return
     chat_id, part_of = chat
@@ -278,4 +272,38 @@ def _write_line(
                 **item_data,
             },
         },
+    )
+
+
+def post_stuck(factory: FactoryRuntime, project: Project, ticket_id: str) -> None:
+    """Write the stuck line for a task the failure watch just flagged, if a chat recorded it.
+
+    The watch writes it before its note to the chat, which leaves the stall to this line;
+    the same line from the flag's ticket event then adds nothing.
+    """
+    try:
+        if not is_agent_board(project):
+            return
+        ticket = factory.tickets.get_ticket(project.id, ticket_id)
+        if ticket is not None and ticket.number is not None:
+            _post_stuck(factory, project, ticket)
+    except Exception:
+        _logger.warning("Could not tell a chat its task is stuck", exc_info=True)
+
+
+def _post_stuck(factory: FactoryRuntime, project: Project, ticket: Ticket) -> None:
+    stuck = _label(ticket, STUCK_LABEL)
+    chat = _chat_for(factory, project, ticket, direct_only=False) if stuck else None
+    if stuck is None or chat is None:
+        return
+    chat_id, part_of = chat
+    _write_line(
+        factory,
+        project,
+        chat_id,
+        ticket,
+        outcome_line(f"T-{ticket.number}", "stuck", stuck, part_of=part_of),
+        # The reason stands for the flag, so a label edit that leaves it stuck posts once.
+        outcome_item_id(ticket.id, f"stuck:{stuck}"),
+        outcome="stuck",
     )

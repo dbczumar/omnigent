@@ -26,7 +26,7 @@ import { readTaskActivity, taskMarkerId } from "@/lib/taskActivity";
 import { cn } from "@/lib/utils";
 import { getCurrentAuthorId } from "@/lib/identity";
 import { hasCommandModifier } from "@/lib/hotkeys";
-import { isSystemUserContent, parseSystemMessage } from "@/lib/systemMessage";
+import { FAILURE_WATCH_ORIGIN, isSystemUserContent, parseSystemMessage } from "@/lib/systemMessage";
 import { isTerminalCommandInput, isTextBlock, orderedTranscriptItemIds } from "@/lib/blocks";
 import {
   type Bubble,
@@ -129,7 +129,8 @@ function isHiddenSubagentWakeBubble(bubble: Bubble): boolean {
 // A stalled hand-off's task always posts a "T-N is stuck" line in the chat that handed it
 // off, so the failure watch's own status line for it would say the same thing again.
 function isCoveredHandOffNoticeBubble(bubble: Bubble): boolean {
-  if (bubble.kind !== "user" || !bubble.content.every(isTextBlock)) return false;
+  if (bubble.kind !== "user" || bubble.origin !== FAILURE_WATCH_ORIGIN) return false;
+  if (!bubble.content.every(isTextBlock)) return false;
   const parsed = parseSystemMessage(extractUserText(bubble.content), { origin: bubble.origin });
   return parsed?.kind === "watch_notice" && parsed.label.startsWith("Hand-off not started");
 }
@@ -156,6 +157,7 @@ function isUserTurnBubble(
   return (
     bubble.kind === "user" &&
     !isSystemBubble(bubble) &&
+    !isCoveredHandOffNoticeBubble(bubble) &&
     !(hideSessionMessages && isSessionMessageBubble(bubble))
   );
 }
