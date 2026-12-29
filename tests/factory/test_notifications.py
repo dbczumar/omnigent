@@ -273,9 +273,19 @@ class _Board:
     def agent(project: Project, session_id: str) -> FactoryCaller:
         return FactoryCaller(OWNER, project, LEVEL_MANAGE, session_id)
 
-    def comment(self, project: Project, ticket: str, text: str, by: str | None = None) -> Any:
+    def comment(
+        self,
+        project: Project,
+        ticket: str,
+        text: str,
+        by: str | None = None,
+        *,
+        audience: str | None = None,
+    ) -> Any:
         caller = self.agent(project, by) if by else self.person(project)
-        return tickets.comment_on_ticket(self.factory, caller, ticket, text=text)["comment"]
+        return tickets.comment_on_ticket(
+            self.factory, caller, ticket, text=text, audience=audience
+        )["comment"]
 
     def states(self, project: Project, ticket: str, kind: str = "comment") -> list[int]:
         events = self.factory.tickets.list_events(project.id, ticket, limit=100).items
@@ -2161,6 +2171,28 @@ async def test_indented_list_mentions_reach_the_named_role(board: _Board) -> Non
 
     assert board.sent.to()[0] == reviewer.active_session_id
     assert MENTIONED in board.sent.turns[0].text
+
+
+@pytest.mark.asyncio
+async def test_a_person_note_for_agents_still_wakes_the_router_it_mentions(board: _Board) -> None:
+    """A Wake comment written for agents still reaches the router, and sets no latest update."""
+    project = board.project()
+    lead = board.lead(project)
+    ticket = board.ticket(project)
+    before = board.factory.tickets.get_ticket(project.id, ticket).latest_update
+    board.comment(
+        project,
+        ticket,
+        "@Lead\nWake from the board: this ticket has had no one on it for 2h. "
+        "Please find out why and get it moving.",
+        audience="agents",
+    )
+
+    await board.worker.run_pass()
+
+    assert board.sent.to() == [lead]
+    assert MENTIONED in board.sent.turns[0].text
+    assert board.factory.tickets.get_ticket(project.id, ticket).latest_update == before
 
 
 @pytest.mark.asyncio

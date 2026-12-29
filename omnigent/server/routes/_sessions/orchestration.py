@@ -332,6 +332,7 @@ from omnigent.server.routes._sessions.common import (  # noqa: F401
     _session_last_applied_intake,
     _session_last_running_intake,
     _session_mcp_startup_cache,
+    _session_recovery_turn_ends,
     _session_response_opener_cache,
     _session_sandbox_status_cache,
     _session_status_cache,
@@ -12898,6 +12899,7 @@ def _relinquish_session_live_state(session_id: str) -> None:
     _session_last_running_intake.pop(session_id, None)
     _session_error_label_intake.pop(session_id, None)
     _session_turn_end_notifications.pop(session_id, None)
+    _session_recovery_turn_ends.pop(session_id, None)
     _session_active_response_cache.pop(session_id, None)
     _session_response_opener_cache.pop(session_id, None)
     _session_forwarded_input_ids.pop(session_id, None)

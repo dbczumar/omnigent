@@ -5,15 +5,16 @@ import type { TicketEvent, TicketLabel } from "@/lib/factoryApi";
 import { ASSIGNEE_LABEL, NEEDS_HUMAN_LABEL, labelText } from "./factoryTicketLabels";
 
 /**
- * A note an agent session wrote for other agents; the timeline folds each run of them. A
- * comment that asks a question stays in view, whoever it's written for.
+ * A note written for other agents, by a session or by a person aimed at the agents; the
+ * timeline folds each run of them. A comment that asks or answers a question stays in view,
+ * whoever it's written for.
  */
 export function isAgentNote(event: TicketEvent): boolean {
   return (
-    event.session_id !== null &&
-    (event.kind === "comment" || event.kind === "execution") &&
+    (event.kind === "comment" || (event.kind === "execution" && event.session_id !== null)) &&
     event.payload.audience === "agents" &&
-    event.payload.ask !== true
+    event.payload.ask !== true &&
+    event.payload.cleared_needs_human !== true
   );
 }
 

@@ -107,7 +107,7 @@ _RRULE_DESC = (
 TRIGGER_TEMPLATE_EXAMPLE = (
     '{"source": "pagerduty", "event": "triggered", "scope": "Omnigent", '
     '"scope_operator": "contains", "conditions": [{"field": "urgency", "operator": "is", '
-    '"value": "high"}], "instructions": "Investigate the incident and post what you find."}'
+    '"value": "high"}], "instructions": "Investigate the incident and report what you find."}'
 )
 
 # Mirrors the template forms under New automation, whose prompt the server writes.
@@ -213,7 +213,8 @@ _TRIGGER_TEMPLATE_PROPERTY: dict[str, Any] = {
             "type": "string",
             "description": (
                 "What each started session does with its item, written out in full, e.g. "
-                "'Investigate the incident: ...'."
+                "'Investigate the incident: ...'. Posting to the service, such as a note or "
+                "comment, goes in only when the person asked for it."
             ),
         },
         "link_back": {
@@ -240,13 +241,18 @@ class SysScheduledTaskCreateTool(Tool):
     @classmethod
     def description(cls) -> str:
         """:returns: Human-readable description of the tool."""
+        # Codex drops nested property descriptions, so the no-posting rule lives here too.
         return (
             "Create an automation: a saved prompt that runs an agent session on a "
             "recurring schedule (rrule) or on Omnigent events (trigger_config). "
             "Provide the prompt to send, the agent to run unless it's you, and either an rrule "
             "or a trigger_config; or, to watch an outside service such as PagerDuty, Jira, "
             "GitHub, Linear, Slack, Google Calendar or Gmail, a trigger_template in place of "
-            "all three. The workspace is optional: a connected-host "
+            "all three. A watch's sessions only read and report what they find (a Slack "
+            "watch's reply goes in the message's thread). Put a post to the service in "
+            "instructions, or set link_back true, only when the person asked for a post; "
+            "posts are made as the person. "
+            "The workspace is optional: a connected-host "
             "directory (defaulting to its home), or a repository URL for "
             "managed_sandbox (defaulting to the provider's repository). With "
             "connected_host, optionally pin a host and/or a workspace on it; with no "
