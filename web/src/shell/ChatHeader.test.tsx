@@ -111,6 +111,8 @@ function renderHeader(props: {
   hasAgentInfo?: boolean;
   hasRailContent?: boolean;
   rightPanelOpen?: boolean;
+  rightPanelWaiting?: number;
+  onOpenAgentTasks?: () => void;
   showFilesPanel?: boolean;
   pending?: boolean;
   mobileMenu?: typeof mobileMenu;
@@ -158,7 +160,9 @@ function renderHeader(props: {
             showFilesPanel={props.showFilesPanel ?? false}
             hasRailContent={props.hasRailContent ?? true}
             rightPanelOpen={props.rightPanelOpen ?? false}
+            rightPanelWaiting={props.rightPanelWaiting}
             onToggleRightPanel={() => {}}
+            onOpenAgentTasks={props.onOpenAgentTasks}
             pending={props.pending}
             mobileMenu={props.mobileMenu ?? mobileMenu}
           />
@@ -1588,5 +1592,50 @@ describe("ChatHeader — right panel toggle beside Share", () => {
     expect(share.nextElementSibling).toBe(toggle);
     expect(toggle).toHaveAttribute("data-size", "icon-xs");
     expect(toggle).toHaveClass("hidden", "md:inline-flex");
+  });
+});
+
+describe("ChatHeader — agent chat Tasks on a phone", () => {
+  it("opens Tasks in one tap from a labeled header button with the waiting count", () => {
+    isMobileMock.mockReturnValue(true);
+    const onOpenAgentTasks = vi.fn();
+    renderHeader({
+      sidebarOpen: false,
+      conversationId: "conv_agent",
+      rightPanelWaiting: 3,
+      onOpenAgentTasks,
+    });
+    const tasks = screen.getByRole("button", { name: "Tasks, 3 waiting on you" });
+    expect(tasks).toHaveTextContent("Tasks");
+    expect(screen.getByTestId("mobile-agent-tasks-waiting")).toHaveTextContent("3");
+    fireEvent.click(tasks);
+    expect(onOpenAgentTasks).toHaveBeenCalledTimes(1);
+  });
+
+  it("drops the count when nothing is waiting", () => {
+    isMobileMock.mockReturnValue(true);
+    renderHeader({
+      sidebarOpen: false,
+      conversationId: "conv_agent",
+      rightPanelWaiting: 0,
+      onOpenAgentTasks: () => {},
+    });
+    expect(screen.getByRole("button", { name: "Tasks" })).toBeInTheDocument();
+    expect(screen.queryByTestId("mobile-agent-tasks-waiting")).toBeNull();
+  });
+
+  it.each([
+    { label: "on desktop", mobile: false, onOpenAgentTasks: () => {}, pending: false },
+    { label: "outside agent chats", mobile: true, onOpenAgentTasks: undefined, pending: false },
+    {
+      label: "while the session is pending",
+      mobile: true,
+      onOpenAgentTasks: () => {},
+      pending: true,
+    },
+  ])("is absent $label", ({ mobile, onOpenAgentTasks, pending }) => {
+    isMobileMock.mockReturnValue(mobile);
+    renderHeader({ sidebarOpen: true, conversationId: "conv_agent", onOpenAgentTasks, pending });
+    expect(screen.queryByTestId("mobile-agent-tasks-button")).toBeNull();
   });
 });

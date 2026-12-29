@@ -206,21 +206,21 @@ describe("GlobalTasksPage", () => {
     });
     // Under the In progress heading the rows don't repeat it.
     const open = await screen.findByTestId("global-task-t-open");
-    expect(within(open).queryByTestId("global-task-state-t-open")).toBeNull();
+    expect(within(open).queryByTestId("task-row-state-t-open")).toBeNull();
     expect(open).not.toHaveTextContent("To do");
     // Grouped by project, the heading no longer names the state, so each row does.
     const user = userEvent.setup();
     await user.click(screen.getByTestId("global-tasks-display"));
     await user.click(await screen.findByRole("menuitemradio", { name: "Project" }));
-    expect(screen.getByTestId("global-task-state-t-open")).toHaveTextContent("In progress");
+    expect(screen.getByTestId("task-row-state-t-open")).toHaveTextContent("In progress");
     const working = screen.getByTestId("global-task-t-working");
-    expect(within(working).getByTestId("global-task-state-t-working")).toHaveTextContent(
+    expect(within(working).getByTestId("task-row-state-t-working")).toHaveTextContent(
       "In progress",
     );
     expect(working).not.toHaveTextContent("Working");
     const paused = screen.getByTestId("global-task-t-paused");
     expect(paused).toHaveTextContent("Paused · budget");
-    expect(within(paused).queryByTestId("global-task-state-t-paused")).toBeNull();
+    expect(within(paused).queryByTestId("task-row-state-t-paused")).toBeNull();
   });
 
   it("gives every row one phone block: title on two lines, then its agent and date", async () => {
@@ -246,16 +246,13 @@ describe("GlobalTasksPage", () => {
     });
     const dated = await screen.findByTestId("global-task-t-dated");
     // The title wraps to two lines on a phone and keeps one truncated line on desktop.
-    expect(within(dated).getByTestId("global-task-title-t-dated")).toHaveClass(
+    expect(within(dated).getByTestId("task-row-title-t-dated")).toHaveClass(
       "line-clamp-2",
       "md:truncate",
     );
     // A phone drops the fixed-width columns for a meta line inside the text block.
-    expect(within(dated).getByTestId("global-task-columns-t-dated")).toHaveClass(
-      "hidden",
-      "md:flex",
-    );
-    const datedMeta = within(dated).getByTestId("global-task-meta-t-dated");
+    expect(within(dated).getByTestId("task-row-columns-t-dated")).toHaveClass("hidden", "md:flex");
+    const datedMeta = within(dated).getByTestId("task-row-meta-t-dated");
     expect(datedMeta).toHaveClass("md:hidden");
     expect(datedMeta).toHaveTextContent("Launch");
     expect(datedMeta).toHaveTextContent(
@@ -265,7 +262,7 @@ describe("GlobalTasksPage", () => {
       }),
     );
     // Without a target date the row still shows a date: when it last moved.
-    const undatedMeta = screen.getByTestId("global-task-meta-t-undated");
+    const undatedMeta = screen.getByTestId("task-row-meta-t-undated");
     expect(undatedMeta).toHaveTextContent("Omni");
     expect(undatedMeta).toHaveTextContent(
       new Date(Date.UTC(2026, 11, 28, 12)).toLocaleDateString(undefined, {
@@ -274,7 +271,7 @@ describe("GlobalTasksPage", () => {
       }),
     );
     // Desktop's date column stays a target date only.
-    expect(screen.getByTestId("global-task-columns-t-undated")).not.toHaveTextContent(/\d/);
+    expect(screen.getByTestId("task-row-columns-t-undated")).not.toHaveTextContent(/\d/);
   });
 
   it("makes the toolbar's controls full tap targets on a phone", async () => {
@@ -306,11 +303,11 @@ describe("GlobalTasksPage", () => {
   it("shows an agent's own task with no project, and flags a passed target date", async () => {
     renderPage();
     const omni = await screen.findByTestId("global-task-t-omni");
-    const omniColumns = within(omni).getByTestId("global-task-columns-t-omni");
+    const omniColumns = within(omni).getByTestId("task-row-columns-t-omni");
     expect(within(omniColumns).queryByText("Omni")).toBeTruthy();
     expect(within(omni).queryByText("Launch")).toBeNull();
     const late = screen.getByTestId("global-task-t-late");
-    const lateColumns = within(late).getByTestId("global-task-columns-t-late");
+    const lateColumns = within(late).getByTestId("task-row-columns-t-late");
     expect(within(late).getByText("Overdue")).toBeTruthy();
     expect(within(lateColumns).getByText("Reviewer")).toBeTruthy();
     expect(within(lateColumns).getByText("Launch")).toBeTruthy();
@@ -374,7 +371,7 @@ describe("GlobalTasksPage", () => {
     const paused = await screen.findByTestId("global-task-t-paused");
     expect(within(paused).getByText("Paused · budget")).toBeTruthy();
     // The flag sits beside a long title; it stays on one line rather than wrapping.
-    expect(screen.getByTestId("global-task-paused-t-paused")).toHaveClass(
+    expect(screen.getByTestId("task-row-paused-t-paused")).toHaveClass(
       "shrink-0",
       "whitespace-nowrap",
     );
@@ -423,10 +420,7 @@ describe("GlobalTasksPage", () => {
     expect(row).toHaveClass("flex-wrap");
     expect(within(row).getByTestId("answer-t-long")).toHaveClass("shrink-0");
     // The columns wrap as one unit, kept to the right under the other rows'.
-    expect(within(row).getByTestId("global-task-columns-t-long")).toHaveClass(
-      "ml-auto",
-      "shrink-0",
-    );
+    expect(within(row).getByTestId("task-row-columns-t-long")).toHaveClass("ml-auto", "shrink-0");
     // A row with no question keeps truncating its title in place.
     const plain = screen.getByTestId("global-task-t-plain");
     expect(within(plain).getByText("Write the changelog").closest("div.flex-1")).toHaveClass(

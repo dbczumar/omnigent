@@ -81,6 +81,7 @@ import {
   type RefObject,
   createContext,
   type ContextType,
+  type Dispatch,
   memo,
   useCallback,
   useContext,
@@ -91,6 +92,7 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
+  type SetStateAction,
 } from "react";
 import { createPortal } from "react-dom";
 import {
@@ -3262,6 +3264,7 @@ function ConversationList({
   // persisted per-device preference. With the release flag off the sidebar
   // keeps its default layout and ignores any stored choice.
   const groupingUi = isFeatureEnabled(serverInfo, "sidebar_grouping_ui");
+  const [filterMenuState, setFilterMenuState] = useState(FILTER_MENU_CLOSED);
   const {
     view,
     updateView: saveView,
@@ -4010,9 +4013,10 @@ function ConversationList({
     () => (temporarySharedProject ? [temporarySharedProject] : sharedProjects.projects),
     [temporarySharedProject, sharedProjects.projects],
   );
-  // Projects appear in the nav once the viewer has one, owned or shared; a failed load
-  // keeps the section for its Retry.
+  // Projects appear in the nav once the viewer has one, owned or shared, even on a filter
+  // that hides its folders; a failed load keeps the section for its Retry.
   const hasProjects =
+    projects.length > 0 ||
     sections.projectGroups.length > 0 ||
     visibleSharedProjects.length > 0 ||
     sharedProjects.hasNextPage ||
@@ -4816,6 +4820,8 @@ function ConversationList({
       onArchivedChange={onArchivedChange}
       view={groupingUi ? view : null}
       onViewChange={updateView}
+      openState={filterMenuState}
+      onOpenStateChange={setFilterMenuState}
     />
   );
   const sessionsPersistentActions = (withFilter: boolean) =>
@@ -5689,11 +5695,22 @@ function SectionHeader({
 // mutually exclusive slices of one list.
 
 // Mobile has no room for a side flyout, so filter submenus replace the main
-// menu body in place. `open` is the shown submenu's test id, or null for the main list.
+// menu body in place (`paged`). `open` is the open submenu's test id, or null for none.
 interface FilterMenuPages {
   open: string | null;
-  setOpen: (testId: string | null) => void;
+  setOpen: Dispatch<SetStateAction<string | null>>;
+  paged: boolean;
 }
+
+// The list keeps the filter menu's open state, not the menu: the menu's header can change
+// while it's open (with Projects hidden, choosing Others swaps Sessions for Shared), and
+// the remounted menu then reopens where it was instead of closing mid-choice.
+interface FilterMenuOpenState {
+  open: boolean;
+  sub: string | null;
+}
+
+const FILTER_MENU_CLOSED: FilterMenuOpenState = { open: false, sub: null };
 
 const FILTER_MENU_OPTIONS_CLASS =
   "[&_[role=menuitemradio]]:text-ui [&_[role=menuitemcheckbox]]:text-ui";
@@ -5709,22 +5726,48 @@ function FilterMenuSub({
   label: string;
   value?: string;
   testId: string;
-  pages?: FilterMenuPages;
+  pages: FilterMenuPages;
   children: ReactNode;
 }) {
+  // The open state outlives this menu (see FilterMenuOpenState), so two closes Radix sends
+  // a moving menu are ignored: the one as a submenu unmounts (layout cleanups run before
+  // Radix's), and the focus-outside from the reopened menu taking focus on mount.
+  const unmounting = useRef(false);
+  const reopening = useRef(pages.open === testId);
+  useLayoutEffect(() => {
+    unmounting.current = false;
+    const frame = requestAnimationFrame(() => {
+      reopening.current = false;
+    });
+    return () => {
+      unmounting.current = true;
+      cancelAnimationFrame(frame);
+    };
+  }, []);
   const triggerLabel = (
     <span className="flex-1 flex justify-between">
       {label}
       {value && <span className="ml-auto text-muted-foreground">{value}</span>}
     </span>
   );
-  if (!pages) {
+  if (!pages.paged) {
     return (
-      <DropdownMenuSub>
+      <DropdownMenuSub
+        open={pages.open === testId}
+        onOpenChange={(open) => {
+          if (unmounting.current) return;
+          pages.setOpen((shown) => (open ? testId : shown === testId ? null : shown));
+        }}
+      >
         <DropdownMenuSubTrigger className="mobile-touch-target" data-testid={testId}>
           {triggerLabel}
         </DropdownMenuSubTrigger>
-        <DropdownMenuSubContent className={cn("min-w-40", FILTER_MENU_OPTIONS_CLASS)}>
+        <DropdownMenuSubContent
+          className={cn("min-w-40", FILTER_MENU_OPTIONS_CLASS)}
+          onFocusOutside={(event) => {
+            if (reopening.current) event.preventDefault();
+          }}
+        >
           {children}
         </DropdownMenuSubContent>
       </DropdownMenuSub>
@@ -5773,6 +5816,8 @@ const SessionFilterMenu = memo(function SessionFilterMenu({
   onArchivedChange,
   view,
   onViewChange,
+  openState,
+  onOpenStateChange,
 }: {
   owners: SidebarViewChoices["display"];
   archived: boolean;
@@ -5780,13 +5825,22 @@ const SessionFilterMenu = memo(function SessionFilterMenu({
   /** Null while the sidebar_grouping_ui release flag is off: only Owner and archived sessions are offered. */
   view: SidebarViewPreferences | null;
   onViewChange: (patch: Partial<SidebarViewPreferences>) => void;
+  openState: FilterMenuOpenState;
+  onOpenStateChange: Dispatch<SetStateAction<FilterMenuOpenState>>;
 }) {
   const triggerLabel = view === null ? "Filter sessions" : "Group, sort, and filter sessions";
-  const [menuOpen, setMenuOpen] = useState(false);
-  const [openPage, setOpenPage] = useState<string | null>(null);
   const isMobile = useIsMobileViewport();
-  const pages = isMobile ? { open: openPage, setOpen: setOpenPage } : undefined;
-  const tooltip = useMenuGuardedTooltip(menuOpen);
+  const setOpenSub = useCallback(
+    (update: SetStateAction<string | null>) =>
+      onOpenStateChange((state) => ({
+        ...state,
+        sub: typeof update === "function" ? update(state.sub) : update,
+      })),
+    [onOpenStateChange],
+  );
+  const pages: FilterMenuPages = { open: openState.sub, setOpen: setOpenSub, paged: isMobile };
+  const pageShown = isMobile && openState.sub !== null;
+  const tooltip = useMenuGuardedTooltip(openState.open);
   const selectedOwner = owners.find((owner) => owner.selected);
   const ownerOptionsMenu = (
     <FilterMenuSub
@@ -5813,7 +5867,7 @@ const SessionFilterMenu = memo(function SessionFilterMenu({
       </DropdownMenuRadioGroup>
     </FilterMenuSub>
   );
-  const archivedOption = !pages?.open && (
+  const archivedOption = !pageShown && (
     <DropdownMenuItem
       role="menuitemcheckbox"
       aria-checked={archived}
@@ -5845,10 +5899,8 @@ const SessionFilterMenu = memo(function SessionFilterMenu({
   );
   return (
     <DropdownMenu
-      onOpenChange={(open) => {
-        setMenuOpen(open);
-        if (!open) setOpenPage(null);
-      }}
+      open={openState.open}
+      onOpenChange={(open) => onOpenStateChange(open ? { open, sub: null } : FILTER_MENU_CLOSED)}
     >
       <Tooltip disableHoverableContent open={tooltip.open} onOpenChange={tooltip.onOpenChange}>
         <TooltipTrigger asChild>
@@ -5926,7 +5978,7 @@ const SessionFilterMenu = memo(function SessionFilterMenu({
               ))}
             </DropdownMenuRadioGroup>
           </FilterMenuSub>
-          {!pages?.open && <DropdownMenuSeparator />}
+          {!pageShown && <DropdownMenuSeparator />}
           <FilterMenuSub
             label="Property visibility"
             testId="session-property-visibility-menu"

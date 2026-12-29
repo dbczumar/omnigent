@@ -79,10 +79,13 @@ def test_session_header_action_visibility(
     filter_sessions = page.get_by_role("button", name="Filter sessions")
     new_session = page.get_by_test_id("sessions-new-session")
     select_sessions = page.get_by_test_id("toggle-selection-mode")
-    actions_wrapper = select_sessions.locator("..").locator("..")
+    # In this fork the "+" always shows beside the filter, so only Select sits in the
+    # hover-revealed wrapper, ahead of them in tab order.
+    actions_wrapper = select_sessions.locator("..")
 
     expect(filter_sessions).to_be_visible()
     expect(filter_sessions).to_have_css("opacity", "1")
+    expect(new_session).to_have_css("opacity", "1")
     expect(actions_wrapper).to_have_css("opacity", "0")
 
     filter_sessions.hover()
@@ -97,10 +100,10 @@ def test_session_header_action_visibility(
     expect(actions_wrapper).to_have_css("opacity", "0")
     sessions_header.focus()
     page.keyboard.press("Tab")
-    expect(new_session).to_be_focused()
+    expect(select_sessions).to_be_focused()
     expect(actions_wrapper).to_have_css("opacity", "1")
     page.keyboard.press("Tab")
-    expect(select_sessions).to_be_focused()
+    expect(new_session).to_be_focused()
 
     select_sessions.click()
     expect(page.get_by_role("button", name="Exit selection mode")).to_be_visible()

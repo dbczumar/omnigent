@@ -454,7 +454,7 @@ function TaskRow({
         <div className="flex items-start gap-2 md:items-center">
           <span
             className="line-clamp-2 min-w-0 text-sm break-words md:line-clamp-none md:truncate"
-            data-testid={`global-task-title-${task.id}`}
+            data-testid={`task-row-title-${task.id}`}
           >
             {task.title}
           </span>
@@ -462,7 +462,7 @@ function TaskRow({
           {showState && (
             <span
               className="shrink-0 whitespace-nowrap text-xs text-muted-foreground"
-              data-testid={`global-task-state-${task.id}`}
+              data-testid={`task-row-state-${task.id}`}
             >
               {state}
             </span>
@@ -480,7 +480,7 @@ function TaskRow({
         )}
         <div
           className="mt-0.5 flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground md:hidden"
-          data-testid={`global-task-meta-${task.id}`}
+          data-testid={`task-row-meta-${task.id}`}
         >
           {task.agent_id && <AgentMark builtin={task.agent_builtin} />}
           {owner && <span className="truncate">{owner}</span>}
@@ -501,7 +501,7 @@ function TaskRow({
       {task.paused === "budget" && (
         <span
           className="shrink-0 whitespace-nowrap rounded bg-sky-50 px-1.5 py-0.5 text-xs font-semibold text-sky-800 dark:bg-sky-950/40 dark:text-sky-300"
-          data-testid={`global-task-paused-${task.id}`}
+          data-testid={`task-row-paused-${task.id}`}
         >
           {PAUSED_BUDGET_LABEL}
         </span>
@@ -520,7 +520,7 @@ function TaskRow({
           under the other rows' columns. A phone shows them in the meta line instead. */}
       <div
         className="ml-auto hidden shrink-0 items-center gap-3 md:flex"
-        data-testid={`global-task-columns-${task.id}`}
+        data-testid={`task-row-columns-${task.id}`}
       >
         <span className="flex w-56 items-center gap-1.5 truncate text-xs text-muted-foreground">
           {/* A task on an agent's own board belongs to the agent, not a project. */}

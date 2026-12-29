@@ -546,3 +546,25 @@ function cleanupAndRemount() {
   cleanup();
   mount(<TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={vi.fn()} />);
 }
+
+it("shows a question for the viewer as a sentence in the brief and the activity", async () => {
+  const question = `@${VIEWER} Which color should the demo use?`;
+  server.ticket = {
+    ...server.ticket,
+    latest_update: question,
+    ask: { reason: "question", question, responders: [VIEWER] },
+  };
+  server.events = [
+    { ...event(1, question), payload: { text: question, ask: true } },
+    { ...event(2, ""), kind: "ask", payload: { reason: "question", question } },
+  ];
+  mount(<TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={() => undefined} />);
+  await waitFor(() =>
+    expect(screen.getByTestId("task-detail-now")).toHaveTextContent(
+      /^Now: Which color should the demo use\?/,
+    ),
+  );
+  const asked = await screen.findAllByText("Which color should the demo use?");
+  expect(asked.length).toBeGreaterThan(0);
+  expect(document.body).not.toHaveTextContent(`@${VIEWER}`);
+});

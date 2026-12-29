@@ -1,5 +1,5 @@
 // Most tests exercise the sidebar with every nav row shown and every section open. The
-// shipped defaults hide New session and Workflows under More and collapse Sessions; tests
+// shipped defaults hide New session, Workflows and Usage under More and collapse Sessions; tests
 // of those defaults call `restoreShippedSidebarDefaults` first. Literal keys, so this
 // helper loads no app modules.
 const HIDDEN_NAV_ITEMS_KEY = "omnigent:sidebar-hidden-nav-items";

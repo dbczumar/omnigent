@@ -25,6 +25,9 @@ from tests._helpers.session import post_session_bundle
 from tests.e2e_ui.conftest import _BUILD_OUTPUT, _REPO_ROOT, _build_hello_world_bundle
 
 _DESKTOP = pytest.mark.browser_context_args(viewport={"width": 1400, "height": 900})
+_PHONE = pytest.mark.browser_context_args(
+    viewport={"width": 390, "height": 844}, has_touch=True, is_mobile=True
+)
 #: The label T-5's agent threads carry; its value is the agent (and its board's) id.
 _AGENT_THREAD_LABEL = "omni_agent_thread"
 
@@ -55,12 +58,11 @@ def _post(base_url: str, path: str, body: dict[str, object]) -> dict[str, object
     return resp.json()
 
 
-@_DESKTOP
-@pytest.mark.timeout(300)
-def test_agent_chat_opens_on_tasks_and_answers_an_ask_in_place(
-    page: Page, board_server: tuple[str, str]
-) -> None:
-    base_url, db_uri = board_server
+def _agent_thread_with_ask(base_url: str, db_uri: str, question: str) -> tuple[str, str, str]:
+    """An agent thread whose board has an open ticket and one asking the viewer *question*.
+
+    Returns the session id, the board id and the asked ticket's id.
+    """
     suffix = uuid.uuid4().hex[:6]
     board = str(
         _post(
@@ -75,7 +77,6 @@ def test_agent_chat_opens_on_tasks_and_answers_an_ask_in_place(
     _post(base_url, f"/v1/projects/{board}/tickets", {"title": "Timer wake-ups are never lost"})
     asked = _post(base_url, f"/v1/projects/{board}/tickets", {"title": "Ship the export fix"})
     me = str(asked["requested_by"])
-    question = "OK to merge the export fix?"
     SqlAlchemyProjectTicketStore(db_uri).edit_ticket(
         board,
         str(asked["id"]),
@@ -96,6 +97,17 @@ def test_agent_chat_opens_on_tasks_and_answers_an_ask_in_place(
         json={"project_id": board, "labels": {_AGENT_THREAD_LABEL: board}},
         timeout=20.0,
     ).raise_for_status()
+    return session_id, board, str(asked["id"])
+
+
+@_DESKTOP
+@pytest.mark.timeout(300)
+def test_agent_chat_opens_on_tasks_and_answers_an_ask_in_place(
+    page: Page, board_server: tuple[str, str]
+) -> None:
+    base_url, db_uri = board_server
+    question = "OK to merge the export fix?"
+    session_id, board, asked_id = _agent_thread_with_ask(base_url, db_uri, question)
 
     page.goto(f"{base_url}/c/{session_id}")
     tasks_tab = page.get_by_role("tab", name="Tasks 1 waiting on you")
@@ -118,8 +130,48 @@ def test_agent_chat_opens_on_tasks_and_answers_an_ask_in_place(
     expect(waiting).to_be_hidden(timeout=30_000)
     expect(page.get_by_role("tab", name="Tasks", exact=True)).to_be_visible()
     events = httpx.get(
-        f"{base_url}/v1/projects/{board}/tickets/{asked['id']}/events", timeout=20.0
+        f"{base_url}/v1/projects/{board}/tickets/{asked_id}/events", timeout=20.0
     ).json()["data"]
     assert any(
         e["kind"] == "comment" and e["payload"].get("text") == "Yes, merge it." for e in events
     )
+
+
+@_PHONE
+@pytest.mark.timeout(300)
+def test_phone_agent_chat_opens_tasks_from_the_header_in_one_tap(
+    page: Page, board_server: tuple[str, str]
+) -> None:
+    base_url, db_uri = board_server
+    question = "OK to ship the phone fix?"
+    session_id, _board, _asked_id = _agent_thread_with_ask(base_url, db_uri, question)
+
+    page.goto(f"{base_url}/c/{session_id}")
+    tasks = page.get_by_role("button", name="Tasks, 1 waiting on you")
+    expect(tasks).to_be_visible(timeout=60_000)
+    if shots := os.environ.get("AGENT_TASKS_SCREENSHOT_DIR"):
+        page.screenshot(path=str(Path(shots) / "agent-tasks-phone-header.png"))
+
+    tasks.tap()
+    sheet = page.get_by_test_id("tasks-panel-drawer")
+    expect(sheet).to_have_attribute("data-state", "open")
+    expect(sheet.get_by_test_id("agent-tasks-waiting").get_by_text(question)).to_be_visible()
+    expect(
+        sheet.get_by_test_id("agent-tasks-open").get_by_text("Timer wake-ups are never lost")
+    ).to_be_visible()
+    # Full screen once the slide-in transition settles.
+    page.wait_for_function(
+        """() => {
+          const r = document.querySelector('[data-testid="tasks-panel-drawer"]')
+            .getBoundingClientRect();
+          return Math.abs(r.left) < 1 && Math.abs(r.width - innerWidth) < 1
+            && Math.abs(r.height - innerHeight) < 1;
+        }"""
+    )
+    if shots:
+        page.screenshot(path=str(Path(shots) / "agent-tasks-phone-sheet.png"))
+
+    sheet.get_by_role("button", name="Close", exact=True).tap()
+    # The sheet slides off-screen and goes inert rather than unmounting.
+    expect(sheet).to_have_attribute("data-state", "closed")
+    expect(tasks).to_be_visible()

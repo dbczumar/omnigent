@@ -3059,9 +3059,21 @@ def create_scheduled_tasks_router(
         assert permission_store is not None
         project: Project | None = None
         if project_id is not None:
-            project = await asyncio.to_thread(
-                readable_automation_project, request, project_id, owner
-            )
+
+            def listed_project(listed_id: str) -> Project | None:
+                # An agent's project has no Lead until Factory runs there, so a fresh
+                # agent would fail the project read; its own access decides instead.
+                factory = getattr(request.app.state, "factory", None)
+                agent = omni_agent_automations.read_agent_project(factory, listed_id, owner=owner)
+                if (
+                    agent is not None
+                    and factory.enabled_for(agent.user_id)
+                    and omni_agent_automations.agent_level(factory, agent, owner) is not None
+                ):
+                    return agent
+                return readable_automation_project(request, listed_id, owner)
+
+            project = await asyncio.to_thread(listed_project, project_id)
             if project is None:
                 raise OmnigentError("Project not found", code=ErrorCode.NOT_FOUND)
         agent_page = None

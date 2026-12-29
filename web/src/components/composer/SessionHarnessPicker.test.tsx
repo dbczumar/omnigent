@@ -33,6 +33,13 @@ vi.mock("@/lib/harnessSwitch", async (importOriginal) => ({
   switchSessionHarness: vi.fn(),
 }));
 
+// A phone's menu opens pages in place of flyouts; the viewport is the browser's to report.
+const viewport = vi.hoisted(() => ({ mobile: false }));
+vi.mock("@/hooks/useIsMobileViewport", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  useIsMobileViewport: () => viewport.mobile,
+}));
+
 // Records each render of the ⌘K settings, so a picker without a source can prove it never mounts them.
 const settingsRenders = vi.hoisted(() => ({ count: 0 }));
 vi.mock("./composerSectionSettings", async (importOriginal) => {
@@ -61,6 +68,7 @@ afterEach(() => {
   useChatStore.setState(initialState, true);
   usePaletteCommandsStore.setState({ groups: {} });
   settingsRenders.count = 0;
+  viewport.mobile = false;
 });
 
 /** The open session's picker, as ChatPage's composer renders it, with `quick_pick_palette` on. */
@@ -416,6 +424,67 @@ it("the Harness row lists Claude Code, Codex, Pi and Other…, checking the curr
   expect(
     Array.from(other.querySelectorAll('[role="menuitemcheckbox"]')).map((row) => row.textContent),
   ).toEqual(["Goose"]);
+});
+
+it("on a phone, a Harness row under the session row opens the host's harnesses", async () => {
+  viewport.mobile = true;
+  vi.mocked(fetchAgentCatalog).mockResolvedValue(BUILTIN_CATALOG);
+  vi.mocked(switchSessionHarness).mockResolvedValue({
+    sessionId: "active",
+    agentId: "agent_codex",
+    agentName: "codex-native-ui",
+    previousAgentName: "claude-native-ui",
+    harnessLabel: "Codex",
+    previousHarnessLabel: "Claude Code",
+    itemId: "item_1",
+  });
+  useChatStore.setState({
+    conversationId: "active",
+    sessionHarness: "claude-native",
+    llmModel: "opus",
+  });
+  renderDesktopPicker();
+  fireEvent.keyDown(screen.getByTestId("composer-config-gear"), { key: "ArrowDown" });
+  const menu = await screen.findByTestId("composer-agent-menu");
+  const sessionRow = screen.getByTestId("composer-agent-edit");
+  const harnessRow = screen.getByTestId("composer-harness-row");
+  expect(Array.from(menu.querySelectorAll('[role^="menuitem"]'))).toEqual([sessionRow, harnessRow]);
+  expect(harnessRow).toHaveClass("mobile-touch-target");
+  expect(harnessRow).toHaveTextContent("Claude Code");
+
+  fireEvent.click(harnessRow);
+  const page = await screen.findByTestId("composer-harness-menu");
+  await waitFor(() =>
+    expect(screen.getByTestId("composer-harness-codex")).not.toHaveAttribute("data-disabled"),
+  );
+  // Other harnesses list on the page itself; a nested flyout doesn't fit a phone.
+  expect(screen.queryByTestId("composer-harness-other")).toBeNull();
+  expect(
+    Array.from(page.querySelectorAll('[role="menuitemcheckbox"]')).map((row) => [
+      row.textContent,
+      row.getAttribute("aria-checked"),
+    ]),
+  ).toEqual([
+    ["Claude Code", "true"],
+    ["Codex", "false"],
+    ["Pi", "false"],
+    ["Goose", "false"],
+  ]);
+  expect(page).toHaveTextContent("Other");
+
+  fireEvent.click(screen.getByTestId("composer-harness-back"));
+  expect(await screen.findByTestId("composer-harness-row")).toBeInTheDocument();
+  expect(screen.queryByTestId("composer-harness-menu")).toBeNull();
+
+  fireEvent.click(screen.getByTestId("composer-harness-row"));
+  fireEvent.click(await screen.findByTestId("composer-harness-codex"));
+  await waitFor(() => expect(switchSessionHarness).toHaveBeenCalledWith("active", "agent_codex"));
+  await waitFor(() => expect(screen.queryByTestId("composer-agent-menu")).toBeNull());
+
+  // The switch closed the menu itself; the next open starts from the menu's first page.
+  fireEvent.keyDown(screen.getByTestId("composer-config-gear"), { key: "ArrowDown" });
+  expect(await screen.findByTestId("composer-harness-row")).toBeInTheDocument();
+  expect(screen.queryByTestId("composer-harness-menu")).toBeNull();
 });
 
 it("switches the session's harness from the Harness row and closes the menu", async () => {

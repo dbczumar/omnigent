@@ -20,6 +20,7 @@ import { useSession } from "@/hooks/useSession";
 import { useProjects } from "@/hooks/useConversations";
 import { useViewerId } from "@/hooks/useViewerId";
 import { factoryKeys, type FactorySettings } from "@/lib/factoryApi";
+import { OMNI_AGENT_THREAD_LABEL } from "@/lib/omniAgentsApi";
 import { Link } from "@/lib/routing";
 import { ApiError, fetchSessionItemsPage } from "@/lib/sessionsApi";
 import { cn } from "@/lib/utils";
@@ -31,10 +32,13 @@ import {
 import { StageBadge } from "@/projectHome/FactoryStageAppearance";
 import { FoldedTicketMarkdown } from "@/projectHome/FactoryTicketMarkdown";
 import { askAudience } from "@/projectHome/factoryTicketDecision";
+import { personName } from "@/projectHome/factoryTicketLabels";
 import { projectHomePath, projectTicketPanelSearch } from "@/projectHome/projectHomeNavigation";
 import { readFactorySettings, useFactoryFeature } from "@/projectHome/useFactoryProject";
 import { factoryTicketQuery } from "@/projectHome/factoryTicketQuery";
 import { sharedProjectName } from "@/components/blocks/useFenceCardProject";
+import { openTasksTab } from "@/store/sessionTasksActions";
+import { openTask, showTaskDetail } from "@/store/taskFocus";
 
 // A missing timestamp is preferable to scanning an entire conversation for an old card.
 const MAX_RECEIPT_PAGES = 5;
@@ -81,6 +85,8 @@ function useTicketUpdateProject(sessionId: string | null) {
   });
   const projectName = ownName ?? (!shared.isError ? shared.data : null);
   return {
+    // An agent's thread has no Factory project of its own; its tasks are on the agent's board.
+    agentBoardId: (featureOn && session?.labels?.[OMNI_AGENT_THREAD_LABEL]) || null,
     loading:
       featureOn &&
       (sessionLoading ||
@@ -113,7 +119,7 @@ export function TicketUpdatePreview({
   deliveryState?: ReactNode;
   onClick?: MouseEventHandler<HTMLDivElement>;
 }) {
-  const { project, loading } = useTicketUpdateProject(sessionId);
+  const { project, loading, agentBoardId } = useTicketUpdateProject(sessionId);
   const loadingLabel =
     props.message.comment || props.message.review ? "Loading ticket" : "Loading ticket activity";
   if (loading)
@@ -132,6 +138,20 @@ export function TicketUpdatePreview({
         {deliveryState && <div className="flex max-w-full flex-col items-end">{deliveryState}</div>}
       </div>
     );
+  if (!project && agentBoardId && props.message.comment && sessionId) {
+    return (
+      <div data-message-id={messageId} className="group w-full" onClick={onClick}>
+        <AgentTaskCommentLine
+          boardId={agentBoardId}
+          conversationId={sessionId}
+          ticketId={props.message.ticketIds[0]!}
+          author={props.message.comment.author}
+          title={props.message.comment.title}
+        />
+        {deliveryState && <div className="flex max-w-full flex-col items-end">{deliveryState}</div>}
+      </div>
+    );
+  }
   return project ? (
     <div data-message-id={messageId} className="group w-full" onClick={onClick}>
       <TicketUpdateCards {...props} sessionId={sessionId} messageId={messageId} project={project} />
@@ -139,6 +159,56 @@ export function TicketUpdatePreview({
     </div>
   ) : (
     fallback
+  );
+}
+
+/**
+ * A comment on one of the agent's tasks, in the agent's chat: one line naming the task, which
+ * opens it in the Tasks tab. The comment itself is on the task, and the agent still reads the
+ * whole turn.
+ */
+function AgentTaskCommentLine({
+  boardId,
+  conversationId,
+  ticketId,
+  author,
+  title,
+}: {
+  boardId: string;
+  conversationId: string;
+  ticketId: string;
+  author: string;
+  title: string;
+}) {
+  const viewer = useViewerId();
+  const client = useQueryClient();
+  // Only for the task's number; without it the line names the task by title.
+  const ticket = useQuery({
+    ...factoryTicketQuery(client, boardId, ticketId),
+    staleTime: 30_000,
+    retry: false,
+  });
+  const number = ticket.data?.number ?? null;
+  const who = author === viewer ? "You" : personName(author);
+  const name = number != null ? `T-${number}: ${title}` : title;
+  return (
+    <p
+      className="py-1 text-center text-xs text-muted-foreground"
+      data-testid="agent-task-comment-line"
+    >
+      {who} replied on{" "}
+      <button
+        type="button"
+        className="font-medium text-foreground hover:underline"
+        onClick={() => {
+          openTask(conversationId, { projectId: boardId, ticketId, number, title });
+          showTaskDetail(conversationId);
+          openTasksTab(conversationId);
+        }}
+      >
+        {name}
+      </button>
+    </p>
   );
 }
 

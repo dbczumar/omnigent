@@ -29,7 +29,7 @@ import { useViewerId } from "@/hooks/useViewerId";
 import { projectHomePath } from "@/projectHome/projectHomeNavigation";
 import { AnswerInPlace } from "@/pages/globalTasks/AnswerInPlace";
 import { compareTasks } from "@/pages/globalTasks/taskGrouping";
-import { personName } from "@/projectHome/factoryTicketLabels";
+import { personName, questionForViewer } from "@/projectHome/factoryTicketLabels";
 import {
   hideTaskDetail,
   openTask as focusTask,
@@ -310,6 +310,7 @@ function AgentTaskList({
                 key={task.id}
                 task={task}
                 requester={requesterOf(task)}
+                viewerId={viewerId}
                 onOpen={openTask}
               />
             ))}
@@ -347,6 +348,7 @@ function AgentTaskList({
               task={task}
               cost={costOf(task)}
               requester={requesterOf(task)}
+              viewerId={viewerId}
               onOpen={openTask}
             />
           ))}
@@ -359,6 +361,7 @@ function AgentTaskList({
                   task={task}
                   cost={costOf(task)}
                   requester={requesterOf(task)}
+                  viewerId={viewerId}
                   onOpen={openTask}
                 />
               ))}
@@ -382,11 +385,13 @@ function SectionHeading({ title, count }: { title: string; count: string }) {
 function WaitingCard({
   task,
   requester,
+  viewerId,
   onOpen,
 }: {
   task: GlobalTask;
   /** Who asked for the task, shown under All. */
   requester: string | null;
+  viewerId: string | null;
   onOpen: (task: GlobalTask) => void;
 }) {
   const target = formatTarget(task.target_date);
@@ -406,7 +411,7 @@ function WaitingCard({
     >
       <div className="flex items-start gap-2 text-sm font-semibold">
         <span className="min-w-0 flex-1">
-          {asked.ask?.question ?? asked.needs_human ?? task.title}
+          {questionForViewer(asked.ask?.question ?? asked.needs_human ?? task.title, viewerId)}
         </span>
         <UrgentMark priority={task.priority} />
       </div>
@@ -436,12 +441,14 @@ function TaskItem({
   task,
   cost,
   requester,
+  viewerId,
   onOpen,
 }: {
   task: GlobalTask;
   cost: TaskCost | null;
   /** Who asked for the task, shown under All. */
   requester: string | null;
+  viewerId: string | null;
   onOpen: (task: GlobalTask) => void;
 }) {
   const target = formatTarget(task.target_date);
@@ -461,7 +468,9 @@ function TaskItem({
         <UrgentMark priority={task.priority} />
       </div>
       {task.latest_update && (
-        <div className="truncate text-xs text-muted-foreground">{task.latest_update}</div>
+        <div className="truncate text-xs text-muted-foreground">
+          {questionForViewer(task.latest_update, viewerId, { address: task.ask != null })}
+        </div>
       )}
       <div className="mt-1 flex items-center gap-2 text-xs">
         <StateChip task={task} />

@@ -222,8 +222,9 @@ def test_claude_sdk_model_unavailable_card_shows_recovery_hint_live_and_after_re
             page: Page = request.getfixturevalue("page")
             page.goto(f"{live_server}/c/{session_id}")
             _type_and_submit(page, f"/model {_UNAVAILABLE_MODEL}")
+            # This fork's trigger names a full Claude model id by its family.
             expect(page.get_by_test_id("composer-agent-model-value")).to_have_text(
-                _UNAVAILABLE_MODEL, timeout=15_000
+                "Opus", timeout=15_000
             )
             page.wait_for_timeout(1_500)
 

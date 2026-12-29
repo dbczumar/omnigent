@@ -321,3 +321,21 @@ async def test_agent_managers_see_and_manage_every_automation_aimed_at_it(
     assert deleted.status_code == 200, deleted.text
     gone = await client.get(f"/v1/scheduled-tasks/{task_id}", headers=AS_BOB)
     assert gone.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_a_fresh_agent_lists_no_automations_for_its_owner(client: httpx.AsyncClient) -> None:
+    created = await client.post("/v1/omni-agents", json={"name": "Fresh"}, headers=AS_ALICE)
+    assert created.status_code in (200, 201), created.text
+    agent_id = created.json()["id"]
+
+    listed = await client.get(
+        "/v1/scheduled-tasks/shared", params={"project_id": agent_id}, headers=AS_ALICE
+    )
+    assert listed.status_code == 200, listed.text
+    assert listed.json() == {"scheduled_tasks": [], "next_cursor": None}
+    # Someone the agent isn't shared with still can't tell it exists.
+    hidden = await client.get(
+        "/v1/scheduled-tasks/shared", params={"project_id": agent_id}, headers=AS_BOB
+    )
+    assert hidden.status_code == 404, hidden.text
