@@ -343,7 +343,7 @@ function reloadTopLevelPage(): void {
 }
 
 /**
- * Centered destructive pill for `error` blocks: a truncated headline row over
+ * Centered destructive pill for `error` blocks: a wrapping headline row over
  * a dashed rule; the whole pill toggles the expanded message body.
  *
  * When the runner classified the failure it passes `title` / `cause` /
@@ -606,8 +606,8 @@ export function ErrorBanner({
                 data-testid="error-headline"
                 title={headline}
                 className={cn(
-                  // On a phone the full message wraps rather than truncating beside Dismiss.
-                  "min-w-0 truncate whitespace-nowrap leading-6 max-md:overflow-visible max-md:whitespace-normal max-md:break-words max-md:[text-overflow:clip]",
+                  // The headline is the failure's one sentence: wrap it so it reads without expanding.
+                  "min-w-0 whitespace-normal break-words leading-6",
                   neutral ? "text-foreground" : "text-destructive",
                 )}
               >
