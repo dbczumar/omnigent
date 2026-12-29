@@ -891,13 +891,44 @@ describe("AgentSettingsPage skills", () => {
     await waitFor(() =>
       expect(api.updateOmniAgentSkill).toHaveBeenCalledWith("a1", "review-migrations", {
         description: "Checks lock times.",
-        instructions: "Read the migration. Check the lock time.",
       }),
     );
-    // Only the description and instructions go out, so the skill's files stay as they are.
+    // Only the changed field goes out, so newer instructions and the files stay as saved.
     expect(api.updateOmniAgentSkill.mock.calls[0][2]).not.toHaveProperty("files");
     await waitFor(() => expect(api.listOmniAgentSkills).toHaveBeenCalledTimes(2));
   });
+
+  it("says so when a skill deleted during the edit was saved again", async () => {
+    api.getOmniAgent.mockResolvedValue(agent());
+    api.listOmniAgentSkills.mockResolvedValue([skill()]);
+    api.getOmniAgentSkill.mockResolvedValue(skillDetail());
+    api.updateOmniAgentSkill.mockResolvedValue({ ...skill(), status: "created" });
+    renderPage();
+
+    const row = await screen.findByTestId("agent-settings-skill-review-migrations");
+    fireEvent.click(within(row).getByRole("button", { name: "Edit" }));
+    fireEvent.change(await screen.findByLabelText("Description of review-migrations"), {
+      target: { value: "Checks lock times." },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save skill" }));
+
+    expect(await within(row).findByRole("alert")).toHaveTextContent(
+      "had been deleted while you edited it",
+    );
+  });
+
+  it("lets a person leave the edit form when the skill can't be loaded", async () => {
+    api.getOmniAgent.mockResolvedValue(agent());
+    api.listOmniAgentSkills.mockResolvedValue([skill()]);
+    api.getOmniAgentSkill.mockRejectedValue(new Error("Skill not found"));
+    renderPage();
+
+    const row = await screen.findByTestId("agent-settings-skill-review-migrations");
+    fireEvent.click(within(row).getByRole("button", { name: "Edit" }));
+    expect(await within(row).findByText("Couldn't load this skill.", {}, { timeout: 10_000 }));
+    fireEvent.click(within(row).getByRole("button", { name: "Cancel" }));
+    expect(within(row).getByRole("button", { name: "Edit" })).toBeVisible();
+  }, 20_000);
 
   it("deletes a skill after confirming, then shows the empty state", async () => {
     api.getOmniAgent.mockResolvedValue(agent());

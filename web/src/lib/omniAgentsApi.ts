@@ -597,14 +597,14 @@ export async function getOmniAgentSkill(
 }
 
 /**
- * Change a skill's description and instructions (owner and Managers). Files are left
- * out, so the server keeps them as they are.
+ * Change a skill's description or instructions (owner and Managers). Fields left out,
+ * files included, keep their saved values.
  */
 export async function updateOmniAgentSkill(
   agentId: string,
   name: string,
-  change: { description: string; instructions: string },
-): Promise<OmniAgentSkill> {
+  change: { description?: string; instructions?: string },
+): Promise<OmniAgentSkill & { status: "created" | "updated" }> {
   return json(
     await authenticatedFetch(
       `${BASE}/${encodeURIComponent(agentId)}/skills/${encodeURIComponent(name)}`,

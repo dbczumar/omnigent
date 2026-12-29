@@ -945,6 +945,8 @@ function SkillItem({
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
       setMode("view");
+      // The agent may have deleted it already; a fresh list drops the stale row.
+      void queryClient.invalidateQueries({ queryKey: omniAgentSkillsQueryKey(agentId) });
     } finally {
       setDeleting(false);
     }
@@ -972,7 +974,14 @@ function SkillItem({
         )}
       </div>
       {mode === "edit" && (
-        <SkillEditForm agentId={agentId} name={skill.name} onDone={() => setMode("view")} />
+        <SkillEditForm
+          agentId={agentId}
+          name={skill.name}
+          onDone={(notice) => {
+            setMode("view");
+            setError(notice ?? null);
+          }}
+        />
       )}
       {mode === "confirm-delete" && (
         <div className="flex flex-wrap items-center gap-2">
@@ -1002,7 +1011,7 @@ function SkillEditForm({
 }: {
   agentId: string;
   name: string;
-  onDone: () => void;
+  onDone: (notice?: string) => void;
 }) {
   const detail = useQuery({
     queryKey: [...omniAgentSkillsQueryKey(agentId), name],
@@ -1010,13 +1019,23 @@ function SkillEditForm({
     retry: retryTransientErrors,
   });
   if (detail.isError) {
-    return <p className="text-sm text-destructive">Couldn't load this skill.</p>;
+    return (
+      <div className="flex flex-wrap items-center gap-2">
+        <p className="text-sm text-destructive">Couldn't load this skill.</p>
+        <Button size="sm" variant="ghost" onClick={() => onDone()}>
+          Cancel
+        </Button>
+      </div>
+    );
   }
   if (!detail.data) return <p className="text-sm text-muted-foreground">Loading…</p>;
   return <SkillFields agentId={agentId} saved={detail.data} onDone={onDone} />;
 }
 
-/** Only the description and instructions are sent, so the skill's files stay as they are. */
+/**
+ * Only the fields that changed are sent, so the skill's files, and anything the agent
+ * saved while the form was open, stay as they are.
+ */
 function SkillFields({
   agentId,
   saved,
@@ -1024,7 +1043,7 @@ function SkillFields({
 }: {
   agentId: string;
   saved: OmniAgentSkillDetail;
-  onDone: () => void;
+  onDone: (notice?: string) => void;
 }) {
   const queryClient = useQueryClient();
   const [description, setDescription] = useState(saved.description);
@@ -1039,12 +1058,19 @@ function SkillFields({
     setSaving(true);
     setError(null);
     try {
-      await updateOmniAgentSkill(agentId, saved.name, {
-        description: description.trim(),
-        instructions: instructions.trim(),
-      });
+      const change: { description?: string; instructions?: string } = {};
+      if (description.trim() !== saved.description.trim()) change.description = description.trim();
+      if (instructions.trim() !== saved.instructions.trim()) {
+        change.instructions = instructions.trim();
+      }
+      const result = await updateOmniAgentSkill(agentId, saved.name, change);
       await queryClient.invalidateQueries({ queryKey: omniAgentSkillsQueryKey(agentId) });
-      onDone();
+      // A save is an upsert, so a skill deleted while the form was open comes back.
+      onDone(
+        result.status === "created"
+          ? `${saved.name} had been deleted while you edited it, so it was saved again.`
+          : undefined,
+      );
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -1086,7 +1112,7 @@ function SkillFields({
         >
           Save skill
         </Button>
-        <Button type="button" size="sm" variant="ghost" disabled={saving} onClick={onDone}>
+        <Button type="button" size="sm" variant="ghost" disabled={saving} onClick={() => onDone()}>
           Cancel
         </Button>
       </div>
