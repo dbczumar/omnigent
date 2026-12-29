@@ -868,10 +868,13 @@ def register_agent_routes(
             )
 
         if method == "tools/list":
+            conv = await asyncio.to_thread(conversation_store.get_conversation, session_id)
             response = await _handle_mcp_tools_list(
                 rpc_id,
                 session_id,
                 runner_router,
+                conversation=conv,
+                request=request,
             )
             registry = getattr(request.app.state, "mcp_registry", None)
             if registry is not None and not params.get("_omnigent_skip_registry"):
@@ -883,7 +886,6 @@ def register_agent_routes(
                 data = json.loads(bytes(response.body))
                 if "error" in data:
                     return response
-                conv = await asyncio.to_thread(conversation_store.get_conversation, session_id)
                 if conv is not None and not conv.archived:
                     spec = await asyncio.to_thread(_load_agent_spec_for_session, conv, agent_store)
                     if spec is not None and any(

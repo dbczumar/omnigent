@@ -14173,10 +14173,68 @@ def _mcp_input_required_response(
     return Response(content=body, media_type="application/json")
 
 
+# Covers the runner tunnel's longest reconnect backoff after a server restart.
+_MCP_RUNNER_RECONNECT_GRACE_S = 30.0
+
+# Agents repeat tool errors in their replies, so this stays in plain words.
+MCP_RUNNER_UNREACHABLE_MESSAGE = (
+    "This session's computer isn't connected to the app right now, so the tool "
+    "didn't run. It usually reconnects within a minute; try again shortly."
+)
+
+
+async def _runner_client_for_mcp(
+    session_id: str,
+    runner_router: RunnerRouter | None,
+    *,
+    conversation: Conversation | None,
+    request: Request | None,
+) -> httpx.AsyncClient | None:
+    """
+    Resolve the runner for an MCP proxy call, waiting out a tunnel reconnect.
+
+    The runner itself sends these calls, so it is alive; a miss means its
+    tunnel hasn't re-registered yet, e.g. just after a server restart while
+    the harness keeps working. Failing then would drop the agent's progress
+    updates, so wait briefly for the bound runner, ending early if the host
+    reports it dead.
+
+    :param session_id: Session whose runner to resolve, e.g. ``"conv_abc123"``.
+    :param runner_router: Router for the session's bound runner, or ``None``.
+    :param conversation: The session row, for its bound ``runner_id``.
+    :param request: The proxy request, for the app's tunnel registry.
+    :returns: A runner client, or ``None`` if none connected in time.
+    """
+    from omnigent.runtime import get_runner_client
+
+    client = await _get_runner_client(session_id, runner_router)
+    if client is None:
+        # The in-process runner client (local single-user mode).
+        client = cast("httpx.AsyncClient | None", get_runner_client())
+    runner_id = conversation.runner_id if conversation is not None else None
+    if client is not None or runner_id is None or request is None:
+        return client
+    state = request.app.state
+    tunnel_registry = getattr(state, "tunnel_registry", None)
+    if tunnel_registry is None:
+        return None
+    return await _wait_for_runner_client(
+        session_id,
+        runner_router,
+        tunnel_registry,
+        runner_id=runner_id,
+        timeout_s=_MCP_RUNNER_RECONNECT_GRACE_S,
+        runner_exit_reports=getattr(state, "runner_exit_reports", None),
+    )
+
+
 async def _handle_mcp_tools_list(
     rpc_id: int | str | None,
     session_id: str,
     runner_router: RunnerRouter | None,
+    *,
+    conversation: Conversation | None = None,
+    request: Request | None = None,
 ) -> Response:
     """
     Handle a ``tools/list`` JSON-RPC request for the MCP proxy endpoint.
@@ -14192,17 +14250,16 @@ async def _handle_mcp_tools_list(
         e.g. ``"conv_abc123"``.
     :param runner_router: Router used to get an httpx client pointed
         at the session's runner. ``None`` returns an error.
+    :param conversation: The session row, so a reconnecting runner is awaited.
+    :param request: The proxy request, for the app's tunnel registry.
     :returns: A JSON-RPC 2.0 ``tools/list`` result response, or an
         error response when the runner is unavailable.
     """
-    runner_client = await _get_runner_client(session_id, runner_router)
+    runner_client = await _runner_client_for_mcp(
+        session_id, runner_router, conversation=conversation, request=request
+    )
     if runner_client is None:
-        # Fall back to the in-process runner client (local single-user mode).
-        from omnigent.runtime import get_runner_client
-
-        runner_client = cast("httpx.AsyncClient | None", get_runner_client())
-    if runner_client is None:
-        return _mcp_error_response(rpc_id, -32000, f"No runner bound for session {session_id!r}")
+        return _mcp_error_response(rpc_id, -32000, MCP_RUNNER_UNREACHABLE_MESSAGE)
     _logger.debug(
         "MCP tools/list: delegating to runner execute for session=%r",
         session_id,

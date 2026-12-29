@@ -9,7 +9,7 @@ the validation layer and error handling on the AP server side.
 Uses the shared ``client`` fixture from ``tests/server/conftest.py``
 which wires a real ``RunnerRouter`` with an empty tunnel registry,
 so the endpoint is reachable and runner-dependent methods return the
-"no runner bound" application error.
+plain "computer isn't connected" application error.
 """
 
 from __future__ import annotations
@@ -21,19 +21,22 @@ from unittest.mock import AsyncMock
 
 import httpx
 import pytest
+from fastapi import FastAPI
 
 from omnigent.native.permission_modes import PERMISSION_LAUNCH_ARGS
 from omnigent.runtime import get_conversation_store
 from omnigent.server.auth import LEVEL_OWNER, RESERVED_USER_LOCAL
 from omnigent.server.routes import sessions as sessions_routes
+from omnigent.server.routes._sessions import helpers as helpers_module
 from omnigent.server.routes._sessions.common import (
     _CLAUDE_NATIVE_LAUNCH_PERMISSION_MODE_LABEL_KEY,
     _pending_policy_ask_writes,
 )
+from omnigent.server.routes._sessions.helpers import MCP_RUNNER_UNREACHABLE_MESSAGE
 from omnigent.stores.conversation_store import SCHEDULED_TASK_ORIGIN_LABEL_KEY
 from omnigent.stores.permission_store.sqlalchemy_store import SqlAlchemyPermissionStore
 from tests._helpers.statements import recorded_statements
-from tests.server.helpers import create_test_session
+from tests.server.helpers import create_test_session, register_test_runner
 
 pytestmark = pytest.mark.asyncio
 
@@ -200,7 +203,67 @@ async def test_mcp_tools_list_no_runner_returns_error(
     payload = resp.json()
     assert payload["id"] == 5
     assert payload["error"]["code"] == -32000
-    assert "No runner bound" in payload["error"]["message"]
+    assert payload["error"]["message"] == MCP_RUNNER_UNREACHABLE_MESSAGE
+
+
+async def test_mcp_tools_list_waits_for_a_reconnecting_runner(
+    client: httpx.AsyncClient,
+    app: FastAPI,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    A call from a bound runner whose tunnel is still reconnecting waits for it.
+
+    After a server restart the harness keeps working and its tool calls
+    can reach the server before the runner's tunnel re-registers.
+    """
+    session = await create_test_session(client, name="mcp-list-reconnecting")
+    assert get_conversation_store().set_runner_id(session["id"], "runner_reconnecting")
+    schema = {"type": "function", "name": "tracker__update", "description": "Update."}
+
+    def runner_execute(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == f"/v1/sessions/{session['id']}/mcp/execute"
+        return httpx.Response(200, json={"result": {"schemas": [schema]}})
+
+    # The fake tunnel can't answer requests, so serve the runner's endpoint here.
+    async with httpx.AsyncClient(
+        base_url="http://runner.example.invalid",
+        transport=httpx.MockTransport(runner_execute),
+    ) as runner_client:
+        monkeypatch.setattr(
+            app.state.runner_router, "_client_for_runner", lambda _runner_id: runner_client
+        )
+        call = asyncio.ensure_future(
+            _post_mcp(client, session["id"], _jsonrpc("tools/list", rpc_id=6))
+        )
+        await asyncio.sleep(0.3)
+        assert not call.done(), "the proxy gave up before the runner reconnected"
+        register_test_runner(app, "runner_reconnecting")
+        resp = await asyncio.wait_for(call, timeout=10)
+
+    assert resp.status_code == 200
+    assert resp.json()["result"]["tools"] == [
+        {
+            "name": "tracker__update",
+            "description": "Update.",
+            "inputSchema": {"type": "object", "properties": {}},
+        }
+    ]
+
+
+async def test_mcp_tools_list_says_plainly_when_the_runner_never_returns(
+    client: httpx.AsyncClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """When the bound runner doesn't reconnect, the error stays in plain words."""
+    monkeypatch.setattr(helpers_module, "_MCP_RUNNER_RECONNECT_GRACE_S", 0.05)
+    session = await create_test_session(client, name="mcp-list-gone")
+    assert get_conversation_store().set_runner_id(session["id"], "runner_gone")
+    resp = await _post_mcp(client, session["id"], _jsonrpc("tools/list", rpc_id=7))
+    message = resp.json()["error"]["message"]
+    assert message == MCP_RUNNER_UNREACHABLE_MESSAGE
+    assert "runner" not in message.lower()
+    assert session["id"] not in message
 
 
 # ── Tests: tools/call validation ──────────────────────────
@@ -233,7 +296,7 @@ async def test_mcp_nonexistent_session_returns_error(
     The session lookup (``_require_access``) runs before the JSON-RPC
     dispatch.  Without a permission store the access check is a no-op,
     so the request reaches the JSON-RPC layer.  ``tools/list`` then
-    fails with "No runner bound" because the tunnel registry has no
+    fails with the "computer isn't connected" error because the tunnel registry has no
     binding for the nonexistent session.
     """
     resp = await _post_mcp(
@@ -245,7 +308,7 @@ async def test_mcp_nonexistent_session_returns_error(
     payload = resp.json()
     assert payload["id"] == 10
     assert payload["error"]["code"] == -32000
-    assert "No runner bound" in payload["error"]["message"]
+    assert payload["error"]["message"] == MCP_RUNNER_UNREACHABLE_MESSAGE
 
 
 # ── Tests: Pi's ask-only path ─────────────────────────────
