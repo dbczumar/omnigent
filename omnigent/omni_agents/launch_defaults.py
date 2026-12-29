@@ -213,8 +213,19 @@ def pick_default_model(
         # With every named default out of budget, the harness's own default would
         # be one of them, so the strongest model left runs instead.
         if named or not any(_names_a_default(row) for row in rows if row not in usable):
-            usable = named
+            # A lightweight default such as Haiku gives way to a full model the host
+            # serves with budget left: agents start on the strongest model offered.
+            if not (named and _is_lightweight(max(named, key=_rank)) and _has_full_model(usable)):
+                usable = named
     return strongest_model(usable)
+
+
+def _is_lightweight(row: Mapping[str, Any]) -> bool:
+    return not _rank(row)[0]
+
+
+def _has_full_model(rows: Iterable[Mapping[str, Any]]) -> bool:
+    return any(isinstance(row.get("id"), str) and not _is_lightweight(row) for row in rows)
 
 
 async def _usable_rows(harness: str, model_options: Callable[[str], Any]) -> list[Any]:
