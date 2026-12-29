@@ -17,6 +17,10 @@ export interface OmniAgent {
   /** `"omni"` for the built-in chief of staff, else null. */
   builtin: string | null;
   owner: string | null;
+  /** Whose credentials the agent's work runs as; defaults to the owner, who alone sets it. */
+  identity?: string | null;
+  /** The caller's access: `"owner"`, `"manager"` or `"editor"`. */
+  access?: string;
   icon: "starfish" | null;
   /** Harness the agent's workers run on, when one is set. */
   worker_harness: string | null;
@@ -96,4 +100,37 @@ export async function promoteOmniAgent(agentId: string): Promise<OmniAgent> {
   return json(
     await authenticatedFetch(`${BASE}/${encodeURIComponent(agentId)}/promote`, { method: "POST" }),
   );
+}
+
+export async function getOmniAgent(agentId: string, signal?: AbortSignal): Promise<OmniAgent> {
+  return json(await authenticatedFetch(`${BASE}/${encodeURIComponent(agentId)}`, { signal }));
+}
+
+/** Rename an agent or change its description (owner and Managers). */
+export async function updateOmniAgent(
+  agentId: string,
+  patch: { name?: string; description?: string; instructions?: string },
+): Promise<OmniAgent> {
+  return json(
+    await authenticatedFetch(`${BASE}/${encodeURIComponent(agentId)}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(patch),
+    }),
+  );
+}
+
+/** Archive the caller's Omni thread and restore Omni's defaults. */
+export async function resetOmni(): Promise<OmniAgent> {
+  return json(await authenticatedFetch(`${BASE}/omni/reset`, { method: "POST" }));
+}
+
+/** The agent's Settings page. */
+export function omniAgentSettingsPath(agentId: string): string {
+  return `/agents/${encodeURIComponent(agentId)}`;
+}
+
+/** Whether the caller may change the agent's settings: its owner and Managers. */
+export function canEditOmniAgent(agent: Pick<OmniAgent, "access">): boolean {
+  return agent.access === undefined || agent.access === "owner" || agent.access === "manager";
 }

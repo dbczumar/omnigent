@@ -171,3 +171,52 @@ def test_agent_omni_made_nests_under_it_until_promoted(env: _Env) -> None:
     projects = client.get("/v1/sessions/projects").json()
     flagged = [p for p in projects if p.get("id") == deploys["id"]]
     assert flagged and all(p.get("omni_agent_id") == deploys["id"] for p in flagged)
+
+
+def test_rename_on_settings_page_reaches_chat_header_and_agents_list(env: _Env) -> None:
+    """The Settings page saves through PATCH; the chat header and Agents list read it back.
+
+    The chat header shows the thread's project name from ``/v1/sessions/projects`` and
+    the sidebar's Agents list reads ``/v1/omni-agents``; both must show the new name,
+    and the person's thread must stay the same chat.
+    """
+    client = env.client
+    created = client.post(
+        "/v1/omni-agents", json={"name": "Settings rename e2e", "description": "before"}
+    )
+    assert created.status_code == 200, created.text
+    agent = created.json()
+    thread_id = _start_chat(env, agent["project_id"], {_THREAD_LABEL: agent["id"]})
+    claimed = client.put(
+        f"/v1/omni-agents/{agent['id']}/thread", json={"conversation_id": thread_id}
+    )
+    assert claimed.status_code == 200, claimed.text
+
+    page = client.get(f"/v1/omni-agents/{agent['id']}")
+    assert page.status_code == 200, page.text
+    assert page.json()["access"] == "owner"
+    assert page.json()["identity"] == page.json()["owner"]
+
+    saved = client.patch(
+        f"/v1/omni-agents/{agent['id']}",
+        json={"name": "Settings renamed e2e", "description": "after"},
+    )
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["name"] == "Settings renamed e2e"
+
+    listed = {a["id"]: a for a in client.get("/v1/omni-agents").json()["data"]}
+    assert listed[agent["id"]]["name"] == "Settings renamed e2e"
+    assert listed[agent["id"]]["description"] == "after"
+
+    rows = [
+        p
+        for p in client.get("/v1/sessions/projects").json()
+        if p.get("omni_agent_id") == agent["id"]
+    ]
+    assert [p["name"] for p in rows] == ["Settings renamed e2e"]
+
+    thread = client.get(f"/v1/omni-agents/{agent['id']}/thread")
+    assert thread.json()["conversation_id"] == thread_id
+    session = client.get(f"/v1/sessions/{thread_id}")
+    assert session.status_code == 200, session.text
+    assert session.json().get("project_id") == agent["project_id"]
