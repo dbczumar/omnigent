@@ -1705,16 +1705,19 @@ html[data-electron-mac] .breadcrumb-folder {
 }
 
 /* On a phone a routed page's text would scroll into view around the floating menu button, so
- * its header is a solid 56px bar that also keeps taps off the content beneath, and the page
+ * its header is a solid 48px bar that also keeps taps off the content beneath, and the page
  * clears that instead of the taller session header. The new-chat landing has no PageScroll and
  * keeps its see-through header. */
 [data-page-chrome]:has([data-page-scroll]) {
   @variant max-md {
-    --omnigent-header-height: 56px;
+    --omnigent-header-height: 48px;
+    --omnigent-page-extra-top: 0px; /* The bar's own padding already spaces the title. */
 
     & .chat-header[data-page-header] {
-      height: 56px;
-      padding-block: 6px;
+      /* A solid bar must sit below the native status bar, not tuck into it. */
+      --omnigent-header-top-overlap: 0px;
+      height: 48px;
+      padding-block: 2px;
       pointer-events: auto;
       background: var(--app-shell-bg, var(--background));
     }
