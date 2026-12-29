@@ -2370,6 +2370,23 @@ describe("Sidebar shipped nav defaults", () => {
     );
   });
 
+  it("keeps Usage under More", () => {
+    mockConversations(THREE_TYPE_CONVERSATIONS);
+    renderSidebar(true, "/", undefined, {
+      ...WORKFLOWS_INFO,
+      features: { workflows: true, usage_page: true },
+    });
+
+    expect(within(primaryNav()).queryByTestId("usage-nav")).toBeNull();
+    const menu = openMoreMenu();
+    expect(
+      within(menu)
+        .getAllByRole("menuitem")
+        .map((item) => item.textContent),
+    ).toEqual(["New session", "Workflows", "Usage", "Edit sidebar…"]);
+    expect(within(menu).getByRole("menuitem", { name: "Usage" })).toHaveAttribute("href", "/usage");
+  });
+
   it("puts New session back on top from Edit sidebar, and remembers it", () => {
     mockConversations(THREE_TYPE_CONVERSATIONS);
     const first = renderSidebar(true, "/", undefined, AUTOMATIONS_INFO);

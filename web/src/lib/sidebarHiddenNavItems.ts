@@ -1,6 +1,6 @@
 // Per-device set of the sidebar's promoted nav items (New session, Tasks, ...) the
 // user hid. Item IDs are stored, so an item added later shows until it is hidden.
-// New session and Workflows start hidden (under More); Sessions' "+" starts a session.
+// New session, Workflows and Usage start hidden (under More); Sessions' "+" starts a session.
 
 import { useMemo } from "react";
 import { createStoredPreference } from "./storedChoicePreference";
@@ -8,7 +8,11 @@ import { createStoredPreference } from "./storedChoicePreference";
 export const SIDEBAR_HIDDEN_NAV_ITEMS_STORAGE_KEY = "omnigent:sidebar-hidden-nav-items";
 
 /** Hidden until the device's user shows them again from Edit sidebar. */
-export const DEFAULT_HIDDEN_SIDEBAR_NAV_ITEMS: readonly string[] = ["new-session", "workflows"];
+export const DEFAULT_HIDDEN_SIDEBAR_NAV_ITEMS: readonly string[] = [
+  "new-session",
+  "workflows",
+  "usage",
+];
 
 // Sorted and deduplicated, so equal sets are equal strings.
 function serializeHidden(ids: Iterable<string>): string {
