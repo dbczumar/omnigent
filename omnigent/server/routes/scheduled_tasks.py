@@ -59,7 +59,6 @@ from omnigent.factory.managed_tasks import (
     manager_ownership_policy,
     request_managed_tasks,
 )
-from omnigent.factory.slack_trigger import manager_marker_policy
 from omnigent.inner._subprocess_lifecycle import await_cleanup_task, await_joined
 from omnigent.native.permission_modes import APPROVAL_SKIPPING_PERMISSION_MODES
 from omnigent.omni_agents import automations as omni_agent_automations
@@ -1442,12 +1441,19 @@ def create_scheduled_tasks_router(
         ):
             return False
         agent_project = await asyncio.to_thread(_read_task_agent, request, task)
-        return agent_project is not None and await asyncio.to_thread(
+        if agent_project is None or not await asyncio.to_thread(
             omni_agent_automations.can_manage_agent,
             getattr(request.app.state, "factory", None),
             agent_project,
             caller_id,
-        )
+        ):
+            return False
+        return await asyncio.to_thread(_agent_automation_visible, request, task)
+
+    def _agent_automation_visible(request: Request, task: ScheduledTask) -> bool:
+        """Keep private watchers and restricted workspaces out of an agent's Managers' reach."""
+        with request.app.state.factory_owner_scope(task.user_id):
+            return project_automation_read_allowed(request, task)
 
     async def _acting_owner(request: Request, scheduled_task_id: str) -> str:
         """Who a change to the task acts as: the caller, or for the agent's Manager its owner.
@@ -3002,11 +3008,10 @@ def create_scheduled_tasks_router(
             candidates, next_cursor = await asyncio.to_thread(
                 store.list_for_project, project.id, after=agent_cursor, limit=limit
             )
-            agent_page = {
-                task.id: task
-                for task in candidates
-                if not manager_marker_policy(task.prompt, "private")
-            }
+            visible = await asyncio.to_thread(
+                lambda: [task for task in candidates if _agent_automation_visible(request, task)]
+            )
+            agent_page = {task.id: task for task in visible}
         if agent_page is not None:
             loaded = agent_page
             task_ids = list(loaded)
