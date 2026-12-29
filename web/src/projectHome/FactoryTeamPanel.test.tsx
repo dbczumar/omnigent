@@ -352,7 +352,9 @@ it("follows a listed role session through its states without any request", () =>
     "Harness: Wire Agent. Environment: Unknown. Running in background",
   );
   expect(within(reviewer()).getByText("Running in background")).toHaveClass("sr-only");
-  expect(within(reviewer()).getByTestId("running-dot")).toHaveClass("size-3");
+  // Background work between turns shows the static glyph, not a spinner.
+  expect(within(reviewer()).queryByTestId("running-dot")).toBeNull();
+  expect(within(reviewer()).getByRole("img", { name: "Working in the background" })).toBeVisible();
   act(() => setSession({ status: "failed" }));
   expect(reviewer()).toHaveAccessibleDescription(
     "Harness: Wire Agent. Environment: Unknown. Failed",
