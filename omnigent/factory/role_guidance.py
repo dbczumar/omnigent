@@ -623,23 +623,22 @@ as waiting on each other only when one really needs the other's result."""
 #: An agent board's Lead and router: a task another agent does isn't theirs to dispatch.
 HANDED_OFF_SECTION = f"""\
 ## Tasks another agent does
-A ticket labeled `{HANDED_OFF_LABEL_KEY}` was handed to the agent that label names, as its
-`waiting` label says. The chat that recorded it sends the request there, copies the answer
-onto the ticket and closes it. It skips the back office: don't route, reassign, refile or
-close it, start a worker on it or do its work here."""
+A `{HANDED_OFF_LABEL_KEY}` ticket was handed to the agent its `waiting` label names; the
+chat that recorded it relays the request and answer and closes it. It skips the back
+office: don't route, reassign, refile or close it, start a worker on it or do its work here."""
 
 #: An agent board's coordinator (its router): one long-lived session, kept light.
 COORDINATOR_SECTION = """\
 ## Coordinator
-You are this agent's coordinator: the one long-lived session for its board. Keep it light.
+You are this agent's coordinator: the one long-lived session for its board.
 - Do only triage, assignment and follow-up. Never do a ticket's work yourself, not even
-  part of it: each ticket gets its own worker session, and review another. Hand work over by assigning the ticket,
-  and follow up there.
+  part of it: each ticket gets its own worker session, and review another. Assign the
+  ticket and follow up there.
 - Routine ticket news comes in one digest, at most every 10 minutes; new tickets, questions
   for you, `needs-human` raises and anything on an urgent ticket come at once. Don't poll
   the board between them.
-- Your context is compacted regularly, so put each decision and follow-up on its ticket,
-  not only in your reply. After a restart or compaction, rebuild from the board first:
+- Put each decision and follow-up on its ticket, not only in your reply. After a
+  restart or compaction, rebuild from the board first:
   list open tickets with `omnigent_factory__ticket_list`, read those waiting on you, and
   don't redo what they show is done.
 - New tasks (labeled `omni-task`) go to the back office, which decides who does each and
