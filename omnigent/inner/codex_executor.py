@@ -766,6 +766,20 @@ async def _create_subprocess_exec(
     )
 
 
+#: Machine-managed Unity Gateway Codex config runs ``ug auth-token --browser-login``,
+#: which under a HOME with no login starts an interactive ``databricks auth login``.
+#: ug runs ``DATABRICKS_BEARER_COMMAND`` instead of signing in and fails closed, so an
+#: isolated test runtime sets it to this. Only this exact value reaches Codex: a live
+#: host's real bearer command stays a host secret.
+ISOLATED_RUNTIME_SIGN_IN_MESSAGE = (
+    "isolated test runtime: Databricks sign-in is disabled; "
+    "pass DATABRICKS_BEARER in env to supply a token"
+)
+ISOLATED_RUNTIME_BEARER_COMMAND = (
+    f"sh -c 'echo \"{ISOLATED_RUNTIME_SIGN_IN_MESSAGE}\" >&2; exit 1'"
+)
+
+
 def _clean_codex_env(extra_allow: Iterable[str] = ()) -> dict[str, str]:
     """
     Build a filtered copy of ``os.environ`` for the codex subprocess.
@@ -794,11 +808,6 @@ def _clean_codex_env(extra_allow: Iterable[str] = ()) -> dict[str, str]:
             "PYTHONUTF8",
             "OTEL_RESOURCE_ATTRIBUTES",
             "DATABRICKS_BEARER",  # explicit CI/integration bearer used by auth.command
-            # The command form of the same hatch. Unity Gateway's ``ug auth-token``
-            # runs it and fails closed instead of starting a browser sign-in, which
-            # is how a host with no Databricks login keeps machine-managed Codex
-            # config from opening an interactive ``databricks auth login``.
-            "DATABRICKS_BEARER_COMMAND",
             "DATABRICKS_CODEX_TOKEN",  # env_key in ~/.codex/config.toml's DB provider
             # Service-principal M2M credentials, so a Databricks-gateway
             # ``auth.command`` can mint an OAuth token from the SP on each
@@ -814,6 +823,8 @@ def _clean_codex_env(extra_allow: Iterable[str] = ()) -> dict[str, str]:
         deny_exact=_CODEX_ENV_DENY_EXACT,
         extra_allowed=extra_allow,
     )
+    if os.environ.get("DATABRICKS_BEARER_COMMAND") == ISOLATED_RUNTIME_BEARER_COMMAND:
+        env["DATABRICKS_BEARER_COMMAND"] = ISOLATED_RUNTIME_BEARER_COMMAND
     resource_attributes = [
         attribute
         for attribute in env.get("OTEL_RESOURCE_ATTRIBUTES", "").split(",")

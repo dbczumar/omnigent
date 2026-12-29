@@ -10,11 +10,11 @@ from pathlib import Path
 
 import pytest
 
-from tests._helpers.live_server import (
-    SCRUBBED_RUNTIME_BEARER_COMMAND,
-    SCRUBBED_RUNTIME_SIGN_IN_MESSAGE,
-    isolated_process_env,
+from omnigent.inner.codex_executor import (
+    ISOLATED_RUNTIME_BEARER_COMMAND,
+    ISOLATED_RUNTIME_SIGN_IN_MESSAGE,
 )
+from tests._helpers.live_server import isolated_process_env
 
 _UNITY_GATEWAY_HELPER = Path("/usr/local/bin/ug")
 
@@ -40,7 +40,7 @@ def test_isolated_env_replaces_sign_in_with_a_failing_command(tmp_path: Path) ->
         tmp_path, {}, {"PATH": os.environ["PATH"], "DATABRICKS_BEARER_COMMAND": "real-broker"}
     )
 
-    assert env["DATABRICKS_BEARER_COMMAND"] == SCRUBBED_RUNTIME_BEARER_COMMAND
+    assert env["DATABRICKS_BEARER_COMMAND"] == ISOLATED_RUNTIME_BEARER_COMMAND
     result = subprocess.run(
         shlex.split(env["DATABRICKS_BEARER_COMMAND"]),
         capture_output=True,
@@ -50,7 +50,7 @@ def test_isolated_env_replaces_sign_in_with_a_failing_command(tmp_path: Path) ->
     )
     assert result.returncode != 0
     assert result.stdout == ""
-    assert result.stderr.strip() == SCRUBBED_RUNTIME_SIGN_IN_MESSAGE
+    assert result.stderr.strip() == ISOLATED_RUNTIME_SIGN_IN_MESSAGE
 
 
 def test_isolated_env_keeps_an_explicit_bearer_command(tmp_path: Path) -> None:
@@ -88,6 +88,6 @@ def test_browser_login_helper_fails_fast_without_a_login(tmp_path: Path) -> None
     assert time.monotonic() - started < 30
     assert result.returncode != 0
     assert result.stdout == ""
-    assert SCRUBBED_RUNTIME_SIGN_IN_MESSAGE in result.stderr
+    assert ISOLATED_RUNTIME_SIGN_IN_MESSAGE in result.stderr
     assert len(result.stderr.strip().splitlines()) == 1
     assert _login_processes_under(home) == []
