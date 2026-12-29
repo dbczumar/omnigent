@@ -37,7 +37,9 @@ def test_guidance_calls_a_tasks_children_sub_tasks(guidance: str) -> None:
 def test_a_clear_hand_off_starts_in_the_same_turn_with_its_assumptions() -> None:
     text = " ".join(OMNI_GUIDANCE.split())
     assert "recorded in the same turn, even with details open" in text
-    assert "list those assumptions in `details`" in text
+    assert "say each one in `details` as a plain sentence the person would say" in text
+    # The person reads the task's description, so no bookkeeping label leads a default.
+    assert 'never under a label such as "Default assumed:"' in text
     assert "goes on the task's ticket as its ask once the task is recorded" in text
     assert "Never answer a hand-off with a list of questions in the chat." in text
 

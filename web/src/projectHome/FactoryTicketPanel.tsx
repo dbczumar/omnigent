@@ -515,6 +515,9 @@ function FactoryTicketPanelBody({
   // The Assignee picker already shows who has the ticket, so the labels row leaves it out.
   const targetDate = ticket.labels.find((label) => label.key === TARGET_DATE_LABEL)?.value?.trim();
   const escalationPerson = ticket.escalation?.person;
+  // A task's detail names each person once: rows that would only say "you" again are left out.
+  const isViewerOnTask = (person: string | null | undefined) =>
+    Boolean(agent) && viewerId !== null && person === viewerId;
   // In its agent's chat, a task held by one of the agent's roles, or by no one, is the agent's.
   const assigneeLabel = ticketAssignee(ticket.labels);
   const slack = slackSource(ticket.labels);
@@ -725,7 +728,7 @@ function FactoryTicketPanelBody({
               </dd>
             </div>
           )}
-          {ticket.escalation && escalationPerson && (
+          {ticket.escalation && escalationPerson && !isViewerOnTask(escalationPerson) && (
             <div className="flex min-w-0 items-center gap-2 group-data-[columns=2]/ticket:contents">
               <dt className="text-muted-foreground">Escalates to</dt>
               <dd
@@ -757,16 +760,19 @@ function FactoryTicketPanelBody({
               </dd>
             </div>
           )}
-          <div className="flex w-full min-w-0 items-center gap-2 group-data-[columns=2]/ticket:contents">
-            <FactoryTicketOwner
-              projectId={projectId}
-              ticket={ticket}
-              viewerId={viewerId}
-              canManage={canManageShares(permissionLevel ?? 0) && ownerHandoffsAvailable}
-              write={ownerWrite}
-            />
-          </div>
-          {ticket.requested_by && (
+          {!isViewerOnTask(ticket.owner_id) && (
+            <div className="flex w-full min-w-0 items-center gap-2 group-data-[columns=2]/ticket:contents">
+              <FactoryTicketOwner
+                projectId={projectId}
+                ticket={ticket}
+                viewerId={viewerId}
+                canManage={canManageShares(permissionLevel ?? 0) && ownerHandoffsAvailable}
+                write={ownerWrite}
+              />
+            </div>
+          )}
+          {/* Where it came from is news even when it was the viewer who asked. */}
+          {ticket.requested_by && (!isViewerOnTask(ticket.requested_by) || slack) && (
             <div className="flex min-w-0 items-center gap-2 group-data-[columns=2]/ticket:contents">
               <dt className="text-muted-foreground">Requested by</dt>
               <dd

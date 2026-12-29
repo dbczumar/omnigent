@@ -352,6 +352,61 @@ it("opens the task as its ticket panel, with Omni as its assignee and the actor 
   expect(onBack).toHaveBeenCalledOnce();
 });
 
+it("names each person once, leaving out rows that would only say you again", async () => {
+  server.ticket = {
+    ...server.ticket,
+    requested_by: VIEWER,
+    owner_id: VIEWER,
+    escalation: { person: VIEWER, has_access: true, escalates_to: VIEWER },
+  };
+  const { unmount } = mount(
+    <TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={vi.fn()} />,
+  );
+  const panel = await screen.findByTestId("factory-ticket-panel");
+  expect(await within(panel).findByText("Assignee")).toBeVisible();
+  expect(within(panel).queryByText("Requested by")).toBeNull();
+  expect(within(panel).queryByText("Owner")).toBeNull();
+  expect(within(panel).queryByText("Escalates to")).toBeNull();
+  unmount();
+  // Someone else's name is news, so it stays.
+  server.ticket = {
+    ...server.ticket,
+    requested_by: "grace@example.com",
+    owner_id: "grace@example.com",
+    escalation: { person: "grace@example.com", has_access: true, escalates_to: null },
+  };
+  mount(<TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={vi.fn()} />);
+  const again = await screen.findByTestId("factory-ticket-panel");
+  expect(await within(again).findByText("Requested by")).toBeVisible();
+  expect(within(again).getByText("Owner")).toBeVisible();
+  expect(within(again).getByText("Escalates to")).toBeVisible();
+});
+
+it("says the task in its activity, and shows the agent's notes without a fold", async () => {
+  server.events = [
+    {
+      id: "event-created",
+      position: 1,
+      kind: "created",
+      user_id: VIEWER,
+      session_id: null,
+      payload: {},
+      created_at: FILED_AT,
+    },
+    {
+      ...event(2, "Checked the retry queue."),
+      payload: { text: "Checked the retry queue.", audience: "agents" },
+    },
+  ];
+  server.ticket = { ...server.ticket, last_position: 2 };
+  mount(<TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={vi.fn()} />);
+  const panel = await screen.findByTestId("factory-ticket-panel");
+  expect(await within(panel).findByText("Checked the retry queue.")).toBeVisible();
+  expect(within(panel).getByText(/created the task/)).toBeVisible();
+  expect(panel).not.toHaveTextContent("filed the ticket");
+  expect(panel).not.toHaveTextContent(/agent note/);
+});
+
 it("shows a task tagged in Slack as requested via Slack, linked to its thread", async () => {
   const thread = "https://chat.example.test/archives/C1/p1700000000000100";
   server.ticket = {
