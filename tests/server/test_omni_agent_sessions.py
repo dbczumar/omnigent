@@ -20,6 +20,7 @@ from omnigent.factory.tools import FactoryTools
 from omnigent.omni_agents.guidance import (
     CONFLICT_ORDER,
     DEFAULT_AGENT_PURPOSE,
+    DELIVERABLES_GUIDANCE,
     KEEP_GOING_GUIDANCE,
     OMNI_GUIDANCE,
     ROLE_OMNI_GUIDANCE,
@@ -187,6 +188,7 @@ async def test_a_created_agent_and_its_workers_take_the_clear_next_step(
         ) in text
         assert KEEP_GOING_GUIDANCE in text
         assert SCRATCH_FILES_GUIDANCE in text
+        assert DELIVERABLES_GUIDANCE in text
 
         conversations.set_labels(conv.id, {PROJECT_IDENTITY_LABEL_KEY: "0" * 32})
         role = conversations.get_conversation(conv.id)
@@ -197,6 +199,7 @@ async def test_a_created_agent_and_its_workers_take_the_clear_next_step(
         )
         assert KEEP_GOING_GUIDANCE in role_text
         assert SCRATCH_FILES_GUIDANCE in role_text
+        assert DELIVERABLES_GUIDANCE in role_text
     finally:
         for stop in unregister:
             stop()
