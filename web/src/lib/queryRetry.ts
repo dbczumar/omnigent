@@ -37,6 +37,14 @@ export function isRetryableRequestError(error: unknown): boolean {
 }
 
 /**
+ * A query `retry` that repeats only what a retry can fix, as many times as
+ * TanStack's default: a refusal or bad request fails at once.
+ */
+export function retryTransientErrors(failureCount: number, error: unknown): boolean {
+  return failureCount < 3 && isRetryableRequestError(error);
+}
+
+/**
  * Whether the server refused a request for good: no session, no access, or no
  * such route. A read that hits one stops polling and hides what it showed.
  *

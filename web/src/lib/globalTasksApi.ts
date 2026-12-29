@@ -214,6 +214,8 @@ export async function holdTask(task: GlobalTask): Promise<unknown> {
         add_labels: [{ key: "needs-human", value: task.needs_human ?? "" }],
         comment: "On hold: not approved yet.",
       }),
+      retryRateLimited: true,
+      replaces: `factory-ticket:${task.id}:needs-human`,
     },
   );
   if (!res.ok) throw await apiErrorFromResponse(res);

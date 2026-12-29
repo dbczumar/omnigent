@@ -116,6 +116,7 @@ export async function createOmniAgent(input: {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(input),
+      retryRateLimited: true,
     }),
   );
 }
@@ -138,6 +139,8 @@ export async function claimOmniAgentThread(
       method: "PUT",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ conversation_id: conversationId }),
+      retryRateLimited: true,
+      replaces: `omni-agent:${agentId}:thread`,
     }),
   );
 }
@@ -145,7 +148,10 @@ export async function claimOmniAgentThread(
 /** Move an agent another agent made to the top level of the caller's nav. */
 export async function promoteOmniAgent(agentId: string): Promise<OmniAgent> {
   return json(
-    await authenticatedFetch(`${BASE}/${encodeURIComponent(agentId)}/promote`, { method: "POST" }),
+    await authenticatedFetch(`${BASE}/${encodeURIComponent(agentId)}/promote`, {
+      method: "POST",
+      retryRateLimited: true,
+    }),
   );
 }
 
@@ -169,6 +175,8 @@ export async function updateOmniAgent(
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(patch),
+      retryRateLimited: true,
+      replaces: Object.keys(patch).map((field) => `omni-agent:${agentId}:${field}`),
     }),
   );
 }
@@ -180,6 +188,8 @@ export async function transferOmniAgent(agentId: string, to: string): Promise<Om
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ to, kind: "person" }),
+      retryRateLimited: true,
+      replaces: `omni-agent:${agentId}:transfer`,
     }),
   );
 }
@@ -189,6 +199,8 @@ export async function cancelOmniAgentTransfer(agentId: string): Promise<OmniAgen
   return json(
     await authenticatedFetch(`${BASE}/${encodeURIComponent(agentId)}/transfer`, {
       method: "DELETE",
+      retryRateLimited: true,
+      replaces: `omni-agent:${agentId}:transfer`,
     }),
   );
 }
@@ -198,13 +210,16 @@ export async function setOmniAgentIdentity(agentId: string): Promise<OmniAgent> 
   return json(
     await authenticatedFetch(`${BASE}/${encodeURIComponent(agentId)}/identity`, {
       method: "POST",
+      retryRateLimited: true,
     }),
   );
 }
 
 /** Archive the caller's Omni thread and restore Omni's defaults. */
 export async function resetOmni(): Promise<OmniAgent> {
-  return json(await authenticatedFetch(`${BASE}/omni/reset`, { method: "POST" }));
+  return json(
+    await authenticatedFetch(`${BASE}/omni/reset`, { method: "POST", retryRateLimited: true }),
+  );
 }
 
 /** The agent's Settings page. */
@@ -252,6 +267,8 @@ export async function answerOmniMemorySave(
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ choice }),
+      retryRateLimited: true,
+      replaces: `omni-memory-save:${saveId}:choice`,
     }),
   );
 }
@@ -365,13 +382,22 @@ export async function getOmniAgentDeletion(agentId: string): Promise<OmniAgentDe
 /** Archive the agent and everything it owns; it can be restored for a while. */
 export async function deleteOmniAgent(agentId: string): Promise<OmniAgent> {
   return json(
-    await authenticatedFetch(`${BASE}/${encodeURIComponent(agentId)}`, { method: "DELETE" }),
+    await authenticatedFetch(`${BASE}/${encodeURIComponent(agentId)}`, {
+      method: "DELETE",
+      retryRateLimited: true,
+      // Restore shares the key, so the later of the two wins.
+      replaces: `omni-agent:${agentId}:deleted`,
+    }),
   );
 }
 
 export async function restoreOmniAgent(agentId: string): Promise<OmniAgent> {
   return json(
-    await authenticatedFetch(`${BASE}/${encodeURIComponent(agentId)}/restore`, { method: "POST" }),
+    await authenticatedFetch(`${BASE}/${encodeURIComponent(agentId)}/restore`, {
+      method: "POST",
+      retryRateLimited: true,
+      replaces: `omni-agent:${agentId}:deleted`,
+    }),
   );
 }
 
@@ -426,6 +452,8 @@ export async function setWorkerHarness(
       method: "PUT",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ harness }),
+      retryRateLimited: true,
+      replaces: `project:${projectId}:worker-harness`,
     }),
   );
 }

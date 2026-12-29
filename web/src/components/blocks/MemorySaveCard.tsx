@@ -12,6 +12,7 @@ import {
 } from "@/lib/omniAgentsApi";
 import { cn } from "@/lib/utils";
 import { TOOL_SURFACE_WIDTH_CLASS } from "./toolSurface";
+import { retryTransientErrors } from "@/lib/queryRetry";
 
 const DONE_LABEL: Record<OmniMemorySaveChoice, string> = {
   everyone: "Saved for everyone",
@@ -23,7 +24,7 @@ export function MemorySaveCard({ fence }: { fence: MemorySaveFence }) {
   const save = useQuery({
     queryKey: ["omni-agents", agentId, "memory-saves", saveId],
     queryFn: () => getOmniMemorySave(agentId, saveId),
-    retry: false,
+    retry: retryTransientErrors,
     staleTime: Infinity,
   });
   const answer = useMutation({

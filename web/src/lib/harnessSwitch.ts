@@ -46,6 +46,8 @@ export async function switchSessionHarness(
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ agent_id: agentId }),
+      retryRateLimited: true,
+      replaces: `session:${sessionId}:harness`,
     },
   );
   if (!res.ok) throw await apiErrorFromResponse(res);

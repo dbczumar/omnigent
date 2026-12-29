@@ -35,7 +35,7 @@ if TYPE_CHECKING:
     from omnigent.entities import Project
     from omnigent.factory.access import FactoryCaller
     from omnigent.factory.runtime import FactoryRuntime
-    from omnigent.factory.ticket_store import Ticket
+    from omnigent.planes.project_records import Ticket
 
 _logger = logging.getLogger(__name__)
 
@@ -137,8 +137,8 @@ def check_label_change(
 
 
 def _task(factory: FactoryRuntime, board: Project, task_id: str) -> Ticket:
-    from omnigent.factory.project_settings import factory_settings
     from omnigent.factory.stages import project_stages
+    from omnigent.planes.project_records import factory_settings
 
     ticket = factory.tickets.get_ticket(board.id, task_id)
     if ticket is None:
