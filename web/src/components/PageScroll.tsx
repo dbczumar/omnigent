@@ -44,7 +44,7 @@ export function PageScroll({
   clearHeader = true,
   insetTop = true,
   insetBottom = true,
-  extraTop = "1.5rem",
+  extraTop = "var(--omnigent-page-extra-top)",
   extraBottom = "2rem",
   maxWidthClassName = "max-w-3xl",
   contentClassName,
@@ -66,6 +66,7 @@ export function PageScroll({
   return (
     <div
       data-testid={testId}
+      data-page-scroll=""
       className={cn("min-h-0 w-full flex-1 overflow-y-auto", className)}
       style={style}
     >

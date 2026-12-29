@@ -57,6 +57,7 @@ import {
   filterOptions,
   type GroupBy,
   groupTasks,
+  hasProject,
   isOverdue,
   NO_PROJECT,
   NOT_STARTED_GROUP,
@@ -125,9 +126,13 @@ export function GlobalTasksPage() {
   const rows = useMemo(() => tasks.data?.data ?? [], [tasks.data]);
   const options = useMemo(() => filterOptions(rows), [rows]);
   const filtered = useMemo(() => applyTaskFilters(rows, filters), [rows, filters]);
+  // Agent tasks belong to agents, not projects, so a list of only those has nothing to
+  // group by project.
+  const hasProjects = useMemo(() => rows.some(hasProject), [rows]);
+  const grouping: GroupBy = groupBy === "project" && !hasProjects ? "state" : groupBy;
   const groups = useMemo(
-    () => leadWith(groupTasks(filtered, groupBy), fresh?.ticket.id),
-    [filtered, groupBy, fresh],
+    () => leadWith(groupTasks(filtered, grouping), fresh?.ticket.id),
+    [filtered, grouping, fresh],
   );
   const rowsRef = useRef(rows);
   rowsRef.current = rows;
@@ -325,11 +330,13 @@ export function GlobalTasksPage() {
             <DropdownMenuContent align="end">
               <DropdownMenuLabel>Group by</DropdownMenuLabel>
               <DropdownMenuRadioGroup
-                value={groupBy}
+                value={grouping}
                 onValueChange={(value) => setGroupBy(value as GroupBy)}
               >
                 <DropdownMenuRadioItem value="state">State</DropdownMenuRadioItem>
-                <DropdownMenuRadioItem value="project">Project</DropdownMenuRadioItem>
+                {hasProjects && (
+                  <DropdownMenuRadioItem value="project">Project</DropdownMenuRadioItem>
+                )}
                 <DropdownMenuRadioItem value="agent">Agent</DropdownMenuRadioItem>
               </DropdownMenuRadioGroup>
               <DropdownMenuSeparator />
@@ -407,7 +414,7 @@ export function GlobalTasksPage() {
             id={`group-${group.key}`}
             tone="active"
             icon={
-              groupBy === "project" ? (
+              grouping === "project" ? (
                 <FolderIcon className="size-4 text-muted-foreground" />
               ) : group.key === NOT_STARTED_GROUP ? (
                 <CircleIcon className="size-4 text-muted-foreground" />
@@ -503,13 +510,7 @@ function TaskGroup({
         <span className="font-normal text-muted-foreground">{tasks.length}</span>
       </h2>
       {tasks.map((task) => (
-        <TaskRow
-          key={task.id}
-          task={task}
-          groupTitle={title}
-          lit={task.id === lit}
-          onOpen={onOpen}
-        />
+        <TaskRow key={task.id} task={task} lit={task.id === lit} onOpen={onOpen} />
       ))}
     </section>
   );
@@ -532,13 +533,10 @@ function StateIcon({ task }: { task: GlobalTask }) {
 
 function TaskRow({
   task,
-  groupTitle,
   lit = false,
   onOpen,
 }: {
   task: GlobalTask;
-  /** The heading the row sits under; a state it already names isn't repeated on the row. */
-  groupTitle?: string;
   lit?: boolean;
   onOpen: (task: GlobalTask) => void;
 }) {
@@ -546,14 +544,10 @@ function TaskRow({
     ? (task.ask?.question ?? "Waiting on you")
     : task.latest_update && currentBriefWording(task.latest_update);
   const overdue = isOverdue(task);
-  // The words the task's detail and its agent's Tasks panel use, never the board's stage;
-  // a paused task's badge stands in for it, as on the panel.
+  // The row's icon carries its state, whatever the grouping, so only Canceled (which
+  // shares Done's section) is spelled out; Stuck and Paused have their own flags.
   const state = listedTaskState(task);
-  const showState =
-    state !== "Done" &&
-    state !== "Waiting on you" &&
-    state !== groupTitle &&
-    task.paused !== "budget";
+  const showState = state === "Canceled";
   const target = formatTarget(task.target_date);
   // A phone has no date column, so a task without a target date shows when it last moved.
   const phoneDate = target ?? formatUpdated(task.updated_at);

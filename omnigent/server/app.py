@@ -419,6 +419,8 @@ class ServerInfoResponse(BaseModel):
         "current_host", "current_host_or_new_sandbox", "any_host"
     ] = "any_host"
     server_version: str
+    # Epoch seconds this server process started.
+    server_started_at: float | None = None
     smart_routing_enabled: bool
     smart_routing_sources: SmartRoutingSourcesInfo
     features: dict[str, bool]
@@ -720,6 +722,10 @@ def _match_run_requester(
         wake()
 
     return request
+
+
+# Clients compare a stalled turn's last work against this to tell a restart cut it off.
+_SERVER_STARTED_AT = time.time()
 
 
 def _server_version() -> str:
@@ -5927,6 +5933,7 @@ def create_app(
                 "session_leave_enabled": session_leave_enabled,
                 "sibling_session_destinations": app.state.sibling_session_destinations().value,
                 "server_version": _server_version(),
+                "server_started_at": _SERVER_STARTED_AT,
                 "smart_routing_enabled": smart_routing_enabled,
                 "smart_routing_sources": smart_routing_sources,
                 "features": frontend_features,

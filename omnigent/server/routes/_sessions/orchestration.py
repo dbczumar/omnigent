@@ -6275,7 +6275,8 @@ async def _publish_runner_recovered_status_impl(
         if last_error is None or last_error.get("code") != "runner_disconnected":
             return
     if _session_last_applied_intake.get(session_id, 0) > status_intake:
-        _logger.debug(
+        # INFO: a dropped edge can leave a chat showing a finished turn as running.
+        _logger.info(
             "Dropping stale recovered idle for session=%s: current=%s intake=%s last_applied=%s",
             session_id,
             _session_status_cache.get(session_id),
