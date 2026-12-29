@@ -13,7 +13,8 @@ import { cn } from "@/lib/utils";
 
 type RangeKey = "7d" | "30d" | "90d" | "all" | "custom";
 
-// A phone shows the short labels so all five chips fit one row.
+// A phone shows the short labels so all five chips fit one row; the hidden label is
+// display:none, so each chip's accessible name is the label on screen.
 const RANGE_PRESETS: { key: RangeKey; label: string; shortLabel: string }[] = [
   { key: "7d", label: "7 days", shortLabel: "7d" },
   { key: "30d", label: "30 days", shortLabel: "30d" },
@@ -116,9 +117,7 @@ export function UsagePage() {
               <button
                 type="button"
                 key={key}
-                aria-label={label}
                 aria-pressed={rangeKey === key}
-                data-testid={`usage-range-${key}`}
                 className={cn(
                   "mobile-touch-target whitespace-nowrap rounded-md px-2.5 py-1 text-xs font-medium transition-colors",
                   rangeKey === key

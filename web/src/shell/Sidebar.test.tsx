@@ -2370,7 +2370,7 @@ describe("Sidebar shipped nav defaults", () => {
     );
   });
 
-  it("keeps Usage under More, after Tasks and Automations", () => {
+  it("keeps Usage under More", () => {
     mockConversations(THREE_TYPE_CONVERSATIONS);
     renderSidebar(true, "/", undefined, {
       ...WORKFLOWS_INFO,

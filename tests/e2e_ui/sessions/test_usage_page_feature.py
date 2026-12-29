@@ -105,8 +105,11 @@ def test_usage_range_chips_fit_one_even_row_on_a_phone(
     expect(page.get_by_role("heading", name="Usage", exact=True)).to_be_visible(timeout=30_000)
     chips = page.get_by_role("group", name="Date range").get_by_role("button")
     expect(chips).to_have_count(5)
-    expect(page.get_by_role("button", name="7 days").locator("span:visible")).to_have_text("7d")
-    expect(page.get_by_role("button", name="30 days")).to_have_attribute("aria-pressed", "true")
+    # Each chip's accessible name is its short label, the text on screen.
+    expect(chips.first).to_have_accessible_name("7d")
+    expect(page.get_by_role("button", name="30d", exact=True)).to_have_attribute(
+        "aria-pressed", "true"
+    )
 
     boxes = [chips.nth(i).bounding_box() for i in range(5)]
     assert all(box is not None for box in boxes)
