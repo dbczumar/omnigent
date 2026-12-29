@@ -301,7 +301,7 @@ async def test_a_persons_chat_reads_only_their_own_thread_with_another_agent(
     unregister = _register(client)
     try:
         omni_id = await _omni_with_team(client, db_uri)
-        builder = OmniAgentService(SqlAlchemyProjectStore(db_uri)).create(ALICE, name="Builder")
+        OmniAgentService(SqlAlchemyProjectStore(db_uri)).create(ALICE, name="Builder")
         alice_chat = _session(db_uri, omni_id, ALICE)
         failed, found = await _call(client, alice_chat, AGENT_LIST_TOOL_NAME, name="builder")
         assert not failed, found
@@ -309,6 +309,10 @@ async def test_a_persons_chat_reads_only_their_own_thread_with_another_agent(
 
         read = await client.get(f"/v1/sessions/{thread_id}/items", headers=alice_chat)
         assert read.status_code == 200, read.text
+        # Only its history opens: the rest of that chat stays on the other agent's side.
+        for rest in ("", "/files"):
+            kept = await client.get(f"/v1/sessions/{thread_id}{rest}", headers=alice_chat)
+            assert kept.status_code == 404, kept.text
 
         # Bob's chat in the same Omni, and a role session on its board, still can't.
         bob_chat = _session(db_uri, omni_id, BOB)

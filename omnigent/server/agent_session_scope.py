@@ -62,7 +62,7 @@ AUTOMATION_SOURCE_LABEL_KEYS = (
     *SCHEDULED_PERMISSION_LABEL_KEYS,
     WRAPPER_LABEL_KEY,
 )
-SessionOperation = Literal["read", "peer_message", "change", "fork", "own"]
+SessionOperation = Literal["read", "history_read", "peer_message", "change", "fork", "own"]
 # Where a request keeps its verified origin, and the projects resolved for it.
 _ORIGIN_SCOPE_KEY = "omnigent.agent_scope_origin"
 _SOURCE_SCOPE_KEY = "omnigent.agent_scope_source"
@@ -467,7 +467,10 @@ class AgentSessionScope:
     def _persons_own_thread(
         self, connection: HTTPConnection, source: AgentSource, target: Any
     ) -> bool:
-        """Whether every origin may message *target* under the agents' thread rules."""
+        """Whether every origin may message *target* under the agents' thread rules.
+
+        That is one of the same person's own top-level chats on another agent.
+        """
         from omnigent.omni_agents.scope import message_refusal
 
         factory = getattr(connection.app.state, "factory", None)
@@ -495,6 +498,9 @@ class AgentSessionScope:
 
         *cache* holds the rows a caller's other checks in this request read or will read.
         """
+        history_read = operation == "history_read"
+        if history_read:
+            operation = "read"
         if not agent_scope_enabled(connection):
             return
         ancestry = connection.scope.get(_EVENT_ANCESTRY_KEY)
@@ -526,8 +532,9 @@ class AgentSessionScope:
             )
         if not peer and operation == "peer_message":
             peer = self._between_agent_chats(source, target)
-        elif not peer and operation == "read":
-            # A person's chat reads what it sent their own thread with another agent.
+        elif not peer and history_read:
+            # A person's chat reads the history of their own chat with another agent, to
+            # see what came of a message it sent there; nothing else of it opens.
             peer = self._between_agent_chats(source, target) and self._persons_own_thread(
                 connection, source, target
             )
@@ -1030,6 +1037,8 @@ class AgentSessionScope:
             if method == "POST" and path.endswith("/events"):
                 return  # Parsed events are authorized together by the handler.
             operation: SessionOperation = "read" if method in {"GET", "HEAD"} else "change"
+            if method == "GET" and path.rstrip("/").endswith(f"/{session_id}/items"):
+                operation = "history_read"
             if method == "POST" and path.endswith("/fork"):
                 operation = "fork"
             elif method == "POST" and path.endswith(
