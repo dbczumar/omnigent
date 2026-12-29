@@ -5,7 +5,9 @@ import {
 } from "@/lib/nestedSessionDrafts";
 import {
   canChatWithOmniAgent,
+  createOmniAgent,
   listOmniAgents,
+  NEW_AGENT_PARAM,
   OMNI_AGENT_THREAD_LABEL,
   OMNI_AGENTS_QUERY_KEY,
 } from "@/lib/omniAgentsApi";
@@ -2375,7 +2377,15 @@ export interface LandingDraftState {
   storedBy?: symbol;
   /** Who a prompt kept before the viewer was known belongs to; nobody else stores its text. */
   keptPromptOwner?: string;
+  /**
+   * A new agent's first message, waiting for its project's composer to send it. The
+   * project is the agent's name, which the landing's `?project=` resolves.
+   */
+  pendingNewAgentSend?: { project: string; text: string; at: number };
 }
+
+/** A pending new-agent send is honored only this soon after its agent was created. */
+const PENDING_NEW_AGENT_SEND_MS = 120_000;
 
 function writeLandingDraft(state: LandingDraftState, draft: LandingDraft | null): void {
   state.draft = draft;
@@ -2682,6 +2692,9 @@ function NewChatLandingContent({
   const navigate = useNavigate();
   const replaceSearchParams = useReplaceSearchParams();
   const [searchParams] = useSearchParams();
+  // The Agents nav's "+": the chat creates the agent only with its first message.
+  const newAgentLanding =
+    searchParams.get(NEW_AGENT_PARAM) === "1" && siblingSourceId === null && !projectHomeName;
   const linkedPrompt = searchParams.get("prompt");
   // Text to add after the message already here (a space's later Reply); without one, the prompt.
   const linkedAppend = searchParams.get(PROMPT_APPEND_PARAM);
@@ -3760,6 +3773,12 @@ function NewChatLandingContent({
   // say no host is online: a failed or not-yet-run fetch has no data, not zero hosts.
   const landingAgentNeedsHost =
     landingAgent !== null &&
+    destinationHosts !== undefined &&
+    info !== "loading" &&
+    onlineHosts.length === 0 &&
+    !managedSandboxesEnabled;
+  const newAgentNeedsHost =
+    newAgentLanding &&
     destinationHosts !== undefined &&
     info !== "loading" &&
     onlineHosts.length === 0 &&
@@ -6991,8 +7010,8 @@ function NewChatLandingContent({
       if (!selectedHostId) {
         return { field: "other", message: "Please choose a host and working directory" };
       }
-      // A project without a folder of its own gets a new one.
-      if (!workspaceValid && homeProjectDraft === null) {
+      // A project without a folder of its own gets a new one, as does a new agent.
+      if (!workspaceValid && homeProjectDraft === null && !newAgentLanding) {
         return { field: "other", message: "Please choose a host and working directory" };
       }
     }
@@ -7515,7 +7534,42 @@ function NewChatLandingContent({
     };
   };
 
+  /**
+   * A new agent's first send: create the agent, then hand the message to its project's
+   * composer, which sends it as any agent's first message. A failed create keeps the draft.
+   */
+  async function createAgentForFirstMessage() {
+    if (createAttemptRef.current !== null) return;
+    const attempt = Symbol();
+    createAttemptRef.current = attempt;
+    setCreating(true);
+    setCreateError(null);
+    const createLocation = window.location.href;
+    const text = draftRef.current.message;
+    try {
+      const agent = await createOmniAgent({});
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: OMNI_AGENTS_QUERY_KEY }),
+        // The composer resolves `?project=` from the projects list.
+        queryClient.invalidateQueries({ queryKey: ["projects"] }),
+      ]);
+      // Someone who left meanwhile keeps the agent, but isn't pulled back to it.
+      if (!onScreenRef.current || window.location.href !== createLocation) return;
+      writeLandingDraft(draftState, { ...draftRef.current, project: agent.name });
+      draftState.pendingNewAgentSend = { project: agent.name, text, at: Date.now() };
+      // Replaced, so Back skips the placeholder name the agent is about to drop.
+      navigate(`/?project=${encodeURIComponent(agent.name)}`, { replace: true });
+    } catch (err) {
+      setCreateError(err instanceof Error ? err.message : String(err));
+    } finally {
+      if (createAttemptRef.current === attempt) createAttemptRef.current = null;
+      setCreating(false);
+    }
+  }
+
   async function handleCreate() {
+    // A person's own Send supersedes a new agent's queued first send.
+    if (!newAgentLanding) draftState.pendingNewAgentSend = undefined;
     if (siblingSource && draftState.nestedProvisional !== nestedProvisional) return;
     // Captured before any await: a newer prompt link can replace the kept record
     // while an earlier submit is still waiting on a pre-create check.
@@ -7529,6 +7583,10 @@ function NewChatLandingContent({
     }
     if (highlight.refusal !== null) {
       setCreateError(highlight.refusal);
+      return;
+    }
+    if (newAgentLanding) {
+      void createAgentForFirstMessage();
       return;
     }
     if (homeProjectDraft !== null) {
@@ -8278,6 +8336,38 @@ function NewChatLandingContent({
     setWorkflowToSend(null);
     void handleCreateRef.current();
   }, [workflowToSend, message]);
+  // A new agent's first message goes out from its project's composer once that composer
+  // resolves the agent and can send, so it takes the same path as any agent's first message.
+  const resolvedProjectName = resolvedProject?.name;
+  const resolvedAgentId = resolvedProject?.omni_agent_id;
+  useEffect(() => {
+    const pending = draftState.pendingNewAgentSend;
+    if (pending === undefined) return;
+    if (pending.project !== projectParam) return;
+    if (Date.now() - pending.at > PENDING_NEW_AGENT_SEND_MS) {
+      draftState.pendingNewAgentSend = undefined;
+      return;
+    }
+    // A draft edited since its send was queued waits for the person's own Send.
+    if (message !== pending.text) return;
+    // Until the project's agent and workspace resolve, a send would file outside the agent.
+    const ready =
+      selectedProject === projectParam &&
+      resolvedProjectName === projectParam &&
+      resolvedAgentId != null &&
+      canSubmit;
+    if (!ready) return;
+    draftState.pendingNewAgentSend = undefined;
+    void handleCreateRef.current();
+  }, [
+    draftState,
+    projectParam,
+    selectedProject,
+    resolvedProjectName,
+    resolvedAgentId,
+    canSubmit,
+    message,
+  ]);
   // A starter card sends once the composer holds its text and can start.
   const [starterToSend, setStarterToSend] = useState<string | null>(null);
   useEffect(() => {
@@ -8294,24 +8384,26 @@ function NewChatLandingContent({
   }, [starterToSend, message, canSubmit]);
 
   const sendLabel = homeProjectDraft !== null ? "Create project" : "Start session";
-  const placeholderText = siblingSourceId
-    ? "What should this agent work on?"
-    : landingAgentNeedsHost
-      ? "Connect a host to start"
-      : landingAgent !== null
-        ? // A phone's composer is too narrow for the agent's name; its header names the agent.
-          isMobileViewport
-          ? "Ask anything…"
-          : `Ask ${landingAgent.name} anything…`
-        : homeProjectDraft?.custom
-          ? "Describe what your factory should do…"
-          : homeProjectDraft !== null
-            ? "Describe what this project should do…"
-            : isMobileViewport
-              ? "Ask anything…"
-              : selectedProject
-                ? `Start a new session in ${selectedProject}`
-                : "Describe a task to start a new session…";
+  const placeholderText = newAgentLanding
+    ? "What should this agent do?"
+    : siblingSourceId
+      ? "What should this agent work on?"
+      : landingAgentNeedsHost
+        ? "Connect a host to start"
+        : landingAgent !== null
+          ? // A phone's composer is too narrow for the agent's name; its header names the agent.
+            isMobileViewport
+            ? "Ask anything…"
+            : `Ask ${landingAgent.name} anything…`
+          : homeProjectDraft?.custom
+            ? "Describe what your factory should do…"
+            : homeProjectDraft !== null
+              ? "Describe what this project should do…"
+              : isMobileViewport
+                ? "Ask anything…"
+                : selectedProject
+                  ? `Start a new session in ${selectedProject}`
+                  : "Describe a task to start a new session…";
 
   const isCloudHostEntry = (host: Host) =>
     !!host.sandbox_provider || host.name.toLowerCase().includes("cloud");
@@ -8462,9 +8554,11 @@ function NewChatLandingContent({
   );
   // With no host there is no folder or branch to pick, so the bar is hidden rather
   // than showing unlabeled, disabled chips, unless it still carries other controls.
+  // A new agent's folder is its own, so its first chat offers no folder to pick.
   const showHostWorkspaceBar =
     !sandboxSelected &&
     homeProjectDraft === null &&
+    !newAgentLanding &&
     (!noExecutionTargetSelected || mcpRegistryPicker !== null || onClose !== undefined);
   // Null when no bar shows, so a phone doesn't render an empty glass tray.
   const workspaceControls = (sandboxSelected ||
@@ -9031,6 +9125,31 @@ function NewChatLandingContent({
               <AgentChatTitle agent={landingAgent} compact />
             </MobileHeaderTitlePortal>
           </>
+        ) : newAgentLanding ? (
+          <div
+            className="flex w-full flex-col max-md:min-h-0 max-md:flex-1 max-md:overflow-y-auto max-md:pt-12"
+            data-testid="agent-landing-area"
+          >
+            <div className="flex w-full flex-col items-center max-md:my-auto">
+              {newAgentNeedsHost ? (
+                <AgentNeedsHost
+                  icon={<NewAgentIcon />}
+                  agentName="New agent"
+                  instructions={<ConnectHostInstructions serverUrl={serverUrl} />}
+                />
+              ) : (
+                <AgentGreeting
+                  icon={<NewAgentIcon />}
+                  agentName="New agent"
+                  heading="New agent"
+                  intro="Say what it should do. It names itself and gets started."
+                  starters={[]}
+                  disabled={creating}
+                  onSend={() => {}}
+                />
+              )}
+            </div>
+          </div>
         ) : showNewSessionHome ? (
           <NewSessionGreeting heading={heading} showGreeting={branding.heading === null} />
         ) : (
@@ -10253,5 +10372,14 @@ function NewChatLandingContent({
         </Suspense>
       )}
     </div>
+  );
+}
+
+/** The new-agent chat's icon until the agent picks its own: the nested-agent tile. */
+function NewAgentIcon() {
+  return (
+    <span className="flex size-14 items-center justify-center rounded-xl bg-tag-pink">
+      <PlusIcon className="size-6 text-brand-accent" />
+    </span>
   );
 }

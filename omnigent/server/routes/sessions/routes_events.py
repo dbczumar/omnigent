@@ -300,6 +300,7 @@ from omnigent.server.routes._sessions.helpers import (
     _response_agent_name_from_store,
     _restore_refused_auto_after_model_change,
     _RunnerForwardResult,
+    _save_card_standing_approval,
     _session_status_from_cache,
     _set_background_tasks,
     _set_background_work_running,
@@ -3672,6 +3673,13 @@ def register_events_routes(
                 user_id=user_id,
                 permission_store=permission_store,
                 conversation_store=conversation_store,
+            )
+            await _save_card_standing_approval(
+                getattr(request.app.state, "factory", None),
+                conv,
+                card,
+                body.data or {},
+                user_id=user_id,
             )
             await settle_pending_count_writes()
             # Apply any policy writes deferred by the relay tool-call ASK gate

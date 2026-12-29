@@ -1327,3 +1327,163 @@ async def test_a_budget_refusal_moves_the_chat_and_shows_one_plain_line(
         again = store.get_conversation(conv.id)
         assert again is not None and again.model_override == NEWER_OPUS
     launch_defaults._budget_exhausted.clear()
+
+
+# A host whose "opus" alias runs a newer Opus that may not answer, beside the
+# concrete Opus the agent's chat is answering on elsewhere.
+ALIAS_TO_NEWER_OPUS_ROWS = [
+    {"id": "opus", "model": "claude-opus-5-6", "displayName": "Opus 5.6"},
+    {"id": "sonnet", "model": "claude-sonnet-5-5", "displayName": "Sonnet 5.5"},
+    {"id": "claude-opus-5-5", "model": "claude-opus-5-5", "displayName": "Opus 5.5"},
+]
+
+
+async def _alias_to_newer_opus(_harness: str) -> list[dict[str, Any]]:
+    return ALIAS_TO_NEWER_OPUS_ROWS
+
+
+@pytest.fixture
+def no_answered_models() -> Any:
+    launch_defaults.reset_answered_models()
+    yield
+    launch_defaults.reset_answered_models()
+
+
+@pytest.mark.usefixtures("agent_projects", "no_answered_models")
+class TestAnsweredModel:
+    async def test_a_run_starts_on_the_model_the_agents_chat_answers_on(self) -> None:
+        launch_defaults.note_model_answered("agent", "claude-opus-5-5")
+        run = _Store(_Conv(id="run"))
+        await _apply(run, _alias_to_newer_opus)
+        assert run.conv.model_override == "claude-opus-5-5"
+        assert run.conv.reasoning_effort == "medium"
+
+    async def test_without_an_answer_the_usual_pick_stands(self) -> None:
+        run = _Store(_Conv(id="run"))
+        await _apply(run, _alias_to_newer_opus)
+        assert run.conv.model_override == "opus"
+
+    async def test_a_model_the_host_doesnt_list_falls_back_to_the_usual_pick(self) -> None:
+        launch_defaults.note_model_answered("agent", "claude-opus-4-1")
+        run = _Store(_Conv(id="run"))
+        await _apply(run, _alias_to_newer_opus)
+        assert run.conv.model_override == "opus"
+
+    async def test_an_answer_in_another_agent_doesnt_carry_over(self) -> None:
+        launch_defaults.note_model_answered("other-agent", "claude-opus-5-5")
+        run = _Store(_Conv(id="run"))
+        await _apply(run, _alias_to_newer_opus)
+        assert run.conv.model_override == "opus"
+
+    async def test_an_answered_model_out_of_budget_is_passed_over(self) -> None:
+        launch_defaults.note_model_answered("agent", "claude-opus-5-5")
+        launch_defaults.note_budget_exhausted("host", "claude-native", "claude-opus-5-5")
+        try:
+            run = _Store(_Conv(id="run"))
+            await _apply(run, _alias_to_newer_opus)
+            assert run.conv.model_override == "opus"
+        finally:
+            launch_defaults._budget_exhausted.clear()
+
+    async def test_an_alias_row_that_runs_the_answered_model_counts(self) -> None:
+        launch_defaults.note_model_answered("agent", "claude-opus-5-5")
+        run = _Store(_Conv(id="run"))
+        await _apply(run)  # CLAUDE_ROWS: "opus" runs claude-opus-5-5
+        assert run.conv.model_override == "opus"
+
+    async def test_an_old_answer_expires(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        launch_defaults.note_model_answered("agent", "claude-opus-5-5")
+        later = launch_defaults.time.monotonic() + launch_defaults.ANSWERED_MODEL_TTL_S + 1
+        monkeypatch.setattr(launch_defaults.time, "monotonic", lambda: later)
+        assert launch_defaults.answered_model("agent") is None
+
+    async def test_a_persons_pick_on_a_run_stays(self) -> None:
+        launch_defaults.note_model_answered("agent", "claude-opus-5-5")
+        run = _Store(_Conv(id="run", model_override="sonnet"))
+        await _apply(run, _alias_to_newer_opus)
+        assert run.conv.model_override == "sonnet"
+
+
+class _Item:
+    def __init__(self, item_id: str, role: str, text: str, *, is_meta: bool = False) -> None:
+        from omnigent.entities.conversation import MessageData
+
+        self.id = item_id
+        self.data = MessageData.model_construct(
+            role=role, content=[{"type": "output_text", "text": text}], is_meta=is_meta
+        )
+
+
+class _TranscriptStore(_Store):
+    """A session and its messages, newest last."""
+
+    def __init__(self, conv: _Conv, items: list[_Item]) -> None:
+        super().__init__(conv)
+        self.items = items
+
+    def list_items(self, conversation_id: str, **_kw: Any) -> Any:
+        class _Page:
+            data = list(reversed(self.items))
+
+        return _Page()
+
+
+def _answered(store: _TranscriptStore) -> str | None:
+    launch_defaults.note_answered_turn(store, store.conv.id)  # type: ignore[arg-type]
+    return launch_defaults.answered_model("agent")
+
+
+@pytest.mark.usefixtures("agent_projects", "no_answered_models")
+class TestNoteAnsweredTurn:
+    def test_a_reply_records_the_model_the_harness_reported(self) -> None:
+        store = _TranscriptStore(
+            _Conv(model_override="opus", reported_model="claude-opus-5-5[1m]"),
+            [_Item("u1", "user", "Hi"), _Item("a1", "assistant", "OK")],
+        )
+        assert _answered(store) == "claude-opus-5-5"
+
+    def test_without_a_report_the_pick_is_recorded(self) -> None:
+        store = _TranscriptStore(
+            _Conv(model_override="gw.claude-opus-5-5", reported_model=None),
+            [_Item("a1", "assistant", "OK")],
+        )
+        assert _answered(store) == "claude-opus-5-5"
+
+    def test_a_turn_with_no_reply_records_nothing(self) -> None:
+        store = _TranscriptStore(
+            _Conv(reported_model="claude-opus-5-6"),
+            [_Item("a0", "assistant", "Earlier"), _Item("u1", "user", "Hi")],
+        )
+        assert _answered(store) is None
+
+    def test_an_api_error_in_place_of_a_reply_records_nothing(self) -> None:
+        store = _TranscriptStore(
+            _Conv(reported_model="claude-opus-5-6"),
+            [_Item("u1", "user", "Hi"), _Item("a1", "assistant", "API Error: 404 not found")],
+        )
+        assert _answered(store) is None
+
+    def test_a_model_switch_after_the_reply_isnt_credited_with_it(self) -> None:
+        store = _TranscriptStore(
+            _Conv(reported_model="claude-opus-5-5"),
+            [_Item("u1", "user", "Hi"), _Item("a1", "assistant", "OK")],
+        )
+        assert _answered(store) == "claude-opus-5-5"
+        store.conv.reported_model = "claude-opus-5-6"
+        assert _answered(store) == "claude-opus-5-5"
+
+    def test_a_session_outside_an_agent_records_nothing(self) -> None:
+        store = _TranscriptStore(
+            _Conv(project_id="plain", reported_model="claude-opus-5-5"),
+            [_Item("a1", "assistant", "OK")],
+        )
+        launch_defaults.note_answered_turn(store, "conv")  # type: ignore[arg-type]
+        assert launch_defaults.answered_model("plain") is None
+
+
+@pytest.mark.usefixtures("agent_projects", "no_answered_models")
+async def test_a_prefixed_row_runs_the_model_the_chat_answered_on() -> None:
+    launch_defaults.note_model_answered("agent", "claude-opus-5-5")
+    run = _Store(_Conv(id="run"))
+    await _apply(run, _host_with_a_lightweight_default)
+    assert run.conv.model_override == DEFAULT_OPUS

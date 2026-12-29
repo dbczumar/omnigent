@@ -306,3 +306,15 @@ def test_a_task_the_spend_limit_paused_is_never_worked_in_the_chat() -> None:
     # stall note's offer to do it here.
     assert "isn't a task the spend limit paused" in text
     assert '"[System: Task paused]" note' in text
+
+
+def test_recurring_work_with_its_own_process_gets_a_new_agent_not_an_automation() -> None:
+    automations = OMNI_GUIDANCE[OMNI_GUIDANCE.index("**Automations, here:**") :]
+    automations = automations[: automations.index("\n- **Hand off:**")]
+    # Without this, every "every week, ..." request became an automation run as Omni.
+    assert "Recurring work that needs a process of its own" in automations
+    assert "`omni_agent_create`" in automations
+    assert "passing its id as `project_id`" in automations
+    assert "A reminder, digest or summary for the person stays an automation" in automations
+    different = OMNI_GUIDANCE[OMNI_GUIDANCE.index("### A different kind of work") :]
+    assert "its automation is aimed at the new agent" in different.split("###")[1]

@@ -1399,6 +1399,31 @@ def test_a_watch_that_posts_nothing_back_says_so() -> None:
 
 
 @pytest.mark.parametrize(
+    ("link_back", "line"),
+    [
+        (True, "Link back: saves each session's link as a draft reply, never sent"),
+        (False, "Link back: saves nothing in Gmail"),
+    ],
+)
+def test_a_gmail_watch_says_its_link_back_is_an_unsent_draft(link_back: bool, line: str) -> None:
+    template = {
+        "source": "gmail",
+        "event": "received",
+        "scope": "INBOX",
+        "scope_operator": "in",
+        "conditions": [],
+        "instructions": "Draft a reply.",
+        "link_back": link_back,
+    }
+    result = _ask_to_create(
+        {"name": "Mail", "permission_mode": None, "trigger_template": template}
+    )
+    assert result["result"] == "ASK", result
+    assert line in str(result["reason"])
+    assert "posts" not in str(result["reason"]).split("Link back:")[1].splitlines()[0]
+
+
+@pytest.mark.parametrize(
     ("template", "shown"),
     [
         (
