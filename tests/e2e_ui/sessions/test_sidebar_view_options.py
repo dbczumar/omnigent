@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import re
+import sys
 from time import time
 from urllib.parse import parse_qs, urlparse
 
@@ -217,7 +218,7 @@ def test_grouping_and_show_toggles_persist_across_reload(
     updated_yesterday = page.locator("section").filter(has=_section_header(page, "Yesterday"))
     expect(updated_yesterday.locator(f'a[href="/c/{_AWAITING}"]')).to_be_visible()
     expect(_section_header(page, "Sessions")).to_have_count(0)
-    # The first group takes the Projects header's place, so the filter stays put.
+    # The first group takes the Sessions header's place, so the filter stays put.
     expect(_section_header(page, "Projects")).to_have_count(0)
     first_group = page.locator("section").filter(has=_section_header(page, "Updated today"))
     expect(first_group.get_by_test_id("session-filter")).to_be_visible()
@@ -256,6 +257,48 @@ def test_grouping_and_show_toggles_persist_across_reload(
     page.reload()
     expect(_section_header(page, "Created today")).to_be_visible(timeout=30_000)
     expect(idle_row.get_by_test_id("session-row-meta")).to_have_text(meta)
+
+
+_AGENT_STARTED = [
+    _row(f"{11:032x}", "Sub-agent session", labels={"omnigent.created_by_session_id": _IDLE}),
+    _row(f"{12:032x}", "Ticket worker session", labels={"omnigent.factory_ticket_worker": "t"}),
+    _row(f"{13:032x}", "Role session", labels={"omnigent.project_identity_id": "role"}),
+    _row(f"{14:032x}", "Automation run", labels={"omnigent.scheduled_task_launch": "a"}),
+]
+
+
+@pytest.mark.usefixtures("projects_section_shown")
+def test_agent_started_sessions_stay_hidden_until_shown(
+    page: Page, stubbed_sidebar: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only sessions the person started list by default; the menu's switch persists."""
+    monkeypatch.setattr(sys.modules[__name__], "_ROWS", [*_ROWS, *_AGENT_STARTED])
+    page.reload()
+    sessions = page.locator("section").filter(has=_section_header(page, "Sessions"))
+    projects = page.locator("section").filter(has=_section_header(page, "Projects"))
+    expect(_section_header(page, "Projects")).to_be_visible(timeout=30_000)
+    expect(projects.get_by_test_id("session-filter")).to_have_count(0)
+    expect(sessions.get_by_test_id("session-filter")).to_be_visible()
+    people = _titles("Running session", "Awaiting session", "Idle session")
+    expect(sessions.locator('a[href^="/c/"]')).to_have_text(people)
+
+    page.get_by_test_id("session-filter").click()
+    switch = page.get_by_test_id("session-filter-agent-sessions")
+    expect(switch).to_have_text("Show sessions started by agents")
+    expect(switch).to_have_attribute("aria-checked", "false")
+    switch.click()
+    expect(switch).to_have_attribute("aria-checked", "true")
+    page.keyboard.press("Escape")
+    every_row = len(people) + len(_AGENT_STARTED)
+    expect(sessions.locator('a[href^="/c/"]')).to_have_count(every_row)
+
+    page.reload()
+    expect(sessions.get_by_text("Automation run", exact=True)).to_be_visible(timeout=30_000)
+    expect(sessions.locator('a[href^="/c/"]')).to_have_count(every_row)
+    page.get_by_test_id("session-filter").click()
+    page.get_by_test_id("session-filter-agent-sessions").click()
+    page.keyboard.press("Escape")
+    expect(sessions.locator('a[href^="/c/"]')).to_have_text(people)
 
 
 def test_tooltip_fetches_repo_and_pr_only_when_opened(

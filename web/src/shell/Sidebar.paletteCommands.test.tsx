@@ -130,12 +130,13 @@ describe("the session list's view in ⌘K", () => {
     expect(labels()).not.toContain("Sort Projects");
   });
 
-  it("offers Owner and Archived without sidebar_grouping_ui, and nothing with the flag off", async () => {
+  it("offers Owner, Archived and agent-started sessions without sidebar_grouping_ui, and nothing with the flag off", async () => {
     const { unmount } = renderSidebar({ features: QUICK_PICK });
     await waitFor(() =>
       expect(Object.keys(settingValues(viewCommands()))).toEqual([
         "Sidebar: Owner",
         "Session List: Archived",
+        "Session List: Show sessions started by agents",
       ]),
     );
     unmount();

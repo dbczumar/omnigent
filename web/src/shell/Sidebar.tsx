@@ -389,9 +389,11 @@ import {
 import { isTextEntry } from "@/lib/hotkeys";
 import {
   type SessionFilter,
+  readSidebarAgentSessions,
   readSidebarArchived,
   readSidebarOwnerFilter,
   resolveSidebarOwnerFilter,
+  writeSidebarAgentSessions,
   writeSidebarArchived,
   writeSidebarOwnerFilter,
   type SidebarOwnerFilter,
@@ -460,6 +462,7 @@ import {
   writeLegacyPinnedConversationIds,
   isOwnedByViewer,
   isSharedAutomationRun,
+  isStartedByAgent,
   sessionBelongsToProject,
   sessionInSidebarFolder,
   sessionsListAcceptsDrop,
@@ -1066,6 +1069,7 @@ function SidebarImpl({
   const multiUser = sidebarData.sharedAvailable;
   const [savedOwner, setSavedOwner] = useState(() => readSidebarOwnerFilter(multiUser));
   const [savedArchived, setSavedArchived] = useState(readSidebarArchived);
+  const [showAgentSessions, setShowAgentSessions] = useState(readSidebarAgentSessions);
 
   // The composer can temporarily hide both filters without changing either preference.
   const [temporaryMine, setTemporaryMine] = useState(false);
@@ -1145,6 +1149,14 @@ function SidebarImpl({
       setTemporaryMine(false);
       setSavedArchived(show);
       writeSidebarArchived(show);
+    },
+    [selectionMode, exitSelectionMode],
+  );
+  const changeAgentSessions = useCallback(
+    (show: boolean) => {
+      if (selectionMode) exitSelectionMode();
+      setShowAgentSessions(show);
+      writeSidebarAgentSessions(show);
     },
     [selectionMode, exitSelectionMode],
   );
@@ -2286,6 +2298,8 @@ function SidebarImpl({
                       ownerFilter={ownerFilter}
                       onOwnerFilterChange={changeOwnerFilter}
                       onArchivedChange={changeArchived}
+                      showAgentSessions={showAgentSessions}
+                      onAgentSessionsChange={changeAgentSessions}
                       multiUser={multiUser}
                       pinnedConversationIds={pinnedConversationIds}
                       pinnedConversations={pinnedFamilyRows}
@@ -3157,6 +3171,9 @@ interface ConversationListProps {
   ownerFilter: SidebarOwnerFilter;
   onOwnerFilterChange: (value: SidebarOwnerFilter) => void;
   onArchivedChange: (value: boolean) => void;
+  /** Whether the Sessions list includes sessions agents started. */
+  showAgentSessions: boolean;
+  onAgentSessionsChange: (value: boolean) => void;
   /** Multi-user server; gates the "Shared" filter option. */
   multiUser: boolean;
   pinnedConversationIds: string[];
@@ -3210,6 +3227,8 @@ function ConversationList({
   ownerFilter,
   onOwnerFilterChange,
   onArchivedChange,
+  showAgentSessions,
+  onAgentSessionsChange,
   multiUser,
   pinnedConversationIds,
   pinnedConversations,
@@ -3299,6 +3318,8 @@ function ConversationList({
         multiUser,
         archived: activeTab === "archived",
         onArchivedChange,
+        agentSessions: showAgentSessions,
+        onAgentSessionsChange,
         view: groupingUi ? view : null,
         onFilterChange: onOwnerFilterChange,
         onViewChange: updateView,
@@ -3311,6 +3332,8 @@ function ConversationList({
       view,
       onOwnerFilterChange,
       onArchivedChange,
+      showAgentSessions,
+      onAgentSessionsChange,
       updateView,
     ],
   );
@@ -3692,7 +3715,13 @@ function ConversationList({
           !pinnedIdSet.has(c.id) &&
           !filedIds.has(c.id) &&
           // Agent threads live in the Agents section, but stay findable once archived.
-          !(activeTab !== "archived" && c.project_id && agentProjectIds.has(c.project_id)),
+          !(activeTab !== "archived" && c.project_id && agentProjectIds.has(c.project_id)) &&
+          // Sessions agents started stay reachable from their parent, ticket and search,
+          // and list while open.
+          (showAgentSessions ||
+            c.id === activeId ||
+            c.id === activeRootSessionId ||
+            !isStartedByAgent(c)),
       ),
       activeOverride,
       frozenKeys,
@@ -3782,6 +3811,8 @@ function ConversationList({
     frozenStatus,
     projects,
     agentProjectIds,
+    showAgentSessions,
+    activeId,
     projectOrder.data?.sort_mode,
     activeTab,
     ownerFilter,
@@ -4818,21 +4849,21 @@ function ConversationList({
   const sessionsFilterMenu = (
     <SessionFilterMenu
       owners={viewChoices.display}
-      archived={activeTab === "archived"}
-      onArchivedChange={onArchivedChange}
+      toggles={viewChoices.show.filter(
+        (toggle) => toggle.field === "archived" || toggle.field === "agent-sessions",
+      )}
       view={groupingUi ? view : null}
       onViewChange={updateView}
       openState={filterMenuState}
       onOpenStateChange={setFilterMenuState}
     />
   );
-  const sessionsPersistentActions = (withFilter: boolean) =>
-    sessionsNewSession || withFilter ? (
-      <>
-        {sessionsNewSession}
-        {withFilter && sessionsFilterMenu}
-      </>
-    ) : undefined;
+  const sessionsPersistentActions = (
+    <>
+      {sessionsNewSession}
+      {sessionsFilterMenu}
+    </>
+  );
 
   // Archived sessions are surfaced on the Settings page, not here, so they
   // don't count toward the sidebar's empty-state threshold. Each project
@@ -5050,16 +5081,13 @@ function ConversationList({
                       </PinOrderContext.Provider>
                     </PinDropZone>
                   )}
-                  {/* Projects: one collapsible folder per project. With sidebar_grouping_ui on
-              it holds the one filter menu; Shared and grouped views hide it, and the
-              first list section takes its place. */}
+                  {/* Projects: one collapsible folder per project. */}
                   {activeTab !== "archived" && <AgentsSection onNavigate={onAgentNavigate} />}
                   {!grouped && hasProjects && (
                     <SectionGroup
                       title="Projects"
                       collapsed={effectiveCollapsedSections.includes("Projects")}
                       onToggleCollapsed={() => effectiveToggleSectionCollapsed("Projects")}
-                      persistentHeaderAction={groupingUi ? sessionsFilterMenu : undefined}
                       afterHeader={
                         projectsSelecting ? (
                           <BulkActionBar
@@ -5243,9 +5271,7 @@ function ConversationList({
                       afterHeader={sharedListOnly ? sessionsBulkBar : undefined}
                       headerAction={sharedListOnly ? sessionsHeaderActions : undefined}
                       persistentHeaderAction={
-                        sharedListOnly
-                          ? sessionsPersistentActions(!(groupingUi && !grouped && hasProjects))
-                          : undefined
+                        sharedListOnly ? sessionsPersistentActions : undefined
                       }
                       headerStatus={sharedListOnly ? importStatus : undefined}
                       {...sessionRowProps}
@@ -5294,7 +5320,7 @@ function ConversationList({
                               headerAction={index === 0 ? sessionsHeaderActions : undefined}
                               headerStatus={index === 0 ? importStatus : undefined}
                               persistentHeaderAction={
-                                index === 0 ? sessionsPersistentActions(true) : undefined
+                                index === 0 ? sessionsPersistentActions : undefined
                               }
                               reorderGroup={reorderable ? group.title : undefined}
                               {...sessionRowProps}
@@ -5313,9 +5339,7 @@ function ConversationList({
                           afterHeader={sessionsBulkBar}
                           headerAction={sessionsHeaderActions}
                           headerStatus={importStatus}
-                          persistentHeaderAction={sessionsPersistentActions(
-                            !(groupingUi && !grouped && hasProjects),
-                          )}
+                          persistentHeaderAction={sessionsPersistentActions}
                           reorderGroup={reorderable ? "Sessions" : undefined}
                           {...sessionRowProps}
                         />
@@ -5812,16 +5836,15 @@ function FilterMenuSub({
 // Memoized: the list owner re-renders on every row update, which never changes the menu.
 const SessionFilterMenu = memo(function SessionFilterMenu({
   owners,
-  archived,
-  onArchivedChange,
+  toggles,
   view,
   onViewChange,
   openState,
   onOpenStateChange,
 }: {
   owners: SidebarViewChoices["display"];
-  archived: boolean;
-  onArchivedChange: (value: boolean) => void;
+  /** Archived, then sessions agents started. */
+  toggles: SidebarViewChoices["show"];
   /** Null while the sidebar_grouping_ui release flag is off: only Owner and archived sessions are offered. */
   view: SidebarViewPreferences | null;
   onViewChange: (patch: Partial<SidebarViewPreferences>) => void;
@@ -5867,36 +5890,39 @@ const SessionFilterMenu = memo(function SessionFilterMenu({
       </DropdownMenuRadioGroup>
     </FilterMenuSub>
   );
-  const archivedOption = !pageShown && (
-    <DropdownMenuItem
-      role="menuitemcheckbox"
-      aria-checked={archived}
-      data-testid="session-filter-archived"
-      className="mobile-touch-target justify-between gap-4"
-      onSelect={(event) => {
-        event.preventDefault();
-        onArchivedChange(!archived);
-      }}
-    >
-      Archived
-      <span
-        aria-hidden
-        className={cn(
-          "inline-flex h-3.5 w-6 shrink-0 items-center rounded-full border border-transparent transition-colors",
-          archived ? "bg-primary" : "bg-input",
-        )}
+  const switchOptions =
+    !pageShown &&
+    toggles.map((toggle) => (
+      <DropdownMenuItem
+        key={toggle.id}
+        role="menuitemcheckbox"
+        aria-checked={toggle.shown}
+        data-testid={`session-filter-${toggle.field}`}
+        className="mobile-touch-target justify-between gap-4"
+        onSelect={(event) => {
+          event.preventDefault();
+          toggle.toggle();
+        }}
       >
+        {toggle.menuLabel}
         <span
+          aria-hidden
           className={cn(
-            "size-3 rounded-full bg-background shadow-sm transition-transform",
-            archived
-              ? "translate-x-2.5 dark:bg-primary-foreground"
-              : "translate-x-0 dark:bg-foreground",
+            "inline-flex h-3.5 w-6 shrink-0 items-center rounded-full border border-transparent transition-colors",
+            toggle.shown ? "bg-primary" : "bg-input",
           )}
-        />
-      </span>
-    </DropdownMenuItem>
-  );
+        >
+          <span
+            className={cn(
+              "size-3 rounded-full bg-background shadow-sm transition-transform",
+              toggle.shown
+                ? "translate-x-2.5 dark:bg-primary-foreground"
+                : "translate-x-0 dark:bg-foreground",
+            )}
+          />
+        </span>
+      </DropdownMenuItem>
+    ));
   return (
     <DropdownMenu
       open={openState.open}
@@ -5929,7 +5955,7 @@ const SessionFilterMenu = memo(function SessionFilterMenu({
         // Remove with the sidebar_grouping_ui flag (review by 0.19.0).
         <DropdownMenuContent align="end" className="min-w-44 [&_[role=menuitemradio]]:text-ui">
           {ownerOptionsMenu}
-          {archivedOption}
+          {switchOptions}
         </DropdownMenuContent>
       ) : (
         <DropdownMenuContent align="end" className="min-w-56">
@@ -6004,7 +6030,7 @@ const SessionFilterMenu = memo(function SessionFilterMenu({
               </DropdownMenuCheckboxItem>
             ))}
           </FilterMenuSub>
-          {archivedOption}
+          {switchOptions}
         </DropdownMenuContent>
       )}
     </DropdownMenu>

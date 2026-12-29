@@ -28,7 +28,11 @@ import {
 } from "@/lib/sessionCreations";
 import { MUTED_LABEL_KEY } from "@/lib/sessionMute";
 import * as sessionsApi from "@/lib/sessionsApi";
-import { readSidebarOwnerFilter, writeSidebarOwnerFilter } from "@/lib/sessionFilterPreferences";
+import {
+  readSidebarOwnerFilter,
+  writeSidebarOwnerFilter,
+  writeSidebarAgentSessions,
+} from "@/lib/sessionFilterPreferences";
 import { SIDEBAR_HIDDEN_NAV_ITEMS_STORAGE_KEY } from "@/lib/sidebarHiddenNavItems";
 import { sidebarConfig, type SidebarConfig } from "@/lib/sidebarConfig";
 import { CREATED_BY_SESSION_LABEL_KEY } from "./CreatedBySession";
@@ -563,6 +567,8 @@ describe("Sidebar scroll divider", () => {
 
 describe("Sidebar session list", () => {
   it("keeps role avatars consistent with the chat across renames, refusals and Factory off", async () => {
+    // Agent-started sessions only list with the menu's switch on.
+    writeSidebarAgentSessions(true);
     const projectId = "0123456789abcdef0123456789abcdef";
     const roleId = "11111111111111111111111111111111";
     const roleLabels = { "omnigent.project_identity_id": roleId };
@@ -5677,6 +5683,32 @@ describe("Sidebar active-row auto-scroll", () => {
     vi.restoreAllMocks();
   });
 
+  it("lists sessions agents started only while open, until the switch shows them", () => {
+    vi.spyOn(Element.prototype, "scrollIntoView").mockImplementation(() => {});
+    const startedBy = (key: string) => ({ labels: { [key]: "x" } });
+    mockConversations([
+      conv("conv_person", "Claude Code"),
+      conv("conv_child", "Claude Code", startedBy(CREATED_BY_SESSION_LABEL_KEY)),
+      conv("conv_worker", "Claude Code", startedBy("omnigent.factory_ticket_worker")),
+      conv("conv_run", "Claude Code", startedBy("omnigent.scheduled_task_launch")),
+    ]);
+    renderAtRoute("/c/conv_child");
+
+    expect(screen.getByText("conv_person")).toBeInTheDocument();
+    expect(screen.getByText("conv_child")).toBeInTheDocument();
+    expect(screen.queryByText("conv_worker")).toBeNull();
+    expect(screen.queryByText("conv_run")).toBeNull();
+
+    fireEvent.pointerDown(screen.getByTestId("session-filter"), { button: 0, ctrlKey: false });
+    const toggle = screen.getByTestId("session-filter-agent-sessions");
+    expect(toggle).toHaveAttribute("aria-checked", "false");
+    fireEvent.click(toggle);
+    expect(screen.getByText("conv_worker")).toBeInTheDocument();
+    expect(screen.getByText("conv_run")).toBeInTheDocument();
+    expect(localStorage.getItem("omnigent:sidebar-agent-sessions")).toBe("shown");
+    vi.restoreAllMocks();
+  });
+
   it("hides the draft indicator for the active conversation", () => {
     vi.spyOn(Element.prototype, "scrollIntoView").mockImplementation(() => {});
     mockConversations([conv("conv_active", "Claude Code", { title: "Active draft" })]);
@@ -7141,6 +7173,8 @@ describe("Sidebar view options", () => {
   });
 
   it("names the session that started an agent-created session", async () => {
+    // Agent-started sessions only list with the menu's switch on.
+    writeSidebarAgentSessions(true);
     const viewer = vi.spyOn(identity, "getCurrentUserId").mockReturnValue("viewer@example.com");
     const lookup = vi.spyOn(sessionsApi, "getSessionSlim").mockResolvedValue({
       id: "conv_manager",
@@ -7179,6 +7213,8 @@ describe("Sidebar view options", () => {
   });
 
   it("does not name a creator the viewer can't read", async () => {
+    // Agent-started sessions only list with the menu's switch on.
+    writeSidebarAgentSessions(true);
     const lookup = vi
       .spyOn(sessionsApi, "getSessionSlim")
       .mockRejectedValue(new sessionsApi.ApiError("Not found", 404, null));
@@ -7198,6 +7234,8 @@ describe("Sidebar view options", () => {
   });
 
   it("rechecks the creator each time the card opens, without showing a cached title", async () => {
+    // Agent-started sessions only list with the menu's switch on.
+    writeSidebarAgentSessions(true);
     let rejectRecheck!: (error: Error) => void;
     const lookup = vi
       .spyOn(sessionsApi, "getSessionSlim")
@@ -7233,6 +7271,8 @@ describe("Sidebar view options", () => {
   it.each(["legacy", "pinned"] as const)(
     "keeps Nested in on the %s card, which doesn't name the creator",
     async (surface) => {
+      // Agent-started sessions only list with the menu's switch on.
+      writeSidebarAgentSessions(true);
       const pinned = surface === "pinned";
       const project_id = pinned ? "p_Customer X" : null;
       if (pinned) {
@@ -7339,9 +7379,9 @@ describe("sidebar_grouping_ui release flag", () => {
     },
   );
 
-  it("puts the filter and Select on the Projects header, leaving New session on Sessions", () => {
+  it("puts Select on the Projects header, and the filter and New session on Sessions", () => {
     mockConversations(THREE_TYPE_CONVERSATIONS);
-    // The Projects section, which carries the filter, shows once there is a project.
+    // The Projects section, which carries Select, shows once there is a project.
     projectsMock.push("Alpha");
     renderGroupingSidebar();
 
@@ -7350,18 +7390,18 @@ describe("sidebar_grouping_ui release flag", () => {
     ).toHaveLength(1);
     expect(screen.getAllByRole("button", { name: "Select sessions" })).toHaveLength(1);
     const sessions = screen.getByRole("button", { name: "Sessions" }).closest("section")!;
-    expect(within(sessions).queryByTestId("session-filter")).toBeNull();
     expect(within(sessions).queryByTestId("toggle-selection-mode")).toBeNull();
     expect(within(sessions).getByTestId("sessions-new-session")).toBeInTheDocument();
     const projects = screen.getByRole("button", { name: "Projects" }).closest("section")!;
-    const filter = within(projects).getByTestId("session-filter");
+    expect(within(projects).queryByTestId("session-filter")).toBeNull();
+    const filter = within(sessions).getByTestId("session-filter");
     // Outside the hover-faded wrapper, so it never fades.
     expect(filter.closest("[data-header-controls]")).toHaveClass("absolute", "right-1");
     expect(filter.closest(".md\\:opacity-0")).toBeNull();
 
     fireEvent.click(within(projects).getByTestId("toggle-selection-mode"));
     expect(screen.getByRole("button", { name: "Exit selection mode" })).toBeInTheDocument();
-    expect(within(projects).getByTestId("session-filter")).toBe(filter);
+    expect(within(sessions).getByTestId("session-filter")).toBe(filter);
   });
 
   it("keeps Projects on the Others filter once the viewer has a project", () => {
@@ -7370,8 +7410,9 @@ describe("sidebar_grouping_ui release flag", () => {
     renderGroupingSidebar();
 
     showSharedTab();
-    const projects = screen.getByRole("button", { name: "Projects" }).closest("section")!;
-    expect(within(projects).getByTestId("session-filter")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Projects" })).toBeInTheDocument();
+    const shared = screen.getByRole("button", { name: "Shared with me" }).closest("section")!;
+    expect(within(shared).getByTestId("session-filter")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Alpha" })).toBeNull();
   });
 
@@ -7818,8 +7859,14 @@ describe("sidebar_grouping_ui release flag", () => {
     }
     expect(screen.queryByText("conv_shared_fork")).toBeNull();
     expect(screen.queryByText("conv_shared_other")).toBeNull();
-    // The Shared filter lists them all, flat.
+    // The Shared filter lists them flat, runs only with agent-started sessions shown.
     showSharedTab();
+    for (const id of ["conv_shared_run", "conv_shared_launch"])
+      expect(screen.queryByText(id)).toBeNull();
+    for (const id of ["conv_shared_fork", "conv_shared_other"])
+      expect(screen.getByText(id)).toBeInTheDocument();
+    fireEvent.pointerDown(screen.getByTestId("session-filter"), { button: 0, ctrlKey: false });
+    fireEvent.click(screen.getByTestId("session-filter-agent-sessions"));
     for (const run of SHARED_RUNS) expect(screen.getByText(run.id)).toBeInTheDocument();
   });
 
