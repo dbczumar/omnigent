@@ -202,6 +202,8 @@ async def test_crossing_80_percent_files_one_question_for_the_owner_and_managers
     assert row["needs_you"] is True
     assert row["ask"]["options"] == [omni_budget.RAISE_OPTION, omni_budget.WAIT_OPTION]
     assert set(row["ask"]["responders"]) == {ALICE, BOB}
+    assert item.title == "This agent is near its monthly spend limit"
+    assert item.description.startswith("This agent is close to its monthly spend limit.")
     # The board is shared more widely than spend, so the question names no amounts.
     assert "near its monthly spend limit" in row["ask"]["question"]
     assert "$" not in row["ask"]["question"]
@@ -449,6 +451,14 @@ async def test_a_limit_set_at_or_below_spend_asks_and_pauses(agent: Any) -> None
     rows = await _tasks(agent)
     assert rows[item.id]["needs_you"] is True
     assert rows[task]["paused"] == "budget"
+    # Spend is already over the limit, so the heads-up says it's reached, not near.
+    assert item.title == "This agent has reached its monthly spend limit"
+    assert item.description.startswith("This agent has reached its monthly spend limit, so ")
+    question = rows[item.id]["ask"]["question"]
+    assert "has reached its monthly spend limit, so its new work is paused" in question
+    assert "near" not in question and "near" not in item.title
+    assert "close to" not in item.description
+    assert "$" not in question
 
 
 @pytest.mark.asyncio
