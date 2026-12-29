@@ -5,7 +5,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { BotIcon } from "lucide-react";
 import starfishIcon from "@/assets/omnigent-starfish-icon.png";
-import { listOmniAgents, OMNI_AGENTS_QUERY_KEY } from "@/lib/omniAgentsApi";
+import { listOmniAgents, OMNI_AGENTS_QUERY_KEY, type OmniAgent } from "@/lib/omniAgentsApi";
 import type { ScheduledTask } from "@/lib/scheduledTasksApi";
 import { cn } from "@/lib/utils";
 
@@ -13,6 +13,9 @@ export interface AutomationAgent {
   id: string;
   name: string;
   builtin: string | null;
+  owner?: OmniAgent["owner"];
+  managers?: OmniAgent["managers"];
+  activity?: OmniAgent["activity"];
 }
 
 /**
@@ -27,7 +30,14 @@ export function useAutomationAgents(enabled: boolean) {
     select: (agents): AutomationAgent[] =>
       agents
         .filter((agent) => agent.access !== "editor")
-        .map((agent) => ({ id: agent.id, name: agent.name, builtin: agent.builtin })),
+        .map((agent) => ({
+          id: agent.id,
+          name: agent.name,
+          builtin: agent.builtin,
+          owner: agent.owner,
+          managers: agent.managers,
+          activity: agent.activity,
+        })),
     enabled,
     staleTime: 30_000,
     retry: false,

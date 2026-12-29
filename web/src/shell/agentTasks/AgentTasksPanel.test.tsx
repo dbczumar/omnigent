@@ -310,6 +310,27 @@ describe("AgentTasksPanel", () => {
     expect(within(screen.getByTestId("agent-tasks-open")).getByText("2 open")).toBeInTheDocument();
   });
 
+  it("links a task realized through a project to that project's page, not the task", async () => {
+    renderPanel([
+      task({ id: "t-own", title: "Answer the release question" }),
+      task({
+        id: "t-big",
+        number: 8,
+        title: "Move the team to the new build",
+        task_project: { id: "p-build", name: "New build" },
+      }),
+    ]);
+    const row = await screen.findByTestId("agent-task-t-big");
+    const link = within(row).getByRole("button", { name: "Open project New build" });
+    expect(link).toHaveTextContent("▦ Project · Open →");
+    expect(screen.getByTestId("agent-task-t-own")).not.toHaveTextContent("Project");
+    await userEvent.click(link);
+    expect(screen.getByLabelText("Location")).toHaveTextContent("/projects/New%20build");
+    // The project link doesn't also open the task in the panel.
+    expect(screen.queryByTestId("task-detail")).toBeNull();
+    expect(getFocusedTask("conv_1")).toBeNull();
+  });
+
   it("reads only the agent's board and lists Waiting on you above its tasks", async () => {
     renderPanel();
     const waiting = await screen.findByTestId("agent-tasks-waiting");
@@ -338,6 +359,12 @@ describe("AgentTasksPanel", () => {
         state: "done",
         stage: { id: "done", name: "Released", is_complete: true, outcome: "done" },
       }),
+      task({
+        id: "t-open",
+        number: 6,
+        title: "Draft the sharing note",
+        stage: { id: "open", name: "To do", is_complete: false, outcome: null },
+      }),
     ]);
     const work = await screen.findByTestId("agent-task-t-work");
     expect(work).toHaveTextContent("In progress");
@@ -349,6 +376,10 @@ describe("AgentTasksPanel", () => {
     const done = await screen.findByTestId("agent-task-t-done");
     expect(done).toHaveTextContent("Done");
     expect(done).not.toHaveTextContent("Released");
+    // Not started yet isn't a state: an open task in the board's first stage is in progress.
+    const open = screen.getByTestId("agent-task-t-open");
+    expect(open).toHaveTextContent("In progress");
+    expect(open).not.toHaveTextContent("To do");
   });
 
   it("asks the person to give the agent its first task when its board is empty", async () => {

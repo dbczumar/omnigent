@@ -83,7 +83,7 @@ vi.mock("@/hooks/useAvailableAgents", () => ({ useAvailableAgents: vi.fn() }));
 // The agents a new automation can be aimed at; none (today's host and harness pickers)
 // unless a test adds some.
 const automationAgents = vi.hoisted(() => ({
-  current: [] as { id: string; name: string; builtin: string | null }[],
+  current: [] as AutomationAgentsModule.AutomationAgent[],
 }));
 vi.mock("./automationAgents", async (importOriginal) => ({
   ...(await importOriginal<typeof AutomationAgentsModule>()),
@@ -10111,6 +10111,35 @@ describe("aimed at an agent", () => {
     expect(arg).not.toHaveProperty("hostId");
     expect(arg).not.toHaveProperty("permissionMode");
     expect(arg).not.toHaveProperty("modelOverride");
+  });
+
+  it("shows each agent's owner, Managers and this month's activity in the picker", async () => {
+    vi.spyOn(identity, "getCurrentUserId").mockReturnValue("bob.jones@example.com");
+    automationAgents.current = [
+      { ...OMNI, activity: { merged_prs: 1, tasks_done: 2, since: 0, summary: "omni summary" } },
+      {
+        ...REVIEWER,
+        owner: "alice.smith@example.com",
+        managers: ["bob.jones@example.com", "carol.wu@example.com"],
+        activity: {
+          merged_prs: 7,
+          tasks_done: 12,
+          since: 0,
+          summary: "7 PRs merged · 12 tasks done this month",
+        },
+      },
+    ];
+    renderDialog();
+    fireEvent.click(screen.getByTestId("task-omni-agent-trigger"));
+    expect(await screen.findByTestId("task-omni-agent-entry-proj_reviewer")).toHaveTextContent(
+      "Alice Smith · Managers: you, Carol Wu · 7 PRs merged · 12 tasks done this month",
+    );
+    // Omni is everyone's own, so only its activity shows.
+    expect(screen.getByTestId("task-omni-agent-entry-proj_omni")).toHaveTextContent(
+      /^omni summary$/,
+    );
+    // The trigger keeps just the picked agent's name.
+    expect(screen.getByTestId("task-omni-agent-trigger")).toHaveTextContent(/^Agent\s*Omni$/);
   });
 
   it("keeps today's pickers when the server has no agents", () => {

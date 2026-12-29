@@ -270,9 +270,12 @@ function CompactLabel({
 export function TicketLabelEditor({
   labels,
   write,
+  agentRequired = false,
 }: {
   labels: readonly TicketLabel[];
   write: TicketEditWrite;
+  /** On an agent's board the assignee can't be removed, so it's left to the assignee picker. */
+  agentRequired?: boolean;
 }) {
   const inputRef = useRef<HTMLInputElement | null>(null);
   const [open, setOpen] = useState(false);
@@ -284,8 +287,9 @@ export function TicketLabelEditor({
   const key = draft.key.trim();
   const value = draft.value.trim();
   const sameKey = labels.find((label) => label.key === key);
-  const rows = new Map(choices.map((label) => [label.key, label]));
-  for (const label of labels) rows.set(label.key, label);
+  const removable = (label: TicketLabel) => !(agentRequired && label.key === ASSIGNEE_LABEL);
+  const rows = new Map(choices.filter(removable).map((label) => [label.key, label]));
+  for (const label of labels) if (removable(label)) rows.set(label.key, label);
 
   function changeDraft(next: typeof draft) {
     draftRef.current = next;
@@ -332,7 +336,7 @@ export function TicketLabelEditor({
         setOpen(next);
         if (next) {
           setChoices(labels);
-          setSelected(labels[0]?.key ?? "");
+          setSelected(labels.find(removable)?.key ?? "");
         } else {
           changeDraft({ key: "", value: "" });
           // A write still in flight keeps its result or refusal visible.
@@ -482,6 +486,7 @@ export function TicketAssigneePicker({
   canEdit,
   write,
   labelId,
+  agentRequired = false,
 }: {
   labels: readonly TicketLabel[];
   identities: IdentityPage | undefined;
@@ -489,6 +494,8 @@ export function TicketAssigneePicker({
   write: TicketEditWrite;
   /** The id of the element that names the picker. */
   labelId: string;
+  /** An agent's board always has an agent assignee, so it offers no Unassigned. */
+  agentRequired?: boolean;
 }) {
   const assignee = ticketAssignee(labels);
   const roles = (identities?.data ?? [])
@@ -505,10 +512,11 @@ export function TicketAssigneePicker({
     );
   }
   // Unassigned is its own choice, so a ticket assigned to the default role can be cleared.
+  // On an agent's board an older ticket may have no assignee, but Unassigned isn't a choice.
   let value = "";
-  if (!assignee) value = UNASSIGNED;
+  if (!assignee) value = agentRequired ? "" : UNASSIGNED;
   else if (chosen) value = chosen.id;
-  let placeholder = "Unassigned";
+  let placeholder = agentRequired ? "Choose an agent" : "Unassigned";
   if (assignee) placeholder = `${assignee.value}${assignee.retired ? " (retired)" : ""}`;
   return (
     <span className="flex min-w-0 flex-col gap-1">
@@ -536,7 +544,7 @@ export function TicketAssigneePicker({
           </SelectValue>
         </SelectTrigger>
         <SelectContent position="popper" side="bottom" align="start">
-          <SelectItem value={UNASSIGNED}>Unassigned</SelectItem>
+          {!agentRequired && <SelectItem value={UNASSIGNED}>Unassigned</SelectItem>}
           {roles.map((role) => (
             <SelectItem key={role.id} value={role.id}>
               <span className="flex items-center gap-1.5">

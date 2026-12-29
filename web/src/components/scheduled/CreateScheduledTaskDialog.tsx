@@ -211,6 +211,7 @@ import type { AutomationSourceSession } from "@/lib/automationFromSession";
 import { DEFAULT_AUTOMATION_PROJECT } from "@/lib/automationSessions";
 import type { Session } from "@/lib/types";
 import { AutomationAgentIcon, type AutomationAgent, useAutomationAgents } from "./automationAgents";
+import { AgentEntryLine } from "@/components/omniAgents/AgentEntry";
 
 const PROVIDER_DEFAULT = "provider-default";
 const PERMISSION_SELECT_DEFAULT = "__agent_default__";
@@ -2688,9 +2689,15 @@ function ScheduledTaskDialogContent({
                                 value={agent.id}
                                 data-testid={`task-omni-agent-option-${agent.id}`}
                               >
-                                <span className="inline-flex items-center gap-2">
-                                  <AutomationAgentIcon agent={agent} className="size-4" />
-                                  {agent.name}
+                                <span className="flex min-w-0 items-start gap-2">
+                                  <AutomationAgentIcon agent={agent} className="mt-0.5 size-4" />
+                                  <span className="flex min-w-0 flex-col">
+                                    {agent.name}
+                                    <AgentEntryLine
+                                      agent={agent}
+                                      testId={`task-omni-agent-entry-${agent.id}`}
+                                    />
+                                  </span>
                                 </span>
                               </SelectItem>
                             ))}

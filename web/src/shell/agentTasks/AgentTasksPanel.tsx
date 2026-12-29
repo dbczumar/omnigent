@@ -26,6 +26,7 @@ import {
 import { useNavigate } from "@/lib/routing";
 import { cn } from "@/lib/utils";
 import { useViewerId } from "@/hooks/useViewerId";
+import { projectHomePath } from "@/projectHome/projectHomeNavigation";
 import { AnswerInPlace } from "@/pages/globalTasks/AnswerInPlace";
 import { compareTasks } from "@/pages/globalTasks/taskGrouping";
 import { personName } from "@/projectHome/factoryTicketLabels";
@@ -37,7 +38,7 @@ import {
   useTaskDetailShown,
 } from "@/store/taskFocus";
 import { TaskDetail } from "./TaskDetail";
-import { type TaskState, taskState } from "./taskState";
+import { listedTaskState, type TaskState } from "./taskState";
 
 const DAY_SECONDS = 24 * 3600;
 
@@ -474,6 +475,7 @@ function TaskItem({
             requested by {requester}
           </span>
         )}
+        {task.task_project && <ProjectLink task={task} project={task.task_project} />}
         {target && <span className="text-muted-foreground">{target}</span>}
         {cost != null && (
           <span
@@ -491,14 +493,38 @@ function TaskItem({
   );
 }
 
+/** A task realized through a project links to its page; the nav calls it a project. */
+function ProjectLink({
+  task,
+  project,
+}: {
+  task: GlobalTask;
+  project: { id: string; name: string };
+}) {
+  const navigate = useNavigate();
+  return (
+    <button
+      type="button"
+      data-testid={`agent-task-project-${task.id}`}
+      aria-label={`Open project ${project.name}`}
+      className="font-medium text-brand-accent hover:underline"
+      onClick={(event) => {
+        // The row opens the task; this opens its project instead.
+        event.stopPropagation();
+        navigate(projectHomePath(project.name, project.id));
+      }}
+      onKeyDown={(event) => event.stopPropagation()}
+    >
+      ▦ Project · Open →
+    </button>
+  );
+}
+
 /** The task's state in the requester's words, as its detail shows it; Stuck is a flag beside it. */
 function StateChip({ task }: { task: GlobalTask }) {
-  // The board already answered "is the viewer asked?", so only the stage is left to read.
-  const state: TaskState | typeof PAUSED_BUDGET_LABEL = task.needs_you
-    ? "Waiting on you"
-    : task.state !== "done" && task.paused === "budget"
-      ? PAUSED_BUDGET_LABEL
-      : taskState({ ask: null, completed_at: null }, task.stage, null);
+  const listed = listedTaskState(task);
+  const state: TaskState | typeof PAUSED_BUDGET_LABEL =
+    listed === "In progress" && task.paused === "budget" ? PAUSED_BUDGET_LABEL : listed;
   const tone =
     state === "Waiting on you"
       ? "bg-amber-100 text-amber-800 dark:bg-amber-950/40 dark:text-amber-300"

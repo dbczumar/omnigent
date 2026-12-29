@@ -11,9 +11,10 @@ over the same bridge. Both refuse outside an agent's project.
 - ``omni_agent_create``: a new private agent for a different kind of work. It has the
   creating agent's owner and, copied once at creation, its Managers; it nests under its
   creator, is turned on, and lets its creator's board file work on it.
-- ``agent_list``: the person's other agents, each with what it takes on and the
-  person's own thread with it. Naming one gets that thread, made on first use, so a
-  chat reaches the agent with ``sys_session_message`` under the usual thread rules.
+- ``agent_list``: the person's other agents, each with what it takes on, its owner,
+  Managers and this month's activity, and the person's own thread with it. Naming one
+  gets that thread, made on first use, so a chat reaches the agent with
+  ``sys_session_message`` under the usual thread rules.
 - ``omni_share_review_done``: records that the owner's chat showed its one-time review
   of a newly shared agent (see :mod:`omnigent.omni_agents.preferences`), so it stops.
 - ``omni_mandate_edit``: changes one section or bullet of the agent's mandate (see
@@ -44,11 +45,13 @@ from omnigent.inner._subprocess_lifecycle import to_thread_joined
 from omnigent.omni_agents import OMNI_AGENT_CONFIG_KEY, agent_block
 from omnigent.omni_agents import budget as omni_budget
 from omnigent.omni_agents.back_office import BACK_OFFICE_SETUP_FAILED, ensure_back_office
+from omnigent.omni_agents.entries import entry_details
 from omnigent.omni_agents.guidance import (
     AGENT_CREATE_TOOL_NAME,
     AGENT_LIST_TOOL_NAME,
     BUDGET_TOOL_NAME,
     MANDATE_TOOL_NAME,
+    SCALE_UP_TOOL_NAME,
     SESSION_MESSAGE_TOOL_NAME,
     TASK_TOOL_NAME,
 )
@@ -208,9 +211,11 @@ _LIST_SCHEMA = {
     "description": (
         "The person's other Omni Agents, and those shared with them as Editor or Manager: "
         "id, name, description, `intake` (what it takes on and how to ask), `access` "
-        "(owner, editor or manager) and `session_id`, the person's own thread with it, or null "
-        "until they have one. Pass agent_id to get that agent's thread, made on first "
-        f"use. Reach the agent by sending its session_id a message with "
+        "(owner, editor or manager), `owner`, `managers`, `activity` (this month's work "
+        "from its board, with a one-line `summary`, or null while its board is off) and "
+        "`session_id`, the person's own thread with it, or null until they have one. "
+        "Pass agent_id to get that agent's thread, made on first use. Reach the agent "
+        "by sending its session_id a message with "
         f"{SESSION_MESSAGE_TOOL_NAME}. Only works in a person's chat with an agent."
     ),
     "inputSchema": AgentList.model_json_schema(),
@@ -251,6 +256,31 @@ _BUDGET_SCHEMA = {
         "micro-dollars. Needs Manager access; only works in an Omni Agent's sessions."
     ),
     "inputSchema": BudgetRequest.model_json_schema(),
+}
+
+
+class TaskScaleUp(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    task_id: str = Field(
+        min_length=1,
+        max_length=64,
+        description="The id of the task on this agent's board, as its ticket has it.",
+    )
+
+
+_SCALE_UP_SCHEMA = {
+    "name": SCALE_UP_TOOL_NAME,
+    "description": (
+        "Make a task on this agent's board that has grown into a project: its own page, "
+        "board and lead, owned by this agent's owner, with the task's outcome as its "
+        "mandate. The task keeps its milestones and links to the project. One way only, "
+        "and calling it again returns the same project. Returns project_id, project_name "
+        "and `announcement`: the one line to tell the person, or null when the task "
+        "already was a project. Needs Manager access; only works in an Omni Agent's "
+        "sessions."
+    ),
+    "inputSchema": TaskScaleUp.model_json_schema(),
 }
 
 #: Pages of the creator's shares read when copying its Managers.
@@ -372,6 +402,7 @@ class OmniTaskTools:
             _BUDGET_SCHEMA,
             _SHARE_REVIEW_SCHEMA,
             _LIST_SCHEMA,
+            _SCALE_UP_SCHEMA,
         ]
 
     def _agent_service(self) -> OmniAgentService:
@@ -405,6 +436,8 @@ class OmniTaskTools:
             return await self._budget(conversation, arguments, actor, request)
         if name == SHARE_REVIEW_TOOL_NAME:
             return await to_thread_joined(self._share_reviewed, conversation, arguments)
+        if name == SCALE_UP_TOOL_NAME:
+            return await self._scale_up(conversation, arguments, actor, request)
         if name != TASK_TOOL_NAME:
             return _error(f"Unknown Omni tool {name!r}")
         try:
@@ -527,6 +560,33 @@ class OmniTaskTools:
 
         announce_projects_changed(creator.user_id)
         return {"result": {"output": json.dumps(receipt)}, "isError": False}
+
+    async def _scale_up(
+        self,
+        conversation: Conversation,
+        arguments: dict[str, Any],
+        actor: dict[str, str] | None,
+        request: Request | None,
+    ) -> dict[str, Any]:
+        from omnigent.omni_agents.task_projects import scale_up, scale_up_view
+
+        try:
+            spec = TaskScaleUp.model_validate(arguments)
+        except ValidationError as exc:
+            return _error(f"Invalid arguments: {exc.errors(include_url=False)}")
+        owner = getattr(request.state, "factory_credential_owner", None) if request else None
+        try:
+            caller = await to_thread_joined(self._board_tools._caller, conversation, actor, owner)
+            if agent_block(caller.project.config) is None:
+                return _error(f"{SCALE_UP_TOOL_NAME} only works in an Omni Agent's sessions")
+            project, made = await to_thread_joined(scale_up, self._factory, caller, spec.task_id)
+        except OmnigentError as exc:
+            return _error(exc.message)
+        if made:
+            from omnigent.server.routes.sessions import announce_projects_changed
+
+            announce_projects_changed(project.user_id)
+        return {"result": {"output": json.dumps(scale_up_view(project, made))}, "isError": False}
 
     async def _budget(
         self,
@@ -719,6 +779,7 @@ class OmniTaskTools:
             agents = [agent for agent in agents if agent.id == agent_id]
             if not agents:
                 raise OmnigentError(UNKNOWN_AGENT, code=ErrorCode.NOT_FOUND)
+        details = entry_details(factory, agents)
         rows = []
         for agent in agents:
             thread = threads.current(person, agent)
@@ -733,6 +794,8 @@ class OmniTaskTools:
                     "description": agent.description,
                     "intake": _intake(agent),
                     "access": agent.access,
+                    "owner": agent.project.user_id,
+                    **details[agent.id],
                     "session_id": self._reachable(conversation, thread),
                 }
             )

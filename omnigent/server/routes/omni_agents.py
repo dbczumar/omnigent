@@ -27,6 +27,7 @@ from omnigent.omni_agents import budget as omni_budget
 from omnigent.omni_agents.activation import ensure_agent_active
 from omnigent.omni_agents.automations import agent_level
 from omnigent.omni_agents.deletion import AgentDeletion
+from omnigent.omni_agents.entries import entry_details
 from omnigent.server.auth import LEVEL_EDIT, LEVEL_READ, AuthProvider
 from omnigent.server.omni_agents import (
     MONTHLY_LIMIT_MAX_MICROS,
@@ -126,11 +127,18 @@ def create_omni_agents_router(
     async def list_omni_agents(request: Request) -> dict[str, Any]:
         """The caller's agents, Omni first; then those shared with them, by name.
 
-        Creates Omni on first use.
+        Each entry adds its ``managers`` and this month's board ``activity``. Creates
+        Omni on first use.
         """
         user_id = require_user(request, auth_provider)
-        agents = await asyncio.to_thread(list_agents, request, user_id)
-        return {"object": "list", "data": [agent.to_response() for agent in agents]}
+        factory = getattr(request.app.state, "factory", None)
+
+        def read() -> list[dict[str, Any]]:
+            agents = list_agents(request, user_id)
+            details = entry_details(factory, agents)
+            return [{**agent.to_response(), **details[agent.id]} for agent in agents]
+
+        return {"object": "list", "data": await asyncio.to_thread(read)}
 
     @router.get("/omni-agents/deleted")
     async def list_deleted_omni_agents(request: Request) -> dict[str, Any]:

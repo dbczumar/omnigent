@@ -1,7 +1,8 @@
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { CalendarIcon, ChevronDownIcon, FolderIcon } from "lucide-react";
 import { useState } from "react";
 
+import { AgentEntryLine } from "@/components/omniAgents/AgentEntry";
 import { PrioritySelect } from "@/components/TicketPriority";
 import { Button } from "@/components/ui/button";
 import {
@@ -29,6 +30,7 @@ import {
   type GlobalTaskProject,
   globalTaskKeys,
 } from "@/lib/globalTasksApi";
+import { listOmniAgents, OMNI_AGENTS_QUERY_KEY, type OmniAgent } from "@/lib/omniAgentsApi";
 import { cn } from "@/lib/utils";
 import { AgentMark } from "@/pages/globalTasks/AgentMark";
 import type { TicketPriority } from "@/lib/ticketPriority";
@@ -80,6 +82,16 @@ export function NewTaskDialog({
   const chosenAgent = fileableAgents.find((agent) => agent.id === assignee);
   const chosenProject = fileableProjects.find((project) => project.id === assignee);
   const shownAgents = fileableAgents.filter((agent) => matches(agent.name, search));
+  // The nav's agent list carries each agent's owner, Managers and activity; a task board
+  // row is the agent's project, so match on that.
+  const entries = useQuery({
+    queryKey: OMNI_AGENTS_QUERY_KEY,
+    queryFn: ({ signal }) => listOmniAgents(signal),
+    select: (list) => new Map(list.map((agent): [string, OmniAgent] => [agent.project_id, agent])),
+    enabled: open && fileableAgents.length > 0,
+    staleTime: 30_000,
+    retry: false,
+  }).data;
   const shownProjects = fileableProjects.filter((project) => matches(project.name, search));
   const choose = (id: string) => {
     setAssignee(id);
@@ -163,12 +175,20 @@ export function NewTaskDialog({
                           onSelect={() => choose(agent.id)}
                         >
                           <AgentMark builtin={agent.builtin} />
-                          <span className="shrink-0">{agent.name}</span>
-                          {agent.description && (
-                            <span className="truncate text-xs text-muted-foreground">
-                              {agent.description}
+                          <span className="flex min-w-0 flex-col">
+                            <span className="flex min-w-0 items-baseline gap-2">
+                              <span className="shrink-0">{agent.name}</span>
+                              {agent.description && (
+                                <span className="truncate text-xs text-muted-foreground">
+                                  {agent.description}
+                                </span>
+                              )}
                             </span>
-                          )}
+                            <AgentEntryLine
+                              agent={entries?.get(agent.id)}
+                              testId={`new-task-agent-entry-${agent.id}`}
+                            />
+                          </span>
                         </CommandItem>
                       ))}
                     </CommandGroup>

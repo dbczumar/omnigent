@@ -202,7 +202,9 @@ async def test_crossing_80_percent_files_one_question_for_the_owner_and_managers
     assert row["needs_you"] is True
     assert row["ask"]["options"] == [omni_budget.RAISE_OPTION, omni_budget.WAIT_OPTION]
     assert set(row["ask"]["responders"]) == {ALICE, BOB}
-    assert "$0.85 of its $1 monthly limit" in row["ask"]["question"]
+    # The board is shared more widely than spend, so the question names no amounts.
+    assert "near its monthly spend limit" in row["ask"]["question"]
+    assert "$" not in row["ask"]["question"]
     # Not at the limit yet: nothing paused, nothing stopped.
     assert agent.stopped == []
     assert row["paused"] is None
