@@ -26,7 +26,11 @@ import os
 import uuid
 from typing import Any
 
+import pytest
 from playwright.sync_api import Browser, Locator, Page, ViewportSize, expect
+
+# The fork shows the Projects header only once the viewer has a project.
+pytestmark = pytest.mark.usefixtures("projects_section_shown")
 
 # Live-delivery window: generous for any push/refresh path, far below a
 # user-initiated reload. The sessions-updates stream delivers session renames

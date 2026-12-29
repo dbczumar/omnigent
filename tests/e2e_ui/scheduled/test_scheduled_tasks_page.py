@@ -160,6 +160,24 @@ def _online_host(
 
 
 @pytest.fixture
+def host_aimed_automations(page: Page) -> None:
+    """Open the New automation dialog on its host and harness pickers.
+
+    This fork aims a new automation at an agent (Omni by default), which takes no host,
+    harness, permission mode or project. The dialog keeps the host and harness pickers
+    for a server that lists no agents, so these tests fail that list read to reach them.
+    """
+
+    def fail_agent_list(route: Any) -> None:
+        if route.request.method == "GET":
+            route.fulfill(status=404, json={"detail": "Not Found"})
+        else:
+            route.continue_()
+
+    page.route("**/v1/omni-agents", fail_agent_list)
+
+
+@pytest.fixture
 def online_host(live_server: str, tmp_path: Path) -> Iterator[Host]:
     """A connected host: the create dialog pins a new automation to one.
 
@@ -372,7 +390,7 @@ def test_scheduled_task_next_run_label_live_ticks_without_navigation(
     expect(next_run).to_have_text("Next run in 5 mins", timeout=30_000)
 
 
-@pytest.mark.usefixtures("claude_ready_host")
+@pytest.mark.usefixtures("host_aimed_automations", "claude_ready_host")
 def test_scheduled_task_create_edit_modal_and_time_picker(
     page: Page,
     live_server: str,
@@ -675,7 +693,7 @@ def _pick_select_option(page: Page, trigger_test_id: str, option_label: str) -> 
     page.get_by_role("option", name=option_label, exact=True).click()
 
 
-@pytest.mark.usefixtures("automations_v2_host")
+@pytest.mark.usefixtures("host_aimed_automations", "automations_v2_host")
 def test_scheduled_task_custom_schedule_round_trip(page: Page, automations_v2_server: str) -> None:
     """Inline custom rows preserve recurrence, timezone and ending limits across edits."""
     name = f"Custom schedule {uuid.uuid4().hex[:8]}"
@@ -768,6 +786,7 @@ def test_scheduled_task_custom_schedule_round_trip(page: Page, automations_v2_se
     assert response.json()["timezone"] == "Asia/Singapore"
 
 
+@pytest.mark.usefixtures("host_aimed_automations")
 def test_scheduled_task_model_effort_controls_visible_for_capable_agent(
     page: Page,
     live_server: str,
@@ -824,6 +843,7 @@ def test_scheduled_task_settings_follow_harness_capabilities(
         expect(permission_trigger).to_have_count(0)
 
 
+@pytest.mark.usefixtures("host_aimed_automations")
 def test_scheduled_task_create_persists_model_and_effort(
     page: Page,
     live_server: str,
@@ -863,7 +883,7 @@ def test_scheduled_task_create_persists_model_and_effort(
     assert created["reasoning_effort"] == "high", created
 
 
-@pytest.mark.usefixtures("online_host")
+@pytest.mark.usefixtures("host_aimed_automations", "online_host")
 def test_scheduled_task_create_default_omits_model_and_effort(
     page: Page,
     live_server: str,
@@ -979,7 +999,7 @@ def test_scheduled_task_edit_switches_the_harness(
 # exercise only the dialog, REST, and the rendered row.
 
 
-@pytest.mark.usefixtures("online_host")
+@pytest.mark.usefixtures("host_aimed_automations", "online_host")
 def test_scheduled_task_create_persists_permission_mode(
     page: Page,
     live_server: str,
@@ -1007,7 +1027,7 @@ def test_scheduled_task_create_persists_permission_mode(
     assert created["permission_mode"] == "acceptEdits", created
 
 
-@pytest.mark.usefixtures("online_host")
+@pytest.mark.usefixtures("host_aimed_automations", "online_host")
 def test_scheduled_task_create_default_omits_permission_mode(
     page: Page,
     live_server: str,
@@ -1065,7 +1085,7 @@ def test_scheduled_task_edit_prefills_permission_mode(
     expect(page.get_by_test_id("task-permission-trigger")).to_have_text("Bypass permissions")
 
 
-@pytest.mark.usefixtures("online_host")
+@pytest.mark.usefixtures("host_aimed_automations", "online_host")
 def test_scheduled_task_create_persists_continuing_one_session(
     page: Page,
     live_server: str,
@@ -1087,7 +1107,7 @@ def test_scheduled_task_create_persists_continuing_one_session(
     assert (created["session_mode"], created["session_id"]) == ("continue", None), created
 
 
-@pytest.mark.usefixtures("automations_v2_host")
+@pytest.mark.usefixtures("host_aimed_automations", "automations_v2_host")
 @pytest.mark.parametrize(
     "entry", ["preview", "templates", "new-automation", "new-automation-mobile"]
 )
@@ -1312,6 +1332,7 @@ def test_editing_a_trigger_keeps_its_withheld_rule(
         httpx.delete(url, timeout=10)
 
 
+@pytest.mark.usefixtures("host_aimed_automations")
 def test_ten_minute_host_schedule_round_trip(
     page: Page, automations_v2_server: str, automations_v2_host: Host
 ) -> None:
