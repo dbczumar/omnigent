@@ -13,6 +13,8 @@ import {
 export const ASSIGNEE_LABEL = "assignee";
 export const APPROVED_LABEL = "approved";
 export const NEEDS_HUMAN_LABEL = "needs-human";
+/** A task's optional target date, as an ISO day (`2027-01-08`); New task writes it. */
+export const TARGET_DATE_LABEL = "target-date";
 /** Prefix of a requester outside the project, such as an imported pull request's author. */
 const OUTSIDE_REQUESTER_PREFIX = "github:";
 const PROJECT_REQUESTER_PREFIX = "project:";
