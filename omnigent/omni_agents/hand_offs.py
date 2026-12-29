@@ -12,6 +12,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import re
+from collections.abc import Iterator
 from typing import TYPE_CHECKING, Any
 
 from omnigent.entities.conversation import NON_CONTENT_ITEM_TYPES
@@ -28,6 +29,8 @@ _logger = logging.getLogger(__name__)
 HAND_OFF_THREAD_LABEL = "omni-via-thread"
 #: The chat that handed it off, which hears when it doesn't start.
 HAND_OFF_CHAT_LABEL = "omni-via-chat"
+#: On a task one agent's thread recorded for another agent's chat: that asking chat.
+ASKED_BY_LABEL = "omni-asked-by"
 #: A hand-off whose agent hasn't taken a turn on it this long after it was sent is stalled.
 HAND_OFF_STALL_SECONDS = 5 * 60
 #: A task for the agent's own workers with no worker this long after it's recorded gets
@@ -236,21 +239,26 @@ def open_hand_off(factory: Any, chat: Any, agent_project_id: str) -> Ticket | No
     handed it off and the agent's thread it went to. It is what lets the agent's sessions
     report back to that one chat, and only while the task is open there.
     """
+    return next(open_hand_offs(factory, chat, agent_project_id), None)
+
+
+def open_hand_offs(factory: Any, chat: Any, agent_project_id: str) -> Iterator[Ticket]:
+    """Each open task *chat* handed to the agent whose board is *agent_project_id*."""
     from omnigent.factory.stages import project_stages
     from omnigent.planes.project_records import factory_settings
 
     if not chat.project_id or chat.project_id == agent_project_id:
-        return None
+        return
     project = factory.project(chat.project_id, refresh_gate=False)
     if project is None:
-        return None
+        return
     open_stages = [
         stage.id
         for stage in project_stages(factory_settings(project.config)).stages
         if not stage.is_complete
     ]
     if not open_stages:
-        return None
+        return
     threads: dict[str, bool] = {}
     after: str | None = None
     for _ in range(_HAND_OFF_PAGES):
@@ -265,8 +273,7 @@ def open_hand_off(factory: Any, chat: Any, agent_project_id: str) -> Ticket | No
             # Labels are writable from the board; the request the server put in the agent's
             # thread is what proves this chat handed the task to that agent.
             if threads[thread_id] and _hand_off_delivered(factory, ticket.id, thread_id):
-                return ticket
+                yield ticket
         after = page.next_cursor
         if after is None:
-            return None
-    return None
+            return

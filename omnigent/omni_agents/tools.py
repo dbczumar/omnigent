@@ -58,6 +58,7 @@ from omnigent.omni_agents.guidance import (
     TASK_TOOL_NAME,
 )
 from omnigent.omni_agents.hand_offs import (
+    ASKED_BY_LABEL,
     HAND_OFF_CHAT_LABEL,
     HAND_OFF_THREAD_LABEL,
     hand_off_item_id,
@@ -100,6 +101,8 @@ _logger = logging.getLogger(__name__)
 
 #: Names the agent doing an Omni task when it isn't the agent that recorded it.
 VIA_LABEL_KEY = HANDED_OFF_LABEL_KEY
+#: The session of another agent that asked for a task, which hears how it goes.
+ASKED_BY_LABEL_KEY = ASKED_BY_LABEL
 
 
 def _thread_workspace(
@@ -146,6 +149,14 @@ class TaskRecord(BaseModel):
         description=(
             f"The id of the agent from {AGENT_LIST_TOOL_NAME} that does this task, when it "
             "isn't you. Left out, your own workers do it."
+        ),
+    )
+    asked_by_session: str | None = Field(
+        default=None,
+        pattern=r"^[0-9a-f]{32}$",
+        description=(
+            "When another agent's message asked for this, the session id from that "
+            "message's header, so the task names that agent and you can tell it later."
         ),
     )
     why: str = Field(
@@ -539,6 +550,16 @@ class OmniTaskTools:
         if project is None or agent_block(project.config) is None:
             return _error(f"{TASK_TOOL_NAME} only works in an Omni Agent's sessions")
         labels = [{"key": TASK_LABEL_KEY, "value": ""}]
+        details = record.details.strip()
+        if record.asked_by_session is not None:
+            asker = await to_thread_joined(
+                self._asking_agent, record.asked_by_session, project.user_id
+            )
+            if asker is None:
+                return _error("asked_by_session isn't another agent's session")
+            labels.append({"key": ASKED_BY_LABEL_KEY, "value": record.asked_by_session})
+            # The person reads the description; the session id stays in the label.
+            details = f"Asked by {asker}.\n\n{details}" if details else f"Asked by {asker}."
         handed: dict[str, Any] | None = None
         if record.handed_to is not None:
             # Resolved before filing, so a task is never labeled for an agent it can't reach.
@@ -572,7 +593,7 @@ class OmniTaskTools:
         created = await self._board_tools.call(
             conversation,
             "ticket_create",
-            {"title": title, "description": record.details.strip(), "labels": labels},
+            {"title": title, "description": details, "labels": labels},
             actor,
             request=request,
         )
@@ -638,6 +659,22 @@ class OmniTaskTools:
         if notice is not None:
             receipt["notice"] = notice
         return {"result": {"output": json.dumps(receipt)}, "isError": False}
+
+    def _asking_agent(self, session_id: str, owner: str) -> str | None:
+        """The name of *owner*'s agent whose session *session_id* is, else ``None``.
+
+        Another person's agent is never named, so an id can't be used to read its name.
+        """
+        try:
+            session = self._factory.session_conversation(session_id)
+        except OmnigentError:
+            return None
+        if session is None or not session.project_id:
+            return None
+        project = self._factory.project(session.project_id, refresh_gate=False)
+        if project is None or project.user_id != owner or agent_block(project.config) is None:
+            return None
+        return " ".join(project.name.split())[:80] or None
 
     async def _deliver_hand_off(
         self,
