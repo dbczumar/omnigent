@@ -1780,6 +1780,8 @@ async def _continue_session(
         app_state=deps.app_state,
         host_registry=deps.host_registry,
     )
+    # A run as an agent reports its outcome in every session it runs in, not only a new one.
+    omni_agent_automations.note_agent_run(await _fire_project(deps, task), task)
     progress = _PromptSendProgress(recorder.dispatching)
     progress_token = _PROMPT_SEND_PROGRESS.set(progress)
     # Stamped before the prompt goes in, so the journal entries the session records

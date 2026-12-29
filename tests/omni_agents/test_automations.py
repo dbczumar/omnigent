@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 import uuid
 from collections.abc import Iterator
 from pathlib import Path
@@ -11,16 +12,20 @@ import pytest
 
 from omnigent.entities import MessageData, NewConversationItem, ScheduledTask, ScheduledTaskRun
 from omnigent.omni_agents.automations import (
+    RESOLVING_CLAIM_STALE_S,
     has_outcome_line,
+    outcome_label_keys,
     parse_outcome,
     resolve_run_outcome,
     run_outcome_fields,
     source_label,
+    sweep_unrecorded_outcomes,
     task_agent_fields,
 )
 from omnigent.server.routes.scheduled_tasks import UpdateScheduledTaskRequest
 from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConversationStore
 from omnigent.stores.project_store.sqlalchemy_store import SqlAlchemyProjectStore
+from omnigent.stores.scheduled_task_store.sqlalchemy_store import SqlAlchemyScheduledTaskStore
 from tests.server.test_factory_beta import ALICE, beta_app
 
 AGENT_CONFIG = {
@@ -235,3 +240,104 @@ def test_viewer_without_access_sees_no_agent(factory_app: Any, agent_project: An
     assert hidden == {"omni_agent_id": None, "omni_agent": None}
     shown = task_agent_fields(factory, agent_project, ALICE)
     assert shown["omni_agent"]["can_manage"] is True
+
+
+def _claim_left_at(db_uri: str, conversation_id: str, run_id: str, claimed_at: float) -> None:
+    """A resolving claim as a call that died at *claimed_at* left it."""
+    SqlAlchemyConversationStore(db_uri).set_labels(
+        conversation_id, {outcome_label_keys(run_id)[2]: str(int(claimed_at))}
+    )
+
+
+@pytest.mark.parametrize(
+    ("claim_age", "recorded"),
+    [(RESOLVING_CLAIM_STALE_S + 60, True), (5, False)],
+    ids=["stale-claim-taken-over", "live-claim-respected"],
+)
+def test_a_claim_left_by_a_dead_call_is_taken_over(
+    db_uri: str, factory_app: Any, agent_project: Any, claim_age: int, recorded: bool
+) -> None:
+    conversation_id = _conversation_with_reply(db_uri, "TASK: Rotate the leaked key")
+    run = _run(conversation_id)
+    _claim_left_at(db_uri, conversation_id, run.id, time.time() - claim_age)
+    store = SqlAlchemyConversationStore(db_uri)
+    factory = factory_app.state.factory
+
+    assert (
+        resolve_run_outcome(
+            task=_task(user_id=ALICE),
+            run=run,
+            conversation_store=store,
+            factory=factory,
+            project=agent_project,
+        )
+        is recorded
+    )
+    fields = run_outcome_fields(store, factory, run, agent_project.id)
+    tickets = factory.tickets.list_tickets(agent_project.id).items
+    if recorded:
+        assert fields["agent_outcome"] == "Made a task: Rotate the leaked key"
+        assert [ticket.title for ticket in tickets] == ["Rotate the leaked key"]
+    else:
+        assert fields == {"agent_outcome": None, "agent_ticket": None}
+        assert tickets == []
+
+
+def test_startup_sweep_records_outcomes_a_restart_left_unrecorded(
+    db_uri: str, factory_app: Any, agent_project: Any
+) -> None:
+    tasks = SqlAlchemyScheduledTaskStore(db_uri)
+    task = tasks.create(
+        uuid.uuid4().hex,
+        "Triage incidents",
+        "Check the queue.",
+        "FREQ=DAILY",
+        ALICE,
+        uuid.uuid4().hex,
+        "UTC",
+        project_id=agent_project.id,
+    )
+    now = time.time()
+
+    def finished_run(reply: str, *, finished_at: float) -> tuple[str, str]:
+        conversation_id = _conversation_with_reply(db_uri, reply)
+        run_id = uuid.uuid4().hex
+        tasks.create_run(
+            run_id,
+            task.id,
+            "succeeded",
+            scheduled_at=int(finished_at) - 60,
+            conversation_id=conversation_id,
+            finished_at=int(finished_at),
+        )
+        return conversation_id, run_id
+
+    # Stopped midway: its claim outlived the server that took it.
+    stuck = finished_run("TASK: Rotate the leaked key", finished_at=now - 900)
+    _claim_left_at(db_uri, *stuck, now - RESOLVING_CLAIM_STALE_S - 60)
+    # Stopped before recording began: no claim at all.
+    unstarted = finished_run("OUTCOME: Answered the question", finished_at=now - 600)
+    # Being recorded right now, by another replica.
+    live = finished_run("OUTCOME: Still being recorded", finished_at=now - 30)
+    _claim_left_at(db_uri, *live, now - 5)
+    # Older than the sweep looks.
+    old = finished_run("OUTCOME: Long ago", finished_at=now - 3 * 24 * 3600)
+
+    factory = factory_app.state.factory
+    sweep = {"task_store": tasks, "conversation_store": SqlAlchemyConversationStore(db_uri)}
+    assert sweep_unrecorded_outcomes(**sweep, factory=factory, now=now) == 2
+
+    store = SqlAlchemyConversationStore(db_uri)
+
+    def outcome(conversation_id: str, run_id: str) -> str | None:
+        key = outcome_label_keys(run_id)[0]
+        return store.get_labels(conversation_id, (key,)).get(key)
+
+    assert outcome(*stuck) == "Made a task: Rotate the leaked key"
+    assert outcome(*unstarted) == "Answered the question. No task"
+    assert outcome(*live) is None
+    assert outcome(*old) is None
+    tickets = factory.tickets.list_tickets(agent_project.id).items
+    assert [ticket.title for ticket in tickets] == ["Rotate the leaked key"]
+    # A second sweep finds nothing left to record.
+    assert sweep_unrecorded_outcomes(**sweep, factory=factory, now=now) == 0

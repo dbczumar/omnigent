@@ -33,6 +33,7 @@ if TYPE_CHECKING:
     from omnigent.entities.project import Project
     from omnigent.factory.runtime import FactoryRuntime
     from omnigent.stores.conversation_store import ConversationStore
+    from omnigent.stores.scheduled_task_store import ScheduledTaskStore
 
 _logger = logging.getLogger(__name__)
 
@@ -50,6 +51,11 @@ _DESCRIPTION_MAX_CHARS = 3000
 # The transcript can reach the server shortly after the turn's terminal edge.
 _TRANSCRIPT_WAIT_S = 20.0
 _TRANSCRIPT_POLL_S = 1.0
+# Far longer than recording takes, so an older claim was left by a call that died.
+RESOLVING_CLAIM_STALE_S = 10 * 60
+# How far back the startup sweep looks for runs whose outcome was never recorded.
+_SWEEP_LOOKBACK_S = 24 * 60 * 60
+_SWEEP_RUNS_PER_TASK = 20
 
 # A fire opens a slot; the session it creates on an agent's project fills it with the
 # brief, which ``run_prompt_text`` appends. A list, so contexts copied from the fire's
@@ -293,9 +299,10 @@ def resolve_run_outcome(
     outcome_key, ticket_key, resolving_key = outcome_label_keys(run.id)
     if conversation_store.get_labels(conversation_id, (outcome_key,)):
         return False
-    if not conversation_store.replace_label_if(
-        conversation_id, resolving_key, expected=None, value=str(int(time.time()))
-    ):
+    if not _claim(conversation_store, conversation_id, resolving_key):
+        return False
+    # A claim taken over from a call that died may follow its recorded outcome.
+    if conversation_store.get_labels(conversation_id, (outcome_key,)):
         return False
     try:
         deadline = time.monotonic() + wait_s
@@ -319,6 +326,95 @@ def resolve_run_outcome(
         _logger.exception("omni agent: could not record run %s's outcome", run.id)
         conversation_store.delete_label(conversation_id, resolving_key)
         return False
+
+
+def _claim(conversation_store: ConversationStore, conversation_id: str, key: str) -> bool:
+    """Claim recording a run's outcome, taking over a claim too old to be live."""
+    now = int(time.time())
+    if conversation_store.replace_label_if(conversation_id, key, expected=None, value=str(now)):
+        return True
+    held = conversation_store.get_labels(conversation_id, (key,)).get(key)
+    if held is None:
+        return False
+    try:
+        stale = now - int(held) >= RESOLVING_CLAIM_STALE_S
+    except ValueError:
+        stale = True
+    # Conditional on the old value, so only one caller takes it over.
+    return stale and conversation_store.replace_label_if(
+        conversation_id, key, expected=held, value=str(now)
+    )
+
+
+def sweep_unrecorded_outcomes(
+    *,
+    task_store: ScheduledTaskStore,
+    conversation_store: ConversationStore,
+    factory: FactoryRuntime | None,
+    now: float | None = None,
+) -> int:
+    """Record the outcome of recent agent runs that finished without one.
+
+    A restart can stop a recording midway, leaving its claim behind, or before it
+    starts. Run once claims from before the restart are stale.
+
+    :returns: How many outcomes it recorded.
+    """
+    from omnigent.db.db_models import workspace_scope
+
+    since = (time.time() if now is None else now) - _SWEEP_LOOKBACK_S
+    recorded = 0
+    for task in task_store.list_active_all_workspaces():
+        if task.project_id is None:
+            continue
+        try:
+            with workspace_scope(task.workspace_id):
+                project = read_agent_project(factory, task.project_id, owner=task.user_id)
+                if project is None:
+                    continue
+                runs, _ = task_store.list_runs(task.id, limit=_SWEEP_RUNS_PER_TASK)
+                for run in runs:
+                    if (
+                        run.status == "succeeded"
+                        and run.conversation_id is not None
+                        and (run.finished_at or 0) >= since
+                        and resolve_run_outcome(
+                            task=task,
+                            run=run,
+                            conversation_store=conversation_store,
+                            factory=factory,
+                            project=project,
+                        )
+                    ):
+                        recorded += 1
+        except Exception:
+            _logger.exception("omni agent: could not sweep task %s's run outcomes", task.id)
+    return recorded
+
+
+def start_outcome_sweep(
+    *,
+    task_store: ScheduledTaskStore,
+    conversation_store: ConversationStore,
+    factory_getter: Callable[[], FactoryRuntime | None],
+) -> threading.Timer:
+    """Run :func:`sweep_unrecorded_outcomes` once, after claims from before startup go stale."""
+
+    def sweep() -> None:
+        try:
+            sweep_unrecorded_outcomes(
+                task_store=task_store,
+                conversation_store=conversation_store,
+                factory=factory_getter(),
+            )
+        except Exception:
+            _logger.exception("omni agent: the run outcome sweep failed")
+
+    timer = threading.Timer(RESOLVING_CLAIM_STALE_S, sweep)
+    timer.name = "omni-agent-outcome-sweep"
+    timer.daemon = True
+    timer.start()
+    return timer
 
 
 def run_finished_hook(

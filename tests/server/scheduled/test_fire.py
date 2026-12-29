@@ -3609,6 +3609,32 @@ async def test_continue_sends_the_prompt_into_the_session(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("continued", [False, True], ids=["new_session", "continued_session"])
+async def test_a_run_as_an_agent_carries_the_outcome_brief(continued: bool) -> None:
+    conv_store = _ExistingConversationStore(_continued_session())
+    projects = FakeProjectStore(
+        {("proj_1", RESERVED_USER_LOCAL)},
+        config={"omni_agent": {"v": 1, "description": "", "instructions": "", "builtin": None}},
+    )
+    task = (_continuing_task if continued else _task)(project_id="proj_1")
+    store = FakeScheduledTaskStore(rows={"task_1": task})
+    sent: list[str] = []
+
+    async def _launch(conv: Any, task: Any) -> None:
+        sent.append(run_prompt_text(task))
+
+    deps = _deps(store, conversation_store=conv_store, project_store=projects)
+    await build_on_fire(deps, launch_dispatch=_launch)(0, "task_1")
+    await _drain()
+
+    assert len(sent) == 1
+    assert sent[0].startswith("do the thing\n\n<omni-agent-automation>")
+    assert "OUTCOME:" in sent[0] and "TASK:" in sent[0]
+    # A continued run sends into the session it keeps instead of starting one.
+    assert len(conv_store.created) == (0 if continued else 1)
+
+
+@pytest.mark.asyncio
 async def test_continue_without_a_session_creates_one_and_keeps_it() -> None:
     conv_store = FakeConversationStore()
     store = FakeScheduledTaskStore(rows={"task_1": _task(session_mode="continue")})
