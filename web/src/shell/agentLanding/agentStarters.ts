@@ -52,17 +52,23 @@ export function agentStarters(builtin: string | null | undefined): readonly Agen
   return builtin === "omni" ? OMNI_STARTERS : [];
 }
 
+/** Ends in sentence punctuation, allowing a closing quote or bracket after it. */
+const CLOSED_SENTENCE = /[.!?…]["'”’)]*$/;
+
 /**
- * Who the agent is, from its name and description. A lowercase phrase with no closing
- * punctuation, like Omni's "your chief of staff", reads as part of the name's sentence;
- * anything else people type in Agent settings, usually a sentence, stands as its own.
+ * Who the agent is, from its name and description. A lowercase noun phrase with no
+ * closing punctuation, like Omni's "your chief of staff", reads as part of the name's
+ * sentence. Anything else, usually a sentence typed in Agent settings (even a lowercase
+ * one like "writes release notes"), stands as its own.
  */
 function agentIntroduction(name: string, description: string | null | undefined): string {
   const text = description?.trim();
   if (!text) return `I'm ${name}.`;
-  if (/^\p{Ll}/u.test(text) && !/[.!?]$/.test(text)) return `I'm ${name}, ${text}.`;
+  if (/^(your|my|our|a|an|the)\s/.test(text) && !CLOSED_SENTENCE.test(text)) {
+    return `I'm ${name}, ${text}.`;
+  }
   const sentence = text[0].toUpperCase() + text.slice(1);
-  return `I'm ${name}. ${sentence}${/[.!?]$/.test(text) ? "" : "."}`;
+  return `I'm ${name}. ${sentence}${CLOSED_SENTENCE.test(text) ? "" : "."}`;
 }
 
 /** The line under an agent's greeting. */

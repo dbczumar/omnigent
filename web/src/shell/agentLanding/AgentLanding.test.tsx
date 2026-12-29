@@ -98,6 +98,13 @@ describe("agent starters", () => {
       "I'm Omni. Writes release notes from change lists. Ask for anything, big or small.",
     ],
     ["watches the deploys.", "I'm Omni. Watches the deploys. Ask for anything, big or small."],
+    [
+      "writes release notes from change lists",
+      "I'm Omni. Writes release notes from change lists. Ask for anything, big or small.",
+    ],
+    ["a release note writer", "I'm Omni, a release note writer. Ask for anything, big or small."],
+    ['says "hi."', 'I\'m Omni. Says "hi." Ask for anything, big or small.'],
+    ["does stuff…", "I'm Omni. Does stuff… Ask for anything, big or small."],
     ["  Ships it!  ", "I'm Omni. Ships it! Ask for anything, big or small."],
     ["", "I'm Omni. Ask for anything, big or small."],
     [null, "I'm Omni. Ask for anything, big or small."],
