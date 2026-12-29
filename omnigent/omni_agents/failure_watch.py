@@ -1407,17 +1407,17 @@ class FailureWatch:
         last_progress = progress.created_at if progress is not None else ticket.created_at
         worker = await self._worker(project, ticket, role, roles)
         now = self._clock()
-        # A waiting ticket's worker has no progress to make, so silence isn't a stall.
-        waiting = _waits_on_someone(ticket)
+        # A waiting or asked ticket's worker has no progress to make, so silence isn't a stall.
         found = assess_worker(
             worker,
             now=now,
             last_progress=last_progress,
-            stall_seconds=math.inf if waiting else stall_seconds,
+            stall_seconds=math.inf if _waits_on_someone(ticket) else stall_seconds,
         )
         actor = EventActor(user_id=project.user_id, agent_id=FAILURE_WATCH_AGENT_ID)
-        if waiting and found.health == "dead":
-            # Restarting waits for the wait to end, so the worker is started at the right time.
+        if has_label(ticket, WAITING_LABEL) and found.health == "dead":
+            # A timed or "on" wait ends by itself, so its worker restarts then. An open question
+            # is left alone: its worker is restarted now and resumes into the same ask.
             await self._record(
                 ticket,
                 cycle,

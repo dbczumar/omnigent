@@ -2596,3 +2596,42 @@ async def test_a_dead_worker_with_no_coordinator_that_cannot_be_revived_is_flagg
     assert stored is not None
     assert STUCK_LABEL in [label["key"] for label in stored.labels]
 
+
+@pytest.mark.asyncio
+async def test_a_dead_worker_on_an_open_question_is_restarted_and_the_ask_is_left_alone(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    board = await _board_with_work(client_for, db_uri)
+    asked = board.tickets.create_ticket(
+        board.project_id,
+        title="Pick the rollout window",
+        description="",
+        actor=EventActor(user_id=ALICE),
+        stage_id=board.ticket.stage_id,
+        labels=[
+            {"key": "assignee", "value": identity_assignee(board.builder)},
+            {"key": "needs-human", "value": "Which window should we use?"},
+        ],
+    )
+    worker = _ticket_worker(db_uri, board.project_id, asked.id, board.builder)
+    board.conversations.set_labels(worker, {LATEST_ACTIVITY_ERROR_LABEL_KEY: "error"})
+    delivery = _RecordingDelivery()
+    watch = FailureWatch(
+        board.factory,
+        board.conversations,
+        delivery,
+        start_role=_RoleStarts(db_uri),
+        clock=lambda: time.time(),
+    )
+
+    await watch.check_once()
+    restarts = [request for target, request in delivery.sent if worker in request.text]
+    assert restarts and "identity_session" in restarts[0].text
+    stored = board.tickets.get_ticket(board.project_id, asked.id)
+    assert stored is not None
+    keys = [label["key"] for label in stored.labels]
+    assert "needs-human" in keys and STUCK_LABEL not in keys
+    assert [label["value"] for label in stored.labels if label["key"] == "needs-human"] == [
+        "Which window should we use?"
+    ]
