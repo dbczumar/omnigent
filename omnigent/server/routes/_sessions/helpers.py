@@ -3816,6 +3816,128 @@ def _claude_launch_memory_labels_for_mode(conv: Conversation, mode: str) -> dict
     return {_CLAUDE_NATIVE_LAUNCH_PERMISSION_MODE_LABEL_KEY: wanted} if current != wanted else None
 
 
+def _approval_card_permission_mode(
+    pending_event: Mapping[str, Any] | None, data: Mapping[str, Any]
+) -> str | None:
+    """The mode an accepted card answer switches to, when the card offered that switch."""
+    content = data.get("content")
+    params = (pending_event or {}).get("params")
+    if data.get("action") != "accept" or not isinstance(content, dict):
+        return None
+    if not isinstance(params, dict):
+        return None
+    if content.get("allow_auto_mode") is True and params.get("allow_auto_mode") is True:
+        return "auto"
+    if content.get("allow_all_edits") is True and params.get("allow_all_edits") is True:
+        # The plan card's "use auto mode" shares the edit card's flag.
+        return "auto" if params.get("exit_plan_mode") else "acceptEdits"
+    return None
+
+
+async def _persist_approval_card_permission_mode(
+    session_id: str,
+    pending_event: Mapping[str, Any] | None,
+    data: Mapping[str, Any],
+    *,
+    user_id: str | None,
+    permission_store: PermissionStore | None,
+    conversation_store: ConversationStore,
+) -> None:
+    """
+    Keep the owner's mode switch from an approval card for the rest of the session.
+
+    The card's ``setMode`` reaches only the running pane, and a relaunch rebuilds
+    Claude from ``terminal_launch_args``. So without this, the next turn reopens in
+    the old mode and asks again. Only the owner's answer is stored, as only the owner
+    may set the mode with PATCH. A collaborator's switch, and a role's, stay live-only.
+    The mode label is written last, so a partial write never shows a mode a relaunch
+    would not restore.
+
+    :param session_id: Session/conversation identifier, e.g. ``"conv_abc123"``.
+    :param pending_event: The card as published, read before it resolved.
+    :param data: The answer, e.g. ``{"action": "accept", "content": {...}}``.
+    :param user_id: The authenticated person who answered.
+    :param permission_store: Store for the owner check; ``None`` when auth is off.
+    :param conversation_store: Store holding the session row.
+    """
+    mode = _approval_card_permission_mode(pending_event, data)
+    if mode is None:
+        return
+    try:
+        await _store_owner_card_permission_mode(
+            session_id,
+            mode,
+            user_id=user_id,
+            permission_store=permission_store,
+            conversation_store=conversation_store,
+        )
+    except Exception:
+        # The live switch still applies; only its survival across a relaunch is lost.
+        _logger.exception("Could not store the card's permission mode for %s", session_id)
+
+
+async def _store_owner_card_permission_mode(
+    session_id: str,
+    mode: str,
+    *,
+    user_id: str | None,
+    permission_store: PermissionStore | None,
+    conversation_store: ConversationStore,
+) -> None:
+    from omnigent.factory.role_launch import role_requires_approval
+    from omnigent.server.permissions import check_session_access
+
+    if permission_store is not None and not await asyncio.to_thread(
+        check_session_access,
+        user_id,
+        session_id,
+        LEVEL_OWNER,
+        permission_store,
+        conversation_store,
+    ):
+        return
+    conv = await asyncio.to_thread(conversation_store.get_conversation, session_id)
+    if conv is None or role_requires_approval(conv.labels or {}):
+        return
+    if conv.labels.get(_CLAUDE_NATIVE_WRAPPER_LABEL_KEY) != _CLAUDE_NATIVE_WRAPPER_LABEL_VALUE:
+        return
+    pinned = _pin_claude_permission_launch_args(conv.terminal_launch_args, mode)
+    if pinned != conv.terminal_launch_args:
+        # Clear the grant until the pinned args are durable, as the picker does.
+        await asyncio.to_thread(
+            conversation_store.set_labels,
+            session_id,
+            {_CLAUDE_NATIVE_LAUNCH_PERMISSION_MODE_LABEL_KEY: ""},
+        )
+        await asyncio.to_thread(
+            conversation_store.update_conversation_with_changes,
+            session_id,
+            terminal_launch_args=pinned,
+        )
+    labels = {
+        _CLAUDE_NATIVE_PERMISSION_MODE_LABEL_KEY: mode,
+        _CLAUDE_NATIVE_PERMISSION_MODE_REVISION_LABEL_KEY: secrets.token_hex(16),
+    }
+    remembered = _claude_native_owner_mode_from_args(pinned) or ""
+    if (
+        pinned != conv.terminal_launch_args
+        or (conv.labels.get(_CLAUDE_NATIVE_LAUNCH_PERMISSION_MODE_LABEL_KEY) or "") != remembered
+    ):
+        labels[_CLAUDE_NATIVE_LAUNCH_PERMISSION_MODE_LABEL_KEY] = remembered
+    # A mode the owner picked meanwhile wins; its PATCH pins its own args.
+    if await asyncio.to_thread(
+        conversation_store.set_labels_if_match,
+        session_id,
+        {
+            _CLAUDE_NATIVE_PERMISSION_MODE_REVISION_LABEL_KEY: conv.labels.get(
+                _CLAUDE_NATIVE_PERMISSION_MODE_REVISION_LABEL_KEY
+            ),
+        },
+        labels,
+    ):
+        _publish_permission_mode(session_id, mode)
+
+
 def _merge_claude_permission_launch_args(
     existing_args: list[str] | None,
     mode: str,
@@ -14879,6 +15001,7 @@ __all__ = [
     "_parse_skill_slash_command",
     "_pending_elicitation_snapshot_for_session",
     "_permission_level_from_grants",
+    "_persist_approval_card_permission_mode",
     "_persist_external_assistant_message",
     "_persist_external_codex_approval_mode_change",
     "_persist_external_codex_collaboration_mode_change",

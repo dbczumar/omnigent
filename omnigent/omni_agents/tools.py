@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import json
 import logging
+from dataclasses import replace
 from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
@@ -827,7 +828,9 @@ class OmniTaskTools:
         The person's own agent has its board turned on first, as opening it from the Agents
         list does. An existing thread that wins the claim is kept.
         """
+        from omnigent.native.permission_modes import automatic_review_launch_args
         from omnigent.omni_agents.activation import ensure_agent_active
+        from omnigent.planes.session_harness import resolve_session_harness
         from omnigent.server.project_session_cleanup import project_fence_options
 
         factory = self._factory
@@ -844,15 +847,28 @@ class OmniTaskTools:
         saved_host = config.get("host_id")
         placed = isinstance(saved_host, str) and bool(saved_host)
         saved_agent = config.get("agent_id")
+        agent_id = (
+            saved_agent if isinstance(saved_agent, str) and saved_agent else conversation.agent_id
+        )
+        harness_override = None if placed else conversation.harness_override
+        # Like a thread started from the app, it starts in the harness's automatic reviewer.
+        harness = resolve_session_harness(
+            replace(
+                conversation,
+                agent_id=agent_id,
+                harness_override=harness_override,
+                sub_agent_name=None,
+            ),
+            agent_store=factory.agent_store,
+        )
         created = conversations.create_conversation(
             title=project.name,
-            agent_id=saved_agent
-            if isinstance(saved_agent, str) and saved_agent
-            else conversation.agent_id,
+            agent_id=agent_id,
             host_id=saved_host if placed else conversation.host_id,
             workspace=config.get("workspace") if placed else conversation.workspace,
-            harness_override=None if placed else conversation.harness_override,
+            harness_override=harness_override,
             project_id=project.id,
+            terminal_launch_args=automatic_review_launch_args(harness),
             **project_fence_options(factory, person),
         )
         # Owned before it's labeled, as the web flow does, so a racing claim sees it.

@@ -254,6 +254,7 @@ from omnigent.server.routes._sessions.helpers import (
     _native_coding_agent_for_session,
     _owns_host_runner,
     _parse_background_tasks,
+    _persist_approval_card_permission_mode,
     _persist_deferred_wake_not_run_notice,
     _persist_external_acp_subagent_start,
     _persist_external_assistant_message,
@@ -3403,6 +3404,9 @@ def register_events_routes(
             # to the runner for runner-side (policy) elicitations.
             # The dedicated URL endpoint (``.../elicitations/{eid}/
             # resolve``) routes through the same helper.
+            card = pending_elicitations.identity_for(
+                session_id, str((body.data or {}).get("elicitation_id", ""))
+            )
             resolution = await _resolve_elicitation(
                 session_id,
                 body.data,
@@ -3414,6 +3418,14 @@ def register_events_routes(
                 return {"queued": False, "already_answered": True}
             if resolution in ("stale", "expired"):
                 return {"queued": False}
+            await _persist_approval_card_permission_mode(
+                session_id,
+                card,
+                body.data or {},
+                user_id=user_id,
+                permission_store=permission_store,
+                conversation_store=conversation_store,
+            )
             await settle_pending_count_writes()
             # Apply any policy writes deferred by the relay tool-call ASK gate
             # (e.g. a cost-budget checkpoint) now that the verdict is in.
