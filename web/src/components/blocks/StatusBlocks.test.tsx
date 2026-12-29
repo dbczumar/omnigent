@@ -1719,7 +1719,11 @@ describe("TaskNotice", () => {
 
   it("links the chat's task even before the chat's link scope loads", () => {
     const queryClient = new QueryClient();
-    queryClient.setQueryData(["session", "chat-1"], { id: "chat-1", projectId: "project-1" });
+    queryClient.setQueryData(["session", "chat-1"], {
+      id: "chat-1",
+      projectId: "project-1",
+      labels: { omni_agent_thread: "agent-1" },
+    });
     render(
       <QueryClientProvider client={queryClient}>
         <ConversationScopeContext.Provider value="chat-1">

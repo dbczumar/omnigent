@@ -51,7 +51,7 @@ _COUNT_BRIEF = re.compile(
     r"^done(:|\s+with\b).*\b(sub-tasks?|milestones?) finished\.?$", re.IGNORECASE
 )
 #: A leading "Done" the line's own verb already says.
-_DONE_PREFIX = re.compile(r"^done\s*[:.!,-]\s*", re.IGNORECASE)
+_DONE_PREFIX = re.compile(r"^done(?:\s*[:.!,-]\s*|\s*$)", re.IGNORECASE)
 
 
 def outcome_line(
@@ -109,27 +109,39 @@ def _own_update(factory: FactoryRuntime, project: Project, ticket: Ticket) -> st
     return "" if _COUNT_BRIEF.match(text) else text
 
 
-def _final_update(factory: FactoryRuntime, project: Project, ticket: Ticket) -> str:
+def _final_update(
+    factory: FactoryRuntime, project: Project, ticket: Ticket, outcome: Outcome
+) -> str:
     """What the task delivered, in its own words or, failing those, its sub-tasks'.
 
-    A task closed by its sub-tasks gets only a count as its update, so the sub-tasks'
-    own outcomes say what was delivered. With none, the task's title does.
+    A task closed by its sub-tasks gets only a count as its update, so the finished
+    sub-tasks' own outcomes say what was delivered. With none, the task's title does.
+    A cancelled task's reason is only ever its own.
     """
     text = _own_update(factory, project, ticket)
+    if outcome != "done":
+        return _DONE_PREFIX.sub("", text)
     if not text:
+        stages = project_stages(factory_settings(project.config))
         family = factory.tickets.get_family(project.id, ticket.id)
         children = [
             child.ticket_id
             for child in (family.children if family is not None else [])
             if child.project_id == project.id
-        ][:_SUB_TASK_OUTCOMES]
-        found = factory.tickets.get_tickets(project.id, children) if children else {}
-        parts = [
-            part
-            for child_id in children
-            if (child := found.get(child_id)) is not None
-            and (part := _DONE_PREFIX.sub("", _own_update(factory, project, child)).rstrip(" ."))
         ]
+        found = factory.tickets.get_tickets(project.id, children) if children else {}
+        parts: list[str] = []
+        for child_id in children:
+            child = found.get(child_id)
+            stage = stages.get(child.stage_id) if child is not None else None
+            delivered = stage is not None and stage.is_complete and stage.outcome != CANCELLED
+            if child is None or not delivered:
+                continue
+            own = _own_update(factory, project, child)
+            if part := _DONE_PREFIX.sub("", own).rstrip(" ."):
+                parts.append(part)
+            if len(parts) == _SUB_TASK_OUTCOMES:
+                break
         text = "; ".join(parts)
     return _DONE_PREFIX.sub("", text) or ticket.title
 
@@ -189,7 +201,7 @@ def _post_outcome(factory: FactoryRuntime, project: Project, event: TicketEvent)
         chat = _chat_for(factory, project, ticket, direct_only=outcome == "done")
         if chat is None:
             return
-        reason = _final_update(factory, project, ticket)
+        reason = _final_update(factory, project, ticket, outcome)
         key = event.id
     elif _label(ticket, STUCK_LABEL) is not None:
         # Read from the ticket, not the edit: the failure watch's flag records no label change.

@@ -213,6 +213,58 @@ def test_a_task_closed_by_its_sub_tasks_says_what_they_delivered(db_uri: str) ->
     assert _texts(db_uri, chat_id) == [f"T-{parent.number} is done: shipped the export fix."]
 
 
+def test_a_part_finished_task_says_only_what_its_finished_sub_tasks_delivered(
+    db_uri: str,
+) -> None:
+    """An open sub-task's progress note isn't something the task delivered."""
+    from omnigent.factory.milestones import done_brief
+    from omnigent.factory.ticket_store import TicketRef
+
+    project = _omni_project(db_uri)
+    factory = _factory(db_uri)
+    chat_id = _chat(db_uri, project.id)
+    tickets = factory.tickets
+    parent = _recorded_task(tickets, project.id, chat_id, title="Big job")
+    for title, stage_id, note in (
+        ("Draft", "in_progress", "Drafting the migration"),
+        ("Fix", "done", "Done: shipped the export fix."),
+    ):
+        child = tickets.create_ticket(
+            project.id, title=title, description="", stage_id="open", actor=EventActor()
+        )
+        tickets.place_child(
+            TicketRef(project.id, parent.id),
+            TicketRef(project.id, child.id),
+            position=None,
+            actor=EventActor(),
+        )
+        _move(tickets, project.id, child.id, stage_id, final=note)
+    _move(tickets, project.id, parent.id, "done", final=done_brief(1, 2))
+    post_outcome(factory, project, _last_event(tickets, project.id, parent.id))
+
+    assert _texts(db_uri, chat_id) == [f"T-{parent.number} is done: shipped the export fix."]
+
+
+def test_a_cancelled_task_with_no_reason_borrows_none(
+    db_uri: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    stages = {"dropped": SimpleNamespace(is_complete=True, outcome=CANCELLED)}
+    monkeypatch.setattr(
+        task_outcomes,
+        "project_stages",
+        lambda _settings: SimpleNamespace(get=stages.get),
+    )
+    project = _omni_project(db_uri)
+    factory = _factory(db_uri)
+    chat_id = _chat(db_uri, project.id)
+    tickets = factory.tickets
+    task = _recorded_task(tickets, project.id, chat_id, title="Fix the flaky export test")
+    _move(tickets, project.id, task.id, "dropped")
+    post_outcome(factory, project, _last_event(tickets, project.id, task.id))
+
+    assert _texts(db_uri, chat_id) == [f"T-{task.number} couldn't be finished."]
+
+
 def test_a_done_task_with_no_outcome_names_what_it_was(db_uri: str) -> None:
     project = _omni_project(db_uri)
     factory = _factory(db_uri)
