@@ -2,6 +2,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import type * as FactoryApi from "@/lib/factoryApi";
 import type * as OmniAgentsApi from "@/lib/omniAgentsApi";
 import type { OmniAgent } from "@/lib/omniAgentsApi";
 
@@ -11,6 +12,7 @@ const api = vi.hoisted(() => ({
   resetOmni: vi.fn(),
   getOmniAgentThread: vi.fn(),
   readFactorySettings: vi.fn(),
+  updateMandate: vi.fn(),
 }));
 
 vi.mock("@/lib/omniAgentsApi", async (importOriginal) => ({
@@ -19,6 +21,10 @@ vi.mock("@/lib/omniAgentsApi", async (importOriginal) => ({
   updateOmniAgent: api.updateOmniAgent,
   resetOmni: api.resetOmni,
   getOmniAgentThread: api.getOmniAgentThread,
+}));
+vi.mock("@/lib/factoryApi", async (importOriginal) => ({
+  ...(await importOriginal<typeof FactoryApi>()),
+  updateMandate: api.updateMandate,
 }));
 vi.mock("@/projectHome/useFactoryProject", () => ({
   readFactorySettings: api.readFactorySettings,
@@ -62,9 +68,9 @@ function renderPage(id = "a1") {
   const invalidate = vi.spyOn(queryClient, "invalidateQueries");
   render(
     <QueryClientProvider client={queryClient}>
-      <MemoryRouter initialEntries={[`/agents/${id}/settings`]}>
+      <MemoryRouter initialEntries={[`/agents/${id}`]}>
         <Routes>
-          <Route path="/agents/:agentId/settings" element={<AgentSettingsPage />} />
+          <Route path="/agents/:agentId" element={<AgentSettingsPage />} />
           <Route path="/c/:id" element={<div data-testid="chat-page" />} />
         </Routes>
       </MemoryRouter>
@@ -75,7 +81,8 @@ function renderPage(id = "a1") {
 
 beforeEach(() => {
   vi.clearAllMocks();
-  api.readFactorySettings.mockRejectedValue(new Error("Factory is off"));
+  // Where Factory is off, the board's settings route answers 404.
+  api.readFactorySettings.mockRejectedValue(Object.assign(new Error("Not found"), { status: 404 }));
 });
 
 describe("AgentSettingsPage", () => {
@@ -96,7 +103,6 @@ describe("AgentSettingsPage", () => {
     await waitFor(() => expect(api.updateOmniAgent).toHaveBeenCalled());
     expect(api.updateOmniAgent).toHaveBeenCalledWith("a1", {
       name: "Shipper",
-      description: "ships releases",
     });
     await waitFor(() =>
       expect(screen.getByTestId("agent-settings-title")).toHaveTextContent("Shipper"),
@@ -165,9 +171,50 @@ describe("AgentSettingsPage", () => {
     expect(await screen.findByText(/can't be shared/)).toBeInTheDocument();
     expect(screen.queryByTestId("agent-settings-access")).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /delete/i })).not.toBeInTheDocument();
+    expect(screen.getByLabelText("Name")).toBeDisabled();
     fireEvent.click(screen.getByTestId("agent-settings-reset"));
     fireEvent.click(screen.getByRole("button", { name: "Reset Omni" }));
     await waitFor(() => expect(api.resetOmni).toHaveBeenCalledTimes(1));
+    // Omni follows its board's mandate, so Reset restores that too.
+    await waitFor(() => expect(api.updateMandate).toHaveBeenCalledWith("o1", "Be brief."));
+  });
+
+  it("saves Omni's description without renaming it", async () => {
+    const omni = agent({ id: "o1", project_id: "o1", name: "Omni", builtin: "omni" });
+    api.getOmniAgent.mockResolvedValue(omni);
+    api.updateOmniAgent.mockResolvedValue({ ...omni, description: "my right hand" });
+    renderPage("o1");
+
+    fireEvent.change(await screen.findByLabelText("Description"), {
+      target: { value: "my right hand" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() =>
+      expect(api.updateOmniAgent).toHaveBeenCalledWith("o1", { description: "my right hand" }),
+    );
+  });
+
+  it("offers no instructions editor until it knows whether the board is on", async () => {
+    api.getOmniAgent.mockResolvedValue(agent());
+    api.readFactorySettings.mockRejectedValue(Object.assign(new Error("down"), { status: 503 }));
+    renderPage();
+
+    expect(await screen.findByTestId("agent-settings-mandate-error")).toBeInTheDocument();
+    expect(screen.queryByLabelText("Instructions")).not.toBeInTheDocument();
+  });
+
+  it("keeps unsaved typing when the agent changes elsewhere", async () => {
+    let stored = agent();
+    api.getOmniAgent.mockImplementation(async () => stored);
+    renderPage();
+
+    const descriptionField = await screen.findByLabelText("Description");
+    fireEvent.change(descriptionField, { target: { value: "typing here" } });
+    stored = { ...stored, name: "Renamed in chat", description: "changed in chat" };
+    fireEvent.focus(window);
+    window.dispatchEvent(new Event("visibilitychange"));
+    await waitFor(() => expect(screen.getByLabelText("Name")).toHaveValue("Renamed in chat"));
+    expect(descriptionField).toHaveValue("typing here");
   });
 
   it("goes back to the agent's thread", async () => {
@@ -180,7 +227,9 @@ describe("AgentSettingsPage", () => {
   });
 
   it("says so when the agent isn't available", async () => {
-    api.getOmniAgent.mockRejectedValue(new Error("Agent not found"));
+    api.getOmniAgent.mockRejectedValue(
+      Object.assign(new Error("Agent not found"), { status: 404 }),
+    );
     renderPage();
     expect(await screen.findByText("This agent isn't available to you.")).toBeInTheDocument();
   });

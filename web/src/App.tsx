@@ -358,7 +358,7 @@ function AppRoutes({ basename }: AppProps) {
             }
           />
           <Route path={`${prefix}/projects/:projectName`} element={<ProjectHomeRoute />} />
-          <Route path={`${prefix}/agents/:agentId/settings`} element={<AgentSettingsPage />} />
+          <Route path={`${prefix}/agents/:agentId`} element={<AgentSettingsPage />} />
           <Route
             path={`${prefix}/projects/:projectId/:ticketRef`}
             element={

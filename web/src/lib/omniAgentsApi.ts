@@ -127,7 +127,7 @@ export async function resetOmni(): Promise<OmniAgent> {
 
 /** The agent's Settings page. */
 export function omniAgentSettingsPath(agentId: string): string {
-  return `/agents/${encodeURIComponent(agentId)}/settings`;
+  return `/agents/${encodeURIComponent(agentId)}`;
 }
 
 /** Whether the caller may change the agent's settings: its owner and Managers. */

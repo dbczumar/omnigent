@@ -1,6 +1,6 @@
 // An agent's Settings page: a second view of what its chat also edits (name,
 // description, access, instructions), so both read and write the same data.
-import { useEffect, useState, type ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowLeftIcon } from "lucide-react";
 import { PageScroll } from "@/components/PageScroll";
@@ -8,7 +8,7 @@ import { SettingsGroup } from "@/components/SettingsGroup";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
-import { factoryKeys } from "@/lib/factoryApi";
+import { factoryKeys, updateMandate } from "@/lib/factoryApi";
 import { Link, useNavigate, useParams } from "@/lib/routing";
 import {
   OMNI_AGENTS_QUERY_KEY,
@@ -23,7 +23,27 @@ import { FactoryMandateDialog } from "@/projectHome/FactoryMandateDialog";
 import { FactoryShareDialog } from "@/projectHome/FactoryShareDialog";
 import { projectHomePath } from "@/projectHome/projectHomeNavigation";
 import { readFactorySettings } from "@/projectHome/useFactoryProject";
+import { agentDestination } from "@/shell/AgentsSection";
 import { AgentIcon } from "@/shell/agentLanding/AgentIcon";
+
+function errorStatus(error: unknown): number | null {
+  const status = (error as { status?: unknown } | null)?.status;
+  return typeof status === "number" ? status : null;
+}
+
+/**
+ * Local edit state for one server field. A change made elsewhere (the chat, another
+ * tab) replaces the field only while nobody has edited it here.
+ */
+function useServerField(value: string): [string, (next: string) => void] {
+  const [local, setLocal] = useState(value);
+  const seen = useRef(value);
+  if (seen.current !== value) {
+    if (local === seen.current) setLocal(value);
+    seen.current = value;
+  }
+  return [local, setLocal];
+}
 
 export function omniAgentQueryKey(agentId: string) {
   return [...OMNI_AGENTS_QUERY_KEY, agentId] as const;
@@ -42,7 +62,16 @@ export function AgentSettingsPage() {
         {agent.data ? (
           <AgentSettings agent={agent.data} />
         ) : agent.isError ? (
-          <p className="text-ui text-muted-foreground">This agent isn't available to you.</p>
+          [403, 404].includes(errorStatus(agent.error) ?? 0) ? (
+            <p className="text-ui text-muted-foreground">This agent isn't available to you.</p>
+          ) : (
+            <div className="flex items-center gap-3">
+              <p className="text-ui text-muted-foreground">Couldn't load this agent.</p>
+              <Button size="sm" variant="outline" onClick={() => void agent.refetch()}>
+                Retry
+              </Button>
+            </div>
+          )
         ) : (
           <p className="text-ui text-muted-foreground">Loading…</p>
         )}
@@ -66,18 +95,13 @@ function AgentSettings({ agent }: { agent: OmniAgent }) {
   const canEdit = canEditOmniAgent(agent);
   const isOwner = agent.access === undefined || agent.access === "owner";
   const isOmni = agent.builtin === "omni";
-  const [name, setName] = useState(agent.name);
-  const [description, setDescription] = useState(agent.description);
-  const [instructions, setInstructions] = useState(agent.instructions);
+  const [name, setName] = useServerField(agent.name);
+  const [description, setDescription] = useServerField(agent.description);
+  const [instructions, setInstructions] = useServerField(agent.instructions);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [dialog, setDialog] = useState<"mandate" | "share" | null>(null);
   const [confirmReset, setConfirmReset] = useState(false);
-
-  // A change made elsewhere (the chat, another tab) replaces fields nobody is editing.
-  useEffect(() => setName(agent.name), [agent.name]);
-  useEffect(() => setDescription(agent.description), [agent.description]);
-  useEffect(() => setInstructions(agent.instructions), [agent.instructions]);
 
   // Once the agent's board is on, its instructions are the board's mandate, which the
   // agent's own sessions also write; edit it through the mandate editor and its history.
@@ -88,7 +112,15 @@ function AgentSettings({ agent }: { agent: OmniAgent }) {
     staleTime: 0,
   });
   const boardOn = factory.data?.enabled === true;
-  const mandate = boardOn ? (factory.data?.mandate ?? "") : null;
+  // Until the board is known to be off, a plain instructions save could miss the mandate.
+  const instructionsMode: "loading" | "unavailable" | "mandate" | "instructions" = factory.isPending
+    ? "loading"
+    : factory.isError && errorStatus(factory.error) !== 404
+      ? "unavailable"
+      : boardOn
+        ? "mandate"
+        : "instructions";
+  const mandate = factory.data?.mandate ?? "";
 
   const refresh = async (updated: OmniAgent) => {
     queryClient.setQueryData(omniAgentQueryKey(agent.id), updated);
@@ -115,7 +147,16 @@ function AgentSettings({ agent }: { agent: OmniAgent }) {
     setSaving(true);
     setError(null);
     try {
-      await refresh(await resetOmni());
+      const restored = await resetOmni();
+      // Omni follows its board's mandate once the board is on, so restore that too,
+      // through the mandate's own write path and history.
+      if (boardOn) await updateMandate(agent.project_id, restored.instructions);
+      await Promise.all([
+        refresh(restored),
+        queryClient.invalidateQueries({ queryKey: factoryKeys.settings(agent.project_id) }),
+        // Reset archives the thread, so the sidebar's session list changes.
+        queryClient.invalidateQueries({ queryKey: ["conversations"] }),
+      ]);
       setConfirmReset(false);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -131,15 +172,12 @@ function AgentSettings({ agent }: { agent: OmniAgent }) {
     } catch {
       // No thread yet; a new chat in the agent's project starts one.
     }
-    navigate(
-      conversationId
-        ? `/c/${encodeURIComponent(conversationId)}`
-        : `/?project=${encodeURIComponent(agent.name)}`,
-    );
+    navigate(agentDestination(agent, conversationId));
   };
 
-  const detailsChanged =
-    name.trim() !== agent.name || description.trim() !== agent.description.trim();
+  const nameChanged = !isOmni && name.trim() !== agent.name;
+  const descriptionChanged = description.trim() !== agent.description.trim();
+  const detailsChanged = nameChanged || descriptionChanged;
   const instructionsChanged = instructions.trim() !== agent.instructions.trim();
 
   return (
@@ -173,7 +211,11 @@ function AgentSettings({ agent }: { agent: OmniAgent }) {
           className="flex flex-col gap-3"
           onSubmit={(event) => {
             event.preventDefault();
-            void save({ name: name.trim(), description: description.trim() });
+            // Send only what changed: Omni can't be renamed, even to its own name.
+            void save({
+              ...(nameChanged ? { name: name.trim() } : {}),
+              ...(descriptionChanged ? { description: description.trim() } : {}),
+            });
           }}
         >
           <label className="flex flex-col gap-1 text-ui">
@@ -182,7 +224,7 @@ function AgentSettings({ agent }: { agent: OmniAgent }) {
               aria-label="Name"
               value={name}
               maxLength={120}
-              disabled={!canEdit}
+              disabled={!canEdit || isOmni}
               onChange={(event) => setName(event.target.value)}
             />
           </label>
@@ -241,7 +283,13 @@ function AgentSettings({ agent }: { agent: OmniAgent }) {
       </SettingsGroup>
 
       <SettingsGroup title="Instructions" testId="agent-settings-instructions">
-        {mandate !== null ? (
+        {instructionsMode === "loading" ? (
+          <p className="text-ui text-muted-foreground">Loading…</p>
+        ) : instructionsMode === "unavailable" ? (
+          <p className="text-ui text-muted-foreground" data-testid="agent-settings-mandate-error">
+            Couldn't load the agent's instructions. Try again later.
+          </p>
+        ) : instructionsMode === "mandate" ? (
           <div className="flex flex-col items-start gap-3">
             <p
               className="max-h-64 w-full overflow-auto text-ui whitespace-pre-wrap"

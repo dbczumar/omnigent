@@ -468,12 +468,12 @@ describe("ChatHeader — conversation breadcrumb", () => {
       conversationId: "thread-1",
       conversationTitle: "Chat with Omni",
       projectName: "Omni",
-      agentSettingsTo: "/agents/a1/settings",
+      agentSettingsTo: "/agents/a1",
     });
     const link = screen.getByTestId("chat-header-agent-settings");
-    expect(link).toHaveAttribute("href", "/agents/a1/settings");
+    expect(link).toHaveAttribute("href", "/agents/a1");
     fireEvent.click(link);
-    expect(screen.getByLabelText("Current URL")).toHaveTextContent("/agents/a1/settings");
+    expect(screen.getByLabelText("Current URL")).toHaveTextContent("/agents/a1");
   });
 
   it("shows no agent settings link on an ordinary chat", () => {
