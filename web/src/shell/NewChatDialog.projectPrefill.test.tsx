@@ -1648,6 +1648,21 @@ describe("NewChatLandingScreen global always-use-worktree default", () => {
     expect((body.git as { branch_name: string }).branch_name).toMatch(/^worktree-[0-9a-f]{8}$/);
   });
 
+  it("starts a chat in an agent's own home-relative folder", async () => {
+    setProjectConfig({ host_id: "host_1", workspace: "~/omni-agents/triage-1a2b3c4d" });
+    renderLanding();
+
+    await waitFor(() =>
+      expect(screen.getByTestId("new-chat-landing-workspace-chip").textContent).toContain(
+        "triage-1a2b3c4d",
+      ),
+    );
+    const body = await submitAndReadBody();
+    // The server makes the folder on the host from the config it already holds.
+    expect(body.project_id).toBe("proj_alpha");
+    expect("workspace" in body).toBe(false);
+  });
+
   it("lets a project's explicit opt-out win over the global default (global on, project false)", async () => {
     // A project that stored `use_worktree: false` overrides the global on — no
     // worktree despite the global default.

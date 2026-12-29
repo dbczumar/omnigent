@@ -3,7 +3,8 @@
 A real ``omnigent server`` and host, with a scripted model. Omni's chat records a task
 handed to another agent through the MCP gateway its harness uses, then moves the task
 along the way a person or agent would: to Done with a final update, and into Stuck. Each
-transition writes one plain line into the chat that recorded the task.
+transition writes one plain line into the chat that recorded the task. A task closed by
+its only sub-task says what the sub-task delivered, not the close's count.
 """
 
 from __future__ import annotations
@@ -33,6 +34,11 @@ from tests.e2e.conftest import configure_mock_llm
 
 _TITLE = "Fix the flaky export test"
 _ACK = "Filed it as T-1 on my board."
+_PART_FINAL = (
+    "Done: rewrote the retry loop so a failed upload waits and tries again three times. "
+    "Uploads that failed on a brief outage now finish, the new test covers it, and the "
+    "change is merged."
+)
 _FINAL = (
     "The export test was flaky because two writers shared a temp folder. Each writer now "
     "gets its own folder, the test passes on every run, and the change is merged."
@@ -209,9 +215,47 @@ async def test_the_chat_that_recorded_a_task_hears_when_it_is_done_or_stuck_once
             stuck_line = f"{second['reference']} is stuck: the certificate authority is down."
             poll_until(lambda: stuck_line in outcome_lines(), timeout_s=120)
 
+            # A task whose only sub-task finishes is closed with a count; its line says
+            # what the sub-task delivered, and says "done" once.
+            failed, third = await _call(
+                client,
+                chat,
+                "omni_task_record",
+                title="Fix the retry loop",
+                handed_to=made["id"],
+                why="you asked for Builder again",
+            )
+            assert not failed, third
+            # The agent's worker files the sub-task on the board.
+            created_part = await client.post(
+                f"/v1/projects/{omni['id']}/tickets", json={"title": "Rewrite the loop"}
+            )
+            assert created_part.status_code in (200, 201), created_part.text
+            part = created_part.json()
+            placed_child = await client.put(
+                f"/v1/projects/{omni['id']}/tickets/{third['id']}/children",
+                json={"child_ticket_id": part["id"]},
+            )
+            assert placed_child.status_code == 200, placed_child.text
+            part_done = await client.patch(
+                f"/v1/projects/{omni['id']}/tickets/{part['id']}",
+                json={"stage_id": "done", "comment": _PART_FINAL, "final": True},
+            )
+            assert part_done.status_code == 200, part_done.text
+            rollup_start = f"{third['reference']} is done: rewrote the retry loop"
+
+            def rollup_lines() -> list[str]:
+                return [line for line in outcome_lines() if line.startswith(third["reference"])]
+
+            poll_until(lambda: rollup_lines(), timeout_s=120)
+            assert [line.startswith(rollup_start) for line in rollup_lines()] == [True]
+            assert "Done:" not in rollup_lines()[0] and "finished" not in rollup_lines()[0]
+
         lines = outcome_lines()
         assert lines.count(done_line) == 1, lines
         assert lines.count(stuck_line) == 1, lines
-        assert all(line.startswith((task["reference"], second["reference"])) for line in lines), (
-            lines
-        )
+        # The sub-task that finished posts nothing of its own.
+        assert all(
+            line.startswith((task["reference"], second["reference"], third["reference"]))
+            for line in lines
+        ), lines
