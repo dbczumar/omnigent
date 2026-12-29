@@ -47,7 +47,8 @@ export function useAgentLaunchDefaults(
     staleTime: 60_000,
     retry: 2,
     refetchInterval: (query) =>
-      query.state.data?.model === null && query.state.dataUpdateCount <= MODELLESS_REFETCH_LIMIT
+      query.state.data?.model === null &&
+      query.state.dataUpdateCount + query.state.errorUpdateCount <= MODELLESS_REFETCH_LIMIT
         ? MODELLESS_REFETCH_MS
         : false,
   });
