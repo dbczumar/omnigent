@@ -39,6 +39,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal
 
 from omnigent.entities import Conversation, Project
+from omnigent.entities.conversation import FAILURE_WATCH_ORIGIN
 from omnigent.factory.assignees import Roles, project_roles
 from omnigent.factory.background import OwnedProjects, background_scope, project_owner_scope
 from omnigent.factory.instructions import WRAPPER_TAGS, defuse_tags, fenced_data
@@ -228,6 +229,20 @@ def _event_id(ticket: Ticket, cycle: Cycle, what: str) -> str:
 def _stable_id(ticket: Ticket, cycle: Cycle, attempt: int) -> str:
     seed = f"failure-watch-v1:{ticket.project_id}:{ticket.id}:{cycle.key}:{attempt}"
     return hashlib.sha256(seed.encode()).hexdigest()[:32]
+
+
+def _minutes(waited: float) -> int:
+    return max(int(waited // 60), 1)
+
+
+def watch_notice_header(what: str, waited: float | None = None) -> str:
+    """A notice's ``[System: …]`` first line, which chats show as a quiet status line.
+
+    The rest of the notice is for the agent: chats hide it, so the person never sees the
+    instructions or the fenced task data as if they had typed them.
+    """
+    after = "" if waited is None else f" after {_minutes(waited)} min"
+    return f"[System: {what}{after}]"
 
 
 def _reference(ticket: Ticket) -> str:
@@ -437,10 +452,11 @@ class FailureWatch:
             started_text=f"{agent} has started it.",
             marker=("hand_off_started", "hand_off_stalled"),
             notice=(
-                f"[Hand-off not started] {agent} hasn't started {reference} "
-                f"{max(int(waited // 60), 1)} min after this chat handed it over, so it's "
-                "flagged Stuck.\n\n{details}\n\nTell the person now, in a line or two, and "
-                f"ask whether to send it to {agent} again or have you do it instead."
+                f"{watch_notice_header('Hand-off not started', waited)}\n"
+                f"{agent} hasn't started {reference} {_minutes(waited)} min after this chat "
+                "handed it over, so it's flagged Stuck.\n\n{details}\n\nTell the person now, "
+                f"in a line or two, and ask whether to send it to {agent} again or have you do "
+                "it instead."
             ),
             seed="omni-hand-off-stalled",
         )
@@ -533,10 +549,11 @@ class FailureWatch:
             started_text="Work on it has started.",
             marker=("own_work_started", "own_work_stalled"),
             notice=(
-                f"[Task not started] Work on {reference} hasn't started "
-                f"{max(int(waited // 60), 1)} min after you recorded it here, so the task is "
-                "marked Stuck.\n\n{details}\n\nTell the person now, warmly and in a line or "
-                "two, and ask whether to try the task again or have you do it here instead. "
+                f"{watch_notice_header('Task not started', waited)}\n"
+                f"Work on {reference} hasn't started {_minutes(waited)} min after you recorded "
+                "it here, so the task is marked Stuck.\n\n{details}\n\nTell the person now, "
+                "warmly and in a line or two, and ask whether to try the task again or have you "
+                "do it here instead. "
                 "Call it a task; don't mention workers, sessions or the back office."
             ),
             seed="omni-own-work-stalled",
@@ -612,7 +629,7 @@ class FailureWatch:
                     user_id=project.user_id,
                     stable_id=hashlib.sha256(stable.encode()).hexdigest()[:32],
                     text=text,
-                    automatic="failure_watch",
+                    automatic=FAILURE_WATCH_ORIGIN,
                     label_keys=(PROJECT_IDENTITY_LABEL_KEY, CLOSED_LABEL_KEY),
                 ),
             )
@@ -735,7 +752,8 @@ class FailureWatch:
             # The coordinator is the worker; a turn to its own session resumes it.
             target = worker.id
             text = (
-                f"[Restarted] Your session was restarted because {found.reason}. "
+                f"{watch_notice_header('Session restarted')}\n"
+                f"Your session was restarted because {found.reason}. "
                 f"Pick {reference} back up from its activity log.\n\n{details}"
             )
         elif coordinator is not None:
@@ -746,7 +764,8 @@ class FailureWatch:
                 else f"(identity_id `{role}`), since it has no live session"
             )
             text = (
-                f"[Worker down] The worker on {reference} needs a restart because "
+                f"{watch_notice_header('Worker down')}\n"
+                f"The worker on {reference} needs a restart because "
                 f"{found.reason}. Role id: `{role}`.\n\n{details}\n\n"
                 f"Restart it now with {FACTORY_MCP_SERVICE}__identity_session {how}, then "
                 f"tell it to pick {reference} back up. This is try {attempt} of "
@@ -764,7 +783,7 @@ class FailureWatch:
                     user_id=project.user_id,
                     stable_id=_stable_id(ticket, cycle, attempt),
                     text=text,
-                    automatic="failure_watch",
+                    automatic=FAILURE_WATCH_ORIGIN,
                     label_keys=(PROJECT_IDENTITY_LABEL_KEY, CLOSED_LABEL_KEY),
                 ),
             )

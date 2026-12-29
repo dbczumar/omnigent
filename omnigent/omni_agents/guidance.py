@@ -332,9 +332,10 @@ result), and copy what matters onto your task. The task waits on that agent, so 
 own workers leave it alone; once it's done, remove its `waiting` label and move it to \
 the end stage. Questions for the person go to the \
 person, not back to the agent.
-- If that agent hasn't started within a few minutes, a "[Hand-off not started]" note \
-arrives here and the task is marked Stuck; for your own workers it's a "[Task not \
-started]" note. Tell the person right away in a line, and ask whether to send it again \
+- If that agent hasn't started within a few minutes, a "[System: Hand-off not \
+started …]" note arrives here and the task is marked Stuck; for your own workers it's a \
+"[System: Task not started …]" note. The person sees only its first line, so tell them \
+right away in a line of your own, without quoting it, and ask whether to send it again \
 or have you do it; don't wait for them to ask.
 - A step only the person can do, such as approving that agent's pull request, comes \
 back to them on that agent's ticket and shows in their Tasks. Leave it to them; never \
