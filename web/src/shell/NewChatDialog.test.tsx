@@ -2350,11 +2350,12 @@ describe("NewChatLandingScreen initial picker loading", () => {
       mockModelQueries(() => pendingModels);
       renderLanding();
 
-      expect(screen.getByTestId("new-chat-landing-host-chip")).toHaveAccessibleName(
-        expect.stringContaining("No host selected"),
-      );
-      // With no host there is nothing to pick, so the folder and branch chips are hidden
-      // instead of showing as unlabeled icons.
+      const hostChip = screen.getByTestId("new-chat-landing-host-chip");
+      expect(hostChip).toHaveAccessibleName(expect.stringContaining("No host selected"));
+      // The chip says what to do instead of showing only a status dot and an icon.
+      expect(hostChip).toHaveTextContent("Choose host");
+      // With no host there is nothing to pick, so the folder, branch and permission chips
+      // are hidden instead of showing as unlabeled icons.
       expect(screen.queryByTestId("new-chat-landing-workspace-controls")).toBeNull();
       expect(screen.queryByTestId("new-chat-landing-workspace-chip")).toBeNull();
       expect(screen.queryByTestId("new-chat-landing-branch-chip")).toBeNull();
@@ -2362,13 +2363,7 @@ describe("NewChatLandingScreen initial picker loading", () => {
         "No host selected",
       );
       expect(screen.getByTestId("new-chat-landing-agent-select")).toBeDisabled();
-      expect(screen.getByTestId("new-chat-landing-permission-chip")).toHaveAccessibleName(
-        "Permission mode: No host selected",
-      );
-      expect(screen.getByTestId("new-chat-landing-permission-chip")).not.toHaveTextContent(
-        "No host selected",
-      );
-      expect(screen.getByTestId("new-chat-landing-permission-chip")).toBeDisabled();
+      expect(screen.queryByTestId("new-chat-landing-permission-chip")).toBeNull();
       expect(useHostModelOptionsMock).toHaveBeenCalledWith(
         null,
         "claude-native",

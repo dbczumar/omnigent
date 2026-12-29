@@ -181,6 +181,8 @@ export const ComposerHostTrigger = forwardRef<
   HTMLButtonElement,
   ComponentPropsWithoutRef<"button"> & {
     label: string;
+    /** Visible text beside the icon, for states the icon alone can't convey. */
+    text?: string;
     status?: HostStatusDotStatus;
     cloud?: boolean;
     appearance?: "composer" | "header";
@@ -189,6 +191,7 @@ export const ComposerHostTrigger = forwardRef<
 >(function ComposerHostTrigger(
   {
     label,
+    text,
     status,
     cloud = false,
     appearance = "composer",
@@ -200,14 +203,17 @@ export const ComposerHostTrigger = forwardRef<
 ) {
   const Icon = cloud ? MonitorCloudIcon : LaptopIcon;
   const Trigger = appearance === "header" ? MobileHeaderButton : "button";
+  // The round mobile header button has no room for text.
+  const visibleText = appearance === "composer" ? text : undefined;
   return (
     <Trigger
       {...(appearance === "header" ? { glass: false } : {})}
       ref={ref}
       type="button"
-      aria-label={label}
+      aria-label={visibleText ? `${visibleText}. ${label}` : label}
       className={cn(
-        "flex h-8 mobile-touch-target w-11 shrink-0 cursor-pointer items-center justify-center gap-0.5 rounded-lg bg-transparent pl-1 pr-2 text-muted-foreground transition-colors data-[state=open]:bg-muted data-[state=open]:text-foreground disabled:cursor-default disabled:opacity-50 md:h-7",
+        "flex h-8 mobile-touch-target shrink-0 cursor-pointer items-center justify-center gap-0.5 rounded-lg bg-transparent pl-1 pr-2 text-muted-foreground transition-colors data-[state=open]:bg-muted data-[state=open]:text-foreground disabled:cursor-default disabled:opacity-50 md:h-7",
+        visibleText ? "w-auto" : "w-11",
         appearance === "composer" &&
           "enabled:hover:bg-muted/70 enabled:hover:text-foreground dark:enabled:hover:bg-muted/50",
         // Plain hover here, so the mobile header button's transparent hover still wins.
@@ -228,6 +234,15 @@ export const ComposerHostTrigger = forwardRef<
           data-testid={`${testIdPrefix}-host-icon`}
         />
       </span>
+      {visibleText && (
+        <span
+          aria-hidden
+          className="ml-1 whitespace-nowrap text-sm"
+          data-testid={`${testIdPrefix}-host-text`}
+        >
+          {visibleText}
+        </span>
+      )}
     </Trigger>
   );
 });
