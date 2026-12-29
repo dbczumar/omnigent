@@ -13,6 +13,8 @@ const api = vi.hoisted(() => ({
   getOmniAgentThread: vi.fn(),
   readFactorySettings: vi.fn(),
   updateMandate: vi.fn(),
+  getOmniAgentDeletion: vi.fn(),
+  deleteOmniAgent: vi.fn(),
 }));
 
 vi.mock("@/lib/omniAgentsApi", async (importOriginal) => ({
@@ -21,6 +23,8 @@ vi.mock("@/lib/omniAgentsApi", async (importOriginal) => ({
   updateOmniAgent: api.updateOmniAgent,
   resetOmni: api.resetOmni,
   getOmniAgentThread: api.getOmniAgentThread,
+  getOmniAgentDeletion: api.getOmniAgentDeletion,
+  deleteOmniAgent: api.deleteOmniAgent,
 }));
 vi.mock("@/lib/factoryApi", async (importOriginal) => ({
   ...(await importOriginal<typeof FactoryApi>()),
@@ -72,6 +76,7 @@ function renderPage(id = "a1") {
         <Routes>
           <Route path="/agents/:agentId" element={<AgentSettingsPage />} />
           <Route path="/c/:id" element={<div data-testid="chat-page" />} />
+          <Route path="/" element={<div data-testid="home-page" />} />
         </Routes>
       </MemoryRouter>
     </QueryClientProvider>,
@@ -156,6 +161,25 @@ describe("AgentSettingsPage", () => {
     expect(screen.queryByRole("button", { name: "Edit instructions" })).not.toBeInTheDocument();
     expect(screen.queryByTestId("agent-settings-access")).not.toBeInTheDocument();
     expect(screen.queryByTestId("agent-settings-internals")).not.toBeInTheDocument();
+  });
+
+  it("deletes the agent after confirming what goes with it, then leaves the page", async () => {
+    api.getOmniAgent.mockResolvedValue(agent());
+    api.getOmniAgentDeletion.mockResolvedValue({
+      object: "omni_agent.deletion",
+      sessions: 2,
+      automations: 0,
+      agents: [],
+    });
+    api.deleteOmniAgent.mockResolvedValue(agent());
+    renderPage();
+
+    fireEvent.click(await screen.findByTestId("agent-settings-delete"));
+    const summary = await screen.findByTestId("delete-agent-summary");
+    await waitFor(() => expect(summary.textContent).toContain("2 sessions, 0 automations"));
+    fireEvent.click(screen.getByTestId("delete-agent-confirm"));
+    await waitFor(() => expect(api.deleteOmniAgent).toHaveBeenCalledWith("a1"));
+    expect(await screen.findByTestId("home-page")).toBeInTheDocument();
   });
 
   it("gives Omni no sharing and Reset instead of Delete", async () => {

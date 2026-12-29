@@ -37,6 +37,7 @@ import { cn } from "@/lib/utils";
 import {
   DELETED_OMNI_AGENTS_QUERY_KEY,
   OMNI_AGENTS_QUERY_KEY,
+  canEditOmniAgent,
   createOmniAgent,
   getOmniAgentThread,
   listDeletedOmniAgents,
@@ -176,7 +177,7 @@ export function AgentsSection() {
                 <AgentRow
                   agent={agent}
                   onOpen={() => void open(agent)}
-                  onDelete={() => setDeleting(agent)}
+                  onDelete={canEditOmniAgent(agent) ? () => setDeleting(agent) : undefined}
                   caret={
                     children.length > 0
                       ? {
@@ -199,7 +200,7 @@ export function AgentsSection() {
                             void open(child);
                           }}
                           onPromote={() => void promote(child)}
-                          onDelete={() => setDeleting(child)}
+                          onDelete={canEditOmniAgent(child) ? () => setDeleting(child) : undefined}
                         />
                       </li>
                     ))}
