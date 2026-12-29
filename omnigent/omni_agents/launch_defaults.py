@@ -35,6 +35,8 @@ DEFAULT_AGENT_EFFORT = "medium"
 DEFAULTS_APPLIED_LABEL_KEY = "omni_agent.launch_defaults"
 #: The label's value: applied under the current pick rule.
 DEFAULTS_APPLIED = "2"
+#: The label's value once a person picked "Default": the launch keeps it.
+DEFAULTS_DEFAULT_PICKED = "default"
 #: Applied under the earlier rule, which took a Claude host's newest listed
 #: model even when nothing named it a default. Such a pick is moved once.
 _LEGACY_DEFAULTS_APPLIED = "1"
@@ -213,8 +215,30 @@ def pick_default_model(
         # With every named default out of budget, the harness's own default would
         # be one of them, so the strongest model left runs instead.
         if named or not any(_names_a_default(row) for row in rows if row not in usable):
+            full = [row for row in usable if _is_full(row)]
+            # A lightweight default such as Haiku gives way to a full model the host
+            # serves with budget left: agents start on the strongest model offered.
+            if named and not _is_full(max(named, key=_rank)) and full:
+                return _settled_full_model(full)
             usable = named
     return strongest_model(usable)
+
+
+def _is_full(row: Mapping[str, Any]) -> bool:
+    return isinstance(row.get("id"), str) and bool(row["id"]) and _rank(row)[0]
+
+
+def _settled_full_model(rows: list[Mapping[str, Any]]) -> str:
+    """The strongest family's earliest listed version among *rows*.
+
+    No default names any of them, and a version newer than another of its family
+    is one the host's organization hasn't made a default yet (it may bill
+    somewhere a session can't run), so it stays opt-in.
+    """
+    family = max(_rank(row)[1] for row in rows)
+    in_family = [row for row in rows if _rank(row)[1] == family]
+    oldest = min(_rank(row)[2] for row in in_family)
+    return str(max((row for row in in_family if _rank(row)[2] == oldest), key=_rank)["id"])
 
 
 async def _usable_rows(harness: str, model_options: Callable[[str], Any]) -> list[Any]:
@@ -259,10 +283,12 @@ async def apply_agent_launch_defaults(
 ) -> None:
     """Pin an agent's session to the strongest model at Medium, once.
 
-    Only fills what is unset, so a model or effort someone picked stays. Once
-    a model is settled the session is marked, so a later "Default" pick
-    survives relaunches; a host that couldn't list its models in time is asked
-    again on the next launch. Never raises, so it can't fail a launch.
+    Only fills what is unset, so a model or effort someone picked stays,
+    "Default" included. The session is marked only once it has a model; a
+    session marked but left with none that nobody chose (a harness switch drops
+    the model, and the new harness's host may not list its models in time) is
+    pinned again, so it never starts on whatever lightweight model the host
+    falls back to. Never raises, so it can't fail a launch.
 
     :param conv: The session about to launch.
     :param conversation_store: Where the pinned values are saved.
@@ -288,7 +314,10 @@ async def _apply(
 
     if harness is None:
         return
-    if not after_harness_switch and DEFAULTS_APPLIED_LABEL_KEY in conv.labels:
+    mark = conv.labels.get(DEFAULTS_APPLIED_LABEL_KEY)
+    if not after_harness_switch and mark == DEFAULTS_DEFAULT_PICKED:
+        return
+    if not after_harness_switch and mark is not None and conv.model_override is not None:
         await _move_legacy_pick(conv, conversation_store, harness, model_options)
         return
     if not await asyncio.to_thread(_is_agent_session, conv):

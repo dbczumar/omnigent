@@ -73,16 +73,10 @@ vi.mock("@/projectHome/FactoryMandateDialog", () => ({
   ),
 }));
 vi.mock("@/projectHome/FactoryShareDialog", () => ({
-  FactoryShareDialog: ({ projectId, owner }: { projectId: string; owner: boolean }) => (
-    <div data-testid="share-dialog" data-owner={String(owner)}>
-      {projectId}
+  AgentShareForm: ({ agent: shared }: { agent: OmniAgent }) => (
+    <div data-testid="share-dialog" data-access={shared.access ?? "owner"}>
+      {shared.project_id}
     </div>
-  ),
-}));
-
-vi.mock("@/shell/AgentShareDialog", () => ({
-  AgentShareDialog: ({ agent: shared }: { agent: OmniAgent }) => (
-    <div data-testid="agent-share-dialog">{shared.project_id}</div>
   ),
 }));
 
@@ -269,11 +263,9 @@ describe("AgentSettingsPage", () => {
     expect(screen.queryByLabelText("Instructions")).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Edit instructions" }));
     expect(screen.getByTestId("mandate-dialog")).toHaveTextContent("a1");
-    fireEvent.click(screen.getByTestId("agent-settings-access"));
-    expect(screen.getByTestId("share-dialog")).toHaveTextContent("a1");
-    // Share… opens the same share dialog as the agent's row menu.
+    // Share… opens the project's share form, as the row menu and the header do.
     fireEvent.click(screen.getByTestId("agent-settings-share"));
-    expect(screen.getByTestId("agent-share-dialog")).toHaveTextContent("a1");
+    expect(screen.getByTestId("share-dialog")).toHaveTextContent("a1");
     expect(screen.getByTestId("agent-settings-internals")).toHaveAttribute(
       "href",
       "/projects/Release%20helper?projectId=a1",
@@ -403,7 +395,6 @@ describe("AgentSettingsPage", () => {
     expect(screen.queryByRole("button", { name: "Save" })).not.toBeInTheDocument();
     await screen.findByTestId("agent-settings-mandate");
     expect(screen.queryByRole("button", { name: "Edit instructions" })).not.toBeInTheDocument();
-    expect(screen.queryByTestId("agent-settings-access")).not.toBeInTheDocument();
     expect(screen.queryByTestId("agent-settings-share")).not.toBeInTheDocument();
     expect(screen.queryByTestId("agent-settings-internals")).not.toBeInTheDocument();
   });
@@ -417,8 +408,8 @@ describe("AgentSettingsPage", () => {
 
     expect(await screen.findByLabelText("Name")).toBeEnabled();
     expect(screen.queryByTestId("agent-settings-read-only")).not.toBeInTheDocument();
-    fireEvent.click(await screen.findByTestId("agent-settings-access"));
-    expect(screen.getByTestId("share-dialog")).toHaveAttribute("data-owner", "false");
+    fireEvent.click(await screen.findByTestId("agent-settings-share"));
+    expect(screen.getByTestId("share-dialog")).toHaveAttribute("data-access", "manager");
     // The owner is someone else, so neither row reads as the Manager's own.
     expect(screen.getByTestId("agent-settings-people")).not.toHaveTextContent("You");
   });
@@ -432,7 +423,7 @@ describe("AgentSettingsPage", () => {
     expect(screen.getByLabelText("Name")).toBeDisabled();
     await screen.findByTestId("agent-settings-mandate");
     expect(screen.queryByRole("button", { name: "Edit instructions" })).not.toBeInTheDocument();
-    expect(screen.queryByTestId("agent-settings-access")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("agent-settings-share")).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /delete/i })).not.toBeInTheDocument();
   });
 
@@ -466,7 +457,7 @@ describe("AgentSettingsPage", () => {
     renderPage("o1");
 
     expect(await screen.findByText(/can't be shared/)).toBeInTheDocument();
-    expect(screen.queryByTestId("agent-settings-access")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("agent-settings-share")).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /delete/i })).not.toBeInTheDocument();
     expect(screen.getByLabelText("Name")).toBeDisabled();
     fireEvent.click(screen.getByTestId("agent-settings-reset"));

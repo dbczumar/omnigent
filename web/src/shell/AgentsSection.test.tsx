@@ -1,8 +1,8 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, Route, Routes, useNavigate as useRouterNavigate } from "react-router-dom";
 import { toast } from "sonner";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import type * as RoutingModule from "@/lib/routing";
 import { OMNI_AGENTS_QUERY_KEY, type OmniAgent } from "@/lib/omniAgentsApi";
 import { Toaster } from "@/components/ui/sonner";
@@ -23,6 +23,7 @@ const api = vi.hoisted(() => ({
   getOmniAgentDeletion: vi.fn(),
   deleteOmniAgent: vi.fn(),
   restoreOmniAgent: vi.fn(),
+  getOmniAgentsWorking: vi.fn(),
 }));
 vi.mock("@/lib/omniAgentsApi", async (importOriginal) => ({
   ...(await importOriginal<object>()),
@@ -53,8 +54,10 @@ function agent(id: string, extra: Partial<OmniAgent> = {}): OmniAgent {
 
 const omni = agent("omni-id", { name: "Omni", builtin: "omni", icon: "starfish" });
 
-function renderSection(onNavigate?: () => void) {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+function renderSection(
+  onNavigate?: () => void,
+  client = new QueryClient({ defaultOptions: { queries: { retry: false } } }),
+) {
   return render(
     <QueryClientProvider client={client}>
       <MemoryRouter>
@@ -69,6 +72,7 @@ beforeEach(() => {
   for (const fn of Object.values(api)) fn.mockReset();
   api.getOmniAgentThread.mockResolvedValue({ agent_id: "x", conversation_id: null });
   api.listDeletedOmniAgents.mockResolvedValue([]);
+  api.getOmniAgentsWorking.mockResolvedValue({ agents: [], tasks: [] });
 });
 
 afterEach(cleanup);
@@ -482,4 +486,72 @@ it("shows an agent's entry when its row is hovered", async () => {
   expect(entry).toHaveTextContent("ManagersBob Jones");
   // No results of finished work, such as tasks done or PRs merged.
   expect(entry).not.toHaveTextContent(/merged|done|activity/i);
+});
+
+it("spins an agent's row while the server says one of its sessions has a turn running", async () => {
+  api.listOmniAgents.mockResolvedValue([omni, agent("deploys")]);
+  api.getOmniAgentsWorking.mockResolvedValue({
+    agents: ["deploys"],
+    tasks: [{ project_id: "deploys", ticket_id: "t1" }],
+  });
+  renderSection();
+
+  const working = await screen.findByTestId("sidebar-agent-deploys-working");
+  expect(working.getAttribute("aria-label")).toBe("Deploys is working");
+  expect(within(working).getByTestId("running-dot")).toBeTruthy();
+  expect(screen.queryByTestId("sidebar-agent-omni-working")).toBeNull();
+});
+
+it("spins an agent's row from its loaded chat's turn before the next poll, and stops after", async () => {
+  api.listOmniAgents.mockResolvedValue([omni, agent("deploys")]);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const chat = (status: string, extra: object = {}) => ({
+    pages: [{ data: [{ id: "c1", project_id: "deploys", status, ...extra }], has_more: false }],
+    pageParams: [undefined],
+  });
+  renderSection(undefined, client);
+  await screen.findByTestId("sidebar-agent-deploys");
+  expect(screen.queryByTestId("sidebar-agent-deploys-working")).toBeNull();
+
+  act(() => client.setQueryData(["conversations", "sidebar"], chat("running")));
+  expect(await screen.findByTestId("sidebar-agent-deploys-working")).toBeTruthy();
+
+  // Waiting on a person's approval isn't working; neither is an ended turn.
+  act(() =>
+    client.setQueryData(
+      ["conversations", "sidebar"],
+      chat("running", { pending_elicitations_count: 1 }),
+    ),
+  );
+  await waitFor(() => expect(screen.queryByTestId("sidebar-agent-deploys-working")).toBeNull());
+  act(() => client.setQueryData(["conversations", "sidebar"], chat("running")));
+  expect(await screen.findByTestId("sidebar-agent-deploys-working")).toBeTruthy();
+  act(() => client.setQueryData(["conversations", "sidebar"], chat("idle")));
+  await waitFor(() => expect(screen.queryByTestId("sidebar-agent-deploys-working")).toBeNull());
+});
+
+it("opens the agent's project share form from its row's Share…", async () => {
+  vi.stubGlobal("fetch", async (input: RequestInfo | URL) => {
+    const path = new URL(String(input), "http://localhost").pathname;
+    const body = path.endsWith("/factory")
+      ? { enabled: true }
+      : { data: [], next_cursor: null, grantable_levels: ["viewer", "editor", "manager"] };
+    return new Response(JSON.stringify(body), { headers: { "Content-Type": "application/json" } });
+  });
+  onTestFinished(() => {
+    vi.unstubAllGlobals();
+  });
+  api.listOmniAgents.mockResolvedValue([omni, agent("deploys")]);
+  renderSection();
+
+  fireEvent.pointerDown(await screen.findByTestId("sidebar-agent-deploys-menu"), {
+    button: 0,
+    ctrlKey: false,
+  });
+  fireEvent.click(await screen.findByTestId("sidebar-agent-deploys-share"));
+  const form = await screen.findByTestId("factory-share-dialog");
+  expect(within(form).getByRole("heading", { name: "Share Deploys" })).toBeInTheDocument();
+  expect(within(form).getByTestId("factory-share-warning")).toHaveTextContent(
+    "They'll be able to act as you.",
+  );
 });

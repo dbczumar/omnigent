@@ -408,6 +408,19 @@ export async function restoreOmniAgent(agentId: string): Promise<OmniAgent> {
   );
 }
 
+/** The caller's agents with a turn running, and the tasks their workers run. */
+export interface OmniAgentsWorking {
+  agents: string[];
+  tasks: { project_id: string; ticket_id: string }[];
+}
+
+/** Its own root, so refreshing the agent list doesn't refetch it and the reverse. */
+export const OMNI_AGENTS_WORKING_QUERY_KEY = ["omni-agents-working"] as const;
+
+export async function getOmniAgentsWorking(signal?: AbortSignal): Promise<OmniAgentsWorking> {
+  return json(await authenticatedFetch(`${BASE}/working`, { signal }));
+}
+
 export const DELETED_OMNI_AGENTS_QUERY_KEY = ["omni-agents", "deleted"] as const;
 
 /** The caller's deleted agents that can still be restored, newest first. */
