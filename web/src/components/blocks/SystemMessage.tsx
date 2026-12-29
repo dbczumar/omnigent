@@ -25,6 +25,7 @@ const KIND_ICON: Record<
   terminal_idle: TerminalIcon,
   interrupted: BanIcon,
   reminder: AlarmClockIcon,
+  watch_notice: AlertCircleIcon,
   generic: InfoIcon,
 };
 

@@ -58,6 +58,7 @@ export type SystemMessageKind =
   | "subagent_wake"
   | "interrupted"
   | "reminder"
+  | "watch_notice"
   | "generic";
 
 export interface ParsedSystemMessage {
@@ -92,6 +93,15 @@ const TITLED_REMINDER_RE = /^\[Reminder: (.+) — set for (\d{4}-\d{2}-\d{2} \d{
 const SUBAGENT_WAKE_RE =
   /^sub-agent .+ finished \((completed|failed|cancelled)\) — (?:\d+ )?results? waiting in inbox\. Call sys_read_inbox to collect\.$/;
 
+/** Origin the server alone stamps on its failure watch's notes; see FAILURE_WATCH_ORIGIN. */
+export const FAILURE_WATCH_ORIGIN = "failure_watch";
+
+// The failure watch's notes to an agent about a stalled task or worker. The body is the
+// agent's instructions and fenced task data, not something the person should read. The text
+// alone never makes one: a typed or pasted copy stays the person's own message.
+const WATCH_NOTICE_RE =
+  /^(?:(?:Hand-off not started|Task not started) after \d+ min|Session restarted|Worker down)$/;
+
 // Claude Code's background-task wake, re-labelled by the client from the raw
 // `<task-notification>` block the CLI injects (see `claudeTaskNotificationMarker`).
 const BACKGROUND_TASK_RE = /^background task (\S+) (completed|failed|cancelled|finished)$/;
@@ -103,7 +113,10 @@ const TASK_KIND_LABEL: Record<string, string> = {
   client_tool: "Client tool",
 };
 
-export function parseSystemMessage(text: string): ParsedSystemMessage | null {
+export function parseSystemMessage(
+  text: string,
+  options: { origin?: string } = {},
+): ParsedSystemMessage | null {
   const newlineIdx = text.indexOf("\n");
   const firstLine = newlineIdx === -1 ? text : text.slice(0, newlineIdx);
   const body = newlineIdx === -1 ? "" : text.slice(newlineIdx + 1);
@@ -188,6 +201,11 @@ export function parseSystemMessage(text: string): ParsedSystemMessage | null {
       label: "Sub-agent result ready",
       body,
     };
+  }
+  if (WATCH_NOTICE_RE.test(inner)) {
+    return options.origin === FAILURE_WATCH_ORIGIN
+      ? { kind: "watch_notice", label: inner, body: "" }
+      : null;
   }
   // Known prefix, unknown pattern — still treat as a system marker so new
   // producers get the muted styling without an web change.

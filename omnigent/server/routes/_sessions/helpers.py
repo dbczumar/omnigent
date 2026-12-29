@@ -124,6 +124,7 @@ from omnigent.runtime import (
     inflight_text,
     pending_elicitations,
     pending_inputs,
+    session_stream_tail,
 )
 from omnigent.runtime.agent_cache import AgentCache
 from omnigent.runtime.conversation_events import (
@@ -4248,6 +4249,21 @@ def _publish_external_conversation_item(
         # settles: ``None`` when no client queued it (typed in the terminal).
         payload["cleared_pending_id"] = cleared_pending_id
     session_stream.publish(session_id, payload)
+
+
+def _publish_item_stored_elsewhere(session_id: str, item: ConversationItem) -> None:
+    """
+    Broadcast an item another server instance stored, as that instance broadcast it.
+
+    User messages stay out: a queued send's pending entry lives on the instance that took
+    it, so only that instance can settle its bubble.
+
+    :param session_id: Session/conversation identifier.
+    :param item: The stored conversation item.
+    """
+    if item.type == "message" and isinstance(item.data, MessageData) and item.data.role == "user":
+        return
+    _publish_external_conversation_item(session_id, item)
 
 
 def _publish_external_output_text_delta(session_id: str, body: SessionEventInput) -> None:
@@ -12187,6 +12203,7 @@ async def _stream_live_events(
     viewer_idle: bool = False,
     presence_root_id: str | None = None,
     viewer_owns_session: Callable[[], Awaitable[bool]] | None = None,
+    item_store: ConversationStore | None = None,
 ) -> AsyncIterator[str]:
     """
     Yield SSE-formatted events from the conversation's live stream.
@@ -12258,6 +12275,9 @@ async def _stream_live_events(
     :param viewer_owns_session: Whether this viewer owns the session, asked at most
         once, when a browser action names its bound desktop. Only the owner sees that
         device; ``None`` shows it to no one.
+    :param item_store: The shared conversation store. When set, items another server
+        instance stores reach this stream too (see
+        :mod:`omnigent.runtime.session_stream_tail`).
     :returns: An async iterator of SSE message strings.
     :raises ValueError: If *viewer_user_id* is set without
         *presence_root_id* — a per-conversation presence scope would
@@ -12275,7 +12295,12 @@ async def _stream_live_events(
             presence_root_id, session_id, viewer_user_id, viewer_idle
         )
     owns_session: bool | None = None
+    store_tail = contextlib.AsyncExitStack()
     try:
+        if item_store is not None:
+            await store_tail.enter_async_context(
+                session_stream_tail.tailing(session_id, item_store, _publish_item_stored_elsewhere)
+            )
         # ``aclosing`` propagates outer ``aclose`` into ``subscribe``;
         # a bare ``async for`` would leave the subscriber slot until GC.
         async with contextlib.aclosing(
@@ -12333,6 +12358,7 @@ async def _stream_live_events(
         if not shutdown_state.server_shutting_down():
             yield "data: [DONE]\n\n"
     finally:
+        await store_tail.aclose()
         # The non-None checks besides presence_token's are type
         # narrowing only: a minted token implies both were set above.
         if (
