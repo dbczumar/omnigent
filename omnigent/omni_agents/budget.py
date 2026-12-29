@@ -48,6 +48,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from omnigent.factory.agent_spend import format_usd, month_spend, month_window, unflushed_spend
+from omnigent.factory.asks import ASK_RESPONDERS_MAX
 from omnigent.factory.background import background_scope
 from omnigent.factory.priority import priority_rank
 from omnigent.factory.project_settings import factory_settings
@@ -162,15 +163,20 @@ def read_budget(
         if cached is not None and clock - cached[0] < BUDGET_CACHE_SECONDS:
             if cached[1].month == month:
                 return cached[1]
-    view = month_spend(factory, project.id, now=clock)
-    spent = view["spent_micros"]
-    if view["tracked"]:
-        spent += unflushed_spend(factory, project.id, now=clock)
-    budget = Budget(month, limit, spent)
+    budget = Budget(month, limit, month_spent(factory, project, now=clock))
     if now is None:
         with _cache_lock:
             _cache[key] = (clock, budget)
     return budget
+
+
+def month_spent(factory: FactoryRuntime, project: Project, *, now: float) -> int:
+    """This month's spend on *project*, counting cost the buffer hasn't written yet."""
+    view = month_spend(factory, project.id, now=now)
+    spent = int(view["spent_micros"])
+    if view["tracked"]:
+        spent += unflushed_spend(factory, project.id, now=now)
+    return spent
 
 
 def previous_month_at_limit(factory: FactoryRuntime, project: Project, *, now: float) -> bool:
@@ -340,7 +346,12 @@ def ensure_item(factory: FactoryRuntime, project: Project, budget: Budget) -> Ti
             return None
         question = _question(budget)
         owner = project.user_id
-        responders = list(dict.fromkeys([owner, *_managers(factory, project)]))
+        try:
+            managers = _managers(factory, project)
+        except Exception:
+            _logger.warning("Asking only the owner about %s's limit", project.id, exc_info=True)
+            managers = []
+        responders = list(dict.fromkeys([owner, *managers]))[:ASK_RESPONDERS_MAX]
         stages = project_stages(factory_settings(project.config))
         ticket, events = factory.tickets.create_ticket_recording(
             project.id,
@@ -399,9 +410,14 @@ def close_item(factory: FactoryRuntime, project: Project, ticket: Ticket, text: 
     return True
 
 
-def close_items(factory: FactoryRuntime, project: Project, text: str) -> int:
+def close_items(
+    factory: FactoryRuntime, project: Project, text: str, *, keep: str | None = None
+) -> int:
+    """Close the open heads-ups, except one asking about *keep*'s month and limit."""
     closed = 0
     for ticket in _budget_items(factory, project, every_stage=False):
+        if keep is not None and label_values(ticket.labels).get(BUDGET_LABEL) == keep:
+            continue
         with contextlib.suppress(Exception):
             closed += close_item(factory, project, ticket, text)
     return closed
@@ -592,13 +608,21 @@ class BudgetWatch:
         budget = await asyncio.to_thread(read_budget, factory, project, fresh=True)
         if budget is None:
             return
-        if not budget.near_limit:
-            await asyncio.to_thread(
-                close_items, factory, project, "The monthly limit changed, so this is done."
-            )
+        # A heads-up quoting another limit is stale; a new one is filed if still near.
+        await asyncio.to_thread(
+            close_items,
+            factory,
+            project,
+            "The monthly limit changed, so this is done.",
+            keep=budget.key if budget.near_limit else None,
+        )
         if budget.at_limit:
             return
         spent = budget.spent_micros
+        if budget.limit_micros is None:
+            # Without a limit the budget reads no spend; the removed limit is checked
+            # against the real month.
+            spent = await asyncio.to_thread(month_spent, factory, project, now=time.time())
         if previous_limit is not None and spent >= previous_limit:
             await self.resume(project, budget, reason="the limit was raised")
 

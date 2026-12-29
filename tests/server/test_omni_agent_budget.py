@@ -243,7 +243,7 @@ async def test_at_the_limit_the_team_pauses_and_chat_keeps_answering(agent: Any)
     _turn_end(agent, worker)
     _turn_end(agent, helper)
     await _settle(agent)
-    assert agent.stopped == [worker, helper]
+    assert sorted(agent.stopped) == sorted([worker, helper])
 
     project = factory.project(agent.id, refresh_gate=False)
     assert omni_budget.start_refusal(factory, project) == omni_budget.AT_LIMIT_MESSAGE
@@ -337,6 +337,59 @@ async def test_raising_the_limit_on_settings_resumes_and_closes_the_question(age
     assert calls == ["the limit was raised"]
     closed = agent.factory.tickets.get_ticket(agent.id, item.id)
     assert closed is not None and closed.stage_id != item.stage_id
+
+
+@pytest.mark.asyncio
+async def test_removing_the_limit_resumes_paused_work(agent: Any) -> None:
+    """Guards that taking the limit off an agent at it brings its work back."""
+    worker = _session(agent.db_uri, agent.id, ALICE, role=True)[ORCHESTRATION_SOURCE_HEADER]
+    await _file(agent, "Ship the spring release")
+    _spend(agent, worker, 1.5)
+    _turn_end(agent, worker)
+    await _settle(agent)
+    calls: list[str] = []
+
+    async def resume(_project: Any, _budget: Any, *, reason: str) -> list[str]:
+        calls.append(reason)
+        return []
+
+    agent.watch.resume = resume
+    removed = await agent.client.patch(
+        f"/v1/omni-agents/{agent.id}", json={"monthly_limit_micros": None}, headers=HEADERS
+    )
+    assert removed.status_code == 200, removed.text
+    await _settle(agent)
+    assert calls == ["the limit was raised"]
+    open_items = omni_budget._budget_items(
+        agent.factory, agent.factory.project(agent.id, refresh_gate=False), every_stage=False
+    )
+    assert open_items == []
+
+
+@pytest.mark.asyncio
+async def test_a_new_limit_still_near_replaces_the_heads_up(agent: Any) -> None:
+    """Guards that a heads-up quoting an old limit closes when the limit changes, and the
+    next turn asks once about the new one."""
+    worker = _session(agent.db_uri, agent.id, ALICE, role=True)[ORCHESTRATION_SOURCE_HEADER]
+    _spend(agent, worker, 0.85)
+    _turn_end(agent, worker)
+    await _settle(agent)
+    (first,) = _items(agent)
+    raised = await agent.client.patch(
+        f"/v1/omni-agents/{agent.id}", json={"monthly_limit_micros": 1_050_000}, headers=HEADERS
+    )
+    assert raised.status_code == 200, raised.text
+    await _settle(agent)
+    project = agent.factory.project(agent.id, refresh_gate=False)
+    assert omni_budget._budget_items(agent.factory, project, every_stage=False) == []
+    _turn_end(agent, worker)
+    await _settle(agent)
+    (second,) = omni_budget._budget_items(agent.factory, project, every_stage=False)
+    assert second.id != first.id
+    assert {
+        "key": omni_budget.BUDGET_LABEL,
+        "value": f"{time.strftime('%Y-%m', time.gmtime())}:1050000",
+    } in second.labels
 
 
 @pytest.mark.asyncio

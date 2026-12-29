@@ -558,6 +558,15 @@ async def start_identity_session(
     return result
 
 
+async def _refuse_at_budget_limit(factory: FactoryRuntime, project: Project) -> None:
+    """An agent at its monthly limit starts no team session until budget frees up."""
+    from omnigent.omni_agents.budget import start_refusal
+
+    refusal = await asyncio.to_thread(start_refusal, factory, project)
+    if refusal is not None:
+        raise OmnigentError(refusal, code=ErrorCode.FORBIDDEN)
+
+
 async def _authorized_start_identity_session(
     request: Request,
     factory: FactoryRuntime,
@@ -617,12 +626,7 @@ async def _authorized_start_identity_session(
         raise OmnigentError(
             "Only the project owner can start an identity's session", code=ErrorCode.FORBIDDEN
         )
-    # An agent at its monthly limit starts no team session until budget frees up.
-    from omnigent.omni_agents.budget import start_refusal
-
-    refusal = await asyncio.to_thread(start_refusal, factory, caller.project)
-    if refusal is not None:
-        raise OmnigentError(refusal, code=ErrorCode.FORBIDDEN)
+    await _refuse_at_budget_limit(factory, caller.project)
     # The role transport owns the shared create flight and its borrowed candidates.
     scope = (
         await asyncio.to_thread(request.app.state.factory_owner_scope, caller.project.user_id)
@@ -697,6 +701,8 @@ async def _replace_identity_session(
     await asyncio.to_thread(
         factory.require_coordination, source_session_id, "Restarting identity sessions"
     )
+    # Refused before the current session is archived, so the role keeps it.
+    await _refuse_at_budget_limit(factory, caller.project)
     actor = TurnActor(caller.user_id, caller.level_cap)
 
     def current_target() -> tuple[Any, ProjectIdentity, Conversation, Conversation | None]:
