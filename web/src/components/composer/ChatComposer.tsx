@@ -448,6 +448,8 @@ function usePermissionCompactStart(
     // Portaled controls mount into the group after the composer does.
     const mutationObserver = new MutationObserver(measure);
     mutationObserver.observe(leading, { childList: true, subtree: true });
+    // Collapsing can hide controls before the chip, which moves it without a resize.
+    mutationObserver.observe(card, { attributes: true, attributeFilter: ["data-mobile-composer"] });
     return () => {
       resizeObserver?.disconnect();
       mutationObserver.disconnect();

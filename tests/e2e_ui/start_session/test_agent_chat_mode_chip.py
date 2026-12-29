@@ -83,6 +83,12 @@ def test_an_agents_new_chat_shows_its_mode_on_the_composer(
 
     # The mode picked on the chip is the one it then shows.
     chip.click()
+    expect(page.get_by_test_id("new-chat-landing-permission-menu")).to_be_visible()
+    if viewport is _PHONE:
+        # Opening the chip's menu keeps the empty composer compact.
+        expect(page.get_by_test_id("new-chat-landing-composer")).to_have_attribute(
+            "data-mobile-composer", "collapsed"
+        )
     page.get_by_test_id("new-chat-landing-permission-menu").get_by_role(
         "menuitemradio", name=re.compile(r"^Manual")
     ).click()

@@ -726,6 +726,11 @@
       display: none;
     }
 
+    /* Leaves a small phone's collapsed input room beside the label. */
+    [data-composer-action="permission"] [data-composer-permission-label] {
+      max-width: 5.5rem;
+    }
+
     &:has([data-composer-action="permission"]) {
       --composer-compact-start: var(--composer-permission-compact-start, 56px);
     }
@@ -735,9 +740,11 @@
       color: transparent;
     }
 
-    /* Add opens independently of the compact input layout. */
+    /* Add and the mode chip open their menus without leaving the compact layout. */
     &[data-mobile-composer="collapsed"]:not(
-        :has([data-state="open"]:not([data-composer-action="add"]))
+        :has(
+          [data-state="open"]:not([data-composer-action="add"], [data-composer-action="permission"])
+        )
       ) {
       border-radius: 30px;
 
