@@ -1,98 +1,35 @@
 """An Omni Agent's own skills, carried to every session on its project.
 
-The skills come from an :class:`AgentSkillSource`. Each session on the agent's project gets
-them in its init: the agent's chats, its role sessions and their workers alike. The runner
-writes them as real files into the folders the session's harness watches. After a skill is
-created, edited or deleted, :func:`agent_skills_changed` pushes the new set to the running
-sessions the way a mandate edit is pushed, and a session launched later reads the current
-set at its init.
-
-Until the skills store lands, the source is an in-memory stub with no skills. The store
-plugs in with :func:`set_agent_skill_source` and calls :func:`agent_skills_changed_in` from
-its change listener.
+The skills come from the agent's skills store (:mod:`omnigent.omni_agents.skills`). Each
+session on the agent's project gets them in its init: the agent's chats, its role sessions
+and their workers alike. The runner writes them as real files into the folders the
+session's harness watches. After a skill is created, edited or deleted, the store's change
+listener pushes the new set to the running sessions the way a mandate edit is pushed, and a
+session launched later reads the current set at its init.
 """
 
 from __future__ import annotations
 
 import asyncio
-import threading
-from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Protocol
+import logging
+from collections.abc import Callable
+from typing import TYPE_CHECKING, Any
 
 from omnigent.db.db_models import current_workspace_id
 from omnigent.factory.background import background_scope
 from omnigent.omni_agents import agent_block
+from omnigent.omni_agents.skills import AgentSkill, add_skills_listener, read_skills
 
 if TYPE_CHECKING:
     from omnigent.entities import Conversation
     from omnigent.factory.runtime import FactoryRuntime
 
-
-class SkillFolder(Protocol):
-    """What delivery reads of a skill: its folder name and files by relative path."""
-
-    @property
-    def name(self) -> str: ...
-
-    @property
-    def files(self) -> Mapping[str, str]: ...
+_logger = logging.getLogger(__name__)
 
 
-@dataclass(frozen=True)
-class AgentSkill:
-    """A skill the stub source holds, ``SKILL.md`` included in its files."""
-
-    name: str
-    files: Mapping[str, str] = field(default_factory=dict)
-
-
-def skill_wire(skill: SkillFolder) -> dict[str, Any]:
+def skill_wire(skill: AgentSkill) -> dict[str, Any]:
     """The form the runner's skill writer reads."""
     return {"name": skill.name, "files": dict(skill.files)}
-
-
-class AgentSkillSource(Protocol):
-    """Where an agent's skills are read from; called on a worker thread, so keep it bounded."""
-
-    def skills(self, project_id: str) -> Sequence[SkillFolder]:
-        """The agent's current skills; deleted ones are left out."""
-        ...
-
-
-class InMemoryAgentSkillSource:
-    """A stand-in source holding skills per project, until the skills store replaces it."""
-
-    def __init__(self) -> None:
-        self._lock = threading.Lock()
-        self._skills: dict[str, dict[str, AgentSkill]] = {}
-
-    def skills(self, project_id: str) -> list[AgentSkill]:
-        with self._lock:
-            held = self._skills.get(project_id, {})
-            return [held[name] for name in sorted(held)]
-
-    def put(self, project_id: str, skill: AgentSkill) -> None:
-        with self._lock:
-            self._skills.setdefault(project_id, {})[skill.name] = skill
-
-    def delete(self, project_id: str, name: str) -> None:
-        with self._lock:
-            self._skills.get(project_id, {}).pop(name, None)
-
-
-_source: AgentSkillSource = InMemoryAgentSkillSource()
-
-
-def agent_skill_source() -> AgentSkillSource:
-    """The source every session's skills are read from."""
-    return _source
-
-
-def set_agent_skill_source(source: AgentSkillSource) -> None:
-    """Read agents' skills from *source* from now on."""
-    global _source
-    _source = source
 
 
 def agent_skills_changed(app: Any, project: Any) -> None:
@@ -107,13 +44,37 @@ def agent_skills_changed(app: Any, project: Any) -> None:
 
 
 async def agent_skills_changed_in(app: Any, project_id: str) -> None:
-    """:func:`agent_skills_changed` for a project known by id, e.g. from a store listener."""
+    """:func:`agent_skills_changed` for a project known by id, as the store reports it."""
     factory = getattr(app.state, "factory", None)
     if factory is None:
         return
     project = await asyncio.to_thread(factory.project, project_id, refresh_gate=False)
     if project is not None:
         agent_skills_changed(app, project)
+
+
+def push_agent_skill_changes(app: Any, loop: asyncio.AbstractEventLoop) -> Callable[[], None]:
+    """Push every store change to the agent's running sessions, from *loop*.
+
+    The store calls its listeners on whatever thread wrote the skill, often a worker thread,
+    so each push is handed to the server's loop.
+
+    :returns: A function that stops the pushes.
+    """
+    pending: set[asyncio.Task[None]] = set()
+
+    def start(project_id: str) -> None:
+        task = loop.create_task(agent_skills_changed_in(app, project_id))
+        pending.add(task)
+        task.add_done_callback(pending.discard)
+
+    def changed(project_id: str) -> None:
+        try:
+            loop.call_soon_threadsafe(start, project_id)
+        except RuntimeError:  # the loop has closed; the next launch reads the current set
+            _logger.debug("Skipped a skills push for %s after shutdown", project_id)
+
+    return add_skills_listener(changed)
 
 
 class AgentSkillsProvider:
@@ -147,4 +108,5 @@ class AgentSkillsProvider:
             if not self._runtime.project_active(project):
                 # An empty list, not None: the runner then clears skills it still holds.
                 return []
-        return [skill_wire(skill) for skill in agent_skill_source().skills(project.id)]
+            skills = read_skills(self._runtime, project.id)
+        return [skill_wire(skill) for skill in skills]

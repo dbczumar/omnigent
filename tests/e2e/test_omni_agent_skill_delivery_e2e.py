@@ -1,8 +1,8 @@
 """E2E: an Omni Agent's skills reach running Claude Code and Codex sessions without a restart.
 
-A real server and runner, Claude Code and Codex in tmux, and the mock LLM behind them. The
-agent's skills come from a file-backed skill source the server bootstrap installs, and a
-test-only route announces each change, as the skills store will. Each step checks the files
+A real server and runner, Claude Code and Codex in tmux, and the mock LLM behind them. Skills
+are written and deleted through the agent's skill routes, so each change goes through the
+store and its change listener as a person's edit does. Each step checks the files
 in the folders the harnesses watch and what each running CLI does with them: Claude Code
 loads the skill through its Skill tool, and Codex names it in the skill list it sends the
 model (Codex lists names only and reads SKILL.md when it uses one):
@@ -14,7 +14,7 @@ model (Codex lists names only and reads SKILL.md when it uses one):
 
 Run::
 
-    .venv/bin/python -m pytest tests/e2e/test_omni_agent_skills_e2e.py -v
+    .venv/bin/python -m pytest tests/e2e/test_omni_agent_skill_delivery_e2e.py -v
 """
 
 from __future__ import annotations
@@ -65,63 +65,6 @@ _CODEX_MODEL = "gpt-4o"
 _SKILL = "release-notes"
 _TIMEOUT_S = 90.0
 
-# Reads skills from E2E_AGENT_SKILLS_DIR/<project id>/<skill>/..., and adds the route a
-# skill change is announced on, then starts the server as the CLI does.
-_SERVER_BOOTSTRAP = """
-import os
-from pathlib import Path
-
-import omnigent.server.app as server_app
-from omnigent.omni_agents.skill_delivery import (
-    AgentSkill,
-    agent_skills_changed_in,
-    set_agent_skill_source,
-)
-
-_ROOT = Path(os.environ["E2E_AGENT_SKILLS_DIR"])
-
-
-class _FileSource:
-    def skills(self, project_id):
-        root = _ROOT / project_id
-        if not root.is_dir():
-            return []
-        return [
-            AgentSkill(
-                skill.name,
-                {
-                    str(path.relative_to(skill)): path.read_text()
-                    for path in sorted(skill.rglob("*"))
-                    if path.is_file()
-                },
-            )
-            for skill in sorted(root.iterdir())
-            if skill.is_dir()
-        ]
-
-
-set_agent_skill_source(_FileSource())
-_create_app = server_app.create_app
-
-
-def _create_app_with_skill_route(*args, **kwargs):
-    app = _create_app(*args, **kwargs)
-
-    @app.post("/e2e/agent-skills/{project_id}/changed")
-    async def _changed(project_id: str):
-        await agent_skills_changed_in(app, project_id)
-        return {"ok": True}
-
-    return app
-
-
-server_app.create_app = _create_app_with_skill_route
-
-from omnigent.cli import main
-
-main()
-"""
-
 
 def _token() -> str:
     # One length for every token: the mock serves the longest token in a request, and
@@ -129,29 +72,22 @@ def _token() -> str:
     return f"TOKEN_{uuid.uuid4().hex}"
 
 
-def _skill_md(description: str) -> str:
-    front = f"---\nname: {_SKILL}\ndescription: {description}\n---\n"
-    return f"{front}Write the notes. BODY_{description}\n"
-
-
 @dataclass
 class _Stack:
     stack: ServerRunner
     client: httpx.Client
     mock_url: str
-    skills_dir: Path
     project_id: str
 
     def write_skill(self, description: str | None) -> None:
-        """Create, edit (same call) or, with ``None``, delete the skill, then announce it."""
-        skill = self.skills_dir / self.project_id / _SKILL
+        """Create, edit (same call) or, with ``None``, delete the skill in the agent's store."""
+        url = f"/v1/omni-agents/{self.project_id}/skills/{_SKILL}"
         if description is None:
-            shutil.rmtree(skill)
+            response = self.client.delete(url)
         else:
-            skill.mkdir(parents=True, exist_ok=True)
-            (skill / "SKILL.md").write_text(_skill_md(description))
-        announced = self.client.post(f"/e2e/agent-skills/{self.project_id}/changed")
-        assert announced.status_code == 200, announced.text
+            body = {"description": description, "instructions": f"Write it. BODY_{description}"}
+            response = self.client.put(url, json=body)
+        assert response.status_code == 200, response.text
 
     def session(self, harness: str) -> str:
         created = create_native_session(
@@ -316,8 +252,6 @@ def stack(tmp_path: Path, isolated_mock_llm_server_url: str) -> Iterator[_Stack]
     model_config = json.loads((config / "config.yaml").read_text())
     del model_config["providers"]["repro-claude"]
     (config / "config.yaml").write_text(json.dumps(model_config))
-    skills_dir = tmp_path / "agent-skills"
-    skills_dir.mkdir()
     codex_source = tmp_path / "codex-home"
     codex_source.mkdir()
     claude_config = tmp_path / "claude-config"
@@ -328,11 +262,9 @@ def stack(tmp_path: Path, isolated_mock_llm_server_url: str) -> Iterator[_Stack]
             server_runner(
                 tmp_path / "stack",
                 base_env=process_env(),
-                server_bootstrap=_SERVER_BOOTSTRAP,
                 server_env={
                     **env,
                     "OMNIGENT_FEATURES": "factory",
-                    "E2E_AGENT_SKILLS_DIR": str(skills_dir),
                 },
             )
         )
@@ -379,7 +311,6 @@ def stack(tmp_path: Path, isolated_mock_llm_server_url: str) -> Iterator[_Stack]
             stack=runner_stack,
             client=client,
             mock_url=mock_url,
-            skills_dir=skills_dir,
             project_id=agent["project_id"],
         )
 
