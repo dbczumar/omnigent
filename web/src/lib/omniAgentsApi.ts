@@ -152,6 +152,16 @@ export async function listOmniAgents(signal?: AbortSignal): Promise<OmniAgent[]>
   return body.data;
 }
 
+/** Save the caller's own agents' sidebar order; Omni stays first and isn't ranked. */
+export async function saveOmniAgentOrder(ids: string[]): Promise<void> {
+  const res = await authenticatedFetch(`${BASE}/order`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ ordered_agent_ids: ids }),
+  });
+  if (!res.ok) throw await apiErrorFromResponse(res);
+}
+
 /** The new-agent chat: nothing is created until its first message is sent. */
 export const NEW_AGENT_PARAM = "new-agent";
 export const NEW_AGENT_CHAT_PATH = `/?${NEW_AGENT_PARAM}=1`;

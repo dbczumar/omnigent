@@ -42,7 +42,7 @@ from omnigent.server.auth import LEVEL_EDIT, LEVEL_MANAGE, LEVEL_READ
 from omnigent.server.routes._auth_helpers import get_session_owner_id
 from omnigent.stores.conversation_store import ConversationStore
 from omnigent.stores.permission_store import PermissionStore
-from omnigent.stores.project_store import ProjectStore
+from omnigent.stores.project_store import ProjectStore, apply_project_order
 
 _logger = logging.getLogger(__name__)
 
@@ -695,9 +695,10 @@ class OmniAgentService:
         return OmnigentError(message, code=ErrorCode.ALREADY_EXISTS)
 
     def list(self, user_id: str | None) -> list[OmniAgent]:
-        """The caller's agents: Omni first, then the rest by creation.
+        """The caller's agents: Omni first, then the rest in their saved order.
 
-        An agent whose creator is gone shows at the top level.
+        Agents the saved order doesn't rank follow in the store's order. An agent
+        whose creator is gone shows at the top level.
         """
         omni = self.ensure_omni(user_id)
         agents = [
@@ -708,6 +709,10 @@ class OmniAgentService:
             and agent.deleted is None
         ]
         agents = self._store_missing_icons(user_id, agents)
+        if (order := self._projects.get_agent_order(user_id=user_id)) is not None:
+            agents = apply_project_order(
+                agents, order, project_id=lambda agent: agent.id, project_name=lambda a: a.name
+            )
         listed = {omni.id, *(agent.id for agent in agents)}
         return [
             omni,
@@ -718,6 +723,14 @@ class OmniAgentService:
                 for agent in agents
             ),
         ]
+
+    def save_order(self, user_id: str | None, agent_ids: builtins.list[str]) -> None:
+        """Save the order of *user_id*'s own agents; Omni is always first, so it isn't ranked."""
+        omni = self.ensure_omni(user_id)
+        own = {agent.id for agent in self.list(user_id)} - {omni.id}
+        if len(set(agent_ids)) != len(agent_ids) or not set(agent_ids) <= own:
+            raise OmnigentError("Invalid agent order", code=ErrorCode.INVALID_INPUT)
+        self._projects.save_agent_order(agent_ids, user_id=user_id)
 
     def _store_missing_icons(
         self, user_id: str | None, agents: builtins.list[OmniAgent]

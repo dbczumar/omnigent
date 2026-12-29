@@ -26,6 +26,7 @@ const api = vi.hoisted(() => ({
   purgeOmniAgent: vi.fn(),
   getOmniAgentsWorking: vi.fn(),
   updateOmniAgent: vi.fn(),
+  saveOmniAgentOrder: vi.fn(),
 }));
 vi.mock("@/lib/omniAgentsApi", async (importOriginal) => ({
   ...(await importOriginal<object>()),
@@ -229,7 +230,7 @@ it("gives every top-level agent a menu whose Agent settings opens its Settings p
     ctrlKey: false,
   });
   const items = (await screen.findAllByRole("menuitem")).map((item) => item.textContent);
-  expect(items).toEqual(["Share…", "Agent settings", "Copy link", "Archive", "Delete"]);
+  expect(items).toEqual(["Share…", "Agent settings", "Copy link", "Move", "Archive", "Delete"]);
   // A viewer can't delete it.
   expect(screen.getByTestId("sidebar-agent-shared-delete").getAttribute("aria-disabled")).toBe(
     "true",
@@ -258,6 +259,7 @@ it("changes an agent's icon from its menu and shows the new one in the nav at on
     "Change icon",
     "Agent settings",
     "Copy link",
+    "Move",
     "Archive",
     "Delete",
   ]);
@@ -620,5 +622,59 @@ it("opens the agent's project share form from its row's Share…", async () => {
   expect(within(form).getByRole("heading", { name: "Share Deploys" })).toBeInTheDocument();
   expect(within(form).getByTestId("factory-share-warning")).toHaveTextContent(
     "They'll be able to act as you.",
+  );
+});
+
+it("moves an agent from its row menu, showing the new order at once and saving it", async () => {
+  const listed = [omni, agent("deploys"), agent("docs"), agent("triage")];
+  api.listOmniAgents.mockResolvedValue(listed);
+  let finishSave = () => {};
+  api.saveOmniAgentOrder.mockReturnValue(new Promise<void>((done) => (finishSave = done)));
+  renderSection();
+  const order = () =>
+    screen
+      .getAllByTestId(/^sidebar-agent-(omni|deploys|docs|triage)$/)
+      .map((row) => row.dataset.testid);
+
+  // Omni stays first, so its row has no menu to move it with.
+  await screen.findByTestId("sidebar-agent-triage");
+  expect(screen.queryByTestId("sidebar-agent-omni-menu")).toBeNull();
+  fireEvent.pointerDown(screen.getByTestId("sidebar-agent-deploys-menu"), { button: 0 });
+  fireEvent.keyDown(await screen.findByTestId("sidebar-agent-deploys-move"), { key: "ArrowRight" });
+  expect(await screen.findByRole("menuitem", { name: "Move up" })).toHaveAttribute("data-disabled");
+  fireEvent.click(screen.getByRole("menuitem", { name: "Move to bottom" }));
+
+  await waitFor(() =>
+    expect(api.saveOmniAgentOrder).toHaveBeenCalledWith(["docs", "triage", "deploys"]),
+  );
+  expect(order()).toEqual([
+    "sidebar-agent-omni",
+    "sidebar-agent-docs",
+    "sidebar-agent-triage",
+    "sidebar-agent-deploys",
+  ]);
+  api.listOmniAgents.mockResolvedValue([omni, listed[2], listed[3], listed[1]]);
+  await act(async () => finishSave());
+  await waitFor(() => expect(api.listOmniAgents).toHaveBeenCalledTimes(2));
+  expect(order()).toEqual([
+    "sidebar-agent-omni",
+    "sidebar-agent-docs",
+    "sidebar-agent-triage",
+    "sidebar-agent-deploys",
+  ]);
+});
+
+it("restores the order when saving it fails", async () => {
+  api.listOmniAgents.mockResolvedValue([omni, agent("deploys"), agent("docs")]);
+  api.saveOmniAgentOrder.mockRejectedValue(new Error("offline"));
+  renderSection();
+  fireEvent.pointerDown(await screen.findByTestId("sidebar-agent-docs-menu"), { button: 0 });
+  fireEvent.keyDown(await screen.findByTestId("sidebar-agent-docs-move"), { key: "ArrowRight" });
+  fireEvent.click(await screen.findByRole("menuitem", { name: "Move up" }));
+  await waitFor(() => expect(api.saveOmniAgentOrder).toHaveBeenCalledWith(["docs", "deploys"]));
+  await waitFor(() =>
+    expect(
+      screen.getAllByTestId(/^sidebar-agent-(deploys|docs)$/).map((row) => row.dataset.testid),
+    ).toEqual(["sidebar-agent-deploys", "sidebar-agent-docs"]),
   );
 });
