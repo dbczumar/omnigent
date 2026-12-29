@@ -679,3 +679,77 @@ describe("managed create routing by a chosen host id", () => {
     expect(requestHeaders(1).get(SLICE_KEY)).toBe("bound-host");
   });
 });
+
+describe("a host tunnel moving between replicas", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  async function send(signal?: AbortSignal) {
+    const { authenticatedFetch, setSessionHost, isHostKeyless } = await setup();
+    setSessionHost(SESSION_ID, "host-1");
+    vi.useFakeTimers();
+    const sent = authenticatedFetch(EVENTS_URL, { method: "POST", body: "{}", signal });
+    return { sent, isHostKeyless };
+  }
+
+  it("resends keyed once both routes refused while the refusal still names the host", async () => {
+    fetchMock
+      .mockResolvedValueOnce(wrongReplica(null))
+      .mockResolvedValueOnce(wrongReplica("host-1"))
+      .mockResolvedValueOnce(Response.json({ queued: true }));
+    const { sent, isHostKeyless } = await send();
+
+    await vi.advanceTimersByTimeAsync(500);
+    const response = await sent;
+
+    expect(response.ok).toBe(true);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(requestHeaders(0).get(SLICE_KEY)).toBe("host-1");
+    expect(requestHeaders(1).has(SLICE_KEY)).toBe(false);
+    expect(requestHeaders(2).get(SLICE_KEY)).toBe("host-1");
+    expect(isHostKeyless("host-1")).toBe(false);
+  });
+
+  it("gives up after its bounded waits and returns the refusal", async () => {
+    fetchMock
+      .mockResolvedValueOnce(wrongReplica(null))
+      .mockResolvedValueOnce(wrongReplica("host-1"))
+      .mockResolvedValue(wrongReplica(null));
+    const { sent } = await send();
+
+    await vi.advanceTimersByTimeAsync(5_000);
+    const response = await sent;
+
+    expect(response.status).toBe(400);
+    expect(fetchMock).toHaveBeenCalledTimes(5);
+  });
+
+  it("doesn't wait when the refusal names another host", async () => {
+    fetchMock
+      .mockResolvedValueOnce(wrongReplica(null))
+      .mockResolvedValueOnce(wrongReplica("host-2"));
+    const { sent } = await send();
+
+    expect((await sent).status).toBe(400);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("stops waiting when the send is cancelled", async () => {
+    fetchMock
+      .mockResolvedValueOnce(wrongReplica(null))
+      .mockResolvedValueOnce(wrongReplica("host-1"));
+    const controller = new AbortController();
+    const { sent } = await send(controller.signal);
+    const settled = sent.then(
+      () => "resolved",
+      (error: unknown) => (error as Error).name,
+    );
+
+    await vi.advanceTimersByTimeAsync(100);
+    controller.abort();
+
+    expect(await settled).toBe("AbortError");
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+});

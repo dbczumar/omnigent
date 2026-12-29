@@ -1,3 +1,4 @@
+import { WRONG_REPLICA_CODE } from "./apiError";
 import { formatDuration } from "./relativeTime";
 import { ApiError } from "./sessionsApi";
 
@@ -42,6 +43,13 @@ export function describeSendFailure(err: unknown): {
         ? err.message
         : "The runner didn't come online in time. Please try again.",
       code: RUNNER_UNAVAILABLE_CODE,
+    };
+  }
+  if (err instanceof ApiError && err.code === WRONG_REPLICA_CODE) {
+    // Routing detail (replicas, header names) means nothing to the person.
+    return {
+      message: "Couldn't reach the agent's machine just now, so this wasn't sent. Try again.",
+      code: WRONG_REPLICA_CODE,
     };
   }
   if (err instanceof ApiError) {
