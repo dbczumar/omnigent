@@ -38,6 +38,7 @@ import { observeServerResponse } from "@/lib/serverRestart";
 import { APP_QUERY_DEFAULTS } from "@/lib/queryRetry";
 import { RateLimitBanner } from "@/components/RateLimitBanner";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { spendSummary } from "@/lib/omniAgentsApi";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { userColor } from "@/lib/userBadge";
 import { CapabilitiesProvider } from "@/lib/CapabilitiesContext";
@@ -2270,6 +2271,40 @@ describe("Factory project spend", () => {
       await vi.advanceTimersByTimeAsync(120_000);
     });
     expect(recorded.filter(({ path }) => path.startsWith(spendPath))).toHaveLength(1);
+  });
+
+  it("counts this month on an agent's board, with the figure its budget shows", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.setSystemTime(new Date("2024-10-10T12:00:00Z"));
+    const recorded = serve({
+      owned: true,
+      level: LEVEL_MANAGE,
+      betaAvailable: true,
+      override: (method, path) =>
+        path === spendPath
+          ? [200, { ...spend, total_micros: 123_450_000 }]
+          : method === "GET" && path === "/v1/omni-agents"
+            ? [
+                200,
+                {
+                  object: "list",
+                  data: [
+                    { object: "omni_agent", id: "agent-1", project_id: PROJECT_ID, name: "Omni" },
+                  ],
+                },
+              ]
+            : undefined,
+    });
+    renderHome(true, undefined, { title: true });
+    // The agent's settings show the same records' month as "$123 this month", not "$123.45".
+    expect(spendSummary({ spent_micros: 123_450_000, limit_micros: null })).toBe("$123 this month");
+    fireEvent.click(await screen.findByRole("button", { name: "Total spend: $123 · this month" }));
+    const details = await screen.findByRole("dialog", { name: "Project spend" });
+    expect(within(details).getByRole("heading")).toHaveTextContent("Project spend · this month");
+    expect(
+      recorded.filter(({ path }) => path.startsWith(spendPath)).map(({ path }) => path),
+    ).toEqual([`${spendPath}?days=10`]);
+    expect(screen.queryByText(/7 days/)).toBeNull();
   });
 
   it.each([false, true])(

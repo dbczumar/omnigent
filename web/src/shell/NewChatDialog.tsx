@@ -541,6 +541,10 @@ const AGENT_PICKER_DESCRIPTIONS: Record<string, string> = {
 // out — other agents keep the "/" menu as the only skill surface.
 const SKILL_PILL_AGENTS = new Set(["polly", "debby"]);
 
+// Remembered with a Claude Code mode the person picked. Every create also saves the mode it
+// launched with, so a saved Manual alone doesn't show that anyone chose it.
+const PERMISSION_MODE_CHOSEN_KEY = "modeChosen";
+
 function createdHarnessOptions({
   harness,
   supportsPermissionMode,
@@ -551,6 +555,7 @@ function createdHarnessOptions({
   supportsModelPicker,
   supportsEffortPicker,
   permissionMode,
+  permissionModeChosen,
   approvalMode,
   bypassSandbox,
   cursorExecMode,
@@ -570,6 +575,7 @@ function createdHarnessOptions({
   supportsModelPicker: boolean;
   supportsEffortPicker: boolean;
   permissionMode: string;
+  permissionModeChosen: boolean;
   approvalMode: string;
   bypassSandbox: boolean;
   cursorExecMode: string;
@@ -587,6 +593,7 @@ function createdHarnessOptions({
   if (supportsEffortPicker && !supportsPermissionMode) options.effort = pickedEffort;
   if (supportsPermissionMode) {
     options.mode = permissionMode;
+    options[PERMISSION_MODE_CHOSEN_KEY] = permissionModeChosen ? "1" : "";
     options.effort = pickedEffort;
   } else if (supportsApprovalMode) {
     options.mode = bypassSandbox ? CODEX_NATIVE_BYPASS_APPROVAL_VALUE : approvalMode;
@@ -3430,6 +3437,13 @@ function NewChatLandingContent({
   const [permissionMode, setPermissionMode] = useState<string>(
     () => restoredDraft?.permissionMode ?? CLAUDE_NATIVE_DEFAULT_PERMISSION_MODE,
   );
+  // Whether the person chose that mode, now or in a remembered pick. A chosen Manual is
+  // sent as a flag: left off, Claude Code would start in its own configured default.
+  const [permissionModeChosen, setPermissionModeChosen] = useState<boolean>(
+    () =>
+      restoredDraft?.permissionMode != null &&
+      restoredDraft.permissionMode !== CLAUDE_NATIVE_DEFAULT_PERMISSION_MODE,
+  );
   // Codex approval preset, selected from the composer permissions menu.
   const [approvalMode, setApprovalMode] = useState<string>(
     () => restoredDraft?.approvalMode ?? CODEX_NATIVE_DEFAULT_APPROVAL_MODE,
@@ -5350,8 +5364,14 @@ function NewChatLandingContent({
       return;
     }
     if (!permissionHarness) return;
-    if (supportsPermissionMode) setPermissionMode(mode);
-    else if (supportsApprovalMode) {
+    if (supportsPermissionMode) {
+      setPermissionMode(mode);
+      setPermissionModeChosen(true);
+      if (remember) {
+        rememberPickerOptions(permissionHarness, { mode, [PERMISSION_MODE_CHOSEN_KEY]: "1" });
+      }
+      return;
+    } else if (supportsApprovalMode) {
       if (selectedNativeHarness === "codex-native") {
         // Bypass is launch-only and preserves the underlying approval preset.
         const selection = applyCodexApprovalSelection(mode, approvalMode);
@@ -5610,6 +5630,12 @@ function NewChatLandingContent({
       setPermissionMode(
         resolve(CLAUDE_NATIVE_PERMISSION_MODES, CLAUDE_NATIVE_DEFAULT_PERMISSION_MODE),
       );
+      setPermissionModeChosen(
+        stored.mode != null &&
+          CLAUDE_NATIVE_PERMISSION_MODES.some((m) => m.value === stored.mode) &&
+          (stored.mode !== CLAUDE_NATIVE_DEFAULT_PERMISSION_MODE ||
+            stored[PERMISSION_MODE_CHOSEN_KEY] === "1"),
+      );
       // The model + effort picker remembers its own last pick (same per-harness
       // snapshot the mode knob uses), validated against the current vocab. With
       // nothing stored (or a retired id) it resolves to "" — unselected, so the
@@ -5787,6 +5813,7 @@ function NewChatLandingContent({
   useEffect(() => {
     if (pickedHarness !== AUTO_NATIVE_HARNESS_ID) return;
     setPermissionMode(CLAUDE_NATIVE_DEFAULT_PERMISSION_MODE);
+    setPermissionModeChosen(false);
   }, [pickedHarness]);
   // Native harnesses receive skill invocations as plain text for their CLI to interpret.
   const isNativeTerminalAgent = isNativeCodingAgent(selectedAgent);
@@ -7668,7 +7695,7 @@ function NewChatLandingContent({
             smartRoutingHarnessSelected || isGenieAgent
               ? undefined
               : agentSupportsPermissionMode &&
-                  permissionMode !== CLAUDE_NATIVE_DEFAULT_PERMISSION_MODE
+                  (permissionModeChosen || permissionMode !== CLAUDE_NATIVE_DEFAULT_PERMISSION_MODE)
                 ? ["--permission-mode", permissionMode]
                 : agentSupportsApprovalMode && approvalMode !== CODEX_NATIVE_DEFAULT_APPROVAL_MODE
                   ? (approvalModeTable.find((m) => m.value === approvalMode)?.args ?? [])
@@ -7823,6 +7850,7 @@ function NewChatLandingContent({
           supportsEffortPicker:
             selectedNativeHarness === "pi-native" || selectedNativeHarness === "codex-native",
           permissionMode,
+          permissionModeChosen,
           approvalMode,
           bypassSandbox,
           cursorExecMode,

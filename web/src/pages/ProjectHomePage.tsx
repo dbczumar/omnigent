@@ -15,6 +15,8 @@ import {
   useSearchParams,
 } from "@/lib/routing";
 import {
+  ProjectNewSessionButton,
+  ProjectPhoneHeading,
   useProjectBoardSearchStore,
   useProjectComposerStore,
   useProjectHomeConfig,
@@ -113,6 +115,7 @@ export function ProjectHomePage() {
       projectName={projectName}
       searchQuery={searchQuery}
       isMobile={isMobile}
+      canCreateSession={canCreateSession}
       composer={composer}
       overlayClearance={overlayClearance}
     />
@@ -125,7 +128,7 @@ export function ProjectHomePage() {
       <PageScroll
         className="overflow-hidden"
         maxWidthClassName="max-w-none"
-        contentClassName="flex h-full"
+        contentClassName="flex h-full flex-col"
         // Factory has one compact header row; session projects keep their taller title header.
         extraTop={
           isMobile
@@ -136,13 +139,16 @@ export function ProjectHomePage() {
         }
         extraBottom="0px"
       >
-        <FactoryProjectGate
-          projectName={projectName}
-          searchQuery={searchQuery}
-          sessionsBoard={sessionsBoard}
-          composer={composer}
-          overlayClearance={overlayClearance}
-        />
+        {isMobile && <ProjectPhoneHeading projectName={projectName} />}
+        <div className="flex min-h-0 flex-1">
+          <FactoryProjectGate
+            projectName={projectName}
+            searchQuery={searchQuery}
+            sessionsBoard={sessionsBoard}
+            composer={composer}
+            overlayClearance={overlayClearance}
+          />
+        </div>
       </PageScroll>
     </div>
   );
@@ -152,12 +158,14 @@ function ProjectSessionsHome({
   projectName,
   searchQuery,
   isMobile,
+  canCreateSession,
   composer,
   overlayClearance,
 }: {
   projectName: string;
   searchQuery: string;
   isMobile: boolean;
+  canCreateSession: boolean;
   composer: ReactNode;
   overlayClearance?: string;
 }) {
@@ -198,6 +206,16 @@ function ProjectSessionsHome({
           selectedSessionId={panelSessionId}
           onCloseQuickView={closePanel}
           overlayClearance={overlayClearance}
+          newSessionAction={
+            canCreateSession && (
+              <ProjectNewSessionButton
+                projectName={projectName}
+                canCreateSession
+                className="max-md:h-11"
+                testId="project-empty-new-session"
+              />
+            )
+          }
         />
         {composer}
       </div>

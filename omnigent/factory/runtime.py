@@ -1275,9 +1275,10 @@ class FactoryRuntime:
     ) -> None:
         """:class:`~omnigent.server.session_hooks.SessionHooks`: runs on the hook worker."""
         sender = self._session_event_sender
-        if (
-            sender is not None or self._has_eligible_hooks(self._cost_callbacks)
-        ) and self.session_active(conversation, owner_id):
+        if sender is None and not self._has_eligible_hooks(self._cost_callbacks):
+            return
+        conversation = self._charged_conversation(conversation, owner_id)
+        if self.session_active(conversation, owner_id):
             if sender is not None and sender.remote_ready(conversation.project_id):
                 if not math.isfinite(delta_usd):
                     return
@@ -1301,6 +1302,33 @@ class FactoryRuntime:
                 self._run_hooks(
                     self._cost_callbacks, SessionCostDelta(conversation, owner_id, delta_usd)
                 )
+
+    def _charged_conversation(
+        self, conversation: Conversation, owner_id: str | None
+    ) -> Conversation:
+        """The session as its cost is charged: a sub-agent row without a project of its own
+        charges its root session's project, as Usage rolls it into the root's cost."""
+        if (
+            conversation.project_id is not None
+            or conversation.root_conversation_id == conversation.id
+            or self._sessions is None
+            or not self.may_be_enabled()
+        ):
+            return conversation
+        try:
+            with account_authority_scope(
+                owner_id, account_generation(owner_id) if owner_id else None
+            ):
+                root = self._sessions.get_conversation(
+                    conversation.root_conversation_id, label_keys=()
+                )
+        except Exception:
+            # Cost reporting must never fail the turn that reports it.
+            _logger.warning("Could not read a sub-agent's root for its cost", exc_info=True)
+            return conversation
+        if root is None or root.project_id is None:
+            return conversation
+        return replace(conversation, project_id=root.project_id)
 
     def capture_turn_end(
         self,
