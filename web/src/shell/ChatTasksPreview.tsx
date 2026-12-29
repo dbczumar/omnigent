@@ -12,9 +12,12 @@ import { cn } from "@/lib/utils";
 import { PLAN_TAB_LABEL } from "@/shell/railTabs";
 import { openPlanTab } from "@/store/sessionTasksActions";
 
-/** Whether the chat shows its task preview: the session has tasks to show. */
+/**
+ * Whether the chat shows its task preview: the session has tasks to show, and they
+ * aren't a list that had finished before the person's latest message.
+ */
 export function hasTaskPreview(tasks: SessionTasksView): boolean {
-  return !tasks.loading && tasks.progress.length > 0;
+  return !tasks.loading && tasks.progress.length > 0 && !tasks.finishedEarlier;
 }
 
 /**

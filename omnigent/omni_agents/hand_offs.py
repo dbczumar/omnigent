@@ -51,6 +51,15 @@ def own_work_stall_reason(waited_seconds: float) -> str:
     return f"Work on it hasn't started after {max(int(waited_seconds // 60), 1)} min"
 
 
+#: How long a started worker may go without writing anything while its task hasn't moved.
+OWN_WORK_QUIET_SECONDS = 2 * HAND_OFF_STALL_SECONDS
+
+
+def own_work_quiet_reason(quiet_seconds: float) -> str:
+    """Why a task whose work stopped is flagged Stuck, in the person's words."""
+    return f"Work on it stopped {max(int(quiet_seconds // 60), 1)} min ago"
+
+
 def _label(ticket: Ticket, key: str) -> str | None:
     return next(
         (label.get("value") or None for label in ticket.labels if label.get("key") == key), None
@@ -156,6 +165,16 @@ def worker_started(store: ConversationStore, session_id: str) -> bool | None:
         _logger.warning("Couldn't read worker session %s", session_id, exc_info=True)
         return None
     return any(_agent_wrote(item) for item in items.data)
+
+
+def worker_last_active(store: ConversationStore, session_id: str) -> int | None:
+    """When a worker session last wrote or was written to; ``None`` when unreadable or empty."""
+    try:
+        items = store.list_items(session_id, limit=1, order="desc")
+    except Exception:
+        _logger.warning("Couldn't read worker session %s", session_id, exc_info=True)
+        return None
+    return items.data[0].created_at if items.data else None
 
 
 def hand_off_progress(store: ConversationStore, ticket: Ticket) -> tuple[bool | None, str | None]:

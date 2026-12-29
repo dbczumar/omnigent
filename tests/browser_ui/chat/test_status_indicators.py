@@ -68,7 +68,7 @@ def _pill(page: Page, count: int, *, working: bool = False) -> Locator:
     name, prefixed with "Agent working —" while the agent's turn is active.
     """
     plural = "" if count == 1 else "s"
-    name = f"{count} background task{plural} still running"
+    name = f"{count} background command{plural} still running"
     if working:
         name = f"Agent working — {name}"
     return page.get_by_role("button", name=name, exact=True)
@@ -629,7 +629,7 @@ def test_background_task_popover_stays_interactive_and_within_viewport(
     expect(pill).to_have_attribute("aria-expanded", "false")
     activate(pill)
 
-    panel = page.get_by_role("dialog", name="1 background task", exact=True)
+    panel = page.get_by_role("dialog", name="1 background command", exact=True)
     expect(panel).to_be_visible()
     description = panel.get_by_text(_MONITOR_TASK["description"], exact=True)
     command = panel.get_by_text(_MONITOR_TASK["command"], exact=True)

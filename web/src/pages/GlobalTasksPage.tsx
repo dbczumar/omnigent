@@ -27,6 +27,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { useDocumentTitle } from "@/lib/documentTitle";
 import type { GlobalTask, TaskShow } from "@/lib/globalTasksApi";
+import { useIsMobileViewport } from "@/hooks/useIsMobileViewport";
 import { useViewerId } from "@/hooks/useViewerId";
 import { useNavigate } from "@/lib/routing";
 import { cn } from "@/lib/utils";
@@ -66,8 +67,10 @@ const PHONE_TAP_HEIGHT = "max-md:h-11";
 export function GlobalTasksPage() {
   useDocumentTitle("Tasks");
   const navigate = useNavigate();
+  const isMobile = useIsMobileViewport();
   const [show, setShow] = useState<TaskShow>("mine");
   const [doneDays, setDoneDays] = useState(7);
+  const [doneOpen, setDoneOpen] = useState(false);
   const [groupBy, setGroupBy] = useState<GroupBy>("state");
   const [filters, setFilters] = useState<TaskFilters>(EMPTY_TASK_FILTERS);
   const [newOpen, setNewOpen] = useState(false);
@@ -80,7 +83,7 @@ export function GlobalTasksPage() {
   const viewerId = useViewerId();
   const tasks = useTaskList({ show, doneDays });
   const rows = useMemo(() => tasks.data?.data ?? [], [tasks.data]);
-  const options = useMemo(() => filterOptions(rows), [rows]);
+  const options = useMemo(() => filterOptions(rows, { doneOpen }), [rows, doneOpen]);
   const filtered = useMemo(() => applyTaskFilters(rows, filters), [rows, filters]);
   // Agent tasks belong to agents, not projects, so a list of only those has nothing to
   // group by project.
@@ -244,7 +247,11 @@ export function GlobalTasksPage() {
                 <DropdownMenuSubTrigger data-testid={`global-tasks-filter-${key}`}>
                   {FILTER_NAMES[key]}
                 </DropdownMenuSubTrigger>
-                <DropdownMenuSubContent>
+                <DropdownMenuSubContent
+                  // On a phone it overlaps its parent menu, so names get more than the strip beside it.
+                  sideOffset={isMobile ? -96 : undefined}
+                  className="max-w-(--radix-dropdown-menu-content-available-width)"
+                >
                   <DropdownMenuLabel>{FILTER_NAMES[key]}</DropdownMenuLabel>
                   {options[key].length === 0 && (
                     <div className="px-2 py-1.5 text-sm text-muted-foreground">Nothing yet</div>
@@ -259,8 +266,16 @@ export function GlobalTasksPage() {
                       {key === "project" && option.value !== NO_PROJECT && (
                         <FolderIcon className="size-4 text-muted-foreground" />
                       )}
-                      <span className="flex-1">{option.label}</span>
-                      <span className="text-xs text-muted-foreground">{option.count}</span>
+                      {/* A name too long for the screen wraps, so its count stays in the column. */}
+                      <span className="min-w-0 flex-1 wrap-anywhere whitespace-normal">
+                        {option.label}
+                      </span>
+                      <span
+                        className="shrink-0 pl-4 text-right text-xs text-muted-foreground tabular-nums"
+                        data-testid={`global-tasks-filter-count-${key}-${option.value}`}
+                      >
+                        {option.count}
+                      </span>
                     </DropdownMenuCheckboxItem>
                   ))}
                 </DropdownMenuSubContent>
@@ -356,6 +371,7 @@ export function GlobalTasksPage() {
         groups={groups}
         grouping={grouping}
         doneDays={doneDays}
+        doneFold={{ open: doneOpen, onOpenChange: setDoneOpen }}
         lit={lit}
         onOpen={open}
         context={{ viewerId }}

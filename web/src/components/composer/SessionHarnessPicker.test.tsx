@@ -342,6 +342,10 @@ it("lists models first, each with its own Effort flyout, and one Harness row las
   expect(opus).toHaveAttribute("aria-checked", "true");
   expect(sonnet).toHaveAttribute("aria-checked", "false");
   expect(opus).toHaveTextContent("High");
+  // The row holds its name to one line, so its tooltip carries the whole name.
+  const opusName = opus.querySelector("span.truncate")?.textContent ?? "";
+  expect(opusName).not.toBe("");
+  expect(opus.getAttribute("title")?.startsWith(opusName)).toBe(true);
   expect(sonnet).not.toHaveAttribute("data-active");
   expect(harnessRow).toHaveTextContent("Claude Code");
 
