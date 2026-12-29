@@ -58,6 +58,7 @@ from omnigent.factory.work_rules import (
     work_rules_fingerprint,
 )
 from omnigent.inner._subprocess_lifecycle import to_thread_joined
+from omnigent.omni_agents import MANAGER_ACTS_AS_OWNER_WARNING, runs_as_owner
 from omnigent.server.auth import LEVEL_EDIT, LEVEL_MANAGE, LEVEL_READ, canonical_grantee_id
 from omnigent.server.project_text_refresh import refresh_after_project_text_edit
 from omnigent.server.routes._auth_helpers import require_user
@@ -164,7 +165,7 @@ def settings_view(
         view["kind_limit_reached"] = len(rules.kinds) >= WORK_RULES_MAX_KINDS
         view["kind_slots_available"] = WORK_RULES_MAX_KINDS - len(rules.kinds)
         view["work_rules_fingerprint"] = work_rules_fingerprint(settings)
-    if caller.is_owner:
+    if caller.acts_as_owner:
         view["board_readers"] = list(settings.get("board_readers") or [])
         home_space_id = settings.get(HOME_SPACE_SETTING)
         view["home_space_id"] = home_space_id if isinstance(home_space_id, str) else None
@@ -227,6 +228,17 @@ def _settings_response(
         view["approval_delegation"] = factory.uses_sql_sharing()
         view["approval_label_filters"] = True
     return view
+
+
+def _manager_warning(project: Project) -> str | None:
+    """The line shown on granting Manager on an agent that runs as its owner, else ``None``.
+
+    It informs and never blocks: an agent's Managers can do what its owner can, and its
+    work runs as the owner.
+    """
+    if runs_as_owner(project.config, project.user_id):
+        return MANAGER_ACTS_AS_OWNER_WARNING
+    return None
 
 
 def gate(
@@ -310,7 +322,7 @@ def create_factory_router(access: FactoryAccess) -> APIRouter:
 
     @router.put("/projects/{project_id}/factory")
     async def set_factory(request: Request, body: FactoryOptIn, caller: owner) -> dict[str, Any]:
-        """Turn Factory on or off for the project; the owner only, in person.
+        """Turn Factory on or off for the project; the owner (or an agent's Manager), in person.
 
         Turning it on creates the project's Lead. Turning it off keeps the data.
         """
@@ -319,9 +331,11 @@ def create_factory_router(access: FactoryAccess) -> APIRouter:
             factory.settings.lead_exists, caller.project.id
         )
         if body.enabled:
+            # The project runs as its owner, so its host is checked against the owner, who
+            # an agent's Manager may be standing in for.
             await validate_factory_project_runtime_config(
                 caller.project.config,
-                user_id=caller.user_id,
+                user_id=caller.project.user_id,
                 host_store=getattr(request.app.state, "host_store", None),
             )
 
@@ -329,6 +343,7 @@ def create_factory_router(access: FactoryAccess) -> APIRouter:
             updated = factory.settings.update(
                 caller.project.id,
                 actor_user_id=caller.user_id,
+                actor_level=caller.level,
                 changes={"enabled": body.enabled},
                 expected_config=caller.project.config if body.enabled else None,
             )
@@ -367,6 +382,13 @@ def create_factory_router(access: FactoryAccess) -> APIRouter:
                     "Manager access required to edit kinds", code=ErrorCode.FORBIDDEN
                 )
 
+        authorize = check_manager if "work_rules" in changes and not caller.is_owner else None
+        replaced: list[str] = []
+        if "mandate" in changes:
+            # Imported here so loading the server app doesn't load the beta package.
+            from omnigent.factory.beta.text_history import capture_replaced
+
+            authorize, replaced = capture_replaced(authorize)
         project = await asyncio.to_thread(
             factory.settings.update,
             caller.project.id,
@@ -376,11 +398,22 @@ def create_factory_router(access: FactoryAccess) -> APIRouter:
             expected_config=request.headers.get("if-match"),
             expected_home_space_id=expected_home_space_id,
             require_no_home_space=require_no_home_space,
-            authorize=check_manager if "work_rules" in changes and not caller.is_owner else None,
+            authorize=authorize,
         )
         if project is None:
             raise not_found()
         if "mandate" in changes:
+            from omnigent.factory.beta.text_history import mandate_of, record_change
+
+            await asyncio.to_thread(
+                record_change,
+                factory,
+                project,
+                replaced[-1],
+                mandate_of(project),
+                via="person",
+                user_id=caller.user_id,
+            )
             refresh_after_project_text_edit(request.app, project)
         return await asyncio.to_thread(_settings_response, factory, project, caller)
 
@@ -422,11 +455,14 @@ def create_factory_router(access: FactoryAccess) -> APIRouter:
         await asyncio.to_thread(
             factory.grant_project, caller.project, grantee, level, actor=caller.user_id
         )
-        return {
+        granted: dict[str, Any] = {
             "user_id": grantee,
             "level": body.level,
             "factory_enabled": await asyncio.to_thread(factory.enabled_for, grantee),
         }
+        if level == LEVEL_MANAGE and (warning := _manager_warning(caller.project)):
+            granted["warning"] = warning
+        return granted
 
     @router.get("/projects/{project_id}/factory/shares")
     async def list_shares(
@@ -453,6 +489,7 @@ def create_factory_router(access: FactoryAccess) -> APIRouter:
             return {
                 "object": "list",
                 "grantable_levels": [SHARE_LEVEL_NAMES[level] for level in levels],
+                "manager_warning": _manager_warning(caller.project),
                 "data": [
                     {
                         "user_id": grant.user_id,

@@ -2,7 +2,7 @@
 // project, and written by its owner and Managers, who also accept or reject agents'
 // proposed replacements. The server decides who may save.
 
-import { useRef, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { FilePathAwareMessageResponse } from "@/components/blocks/ChatMarkdown";
 import { Button } from "@/components/ui/button";
@@ -22,15 +22,19 @@ import {
   dismissMandateProposal,
   factoryFilesUnsupported,
   factoryKeys,
+  listMandateHistory,
   listMandateProposals,
+  restoreMandateRevision,
   updateMandate,
   writeErrorMessage,
   type MandateProposal,
+  type MandateRevision,
 } from "@/lib/factoryApi";
 import { teamAccess } from "./FactoryTeamDialog";
 import { countHiddenCharacters } from "@/lib/hiddenCharacters";
 import { isRetryableRequestError } from "@/lib/queryRetry";
 import { relativeTime } from "@/lib/relativeTime";
+import { MandateHistory } from "./MandateHistory";
 import { TextLineDiff } from "./TextLineDiff";
 import { readFactorySettings } from "./useFactoryProject";
 import {
@@ -116,10 +120,34 @@ export function FactoryMandateDialog({
     },
     onSettled: () => void queryClient.invalidateQueries({ queryKey: proposalsKey }),
   });
+  const historyKey = factoryKeys.mandateHistory(projectId);
+  const history = useQuery({
+    queryKey: historyKey,
+    queryFn: () => listMandateHistory(projectId),
+    enabled: loaded?.betaAvailable === true,
+    staleTime: 0,
+    retry: (failures, error) => failures < 3 && isRetryableRequestError(error),
+  });
+  // Remounting the form after a restore starts it from the restored mandate.
+  const [formVersion, setFormVersion] = useState(0);
+  const [dirty, setDirty] = useState(false);
+  const restore = useMutation({
+    mutationFn: async (revision: MandateRevision) => {
+      await restoreMandateRevision(projectId, revision.id);
+      return readFactorySettings(projectId);
+    },
+    onSuccess: (next) => {
+      queryClient.setQueryData(factoryKeys.settings(projectId), next);
+      setLoaded((current) => current && { ...current, mandate: next.mandate });
+      setFormVersion((version) => version + 1);
+    },
+    onSettled: () => void queryClient.invalidateQueries({ queryKey: historyKey }),
+  });
   const save = useMutation({
     mutationFn: (mandate: string) => updateMandate(projectId, mandate),
     onSuccess: (next) => {
       queryClient.setQueryData(factoryKeys.settings(projectId), next);
+      void queryClient.invalidateQueries({ queryKey: historyKey });
       onClose();
     },
   });
@@ -129,8 +157,27 @@ export function FactoryMandateDialog({
     </div>
   );
   if (loaded !== null) {
+    // Shown only where the server keeps one, and never from an older server without it.
+    const revisions = history.data?.kept ? history.data.items : [];
     content = (
       <MandateForm
+        key={formVersion}
+        onDirtyChange={setDirty}
+        history={
+          revisions.length > 0 && (
+            <MandateHistory
+              revisions={revisions}
+              // The history refetches while the dialog is open, so its newest
+              // version tracks a write the agent made after the dialog loaded.
+              current={revisions[0]?.text ?? loaded.mandate}
+              canRestore={loaded.canEdit}
+              restoring={restore.isPending}
+              blocked={dirty}
+              error={restore.isError ? restore.error : null}
+              onRestore={(revision) => restore.mutate(revision)}
+            />
+          )
+        }
         initial={loaded.mandate}
         canEdit={loaded.canEdit}
         pending={save.isPending}
@@ -161,7 +208,7 @@ export function FactoryMandateDialog({
     <Dialog
       open
       onOpenChange={(open) => {
-        if (!open && !save.isPending && !resolve.isPending) onClose();
+        if (!open && !save.isPending && !resolve.isPending && !restore.isPending) onClose();
       }}
     >
       <DialogContent className="max-h-[85dvh] overflow-y-auto sm:max-w-2xl">
@@ -191,6 +238,8 @@ function proposedWhen(proposal: MandateProposal): string {
 }
 
 function MandateForm({
+  onDirtyChange,
+  history,
   initial,
   canEdit,
   pending,
@@ -204,6 +253,9 @@ function MandateForm({
   resolveError,
   onResolve,
 }: {
+  onDirtyChange: (dirty: boolean) => void;
+  /** The mandate's change history, shown below the editor. */
+  history: ReactNode;
   initial: string;
   canEdit: boolean;
   pending: boolean;
@@ -236,6 +288,7 @@ function MandateForm({
     if (canEdit && !pending && !resolving && !tooLarge && draft !== baseline) onSave(draft);
   }
   const unsavedEdits = draft !== baseline;
+  useEffect(() => onDirtyChange(unsavedEdits), [onDirtyChange, unsavedEdits]);
   return (
     <form onSubmit={submit} className="flex flex-col gap-2">
       {accepted && !unsavedEdits && (
@@ -410,6 +463,7 @@ function MandateForm({
           {writeErrorMessage(error)}
         </p>
       )}
+      {history}
       <DialogFooter>
         <Button type="button" variant="ghost" disabled={pending || resolving} onClick={onClose}>
           {canEdit && unsavedEdits ? "Cancel" : "Close"}

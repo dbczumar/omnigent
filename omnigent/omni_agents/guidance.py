@@ -30,6 +30,8 @@ _logger = logging.getLogger(__name__)
 
 #: The tool that records a task; harnesses show it under their MCP prefix.
 TASK_TOOL_NAME = "omni_task_record"
+#: The tool that makes a new agent for a different kind of work.
+AGENT_CREATE_TOOL_NAME = "omni_agent_create"
 
 #: What a person says to force the mode, whatever the job looks like.
 HERE_OVERRIDE = "just do it here"
@@ -76,7 +78,14 @@ needs real investigation, make it a task.
 - A change to existing work goes on that ticket as a comment; when someone answers a \
 task's question in the chat, copy the answer onto its ticket.
 - Ask questions of a named person, never of "the user", and don't save one person's \
-private context into shared memory."""
+private context into shared memory.
+
+### A different kind of work
+When work arrives that needs a process of its own (different stages and checks from \
+what your board runs), make a new agent for it with `{AGENT_CREATE_TOOL_NAME}` instead \
+of bending your board to fit. It's private to your owner and Managers. Tell the \
+person the one-line `announcement` the tool returns. Work for it is recorded as a task \
+here as usual; your Lead hands it over by filing a ticket on the new agent's board."""
 
 
 class OmniGuidanceProvider:

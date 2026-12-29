@@ -200,7 +200,7 @@ def answers(caller: FactoryCaller, ask: Ask) -> bool:
         return False
     if ask.reason == APPROVED_LABEL:
         return caller.is_owner
-    if caller.is_owner or caller.user_id in ask.responders:
+    if caller.acts_as_owner or caller.user_id in ask.responders:
         return True
     sign_off = ask.reason in (RISK_OK_LABEL, PRODUCT_OK_LABEL)
     return sign_off and caller.level >= LEVEL_MANAGE

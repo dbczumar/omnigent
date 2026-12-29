@@ -247,6 +247,7 @@ function serve({
     statuses: null as TicketPullRequestRead[] | null,
     shares: [] as FactoryShare[],
     grantableLevels: undefined as FactoryShareLevel[] | undefined,
+    managerWarning: null as string | null,
     links: [...links],
     linkQueries: [] as URLSearchParams[],
     linksNextCursor: null as string | null,
@@ -586,7 +587,11 @@ function serve({
     )
       return json(page([]));
     if (path === `${PROJECT}/factory/shares`)
-      return json({ ...page(state.shares), grantable_levels: state.grantableLevels });
+      return json({
+        ...page(state.shares),
+        grantable_levels: state.grantableLevels,
+        manager_warning: state.managerWarning,
+      });
     if (path.startsWith(`${PROJECT}/factory/shares/`)) {
       await state.shareGate;
       if (state.refuseShare)
@@ -3469,6 +3474,31 @@ it.each<{ levels?: FactoryShareLevel[]; owner: boolean; checkLayout?: boolean }>
     expect(server.shares).toEqual(otherShares);
   },
 );
+
+it("warns, without blocking, when Manager is chosen on an agent that runs as its owner", async () => {
+  const server = serve();
+  server.managerWarning = "They'll be able to act as you.";
+  await resolveIdentity();
+  mount(<ShareOpener />);
+  fireEvent.click(screen.getByRole("button", { name: "Share" }));
+  const dialog = await screen.findByRole("dialog", { name: "Share Payments" });
+  const selector = await within(dialog).findByRole("combobox", { name: "Level for the new share" });
+  expect(within(dialog).queryByText("They'll be able to act as you.")).toBeNull();
+  fireEvent.click(selector);
+  fireEvent.click(screen.getByRole("option", { name: "Manager" }));
+  expect(await within(dialog).findByRole("note")).toHaveTextContent(
+    "They'll be able to act as you.",
+  );
+  fireEvent.change(within(dialog).getByRole("combobox", { name: "User ID" }), {
+    target: { value: "lead@example.test" },
+  });
+  fireEvent.click(within(dialog).getByRole("button", { name: "Share" }));
+  await waitFor(() =>
+    expect(server.shares).toContainEqual(
+      expect.objectContaining({ user_id: "lead@example.test", level: "manager" }),
+    ),
+  );
+});
 
 // A delayed refusal must remain visible when a user attempts to dismiss Share mid-write.
 it("keeps pending sharing open until its error is visible", async () => {

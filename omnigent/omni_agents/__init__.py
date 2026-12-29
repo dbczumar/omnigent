@@ -27,3 +27,24 @@ def agent_block(config: Any) -> dict[str, Any] | None:
         return None
     block = config.get(OMNI_AGENT_CONFIG_KEY)
     return block if isinstance(block, dict) else None
+
+
+#: Shown when someone is made a Manager of an agent that runs as its owner in person.
+MANAGER_ACTS_AS_OWNER_WARNING = "They'll be able to act as you."
+
+
+def is_agent_config(config: Any) -> bool:
+    """Whether a project's ``config`` marks it as an Omni Agent's."""
+    return agent_block(config) is not None
+
+
+def runs_as_owner(config: Any, owner: str | None) -> bool:
+    """Whether the agent's identity is its owner's own, so its Managers can act as them.
+
+    The identity defaults to the owner; a team's service principal is the other kind.
+    """
+    block = agent_block(config)
+    if block is None:
+        return False
+    identity = block.get("identity")
+    return not isinstance(identity, str) or not identity or identity == owner

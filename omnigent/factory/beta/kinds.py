@@ -333,6 +333,17 @@ DOC_KINDS: dict[str, DocKind] = {
     # chat card can still show them once the proposal is gone. Each holds up to a
     # mandate's 32 KB.
     "mandate_outcome": DocKind(code=121, cap=100, key=key_format(ID), ttl_days=30),
+    # A project's text history: the subject, then when, so each subject's revisions
+    # sort oldest first and its cap is one page. Each holds up to a mandate's 32 KB.
+    "text_revision": DocKind(
+        code=129,
+        cap=100,
+        key=key_format(
+            external_id("subject", "mandate|persona-[0-9a-f]{32}", "mandate"),
+            external_id("at_ns", "[0-9]{20}", "01767000000000000000"),
+            ID,
+        ),
+    ),
     # Keyed by the sha256 of the memory's path; the path is in the payload.
     "memory": DocKind(code=110, cap=1_000, key=key_format(HASH)),
     # Day, then root session. Each holds that session tree's integer micro-dollar
