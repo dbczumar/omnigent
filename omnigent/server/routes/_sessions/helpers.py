@@ -12963,13 +12963,21 @@ def _reject_server_reserved_label_seed(
     from omnigent.chrome_browser_desktop_binding import SERVER_OWNED_LABEL_PREFIX
     from omnigent.stores.conversation_store import (
         CHROME_BROWSER_DESKTOP_DEVICE_LABEL_KEY,
+        HARNESS_SETTINGS_LABEL_PREFIX,
         STUCK_LABEL_KEY,
         STUCK_NOTIFIED_LABEL_KEY,
     )
 
     for key in list(labels):
         normalized_key = key.casefold()
-        if normalized_key == STARTUP_LABEL or normalized_key.startswith(f"{STARTUP_LABEL}."):
+        if normalized_key.startswith(HARNESS_SETTINGS_LABEL_PREFIX):
+            # A switch back relaunches with these, and only the owner picks a launch mode.
+            if not at_creation:
+                raise OmnigentError(
+                    "Harness settings memory is server-owned", code=ErrorCode.INVALID_INPUT
+                )
+            del labels[key]
+        elif normalized_key == STARTUP_LABEL or normalized_key.startswith(f"{STARTUP_LABEL}."):
             if not at_creation:
                 raise OmnigentError("Startup state is server-owned", code=ErrorCode.INVALID_INPUT)
             # Native /clear copies its predecessor's snapshot labels.

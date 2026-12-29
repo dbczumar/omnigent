@@ -49,6 +49,7 @@ from omnigent.server.routes._sessions.helpers import (
 )
 from omnigent.stores import AgentStore, ConversationStore
 from omnigent.stores.conversation_store import (
+    HARNESS_SETTINGS_LABEL_PREFIX,
     SIDE_CHAT_LABEL_KEY,
     ConversationNotFoundError,
     RestoredHarnessSettings,
@@ -57,10 +58,6 @@ from omnigent.stores.permission_store import PermissionStore
 
 #: ``resource_event`` event type recorded on the thread for a switch.
 HARNESS_SWITCHED_EVENT_TYPE = "session.harness.switched"
-
-#: Prefix of the labels holding what a session last used on each harness it
-#: left, keyed by the built-in agent's name, so switching back restores it.
-HARNESS_SETTINGS_LABEL_PREFIX = "omnigent.harness_settings."
 
 # Modes a switch back may restore. An approval-skipping mode needs the owner's
 # grant, which a switch drops, so the owner has to pick it again.
@@ -215,7 +212,12 @@ def _current_permission_mode(conv: Conversation, harness: str) -> str | None:
 
 
 def _settings_left_behind(conv: Conversation, previous: Agent | None) -> dict[str, str]:
-    """A label remembering the model, effort and mode the session used on *previous*."""
+    """
+    A label remembering the model, effort and mode the session used on *previous*.
+
+    Empty when there's nothing to remember; the caller then drops any older
+    memory, so a later switch back doesn't bring back settings since cleared.
+    """
     if previous is None:
         return {}
     harness = _restorable_harness(previous)
@@ -228,6 +230,13 @@ def _settings_left_behind(conv: Conversation, previous: Agent | None) -> dict[st
     if not remembered:
         return {}
     return {_harness_settings_label_key(previous): json.dumps(remembered, separators=(",", ":"))}
+
+
+def _stale_settings_memory(previous: Agent | None, left_behind: dict[str, str]) -> frozenset[str]:
+    """The older memory to drop when there's nothing new to remember for *previous*."""
+    if previous is None or left_behind:
+        return frozenset()
+    return frozenset({_harness_settings_label_key(previous)})
 
 
 def _settings_to_restore(
@@ -454,7 +463,9 @@ def register_harness_switch_routes(
             )
             carry_history = await asyncio.to_thread(_agent_carries_native_fork_history, target)
             presentation_labels = await asyncio.to_thread(_presentation_labels_for_agent, target)
-            presentation_labels = {**presentation_labels, **_settings_left_behind(conv, previous)}
+            left_behind = _settings_left_behind(conv, previous)
+            presentation_labels = {**presentation_labels, **left_behind}
+            stale_settings_memory = _stale_settings_memory(previous, left_behind)
             restored_settings = _settings_to_restore(
                 conv, target, keep_model_settings=copy_model_settings
             )
@@ -476,7 +487,8 @@ def register_harness_switch_routes(
                     copy_model_settings=copy_model_settings,
                     carry_history_into_native=carry_history,
                     presentation_labels=presentation_labels,
-                    dropped_label_keys=_old_harness_label_keys(conv, previous),
+                    dropped_label_keys=_old_harness_label_keys(conv, previous)
+                    | stale_settings_memory,
                     restored_settings=restored_settings,
                 )
             except ConversationNotFoundError as exc:

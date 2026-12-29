@@ -583,6 +583,11 @@ _INSTANCE_SCOPED_LABEL_KEYS = frozenset(
 _INSTANCE_SCOPED_LABEL_PREFIXES = (STARTUP_FAILURE_LABEL_PREFIX,)
 
 
+#: Prefix of the server-owned labels holding what a session last used on each
+#: harness it left, keyed by the built-in agent's name, so switching back restores it.
+HARNESS_SETTINGS_LABEL_PREFIX = "omnigent.harness_settings."
+
+
 @dataclass(frozen=True)
 class RestoredHarnessSettings:
     """

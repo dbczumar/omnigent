@@ -11,6 +11,7 @@ from omnigent.server.routes.sessions.routes_harness_switch import (
     HARNESS_SETTINGS_LABEL_PREFIX,
     _settings_left_behind,
     _settings_to_restore,
+    _stale_settings_memory,
 )
 from omnigent.stores.conversation_store import RestoredHarnessSettings
 
@@ -136,3 +137,14 @@ def test_a_same_provider_switch_keeps_the_current_model_and_effort() -> None:
 def test_nothing_to_remember_writes_no_label() -> None:
     assert _settings_left_behind(_conv(None, model=None, effort=None), _CLAUDE) == {}
     assert _settings_left_behind(_conv(["--permission-mode", "auto"]), None) == {}
+
+
+def test_clearing_everything_drops_the_older_memory() -> None:
+    nothing = _settings_left_behind(_conv(None, model=None, effort=None), _CLAUDE)
+
+    assert _stale_settings_memory(_CLAUDE, nothing) == {
+        f"{HARNESS_SETTINGS_LABEL_PREFIX}{_CLAUDE.name}"
+    }
+    kept = _settings_left_behind(_conv(["--permission-mode", "auto"]), _CLAUDE)
+    assert _stale_settings_memory(_CLAUDE, kept) == frozenset()
+    assert _stale_settings_memory(None, {}) == frozenset()
