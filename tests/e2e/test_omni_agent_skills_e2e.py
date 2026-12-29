@@ -5,7 +5,7 @@ drives it over HTTP as a native harness does (the Factory MCP gateway) and as pe
 do (the skill routes). Alice owns the agent, Bob is an Editor and Carol a Manager:
 
 - Alice's chat with the agent is taught a checklist and writes it as a skill; it waits
-  for Alice's OK, which only Alice gives, then the agent edits and deletes it;
+  for Alice's OK, which only Alice gives, then the agent edits and deletes it, each with her OK;
 - Carol, a Manager, edits a skill; Bob, an Editor, is refused;
 - the agent's coordinator writes a skill with no ask.
 """
@@ -146,11 +146,14 @@ async def test_a_taught_skill_is_saved_edited_and_deleted_with_managers_and_edit
         ("triage-incidents", "How to triage a new incident"),
     ]
 
-    # The front lead deletes the skill: it's gone, with no history.
-    failed, deleted = await _call(
+    # The front lead deletes the skill with Alice's OK: it's gone, with no history.
+    failed, asked = await _call(
         client, front_lead, "omni_skill_delete", name="review-mysql-migrations"
     )
-    assert not failed, deleted
+    assert not failed and asked["status"] == "needs_ok", asked
+    save = f"/v1/omni-agents/{project_id}/skill-saves/{asked['save']}"
+    deleted = await client.post(save, json={"choice": "everyone"}, headers=_as(ALICE))
+    assert deleted.status_code == 200 and deleted.json()["status"] == "deleted", deleted.text
     gone = await client.get(f"{skills}/review-mysql-migrations", headers=_as(ALICE))
     assert gone.status_code == 404
     listed = (await client.get(skills, headers=_as(CAROL))).json()["data"]

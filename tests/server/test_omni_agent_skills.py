@@ -7,6 +7,7 @@ Editor and Carol a Manager.
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 import pytest
@@ -27,6 +28,7 @@ from omnigent.omni_agents.skills import (
     AgentSkill,
     SkillChange,
     add_skills_listener,
+    delete_skill,
     read_skills,
     skills_index,
     write_skill,
@@ -259,6 +261,64 @@ async def test_a_write_from_a_persons_chat_waits_for_their_ok(
     (skill,) = read_skills(factory, project_id)
     assert skill.description == "Steps before tagging a release"
 
+    # A delete from his chat waits for his OK too.
+    failed, asked = await _call(client, bob_chat, "omni_skill_delete", name="release-checklist")
+    assert not failed and asked["status"] == "needs_ok", asked
+    assert [skill.name for skill in read_skills(factory, project_id)] == ["release-checklist"]
+    route = f"/v1/omni-agents/{project_id}/skill-saves/{asked['save']}"
+    refused = await client.post(route, json={"choice": "everyone"}, headers=bob_chat)
+    assert refused.status_code == 403, refused.text
+    deleted = await client.post(route, json={"choice": "everyone"}, headers=_as(BOB))
+    assert deleted.status_code == 200 and deleted.json()["status"] == "deleted", deleted.text
+    assert read_skills(factory, project_id) == []
+
+
+async def test_a_refused_approval_keeps_the_pending_change(app_client: Any, db_uri: str) -> None:
+    client = app_client
+    project_id = await _shared_agent(client, db_uri)
+    bob_chat = _session(db_uri, project_id, BOB)
+    factory = client._transport.app.state.factory
+    write_skill(
+        factory,
+        project_id,
+        SkillChange.parse(
+            {"name": "deploys", "description": "How we deploy", "instructions": "1."}
+        ),
+        by=ALICE,
+    )
+    failed, asked = await _call(
+        client, bob_chat, "omni_skill_write", name="deploys", instructions="1. Tag.\n"
+    )
+    assert not failed and asked["status"] == "needs_ok", asked
+    # Deleted meanwhile, the edit can't apply; Bob still holds his change.
+    assert delete_skill(factory, project_id, "deploys")
+    route = f"/v1/omni-agents/{project_id}/skill-saves/{asked['save']}"
+    failed_ok = await client.post(route, json={"choice": "everyone"}, headers=_as(BOB))
+    assert failed_ok.status_code == 400, failed_ok.text
+    discarded = await client.post(route, json={"choice": "discard"}, headers=_as(BOB))
+    assert discarded.status_code == 200 and discarded.json()["status"] == "discarded"
+    malformed = await client.post(route, content=b"{", headers=_as(BOB))
+    assert malformed.status_code == 400, malformed.text
+
+
+def test_a_skill_near_the_cap_stays_readable() -> None:
+    by = "session:" + "x" * 60
+    base = {"name": "big", "description": "d", "instructions": ""}
+    room = AGENT_SKILL_MAX_BYTES - len(
+        json.dumps({**SkillChange.parse(base).applied(None, by=None)}, separators=(",", ":"))
+    )
+    # Fits without its author, not with it: refused rather than stored unreadable.
+    change = SkillChange.parse({**base, "instructions": "a" * (room - 10)})
+    change.applied(None, by=None)
+    with pytest.raises(OmnigentError):
+        change.applied(None, by=by)
+
+
+def test_a_case_variant_of_skill_md_is_refused() -> None:
+    for path in ("skill.md", "Skill.MD", "SKILL.md"):
+        with pytest.raises(OmnigentError):
+            SkillChange.parse({"name": "x", "files": {path: "text"}})
+
 
 async def test_managers_change_skills_and_editors_are_refused(
     app_client: Any, db_uri: str
@@ -350,7 +410,7 @@ def test_the_index_stays_within_its_budget() -> None:
     skills = [_skill(f"skill-{n:03d}", "d" * 500) for n in range(100)]
     index = skills_index(skills)
     lines = index.splitlines()
-    assert len(index.encode("utf-8")) <= SKILL_INDEX_MAX_BYTES + 100
+    assert len(index.encode("utf-8")) <= SKILL_INDEX_MAX_BYTES
     assert lines[-1].startswith("- …and ") and "omni_skill_list" in lines[-1]
     assert all(len(line) < 230 for line in lines)
 
@@ -363,8 +423,8 @@ def test_a_change_merges_into_the_current_folder() -> None:
         "files": {"a.md": "A", "b.md": "B"},
     }
     change = SkillChange.parse({"name": "x", "files": {"a.md": None, "c/d.md": "D"}})
-    applied = change.applied(current)
+    applied = change.applied(current, by=None)
     assert applied["files"] == {"b.md": "B", "c/d.md": "D"}
     assert applied["description"] == "old" and applied["instructions"] == "steps"
     with pytest.raises(OmnigentError):
-        SkillChange.parse({"name": "x"}).applied(None)
+        SkillChange.parse({"name": "x"}).applied(None, by=None)

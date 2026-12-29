@@ -91,7 +91,7 @@ def create_omni_skill_router(auth_provider: AuthProvider | None) -> APIRouter:
     @router.put("/omni-agents/{agent_id}/skills/{name}")
     async def put_agent_skill(request: Request, agent_id: str, name: str) -> dict[str, Any]:
         _person(request)
-        body = await request.json()
+        body = await _json_body(request)
         if not isinstance(body, dict):
             raise OmnigentError("Send the skill as a JSON object", code=ErrorCode.INVALID_INPUT)
 
@@ -119,18 +119,23 @@ def create_omni_skill_router(auth_provider: AuthProvider | None) -> APIRouter:
     async def decide_skill_save(request: Request, agent_id: str, save_id: str) -> dict[str, Any]:
         if request_from_agent(request):
             raise OmnigentError("Only the person can answer this", code=ErrorCode.FORBIDDEN)
-        body = await request.json()
+        body = await _json_body(request)
         choice = body.get("choice") if isinstance(body, dict) else None
 
         def run() -> dict[str, Any]:
             factory, project, user_id = _caller(request, agent_id, LEVEL_READ)
-            skill = decide_save(
+            status, skill = decide_save(
                 factory, project.id, save_id, person=user_id, choice=str(choice or "")
             )
-            if skill is None:
-                return {"status": "discarded"}
-            return {"status": "saved", **skill_view(skill)}
+            return {"status": status, **(skill_view(skill) if skill is not None else {})}
 
         return await asyncio.to_thread(run)
 
     return router
+
+
+async def _json_body(request: Request) -> Any:
+    try:
+        return await request.json()
+    except ValueError as error:
+        raise OmnigentError("Send a JSON body", code=ErrorCode.INVALID_INPUT) from error

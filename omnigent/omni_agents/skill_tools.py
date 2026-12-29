@@ -178,23 +178,27 @@ class OmniSkillTools:
             if skill is None:
                 return _error(f"No skill named {arguments.get('name')!r}")
             return _result(skill_view(skill, full=True))
-        if name == DELETE_TOOL:
-            deleted = delete_skill(self._factory, project_id, arguments.get("name"))  # type: ignore[arg-type]
-            if not deleted:
-                return _error(f"No skill named {arguments.get('name')!r}")
-            return _result({"deleted": arguments.get("name")})
-        change = SkillChange.parse(arguments)
+        delete = name == DELETE_TOOL
+        change = SkillChange.parse({"name": arguments.get("name")} if delete else arguments)
         scope = front_lead_scope(self._factory, conversation)
         if scope is not None:
             # A person's chat is private and skills are shared, so the person decides.
             if scope.person is None:
-                return _error("Couldn't tell whose chat this is, so the skill wasn't saved")
+                return _error("Couldn't tell whose chat this is, so the skill wasn't changed")
             pending = ask_person(
                 self._factory,
                 project_id,
                 change,
                 person=scope.person,
                 session_id=conversation.id,
+                delete=delete,
+            )
+            shared = (
+                f"The skill `{change.name}` is shared with everyone who uses this agent, "
+                "so it's deleted once you OK it."
+                if delete
+                else f"The skill `{change.name}` will be shared with everyone who uses "
+                "this agent, so it's saved once you OK it."
             )
             return _result(
                 {
@@ -202,12 +206,13 @@ class OmniSkillTools:
                     "save": pending.id,
                     "name": change.name,
                     "ask": save_block(project_id, pending.id),
-                    "reply": (
-                        f"The skill `{change.name}` will be shared with everyone who uses "
-                        "this agent, so it's saved once you OK it."
-                    ),
+                    "reply": shared,
                 }
             )
+        if delete:
+            if not delete_skill(self._factory, project_id, change.name):
+                return _error(f"No skill named {change.name!r}")
+            return _result({"deleted": change.name})
         skill, created = write_skill(
             self._factory, project_id, change, by=f"session:{conversation.id}"
         )

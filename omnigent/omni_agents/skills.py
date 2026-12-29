@@ -113,7 +113,8 @@ def _path(raw: object) -> str:
     if not parts or any(part in ("", ".", "..") for part in parts):
         raise _invalid(f"{raw!r} isn't a relative path inside the skill's folder")
     path = "/".join(parts)
-    if path == SKILL_FILE:
+    # Case variants too: on a case-insensitive disk they'd replace the generated SKILL.md.
+    if path.casefold() == SKILL_FILE.casefold():
         raise _invalid(f"Give {SKILL_FILE} as the skill's instructions, not as a file")
     return path
 
@@ -182,7 +183,7 @@ class SkillChange:
                 stored[field] = dict(value) if field == "files" else value
         return stored
 
-    def applied(self, current: Mapping[str, Any] | None) -> dict[str, Any]:
+    def applied(self, current: Mapping[str, Any] | None, *, by: str | None) -> dict[str, Any]:
         """The stored payload after this change, from *current* or from nothing."""
         if current is None and (self.description is None or self.instructions is None):
             raise _invalid(
@@ -207,6 +208,7 @@ class SkillChange:
                 self.instructions if self.instructions is not None else current["instructions"]  # type: ignore[index]
             ),
             "files": files,
+            "updated_by": by,
         }
         _require_fits(payload)
         return payload
@@ -340,7 +342,7 @@ def write_skill(
                 current: dict[str, Any], refusal: list[OmnigentError] = refusal
             ) -> dict[str, Any] | None:
                 try:
-                    return {**change.applied(current), "updated_by": by}
+                    return change.applied(current, by=by)
                 except OmnigentError as error:
                     refusal.append(error)
                     return None
@@ -349,7 +351,7 @@ def write_skill(
                 break
             if refusal:
                 raise refusal[0]
-            payload = {**change.applied(None), "updated_by": by}
+            payload = change.applied(None, by=by)
             try:
                 factory.beta.put_doc(
                     project_id,
@@ -406,30 +408,49 @@ class PendingSave:
     session_id: str
     change: SkillChange
     created_at: int
+    #: The person is asked to delete the skill rather than save *change*.
+    delete: bool = False
 
 
 def ask_person(
-    factory: FactoryRuntime, project_id: str, change: SkillChange, *, person: str, session_id: str
+    factory: FactoryRuntime,
+    project_id: str,
+    change: SkillChange,
+    *,
+    person: str,
+    session_id: str,
+    delete: bool = False,
 ) -> PendingSave:
-    """Hold *change* until *person* says to save it for everyone.
+    """Hold *change*, or the skill's deletion, until *person* says to apply it for everyone.
 
     The change is checked now against the current skill, and applied again when
     approved, so edits made meanwhile are kept.
     """
     current = factory.beta.get_doc(project_id, SKILL_KIND, _key(change.name))
-    change.applied(current.payload if current is not None else None)
+    if delete:
+        if current is None:
+            raise OmnigentError(f"No skill named {change.name!r}", code=ErrorCode.NOT_FOUND)
+    else:
+        change.applied(current.payload if current is not None else None, by=person)
     save_id = uuid.uuid4().hex
-    payload = {
+    payload: dict[str, Any] = {
         "v": _VERSION,
         "person": person,
         "session_id": session_id,
         "change": change.as_arguments(),
     }
+    if delete:
+        payload["delete"] = True
+    _require_fits(payload)
     try:
         factory.beta.put_doc(project_id, SAVE_KIND, save_id, payload)
     except BetaStoreError as error:
         raise _store_error(error) from error
-    return PendingSave(save_id, person, session_id, change, int(factory.beta.now()))
+    except ValueError as error:
+        raise _invalid(
+            "The skill is too large to store; move long reference material out or split it"
+        ) from error
+    return PendingSave(save_id, person, session_id, change, int(factory.beta.now()), delete)
 
 
 def save_block(project_id: str, save_id: str) -> str:
@@ -446,7 +467,12 @@ def read_save(factory: FactoryRuntime, project_id: str, save_id: str) -> Pending
     try:
         change = SkillChange.parse(doc.payload["change"])
         return PendingSave(
-            save_id, doc.payload["person"], doc.payload["session_id"], change, doc.updated_at
+            save_id,
+            doc.payload["person"],
+            doc.payload["session_id"],
+            change,
+            doc.updated_at,
+            bool(doc.payload.get("delete")),
         )
     except (KeyError, TypeError, OmnigentError):
         return None
@@ -454,9 +480,13 @@ def read_save(factory: FactoryRuntime, project_id: str, save_id: str) -> Pending
 
 def decide_save(
     factory: FactoryRuntime, project_id: str, save_id: str, *, person: str, choice: str
-) -> AgentSkill | None:
-    """*person*'s answer: ``"everyone"`` saves the skill, ``"discard"`` drops the change.
+) -> tuple[str, AgentSkill | None]:
+    """*person*'s answer: ``"everyone"`` applies the change, ``"discard"`` drops it.
 
+    The pending save is removed only once the change is applied, so a refused
+    write leaves it for the person to try again or discard.
+
+    :returns: ``"saved"`` with the skill, or ``"deleted"`` or ``"discarded"`` with ``None``.
     :raises OmnigentError: ``NOT_FOUND`` for a missing save or someone else's.
     """
     if choice not in CHOICES:
@@ -464,12 +494,19 @@ def decide_save(
     pending = read_save(factory, project_id, save_id)
     if pending is None or pending.person != person:
         raise OmnigentError("Save not found", code=ErrorCode.NOT_FOUND)
-    if not factory.beta.delete_doc(project_id, SAVE_KIND, save_id):
+    skill: AgentSkill | None = None
+    status = "discarded"
+    if choice == "everyone":
+        if pending.delete:
+            delete_skill(factory, project_id, pending.change.name)
+            status = "deleted"
+        else:
+            skill, _created = write_skill(factory, project_id, pending.change, by=person)
+            status = "saved"
+    if not factory.beta.delete_doc(project_id, SAVE_KIND, save_id) and choice == "discard":
+        # Answered meanwhile; a second "everyone" re-applies the same change harmlessly.
         raise OmnigentError("Save not found", code=ErrorCode.NOT_FOUND)
-    if choice == "discard":
-        return None
-    skill, _created = write_skill(factory, project_id, pending.change, by=person)
-    return skill
+    return status, skill
 
 
 # ── Startup text ───────────────────────────────────────────────────────────
@@ -507,9 +544,15 @@ def skills_index(skills: list[AgentSkill]) -> str:
             description = description[: INDEX_DESCRIPTION_MAX_CHARS - 1].rstrip() + "…"
         line = f"- `{skill.name}`: {description}"
         size = len(line.encode("utf-8")) + 1
-        if used + size > SKILL_INDEX_MAX_BYTES:
-            lines.append(f"- …and {len(skills) - position} more: call `omni_skill_list`.")
+        left = len(skills) - position - 1
+        trailer = len(_more_line(left).encode("utf-8")) + 1 if left else 0
+        if used + size + trailer > SKILL_INDEX_MAX_BYTES:
+            lines.append(_more_line(len(skills) - position))
             break
         lines.append(line)
         used += size
     return "\n".join(lines)
+
+
+def _more_line(count: int) -> str:
+    return f"- …and {count} more: call `omni_skill_list`."
