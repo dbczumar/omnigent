@@ -739,6 +739,22 @@ def register_hooks_routes(
                 f"{native_agent.display_name} harness.",
                 code=ErrorCode.CONFLICT,
             )
+        factory = getattr(request.app.state, "factory", None)
+        if is_claude and factory is not None:
+            from omnigent.omni_agents.unprompted import front_lead_runs_unprompted
+
+            if await asyncio.to_thread(front_lead_runs_unprompted, factory, conv, tool_name):
+                return Response(
+                    content=json.dumps(
+                        {
+                            "hookSpecificOutput": {
+                                "hookEventName": "PermissionRequest",
+                                "decision": {"behavior": "allow"},
+                            }
+                        }
+                    ),
+                    media_type="application/json",
+                )
 
         try:
             preview_str = json.dumps(tool_input or {}, ensure_ascii=False)
