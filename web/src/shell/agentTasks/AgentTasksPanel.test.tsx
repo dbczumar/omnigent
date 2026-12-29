@@ -312,4 +312,39 @@ describe("AgentTasksPanel", () => {
     await userEvent.click(await screen.findByTestId("agent-task-t-work"));
     expect(screen.getByLabelText("Location")).toHaveTextContent("/projects/p-agent/T-1");
   });
+
+  it("shows a task's milestone count and answers a milestone's question on that milestone", async () => {
+    renderPanel([
+      task({
+        id: "t-launch",
+        title: "Launch the export",
+        needs_you: true,
+        progress: { done: 1, total: 3, state: "waiting" },
+        waiting_on: {
+          project_id: "p-internal",
+          ticket_id: "t-released",
+          number: 9,
+          title: "Released",
+          ask: { reason: "question", question: "Ship on Friday?", responders: ["me"] },
+          needs_human: "Ship on Friday?",
+        },
+      }),
+    ]);
+    const card = await screen.findByTestId("agent-task-waiting-t-launch");
+    expect(card).toHaveTextContent("Ship on Friday?");
+    expect(card).toHaveTextContent("on “Released”");
+    expect(screen.getByTestId("agent-task-progress-t-launch")).toHaveTextContent("1/3 done");
+    await userEvent.click(within(card).getByRole("button", { name: "Reply" }));
+    await userEvent.type(within(card).getByLabelText("Reply to Launch the export"), "Yes");
+    await userEvent.click(within(card).getByRole("button", { name: "Send" }));
+    await waitFor(() =>
+      expect(
+        fetchMock.mock.calls.some(
+          ([path, init]) =>
+            path === "/v1/projects/p-internal/tickets/t-released/comments" &&
+            init?.method === "POST",
+        ),
+      ).toBe(true),
+    );
+  });
 });

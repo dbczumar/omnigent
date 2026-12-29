@@ -1,7 +1,12 @@
 import { useQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
 
-import { agentTaskKeys, type GlobalTask, listAgentTasks } from "@/lib/globalTasksApi";
+import {
+  agentTaskKeys,
+  type GlobalTask,
+  listAgentTasks,
+  waitingMilestoneTask,
+} from "@/lib/globalTasksApi";
 import {
   formatUsd,
   getOmniAgentSpend,
@@ -218,6 +223,9 @@ function SectionHeading({ title, count }: { title: string; count: string }) {
 
 function WaitingCard({ task, onOpen }: { task: GlobalTask; onOpen: (task: GlobalTask) => void }) {
   const target = formatTarget(task.target_date);
+  // A question on one of the task's milestones is answered on that milestone.
+  const milestone = task.ask == null ? (task.waiting_on ?? null) : null;
+  const asked = milestone ? waitingMilestoneTask(task) : task;
   return (
     <div
       role="button"
@@ -230,14 +238,19 @@ function WaitingCard({ task, onOpen }: { task: GlobalTask; onOpen: (task: Global
       }}
     >
       <div className="text-sm font-semibold">
-        {task.ask?.question ?? task.needs_human ?? task.title}
+        {asked.ask?.question ?? asked.needs_human ?? task.title}
       </div>
       <div className="mt-0.5 truncate text-xs text-muted-foreground">
-        {[task.title, task.via ? `via ${task.via}` : null, target ? `due ${target}` : null]
+        {[
+          task.title,
+          milestone ? `on “${milestone.title}”` : null,
+          task.via ? `via ${task.via}` : null,
+          target ? `due ${target}` : null,
+        ]
           .filter(Boolean)
           .join(" · ")}
       </div>
-      <AnswerInPlace task={task} />
+      <AnswerInPlace task={asked} />
     </div>
   );
 }
@@ -269,6 +282,11 @@ function TaskItem({
       )}
       <div className="mt-1 flex items-center gap-2 text-xs">
         <StateChip task={task} />
+        {task.progress && (
+          <span data-testid={`agent-task-progress-${task.id}`} className="text-muted-foreground">
+            {task.progress.done}/{task.progress.total} done
+          </span>
+        )}
         {task.via && <span className="text-muted-foreground">via {task.via}</span>}
         {target && <span className="text-muted-foreground">{target}</span>}
         {cost != null && (
@@ -294,6 +312,7 @@ function StateChip({ task }: { task: GlobalTask }) {
             `Stuck ${stuckDays(task)}d`,
             "bg-red-50 text-red-700 dark:bg-red-950/40 dark:text-red-300",
           ]
-        : [task.stage.name, "bg-muted text-muted-foreground"];
+        : // A task with milestones reads as in progress, never as one board's stage.
+          [task.progress ? "In progress" : task.stage.name, "bg-muted text-muted-foreground"];
   return <span className={cn("rounded px-1.5 py-0.5 font-medium", tone)}>{label}</span>;
 }

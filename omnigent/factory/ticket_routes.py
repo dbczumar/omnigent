@@ -18,7 +18,7 @@ from typing import Annotated, Any, Literal
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Path, Query, Request
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, model_validator
 
-from omnigent.factory import gitlab_status, inbox, sign_off_actions, tickets
+from omnigent.factory import gitlab_status, inbox, milestones, sign_off_actions, tickets
 from omnigent.factory.access import FactoryAccess, FactoryCaller, factory_for, require_project
 from omnigent.factory.module import gate
 from omnigent.factory.priority import PriorityName
@@ -227,6 +227,43 @@ class SeenMark(BaseModel):
     position: int = Field(ge=0, le=2**31 - 1)
 
 
+_DATE = r"^(\d{4}-\d{2}-\d{2})?$"
+
+
+class MilestoneAdd(BaseModel):
+    """A milestone a person adds to a task from the task."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    title: str = Field(min_length=1, max_length=tickets.TITLE_MAX_CHARS)
+    position: int | None = Field(default=None, ge=0, le=CHILDREN_MAX)
+    target_date: str | None = Field(default=None, pattern=_DATE)
+
+
+class MilestoneRef(BaseModel):
+    """Which of the task's milestones."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    child_ticket_id: Id
+    child_project_id: Id | None = None
+
+
+class MilestoneEdit(MilestoneRef):
+    """A rename, or a new or cleared (``""``) target date."""
+
+    title: str | None = Field(default=None, min_length=1, max_length=tickets.TITLE_MAX_CHARS)
+    target_date: str | None = Field(default=None, pattern=_DATE)
+
+
+class MilestoneDrop(MilestoneRef):
+    reason: str = Field(min_length=1, max_length=milestones.DROP_REASON_MAX)
+
+
+class MilestoneMove(MilestoneRef):
+    position: int = Field(ge=0, le=CHILDREN_MAX)
+
+
 class SessionLink(BaseModel):
     """What a linked session did on the ticket."""
 
@@ -374,6 +411,9 @@ def create_ticket_router(access: FactoryAccess) -> APIRouter:
         FactoryCaller, Depends(gate(access, min_level=LEVEL_MANAGE, human_only=True))
     ]
     editor = Annotated[FactoryCaller, Depends(gate(access, min_level=LEVEL_EDIT))]
+    human_editor = Annotated[
+        FactoryCaller, Depends(gate(access, min_level=LEVEL_EDIT, human_only=True))
+    ]
     tickets_path = "/projects/{project_id}/tickets"
     ticket_path = tickets_path + "/{ticket_id}"
 
@@ -893,6 +933,94 @@ def create_ticket_router(access: FactoryAccess) -> APIRouter:
             ticket_id,
             child_ticket_id,
             child_project_id=child_project_id,
+        )
+
+    @router.get(ticket_path + "/milestones")
+    async def task_milestones(
+        request: Request, ticket_id: TicketId, caller: reader
+    ) -> dict[str, Any]:
+        """A task's milestones, its ordered children, with its derived progress and state."""
+        return await run(request, caller, milestones.task_milestones, ticket_id)
+
+    @router.post(ticket_path + "/milestones")
+    async def add_milestone(
+        request: Request,
+        background: BackgroundTasks,
+        ticket_id: TicketId,
+        body: MilestoneAdd,
+        caller: human_editor,
+    ) -> dict[str, Any]:
+        """Add a milestone to a task (Editor, in person)."""
+        return await run_write(
+            background,
+            request,
+            caller,
+            milestones.add_milestone,
+            ticket_id,
+            title=body.title,
+            position=body.position,
+            target_date=body.target_date,
+        )
+
+    @router.patch(ticket_path + "/milestones")
+    async def edit_milestone(
+        request: Request,
+        background: BackgroundTasks,
+        ticket_id: TicketId,
+        body: MilestoneEdit,
+        caller: human_editor,
+    ) -> dict[str, Any]:
+        """Rename a milestone or change its target date (Editor, in person)."""
+        return await run_write(
+            background,
+            request,
+            caller,
+            milestones.edit_milestone,
+            ticket_id,
+            body.child_ticket_id,
+            child_project_id=body.child_project_id,
+            title=body.title,
+            target_date=body.target_date,
+        )
+
+    @router.post(ticket_path + "/milestones/drop")
+    async def drop_milestone(
+        request: Request,
+        background: BackgroundTasks,
+        ticket_id: TicketId,
+        body: MilestoneDrop,
+        caller: human_editor,
+    ) -> dict[str, Any]:
+        """Drop a milestone with a reason; it moves to its board's cancelled stage."""
+        return await run_write(
+            background,
+            request,
+            caller,
+            milestones.drop_milestone,
+            ticket_id,
+            body.child_ticket_id,
+            child_project_id=body.child_project_id,
+            reason=body.reason,
+        )
+
+    @router.post(ticket_path + "/milestones/move")
+    async def move_milestone(
+        request: Request,
+        background: BackgroundTasks,
+        ticket_id: TicketId,
+        body: MilestoneMove,
+        caller: human_editor,
+    ) -> dict[str, Any]:
+        """Move a milestone to a position in the task's order (Editor, in person)."""
+        return await run_write(
+            background,
+            request,
+            caller,
+            milestones.move_milestone,
+            ticket_id,
+            body.child_ticket_id,
+            child_project_id=body.child_project_id,
+            position=body.position,
         )
 
     @router.post(ticket_path + "/seen")

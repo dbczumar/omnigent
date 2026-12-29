@@ -4145,11 +4145,22 @@ class SqlAlchemyProjectTicketStore:
         Serves the global Tasks list, which would otherwise read one board page per
         project. Bounded by *limit*, newest update first.
         """
+        return [
+            ticket
+            for ticket, _family in self.list_recent_families_across(project_ids, limit=limit)
+        ]
+
+    def list_recent_families_across(
+        self, project_ids: Sequence[str], *, limit: int = TICKET_PAGE_MAX
+    ) -> list[tuple[Ticket, TicketFamily]]:
+        """:meth:`list_recent_tickets_across`, with each ticket's parent and children
+        from the same statement."""
         ids = list(dict.fromkeys(_require_id(value, "project") for value in project_ids))
         if not ids:
             return []
         statement = (
             _ticket_select(include_number=self._ticket_numbers_ready())
+            .options(undefer(SqlProjectTicket.parent_ref), undefer(SqlProjectTicket.child_refs))
             .where(
                 SqlProjectTicket.workspace_id == current_workspace_id(),
                 SqlProjectTicket.project_id.in_(ids),
@@ -4159,7 +4170,10 @@ class SqlAlchemyProjectTicketStore:
         )
         with self._session("list_recent_tickets_across") as session:
             rows = select_envelope_rows(session, statement, SqlProjectTicket)
-        return [_ticket(row) for row in rows]
+        return [
+            (_ticket(row), TicketFamily(_unpack_ref(row.parent_ref), _unpack_refs(row.child_refs)))
+            for row in rows
+        ]
 
     def count_project_tickets(self, project_id: str, *, limit: int = 5_000) -> int:
         """Count at most *limit* tickets without opening customer payloads."""
