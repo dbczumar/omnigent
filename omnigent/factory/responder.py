@@ -223,12 +223,24 @@ def _event_line(event: TicketEvent, limit: int) -> str:
     title = changes.get("title", payload.get("title"))
     if isinstance(title, str):
         parts.append(f"title: {_field(title, limit)}")
-    priority = _event_priority(event)
-    if priority is not None:
-        parts.append(f"priority: {priority_title(priority) or 'none'}")
-    others = sorted(
-        key for key in changes if key not in ("labels", "stage_id", "title", "priority")
-    )
+    # A change this line can't name still reads as "priority changed" below.
+    names = {0: "none", 1: "Urgent", 2: "High", 3: "Medium", 4: "Low"}
+    shown = {"labels", "stage_id", "title"}
+    created_priority = payload.get("priority")
+    if event.kind == "created" and isinstance(created_priority, int) and created_priority > 0:
+        parts.append(f"priority: {names.get(created_priority, created_priority)}")
+    priority = changes.get("priority")
+    if isinstance(priority, dict):
+        before, after = priority.get("before"), priority.get("after")
+        if (
+            isinstance(before, int)
+            and isinstance(after, int)
+            and before in names
+            and after in names
+        ):
+            parts.append(f"priority: {names[before]} → {names[after]}")
+            shown.add("priority")
+    others = sorted(key for key in changes if key not in shown)
     if others:
         parts.append(f"{', '.join(key.replace('_', ' ') for key in others)} changed")
     return "- " + ("; ".join(parts) if parts else event.kind)
@@ -239,6 +251,8 @@ def _event_priority(event: TicketEvent) -> int | None:
     payload = public_event_payload(event)
     changes = payload.get("changes")
     value = changes.get("priority") if isinstance(changes, dict) else None
+    if isinstance(value, dict):
+        value = value.get("after")
     if value is None and event.kind == "created":
         value = payload.get("priority")
     try:

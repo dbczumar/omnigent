@@ -394,6 +394,9 @@ class ServerInfoResponse(BaseModel):
     managed_sandboxes_enabled: bool
     factory_ticket_events_newest_first: bool = False
     durable_initial_input: bool = False
+    # Whether this server mounts its built-in user directory (``GET /auth/users``
+    # and the routes beside it), which the web app's Members page reads.
+    user_directory_available: bool
     ticket_activity_push: bool = False
     factory_project_updates: bool = False
     # Whether the per-project updates socket pushes ``settings_changed`` for ``changes``.
@@ -2763,6 +2766,8 @@ def create_app(
     harness_install: bool | Callable[[], bool] | None = None,
     mcp_disabled_servers: bool | Callable[[], bool] | None = None,
     comment_sharing: bool | Callable[[], bool] | None = None,
+    peer_session_messaging: bool | Callable[[], bool] | None = None,
+    sibling_session_destinations: str | Callable[[], str] | None = None,
     server_config: dict[str, Any] | None = None,
     feature_flags: FeatureFlags | None = None,
     extension_state: ExtensionPluginState | None = None,
@@ -3068,6 +3073,16 @@ def create_app(
         ``comment_sharing_enabled``.
         Rollback order: see the ``3fd1939f09ed`` migration docstring. An older
         build treats level 5 as owner access.
+    :param peer_session_messaging: Whether sessions may message other sessions,
+        within the ``session_orchestration`` and ``peer_session_messaging``
+        features. ``None`` uses the admin-editable file setting (default on); a
+        static bool or a zero-arg callable resolved per request is authoritative,
+        so ``GET /v1/sharing`` reports it as not editable and ``PUT`` rejects it.
+    :param sibling_session_destinations: Where nested agents may run:
+        ``"current_host"``, ``"current_host_or_new_sandbox"`` or ``"any_host"``.
+        Same shape as ``peer_session_messaging``: ``None`` uses the admin-editable
+        file setting (default ``any_host``); a static value or callable is
+        authoritative. An unknown value limits nested agents to the current host.
     :param server_config: Resolved non-secret server settings. The optional
         ``session_title_instructions`` string augments the isolated automatic
         title prompt. ``None`` loads the standard server config.
@@ -4831,10 +4846,43 @@ def create_app(
         read_sibling_session_destinations_override,
     )
 
-    def _resolve_sibling_session_destinations() -> SiblingSessionDestinations:
-        return read_sibling_session_destinations_override() or SiblingSessionDestinations.ANY_HOST
+    if sibling_session_destinations is None:
 
-    app.state.sibling_session_destinations = _resolve_sibling_session_destinations
+        def _resolve_sibling_session_destinations() -> SiblingSessionDestinations:
+            override = read_sibling_session_destinations_override()
+            return override or SiblingSessionDestinations.ANY_HOST
+
+        app.state.sibling_session_destinations = _resolve_sibling_session_destinations
+    elif callable(sibling_session_destinations):
+        _sibling_callable = sibling_session_destinations
+        app.state.sibling_session_destinations = lambda: SiblingSessionDestinations.coerce(
+            _sibling_callable()
+        )
+    else:
+        _sibling_static = SiblingSessionDestinations.coerce(sibling_session_destinations)
+        app.state.sibling_session_destinations = lambda: _sibling_static
+    app.state.sibling_session_destinations_writable = sibling_session_destinations is None
+    from omnigent.server.sharing_settings import (
+        peer_session_messaging_available,
+        peer_session_messaging_enabled,
+    )
+
+    # Deployment limits still apply under a pinned setting.
+    if peer_session_messaging is None:
+        app.state.peer_session_messaging = lambda: peer_session_messaging_enabled(
+            app.state.feature_flags
+        )
+    elif callable(peer_session_messaging):
+        _peer_callable = peer_session_messaging
+        app.state.peer_session_messaging = lambda: (
+            peer_session_messaging_available(app.state.feature_flags) and bool(_peer_callable())
+        )
+    else:
+        _peer_static = bool(peer_session_messaging)
+        app.state.peer_session_messaging = lambda: (
+            peer_session_messaging_available(app.state.feature_flags) and _peer_static
+        )
+    app.state.peer_session_messaging_writable = peer_session_messaging is None
     from omnigent.server.server_config import parse_filesystem_attachment_policy
 
     if callable(filesystem_attachment_allowed_extensions):
@@ -5919,6 +5967,7 @@ def create_app(
                 "factory_ticket_events_newest_first": app.state.factory is not None
                 and app.state.feature_flags.may_be_enabled(Feature.FACTORY),
                 "durable_initial_input": startup_inputs is not None,
+                "user_directory_available": app.state.user_directory_available,
                 "ticket_activity_push": (
                     app.state.factory is not None and app.state.factory.may_be_enabled()
                 ),
@@ -6251,6 +6300,7 @@ def create_app(
         create_usage_router(
             conversation_store,
             auth_provider=auth_provider,
+            permission_store=permission_store,
             feature_flags=resolved_feature_flags,
         ),
         prefix="/v1",
@@ -7998,6 +8048,11 @@ def create_app(
             tags=["integrations"],
         )
 
+    # Whether the built-in user directory is mounted below. ``GET /v1/info``
+    # reports it, so the web app offers Members only where the page can load:
+    # not in header mode, and not for a custom provider, which gets no /auth routes.
+    app.state.user_directory_available = False
+
     # Mount the auth router that matches the active provider. OIDC and
     # accounts share the /auth prefix but expose different endpoints
     # under it (OIDC: /login, /callback, /logout, /cli-login, /cli-poll;
@@ -8056,6 +8111,7 @@ def create_app(
                 prefix="/auth",
                 tags=["auth"],
             )
+            app.state.user_directory_available = True
         elif isinstance(auth_provider, UnifiedAuthProvider):
             from omnigent.server.routes.auth import create_auth_router
 
@@ -8089,6 +8145,7 @@ def create_app(
                 prefix="/auth",
                 tags=["auth"],
             )
+            app.state.user_directory_available = True
         else:
             _logger.debug(
                 "Skipping built-in auth routes for custom provider %s",

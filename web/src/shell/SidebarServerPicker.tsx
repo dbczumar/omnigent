@@ -1,9 +1,10 @@
 import { memo, useEffect, useState } from "react";
-import { CheckIcon, LogOutIcon, PlusIcon } from "lucide-react";
+import { CheckIcon, LogOutIcon, PlusIcon, RotateCwIcon, SettingsIcon } from "lucide-react";
 import { toast } from "sonner";
 import { signOutOfBrowserSession } from "@/lib/accountsApi";
 import { useServerInfo } from "@/lib/CapabilitiesContext";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
+import { CompactShortcutKeys, settingsShortcutKeys } from "@/components/KeyboardShortcut";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -27,7 +28,6 @@ import { cn } from "@/lib/utils";
 import { useViewerId } from "@/hooks/useViewerId";
 import { ownServerName } from "@/lib/serverNames";
 import { SidebarSettingsButton } from "./SidebarHeaderActions";
-import { SIDEBAR_PHONE_MENU_ROWS } from "./sidebarStyles";
 import { useSettingsRoute } from "./settingsNav";
 
 /** Short display label for a server URL — its host, e.g. "localhost:8000". */
@@ -80,13 +80,21 @@ function serverKey(url: string): string | null {
   }
 }
 
+/** Workspace selector (`?o=`) of a server URL, or "" when it names none. */
+function workspaceOf(url: string): string {
+  try {
+    return new URL(url).searchParams.get("o") ?? "";
+  } catch {
+    return "";
+  }
+}
+
 /**
  * Profile control pinned to the sidebar's bottom in browsers and native shells.
  *
- * A profile trigger (avatar + identity + current server) opens the server menu,
- * with Sign out below it. Settings is the adjacent gear, so the menu doesn't
- * repeat it. A browser has no server to switch to, so with no Sign out either
- * the trigger opens Settings instead of an empty menu.
+ * A profile trigger (avatar + identity + current server) opens the existing
+ * server menu, with Settings above it and Sign out below it. The adjacent gear
+ * links directly to Settings. The Android shell also offers "Reload".
  *
  * This deliberately lives at the bottom of the sidebar rather than in the
  * chat surface's top strip. The macOS shell hides the native title bar
@@ -137,8 +145,14 @@ export const SidebarServerPicker = memo(function SidebarServerPicker() {
   // it by origin + workspace, since several workspaces can share that host.
   const currentServer = info.currentServer ?? null;
   const currentKey = currentServer === null ? null : serverKey(currentServer);
+  // On the page's own origin, the workspace (or its absence) tells servers apart.
+  const currentOnPageOrigin =
+    currentServer !== null && originOf(currentServer) === info.currentOrigin;
   const isCurrent = (url: string) =>
-    originOf(url) === info.currentOrigin || (currentKey !== null && serverKey(url) === currentKey);
+    currentOnPageOrigin
+      ? serverKey(url) === currentKey
+      : originOf(url) === info.currentOrigin ||
+        (currentKey !== null && serverKey(url) === currentKey);
   const currentIsManaged = managed.some(isCurrent);
   const managedNames = new Map(Object.entries(info.managedServerNames ?? {}));
   const managedLabel = (url: string) => managedNames.get(url) ?? hostOf(url);
@@ -162,6 +176,21 @@ export const SidebarServerPicker = memo(function SidebarServerPicker() {
       !managed.some((managedUrl) => recentFor(managedUrl) === url)
     );
   });
+  // A host listed with several workspaces shows the workspace, so its rows differ.
+  const listed = [currentServer ?? info.currentOrigin, ...managed, ...recentOthers.map(shownAs)];
+  const sharedHosts = new Set(
+    listed
+      .filter((url) =>
+        listed.some(
+          (other) => hostOf(other) === hostOf(url) && workspaceOf(other) !== workspaceOf(url),
+        ),
+      )
+      .map(hostOf),
+  );
+  const addressOf = (url: string) =>
+    sharedHosts.has(hostOf(url)) && workspaceOf(url) !== ""
+      ? `${hostOf(url)} · ${workspaceOf(url)}`
+      : hostOf(url);
   const currentManaged = managed.find(isCurrent);
   // Name and host come from the same URL, so they always describe one server.
   const currentAddress = hostOf(currentServer ?? info.currentOrigin);
@@ -192,57 +221,6 @@ export const SidebarServerPicker = memo(function SidebarServerPicker() {
     void signOutOfBrowserSession(browserServerInfo.accounts_enabled);
   };
 
-  // The row's look and label, whether it opens the menu or links to Settings.
-  const profileButton = (action: string, link?: string) => {
-    const content = (
-      <>
-        <Avatar className="size-7 after:hidden max-md:size-9">
-          <AvatarFallback className="bg-secondary font-medium text-sm text-secondary-foreground">
-            {userInitials(userName.replace(/\s+/g, "."))}
-          </AvatarFallback>
-        </Avatar>
-        <span className="flex min-w-0 flex-1 flex-col items-start text-left">
-          <span className="w-full truncate text-left font-medium text-ui text-foreground leading-tight md:leading-4">
-            {userName}
-          </span>
-          <span
-            className="w-full truncate text-left text-sm text-muted-foreground leading-tight md:leading-4"
-            data-testid="sidebar-server-picker-host"
-          >
-            {currentHost}
-          </span>
-        </span>
-      </>
-    );
-    return (
-      <Button
-        asChild={link !== undefined}
-        type={link === undefined ? "button" : undefined}
-        variant="ghost"
-        className={cn(
-          "h-9 min-w-0 flex-1 justify-start gap-2 rounded-[var(--radius-otto-button)] border-0 px-2 py-1 max-md:h-auto max-md:gap-3",
-          "text-muted-foreground",
-          "hover:bg-muted hover:text-foreground dark:hover:bg-muted/50",
-          "data-[state=open]:bg-muted data-[state=open]:text-foreground",
-        )}
-        aria-label={`${userName}. Server: ${currentDescription}. ${action}`}
-        title={currentDescription}
-        data-testid="sidebar-server-picker"
-      >
-        {link === undefined ? (
-          content
-        ) : (
-          <Link to={link} componentId="sidebar.profile_row.settings">
-            {content}
-          </Link>
-        )}
-      </Button>
-    );
-  };
-
-  // Server choices and Sign out are the menu's only items.
-  const hasMenu = nativeServerPicker || canSignOut;
-
   return (
     // shrink-0 keeps the row at its natural height so the scrolling session
     // list above (flex-1) gives up space instead of squashing it.
@@ -250,125 +228,179 @@ export const SidebarServerPicker = memo(function SidebarServerPicker() {
       className="flex shrink-0 items-stretch gap-1 px-2 pt-1 pb-2 max-md:items-center max-md:pr-4 max-md:pb-4"
       data-testid="sidebar-server-picker-row"
     >
-      {hasMenu ? (
-        <DropdownMenu
-          onOpenChange={(open) => {
-            // Re-read when opened so a newly applied/removed MDM profile appears
-            // without restarting the server-served SPA.
-            // A failed re-read keeps the last list rather than dropping the footer.
-            if (open && nativeServerPicker) {
-              void getServerPicker().then((result) => {
-                if (result) setInfo(result);
-              });
-            }
-          }}
-        >
-          <DropdownMenuTrigger asChild>{profileButton("Open profile menu")}</DropdownMenuTrigger>
-          {/* side="top" — the trigger sits at the bottom of the window, so the
+      <DropdownMenu
+        onOpenChange={(open) => {
+          // Re-read when opened so a newly applied/removed MDM profile appears
+          // without restarting the server-served SPA.
+          // A failed re-read keeps the last list rather than dropping the footer.
+          if (open && nativeServerPicker) {
+            void getServerPicker().then((result) => {
+              if (result) setInfo(result);
+            });
+          }
+        }}
+      >
+        <DropdownMenuTrigger asChild>
+          <Button
+            type="button"
+            variant="ghost"
+            className={cn(
+              "h-9 min-w-0 flex-1 justify-start gap-2 rounded-[var(--radius-otto-button)] border-0 px-2 py-1 max-md:h-auto max-md:gap-3",
+              "text-muted-foreground",
+              "hover:bg-muted hover:text-foreground dark:hover:bg-muted/50",
+              "data-[state=open]:bg-muted data-[state=open]:text-foreground",
+            )}
+            aria-label={`${userName}. Server: ${currentDescription}. Open profile menu`}
+            title={currentDescription}
+            data-testid="sidebar-server-picker"
+          >
+            <Avatar className="size-7 after:hidden max-md:size-9">
+              <AvatarFallback className="bg-secondary font-medium text-sm text-secondary-foreground">
+                {userInitials(userName.replace(/\s+/g, "."))}
+              </AvatarFallback>
+            </Avatar>
+            <span className="flex min-w-0 flex-1 flex-col items-start text-left">
+              <span className="w-full truncate text-left font-medium text-ui text-foreground leading-tight md:leading-4">
+                {userName}
+              </span>
+              <span
+                className="w-full truncate text-left text-sm text-muted-foreground leading-tight md:leading-4"
+                data-testid="sidebar-server-picker-host"
+              >
+                {currentHost}
+              </span>
+            </span>
+          </Button>
+        </DropdownMenuTrigger>
+        {/* side="top" — the trigger sits at the bottom of the window, so the
             menu must grow upward rather than off-screen. max-w caps the width so
             a long host (the default menu is w-max) truncates in place instead of
             overflowing the viewport on a narrow phone. */}
-          <DropdownMenuContent
-            side="top"
-            align="start"
-            className={cn(
-              "min-w-[var(--radix-dropdown-menu-trigger-width)] max-w-[min(20rem,calc(100vw-1rem))]",
-              SIDEBAR_PHONE_MENU_ROWS,
-            )}
-          >
-            {nativeServerPicker ? (
-              <>
-                {managed.length > 0 ? (
-                  <>
-                    <DropdownMenuLabel className="text-muted-foreground">
-                      Provided by your organization
-                    </DropdownMenuLabel>
-                    {managed.map((url) => {
-                      const current = isCurrent(url);
-                      return (
-                        <DropdownMenuItem
-                          key={url}
-                          disabled={current}
-                          className={cn("gap-2", current && "opacity-100")}
-                          onSelect={
-                            current ? undefined : () => void switchServer(recentFor(url) ?? url)
-                          }
-                        >
-                          {current ? (
-                            <CheckIcon className="size-4 shrink-0" />
-                          ) : (
-                            <span className="size-4 shrink-0" aria-hidden="true" />
-                          )}
-                          {managedNames.has(url) ? (
-                            <span className={cn("min-w-0 truncate", current && "font-medium")}>
-                              {managedLabel(url)}
-                            </span>
-                          ) : (
-                            // No organization name: the server's own, beside its host.
-                            <ServerLabel
-                              name={ownName(url)}
-                              host={hostOf(url)}
-                              className={current ? "font-medium" : undefined}
-                            />
-                          )}
-                        </DropdownMenuItem>
-                      );
-                    })}
-                  </>
-                ) : null}
-                {!currentIsManaged || recentOthers.length > 0 ? (
-                  <>
-                    {managed.length > 0 ? <DropdownMenuSeparator /> : null}
-                    <DropdownMenuLabel className="text-muted-foreground">Recents</DropdownMenuLabel>
-                    {!currentIsManaged ? (
-                      <DropdownMenuItem disabled className="gap-2 opacity-100">
-                        <CheckIcon className="size-4 shrink-0" />
-                        <ServerLabel
-                          name={currentOwnName}
-                          host={currentAddress}
-                          className="font-medium"
-                        />
-                      </DropdownMenuItem>
-                    ) : null}
-                    {recentOthers.map((url) => (
+        <DropdownMenuContent
+          side="top"
+          align="start"
+          className="min-w-[var(--radix-dropdown-menu-trigger-width)] max-w-[min(20rem,calc(100vw-1rem))]"
+        >
+          <DropdownMenuItem asChild className="gap-2">
+            <Link
+              to="/settings"
+              componentId="sidebar.profile_menu.settings"
+              data-testid="sidebar-profile-menu-settings"
+            >
+              <SettingsIcon className="size-4 shrink-0" />
+              Settings
+              <CompactShortcutKeys keys={settingsShortcutKeys()} className="ml-auto pl-4" />
+            </Link>
+          </DropdownMenuItem>
+          <DropdownMenuSeparator />
+          {nativeServerPicker ? (
+            <>
+              {managed.length > 0 ? (
+                <>
+                  <DropdownMenuLabel className="text-muted-foreground">
+                    Provided by your organization
+                  </DropdownMenuLabel>
+                  {managed.map((url) => {
+                    const current = isCurrent(url);
+                    return (
                       <DropdownMenuItem
                         key={url}
-                        className="gap-2"
-                        onSelect={() => void switchServer(url)}
+                        disabled={current}
+                        className={cn("gap-2", current && "opacity-100")}
+                        onSelect={
+                          current ? undefined : () => void switchServer(recentFor(url) ?? url)
+                        }
                       >
-                        <span className="size-4 shrink-0" aria-hidden="true" />
-                        <ServerLabel name={ownName(shownAs(url))} host={hostOf(shownAs(url))} />
+                        {current ? (
+                          <CheckIcon className="size-4 shrink-0" />
+                        ) : (
+                          <span className="size-4 shrink-0" aria-hidden="true" />
+                        )}
+                        {managedNames.has(url) ? (
+                          <span className={cn("min-w-0 truncate", current && "font-medium")}>
+                            {managedLabel(url)}
+                          </span>
+                        ) : (
+                          // No organization name: the server's own, beside its host.
+                          <ServerLabel
+                            name={ownName(url)}
+                            host={addressOf(url)}
+                            className={current ? "font-medium" : undefined}
+                          />
+                        )}
                       </DropdownMenuItem>
-                    ))}
-                  </>
-                ) : null}
-                <DropdownMenuSeparator />
-                <DropdownMenuItem className="gap-2" onSelect={() => openServerSetup()}>
-                  <PlusIcon className="size-4 shrink-0" />
-                  Connect to new server…
-                </DropdownMenuItem>
-              </>
-            ) : null}
-            {canSignOut ? (
-              <>
-                {nativeServerPicker ? <DropdownMenuSeparator /> : null}
+                    );
+                  })}
+                </>
+              ) : null}
+              {!currentIsManaged || recentOthers.length > 0 ? (
+                <>
+                  {managed.length > 0 ? <DropdownMenuSeparator /> : null}
+                  <DropdownMenuLabel className="text-muted-foreground">Recents</DropdownMenuLabel>
+                  {!currentIsManaged ? (
+                    <DropdownMenuItem disabled className="gap-2 opacity-100">
+                      <CheckIcon className="size-4 shrink-0" />
+                      <ServerLabel
+                        name={currentOwnName}
+                        host={addressOf(currentServer ?? info.currentOrigin)}
+                        className="font-medium"
+                      />
+                    </DropdownMenuItem>
+                  ) : null}
+                  {recentOthers.map((url) => (
+                    <DropdownMenuItem
+                      key={url}
+                      className="gap-2"
+                      onSelect={() => void switchServer(url)}
+                    >
+                      <span className="size-4 shrink-0" aria-hidden="true" />
+                      <ServerLabel name={ownName(shownAs(url))} host={addressOf(shownAs(url))} />
+                    </DropdownMenuItem>
+                  ))}
+                </>
+              ) : null}
+              <DropdownMenuSeparator />
+              {info.offersReload ? (
                 <DropdownMenuItem
                   className="gap-2"
-                  onSelect={handleSignOut}
-                  data-testid="sidebar-server-sign-out"
+                  onSelect={() => window.location.reload()}
+                  data-testid="sidebar-server-reload"
                 >
-                  <LogOutIcon className="size-4 shrink-0" />
-                  <span className="min-w-0 truncate">
-                    {nativeServerPicker ? `Sign out of ${currentHost}` : "Sign out"}
-                  </span>
+                  <RotateCwIcon className="size-4 shrink-0" />
+                  Reload
                 </DropdownMenuItem>
-              </>
-            ) : null}
-          </DropdownMenuContent>
-        </DropdownMenu>
-      ) : (
-        profileButton("Open Settings", "/settings")
-      )}
+              ) : null}
+              <DropdownMenuItem className="gap-2" onSelect={() => openServerSetup()}>
+                <PlusIcon className="size-4 shrink-0" />
+                Connect to new server…
+              </DropdownMenuItem>
+            </>
+          ) : (
+            <>
+              <DropdownMenuLabel className="text-muted-foreground">Server</DropdownMenuLabel>
+              <DropdownMenuItem disabled className="gap-2 opacity-100">
+                <CheckIcon className="size-4 shrink-0" />
+                <ServerLabel name={currentOwnName} host={currentAddress} className="font-medium" />
+              </DropdownMenuItem>
+            </>
+          )}
+          {canSignOut ? (
+            <>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem
+                className="gap-2"
+                onSelect={handleSignOut}
+                data-testid="sidebar-server-sign-out"
+              >
+                <LogOutIcon className="size-4 shrink-0" />
+                <span className="min-w-0 truncate">
+                  {nativeServerPicker ? `Sign out of ${currentHost}` : "Sign out"}
+                </span>
+              </DropdownMenuItem>
+            </>
+          ) : null}
+        </DropdownMenuContent>
+      </DropdownMenu>
       <SidebarSettingsButton
         testId="sidebar-profile-settings"
         className="size-9 shrink-0 rounded-[var(--radius-otto-button)]"

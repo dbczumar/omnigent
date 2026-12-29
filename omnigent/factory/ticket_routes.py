@@ -21,7 +21,6 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, model_validator
 from omnigent.factory import gitlab_status, inbox, milestones, sign_off_actions, tickets
 from omnigent.factory.access import FactoryAccess, FactoryCaller, factory_for, require_project
 from omnigent.factory.module import gate
-from omnigent.factory.priority import PriorityName
 from omnigent.factory.runtime import TicketActivityChange, collect_ticket_writes
 from omnigent.factory.ticket_card_status import enrich_ticket_page, name_linked_sessions
 from omnigent.factory.ticket_outputs import OUTPUT_URL_MAX_CHARS, OUTPUTS_MAX
@@ -102,9 +101,11 @@ class TicketCreate(BaseModel):
     title: str = Field(min_length=1, max_length=tickets.TITLE_MAX_CHARS)
     description: str = Field(default="", max_length=tickets.DESCRIPTION_MAX_CHARS)
     stage_id: Id | None = None
+    priority: int = Field(
+        default=0, ge=0, le=4, description="0 none, 1 Urgent, 2 High, 3 Medium, 4 Low."
+    )
     labels: list[Label] = Field(default_factory=list, max_length=tickets.LABELS_MAX)
     related_ids: list[Id] = Field(default_factory=list, max_length=RELATED_IDS_MAX)
-    priority: PriorityName | None = Field(default=None, description=_PRIORITY)
     source_ticket_id: Id | None = Field(
         default=None,
         description=(
@@ -140,6 +141,12 @@ class TicketEdit(BaseModel):
     title: str | None = Field(default=None, min_length=1, max_length=tickets.TITLE_MAX_CHARS)
     description: str | None = Field(default=None, max_length=tickets.DESCRIPTION_MAX_CHARS)
     stage_id: Id | None = None
+    priority: int | None = Field(
+        default=None,
+        ge=0,
+        le=4,
+        description="0 none, 1 Urgent, 2 High, 3 Medium, 4 Low; 0 clears it.",
+    )
     add_labels: list[Label] = Field(
         default_factory=list,
         max_length=tickets.LABELS_MAX,
@@ -148,10 +155,6 @@ class TicketEdit(BaseModel):
     )
     remove_labels: list[Key] = Field(default_factory=list, max_length=tickets.LABELS_MAX)
     related_ids: list[Id] | None = Field(default=None, max_length=RELATED_IDS_MAX)
-    priority: PriorityName | None = Field(
-        default=None,
-        description=_PRIORITY + " Changing it needs Manager, except raising it to urgent.",
-    )
     comment: str | None = Field(
         default=None,
         min_length=1,
@@ -503,8 +506,9 @@ def create_ticket_router(access: FactoryAccess) -> APIRouter:
     ) -> dict[str, Any]:
         """The project's tickets, newest first, optionally in one stage.
 
-        ``order=priority`` lists one stage (``stage_id`` required, no other filter) in the
-        order work is taken: urgent, high, medium, low, then no priority, each newest first.
+        ``order=priority`` requires a stage and no other filters (400 otherwise).
+        Levels 1 through 4 precede 0, newest first within each level. Cursors cannot
+        cross between orders.
 
         *completed_since* (Unix seconds) keeps tickets that finished at or after it, a
         bounded scan at a time. ``owner`` filters instead: given empty, it selects tickets
@@ -524,13 +528,13 @@ def create_ticket_router(access: FactoryAccess) -> APIRouter:
             caller,
             tickets.list_tickets,
             stage_id=stage_id,
+            order=order,
             owner=_owners(owner),
             kind=kind,
             after=after,
             limit=limit,
             completed_since=completed_since,
             needs=needs,
-            order=order,
         )
         factory = factory_for(request, caller.project.user_id)
         page = await asyncio.to_thread(enrich_ticket_page, factory, caller, access, page)

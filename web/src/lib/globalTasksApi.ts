@@ -9,7 +9,7 @@ import {
   type TicketLabel,
 } from "@/lib/factoryApi";
 import { authenticatedFetch } from "@/lib/identity";
-import type { TicketPriority } from "@/lib/ticketPriority";
+import { priorityLevel, type TicketPriority } from "@/lib/ticketPriority";
 import { TARGET_DATE_LABEL } from "@/projectHome/factoryTicketLabels";
 
 /** A task is a Factory ticket, with the board it's on and its state read from that board. */
@@ -211,7 +211,9 @@ export function createGlobalTask(task: NewTask): Promise<Ticket> {
     title: task.title,
     description: task.description,
     labels,
-    ...(task.priority && task.priority !== "none" ? { priority: task.priority } : {}),
+    ...(task.priority && task.priority !== "none"
+      ? { priority: priorityLevel(task.priority) }
+      : {}),
   });
 }
 

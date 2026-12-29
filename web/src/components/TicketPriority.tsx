@@ -19,6 +19,8 @@ import { globalTaskKeys } from "@/lib/globalTasksApi";
 import {
   isUrgent,
   priorityLabel,
+  priorityLevel,
+  priorityName,
   TICKET_PRIORITIES,
   type TicketPriority,
 } from "@/lib/ticketPriority";
@@ -118,10 +120,11 @@ export function TicketPriorityField({
   size = "sm",
 }: TicketPriorityFieldProps) {
   const queryClient = useQueryClient();
-  const current = ticket.priority ?? "none";
+  const current = priorityName(ticket.priority);
   const manager = canManageShares(level);
   const save = useMutation({
-    mutationFn: (priority: TicketPriority) => updateTicket(projectId, ticket.id, { priority }),
+    mutationFn: (priority: TicketPriority) =>
+      updateTicket(projectId, ticket.id, { priority: priorityLevel(priority) }),
     onSuccess: async () => {
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: factoryKeys.ticket(projectId, ticket.id) }),

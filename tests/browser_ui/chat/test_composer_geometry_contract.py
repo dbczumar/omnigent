@@ -596,7 +596,7 @@ def test_picker_rows_follow_the_row_grid(
         selected_model="opus[1m]",
     )
     chat.update_session(
-        labels={"omnigent.wrapper": "claude-code-native-ui"}, reasoning_effort="high"
+        labels={"omnigent.wrapper": "claude-code-native-ui"}, reasoning_effort="medium"
     )
     _surface(page, chat, surface, viewport)
     if surface == "landing":
@@ -618,32 +618,40 @@ def test_picker_rows_follow_the_row_grid(
             summaries[1]["x"] + summaries[1]["width"], abs=TOLERANCE
         )
     else:
-        # On the phone the one config row opens a page holding the model and effort
-        # rows, which share one grid across the section break. On desktop the
-        # models sit in the menu itself and each opens its own Effort flyout.
-        phone = viewport is PHONE
+        # Model rows share a grid, with the effort stops arranged horizontally below.
         page.get_by_test_id("composer-config-gear").click()
-        if phone:
+        if viewport == PHONE:
             page.get_by_test_id("composer-agent-edit").click()
         submenu = page.get_by_test_id("composer-agent-config-menu")
         expect(submenu).to_be_visible()
         _settle_menu(page.locator(".composer-agent-menu").first)
         _settle_menu(submenu)
-        model_rows = submenu.get_by_test_id("composer-agent-models").locator("[data-model-id]")
-        if not phone:
-            submenu.locator('[data-testid="composer-agent-models"] [data-active="true"]').hover()
-            effort_menu = page.get_by_test_id("composer-agent-effort-menu")
-            expect(effort_menu).to_be_visible()
-            _settle_menu(effort_menu)
-        effort_rows = page.get_by_test_id("composer-agent-efforts").get_by_role("menuitemcheckbox")
+        model_rows = submenu.get_by_test_id("composer-agent-models").get_by_role(
+            "menuitemcheckbox"
+        )
         model_boxes = [box(model_rows.nth(index)) for index in range(model_rows.count())]
-        effort_boxes = [box(effort_rows.nth(index)) for index in range(effort_rows.count())]
-        assert len(model_boxes) >= 2 and len(effort_boxes) >= 2
+        assert len(model_boxes) >= 2
         assert_row_grid(model_boxes)
-        assert_row_grid(effort_boxes)
-        # Rows in separate desktop menus share only their height.
-        for key in ("x", "width", "height") if phone else ("height",):
-            assert effort_boxes[0][key] == pytest.approx(model_boxes[0][key], abs=TOLERANCE)
+        efforts = submenu.get_by_test_id("composer-agent-efforts")
+        thumb = efforts.get_by_role("slider")
+        expect(thumb).to_be_in_viewport()
+        expect(thumb).to_have_attribute("aria-valuetext", "Medium")
+        fill = box(efforts.locator('[data-slot="effort-fill"]'))
+        handle = box(thumb)
+        assert fill["x"] + fill["width"] == pytest.approx(handle["x"] + handle["width"] / 2, abs=1)
+        stops = [box(stop) for stop in efforts.get_by_role("menuitemcheckbox").all()]
+        assert len(stops) >= 2
+        if viewport == PHONE:
+            rail = box(efforts.locator(".composer-effort-slider"))
+            for target in [rail, *stops]:
+                assert target["width"] >= 44 and target["height"] >= 44
+            selected_stop = box(efforts.get_by_role("menuitemcheckbox", checked=True))
+            assert selected_stop["x"] + selected_stop["width"] / 2 == pytest.approx(
+                handle["x"] + handle["width"] / 2, abs=1
+            )
+        for left, right in pairwise(stops):
+            assert right["x"] > left["x"]
+            assert right["y"] == pytest.approx(left["y"], abs=TOLERANCE)
     if surface == "landing":
         menu = page.locator(".composer-agent-menu").first
         smart_routing = page.get_by_test_id("new-chat-landing-harness-smart-routing")
