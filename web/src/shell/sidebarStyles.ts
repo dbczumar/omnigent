@@ -36,7 +36,9 @@ export const SIDEBAR_FAMILY_STEM =
 // Each nested row branches off the family line at its vertical middle.
 export const SIDEBAR_FAMILY_BRANCH =
   "pointer-events-none absolute top-1/2 -left-[7.5px] max-md:left-[0.5px] h-px w-1.5 bg-muted-foreground/40";
-// A sidebar dropdown's content on a phone: 44px rows, room for its longest
-// label, and breathing room around separators (such as the one above Delete).
-export const SIDEBAR_PHONE_MENU =
-  "mobile-app:min-w-56 mobile-app:[&_[data-slot=dropdown-menu-item]]:min-h-11 mobile-app:[&_[data-slot=dropdown-menu-separator]]:my-2";
+// A sidebar dropdown's rows on a phone: 44px tall, with breathing room around
+// separators (such as the one above Delete).
+export const SIDEBAR_PHONE_MENU_ROWS =
+  "mobile-app:[&_[data-slot=dropdown-menu-item]]:min-h-11 mobile-app:[&_[data-slot=dropdown-menu-separator]]:my-2";
+// The same, plus room for a short menu's longest label (More's "Edit sidebar…").
+export const SIDEBAR_PHONE_MENU = `mobile-app:min-w-56 ${SIDEBAR_PHONE_MENU_ROWS}`;

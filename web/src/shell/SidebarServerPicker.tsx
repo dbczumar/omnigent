@@ -27,7 +27,7 @@ import { cn } from "@/lib/utils";
 import { useViewerId } from "@/hooks/useViewerId";
 import { ownServerName } from "@/lib/serverNames";
 import { SidebarSettingsButton } from "./SidebarHeaderActions";
-import { SIDEBAR_PHONE_MENU } from "./sidebarStyles";
+import { SIDEBAR_PHONE_MENU_ROWS } from "./sidebarStyles";
 import { useSettingsRoute } from "./settingsNav";
 
 /** Short display label for a server URL — its host, e.g. "localhost:8000". */
@@ -273,7 +273,7 @@ export const SidebarServerPicker = memo(function SidebarServerPicker() {
             align="start"
             className={cn(
               "min-w-[var(--radix-dropdown-menu-trigger-width)] max-w-[min(20rem,calc(100vw-1rem))]",
-              SIDEBAR_PHONE_MENU,
+              SIDEBAR_PHONE_MENU_ROWS,
             )}
           >
             {nativeServerPicker ? (

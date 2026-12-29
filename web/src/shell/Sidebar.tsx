@@ -2019,7 +2019,7 @@ function SidebarImpl({
                   }
                   aria-label={omniLink ? "Omni" : mainSessionLink ? "Main session" : undefined}
                   title={omniLink ? "Omni" : mainSessionLink ? "Main session" : undefined}
-                  className="sidebar-brand mobile-touch-target inline-flex items-center rounded-none transition-opacity duration-200 ease-[var(--ease-otto)] hover:opacity-70"
+                  className="sidebar-brand mobile-touch-target max-md:inline-flex max-md:items-center rounded-none transition-opacity duration-200 ease-[var(--ease-otto)] hover:opacity-70"
                 >
                   {branding.app_name ? (
                     <span className="text-[15px] font-semibold tracking-tight">
