@@ -2837,8 +2837,9 @@ def create_app(
         Revocation depends on the generation it binds: bind the owner's live saved
         generation, never a cached one or ``None``, and supply it on every replica.
     :param factory_owned_projects: Async batch ownership lookup for the Factory outbox,
-        board scan and deleted-project sweep. It must resolve deleted ids too. Each replica
-        polls its outbox and boards every minute and sweeps its projects every ten minutes.
+        board scan, failure watch and deleted-project sweep. It must resolve deleted ids
+        too. Each replica polls its outbox and boards every minute and sweeps its projects
+        every ten minutes.
         Without it all projects are eligible and the usual election and local wakes apply.
     :param factory_board_scan_delivery: Resolve live sessions and deliver reserved board
         reminders. Without it the scanner and outbox use local sessions and digests.
@@ -3853,6 +3854,22 @@ def create_app(
         if stuck_tool_calls is not None and conversation_store is not None:
             conversation_store.stuck_tool_call_cleanup_enabled = factory_background_open
             stuck_tool_calls.start()
+        from omnigent.omni_agents.failure_watch import FailureWatch
+
+        failure_watch = (
+            FailureWatch(
+                app.state.factory,
+                conversation_store,
+                app.state.turn_delivery,
+                reconcile=ticket_workers.reconcile if ticket_workers is not None else None,
+                owner_scope=resolved_factory_owner_scope,
+                owned_projects=factory_owned_projects,
+            )
+            if stuck_tool_calls is not None and conversation_store is not None
+            else None
+        )
+        if failure_watch is not None:
+            failure_watch.start()
         # Startup is done; uvicorn starts serving once this lifespan yields.
         froze_startup_heap = _freeze_startup_heap()
         # The session plane serves no ticket writes, so it has nothing to forward.
@@ -3869,6 +3886,8 @@ def create_app(
             if froze_startup_heap:
                 # Lets a process that outlives this server (tests, embedders) collect it.
                 gc.unfreeze()
+            if failure_watch is not None:
+                await failure_watch.stop()
             if stuck_tool_calls is not None:
                 if conversation_store is not None:
                     conversation_store.stuck_tool_call_cleanup_enabled = None
