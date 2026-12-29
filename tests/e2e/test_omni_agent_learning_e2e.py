@@ -42,7 +42,6 @@ from omnigent.omni_agents.skill_tools import WRITE_TOOL
 from omnigent.omni_agents.skills import SAVE_BLOCK
 from omnigent.runner.identity import ORCHESTRATION_SOURCE_HEADER, RUNNER_TUNNEL_TOKEN_HEADER
 from omnigent.server.auth import LEVEL_EDIT
-from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConversationStore
 from omnigent.stores.project_store.sqlalchemy_store import SqlAlchemyProjectStore
 from tests._helpers.native_session import create_native_session
 from tests._helpers.server_runner import ServerRunner, server_runner
@@ -97,19 +96,11 @@ class _Stack:
         """A new Claude Code chat of *who*'s on the agent, bound to their runner."""
         project_id = project_id or self.project_id
         client = self.clients[who]
-        # Only the owner can file a new session into the agent's project when creating
-        # it, so another person's chat is filed in the store, as the scope e2e do.
-        metadata = {"workspace": str(self.stack.workspace)}
-        if who == _ALICE:
-            metadata["project_id"] = project_id
+        metadata = {"workspace": str(self.stack.workspace), "project_id": project_id}
         created = create_native_session(
             client, self.stack.base_url, harness="claude", metadata=metadata
         )
         session_id = str(created["session_id"])
-        if who != _ALICE:
-            assert SqlAlchemyConversationStore(self.stack.database_uri).set_conversation_project(
-                session_id, project_id
-            )
         bind_session_runner(
             client.patch, self.stack.base_url, session_id, self.runners[who][0], timeout=180
         )
