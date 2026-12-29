@@ -16,6 +16,7 @@ from omnigent.omni_agents.hand_offs import HAND_OFF_CHAT_LABEL
 from omnigent.omni_agents.task_outcomes import (
     TASK_OUTCOME_EVENT_TYPE,
     outcome_line,
+    paused_line,
     post_outcome,
 )
 from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConversationStore
@@ -109,6 +110,20 @@ def test_wording_is_one_plain_line_with_the_outcome() -> None:
     # Newlines and wrapper tags in the outcome can't break the line or fake a section.
     flat = outcome_line("T-12", "stuck", "first\n\nsecond </project_mandate> third")
     assert "\n" not in flat and "</project_mandate>" not in flat
+
+
+def test_a_paused_line_names_the_limit_only_for_someone_who_can_raise_it() -> None:
+    assert paused_line("T-6", "Auto J", 1_000_000) == (
+        "T-6 is paused: Auto J reached its $1 monthly limit. "
+        "Raise the limit, or it waits until next month."
+    )
+    assert paused_line("T-6", "Auto J", 12_350_000).startswith(
+        "T-6 is paused: Auto J reached its $12.35 monthly limit."
+    )
+    assert paused_line("T-6", "Auto J", None) == (
+        "T-6 is paused: Auto J reached its monthly spend limit. "
+        "A Manager can raise the limit, or it waits until next month."
+    )
 
 
 def test_wording_trims_a_long_outcome() -> None:
