@@ -4470,7 +4470,8 @@ describe("Composer model/effort label", () => {
         })}
       />,
     );
-    expect(label()).toHaveTextContent("claude-opus-4-8");
+    // A full Claude id reads by its family, like the native picker's rows.
+    expect(label()).toHaveTextContent("Opus");
     expect(label()).not.toHaveTextContent("gpt-5.5");
   });
 

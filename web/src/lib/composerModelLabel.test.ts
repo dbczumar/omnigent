@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { NativeModelOption } from "@/lib/types";
 
 import {
+  claudeModelFamilyLabel,
   compactModelTriggerLabel,
   defaultModelLabel,
   formatModelEffortStatusLabel,
@@ -208,5 +209,19 @@ describe("effort labels", () => {
       displayName: "Team model",
     };
     expect(formatModelEffortStatusLabel(row.model, "xhigh", [row])).toBe("Team model xHigh");
+  });
+});
+
+describe("claudeModelFamilyLabel", () => {
+  it("names a full Claude model id by its family", () => {
+    expect(claudeModelFamilyLabel("claude-opus-4-5")).toBe("Opus");
+    expect(claudeModelFamilyLabel("gateway-claude-sonnet-4-5")).toBe("Sonnet");
+    expect(claudeModelFamilyLabel("anthropic/claude-3-5-haiku-latest")).toBe("Haiku");
+  });
+
+  it("leaves aliases and other ids alone", () => {
+    expect(claudeModelFamilyLabel("opus")).toBeNull();
+    expect(claudeModelFamilyLabel("gpt-5")).toBeNull();
+    expect(claudeModelFamilyLabel("claude-instant")).toBeNull();
   });
 });

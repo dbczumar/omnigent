@@ -32,6 +32,8 @@ import {
 } from "@/lib/nativeCodingAgents";
 import { usePendingHarnessSwitch, useSwitchSessionHarness } from "@/hooks/useSwitchSessionHarness";
 import { AGENT_CATALOG_QUERY_KEY, fetchAgentCatalog } from "@/hooks/useAvailableAgents";
+import { useHosts } from "@/hooks/useHosts";
+import { harnessReadinessOnHost } from "@/lib/harnessSetup";
 import { nativeModelLabel } from "@/components/HarnessConfigControls";
 import {
   ComposerConfigSections,
@@ -45,6 +47,7 @@ import { useComposerConfigCycleHotkeys } from "@/hooks/useComposerConfigCycleHot
 import { buildFusionSections } from "@/components/composer/fusionSections";
 import { fusionOption, isFusionModelUid } from "@/lib/devinFusion";
 import {
+  claudeModelFamilyLabel,
   compactModelTriggerLabel,
   formatStatusEffortLabel,
   nativeModelTooltip,
@@ -219,7 +222,11 @@ export const SessionHarnessPicker = memo(function SessionHarnessPicker({
     : modelLabelLoading
       ? ""
       : compactModelTriggerLabel(
-          modelSummary ?? nativeAgent?.displayName ?? harnessLabel ?? "Session",
+          (modelSummary && claudeModelFamilyLabel(modelSummary)) ??
+            modelSummary ??
+            nativeAgent?.displayName ??
+            harnessLabel ??
+            "Session",
         );
   const availableEfforts =
     modelPickerKind === "codex"
@@ -312,7 +319,10 @@ export const SessionHarnessPicker = memo(function SessionHarnessPicker({
         header: "Models",
         leading:
           (inferenceConfigured && inferenceError) || modelOptions.length === 0 ? (
-            <div className="px-2 py-1 text-xs text-muted-foreground" role="status">
+            <div
+              className="px-2 py-1 text-xs break-words whitespace-normal text-muted-foreground"
+              role="status"
+            >
               {inferenceError ?? "No usable models are available for this session."}
             </div>
           ) : undefined,
@@ -607,6 +617,7 @@ export const SessionHarnessPicker = memo(function SessionHarnessPicker({
         label: "Configure session",
         model: label,
         effort: effortLabel ?? undefined,
+        separateEffort: true,
         icon: (
           <ComposerAgentIcon
             agent={iconAgent}
@@ -651,6 +662,7 @@ export const SessionHarnessPicker = memo(function SessionHarnessPicker({
           <DropdownMenuSeparator />
           <HarnessSwitchRow
             sessionId={conversationId ?? null}
+            hostId={modelLabelHostId ?? null}
             onSwitched={() => setMenuOpen(false)}
             current={nativeAgent}
             currentLabel={nativeAgent?.displayName ?? harnessLabel ?? "Session"}
@@ -716,12 +728,14 @@ const HARNESS_OTHER_CHOICES = NATIVE_CODING_AGENTS.filter(
  */
 function HarnessSwitchRow({
   sessionId,
+  hostId,
   current,
   currentLabel,
   currentIcon,
   onSwitched,
 }: {
   sessionId: string | null;
+  hostId: string | null;
   current: NativeCodingAgentSpec | undefined;
   currentLabel: string;
   currentIcon: ReactNode;
@@ -749,6 +763,7 @@ function HarnessSwitchRow({
         {/* Mounted only while open, so the catalog read and switch hook stay off the composer. */}
         <HarnessSwitchChoices
           sessionId={sessionId}
+          hostId={hostId}
           current={current}
           currentLabel={currentLabel}
           currentIcon={currentIcon}
@@ -761,12 +776,14 @@ function HarnessSwitchRow({
 
 function HarnessSwitchChoices({
   sessionId,
+  hostId,
   current,
   currentLabel,
   currentIcon,
   onSwitched,
 }: {
   sessionId: string | null;
+  hostId: string | null;
   current: NativeCodingAgentSpec | undefined;
   currentLabel: string;
   currentIcon: ReactNode;
@@ -791,9 +808,16 @@ function HarnessSwitchChoices({
     }
     return ids;
   }, [catalog.data]);
+  // Only harnesses set up on the session's host are offered. A host that isn't listed, or
+  // never reported readiness, gates nothing.
+  const hosts = useHosts({ includeSandbox: true, enabled: hostId !== null });
+  const host = hostId === null ? undefined : hosts.data?.find((entry) => entry.host_id === hostId);
+  const setUp = (spec: NativeCodingAgentSpec) =>
+    host === undefined || harnessReadinessOnHost(spec.harness, host).selectable;
   const listed = current !== undefined && HARNESS_SWITCH_CHOICES.includes(current);
+  const choices = HARNESS_SWITCH_CHOICES.filter((spec) => spec === current || setUp(spec));
   const others = HARNESS_OTHER_CHOICES.filter(
-    (spec) => spec !== current && builtinIds.has(spec.agentName),
+    (spec) => spec !== current && builtinIds.has(spec.agentName) && setUp(spec),
   );
   const keepOpen = (event: Event) => event.preventDefault();
   const pick = (spec: NativeCodingAgentSpec) => (event: Event) => {
@@ -832,14 +856,19 @@ function HarnessSwitchChoices({
     <>
       <PickerSectionHeader>Harness</PickerSectionHeader>
       {!listed && (
-        <DropdownMenuCheckboxItem checked onSelect={keepOpen} className="mobile-touch-target">
-          <span className="flex items-center gap-2">
+        <DropdownMenuCheckboxItem
+          checked
+          onSelect={keepOpen}
+          className="mobile-touch-target"
+          title={currentLabel}
+        >
+          <span className="flex min-w-0 flex-1 items-center gap-2">
             {currentIcon}
-            {currentLabel}
+            <span className="min-w-0 truncate">{currentLabel}</span>
           </span>
         </DropdownMenuCheckboxItem>
       )}
-      {HARNESS_SWITCH_CHOICES.map(choice)}
+      {choices.map(choice)}
       <DropdownMenuSub>
         <DropdownMenuSubTrigger
           disabled={others.length === 0}

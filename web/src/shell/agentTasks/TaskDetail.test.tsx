@@ -60,6 +60,7 @@ function milestone(id: string, title: string, overrides: Partial<Milestone> = {}
     dropped_by: null,
     hidden: false,
     editable: true,
+    hidden: false,
     updated_at: null,
     ...overrides,
   };
