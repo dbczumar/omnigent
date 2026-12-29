@@ -464,6 +464,24 @@ class AgentSessionScope:
             for project_id in projects
         )
 
+    def _persons_own_thread(
+        self, connection: HTTPConnection, source: AgentSource, target: Any
+    ) -> bool:
+        """Whether every origin may message *target* under the agents' thread rules."""
+        from omnigent.omni_agents.scope import message_refusal
+
+        factory = getattr(connection.app.state, "factory", None)
+        if factory is None:
+            return False
+        thread = factory.session_conversation(target.id)
+        if thread is None:
+            return False
+        for session_id, _ in source.sessions:
+            origin = factory.session_conversation(session_id)
+            if origin is None or message_refusal(factory, origin, thread) is not None:
+                return False
+        return True
+
     def require(
         self,
         connection: HTTPConnection,
@@ -508,6 +526,11 @@ class AgentSessionScope:
             )
         if not peer and operation == "peer_message":
             peer = self._between_agent_chats(source, target)
+        elif not peer and operation == "read":
+            # A person's chat reads what it sent their own thread with another agent.
+            peer = self._between_agent_chats(source, target) and self._persons_own_thread(
+                connection, source, target
+            )
         if not peer and self.hidden(target, source, cache):
             raise OmnigentError("Conversation not found", code=ErrorCode.NOT_FOUND)
         if self._permission_store is not None and not check_session_access(

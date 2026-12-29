@@ -42,7 +42,12 @@ async def test_omni_finds_a_form_made_agent_by_its_name_and_messages_it(
 
     asked = await _send(client, omni_chat, thread_id, "What's 12 times 12?")
     assert _accepted(asked), asked.text
+    # Omni may read the thread to check where its message stands.
+    history = await client.get(f"/v1/sessions/{thread_id}/items", headers=omni_chat)
+    assert history.status_code == 200, history.text
 
     # A name that isn't theirs is refused with the names they do have.
     failed, refused = await _call(client, omni_chat, "agent_list", name="Builder F")
     assert failed and "Builder E" in str(refused)
+    failed, refused = await _call(client, omni_chat, "agent_list", name="   ")
+    assert failed and "blank" in str(refused)

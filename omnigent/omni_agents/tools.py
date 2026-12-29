@@ -235,6 +235,8 @@ class AgentList(BaseModel):
     def _one_way_to_pick(self) -> AgentList:
         if self.agent_id is not None and self.name is not None:
             raise ValueError("Pass agent_id or name, not both")
+        if self.name is not None and not self.name.strip():
+            raise ValueError("name is blank")
         return self
 
 

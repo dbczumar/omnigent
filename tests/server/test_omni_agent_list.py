@@ -290,3 +290,32 @@ async def test_front_lead_guidance_finds_a_named_agent_and_says_where_a_message_
     assert "if several share the name, ask which one" in text
     assert "check once with `sys_session_get_history`" in text
     assert "Never call it queued or not yet run without having checked." in text
+
+
+async def test_a_persons_chat_reads_only_their_own_thread_with_another_agent(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    """Guards checking on a sent message without widening who can read the thread."""
+    client = client_for("factory")
+    unregister = _register(client)
+    try:
+        omni_id = await _omni_with_team(client, db_uri)
+        builder = OmniAgentService(SqlAlchemyProjectStore(db_uri)).create(ALICE, name="Builder")
+        alice_chat = _session(db_uri, omni_id, ALICE)
+        failed, found = await _call(client, alice_chat, AGENT_LIST_TOOL_NAME, name="builder")
+        assert not failed, found
+        thread_id = found["data"][0]["session_id"]
+
+        read = await client.get(f"/v1/sessions/{thread_id}/items", headers=alice_chat)
+        assert read.status_code == 200, read.text
+
+        # Bob's chat in the same Omni, and a role session on its board, still can't.
+        bob_chat = _session(db_uri, omni_id, BOB)
+        role = _session(db_uri, omni_id, ALICE, role=True)
+        for headers in (bob_chat, role):
+            refused = await client.get(f"/v1/sessions/{thread_id}/items", headers=headers)
+            assert refused.status_code == 404, refused.text
+    finally:
+        for undo in unregister:
+            undo()
