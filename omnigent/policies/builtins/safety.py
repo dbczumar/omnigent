@@ -1286,7 +1286,8 @@ def _scheduled_task_change_verdict(
         and args.keys() <= _ROUTINE_TASK_UPDATE_FIELDS | _TASK_AUTHORITY_FIELDS
     ):
         return _ALLOW
-    card = (event.get("context") or {}).get(SCHEDULED_TASK_CARD_CONTEXT_KEY) or {}
+    stored_card = (event.get("context") or {}).get(SCHEDULED_TASK_CARD_CONTEXT_KEY)
+    card: dict[str, Any] = stored_card if isinstance(stored_card, dict) else {}
     runs_as = card.get("runs_as") if isinstance(card.get("runs_as"), str) else None
     if action == "create":
         subject = f'"{_clip(str(args.get("name") or "(unnamed)"))}"'

@@ -208,7 +208,9 @@ def pending_approvals(
         if not blocked:
             return {}
         store = factory.conversation_store
-        sessions = store.get_conversations(sorted(blocked)) if store is not None else {}
+        if store is None:
+            return {}
+        sessions = store.get_conversations(sorted(blocked))
         access = FactoryAccess(
             auth_provider=None,
             conversation_store=store,

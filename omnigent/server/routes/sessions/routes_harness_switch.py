@@ -179,7 +179,10 @@ def _old_harness_label_keys(conv: Conversation, previous: Agent | None) -> froze
 
 
 def _require_agent_manager_for_switch(
-    request: Request, conversation_store: ConversationStore, session_id: str, user_id: str
+    request: Request,
+    conversation_store: ConversationStore,
+    session_id: str,
+    user_id: str | None,
 ) -> None:
     """Refuse an Editor's switch in a shared agent's thread; only its Managers may.
 
@@ -289,7 +292,7 @@ def _settings_to_restore(
     mode = text("permission_mode")
     launch_args = (
         list(PERMISSION_LAUNCH_ARGS[harness][mode])
-        if harness and mode in _RESTORABLE_PERMISSION_MODES[harness]
+        if harness and mode is not None and mode in _RESTORABLE_PERMISSION_MODES[harness]
         else None
     )
     restored = RestoredHarnessSettings(

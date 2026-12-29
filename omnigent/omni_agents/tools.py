@@ -684,7 +684,7 @@ class OmniTaskTools:
             and await to_thread_joined(conversations.get_item, thread.id, stable_id) is not None
         ):
             inputs = getattr(state, "session_inputs", None)
-            if inputs is not None:
+            if inputs is not None and request is not None:
                 try:
                     await inputs.deliver_pending(request.app, thread.id)
                 except Exception:
