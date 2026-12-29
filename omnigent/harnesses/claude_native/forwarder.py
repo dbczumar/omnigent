@@ -12,11 +12,11 @@ import os
 import tempfile
 import threading
 import time
-from collections.abc import AsyncIterator, Callable, Collection, Mapping, Sequence
+from collections.abc import AsyncIterator, Callable, Collection, Coroutine, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from stat import S_ISDIR, S_ISREG
-from typing import NotRequired, TypedDict
+from typing import NotRequired, Protocol, TypedDict
 
 import httpx
 
@@ -107,6 +107,7 @@ from omnigent.native.failure_telemetry import (
 )
 from omnigent.native.input_completion import armed, observe
 from omnigent.process_logging import harness_stderr_capture_enabled
+from omnigent.runner.launch_failure import model_unavailable_message
 from omnigent.runner.transports.ws_tunnel.event_delivery import RunnerEventDispatcher
 from omnigent.runtime.tool_output import cap_tool_output
 from omnigent.session_event_batch import (
@@ -210,6 +211,11 @@ _REWIND_RETRY_POLLS = 60
 # Claude Code names a retried request's status only from attempt 3 (or its last),
 # after its own credential refreshes, so a 401/403 there outlived a refresh.
 _REJECTED_API_RETRY_STATUSES = frozenset({401, 403})
+# Seconds a parent turn may go without any hook before its model is re-checked: a
+# gateway that stops serving the model leaves Claude Code waiting with no retry row.
+_SILENT_TURN_MODEL_CHECK_S = 45.0
+#: Wait before re-posting an unserved-model failure the server didn't take.
+_UNSERVED_MODEL_POST_RETRY_S = 15.0
 # Statuses with which a server rejects an ``external_permission_mode_change``
 # whose mode it does not know (a server older than this bridge). Unlike a
 # transport failure, the rejection does not clear on its own.
@@ -1009,6 +1015,56 @@ class DeltaForwardState:
     byte_offset: int = 0
 
 
+class ServedClaudeModels(Protocol):
+    """The parts of a resolved Claude launch config that say which models it serves."""
+
+    @property
+    def env(self) -> dict[str, str]:
+        """The launch env, holding each family alias's pin and the endpoint URL."""
+        ...
+
+    @property
+    def model(self) -> str | None:
+        """The provider's default model id."""
+        ...
+
+    @property
+    def routable_models(self) -> tuple[str, ...]:
+        """Every id the endpoint serves, newest first; empty when not enumerated."""
+        ...
+
+    @property
+    def catalog_stale(self) -> bool:
+        """Discovery failed and the served list is cached."""
+        ...
+
+    @property
+    def catalog_complete(self) -> bool:
+        """Every listing behind ``routable_models`` answered."""
+        ...
+
+
+@dataclass(frozen=True)
+class UnservedModel:
+    """
+    The model a silent turn runs on, which the provider no longer serves.
+
+    :param model: Its person-facing name, e.g. ``"Opus 5.6"``.
+    :param suggestion: A served model to offer instead, e.g. ``"Opus 5.5"``, if any.
+    :param model_id: Its provider id, e.g. ``"claude-opus-5-6"``, for the failure record.
+    """
+
+    model: str
+    suggestion: str | None = None
+    model_id: str | None = None
+
+
+# Re-checks the provider's catalog for the turn's model (the latest one Claude Code
+# reported, or ``None``); returns the unserved model, or ``None`` when it serves or
+# the catalog can't be read.
+UnservedModelCheck = Callable[[str | None], Coroutine[object, object, UnservedModel | None]]
+
+
 @dataclass
 class _ForwardDedupeState:
     """
@@ -1159,6 +1215,14 @@ class _ForwardDedupeState:
     api_retry_interrupted: bool = False
     api_retry_prompt_cursor: int | None = None
     api_retry_observed_hooks: HookForwardState | None = None
+    # When a hook last arrived, the prompt a ``Stop``/``StopFailure`` last settled, and
+    # the prompt whose silence already had its model re-checked (with that check).
+    hook_activity_at: float | None = None
+    prompt_settled_cursor: int | None = None
+    model_check_key: tuple[int, float] | None = None
+    model_check_task: asyncio.Task[UnservedModel | None] | None = None
+    unserved_model_pending: tuple[int, UnservedModel] | None = None
+    unserved_model_post_retry_at: float = 0.0
     # Session already logged as moved off this runner, so the notice is not
     # repeated for every item dropped afterwards.
     session_not_bound_logged_for: str | None = None
@@ -1573,6 +1637,7 @@ async def forward_claude_transcript_to_session(
     skip_user_messages: bool = False,
     start_at_offset: int | None = None,
     event_dispatcher: RunnerEventDispatcher | None = None,
+    unserved_model_check: UnservedModelCheck | None = None,
 ) -> None:
     """
     Tail Claude's JSONL transcript and mirror semantic items into AP.
@@ -1607,6 +1672,9 @@ async def forward_claude_transcript_to_session(
         auth. Required for long-lived remote sessions — Databricks
         OAuth tokens expire after ~1 hour and a static header captured
         at startup would stop authenticating mid-session.
+    :param unserved_model_check: Re-checks whether the provider still serves the
+        model of a turn that has gone silent, e.g. one the runner binds to this
+        launch's catalog. ``None`` skips the check.
     :returns: Never normally returns; cancel the task to stop it.
     """
     state = _read_forward_state(bridge_dir)
@@ -2112,6 +2180,7 @@ async def forward_claude_transcript_to_session(
                             dedupe=dedupe,
                             response_id=state.current_response_id,
                             rate_limit_gate=rate_limit_gate,
+                            unserved_model_check=unserved_model_check,
                         )
             except asyncio.CancelledError:
                 await _cancel_subagent_forward_task(subagent_task)
@@ -2639,6 +2708,20 @@ def _partition_subagent_batches(
     if current:
         batches.append(current)
     return batches
+
+
+def _is_user_interrupt_item(item: ClaudeTranscriptItem) -> bool:
+    """Whether a transcript item is Claude's note that the user interrupted the turn."""
+    if item.item_type != "message" or item.data.get("role") != "user":
+        return False
+    content = item.data.get("content")
+    if isinstance(content, str):
+        return content.startswith(_SUBAGENT_INTERRUPT_PREFIX)
+    return isinstance(content, list) and any(
+        isinstance(block, dict)
+        and str(block.get("text", "")).startswith(_SUBAGENT_INTERRUPT_PREFIX)
+        for block in content
+    )
 
 
 def _leaves_turn_open(item: ClaudeTranscriptItem, *, open_before: bool) -> bool:
@@ -4241,6 +4324,7 @@ async def supervise_forwarder(
     skip_user_messages: bool = False,
     start_at_offset: int | None = None,
     event_dispatcher: RunnerEventDispatcher | None = None,
+    unserved_model_check: UnservedModelCheck | None = None,
 ) -> None:
     """
     Run :func:`forward_claude_transcript_to_session` under a restart supervisor.
@@ -4285,6 +4369,7 @@ async def supervise_forwarder(
     :param auth: Optional httpx Auth that mints a fresh bearer token
         per request, e.g. ``_server_auth(profile)``. Forwarded verbatim
         to :func:`forward_claude_transcript_to_session`.
+    :param unserved_model_check: Forwarded verbatim.
     :returns: Never normally returns; cancel the task to stop it.
     """
     backoff_s = _SUPERVISOR_INITIAL_BACKOFF_S
@@ -4304,6 +4389,7 @@ async def supervise_forwarder(
                 skip_user_messages=skip_user_messages,
                 start_at_offset=start_at_offset,
                 event_dispatcher=event_dispatcher,
+                unserved_model_check=unserved_model_check,
             )
             # The forwarder loop is ``while True`` and is not expected
             # to return normally. Treat any normal return as a crash
@@ -5808,6 +5894,11 @@ async def _forward_available_status_events(
     durable = state
     for record in result.records:
         status = _HOOK_EVENT_TO_STATUS.get(record.event_name or "")
+        dedupe.hook_activity_at = time.monotonic()
+        if record.event_name in {"Stop", "StopFailure"} and not _is_subagent_hook_record(
+            record, parent_claude_session_ids=parent_claude_session_ids
+        ):
+            dedupe.prompt_settled_cursor = dedupe.prompt_submit_cursor
         next_durable = HookForwardState(
             event_cursor=record.event_cursor,
             byte_offset=record.byte_offset,
@@ -7032,6 +7123,9 @@ async def _forward_available_items(
             refused = _read_compaction_state(bridge_dir).pending
             if refused is not None:
                 dedupe.pending_compaction_dismiss_seq = refused.seq
+        if _is_user_interrupt_item(item):
+            # Claude fires no Stop on an interrupt, so the prompt ends here.
+            dedupe.prompt_settled_cursor = dedupe.prompt_submit_cursor
         if skip_user_messages and item.item_type == "message" and item.data.get("role") == "user":
             seen_source_ids.append(item.source_id)
             seen.add(item.source_id)
@@ -8020,6 +8114,7 @@ async def _forward_pane_signals(
     dedupe: _ForwardDedupeState,
     response_id: str | None = None,
     rate_limit_gate: RateLimitGate | None = None,
+    unserved_model_check: UnservedModelCheck | None = None,
 ) -> None:
     """
     Share one throttled Claude pane capture across the pane-signal relays.
@@ -8039,6 +8134,7 @@ async def _forward_pane_signals(
     :param response_id: Active turn's response id, or ``None`` when unknown.
     :param rate_limit_gate: The session's shared rate-limit gate, passed to the
         permission-mode relay.
+    :param unserved_model_check: Re-checks a silent turn's model, or ``None``.
     """
     now = time.monotonic()
     if now < dedupe.pane_next_read:
@@ -8067,6 +8163,189 @@ async def _forward_pane_signals(
             observed_hooks=observed_hooks,
             response_id=response_id,
             dedupe=dedupe,
+        )
+    if unserved_model_check is not None:
+        await _stop_turn_on_unserved_model(
+            client,
+            session_id=session_id,
+            bridge_dir=bridge_dir,
+            dedupe=dedupe,
+            response_id=response_id,
+            unserved_model_check=unserved_model_check,
+        )
+
+
+def _turn_is_silent(dedupe: _ForwardDedupeState, cursor: int | None) -> bool:
+    """Whether *cursor*'s prompt is unsettled and has gone the check window without a hook."""
+    return (
+        cursor is not None
+        and cursor == dedupe.prompt_submit_cursor
+        and cursor != dedupe.prompt_settled_cursor
+        and dedupe.hook_activity_at is not None
+        and time.monotonic() - dedupe.hook_activity_at >= _SILENT_TURN_MODEL_CHECK_S
+    )
+
+
+async def _stop_turn_on_unserved_model(
+    client: httpx.AsyncClient,
+    *,
+    session_id: str,
+    bridge_dir: Path,
+    dedupe: _ForwardDedupeState,
+    response_id: str | None,
+    unserved_model_check: UnservedModelCheck,
+) -> None:
+    """
+    Fail and interrupt a silent turn whose model the provider has stopped serving.
+
+    Claude Code waits on such a model without a reply or a retry row. Once a prompt
+    has gone :data:`_SILENT_TURN_MODEL_CHECK_S` without a hook, its model is checked
+    in the background so the forwarder keeps polling; a later silence after fresh
+    hook activity checks again. The turn fails only if it is still that prompt's and
+    still silent when the check answers.
+
+    :param client: Omnigent HTTP client.
+    :param session_id: Omnigent session/conversation id.
+    :param bridge_dir: Native Claude bridge directory.
+    :param dedupe: Shared per-session dedupe state; mutated in place.
+    :param response_id: Active turn's response id, or ``None`` when unknown.
+    :param unserved_model_check: Re-checks the turn's model against the provider.
+    """
+    cursor = dedupe.prompt_submit_cursor
+    pending = dedupe.unserved_model_pending
+    if pending is not None:
+        if not _turn_is_silent(dedupe, pending[0]):
+            dedupe.unserved_model_pending = None
+        elif time.monotonic() >= dedupe.unserved_model_post_retry_at:
+            await _fail_turn_on_unserved_model(
+                client,
+                session_id=session_id,
+                bridge_dir=bridge_dir,
+                dedupe=dedupe,
+                response_id=response_id,
+            )
+        return
+    task = dedupe.model_check_task
+    if task is None:
+        if not _turn_is_silent(dedupe, cursor):
+            return
+        assert cursor is not None and dedupe.hook_activity_at is not None
+        key = (cursor, dedupe.hook_activity_at)
+        if key == dedupe.model_check_key:
+            return
+        dedupe.model_check_key = key
+        task = asyncio.create_task(
+            unserved_model_check(dedupe.observed_model),
+            name=f"claude-model-check-{session_id}",
+        )
+        # A rotated or forked session drops this state, so the task may go unread.
+        task.add_done_callback(lambda done: done.cancelled() or done.exception())
+        dedupe.model_check_task = task
+        return
+    if not task.done():
+        return
+    dedupe.model_check_task = None
+    if task.cancelled():
+        return
+    try:
+        unserved = task.result()
+    except Exception:
+        _logger.warning(
+            "Claude silent-turn model check failed; session=%s",
+            session_id,
+            exc_info=True,
+            extra={"session_id": session_id},
+        )
+        return
+    checked = dedupe.model_check_key
+    if (
+        unserved is None
+        or checked is None
+        or checked != (cursor, dedupe.hook_activity_at)
+        or not _turn_is_silent(dedupe, cursor)
+    ):
+        return
+    dedupe.unserved_model_pending = (checked[0], unserved)
+    await _fail_turn_on_unserved_model(
+        client,
+        session_id=session_id,
+        bridge_dir=bridge_dir,
+        dedupe=dedupe,
+        response_id=response_id,
+    )
+
+
+async def _fail_turn_on_unserved_model(
+    client: httpx.AsyncClient,
+    *,
+    session_id: str,
+    bridge_dir: Path,
+    dedupe: _ForwardDedupeState,
+    response_id: str | None,
+) -> None:
+    """
+    Post the pending unserved-model failure, then interrupt Claude's turn.
+
+    A failed post keeps the verdict and retries the post alone after
+    :data:`_UNSERVED_MODEL_POST_RETRY_S`; a request the server refuses outright is
+    dropped, leaving the turn to the user.
+
+    :param client: Omnigent HTTP client.
+    :param session_id: Omnigent session/conversation id.
+    :param bridge_dir: Native Claude bridge directory.
+    :param dedupe: Shared per-session dedupe state holding the pending verdict.
+    :param response_id: Active turn's response id, or ``None`` when unknown.
+    """
+    assert dedupe.unserved_model_pending is not None
+    cursor, unserved = dedupe.unserved_model_pending
+    detail = model_unavailable_message(unserved.model, unserved.suggestion)
+    try:
+        await post_external_session_status(
+            client,
+            session_id=session_id,
+            status="failed",
+            response_id=response_id,
+            failure_detail=detail,
+            failure_context={
+                "failure_id": native_failure_id(
+                    "claude_unserved_model", session_id, cursor, response_id
+                ),
+                "failure_source": "claude_unserved_model",
+                "native_harness": "claude-native",
+                "detail_source": "model_catalog",
+                "failure_decision": "session_failed",
+                "native_error_message": detail,
+                **({"native_model": unserved.model_id} if unserved.model_id else {}),
+                "runner_version": VERSION,
+            },
+        )
+    except httpx.HTTPError as exc:
+        status = exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else None
+        refused = status is not None and 400 <= status < 500 and status not in {408, 429}
+        _logger.warning(
+            "Failed to report Claude's unserved model; session=%s status=%s",
+            session_id,
+            status,
+            exc_info=True,
+            extra={"session_id": session_id},
+        )
+        if refused:
+            dedupe.unserved_model_pending = None
+            dedupe.prompt_settled_cursor = cursor
+        else:
+            dedupe.unserved_model_post_retry_at = time.monotonic() + _UNSERVED_MODEL_POST_RETRY_S
+        return
+    dedupe.unserved_model_pending = None
+    # Settled before the Escape so the interrupt's idle can't race the failure.
+    dedupe.prompt_settled_cursor = cursor
+    try:
+        await asyncio.to_thread(inject_interrupt, bridge_dir, timeout_s=1.0)
+    except RuntimeError:
+        _logger.warning(
+            "Failed to interrupt Claude's turn on an unserved model; session=%s",
+            session_id,
+            exc_info=True,
+            extra={"session_id": session_id},
         )
 
 
@@ -8153,6 +8432,9 @@ async def _stop_rejected_api_retry(
             )
             return
         dedupe.api_retry_reported = True
+        # This turn has failed, so the silent-turn check leaves it alone.
+        if dedupe.api_retry_prompt_cursor == dedupe.prompt_submit_cursor:
+            dedupe.prompt_settled_cursor = dedupe.prompt_submit_cursor
     try:
         dedupe.api_retry_interrupted = await asyncio.to_thread(
             _interrupt_api_retry_if_current,

@@ -689,6 +689,20 @@ def budget_exhausted_message(model: str | None, fallback_model: str | None) -> s
     return f"{subject} is used up. Pick another model to keep going."
 
 
+def model_unavailable_message(model: str, suggestion: str | None) -> str:
+    """The one line a chat shows when its model stopped being served mid-session.
+
+    :param model: The model's name, e.g. ``"Opus 5.6"``.
+    :param suggestion: A served model to offer, e.g. ``"Opus 5.5"``, if any.
+    """
+    if suggestion:
+        return (
+            f"{model} isn't available right now. Pick another model, such as "
+            f"{suggestion}, to keep going."
+        )
+    return f"{model} isn't available right now. Pick another model to keep going."
+
+
 def diagnose_client_update_required(message: str) -> FailureDiagnosis | None:
     """Explain Claude Code's refusal of a model its installed version predates.
 
