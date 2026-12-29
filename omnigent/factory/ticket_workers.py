@@ -802,6 +802,24 @@ class TicketWorkers:
             if not lock.locked() and self._coordinator_locks.get(key) is lock:
                 del self._coordinator_locks[key]
 
+    async def start_role(self, project: Project, identity_id: str) -> str | None:
+        """Start a board role's session, or resume its current one, as a role's session starts.
+
+        Goes through the identity start under the project owner's authority, so the host,
+        model and permissions are the role's own. A resumable session is joined rather than
+        replaced, and the caller's brief is what brings a disconnected runner back.
+        """
+        from omnigent.factory.access import FactoryCaller
+        from omnigent.factory.identity_sessions import start_identity_session
+        from omnigent.server.auth import LEVEL_MANAGE
+
+        request = _background_request(self._app)
+        caller = FactoryCaller(project.user_id, project, LEVEL_MANAGE)
+        started = await start_identity_session(
+            request, self._factory, caller, identity_id, trigger="board_watch"
+        )
+        return started.get("session_id")
+
     async def _start(
         self, project: Project, ticket: Ticket, role_id: str, *, review: bool = False
     ) -> str | None:
