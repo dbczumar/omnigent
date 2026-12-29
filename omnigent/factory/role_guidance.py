@@ -113,6 +113,10 @@ a question.
 - `omnigent_factory__ticket_update` changes the stage, description and labels, and can add
   the comment that explains the change in the same call. `add_labels` replaces any label
   with the same key, and `remove_labels` removes labels by key, so the others stay.
+- A `waiting` label names what the ticket waits on, and is refused otherwise: an ISO time
+  with a timezone (optionally followed by a note), `question` or `budget`, or `on T-12` for
+  another ticket in this project. The wait ends by itself when its time passes or that ticket
+  is done.
 - Start each comment with the outcome or the current blocker. Don't post heartbeats or a
   log of your tool calls.
 - Attach screenshots and evidence with `sys_files_upload`, passing `factory_project_id`

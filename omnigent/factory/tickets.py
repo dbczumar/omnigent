@@ -106,6 +106,7 @@ from omnigent.factory.signoffs import (
     label_values,
     pending_sign_offs,
 )
+from omnigent.factory.stall import WAITING_LABEL, check_wait_value, wait_ticket_number
 from omnigent.factory.stages import (
     CANCELLED,
     DONE,
@@ -285,8 +286,31 @@ def _label(label: Mapping[str, Any]) -> dict[str, str]:
     return {"key": key.strip(), "value": value}
 
 
+def _wait_value(factory: FactoryRuntime, project: Project, value: str, own_id: str | None) -> str:
+    """A ``waiting`` value in its stored form, refused unless it names a wait a watch can end."""
+    try:
+        stored = check_wait_value(value)
+    except ValueError as exc:
+        raise _invalid(str(exc)) from exc
+    number = wait_ticket_number(stored)
+    if number is None:
+        return stored
+    found = factory.tickets.get_ticket_by_number(project.id, number)
+    if found is None:
+        raise _invalid(
+            f"T-{number} isn't a ticket in this project, so there is nothing to wait on"
+        )
+    if own_id is not None and found.id == own_id:
+        raise _invalid("A ticket can't wait on itself")
+    return stored
+
+
 def _labels(
-    factory: FactoryRuntime, project: Project, labels: Sequence[Mapping[str, Any]]
+    factory: FactoryRuntime,
+    project: Project,
+    labels: Sequence[Mapping[str, Any]],
+    *,
+    ticket_id: str | None = None,
 ) -> list[dict[str, str]]:
     """*labels* checked, with an assignee in its stored form."""
     checked = [_label(label) for label in labels]
@@ -294,6 +318,9 @@ def _labels(
         raise _invalid("Label keys must be unique")
     if len(checked) > LABELS_MAX:
         raise _invalid(f"A ticket can have at most {LABELS_MAX} labels")
+    for label in checked:
+        if label["key"] == WAITING_LABEL:
+            label["value"] = _wait_value(factory, project, label["value"], ticket_id)
     factory.validate_ticket_labels(project, checked)
     if any(label["key"] == ASSIGNEE_LABEL for label in checked):
         roles = project_roles(factory.identities, project)
@@ -1297,7 +1324,7 @@ def update_ticket(
     )
     if escalation.applies(caller.project):
         escalation.check_edit(factory, caller, add_labels, {key.strip() for key in remove_labels})
-    validated_labels = _labels(factory, caller.project, add_labels)
+    validated_labels = _labels(factory, caller.project, add_labels, ticket_id=ticket_key)
     added = _scanned_labels(caller, validated_labels, found)
     removed = {key.strip() for key in remove_labels}
     if removed & {label["key"] for label in added}:

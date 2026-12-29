@@ -69,6 +69,12 @@ def scan_board(db_uri: str, monkeypatch: pytest.MonkeyPatch) -> Iterator[tuple[_
         board.factory.close()
 
 
+@pytest.fixture
+def legacy_waits(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Store free-text waits as they were before the wait validator, which now refuses them."""
+    monkeypatch.setattr(tickets, "check_wait_value", lambda value: value)
+
+
 def _worker(
     board: _Board, clock: FakeClock, election: bool = True, deliver=None, **hooks
 ) -> FactoryNotifications:
@@ -224,6 +230,7 @@ async def test_due_wait_reaches_its_setter_once_across_scanner_restarts(scan_boa
         "empty",
     ],
 )
+@pytest.mark.usefixtures("legacy_waits")
 async def test_wait_generations_revalidate_labels_and_choose_one_recipient(
     scan_board, case, caplog
 ):
@@ -713,25 +720,24 @@ async def test_a_board_scan_after_a_pass_that_spent_its_budget_still_reminds_the
     ("wait", "silent_hours", "expected"),
     [
         ("untimed", 25, "stalled"),
-        ("untimed", 23, "quiet"),
+        ("untimed", 0.4, "quiet"),
         ("timed", 25, "due"),
         ("needs-human", 25, "quiet"),
         ("person", 25, "quiet"),
     ],
     ids=["untimed-25h", "untimed-23h", "timed-due", "needs-human-25h", "person-25h"],
 )
-async def test_untimed_wait_stalls_only_after_a_day_of_silence(
-    scan_board, wait, silent_hours, expected
-):
-    # An untimed wait in a working stage stays quiet for a day, then the stall path reminds the
-    # role. A timed wait still reaches its setter when due, and never as a stall. needs-human
-    # and a person's ticket never take the untimed path.
+async def test_untimed_wait_is_judged_like_an_idle_card(scan_board, wait, silent_hours, expected):
+    # An untimed wait in a working stage is judged like an idle card: quiet within the stage's
+    # stall time, then the stall path reminds the role. A timed wait still reaches its setter
+    # when due, and never as a stall. needs-human and a person's ticket never take the
+    # untimed path.
     board, clock = scan_board
     project = board.project()
     role = board.role(project, "Engineer")
     person = wait == "person"
     ticket = _ticket(board, project, None if person else role, stage_id="in_progress")
-    value = "tomorrow Check the schema"
+    value = "budget"
     if wait == "timed":
         value = datetime.fromtimestamp(clock() + 3600, UTC).isoformat() + " Check the schema"
     if person:
@@ -773,6 +779,29 @@ async def test_untimed_wait_stalls_only_after_a_day_of_silence(
 
 
 @pytest.mark.asyncio
+async def test_an_untimed_wait_first_reminds_when_the_stage_stall_time_passes(scan_board):
+    # The stage's stall time, not a day, is the first reminder's delay for a wait no time can end.
+    board, clock = scan_board
+    project = board.project()
+    role = board.role(project, "Engineer")
+    ticket = _ticket(board, project, role, stage_id="in_progress")
+    tickets.update_ticket(
+        board.factory,
+        board.agent(project, role.active_session_id),
+        ticket["id"],
+        add_labels=[{"key": "waiting", "value": "budget"}],
+    )
+    clock.now += 1799
+    await board.worker._board_scan.maybe_scan(leased=False)
+    assert _reminders(board, project, ticket) == []
+    clock.now += 61
+    await board.worker._board_scan.maybe_scan(leased=False)
+    [reminder] = _reminders(board, project, ticket)
+    assert "has stalled" in reminder.payload["text"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("legacy_waits")
 async def test_prose_wait_relabels_remind_until_the_linked_work_starts(scan_board):
     """Model the Lead's hand-off by relabelling its queue, then moving to Building."""
     board, clock = scan_board
@@ -836,17 +865,19 @@ async def test_prose_wait_relabels_remind_until_the_linked_work_starts(scan_boar
         board.comment(
             project, ticket["id"], "Running the first import check", by=role.active_session_id
         )
+        # The legacy wait is still stored, so once the work is under way it is judged like an
+        # idle card: each stretch of silence past the stage's stall time reminds the role again.
         for _ in range(2):
             clock.now += 1801
             await board.worker._run_owned_pass()
-        assert len(_reminders(board, project, ticket)) == 2
-        assert len(_turns_to(board, role.active_session_id, "stalled")) == 2
+        assert len(_reminders(board, project, ticket)) == 4
         assert all(_reminders(board, project, control) == [] for control in controls)
     finally:
         await inputs.shutdown()
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("legacy_waits")
 async def test_prose_wait_generation_dedupes_across_scans_activity_and_restart(scan_board):
     """Unchanged queue labels keep one reminder even when other activity arrives."""
     board, clock = scan_board
@@ -877,6 +908,7 @@ async def test_prose_wait_generation_dedupes_across_scans_activity_and_restart(s
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("legacy_waits")
 async def test_prose_wait_without_an_earlier_label_snapshot_reminds_once(scan_board, caplog):
     """Truncated label history keeps a bounded clock and durable dedupe without warnings."""
     board, clock = scan_board
@@ -1726,7 +1758,7 @@ async def test_untriaged_exclusions_remain_quiet(scan_board, reason, caplog):
     if reason in ("assignee", "waiting", "needs-human"):
         key, value = {
             "assignee": ("assignee", role.name),
-            "waiting": ("waiting", "later"),
+            "waiting": ("waiting", datetime.fromtimestamp(clock() + 86_400, UTC).isoformat()),
             "needs-human": ("needs-human", "question"),
         }[reason]
         tickets.update_ticket(

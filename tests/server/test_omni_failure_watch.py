@@ -10,6 +10,7 @@ from __future__ import annotations
 import time
 import uuid
 from dataclasses import replace
+from datetime import UTC, datetime
 from typing import Any
 from unittest.mock import patch
 
@@ -26,7 +27,7 @@ from omnigent.factory.identity_store import (
 from omnigent.factory.priority import PRIORITY_NONE, PRIORITY_URGENT
 from omnigent.factory.project_settings import factory_settings
 from omnigent.factory.stages import project_stages
-from omnigent.factory.stall import HANDED_OFF_LABEL
+from omnigent.factory.stall import HANDED_OFF_LABEL, WAITING_LABEL
 from omnigent.factory.ticket_store import (
     EventActor,
     SqlAlchemyProjectTicketStore,
@@ -1971,3 +1972,91 @@ def test_an_echo_bucket_keeps_its_newest_entries_within_one_label() -> None:
     assert find_echo(value, "saved-4") == f"{4:032x}"
     assert find_echo(value, "saved-3") is None
     assert record_echo(value, "saved-10", "not-an-item-id") is None
+
+
+@pytest.mark.asyncio
+async def test_a_waiting_ticket_is_not_restarted_for_silence_and_restarts_once_its_wait_ends(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client = client_for("factory")
+    factory = client._transport.app.state.factory
+    project_id = _agent_project(db_uri)
+    activated = await client.post(f"/v1/omni-agents/{project_id}/activate", headers=HEADERS)
+    assert activated.status_code == 200, activated.text
+
+    conversations = SqlAlchemyConversationStore(db_uri)
+    builder = SqlAlchemyProjectIdentityStore(db_uri).create_identity(
+        project_id, actor_user_id=ALICE, name="Builder", agent_id=IDENTITY_AGENT_ID
+    )
+    project = SqlAlchemyProjectStore(db_uri).get(project_id, user_id=ALICE)
+    assert project is not None
+    roles = project_roles(factory.identities, project)
+    assert roles.router is not None
+    lead_session = _role_session(db_uri, project_id, roles.router)
+    building = project_stages(factory_settings(project.config)).stages[1]
+    tickets = SqlAlchemyProjectTicketStore(db_uri)
+    now = time.time()
+    # A timed wait ends by itself, so the test can end it by moving the clock past its time.
+    until = datetime.fromtimestamp(now + 6 * 3600, UTC)
+    waiting = tickets.create_ticket(
+        project_id,
+        title="Wait for the signing window",
+        description="",
+        actor=EventActor(user_id=ALICE),
+        stage_id=building.id,
+        labels=[
+            {"key": "assignee", "value": identity_assignee(builder.id)},
+            {"key": WAITING_LABEL, "value": f"{until.isoformat()} Signing window"},
+        ],
+    )
+    worker = _ticket_worker(db_uri, project_id, waiting.id, builder.id)
+    # The same silence on work that isn't waiting is a stall, so it is restarted.
+    unwaited = tickets.create_ticket(
+        project_id,
+        title="Renew the build cache",
+        description="",
+        actor=EventActor(user_id=ALICE),
+        stage_id=building.id,
+        labels=[{"key": "assignee", "value": identity_assignee(builder.id)}],
+    )
+    unwaited_worker = _ticket_worker(db_uri, project_id, unwaited.id, builder.id)
+
+    clock = [now]
+    delivery = _RecordingDelivery()
+    watch = FailureWatch(factory, conversations, delivery, clock=lambda: clock[0])
+
+    # Silent for hours while waiting: the watch asks for no restart.
+    clock[0] += 3 * 3600
+    await watch.check_once()
+    assert all(worker not in request.text for _, request in delivery.sent)
+    assert any(unwaited_worker in request.text for _, request in delivery.sent)
+    assert _watch_events(tickets, project_id, waiting.id) == []
+
+    # Its worker dies during the wait: it is recorded, not restarted.
+    conversations.set_labels(worker, {LATEST_ACTIVITY_ERROR_LABEL_KEY: "error"})
+    await watch.check_once()
+    assert all(worker not in request.text for _, request in delivery.sent)
+    [down] = _watch_events(tickets, project_id, waiting.id)
+    assert down.payload[MARKER_KEY]["kind"] == "waiting-down"
+    assert "It restarts once the wait ends." in down.payload["text"]
+
+    # The wait ends (its time passes): the wait clears, and the worker is restarted then.
+    sent_before = len(delivery.sent)
+    clock[0] = until.timestamp() + 1
+    await watch.check_once()
+    stored = tickets.get_ticket(project_id, waiting.id)
+    assert stored is not None
+    assert WAITING_LABEL not in [label["key"] for label in stored.labels]
+    # The unwaited ticket's stall may be retried in the same pass, so pick out this worker's ask.
+    asks = [
+        (target, request)
+        for target, request in delivery.sent[sent_before:]
+        if worker in request.text
+    ]
+    assert [target for target, _ in asks] == [lead_session]
+    kinds = [
+        event.payload[MARKER_KEY]["kind"]
+        for event in _watch_events(tickets, project_id, waiting.id)
+    ]
+    assert kinds == ["waiting-down", "restart"]

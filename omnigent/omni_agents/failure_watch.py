@@ -19,6 +19,11 @@ worker is the coordinator itself, the request goes to that session, which resume
 If the worker still isn't healthy after the last try, the ticket gets a ``stuck`` label
 and ``needs-human``, once.
 
+A waiting ticket (a ``waiting`` or ``needs-human`` label) is never restarted for silence.
+Its wait ends on its own first: a timed wait when its time passes, or the ticket it waits
+on when that is done. A worker found dead during the wait is recorded and restarted once
+the wait ends. The ``needs-human`` wait only ends when a person clears it.
+
 Each restart, recovery or flag is one activity event whose payload carries a marker,
 and the attempt count is read back from those markers. That keeps the state on the
 ticket, where every replica and the person reading the log see the same thing.
@@ -44,7 +49,7 @@ from omnigent.factory.assignees import Roles, project_roles
 from omnigent.factory.background import OwnedProjects, background_scope, project_owner_scope
 from omnigent.factory.instructions import WRAPPER_TAGS, defuse_tags, fenced_data
 from omnigent.factory.runtime import FactoryRuntime
-from omnigent.factory.stages import project_stages
+from omnigent.factory.stages import Stages, project_stages
 from omnigent.factory.stall import (
     HANDED_OFF_LABEL,
     NEEDS_HUMAN_LABEL,
@@ -60,6 +65,7 @@ from omnigent.factory.ticket_workers import (
     ticket_worker_id,
     ticket_workers_on,
 )
+from omnigent.factory.waits import clear_wait_if_ended
 from omnigent.mcp_selection import FACTORY_MCP_SERVICE
 from omnigent.omni_agents import agent_block
 from omnigent.omni_agents import budget as omni_budget
@@ -483,7 +489,8 @@ class FailureWatch:
             ):
                 return
             settings = await asyncio.to_thread(factory_settings, project.config)
-            board = project_stages(settings).stages
+            stages = project_stages(settings)
+            board = stages.stages
             rules = stall_rules(project.config, board)
             in_flight = [stage.id for stage in board[1:] if not stage.is_complete]
             if not rules.enabled or not in_flight:
@@ -495,14 +502,15 @@ class FailureWatch:
                     self._factory.tickets.scan_ticket_page, project.id, in_flight, after=after
                 )
                 for ticket in page.items:
+                    # A wait that has ended is cleared here, so its worker is checked as usual.
+                    if has_label(ticket, WAITING_LABEL):
+                        ticket = await self._end_wait(project, stages, ticket)
                     role = assignee_role(ticket.labels)
                     if (
                         not role
                         or role in roles.retired
                         or role not in roles.names
                         or has_label(ticket, STUCK_LABEL)
-                        or has_label(ticket, NEEDS_HUMAN_LABEL)
-                        or has_label(ticket, WAITING_LABEL)
                     ):
                         continue
                     # A stage that opted out of stall reminders opts out of stall restarts.
@@ -518,6 +526,21 @@ class FailureWatch:
                 after = page.next_cursor
                 if after is None:
                     break
+
+    async def _end_wait(self, project: Project, stages: Stages, ticket: Ticket) -> Ticket:
+        """*ticket* with its wait cleared when the wait is over, else as it was.
+
+        The notification path ends most waits as their ticket finishes; this pass covers a
+        wait whose time passed or whose ticket finished while no push ran.
+        """
+        try:
+            written = await asyncio.to_thread(
+                clear_wait_if_ended, self._factory, project, ticket, stages, self._clock()
+            )
+        except Exception:
+            _logger.warning("Failure watch skipped a wait", exc_info=True)
+            return ticket
+        return written[0] if written is not None else ticket
 
     async def _hand_offs(self, workspace: int, project: Project) -> None:
         """Flag the tasks this agent's chat recorded that nobody has started.
@@ -1264,10 +1287,26 @@ class FailureWatch:
         last_progress = progress.created_at if progress is not None else ticket.created_at
         worker = await self._worker(project, ticket, role, roles)
         now = self._clock()
+        # A waiting ticket's worker has no progress to make, so silence isn't a stall.
+        waiting = _waits_on_someone(ticket)
         found = assess_worker(
-            worker, now=now, last_progress=last_progress, stall_seconds=stall_seconds
+            worker,
+            now=now,
+            last_progress=last_progress,
+            stall_seconds=math.inf if waiting else stall_seconds,
         )
         actor = EventActor(user_id=project.user_id, agent_id=FAILURE_WATCH_AGENT_ID)
+        if waiting and found.health == "dead":
+            # Restarting waits for the wait to end, so the worker is started at the right time.
+            await self._record(
+                ticket,
+                cycle,
+                f"waiting-down:{worker.id if worker is not None else 'none'}:{last_progress}",
+                f"The worker is down: {found.reason}. It restarts once the wait ends.",
+                actor,
+                session_id=worker.id if worker is not None else None,
+            )
+            return
         if found.health == "ok":
             # Running again isn't enough: a stalled worker can run and still do nothing.
             if (
@@ -1398,7 +1437,18 @@ class FailureWatch:
                 f"{_restart_limit(ticket)}; after that the task is flagged Stuck for a person."
             )
         else:
-            _logger.warning("Failure watch found no coordinator for %s", project.id)
+            # Nobody is left to restart it, so a person is asked rather than it staying down.
+            await self._flag_stuck(
+                project,
+                ticket,
+                EventActor(user_id=project.user_id, agent_id=FAILURE_WATCH_AGENT_ID),
+                reason="its worker can't be restarted: no coordinator is open",
+                question=(
+                    f"The worker on {reference} is down and no coordinator is open to restart "
+                    "it. Start it, then remove the stuck label."
+                ),
+                marker={"kind": "stuck", "cycle": cycle.key, "tries": cycle.tries},
+            )
             return
         try:
             await self._delivery.deliver(
