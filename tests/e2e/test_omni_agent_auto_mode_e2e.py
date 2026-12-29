@@ -122,11 +122,15 @@ async def test_an_agent_chat_keeps_auto_when_its_model_refuses_auto_at_startup(
     )
     assert created.status_code == 200, created.text
     project_id = created.json()["project_id"]
-    listed = await client.get("/v1/sessions", params={"project": "Builder C"}, headers=HEADERS)
+    listed = await client.get(
+        "/v1/sessions", params={"project": "Builder C", "visibility": "all"}, headers=HEADERS
+    )
     assert listed.status_code == 200, listed.text
     before = {row["id"] for row in listed.json()["data"]}
     assert await _chat(client, db_uri, project_id) == AUTO
-    listed = await client.get("/v1/sessions", params={"project": "Builder C"}, headers=HEADERS)
+    listed = await client.get(
+        "/v1/sessions", params={"project": "Builder C", "visibility": "all"}, headers=HEADERS
+    )
     (session_id,) = {row["id"] for row in listed.json()["data"]} - before
 
     assert await _report_mode(client, session_id, "default", initial=True) == AUTO

@@ -186,7 +186,6 @@ function AgentTaskCommentLine({
   const ticket = useQuery({
     ...factoryTicketQuery(client, boardId, ticketId),
     staleTime: 30_000,
-    retry: false,
   });
   const number = ticket.data?.number ?? null;
   const who = author === viewer ? "You" : personName(author);

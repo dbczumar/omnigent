@@ -3124,6 +3124,7 @@ async def _persist_external_model_change(
     return True
 
 
+# custom-lint: disable-next=workspace-scoped-cache -- holds task objects, not workspace data
 _detached_auto_restores: set[asyncio.Task[None]] = set()
 
 
@@ -3941,7 +3942,7 @@ async def _persist_approval_card_permission_mode(
             permission_store=permission_store,
             conversation_store=conversation_store,
         )
-    except Exception:
+    except Exception:  # noqa: BLE001
         # The live switch still applies; only its survival across a relaunch is lost.
         _logger.exception("Could not store the card's permission mode for %s", session_id)
 
