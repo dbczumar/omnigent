@@ -484,9 +484,9 @@ class FailureWatch:
             notice=(
                 f"{watch_notice_header('Hand-off not started', waited)}\n"
                 f"{agent} hasn't started {reference} {_minutes(waited)} min after this chat "
-                "handed it over, so it's flagged Stuck.\n\n{details}\n\nTell the person now, "
-                f"in a line or two, and ask whether to send it to {agent} again or have you do "
-                "it instead."
+                "handed it over, so it's flagged Stuck.\n\n{details}\n\nThe chat already shows "
+                f"the person that {reference} is stuck and why, so don't say it again: ask "
+                f"them in one line whether to send it to {agent} again or have you do it."
             ),
             seed="omni-hand-off-stalled",
         )
@@ -752,6 +752,10 @@ class FailureWatch:
         chat = label_value(ticket, HAND_OFF_CHAT_LABEL)
         if started or chat is None:
             return
+        # The chat's stuck line states the stall; the note below only prompts the agent.
+        from omnigent.omni_agents.task_outcomes import post_stuck
+
+        await asyncio.to_thread(post_stuck, self._factory, project, ticket.id)
         title = defuse_tags(ticket.title or "Untitled", WRAPPER_TAGS)
         text = notice.replace("{details}", fenced_data("HANDED_OFF_TASK", "Task title", title))
         stable = f"{seed}:{ticket.id}:{written[1][-1].position}"

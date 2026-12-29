@@ -5094,7 +5094,7 @@ function NewChatLandingContent({
     const modelChoice = [...MODEL_CHOICE_KEYS].some((key) => patch[key] !== undefined);
     // The first pick saves the model and effort on screen with it, so picking only an effort
     // keeps the strongest default the chat showed rather than an older saved model.
-    const onScreen =
+    const onScreen: HarnessOptions =
       modelChoice && harness === selectedNativeHarness && !modelChosenBefore(harness)
         ? { model: pickedModel, effort: pickedEffort }
         : {};
