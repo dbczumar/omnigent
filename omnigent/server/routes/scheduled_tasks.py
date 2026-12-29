@@ -61,6 +61,7 @@ from omnigent.factory.managed_tasks import (
 )
 from omnigent.inner._subprocess_lifecycle import await_cleanup_task, await_joined
 from omnigent.native.permission_modes import APPROVAL_SKIPPING_PERMISSION_MODES
+from omnigent.omni_agents import automations as omni_agent_automations
 from omnigent.runtime import pending_elicitations
 from omnigent.server.agent_session_scope import (
     AUTOMATION_SOURCE_LABEL_KEYS,
@@ -324,6 +325,11 @@ _TRIGGER_WITH_RRULE_MSG = (
 )
 
 
+_AGENT_WITH_PROJECT_MSG = (
+    "An automation that targets an agent runs on the agent's project; omit project_id"
+)
+
+
 class CreateScheduledTaskRequest(BaseModel):
     """Body for ``POST /v1/scheduled-tasks``."""
 
@@ -377,6 +383,8 @@ class CreateScheduledTaskRequest(BaseModel):
     execution_target: str = "connected_host"
     # One of the caller's projects to file fired sessions into.
     project_id: str | None = None
+    # An Omni Agent to run each match as; its id is its admin project's id.
+    omni_agent_id: str | None = Field(default=None, min_length=1)
     # A session the caller owns. Create copies it, and every run starts a new
     # session from that copy; responses carry the copy's id here.
     source_session_id: str | None = Field(default=None, min_length=1)
@@ -426,6 +434,10 @@ class CreateScheduledTaskRequest(BaseModel):
         _validate_worktree_target(
             self.base_branch, self.execution_target, self.host_id, self.workspace
         )
+        if self.omni_agent_id is not None:
+            if self.project_id not in (None, self.omni_agent_id):
+                raise ValueError(_AGENT_WITH_PROJECT_MSG)
+            self.project_id = self.omni_agent_id
         return self
 
 
@@ -475,6 +487,8 @@ class UpdateScheduledTaskRequest(BaseModel):
     execution_target: str | None = Field(default=None, min_length=1)
     state: str | None = None
     project_id: str | None = None  # null unfiles future runs
+    # An Omni Agent to run as from now on; null stops targeting one.
+    omni_agent_id: str | None = None
     # Runs this saved workflow from now on; the server writes the prompt. Null stops
     # running it and needs a new ``prompt``.
     workflow_id: str | None = Field(default=None, min_length=1)
@@ -498,6 +512,11 @@ class UpdateScheduledTaskRequest(BaseModel):
             raise ValueError("agent_id cannot be null")
         if self.prompt is not None and reserves_event_trigger_header(self.prompt):
             raise ValueError(_RESERVED_PROMPT_MSG)
+        if "omni_agent_id" in self.model_fields_set:
+            if "project_id" in self.model_fields_set and self.project_id != self.omni_agent_id:
+                raise ValueError(_AGENT_WITH_PROJECT_MSG)
+            self.project_id = self.omni_agent_id
+            self.model_fields_set.add("project_id")
         return self
 
 
@@ -1305,8 +1324,14 @@ def create_scheduled_tasks_router(
         *,
         assigned: bool = True,
         loaded: Project | None = None,
+        request: Request | None = None,
+        action: str = "create",
     ) -> Project | None:
-        """Authorize an assigned project. A deleted stored project leaves the run unfiled."""
+        """Authorize an assigned project. A deleted stored project leaves the run unfiled.
+
+        With *request*, an Omni Agent's project is authorized for the agent's
+        Managers only, including a shared agent another user owns.
+        """
         if project_id is None:
             return None
         if project_store is None:
@@ -1321,12 +1346,117 @@ def create_scheduled_tasks_router(
             and loaded.user_id == _project_owner(owner)
         ):
             return loaded
-        project = await asyncio.to_thread(
-            project_store.get, project_id, user_id=_project_owner(owner)
-        )
+        factory = getattr(request.app.state, "factory", None) if request is not None else None
+        if (
+            request is not None
+            and assigned
+            and factory is not None
+            and factory.enabled_for(_project_owner(owner))
+        ):
+            # One unscoped read finds the caller's own project or an agent shared with them.
+            project = await asyncio.to_thread(factory.project, project_id, refresh_gate=False)
+            if project is not None and omni_agent_automations.agent_block(project) is not None:
+                omni_agent_automations.require_agent_manager(
+                    factory, project, _project_owner(owner), action
+                )
+                await asyncio.to_thread(
+                    omni_agent_automations.ensure_agent_active,
+                    factory,
+                    project.id,
+                    project.user_id,
+                )
+            elif (
+                project is not None
+                and _project_owner(owner) is not None
+                and project.user_id != _project_owner(owner)
+            ):
+                project = None
+            _remember_project(request, project)
+        else:
+            project = await asyncio.to_thread(
+                project_store.get, project_id, user_id=_project_owner(owner)
+            )
         if project is None and assigned:
             raise OmnigentError("Project not found", code=ErrorCode.NOT_FOUND)
         return project
+
+    def _agent_project_cache(request: Request) -> dict[str, Project | None]:
+        """Agent projects this request has read, so its checks and response share one read."""
+        cache = getattr(request.state, "omni_agent_projects", None)
+        if cache is None:
+            cache = {}
+            request.state.omni_agent_projects = cache
+        return cache
+
+    def _remember_project(request: Request, project: Project | None) -> None:
+        """Note a project this request already read, so the agent check reuses it."""
+        if project is not None:
+            _agent_project_cache(request)[project.id] = (
+                project if omni_agent_automations.agent_block(project) is not None else None
+            )
+
+    def _read_task_agent(request: Request, task: ScheduledTask) -> Project | None:
+        """The agent *task* targets, or ``None``; blocking, reads at most once per request."""
+        if task.project_id is None:
+            return None
+        cache = _agent_project_cache(request)
+        if task.project_id not in cache:
+            cache[task.project_id] = omni_agent_automations.read_agent_project(
+                getattr(request.app.state, "factory", None),
+                task.project_id,
+                owner=task.user_id,
+            )
+        return cache[task.project_id]
+
+    async def _require_agent_task_manager(
+        request: Request, task: ScheduledTask, user_id: str | None, action: str
+    ) -> None:
+        """Refuse a change to an agent's automation by anyone but the agent's Managers."""
+        agent_project = await asyncio.to_thread(_read_task_agent, request, task)
+        if agent_project is not None:
+            omni_agent_automations.require_agent_manager(
+                getattr(request.app.state, "factory", None), agent_project, user_id, action
+            )
+
+    async def _with_agent_fields(
+        request: Request, responses: list[tuple[ScheduledTask, dict[str, Any]]]
+    ) -> None:
+        """Add ``omni_agent_id`` and ``omni_agent`` to each task response in place."""
+        factory = getattr(request.app.state, "factory", None)
+        viewer = _project_owner(_owner(request))
+
+        def fill() -> None:
+            for task, response in responses:
+                response.update(
+                    omni_agent_automations.task_agent_fields(
+                        factory, _read_task_agent(request, task), viewer
+                    )
+                )
+
+        await asyncio.to_thread(fill)
+
+    async def _with_run_outcomes(
+        request: Request,
+        task: ScheduledTask,
+        runs: list[ScheduledTaskRun],
+        rows: list[dict[str, Any]],
+    ) -> None:
+        """Add ``agent_outcome`` and ``agent_ticket`` to an agent automation's run rows."""
+        factory = getattr(request.app.state, "factory", None)
+
+        def fill() -> None:
+            agent_project = _read_task_agent(request, task)
+            for run, row in zip(runs, rows, strict=True):
+                if agent_project is None:
+                    row.update({"agent_outcome": None, "agent_ticket": None})
+                else:
+                    row.update(
+                        omni_agent_automations.run_outcome_fields(
+                            conversation_store, factory, run, agent_project.id
+                        )
+                    )
+
+        await asyncio.to_thread(fill)
 
     def _automation_session_loader(
         *, full_session_id: str | None = None
@@ -2341,7 +2471,8 @@ def create_scheduled_tasks_router(
             ):
                 project = automation_project
             else:
-                project = await _launch_project(owner, body.project_id)
+                project = await _launch_project(owner, body.project_id, request=request)
+        _remember_project(request, project)
         agent, workspace, model_override, reasoning_effort = await _validate_launch_inputs(
             request,
             owner=owner,
@@ -2598,12 +2729,14 @@ def create_scheduled_tasks_router(
                     raise cancellation
             # A freshly created task has no runs (last_run_status is None); its
             # next_run_at comes from the legacy timer or the persisted schedule.
-            return _to_response(
+            created = _to_response(
                 task,
                 shareable=scheduled_task_shareable(permission_store, task.id),
                 hide_trigger_rrule=_hides_trigger_rrule(request),
                 next_run_at=_next_run_at(task, request),
             )
+            await _with_agent_fields(request, [(task, created)])
+            return created
         finally:
             if registration is not None:
                 registration.release()
@@ -2688,19 +2821,21 @@ def create_scheduled_tasks_router(
         latest_status = await asyncio.to_thread(store.list_latest_run_status_for_tasks, task_ids)
         hide_trigger_rrule = _hides_trigger_rrule(request)
         ownership = await asyncio.to_thread(request_managed_tasks, request, tasks)
+        owned_responses = [
+            _to_response(
+                t,
+                managed_by=ownership.get(t.id),
+                shareable=scheduled_task_shareable(permission_store, t.id),
+                hide_trigger_rrule=hide_trigger_rrule,
+                last_run_status=latest_status.get(t.id),
+                next_run_at=_next_run_at(t, request),
+            )
+            for t in tasks
+        ]
+        await _with_agent_fields(request, list(zip(tasks, owned_responses, strict=True)))
         return await _encoded_task_list(
             lambda: {
-                "scheduled_tasks": [
-                    _to_response(
-                        t,
-                        managed_by=ownership.get(t.id),
-                        shareable=scheduled_task_shareable(permission_store, t.id),
-                        hide_trigger_rrule=hide_trigger_rrule,
-                        last_run_status=latest_status.get(t.id),
-                        next_run_at=_next_run_at(t, request),
-                    )
-                    for t in tasks
-                ],
+                "scheduled_tasks": owned_responses,
                 "next_cursor": f"{cursor[0]}:{cursor[1]}" if cursor is not None else None,
             }
         )
@@ -2836,21 +2971,23 @@ def create_scheduled_tasks_router(
         names = await _owner_display_names(tasks)
         hide_trigger_rrule = _hides_trigger_rrule(request)
         ownership = await asyncio.to_thread(request_managed_tasks, request, tasks)
+        shared_responses = [
+            _to_response(
+                task,
+                managed_by=ownership.get(task.id),
+                shareable=scheduled_task_shareable(permission_store, task.id),
+                hide_trigger_rrule=hide_trigger_rrule,
+                last_run_status=latest_status.get(task.id),
+                next_run_at=_next_run_at(task, request),
+                viewer_role="viewer",
+                owner_display_name=names.get(task.user_id or "", task.user_id),
+            )
+            for task in tasks
+        ]
+        await _with_agent_fields(request, list(zip(tasks, shared_responses, strict=True)))
         return await _encoded_task_list(
             lambda: {
-                "scheduled_tasks": [
-                    _to_response(
-                        task,
-                        managed_by=ownership.get(task.id),
-                        shareable=scheduled_task_shareable(permission_store, task.id),
-                        hide_trigger_rrule=hide_trigger_rrule,
-                        last_run_status=latest_status.get(task.id),
-                        next_run_at=_next_run_at(task, request),
-                        viewer_role="viewer",
-                        owner_display_name=names.get(task.user_id or "", task.user_id),
-                    )
-                    for task in tasks
-                ],
+                "scheduled_tasks": shared_responses,
                 "next_cursor": next_cursor,
             }
         )
@@ -2872,7 +3009,7 @@ def create_scheduled_tasks_router(
         owner_name = None
         if role == "viewer":
             owner_name = (await _owner_display_names([task])).get(task.user_id or "", task.user_id)
-        return _to_response(
+        response = _to_response(
             task,
             shareable=scheduled_task_shareable(permission_store, task.id),
             hide_trigger_rrule=_hides_trigger_rrule(request),
@@ -2884,6 +3021,8 @@ def create_scheduled_tasks_router(
                 task.id
             ),
         )
+        await _with_agent_fields(request, [(task, response)])
+        return response
 
     @router.get("/scheduled-tasks/{scheduled_task_id}/runs")
     async def list_scheduled_task_runs(
@@ -2919,7 +3058,7 @@ def create_scheduled_tasks_router(
         conversation I/O); a young in-flight run is untouched, and the
         conditional ``update_run`` never clobbers an already-terminal row.
         """
-        _, role = await _require_readable(request, scheduled_task_id)
+        runs_task, role = await _require_readable(request, scheduled_task_id)
         runs, next_cursor = await asyncio.to_thread(
             store.list_runs, scheduled_task_id, limit=limit, after_id=after
         )
@@ -2929,8 +3068,10 @@ def create_scheduled_tasks_router(
                     await require_session_scope(request, session_id, "read")
         runs = await asyncio.to_thread(force_fail_stale_runs, store, runs)
         if role == "viewer":
+            viewer_rows = [_run_to_response(r, include_error_detail=False) for r in runs]
+            await _with_run_outcomes(request, runs_task, runs, viewer_rows)
             return {
-                "runs": [_run_to_response(r, include_error_detail=False) for r in runs],
+                "runs": viewer_rows,
                 "next_cursor": next_cursor,
             }
         # Read state is keyed by the caller's raw identity, as the session
@@ -2990,6 +3131,7 @@ def create_scheduled_tasks_router(
                 )
             else:
                 run_rows.append(_run_to_response(r))
+        await _with_run_outcomes(request, runs_task, runs, run_rows)
         return {
             "runs": run_rows,
             "next_cursor": next_cursor,
@@ -3222,6 +3364,7 @@ def create_scheduled_tasks_router(
         owner_id = None if owner == RESERVED_USER_LOCAL else owner
         task = await asyncio.to_thread(_require_owned, scheduled_task_id, owner_id)
         _refuse_timer(task)
+        await _require_agent_task_manager(request, task, _project_owner(owner), "run")
         restricted = await require_automation_scope(request, task.session_id, task.project_id)
         await asyncio.to_thread(manager_mutation_guard, request, task, "run")
         authorized_session = task.session_id if restricted else None
@@ -3317,6 +3460,8 @@ def create_scheduled_tasks_router(
         automation_project = await asyncio.to_thread(
             request.app.state.agent_session_scope.automation_project, request
         )
+        _remember_project(request, automation_project)
+        await _require_agent_task_manager(request, stored, _project_owner(owner), "edit")
         await require_automation_scope(
             request,
             stored.session_id,
@@ -3339,7 +3484,7 @@ def create_scheduled_tasks_router(
             _validate_timezone_or_400(body.timezone)
         # Policies stay out of the dump: their arguments are unchecked until validated,
         # and copying them here would be work on the loop that grows with their size.
-        fields = body.model_dump(exclude_unset=True, exclude={"policies"})
+        fields = body.model_dump(exclude_unset=True, exclude={"policies", "omni_agent_id"})
         for name in ("session_mode", "mcp_services", "max_retries", "overlap_mode"):
             if fields.get(name) is None:
                 fields.pop(name, None)
@@ -3585,6 +3730,8 @@ def create_scheduled_tasks_router(
                 fields.get("project_id", existing.project_id),
                 assigned="project_id" in fields,
                 loaded=automation_project,
+                request=request,
+                action="edit",
             )
             if "project_id" in fields and project is not None:
                 fields["project_id"] = project.id
@@ -3859,13 +4006,15 @@ def create_scheduled_tasks_router(
             latest_status = await asyncio.to_thread(
                 store.list_latest_run_status_for_tasks, [updated.id]
             )
-            return _to_response(
+            updated_response = _to_response(
                 updated,
                 shareable=scheduled_task_shareable(permission_store, updated.id),
                 hide_trigger_rrule=_hides_trigger_rrule(request),
                 last_run_status=latest_status.get(updated.id),
                 next_run_at=_next_run_at(updated, request),
             )
+            await _with_agent_fields(request, [(updated, updated_response)])
+            return updated_response
         finally:
             registration.release()
 
@@ -3898,6 +4047,7 @@ def create_scheduled_tasks_router(
             )
         stored = await asyncio.to_thread(_require_owned, scheduled_task_id, owner_id)
         _refuse_timer(stored)
+        await _require_agent_task_manager(request, stored, _project_owner(owner), "edit")
         if not _session_triggers_enabled(request):
             raise OmnigentError(
                 "Event-triggered automations are not enabled on this server "
@@ -4011,6 +4161,8 @@ def create_scheduled_tasks_router(
         automation_project = await asyncio.to_thread(
             request.app.state.agent_session_scope.automation_project, request
         )
+        _remember_project(request, automation_project)
+        await _require_agent_task_manager(request, task, _project_owner(owner), "delete")
         await require_automation_scope(
             request,
             task.session_id,

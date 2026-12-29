@@ -4715,6 +4715,17 @@ def create_app(
     session_live_state.configure(
         conversation_store, scheduled_task_store, host_session_recoverer=host_session_recoverer
     )
+    if scheduled_task_store is not None:
+        from omnigent.omni_agents.automations import run_finished_hook
+
+        # An automation run as an agent records what it did, or files its task.
+        session_live_state.add_run_succeeded_hook(
+            run_finished_hook(
+                get_task=scheduled_task_store.get,
+                conversation_store=conversation_store,
+                factory_getter=lambda: getattr(app.state, "factory", None),
+            )
+        )
     # Extend a managed sandbox while its runner tunnel is live (the managed-path
     # caller for SandboxHostLauncher.keep_alive); no-op without a sandbox config.
     managed_host_keepalive.configure(conversation_store, host_store, sandbox_config)
