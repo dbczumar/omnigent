@@ -172,7 +172,14 @@ def _view(
                 else:
                     reason = "Only a selected approver with edit access can approve"
         elif commit:
-            reason = "Commit actions need a verified reviewed head for each pull request"
+            # The app records the pull request's current head, read when the person signs off.
+            person = caller.source_session_id is None and caller.level >= LEVEL_EDIT
+            if recorded:
+                reason = "Already recorded for a commit"
+            elif person and (caller.is_owner if key == APPROVED_LABEL else caller.acts_as_owner):
+                action = "approve"
+            else:
+                reason = "Only the project owner, in person, can sign off this commit"
         elif recorded:
             if owner:
                 action = "withdraw"
@@ -319,7 +326,7 @@ def approve_sign_off(
             )
         labels = tickets.labels_after(
             ticket.labels,
-            [] if withdraw else [{"key": key, "value": ""}],
+            [] if withdraw else [{"key": key, "value": sha or ""}],
             [key] if withdraw else [],
         )
         # Deprecated key event alias; remove in 0.30.0.

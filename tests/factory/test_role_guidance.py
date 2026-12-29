@@ -163,13 +163,16 @@ def test_every_role_asks_a_person_right_away_when_blocked(text: str) -> None:
         "if the ask holds anything else, leave needs-human for the person",
         "Ask right away whenever you can't go on without a person acting",
         "a write a permission check refused",
-        "a sign-off or label only a person can set",
+        "a sign-off only a person can give",
         "a permission prompt nobody has answered",
         "a product, flag or schema decision",
-        'Name the exact action you need, such as "set `gate-ok` = <sha> on this ticket"',
+        'such as "review the pull request and sign it off", never a label to set or a commit SHA',
         "add the `needs-human` label with `omnigent_factory__ticket_update`",
     ):
         assert required in flat
+    # The app's sign-off buttons record the approval; a person never types a label or SHA.
+    assert "= <sha>" not in flat
+    assert "Never ask a person to set a label or give a commit SHA" in flat
 
 
 def test_lead_messages_a_person_on_slack_directly_by_default() -> None:

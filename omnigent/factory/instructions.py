@@ -48,6 +48,7 @@ from omnigent.omni_agents import is_agent_config
 from omnigent.runner.session_init_protocol import LaunchWindowState
 from omnigent.runtime.project_instructions_notice import (
     AGENT_MANDATE_HEADING,
+    PROJECT_IDENTITY_HEADING,
     PROJECT_MANDATE_HEADING,
 )
 from omnigent.server.session_instructions import session_init_launch
@@ -241,7 +242,7 @@ def identity_block(name: str, instructions: str) -> str:
     """The project-specific instructions of the identity this session works as."""
     name = _inert(name)
     block = (
-        f"## Project identity: {name}\n"
+        f"{PROJECT_IDENTITY_HEADING}{name}\n"
         f"You are this project's {name}, a persistent role the project owner defined; other "
         "sessions have held it and later ones will. These are its instructions for this "
         "project only: your agent's own instructions still describe how you work. They "

@@ -126,7 +126,10 @@ function AnswerApproval({
     <Button
       size="xs"
       variant={answerable ? "outline" : "default"}
-      className={answerable ? undefined : "bg-pink-600 text-white hover:bg-pink-700"}
+      className={cn(
+        "mobile-touch-target",
+        !answerable && "bg-pink-600 text-white hover:bg-pink-700",
+      )}
       componentId="global-tasks.review-approval"
       onClick={() => navigate(`/c/${encodeURIComponent(approval.session_id)}`)}
     >
@@ -157,7 +160,7 @@ function AnswerApproval({
         <>
           <Button
             size="xs"
-            className="bg-pink-600 text-white hover:bg-pink-700"
+            className="mobile-touch-target bg-pink-600 text-white hover:bg-pink-700"
             componentId="global-tasks.approve-approval"
             onClick={() => answer("accept")}
           >
@@ -165,6 +168,7 @@ function AnswerApproval({
           </Button>
           <Button
             size="xs"
+            className="mobile-touch-target"
             variant="outline"
             componentId="global-tasks.deny-approval"
             onClick={() => answer("decline")}
@@ -226,7 +230,7 @@ function AnswerThroughAgent({
           {pinned !== "decline" && (
             <Button
               size="xs"
-              className="bg-pink-600 text-white hover:bg-pink-700"
+              className="mobile-touch-target bg-pink-600 text-white hover:bg-pink-700"
               componentId="global-tasks.approve-approval"
               onClick={() => answer.mutate("accept")}
             >
@@ -236,6 +240,7 @@ function AnswerThroughAgent({
           {pinned !== "accept" && (
             <Button
               size="xs"
+              className="mobile-touch-target"
               variant="outline"
               componentId="global-tasks.deny-approval"
               onClick={() => answer.mutate("decline")}
@@ -289,6 +294,8 @@ function AnswerOnTicket({
   });
   // A question is answered with a reply (or one of its offered choices), never approved.
   const isQuestion = task.ask?.reason === "question";
+  // A pull request's sign-off: the app records its current head, and changes take words.
+  const isCommitSignOff = task.ask?.reason === "approved" || task.ask?.reason === "owner-ok";
   const offered = isQuestion ? (task.ask?.options ?? []) : [];
   // More, or longer, answers than fit a row are picked in the task: Reply opens it.
   const fits =
@@ -319,22 +326,39 @@ function AnswerOnTicket({
         <>
           <Button
             size="xs"
-            className="bg-pink-600 text-white hover:bg-pink-700"
+            className="mobile-touch-target bg-pink-600 text-white hover:bg-pink-700"
             componentId="global-tasks.approve"
-            disabled={answer.isPending}
+            // A change request being written isn't dropped by a stray sign-off.
+            disabled={answer.isPending || (isCommitSignOff && replying && text.trim() !== "")}
             onClick={() => answer.mutate(() => approveTask(task))}
           >
-            Approve
+            {isCommitSignOff ? "Looks good, sign it off" : "Approve"}
           </Button>
-          <Button
-            size="xs"
-            variant="outline"
-            componentId="global-tasks.hold"
-            disabled={answer.isPending}
-            onClick={() => answer.mutate(() => holdTask(task))}
-          >
-            Hold
-          </Button>
+          {isCommitSignOff ? (
+            !replying && (
+              <Button
+                size="xs"
+                className="mobile-touch-target"
+                variant="outline"
+                componentId="global-tasks.request-changes"
+                disabled={answer.isPending}
+                onClick={() => setReplying(true)}
+              >
+                I have changes
+              </Button>
+            )
+          ) : (
+            <Button
+              size="xs"
+              className="mobile-touch-target"
+              variant="outline"
+              componentId="global-tasks.hold"
+              disabled={answer.isPending}
+              onClick={() => answer.mutate(() => holdTask(task))}
+            >
+              Hold
+            </Button>
+          )}
         </>
       )}
       {choices.map((choice, index) => (
@@ -343,7 +367,7 @@ function AnswerOnTicket({
           size="xs"
           variant={index === 0 ? "default" : "outline"}
           className={cn(
-            "h-auto min-h-6 max-w-full py-0.5 text-left break-words whitespace-normal",
+            "mobile-touch-target h-auto min-h-6 max-w-full py-0.5 text-left break-words whitespace-normal",
             index === 0 && "bg-pink-600 text-white hover:bg-pink-700",
           )}
           componentId="global-tasks.choice"
@@ -353,9 +377,10 @@ function AnswerOnTicket({
           {choice}
         </Button>
       ))}
-      {!replying ? (
+      {isCommitSignOff && !replying ? null : !replying ? (
         <Button
           size="xs"
+          className="mobile-touch-target"
           variant="outline"
           componentId="global-tasks.reply"
           disabled={answer.isPending}
@@ -381,6 +406,7 @@ function AnswerOnTicket({
           />
           <Button
             size="xs"
+            className="mobile-touch-target"
             type="submit"
             componentId="global-tasks.reply.send"
             disabled={answer.isPending || !text.trim()}

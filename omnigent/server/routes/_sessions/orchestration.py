@@ -6427,6 +6427,51 @@ async def _mark_runner_sessions_offline_impl(
     )
 
 
+async def _release_send_waits_for_departed_runner(
+    runner_id: str, conversation_store: ConversationStore
+) -> None:
+    """
+    Re-announce ``idle`` for idle sessions holding a message this runner accepted but never ran.
+
+    A native message the runner accepted before its agent read it leaves the
+    session idle with no turn to end, so no status edge ever tells a tab still
+    waiting on that send to stop. Its composer would keep queueing until the
+    send latch expires minutes later. A bare ``idle`` frees the tab; the next
+    message still surfaces the lost one as undelivered. The edge only reaches
+    tabs: it settles no scheduled run and persists nothing.
+
+    :param runner_id: The runner whose tunnel just closed.
+    :param conversation_store: Store used to confirm each session's runner binding.
+    """
+    for session_id in pending_inputs.runner_held_conversation_ids():
+        if _session_status_cache.get(session_id) != "idle":
+            continue
+        try:
+            handle = _runner_relay_tasks.get(session_id)
+            if handle is not None:
+                bound_runner_id = handle.runner_id
+            else:
+                binding = await asyncio.to_thread(
+                    conversation_store.get_runner_liveness, session_id
+                )
+                bound_runner_id = binding[0] if binding is not None else None
+        except Exception:  # noqa: BLE001 - one session must not stop the rest
+            _logger.warning(
+                "Could not read the runner binding of session %s", session_id, exc_info=True
+            )
+            continue
+        # The binding read yields: a new turn may have started, or the runner
+        # re-tunnelled and may still run the message, in the meantime.
+        router = get_server_runner_router()
+        if (
+            bound_runner_id != runner_id
+            or _session_status_cache.get(session_id) != "idle"
+            or (router is not None and router.runner_is_online(runner_id))
+        ):
+            continue
+        _publish_status(session_id, "idle", persist_live_status=False, settles_scheduled_run=False)
+
+
 def _clear_departed_runner_background_work(conv: Conversation, swept_at: int) -> None:
     """
     Drop the background flag of a session whose runner the offline sweep found gone.

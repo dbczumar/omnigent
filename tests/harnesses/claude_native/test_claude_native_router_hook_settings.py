@@ -108,13 +108,14 @@ def test_both_routing_hooks_coexist_with_the_policy_hooks(tmp_path: Path) -> Non
     )
 
     prompt_submit = _commands(settings, "UserPromptSubmit")
-    # Order preserves status, both contexts, routing, and policy.
-    assert len(prompt_submit) == 5
+    # Order preserves status, both contexts, the two instruction payloads, routing, and policy.
+    assert len(prompt_submit) == 6
     assert "omnigent.harnesses.claude_native.hook" in prompt_submit[0]
     assert "framework-context" in prompt_submit[1]
-    assert "instructions-update" in prompt_submit[2]
-    assert "route-turn" in prompt_submit[3]
-    assert "evaluate-policy" in prompt_submit[4]
+    assert "instructions-update" in prompt_submit[2] and "--part binding" in prompt_submit[2]
+    assert "instructions-update" in prompt_submit[3] and "--part rest" in prompt_submit[3]
+    assert "route-turn" in prompt_submit[4]
+    assert "evaluate-policy" in prompt_submit[5]
     # Neither routing hook leaks onto the other's event.
     assert not any("route-subagent" in c or "claude_router_hook" in c for c in prompt_submit)
 
@@ -184,7 +185,11 @@ def test_an_older_hook_without_instructions_update_never_blocks_the_prompt(
     settings = build_hook_settings(
         bridge_dir, ap_server_url="http://127.0.0.1:8787", python_executable=str(older_python)
     )
-    [command] = [c for c in _commands(settings, "UserPromptSubmit") if "instructions-update" in c]
+    [command] = [
+        c
+        for c in _commands(settings, "UserPromptSubmit")
+        if "instructions-update" in c and "--part rest" not in c
+    ]
     # A pending update, so the command runs the hook rather than skipping it.
     (bridge_dir / "instructions_update.txt").write_text("An edited mandate.")
     result = subprocess.run(["sh", "-c", command], input=b"{}", capture_output=True, check=False)
