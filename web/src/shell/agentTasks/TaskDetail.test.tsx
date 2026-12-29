@@ -329,13 +329,14 @@ it("rewords a progress brief stored before sub-tasks had their name", async () =
 
 it("names the task by its title alone, with every section headed alike", async () => {
   server.permissionLevel = LEVEL_EDIT;
+  server.ticket = { ...server.ticket, number: 17 };
   mount(<TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={() => undefined} />);
   const panel = await screen.findByTestId("factory-ticket-panel");
   const subtasks = await within(panel).findByRole("region", { name: "Sub-tasks" });
   expect(await within(subtasks).findByTestId("task-subtasks-empty")).toHaveTextContent(
     "No sub-tasks yet.",
   );
-  expect(within(panel).queryByTestId("factory-ticket-number")).toBeNull();
+  expect(within(panel).queryByRole("button", { name: "Copy T-17" })).toBeNull();
   const headings = within(panel).getAllByRole("heading", { level: 3 });
   expect(headings.map((heading) => heading.textContent)).toEqual(
     expect.arrayContaining(["Description", "Sub-tasks", "Activity"]),
