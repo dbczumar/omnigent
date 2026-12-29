@@ -989,6 +989,76 @@ async def test_own_work_held_by_the_spend_limit_is_paused_not_stuck(
 
 
 @pytest.mark.asyncio
+async def test_a_stuck_line_then_the_limit_leaves_both_lines_naming_the_task(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The chat keeps its stuck line and gets one paused line, both naming the task.
+
+    The web settles the earlier line in place from these fields, since a transcript
+    item is never rewritten.
+    """
+    client = client_for("factory")
+    factory = client._transport.app.state.factory
+    project_id = _agent_project(db_uri, name="Auto J")
+    activated = await client.post(f"/v1/omni-agents/{project_id}/activate", headers=HEADERS)
+    assert activated.status_code == 200, activated.text
+    conversations = SqlAlchemyConversationStore(db_uri)
+    chat = conversations.create_conversation(
+        title="Auto J", agent_id=IDENTITY_AGENT_ID, project_id=project_id
+    )
+    tickets = SqlAlchemyProjectTicketStore(db_uri)
+    ticket = tickets.create_ticket(
+        project_id,
+        title="Write a two-line poem",
+        description="",
+        actor=EventActor(user_id=ALICE),
+        requested_by=ALICE,
+        stage_id=_first_stage(db_uri, project_id),
+        labels=[
+            {"key": TASK_LABEL_KEY, "value": ""},
+            {"key": "assignee", "value": identity_assignee(BACK_OFFICE_IDENTITY_UUID)},
+            {"key": HAND_OFF_CHAT_LABEL, "value": chat.id},
+        ],
+    )
+
+    async def reconcile(project_id: str, ticket_id: str) -> None:
+        return None
+
+    clock = [float(ticket.created_at + HAND_OFF_STALL_SECONDS + 240)]
+    delivery = _RecordingDelivery()
+    watch = FailureWatch(
+        factory, conversations, delivery, reconcile=reconcile, clock=lambda: clock[0]
+    )
+    # Before the limit is reached, a task that never started is flagged Stuck.
+    await watch.check_once()
+    flagged = tickets.get_ticket(project_id, ticket.id)
+    assert flagged is not None and STUCK_LABEL in [label["key"] for label in flagged.labels]
+
+    await _at_limit(client, project_id, monkeypatch)
+    await watch.check_once()
+    await watch.check_once()
+
+    lines = [
+        item.data
+        for item in conversations.list_items(chat.id, limit=100).data
+        if item.type == "resource_event"
+        and getattr(item.data, "event_type", None) == "omni.task.outcome_notice"
+    ]
+    assert [(line.resource["outcome"], line.resource_id) for line in lines] == [
+        ("stuck", ticket.id),
+        ("paused", ticket.id),
+    ]
+    assert lines[0].resource["text"].startswith(f"T-{ticket.number} is stuck")
+    assert lines[1].resource["text"] == (
+        f"T-{ticket.number} is paused: Auto J reached its $1 monthly limit. "
+        "Raise the limit, or it waits until next month."
+    )
+    assert lines[0].resource_type == lines[1].resource_type == "ticket"
+
+
+@pytest.mark.asyncio
 async def test_a_hand_off_whose_task_the_spend_limit_holds_is_paused_in_both_chats(
     client_for: Any,  # noqa: F811
     db_uri: str,
