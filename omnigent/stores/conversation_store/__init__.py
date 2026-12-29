@@ -2896,6 +2896,21 @@ class ConversationStore(ABC):
         """
         ...
 
+    def list_stored_waiting_session_ids(self, project_id: str, limit: int = 500) -> list[str]:
+        """
+        Return runner-bound sessions of a project whose stored pending count is above zero.
+
+        The stored count mirrors prompts parked on whichever replica holds the
+        runner's tunnel, so another replica can find them. A store without that
+        mirror has none to report.
+
+        :param project_id: The project's id, e.g. ``"proj_abc123"``.
+        :param limit: Most ids to return.
+        :returns: Session ids, e.g. ``["conv_abc"]``, in no particular order.
+        """
+        del project_id, limit
+        return []
+
     @abstractmethod
     def set_background_work_running(
         self,

@@ -142,10 +142,9 @@ function renderPanel(
         status: 200,
       });
     }
-    if (url.startsWith("/v1/sessions?")) {
-      const project = new URLSearchParams(url.split("?")[1]).get("project");
-      const data = project === "Omni" ? agentSessions.map((entry) => entry.row) : [];
-      return new Response(JSON.stringify({ data, has_more: false }), { status: 200 });
+    if (url === "/v1/projects/p-agent/waiting-sessions") {
+      const data = agentSessions.map((entry) => entry.row);
+      return new Response(JSON.stringify({ data }), { status: 200 });
     }
     const snapshot = agentSessions.find((entry) => url === `/v1/sessions/${entry.row.id}`);
     if (snapshot) {
@@ -219,6 +218,40 @@ describe("AgentTasksPanel", () => {
     expect(within(waiting).getByText("Write test_release_notes.py?")).toBeInTheDocument();
     expect(within(waiting).getByText("1")).toBeInTheDocument();
     expect(screen.queryByTestId("agent-tasks-empty")).toBeNull();
+  });
+
+  it("lists an approval in a teammate's session, read by the agent's project id", async () => {
+    agentSessions = [
+      {
+        // The stream's row shape: a teammate owns it, and cleared fields arrive as null.
+        row: {
+          id: "conv_teammate",
+          title: "Docs pass",
+          created_at: now - 600,
+          updated_at: now - 500,
+          project_id: "p-agent",
+          owner: "teammate@example.com",
+          parent_session_id: null,
+          host_id: null,
+          search_snippet: null,
+          pending_elicitations_count: 1,
+          pending_elicitations_revision: 4,
+          permission_level: 2,
+        },
+        pending: [
+          {
+            elicitation_id: "eli_docs",
+            params: { message: "Edit docs/index.md?", mode: "form", requested_schema: {} },
+          },
+        ],
+      },
+    ];
+    renderPanel([task({ id: "t-work", title: "Timer wake-ups are never lost" })]);
+    const waiting = await screen.findByTestId("global-tasks-needs-you");
+    expect(await within(waiting).findByText("Edit docs/index.md?")).toBeInTheDocument();
+    expect(fetchMock.mock.calls.some(([url]) => String(url).startsWith("/v1/sessions?"))).toBe(
+      false,
+    );
   });
 
   it("lists a prompt once when the task it holds up already shows it", async () => {

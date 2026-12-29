@@ -1,0 +1,90 @@
+"""An agent's Waiting on you lists a tool approval however many sessions are newer.
+
+Real server, built web app: one of an agent's sessions parks a real permission
+prompt, then more sessions than one session-list page start in the agent's project.
+The agent chat's Tasks tab still counts and shows the approval, and approving it
+there releases the parked hook.
+"""
+
+from __future__ import annotations
+
+import os
+import threading
+import time
+import uuid
+from pathlib import Path
+
+import httpx
+import pytest
+from playwright.sync_api import Page, expect
+
+from tests._helpers.session import post_session_bundle
+from tests.e2e_ui.approvals.test_inbox_approval import _assert_allow, _park_in_thread
+from tests.e2e_ui.conftest import _build_hello_world_bundle
+from tests.e2e_ui.projects.test_agent_chat_tasks_tab import (  # noqa: F401
+    _AGENT_THREAD_LABEL,
+    _DESKTOP,
+    _post,
+    board_server,
+)
+
+#: One session-list page holds 30 rows (the web app's sessionPageSize).
+_NEWER_SESSIONS = 31
+_COMMAND = "git push origin release-candidate"
+
+
+def _agent_session(base_url: str, board: str, labels: dict[str, str] | None = None) -> str:
+    created = post_session_bundle(
+        httpx.post, f"{base_url}/v1/sessions", _build_hello_world_bundle(), timeout=30.0
+    )
+    created.raise_for_status()
+    session_id = str(created.json()["session_id"])
+    httpx.patch(
+        f"{base_url}/v1/sessions/{session_id}",
+        json={"project_id": board, **({"labels": labels} if labels else {})},
+        timeout=20.0,
+    ).raise_for_status()
+    return session_id
+
+
+@_DESKTOP
+@pytest.mark.timeout(300)
+def test_an_approval_behind_a_full_page_of_newer_sessions_waits_on_you(
+    page: Page,
+    board_server: tuple[str, str],  # noqa: F811
+) -> None:
+    base_url, _db_uri = board_server
+    board = str(
+        _post(
+            base_url,
+            "/v1/projects",
+            {"name": f"agent-{uuid.uuid4().hex[:6]}", "config": {"host_type": "managed"}},
+        )["id"]
+    )
+    httpx.put(
+        f"{base_url}/v1/projects/{board}/factory", json={"enabled": True}, timeout=30.0
+    ).raise_for_status()
+
+    workers: list[threading.Thread] = []
+    waiting = _agent_session(base_url, board)
+    sink = _park_in_thread(
+        base_url, waiting, f"elicit_claude_{uuid.uuid4().hex}", workers, command=_COMMAND
+    )
+    # updated_at is whole seconds; every later session must sort ahead of the waiting one.
+    time.sleep(1.1)
+    for _ in range(_NEWER_SESSIONS):
+        _agent_session(base_url, board)
+    thread = _agent_session(base_url, board, {_AGENT_THREAD_LABEL: board})
+
+    page.goto(f"{base_url}/c/{thread}")
+    tasks_tab = page.get_by_role("tab", name="Tasks 1 waiting on you")
+    expect(tasks_tab).to_be_visible(timeout=60_000)
+    card = page.get_by_test_id("global-tasks-needs-you").get_by_test_id("approval-card")
+    expect(card).to_be_visible(timeout=30_000)
+    expect(card.get_by_text(_COMMAND)).to_be_visible()
+    if shots := os.environ.get("AGENT_TASKS_SCREENSHOT_DIR"):
+        page.screenshot(path=str(Path(shots) / "agent-approval-past-first-page.png"))
+
+    card.get_by_role("button", name="Approve", exact=True).click()
+    _assert_allow(sink, "approve from the agent's Tasks tab")
+    expect(page.get_by_role("tab", name="Tasks", exact=True)).to_be_visible(timeout=30_000)
