@@ -145,6 +145,7 @@ function serveProject({
   factoryProject = true,
   sessions = [],
   ownerId,
+  sharedConfig,
 }: {
   renameError?: boolean;
   leadSession?: string | null;
@@ -155,6 +156,8 @@ function serveProject({
   sessions?: Conversation[];
   /** The owner a shared project's read names. */
   ownerId?: string;
+  /** The header facts a shared project's read carries from its owner's config. */
+  sharedConfig?: Record<string, string>;
 } = {}) {
   const state = {
     name: "Payments",
@@ -199,7 +202,7 @@ function serveProject({
         return Response.json({
           id: "project-1",
           name: state.name,
-          config: ownerId === undefined ? { icon: "💸" } : {},
+          config: ownerId === undefined ? { icon: "💸" } : (sharedConfig ?? {}),
           ...(ownerId !== undefined && { shared: true, owner_id: ownerId }),
         });
       if (url.pathname === "/v1/projects/project-1" && init?.method === "PATCH") {
@@ -1494,6 +1497,20 @@ describe("ProjectHomeTitle", () => {
     mocks.projects = [];
     renderTitle({ factoryAvailable: true });
     expect(await screen.findByLabelText("Project lead: Sam Lee")).toHaveTextContent("Sam leads");
+  });
+
+  it("names the lead a shared project's owner chose, for a viewer who doesn't list it", async () => {
+    serveProject({
+      ownerId: "sam.lee@example.com",
+      sharedConfig: { lead: "ana.ruiz@example.com" },
+    });
+    mocks.factoryFeature = true;
+    mocks.factoryProjectId = "project-1";
+    mocks.owner = false;
+    mocks.projects = [];
+    renderTitle({ factoryAvailable: true });
+    expect(await screen.findByLabelText("Project lead: Ana Ruiz")).toHaveTextContent("Ana leads");
+    expect(screen.queryByLabelText("Project lead: Sam Lee")).toBeNull();
   });
 
   it("offers the desktop Chat beside the primary New ticket, with or without a Lead session", async () => {

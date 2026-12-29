@@ -19,10 +19,14 @@ export function projectLeadId(
 }
 
 /**
- * The project owner's user id, from the project read navigation shares; `null` in single-user
- * mode, where nobody else could lead. A shared project names its owner apart from the viewer.
+ * The project's lead, from *config* when the viewer has it, else from the project read
+ * navigation shares: a shared project's viewer gets the lead and owner only from that read.
+ * `null` in single-user mode, where nobody else could lead.
  */
-export function useProjectOwnerId(projectId: string | null): string | null {
+export function useProjectLeadId(
+  projectId: string | null,
+  config: Pick<ProjectConfig, "lead"> | undefined,
+): string | null {
   const { data } = useQuery({
     queryKey: projectByIdKey(projectId),
     queryFn: ({ signal }) => getProject(projectId as string, signal),
@@ -30,5 +34,6 @@ export function useProjectOwnerId(projectId: string | null): string | null {
     staleTime: 30_000,
     retry: false,
   });
-  return data?.owner_id ?? data?.user_id ?? null;
+  const ownerId = data?.owner_id ?? data?.user_id ?? null;
+  return projectLeadId(config, null) ?? projectLeadId(data?.config, ownerId);
 }

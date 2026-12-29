@@ -72,7 +72,7 @@ import { FactoryShareDialog } from "./FactoryShareDialog";
 import { FactoryStagesDialog } from "./FactoryStagesDialog";
 import { FactoryProjectSpend } from "./FactoryProjectSpend";
 import { ProjectHeaderChips } from "./ProjectHeaderChips";
-import { projectLeadId, useProjectOwnerId } from "./projectLead";
+import { useProjectLeadId } from "./projectLead";
 import { FactoryConnectionsMenu, useFactoryConnectionsAvailable } from "./FactoryConnectionsMenu";
 import { teamAccess } from "./FactoryTeamDialog";
 import { REVIEWER_SETUP_ATTENTION, useReviewerSetupNeeded } from "./FactoryReviewerStatus";
@@ -172,7 +172,7 @@ export function ProjectHomeTitle({ projectName: routeName }: { projectName: stri
   const serverInfo = useServerInfo();
   const { owner, projectId: factoryProjectId, betaAvailable } = useFactoryProject(projectName);
   // Keyed on the Factory id, which a shared project has too: its viewer doesn't list it.
-  const ownerId = useProjectOwnerId(factoryProjectId);
+  const leadId = useProjectLeadId(factoryProjectId, config);
   const location = useLocation();
   const navigate = useNavigate();
   const restoreTitleFocus = useRef(false);
@@ -301,10 +301,7 @@ export function ProjectHomeTitle({ projectName: routeName }: { projectName: stri
         )}
       >
         {factoryProjectId !== null && (
-          <ProjectHeaderChips
-            targetDate={config?.target_date}
-            leadId={projectLeadId(config, ownerId)}
-          />
+          <ProjectHeaderChips targetDate={config?.target_date} leadId={leadId} />
         )}
         {factoryProjectId !== null && betaAvailable && (
           <FactoryProjectSpend projectId={factoryProjectId} />

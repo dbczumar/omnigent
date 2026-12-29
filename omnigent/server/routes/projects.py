@@ -136,10 +136,23 @@ def _opens_settings(request: Request, user_id: str | None) -> bool:
     return bool(callable(enabled_for) and enabled_for(user_id))
 
 
-def shared_project_response(project: Project, level: int) -> dict[str, Any]:
-    """A project shared with the caller, without its owner's session defaults."""
+# Plain config keys every viewer of a shared project sees on its header; the rest of the
+# owner's config (session defaults, Factory settings) stays theirs.
+SHARED_HEADER_CONFIG_KEYS = ("lead", "target_date")
+
+
+def _shared_header_config(config: dict[str, Any]) -> dict[str, Any]:
     return {
-        **_to_response(project, config={}),
+        key: value
+        for key in SHARED_HEADER_CONFIG_KEYS
+        if isinstance(value := config.get(key), str) and value.strip()
+    }
+
+
+def shared_project_response(project: Project, level: int) -> dict[str, Any]:
+    """A project shared with the caller, with only its header's facts from the owner's config."""
+    return {
+        **_to_response(project, config=_shared_header_config(project.config)),
         "shared": True,
         "permission_level": level,
         "owner_id": project.user_id,
