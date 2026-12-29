@@ -1354,6 +1354,7 @@ def create_scheduled_tasks_router(
             and loaded.id == project_id
             and loaded.user_id == _project_owner(owner)
         ):
+            omni_agent_automations.require_live_agent(loaded, action)
             return loaded
         factory = getattr(request.app.state, "factory", None) if request is not None else None
         if (
@@ -1390,6 +1391,7 @@ def create_scheduled_tasks_router(
             )
         if project is None and assigned:
             raise OmnigentError("Project not found", code=ErrorCode.NOT_FOUND)
+        omni_agent_automations.require_live_agent(project, action)
         return project
 
     def _agent_project_cache(request: Request) -> dict[str, Project | None]:

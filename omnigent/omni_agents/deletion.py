@@ -15,7 +15,6 @@ the agent from the Agents list and pickers. Omni can't be deleted, only reset.
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -59,8 +58,10 @@ class AgentDeletion:
     """Delete and restore agents; blocking, so call it from a worker thread.
 
     :param factory: The server's Factory runtime, or ``None`` where it's not mounted.
-    :param archive_session: Archives one session through the sessions lifecycle, which
-        also stops its runner; ``None`` sets the stored flag only.
+
+    A delete sets each session's archived flag and lists it in
+    :attr:`archived_session_ids`, for the caller to stop its runner through the
+    sessions lifecycle.
     """
 
     def __init__(
@@ -69,14 +70,12 @@ class AgentDeletion:
         conversations: ConversationStore,
         scheduled_tasks: ScheduledTaskStore | None,
         factory: FactoryRuntime | None,
-        *,
-        archive_session: Callable[[str], None] | None = None,
     ) -> None:
         self._service = service
         self._conversations = conversations
         self._tasks = scheduled_tasks
         self._factory = factory
-        self._archive_session = archive_session
+        self.archived_session_ids: list[str] = []
 
     # ── Reads ─────────────────────────────────────────────────────
 
@@ -122,15 +121,26 @@ class AgentDeletion:
         return bool(self._factory.project_grants(agent.project, after=None, limit=1).items)
 
     def _children(self, agent: OmniAgent) -> list[OmniAgent]:
-        """The private agents *agent* made that go with it: not shared, promoted or deleted."""
-        return [
-            child
-            for child in self._service.owned(agent.project.user_id)
-            if child.created_by == agent.id
-            and not child.promoted
-            and child.deleted is None
-            and not self._is_shared(child)
-        ]
+        """The private agents that go with *agent*: those it made, and those they made,
+        that aren't shared, promoted or deleted already."""
+        owned = self._service.owned(agent.project.user_id)
+        going = {agent.id}
+        found: list[OmniAgent] = []
+        grew = True
+        while grew:
+            grew = False
+            for child in owned:
+                if (
+                    child.id not in going
+                    and child.created_by in going
+                    and not child.promoted
+                    and child.deleted is None
+                    and not self._is_shared(child)
+                ):
+                    going.add(child.id)
+                    found.append(child)
+                    grew = True
+        return found
 
     def preview(self, agent: OmniAgent) -> DeletionPreview:
         targets = [agent, *(children := self._children(agent))]
@@ -149,54 +159,48 @@ class AgentDeletion:
                 "Omni can't be deleted. Reset it instead.", code=ErrorCode.INVALID_INPUT
             )
         children = self._children(agent)
-        for child in children:
-            self._archive(actor_id, child, now=now, extra={"with": agent.id})
-        return self._archive(
-            actor_id, agent, now=now, extra={"agent_ids": [child.id for child in children]}
+        # Every record is written before anything is archived, so a delete that fails
+        # partway leaves agents that are deleted and restorable, never half-live.
+        plans = [
+            self._mark(actor_id, agent, now=now, extra={"agent_ids": [c.id for c in children]})
+        ]
+        plans.extend(
+            self._mark(actor_id, child, now=now, extra={"with": agent.id}) for child in children
         )
+        for target, tasks in plans:
+            self._archive(target, tasks, now=now)
+        return plans[0][0]
 
-    def _archive(
+    def _mark(
         self, actor_id: str | None, agent: OmniAgent, *, now: int, extra: dict[str, Any]
-    ) -> OmniAgent:
-        owner_id = agent.project.user_id
-        stamp = str(now)
-        for conversation_id in self._session_ids(agent, archived=False):
-            self._conversations.set_labels(conversation_id, {ARCHIVED_BY_DELETE_LABEL_KEY: stamp})
-            self._archive_one(conversation_id)
-        paused: list[str] = []
-        for task in self._active_tasks(agent):
-            assert self._tasks is not None
-            self._tasks.update(task.id, state="paused")
-            paused.append(task.id)
-        board_was_on = factory_enabled(agent.project.config)
-        if board_was_on and self._factory is not None:
-            updated = self._factory.settings.update(
-                agent.id, actor_user_id=owner_id, changes={"enabled": False}
-            )
-            if updated is not None:
-                self._factory.refresh_project_gate(agent.id, updated)
+    ) -> tuple[OmniAgent, list[ScheduledTask]]:
+        """Record *agent* as deleted, naming the automations its delete will pause."""
+        tasks = self._active_tasks(agent)
         record = {
             "at": now,
             "by": actor_id,
-            "paused_task_ids": paused,
-            "board_was_on": board_was_on,
+            "paused_task_ids": [task.id for task in tasks],
+            "board_was_on": factory_enabled(agent.project.config),
             **extra,
         }
-        _logger.info("Deleted Omni Agent %s", agent.id)
-        return self._service.set_deleted(owner_id, agent, record)
+        return self._service.set_deleted(agent.project.user_id, agent, record), tasks
 
-    def _archive_one(self, conversation_id: str) -> None:
-        if self._archive_session is not None:
-            try:
-                self._archive_session(conversation_id)
-                return
-            except Exception:
-                _logger.warning(
-                    "Archiving session %s the usual way failed; setting its flag only",
-                    conversation_id,
-                    exc_info=True,
-                )
-        self._conversations.update_conversation(conversation_id, archived=True)
+    def _archive(self, agent: OmniAgent, tasks: list[ScheduledTask], *, now: int) -> None:
+        stamp = str(now)
+        for conversation_id in self._session_ids(agent, archived=False):
+            self._conversations.set_labels(conversation_id, {ARCHIVED_BY_DELETE_LABEL_KEY: stamp})
+            self._conversations.update_conversation(conversation_id, archived=True)
+            self.archived_session_ids.append(conversation_id)
+        for task in tasks:
+            assert self._tasks is not None
+            self._tasks.update(task.id, state="paused")
+        if factory_enabled(agent.project.config) and self._factory is not None:
+            updated = self._factory.settings.update(
+                agent.id, actor_user_id=agent.project.user_id, changes={"enabled": False}
+            )
+            if updated is not None:
+                self._factory.refresh_project_gate(agent.id, updated)
+        _logger.info("Deleted Omni Agent %s", agent.id)
 
     def restore(self, agent: OmniAgent, *, now: int) -> OmniAgent:
         """Bring back a deleted agent and everything its delete archived."""

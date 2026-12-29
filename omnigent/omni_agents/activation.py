@@ -29,7 +29,14 @@ _ENABLE_ATTEMPTS = 3
 
 def _agent_project(factory: FactoryRuntime, project_id: str, owner_user_id: str | None) -> Project:
     project = factory.project(project_id, refresh_gate=False)
-    if project is None or agent_block(project.config) is None or project.user_id != owner_user_id:
+    block = agent_block(project.config) if project is not None else None
+    # A deleted agent stays dark until restore clears its record.
+    if (
+        project is None
+        or block is None
+        or isinstance(block.get("deleted"), dict)
+        or project.user_id != owner_user_id
+    ):
         raise OmnigentError("Agent not found", code=ErrorCode.NOT_FOUND)
     return project
 

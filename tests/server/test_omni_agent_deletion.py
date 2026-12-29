@@ -203,11 +203,77 @@ async def test_only_owner_and_managers_can_delete(
     assert project is not None
     SqlProjectShareProvider(db_uri).grant(project, BOB, level, actor=ALICE)
     response = await client.delete(f"/v1/omni-agents/{agent['id']}", headers=AS_BOB)
-    # Agents are owner-private in this version, so a shared one may not be found at all.
-    assert response.status_code in (status, 404), response.text
-    if response.status_code == 403:
-        still = _ok(await client.get(f"/v1/omni-agents/{agent['id']}", headers=AS_ALICE))
-        assert still["deleted_at"] is None
+    assert response.status_code == status, response.text
+    gone = await client.get(f"/v1/omni-agents/{agent['id']}", headers=AS_ALICE)
+    assert gone.status_code == (404 if status == 200 else 200)
+    if status == 200:
+        restored = await client.post(f"/v1/omni-agents/{agent['id']}/restore", headers=AS_BOB)
+        assert _ok(restored)["deleted_at"] is None
+
+
+async def test_a_stranger_cant_find_the_agent(client: httpx.AsyncClient) -> None:  # noqa: F811
+    agent = await _agent(client, "Release desk")
+    response = await client.delete(f"/v1/omni-agents/{agent['id']}", headers=AS_BOB)
+    assert response.status_code == 404
+
+
+async def test_agents_its_agents_made_go_with_it(
+    client: httpx.AsyncClient,  # noqa: F811
+) -> None:
+    agent = await _agent(client, "Release desk")
+    child = await _agent(client, "Hotfixes", created_by=agent["id"])
+    grandchild = await _agent(client, "Backports", created_by=child["id"])
+    preview = _ok(await client.get(f"/v1/omni-agents/{agent['id']}/deletion", headers=AS_ALICE))
+    assert {entry["id"] for entry in preview["agents"]} == {child["id"], grandchild["id"]}
+
+    _ok(await client.delete(f"/v1/omni-agents/{agent['id']}", headers=AS_ALICE))
+    assert (
+        _listed(_ok(await client.get("/v1/omni-agents", headers=AS_ALICE)))
+        & {
+            child["id"],
+            grandchild["id"],
+        }
+        == set()
+    )
+    _ok(await client.post(f"/v1/omni-agents/{agent['id']}/restore", headers=AS_ALICE))
+    assert {child["id"], grandchild["id"]} <= _listed(
+        _ok(await client.get("/v1/omni-agents", headers=AS_ALICE))
+    )
+
+
+async def test_a_deleted_agent_cant_be_activated(
+    client: httpx.AsyncClient,  # noqa: F811
+) -> None:
+    agent = await _agent(client, "Release desk")
+    _ok(await client.delete(f"/v1/omni-agents/{agent['id']}", headers=AS_ALICE))
+    activated = await client.post(f"/v1/omni-agents/{agent['id']}/activate", headers=AS_ALICE)
+    assert activated.status_code == 404, activated.text
+
+
+async def test_a_delete_that_fails_partway_stays_restorable(
+    app: Any,  # noqa: F811
+    client: httpx.AsyncClient,  # noqa: F811
+    db_uri: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    agent = await _agent(client, "Release desk")
+    task_id = await _automation(client, db_uri, agent["id"])
+    factory = app.state.factory
+
+    def broken(*args: Any, **kwargs: Any) -> Any:
+        raise RuntimeError("settings store is down")
+
+    monkeypatch.setattr(factory.settings, "update", broken)
+    with pytest.raises(RuntimeError):
+        await client.delete(f"/v1/omni-agents/{agent['id']}", headers=AS_ALICE)
+    monkeypatch.undo()
+
+    assert agent["id"] not in _listed(_ok(await client.get("/v1/omni-agents", headers=AS_ALICE)))
+    deleted = _ok(await client.get("/v1/omni-agents/deleted", headers=AS_ALICE))
+    assert agent["id"] in _listed(deleted)
+    _ok(await client.post(f"/v1/omni-agents/{agent['id']}/restore", headers=AS_ALICE))
+    task = SqlAlchemyScheduledTaskStore(db_uri).get(task_id)
+    assert task is not None and task.state == "active"
 
 
 async def test_restore_refuses_past_the_window_and_for_a_child(

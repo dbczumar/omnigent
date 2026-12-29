@@ -9,6 +9,7 @@ agents, and every agent is private to its owner.
 from __future__ import annotations
 
 import asyncio
+import logging
 import time
 from typing import Any
 
@@ -16,8 +17,9 @@ from fastapi import APIRouter, Request
 from pydantic import BaseModel, Field
 
 from omnigent.errors import ErrorCode, OmnigentError
+from omnigent.factory.access import LEVEL_MANAGE
 from omnigent.omni_agents.activation import ensure_agent_active
-from omnigent.omni_agents.automations import can_manage_agent
+from omnigent.omni_agents.automations import agent_level
 from omnigent.omni_agents.deletion import AgentDeletion
 from omnigent.server.auth import AuthProvider
 from omnigent.server.omni_agents import (
@@ -31,6 +33,8 @@ from omnigent.server.routes._auth_helpers import get_session_owner_id, require_u
 from omnigent.server.routes.sessions import announce_projects_changed
 from omnigent.stores.conversation_store import ConversationStore
 from omnigent.stores.permission_store import PermissionStore
+
+_logger = logging.getLogger(__name__)
 
 
 class CreateOmniAgentRequest(BaseModel):
@@ -140,40 +144,64 @@ def create_omni_agents_router(
             raise _not_found()
         return agent.to_response()
 
-    def deletion(request: Request, loop: asyncio.AbstractEventLoop | None = None) -> AgentDeletion:
-        """Delete and restore for this request; with *loop*, sessions archive the usual way."""
-        handler = getattr(request.app.state, "session_archive", None)
-        archive_session = None
-        if loop is not None and handler is not None:
-
-            def archive_session(conversation_id: str) -> None:
-                owner = (
-                    get_session_owner_id(conversation_id, permission_store)
-                    if permission_store is not None
-                    else None
-                )
-                if owner is None:
-                    raise LookupError(f"Session {conversation_id} has no owner")
-                asyncio.run_coroutine_threadsafe(
-                    handler(request, owner, conversation_id), loop
-                ).result()
-
+    def deletion(request: Request) -> AgentDeletion:
         return AgentDeletion(
             service,
             conversation_store,
             getattr(request.app.state, "scheduled_task_store", None),
             getattr(request.app.state, "factory", None),
-            archive_session=archive_session,
         )
 
-    def require_manager(request: Request, user_id: str | None, agent: OmniAgent) -> None:
-        if not can_manage_agent(
-            getattr(request.app.state, "factory", None), agent.project, user_id
-        ):
+    async def stop_archived_sessions(request: Request, session_ids: list[str]) -> None:
+        """Run each archived session through the usual archive, which stops its runner.
+
+        The delete already set their archived flags, so a failure here only leaves a
+        runner to idle out.
+        """
+        handler = getattr(request.app.state, "session_archive", None)
+        if handler is None or permission_store is None:
+            return
+        for session_id in session_ids:
+            try:
+                owner = await asyncio.to_thread(get_session_owner_id, session_id, permission_store)
+                if owner is not None:
+                    await handler(request, owner, session_id)
+            except Exception:
+                _logger.warning("Stopping archived session %s failed", session_id, exc_info=True)
+
+    def managed_agent(
+        request: Request, user_id: str | None, agent_id: str, *, include_deleted: bool
+    ) -> OmniAgent:
+        """The agent, for its owner or a Manager it's shared with; else 404 or 403."""
+        agent = service.get(user_id, agent_id, include_deleted=include_deleted)
+        factory = getattr(request.app.state, "factory", None)
+        if agent is None and factory is not None and factory.enabled_for(user_id):
+            # A shared agent belongs to its owner, so the caller's own read misses it.
+            project = factory.project(agent_id, refresh_gate=False)
+            shared = OmniAgent.from_project(project) if project is not None else None
+            if shared is not None and (include_deleted or shared.deleted is None):
+                agent = shared
+        if agent is None:
+            raise _not_found()
+        if agent.project.user_id == user_id:
+            return agent
+        # A deleted agent's board is off, which puts its shares to sleep; the stored
+        # grant still says who manages it.
+        level = (
+            None
+            if factory is None
+            else factory.project_cleanup_level(agent.project, user_id)
+            if agent.deleted is not None
+            else agent_level(factory, agent.project, user_id)
+        )
+        if level is None:
+            raise _not_found()
+        if level < LEVEL_MANAGE:
             raise OmnigentError(
                 "Only the agent's owner and Managers can delete or restore it",
                 code=ErrorCode.FORBIDDEN,
             )
+        return agent
 
     @router.get("/omni-agents/{agent_id}/deletion")
     async def preview_deletion(request: Request, agent_id: str) -> dict[str, Any]:
@@ -181,8 +209,7 @@ def create_omni_agents_router(
         user_id = require_user(request, auth_provider)
 
         def read() -> dict[str, Any]:
-            agent = require_agent(user_id, agent_id)
-            require_manager(request, user_id, agent)
+            agent = managed_agent(request, user_id, agent_id, include_deleted=False)
             return deletion(request).preview(agent).to_response()
 
         return await asyncio.to_thread(read)
@@ -192,15 +219,17 @@ def create_omni_agents_router(
         """Archive the agent and what it owns; it can be restored until ``restore_until``."""
         user_id = require_user(request, auth_provider)
 
-        def delete() -> OmniAgent:
-            agent = require_agent(user_id, agent_id)
-            require_manager(request, user_id, agent)
-            return deletion(request, loop).delete(user_id, agent, now=int(time.time()))
+        deleting = deletion(request)
 
-        loop = asyncio.get_running_loop()
+        def delete() -> OmniAgent:
+            agent = managed_agent(request, user_id, agent_id, include_deleted=False)
+            return deleting.delete(user_id, agent, now=int(time.time()))
 
         agent = await asyncio.to_thread(delete)
+        await stop_archived_sessions(request, deleting.archived_session_ids)
         announce_projects_changed(user_id)
+        if agent.project.user_id != user_id:
+            announce_projects_changed(agent.project.user_id)
         return agent.to_response()
 
     @router.post("/omni-agents/{agent_id}/restore")
@@ -209,14 +238,13 @@ def create_omni_agents_router(
         user_id = require_user(request, auth_provider)
 
         def restore() -> OmniAgent:
-            agent = service.get(user_id, agent_id, include_deleted=True)
-            if agent is None:
-                raise _not_found()
-            require_manager(request, user_id, agent)
+            agent = managed_agent(request, user_id, agent_id, include_deleted=True)
             return deletion(request).restore(agent, now=int(time.time()))
 
         agent = await asyncio.to_thread(restore)
         announce_projects_changed(user_id)
+        if agent.project.user_id != user_id:
+            announce_projects_changed(agent.project.user_id)
         return agent.to_response()
 
     @router.post("/omni-agents/omni/reset")
