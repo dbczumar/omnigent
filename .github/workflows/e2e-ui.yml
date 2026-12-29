@@ -52,7 +52,9 @@ permissions:
 concurrency:
   # PRs key by number, dispatch by ref (so re-runs cancel), and schedule by SHA.
   group: e2e-ui-${{ github.workflow }}-${{ github.event.pull_request.number || (github.event_name == 'workflow_dispatch' && github.ref) || (github.event_name == 'push' && github.ref == 'refs/heads/omni-agents' && github.ref) || github.sha }}
-  cancel-in-progress: true
+  # omni-agents pushes queue instead: the newest pending run replaces older ones,
+  # so a busy branch still finishes a run on a recent head.
+  cancel-in-progress: ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/omni-agents') }}
 
 env:
   OMNIGENT_CI_PIPELINE: e2e-ui
