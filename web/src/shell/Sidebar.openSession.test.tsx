@@ -34,6 +34,10 @@ vi.mock("@/lib/serverOrigin", () => ({ isCurrentServerLocal: () => false }));
 
 import { type Conversation, useConversations } from "@/hooks/useConversations";
 import { Sidebar } from "./Sidebar";
+import { showWholeSidebarForTests } from "@/test/sidebarNavDefaults";
+
+// Every nav row shown and every section open; see sidebarNavDefaults.ts.
+beforeEach(showWholeSidebarForTests);
 
 // While true, the list hook reports its first page as still loading.
 let listLoading = false;
@@ -130,6 +134,7 @@ afterEach(() => {
   vi.restoreAllMocks();
   cleanup();
   localStorage.clear();
+  showWholeSidebarForTests();
 });
 
 describe("Sidebar open session reveal", () => {

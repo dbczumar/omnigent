@@ -32,6 +32,7 @@ import { writeWorkspacePanelDefault } from "@/lib/workspacePanelPreferences";
 import { readSessionWorkspaceState, writeSessionWorkspaceState } from "@/lib/sessionWorkspaceState";
 import { Sidebar } from "@/shell/Sidebar";
 import { conversation } from "@/test/sidebarMockHelpers";
+import { showWholeSidebarForTests } from "@/test/sidebarNavDefaults";
 import { sessionRowsPage } from "@/lib/sidebarData";
 import type { ElicitationBlock, UserMessageBlock } from "@/lib/blocks";
 import { CapabilitiesProvider } from "@/lib/CapabilitiesContext";
@@ -431,6 +432,7 @@ function renderHeaderPage(
 
 beforeEach(() => {
   localStorage.clear();
+  showWholeSidebarForTests();
   sessionStorage.clear();
   window.history.replaceState({}, "", "/c/conv_a");
   useChatStore.setState({

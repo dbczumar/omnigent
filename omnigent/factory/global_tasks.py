@@ -108,10 +108,19 @@ def list_tasks(
     *,
     show: Literal["mine", "all"] = "mine",
     done_days: int = 7,
+    project_id: str | None = None,
 ) -> dict[str, Any]:
-    """The caller's Tasks list: one ticket read across all their projects."""
+    """The caller's Tasks list: one ticket read across all their projects.
+
+    *project_id* narrows it to one board, such as an agent's admin board in its chat;
+    a board the caller can't see reads as empty.
+    """
     visible = factory.task_projects(user_id)
-    projects = {project.id: (project, level) for project, level in visible}
+    projects = {
+        project.id: (project, level)
+        for project, level in visible
+        if project_id is None or project.id == project_id
+    }
     tickets = factory.tickets.list_recent_tickets_across(list(projects), limit=TASKS_READ_MAX)
     now = now_epoch()
     settings = {key: factory_settings(project.config) for key, (project, _) in projects.items()}
@@ -166,12 +175,13 @@ def create_global_tasks_router(access: FactoryAccess) -> APIRouter:
         request: Request,
         show: Literal["mine", "all"] = "mine",
         done_days: int = Query(default=7, ge=0, le=365),
+        project: str | None = Query(default=None, min_length=1, max_length=64),
     ) -> dict[str, Any]:
         """Tickets across every Factory project the caller can see, for the Tasks page."""
         user_id = require_user(request, access.auth_provider)
         factory = available_factory(request)
         return await asyncio.to_thread(
-            list_tasks, factory, user_id, show=show, done_days=done_days
+            list_tasks, factory, user_id, show=show, done_days=done_days, project_id=project
         )
 
     return router

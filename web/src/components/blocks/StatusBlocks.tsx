@@ -9,6 +9,7 @@
 //   The in-progress state renders as a Shimmer in ChatPage, mirroring
 //   the "Working…" indicator.
 // - HarnessSwitchMarker: divider where the session moved to another harness.
+// - TaskNotice: one-time note in an Omni Agent's thread about who sees tasks.
 
 import {
   BrainCircuitIcon,
@@ -16,6 +17,7 @@ import {
   ChevronRightIcon,
   CopyIcon,
   ExternalLinkIcon,
+  EyeIcon,
   FolderOpenIcon,
   Loader2Icon,
   RotateCcwIcon,
@@ -1059,6 +1061,23 @@ export function HarnessSwitchMarker({
           : " · starts without the earlier thread"}
       </span>
       <span aria-hidden="true" className="min-w-0 flex-1 border-t border-border" />
+    </div>
+  );
+}
+
+/**
+ * One-time note in an Omni Agent's thread, shown on a person's first task: what
+ * they put in tasks is visible to the agent's Managers.
+ */
+export function TaskNotice({ text }: { text: string }) {
+  return (
+    <div
+      className="not-prose flex w-full items-start gap-2 rounded-md border border-border bg-muted/40 px-3 py-2 text-xs text-muted-foreground"
+      data-testid="task-visibility-notice"
+      role="note"
+    >
+      <EyeIcon aria-hidden="true" className="mt-0.5 size-3.5 shrink-0" />
+      <span className="min-w-0 break-words">{text}</span>
     </div>
   );
 }

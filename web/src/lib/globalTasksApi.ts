@@ -9,6 +9,7 @@ import {
   type TicketLabel,
 } from "@/lib/factoryApi";
 import { authenticatedFetch } from "@/lib/identity";
+import { TARGET_DATE_LABEL } from "@/projectHome/factoryTicketLabels";
 
 /** A task is a Factory ticket, with the board it's on and its state read from that board. */
 export interface GlobalTask {
@@ -54,7 +55,7 @@ export const globalTaskKeys = {
   list: (show: TaskShow, doneDays: number) => ["global-tasks", show, doneDays] as const,
 };
 
-export const TARGET_DATE_LABEL = "target-date";
+export { TARGET_DATE_LABEL };
 
 /** Every task the caller can see, read in one request across all their boards. */
 export async function listGlobalTasks(
@@ -129,4 +130,16 @@ export async function holdTask(task: GlobalTask): Promise<unknown> {
   );
   if (!res.ok) throw await apiErrorFromResponse(res);
   return res.json();
+}
+
+export const agentTaskKeys = {
+  board: (projectId: string) => ["global-tasks", "board", projectId] as const,
+};
+
+/** One agent's tasks: every ticket on its admin board, with the asks routed to the caller. */
+export async function listAgentTasks(projectId: string, signal?: AbortSignal): Promise<GlobalTask[]> {
+  const params = new URLSearchParams({ show: "all", done_days: "7", project: projectId });
+  const res = await authenticatedFetch(`/v1/factory/tasks?${params}`, { signal });
+  if (!res.ok) throw await apiErrorFromResponse(res);
+  return ((await res.json()) as GlobalTaskList).data;
 }

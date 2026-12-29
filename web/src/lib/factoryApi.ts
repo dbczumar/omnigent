@@ -352,6 +352,8 @@ export interface Ticket {
   comment_count: number;
   last_position: number;
   updated_at: number;
+  /** When it was filed; older servers omit it. */
+  created_at?: number;
   /** The tickets this one lists as related, by id. */
   related_ids?: string[];
   /** Present on current list responses and single-ticket reads and writes. */

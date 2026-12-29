@@ -26,6 +26,7 @@ from omnigent.factory.tools import FactoryTools
 from omnigent.inner._subprocess_lifecycle import to_thread_joined
 from omnigent.omni_agents import agent_block
 from omnigent.omni_agents.guidance import AGENT_CREATE_TOOL_NAME, TASK_TOOL_NAME
+from omnigent.omni_agents.notice import record_first_task_notice
 from omnigent.omni_agents.scope import TASK_LABEL_KEY
 from omnigent.server.auth import LEVEL_MANAGE
 
@@ -61,7 +62,8 @@ _SCHEMA = {
     "description": (
         "Record a task someone gave this Omni Agent, as one ticket on the agent's board. "
         "Returns the ticket's id, number and title, and `reply`: the one hand-off line to "
-        "send back. Only works in an Omni Agent's sessions."
+        "send back. On the person's first task, `notice` is the privacy note the chat "
+        "already shows them. Only works in an Omni Agent's sessions."
     ),
     "inputSchema": TaskRecord.model_json_schema(),
 }
@@ -217,6 +219,12 @@ class OmniTaskTools:
             "reference": reference,
             "reply": hand_off_line(reference, recorded_title),
         }
+        # The first task a person records tells them the agent's Managers can see it.
+        notice = await to_thread_joined(
+            record_first_task_notice, self._factory, conversation, receipt["id"]
+        )
+        if notice is not None:
+            receipt["notice"] = notice
         return {"result": {"output": json.dumps(receipt)}, "isError": False}
 
     async def _create_agent(

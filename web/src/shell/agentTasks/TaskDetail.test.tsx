@@ -8,13 +8,18 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { CapabilitiesProvider } from "@/lib/CapabilitiesContext";
 import { FALLBACK_SERVER_INFO } from "@/lib/capabilities";
-import type { Ticket, TicketEvent } from "@/lib/factoryApi";
+import type { FactoryStage, Ticket, TicketEvent } from "@/lib/factoryApi";
 import { LEVEL_EDIT, LEVEL_MANAGE } from "@/lib/permissionsApi";
 import { getFocusedTask, openTask, resetTaskFocusForTesting } from "@/store/taskFocus";
 import { TaskComposerTray, useTaskFocusLink } from "./TaskComposerTray";
-import { TaskDetail } from "./TaskDetail";
+import { TARGET_DATE_LABEL } from "@/projectHome/factoryTicketLabels";
+import { formatTargetDate, TaskDetail, taskState } from "./TaskDetail";
 
 const VIEWER = "ada@example.com";
+const FILED_AT = 1_767_009_600;
+/** A day as the viewer's own locale and time zone show it, like the component does. */
+const shortDay = (date: Date) =>
+  date.toLocaleDateString(undefined, { month: "short", day: "numeric" });
 const PROJECT_ID = "proj1";
 const TICKET_ID = "tick1";
 const PROJECT = `/v1/projects/${PROJECT_ID}`;
@@ -50,7 +55,7 @@ function ticket(): Ticket {
     stage_id: "in_progress",
     labels: [
       { key: "assignee", value: BUILDER_ID, identity_id: BUILDER_ID },
-      { key: "target", value: "Jan 9" },
+      { key: TARGET_DATE_LABEL, value: "2027-01-09" },
     ],
     latest_update: "PR #42 is waiting on your approval.",
     requested_by: "grace@example.com",
@@ -58,6 +63,7 @@ function ticket(): Ticket {
     comment_count: 1,
     last_position: 1,
     updated_at: 1_767_000_000,
+    created_at: FILED_AT,
     ask: { reason: "question", question: "Approve #42?", responders: [VIEWER] },
   };
 }
@@ -98,7 +104,8 @@ beforeEach(() => {
         stages: {
           stages: [
             { id: "in_progress", name: "Build" },
-            { id: "done", name: "Done", outcome: "done" },
+            { id: "dropped", name: "Won't do", is_complete: true, outcome: "cancelled" },
+            { id: "shipped", name: "Shipped", is_complete: true, outcome: "done" },
           ],
         },
       });
@@ -172,8 +179,12 @@ it("shows who has the task, its pull requests, its brief and its activity", asyn
   expect(await screen.findByTestId("task-detail-assignee")).toHaveTextContent("Builder");
   expect(screen.getByTestId("task-detail-state")).toHaveTextContent("Waiting on you");
   expect(screen.getByText("Escalates to").nextElementSibling).toHaveTextContent("you");
-  expect(screen.getByText("Requested by").nextElementSibling).toHaveTextContent("Grace");
-  expect(screen.getByTestId("task-detail-target")).toHaveTextContent("Jan 9");
+  expect(screen.getByText("Requested by").nextElementSibling).toHaveTextContent(
+    `Grace, ${shortDay(new Date(FILED_AT * 1000))}`,
+  );
+  expect(screen.getByTestId("task-detail-target").textContent).toBe(shortDay(new Date(2027, 0, 9)));
+  // One Activity heading: the timeline's own.
+  expect(screen.getAllByText("Activity", { selector: "h3" })).toHaveLength(1);
   const pullRequests = await screen.findByRole("region", { name: "Pull requests" });
   await waitFor(() => expect(within(pullRequests).getAllByRole("link")).toHaveLength(2));
   const brief = screen.getByRole("region", { name: "Brief" });
@@ -186,10 +197,58 @@ it("shows who has the task, its pull requests, its brief and its activity", asyn
   expect(onBack).toHaveBeenCalledOnce();
 });
 
-it("shows the stage when the task isn't waiting on the viewer", async () => {
-  server.ticket = { ...server.ticket, ask: null };
+it.each([
+  ["in_progress", "In progress"],
+  ["shipped", "Done"],
+  ["dropped", "Canceled"],
+])("shows a task in stage %s as %s, never the stage's name", async (stageId, shown) => {
+  server.ticket = { ...server.ticket, ask: null, stage_id: stageId };
   mount(<TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={() => undefined} />);
-  await waitFor(() => expect(screen.getByTestId("task-detail-state")).toHaveTextContent("Build"));
+  await waitFor(() => expect(screen.getByTestId("task-detail-state")).toHaveTextContent(shown));
+});
+
+it("reads the target date New task writes, and skips a task without one", async () => {
+  server.ticket = {
+    ...server.ticket,
+    labels: server.ticket.labels.filter((label) => label.key !== TARGET_DATE_LABEL),
+  };
+  mount(<TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={() => undefined} />);
+  expect(await screen.findByTestId("task-detail-assignee")).toBeInTheDocument();
+  expect(screen.queryByTestId("task-detail-target")).toBeNull();
+  expect(TARGET_DATE_LABEL).toBe("target-date");
+});
+
+it("maps every stage and ask to the four task states", () => {
+  const active: FactoryStage = { id: "build", name: "Build" };
+  const done: FactoryStage = { id: "done", name: "Done", is_complete: true, outcome: "done" };
+  const legacyDone: FactoryStage = { id: "done", name: "Done", is_complete: true };
+  const cancelled: FactoryStage = {
+    id: "x",
+    name: "Dropped",
+    is_complete: true,
+    outcome: "cancelled",
+  };
+  const asked: Pick<Ticket, "ask"> = {
+    ask: { reason: "question", question: "OK?", responders: [VIEWER] },
+  };
+  expect(taskState({}, active, VIEWER)).toBe("In progress");
+  expect(taskState({}, done, VIEWER)).toBe("Done");
+  expect(taskState({}, legacyDone, VIEWER)).toBe("Done");
+  expect(taskState({}, cancelled, VIEWER)).toBe("Canceled");
+  expect(taskState(asked, active, VIEWER)).toBe("Waiting on you");
+  // Someone else's question doesn't wait on this viewer, and nobody's signed in waits on no one.
+  expect(taskState(asked, active, "bob@example.com")).toBe("In progress");
+  expect(taskState(asked, active, null)).toBe("In progress");
+  // Stages not loaded yet: a recorded finish is Done, anything else in progress.
+  expect(taskState({ completed_at: 1 }, undefined, VIEWER)).toBe("Done");
+  expect(taskState({}, undefined, VIEWER)).toBe("In progress");
+});
+
+it("formats an ISO target day as a short date and leaves other values as written", () => {
+  expect(formatTargetDate("2027-01-08")).toBe(shortDay(new Date(2027, 0, 8)));
+  expect(formatTargetDate("next week")).toBe("next week");
+  expect(formatTargetDate("2027-02-30")).toBe("2027-02-30");
+  expect(formatTargetDate("2027-13-01")).toBe("2027-13-01");
 });
 
 it("posts a comment for the assigned agent into the activity", async () => {
