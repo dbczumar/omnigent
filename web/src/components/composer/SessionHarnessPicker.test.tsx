@@ -1089,3 +1089,26 @@ it.each([
     labelHook.mockImplementation(actual);
   }
 });
+
+it.each([
+  ["another chat", { conversationId: "other" }],
+  ["another model", { llmModel: "claude-sonnet-5-6" }],
+])("does not name the old model after switching to %s", async (_, change) => {
+  viewport.mobile = false;
+  const actual = (
+    await vi.importActual<typeof SessionModelLabelModule>("@/hooks/useSessionModelLabel")
+  ).useSessionModelLabel;
+  const labelHook = vi.mocked(useSessionModelLabel);
+  try {
+    labelHook.mockReturnValue({ label: "Claude Opus 5.5", loading: false, unavailable: false });
+    useChatStore.setState({ conversationId: "active", sessionReasoningEffort: "medium" });
+    renderDesktopPicker();
+    expect(screen.getByTestId("composer-config-gear")).toHaveTextContent("Opus 5.5");
+    labelHook.mockReturnValue({ label: null, loading: true, unavailable: false });
+    act(() => useChatStore.setState(change));
+    expect(screen.getByTestId("composer-config-gear")).not.toHaveTextContent("Opus 5.5");
+    expect(screen.getByTestId("composer-model-placeholder")).toBeInTheDocument();
+  } finally {
+    labelHook.mockImplementation(actual);
+  }
+});
