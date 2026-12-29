@@ -377,6 +377,45 @@ class AgentSessionScope:
             return set()
         return {key for key, project in filings.items() if project is None or project in ordinary}
 
+    def _between_agent_chats(
+        self, source: AgentSource, target: Any, cache: dict[str, Any]
+    ) -> bool:
+        """Whether every origin and the target are people's chats with Omni Agents.
+
+        A person reaches their other agents through their own thread with each, so a
+        peer message may cross agents' projects here. The agents' thread rules
+        (:func:`omnigent.omni_agents.scope.message_refusal`) then keep it to one person.
+        """
+        from omnigent.omni_agents import agent_block
+
+        if self._projects is None or source.unresolved or not source.sessions:
+            return False
+        chats = [target, *(self._get(session_id, cache) for session_id, _ in source.sessions)]
+        lineages = [self._lineage(chat, cache) if chat is not None else None for chat in chats]
+        if any(lineage is None for lineage in lineages):
+            return False
+        projects: set[str] = set()
+        for lineage in lineages:
+            assert lineage is not None
+            project = next((item.project_id for item in lineage if item.project_id), None)
+            if project is None:
+                return False
+            projects.add(project)
+            for item in lineage:
+                labeled = self._conversations.get_conversation(
+                    item.id, label_keys=(PROJECT_IDENTITY_LABEL_KEY,)
+                )
+                if labeled is None or labeled.labels.get(PROJECT_IDENTITY_LABEL_KEY):
+                    return False
+        if len(projects) > MAX_LEVELS_BATCH:
+            return False
+        found = self._projects.get_for_access(sorted(projects))
+        return all(
+            (project := found.get(project_id)) is not None
+            and agent_block(project.config) is not None
+            for project_id in projects
+        )
+
     def require(
         self,
         connection: HTTPConnection,
@@ -419,6 +458,8 @@ class AgentSessionScope:
             peer = target.id in self._ordinary_peers(
                 connection, source, [target], cache, fresh=fresh_source
             )
+        if not peer and operation == "peer_message":
+            peer = self._between_agent_chats(source, target, cache)
         if not peer and self.hidden(target, source, cache):
             raise OmnigentError("Conversation not found", code=ErrorCode.NOT_FOUND)
         if self._permission_store is not None and not check_session_access(

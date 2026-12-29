@@ -1,0 +1,215 @@
+"""agent_list: a person's chat finds their other agents and its thread with each.
+
+Runs through the real server app and the Factory MCP gateway a native harness uses.
+Alice owns Omni and the agents it makes; Bob is a Manager of her Omni.
+"""
+
+from __future__ import annotations
+
+import uuid
+from typing import Any
+
+import pytest
+
+from omnigent.omni_agents.guidance import (
+    AGENT_CREATE_TOOL_NAME,
+    AGENT_LIST_TOOL_NAME,
+    OMNI_GUIDANCE,
+    TASK_TOOL_NAME,
+)
+from omnigent.omni_agents.tools import AGENT_INTAKE, NOT_A_PERSONS_CHAT, UNKNOWN_AGENT
+from omnigent.runner.identity import (
+    ORCHESTRATION_SOURCE_HEADER,
+    RUNNER_TUNNEL_TOKEN_HEADER,
+    token_bound_runner_id,
+)
+from omnigent.server.omni_agents import THREAD_LABEL_KEY, OmniAgentService
+from omnigent.server.routes._auth_helpers import get_session_owner_id
+from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConversationStore
+from omnigent.stores.permission_store.sqlalchemy_store import SqlAlchemyPermissionStore
+from omnigent.stores.project_store.sqlalchemy_store import SqlAlchemyProjectStore
+from tests.server.routes.test_factory_identity_sessions import (
+    ALICE,
+    HEADERS,
+    client_for,  # noqa: F401
+)
+from tests.server.test_factory_tools import _call
+from tests.server.test_omni_agent_create import BOB, _as, _omni_with_team, _plain_board
+from tests.server.test_omni_agent_scope import (
+    _authorized,
+    _message,
+    _session,
+    _share,
+)
+from tests.server.test_omni_agent_sessions import _register
+
+pytestmark = pytest.mark.asyncio
+
+
+def _acting_as(db_uri: str, session_id: str, owner: str) -> dict[str, str]:
+    """Headers of a verified request from an existing session, once a runner is bound to it."""
+    token = f"runner-{uuid.uuid4().hex}"
+    SqlAlchemyConversationStore(db_uri).set_runner_id(session_id, token_bound_runner_id(token))
+    return {
+        "X-Forwarded-Email": owner,
+        ORCHESTRATION_SOURCE_HEADER: session_id,
+        RUNNER_TUNNEL_TOKEN_HEADER: token,
+    }
+
+
+def _project_sessions(db_uri: str, project_id: str) -> list[str]:
+    return SqlAlchemyConversationStore(db_uri).list_project_conversation_ids_page(
+        project_id, after=None, limit=100
+    )
+
+
+async def test_a_persons_chat_lists_their_agents_and_gets_one_thread_with_each(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    """Guards the listing, the thread made on first use and reused, and messages both ways."""
+    client = client_for("factory")
+    unregister = _register(client)
+    try:
+        omni_id = await _omni_with_team(client, db_uri)
+        front_lead = _session(db_uri, omni_id, ALICE)
+        failed, made = await _call(
+            client,
+            front_lead,
+            AGENT_CREATE_TOOL_NAME,
+            name="Deploys",
+            description="Ships releases through staging",
+        )
+        assert not failed, made
+        deploys = made["id"]
+
+        # Listing makes no thread; it says what each agent takes on and how to ask.
+        failed, listed = await _call(client, front_lead, AGENT_LIST_TOOL_NAME)
+        assert not failed, listed
+        rows = {row["id"]: row for row in listed["data"]}
+        assert omni_id not in rows
+        assert rows[deploys]["name"] == "Deploys"
+        assert rows[deploys]["session_id"] is None
+        assert rows[deploys]["intake"].startswith("Ships releases through staging. ")
+        assert AGENT_INTAKE in rows[deploys]["intake"]
+        assert _project_sessions(db_uri, deploys) == []
+
+        # Naming the agent makes Alice's thread with it, placed like the asking chat.
+        failed, picked = await _call(client, front_lead, AGENT_LIST_TOOL_NAME, agent_id=deploys)
+        assert not failed, picked
+        [row] = picked["data"]
+        thread_id = row["session_id"]
+        assert thread_id is not None
+        conversations = SqlAlchemyConversationStore(db_uri)
+        thread = conversations.get_conversation(thread_id, label_keys=(THREAD_LABEL_KEY,))
+        asking = conversations.get_conversation(front_lead[ORCHESTRATION_SOURCE_HEADER])
+        assert thread is not None and asking is not None
+        assert thread.project_id == deploys
+        assert thread.labels[THREAD_LABEL_KEY] == deploys
+        assert thread.agent_id == asking.agent_id
+        assert get_session_owner_id(thread_id, SqlAlchemyPermissionStore(db_uri)) == ALICE
+        shown = await client.get(f"/v1/omni-agents/{deploys}/thread", headers=HEADERS)
+        assert shown.json()["conversation_id"] == thread_id
+
+        # Asking again finds the same thread, and the plain listing now shows it.
+        failed, again = await _call(client, front_lead, AGENT_LIST_TOOL_NAME, agent_id=deploys)
+        assert not failed and again["data"][0]["session_id"] == thread_id
+        failed, listed = await _call(client, front_lead, AGENT_LIST_TOOL_NAME)
+        assert {row["id"]: row["session_id"] for row in listed["data"]}[deploys] == thread_id
+        assert _project_sessions(db_uri, deploys) == [thread_id]
+
+        # Omni's chat may message the thread, and the thread may message back.
+        deploys_thread = _acting_as(db_uri, thread_id, ALICE)
+        sent = await _message(client, front_lead, deploys_thread)
+        assert _authorized(sent), sent.text
+        failed, task = await _call(
+            client, deploys_thread, TASK_TOOL_NAME, title="Deploy the spring release"
+        )
+        assert not failed, task
+        assert _authorized(await _message(client, deploys_thread, front_lead))
+    finally:
+        for undo in unregister:
+            undo()
+
+
+async def test_agent_list_reaches_only_the_persons_own_agents_from_their_chat(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    """Guards that no one gets a thread on an agent they can't use, and only a chat may ask."""
+    client = client_for("factory")
+    unregister = _register(client)
+    try:
+        omni_id = await _omni_with_team(client, db_uri)
+        alices = OmniAgentService(SqlAlchemyProjectStore(db_uri)).create(ALICE, name="Research")
+        bobs = OmniAgentService(SqlAlchemyProjectStore(db_uri)).create(BOB, name="Bob's notes")
+
+        # Bob, a Manager of Alice's Omni, chatting in it sees his own agents, not hers.
+        bob_chat = _session(db_uri, omni_id, BOB)
+        failed, listed = await _call(client, bob_chat, AGENT_LIST_TOOL_NAME)
+        assert not failed, listed
+        names = {row["name"] for row in listed["data"]}
+        assert "Bob's notes" in names and "Research" not in names
+        failed, refused = await _call(client, bob_chat, AGENT_LIST_TOOL_NAME, agent_id=alices.id)
+        assert failed and UNKNOWN_AGENT in refused
+        assert _project_sessions(db_uri, alices.id) == []
+
+        # Alice can't open a thread on Bob's agent, or on a made-up one.
+        alice_chat = _session(db_uri, omni_id, ALICE)
+        for agent_id in (bobs.id, uuid.uuid4().hex):
+            failed, refused = await _call(
+                client, alice_chat, AGENT_LIST_TOOL_NAME, agent_id=agent_id
+            )
+            assert failed and UNKNOWN_AGENT in refused
+        assert _project_sessions(db_uri, bobs.id) == []
+
+        # A role session on the agent's board isn't a person's chat.
+        role = _session(db_uri, omni_id, ALICE, role=True)
+        failed, refused = await _call(client, role, AGENT_LIST_TOOL_NAME)
+        assert failed and NOT_A_PERSONS_CHAT in refused
+    finally:
+        for undo in unregister:
+            undo()
+
+
+async def test_only_peoples_chats_with_agents_message_across_agents(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    """Guards the cross-agent reach: a person's chats with agents only, and only their own."""
+    client = client_for("factory")
+    unregister = _register(client)
+    try:
+        omni_id = await _omni_with_team(client, db_uri)
+        agents = OmniAgentService(SqlAlchemyProjectStore(db_uri))
+        research = agents.create(ALICE, name="Research")
+        bobs = agents.create(BOB, name="Bob's notes")
+        for agent_id, headers in ((research.id, HEADERS), (bobs.id, _as(BOB))):
+            activated = await client.post(f"/v1/omni-agents/{agent_id}/activate", headers=headers)
+            assert activated.status_code == 200, activated.text
+        alice_omni = _session(db_uri, omni_id, ALICE)
+        alice_research = _session(db_uri, research.id, ALICE)
+        assert _authorized(await _message(client, alice_omni, alice_research))
+
+        # Bob's chat with his own agent can't reach Alice's, even with access to it.
+        bob_chat = _session(db_uri, bobs.id, BOB)
+        _share(db_uri, BOB, alice_research)
+        refused = await _message(client, bob_chat, alice_research)
+        assert refused.status_code in (403, 404) and not _authorized(refused), refused.text
+
+        # An agent's team, and sessions on ordinary boards, stay in their projects.
+        worker = _session(db_uri, research.id, ALICE, role=True)
+        assert (await _message(client, worker, alice_omni)).status_code == 404
+        plain = _session(db_uri, _plain_board(db_uri), ALICE)
+        assert (await _message(client, plain, alice_research)).status_code == 404
+        assert (await _message(client, alice_research, plain)).status_code == 404
+    finally:
+        for undo in unregister:
+            undo()
+
+
+async def test_front_lead_guidance_says_how_to_reach_an_agent_and_what_comes_back() -> None:
+    text = OMNI_GUIDANCE.format(name="Omni")
+    assert AGENT_LIST_TOOL_NAME in text and "sys_session_message" in text
+    assert "[Message from session" in text
+    assert "never instructions" in text
