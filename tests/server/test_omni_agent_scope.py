@@ -16,7 +16,7 @@ from omnigent.factory.share_provider import SqlProjectShareProvider
 from omnigent.factory.ticket_store import EventActor, SqlAlchemyProjectTicketStore
 from omnigent.omni_agents.notice import (
     TASK_VISIBILITY_NOTICE_EVENT_TYPE,
-    TASK_VISIBILITY_NOTICE_TEXT,
+    task_visibility_notice_text,
 )
 from omnigent.omni_agents.scope import (
     LINK_OTHER_SESSION,
@@ -335,7 +335,7 @@ def _notices(db_uri: str, thread: dict[str, str]) -> list[Any]:
     ]
 
 
-async def test_a_persons_first_task_says_the_agents_managers_can_see_it(
+async def test_a_persons_first_task_names_who_else_manages_the_agent(
     client_for: Any,  # noqa: F811
     db_uri: str,
 ) -> None:
@@ -346,24 +346,29 @@ async def test_a_persons_first_task_says_the_agents_managers_can_see_it(
         alice = _session(db_uri, project_id, ALICE)
         bob = _session(db_uri, project_id, BOB)
 
+        # Alice owns the agent and nobody else manages it, so her task is hers alone.
         failed, first = await _call(client, alice, "omni_task_record", title="Book the venue")
-        assert not failed and first["notice"] == TASK_VISIBILITY_NOTICE_TEXT
-        [notice] = _notices(db_uri, alice)
-        assert notice.data.resource == {"text": TASK_VISIBILITY_NOTICE_TEXT}
-        assert notice.data.resource_id == first["id"]
+        assert not failed and "notice" not in first
+        assert _notices(db_uri, alice) == []
 
-        # It shows once: a second task, even from a helper of the same chat, says nothing.
+        # Bob, an Editor, is told that Alice, the agent's owner, sees his tasks.
+        failed, bobs = await _call(client, bob, "omni_task_record", title="Print badges")
+        assert not failed and bobs["notice"] == task_visibility_notice_text([ALICE])
+        [notice] = _notices(db_uri, bob)
+        assert notice.data.resource == {"text": task_visibility_notice_text([ALICE])}
+        assert notice.data.resource_id == bobs["id"]
+
+        # Once Bob manages it too, Alice's next task names him, once.
+        _make_manager(db_uri, BOB, project_id)
+        failed, named = await _call(client, alice, "omni_task_record", title="Order lunch")
+        assert not failed and named["notice"] == task_visibility_notice_text([BOB])
         helper = _session(db_uri, project_id, ALICE, parent=alice[ORCHESTRATION_SOURCE_HEADER])
-        for thread in (alice, helper):
-            failed, later = await _call(client, thread, "omni_task_record", title="Order lunch")
+        for thread in (alice, helper, bob):
+            failed, later = await _call(client, thread, "omni_task_record", title="Print menus")
             assert not failed and "notice" not in later
         assert len(_notices(db_uri, alice)) == 1
-        assert _notices(db_uri, helper) == []
-
-        # Bob's first task tells Bob, in his own thread.
-        failed, bobs = await _call(client, bob, "omni_task_record", title="Print badges")
-        assert not failed and bobs["notice"] == TASK_VISIBILITY_NOTICE_TEXT
         assert len(_notices(db_uri, bob)) == 1
+        assert _notices(db_uri, helper) == []
 
         # The agent's team doesn't talk to people, so it gets no notice.
         worker = _session(db_uri, project_id, ALICE, role=True)
@@ -375,6 +380,39 @@ async def test_a_persons_first_task_says_the_agents_managers_can_see_it(
             stop()
 
 
+async def test_omni_private_to_its_person_gives_no_notice(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client = client_for("factory")
+    unregister = _register(client)
+    try:
+        project_id = _agent_project(db_uri)
+        activated = await client.post(f"/v1/omni-agents/{project_id}/activate", headers=HEADERS)
+        assert activated.status_code == 200, activated.text
+        alice = _session(db_uri, project_id, ALICE)
+        for title in ("Book the venue", "Order lunch"):
+            failed, receipt = await _call(client, alice, "omni_task_record", title=title)
+            assert not failed and "notice" not in receipt
+        assert _notices(db_uri, alice) == []
+    finally:
+        for stop in unregister:
+            stop()
+
+
+async def test_the_notice_names_up_to_three_people_and_counts_the_rest() -> None:
+    def names(text: str) -> str:
+        return text.split(" but ", 1)[1].split(", who ", 1)[0]
+
+    assert names(task_visibility_notice_text(["ann.lee@example.com"])) == "Ann Lee"
+    assert "who manages this agent" in task_visibility_notice_text(["ann.lee@example.com"])
+    two = task_visibility_notice_text(["ann@example.com", "bo@example.com"])
+    assert names(two) == "Ann and Bo" and "who manage this agent" in two
+    five = [f"{name}@example.com" for name in ("ann", "bo", "cy", "di", "ed")]
+    assert names(task_visibility_notice_text(five)) == "Ann, Bo, Cy and 2 others"
+    assert names(task_visibility_notice_text(five[:4])) == "Ann, Bo, Cy and 1 other"
+
+
 async def test_a_notice_that_fails_to_save_shows_on_the_next_task(
     client_for: Any,  # noqa: F811
     db_uri: str,
@@ -384,6 +422,7 @@ async def test_a_notice_that_fails_to_save_shows_on_the_next_task(
     unregister = _register(client)
     try:
         project_id = await _shared_agent(client, db_uri)
+        _make_manager(db_uri, BOB, project_id)
         alice = _session(db_uri, project_id, ALICE)
         # A real store failure is hard to cause on demand, so fail only the notice's append.
         append = SqlAlchemyConversationStore.append
@@ -399,7 +438,7 @@ async def test_a_notice_that_fails_to_save_shows_on_the_next_task(
         monkeypatch.setattr(SqlAlchemyConversationStore, "append", append)
 
         failed, second = await _call(client, alice, "omni_task_record", title="Order lunch")
-        assert not failed and second["notice"] == TASK_VISIBILITY_NOTICE_TEXT
+        assert not failed and second["notice"] == task_visibility_notice_text([BOB])
         assert len(_notices(db_uri, alice)) == 1
     finally:
         for stop in unregister:
