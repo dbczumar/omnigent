@@ -2852,7 +2852,7 @@ it("shows a comment on an agent's task as one line in the agent's chat", async (
   client.clear();
 });
 
-describe("AssistantBubble actions row mid-turn", () => {
+describe("AssistantBubble actions row without prose", () => {
   const toolItem = {
     kind: "tool" as const,
     itemId: "fc_live",
@@ -2917,12 +2917,8 @@ describe("AssistantBubble actions row mid-turn", () => {
     expect(screen.getByTestId("message-timestamp")).toBeInTheDocument();
   });
 
-  it("shows the row on a finished turn whose background work is still running", () => {
-    renderLiveBubble([toolItem], {
-      lifecycle: "completed",
-      sessionStatus: "idle",
-      showsWorking: true,
-    });
-    expect(screen.getByTestId("message-timestamp")).toBeInTheDocument();
+  it("shows no actions or time under tool lines on a page that never heard the turn is running", () => {
+    renderLiveBubble([toolItem], { lifecycle: "completed", sessionStatus: "idle" });
+    expect(screen.queryByTestId("message-timestamp")).toBeNull();
   });
 });

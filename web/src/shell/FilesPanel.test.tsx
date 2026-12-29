@@ -8,6 +8,7 @@ import {
   type WorkspaceChangedFile,
   type WorkspaceFile,
   PathUnreachableError,
+  RunnerOfflineError,
   useWorkspaceAllFiles,
   useWorkspaceAsleep,
   useWorkspaceChangedFiles,
@@ -24,6 +25,7 @@ vi.mock("@/hooks/useHostSshTarget", () => ({ useHostSshTarget: () => null }));
 vi.mock("@/lib/clipboard", () => ({ copyText: copyTextMock }));
 
 import { useSession } from "@/hooks/useSession";
+import { useChatStore } from "@/store/chatStore";
 import { SANDBOXED_REASON } from "./BrowseLocationBar";
 import { FilesPanel, fileListStatus, revealFolderInFilesPanel } from "./FilesPanel";
 import { FilesPanelDrawer } from "./FilesPanelDrawer";
@@ -47,7 +49,7 @@ vi.mock("@/hooks/useWorkspaceChangedFiles", async (importOriginal) => ({
   // Real exports consumed by `instanceof` checks (FlatFileList's offline
   // hint, FilesPanel's unreachable-location message); the full module mock
   // would otherwise drop them (undefined → instanceof throws).
-  RunnerOfflineError: class RunnerOfflineError extends Error {},
+  RunnerOfflineError: class extends Error {},
   PathUnreachableError: class extends Error {
     reachableRoots: string[] = [];
   },
@@ -481,6 +483,50 @@ describe("FilesPanel before the workspace environment answers", () => {
       error: null,
     });
   });
+});
+
+describe("FilesPanel when the runner can't be reached", () => {
+  function renderRunnerOffline(conversationId: string, flatView: boolean) {
+    renderPanel({ conversationId, flatView, files: [] });
+    const offline = {
+      data: undefined,
+      error: new RunnerOfflineError(),
+      isError: true,
+      isLoading: false,
+    } as unknown;
+    useChangedFilesMock.mockReturnValue(offline as ReturnType<typeof useWorkspaceChangedFiles>);
+    useAllFilesMock.mockReturnValue(offline as ReturnType<typeof useWorkspaceAllFiles>);
+    cleanup();
+    return render(panelAt(conversationId, { flatView }));
+  }
+
+  afterEach(() => {
+    useChatStore.setState({ conversationId: null, blocks: [] });
+  });
+
+  it("shows the empty state before the first send", () => {
+    useChatStore.setState({ conversationId: "conv_unsent", blocks: [] });
+    renderRunnerOffline("conv_unsent", true);
+
+    expect(screen.getByText("No workspace changes yet")).toBeInTheDocument();
+    expect(screen.queryByText("Agent is asleep")).not.toBeInTheDocument();
+  });
+
+  it.each([true, false])(
+    "says the agent is asleep once the session has a turn (flatView=%s)",
+    (flatView) => {
+      useChatStore.setState({
+        conversationId: "conv_idled",
+        blocks: [{ type: "user", content: "hi" }] as unknown as ReturnType<
+          typeof useChatStore.getState
+        >["blocks"],
+      });
+      renderRunnerOffline("conv_idled", flatView);
+
+      expect(screen.getByText("Agent is asleep")).toBeInTheDocument();
+      expect(screen.queryByText("No workspace changes yet")).not.toBeInTheDocument();
+    },
+  );
 });
 
 describe("FilesPanel on an asleep sandbox", () => {

@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   effortAfterModelChange,
   effortLevelsForConv,
+  extendedContextBaseRow,
   modelPickerKindForConv,
   selectedModelForPicker,
   sdkEffortFamilyForHarness,
@@ -58,6 +59,30 @@ it.each([
         reported,
       ),
     ).toBe(expected);
+  },
+);
+
+it.each([
+  { reported: "claude-sonnet-4-20250514[1m]", expected: "sonnet" },
+  { reported: "system.ai.claude-sonnet-4-20250514[1M]", expected: "sonnet" },
+  { reported: "claude-future-unknown[1m]", expected: null },
+  { reported: "claude-sonnet-4-20250514", expected: null },
+  { reported: null, expected: null },
+])(
+  "stands a 1M model in on its plain row when the catalog has no 1M rows ($reported)",
+  ({ reported, expected }) => {
+    const catalog = [
+      { id: "opus", model: "claude-opus-4-8" },
+      { id: "sonnet", model: "claude-sonnet-4-20250514" },
+    ];
+    expect(extendedContextBaseRow(catalog, reported)).toBe(expected);
+    // A catalog that lists 1M rows keeps them apart from the plain ones.
+    expect(
+      extendedContextBaseRow(
+        [...catalog, { id: "opus[1m]", model: "claude-opus-4-8[1m]" }],
+        reported,
+      ),
+    ).toBeNull();
   },
 );
 

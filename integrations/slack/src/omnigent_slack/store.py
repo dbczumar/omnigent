@@ -7,7 +7,7 @@ from typing import Any
 import aiosqlite
 
 from omnigent_slack.events import HostType
-from omnigent_slack.models import SessionRecord, ThreadKey, UserConfig
+from omnigent_slack.models import SessionRecord, TagFollow, ThreadKey, UserConfig
 
 # Columns added to a table after it was first created, as
 # ``(table, column, definition)``. ``CREATE TABLE IF NOT EXISTS`` leaves an
@@ -81,6 +81,22 @@ class SQLiteStore:
                     created_at INTEGER NOT NULL,
                     updated_at INTEGER NOT NULL,
                     PRIMARY KEY (team_id, user_id)
+                )
+                """
+            )
+            await db.execute(
+                """
+                CREATE TABLE IF NOT EXISTS tag_follows (
+                    team_id TEXT NOT NULL,
+                    channel_id TEXT NOT NULL,
+                    thread_ts TEXT NOT NULL,
+                    ticket_id TEXT NOT NULL,
+                    user_id TEXT NOT NULL,
+                    agent_id TEXT NOT NULL,
+                    task_url TEXT NOT NULL,
+                    question_key TEXT,
+                    created_at INTEGER NOT NULL,
+                    PRIMARY KEY (team_id, ticket_id)
                 )
                 """
             )
@@ -301,4 +317,69 @@ class SQLiteStore:
             return
         async with aiosqlite.connect(self._path) as db:
             await db.execute("DELETE FROM slack_events WHERE event_id = ?", (event_id,))
+            await db.commit()
+
+    async def add_tag_follow(self, follow: TagFollow) -> None:
+        async with aiosqlite.connect(self._path) as db:
+            await db.execute(
+                """
+                INSERT OR REPLACE INTO tag_follows (
+                    team_id, channel_id, thread_ts, ticket_id, user_id, agent_id,
+                    task_url, question_key, created_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    follow.key.team_id,
+                    follow.key.channel_id,
+                    follow.key.thread_ts,
+                    follow.ticket_id,
+                    follow.user_id,
+                    follow.agent_id,
+                    follow.task_url,
+                    follow.question_key,
+                    follow.created_at,
+                ),
+            )
+            await db.commit()
+
+    async def list_tag_follows(self) -> list[TagFollow]:
+        async with aiosqlite.connect(self._path) as db:
+            cursor = await db.execute(
+                """
+                SELECT team_id, channel_id, thread_ts, ticket_id, user_id, agent_id,
+                       task_url, question_key, created_at
+                FROM tag_follows
+                ORDER BY created_at
+                """
+            )
+            rows = await cursor.fetchall()
+            await cursor.close()
+        return [
+            TagFollow(
+                key=ThreadKey(team_id=str(row[0]), channel_id=str(row[1]), thread_ts=str(row[2])),
+                ticket_id=str(row[3]),
+                user_id=str(row[4]),
+                agent_id=str(row[5]),
+                task_url=str(row[6]),
+                question_key=str(row[7]) if row[7] is not None else None,
+                created_at=int(row[8]),
+            )
+            for row in rows
+        ]
+
+    async def set_tag_question(self, team_id: str, ticket_id: str, question_key: str) -> None:
+        async with aiosqlite.connect(self._path) as db:
+            await db.execute(
+                "UPDATE tag_follows SET question_key = ? WHERE team_id = ? AND ticket_id = ?",
+                (question_key, team_id, ticket_id),
+            )
+            await db.commit()
+
+    async def delete_tag_follow(self, team_id: str, ticket_id: str) -> None:
+        async with aiosqlite.connect(self._path) as db:
+            await db.execute(
+                "DELETE FROM tag_follows WHERE team_id = ? AND ticket_id = ?",
+                (team_id, ticket_id),
+            )
             await db.commit()

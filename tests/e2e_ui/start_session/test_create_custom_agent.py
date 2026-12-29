@@ -105,9 +105,7 @@ async def _register_routes(
     async def handle_agent_scan(route: Route) -> None:
         # Neutralize agent discovery so only the stubbed Claude agent feeds the
         # picker. On the shared e2e_ui server, sessions other tests left behind
-        # would otherwise leak in as discovered custom agents — flipping the
-        # picker's custom-agent "Other..." group on and folding "Create custom agent"
-        # into a submenu, so the top-level create row this test clicks is absent.
+        # would otherwise leak in as discovered custom agents.
         await route.fulfill(
             status=200,
             content_type="application/json",
@@ -138,14 +136,8 @@ async def _seed_workspace(page) -> None:
 
 
 async def _open_create_agent(page) -> None:
-    """Open the agent picker and click "Create custom agent".
-
-    With no custom agents registered, the create action is a top-level row in
-    the picker (it only folds into an "Other..." submenu once custom agents
-    exist), so open the dropdown and click the create item directly.
-    """
+    """Open the agent picker and click its top-level "Create custom agent" row."""
     await page.get_by_test_id("new-chat-landing-agent-select").click()
-    await page.get_by_test_id("new-chat-landing-custom-agents").click()
     await page.get_by_test_id("new-chat-landing-create-agent").click()
 
 
