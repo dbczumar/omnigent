@@ -280,6 +280,94 @@ def test_a_cancelled_task_with_no_reason_borrows_none(
     assert _texts(db_uri, chat_id) == [f"T-{task.number} couldn't be finished."]
 
 
+def test_a_task_cancelled_with_its_sub_tasks_posts_one_line_counting_them(
+    db_uri: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from omnigent.factory.milestones import CANCELLED_WITH_LABEL
+    from omnigent.factory.ticket_store import TicketRef
+
+    stages = {"dropped": SimpleNamespace(is_complete=True, outcome=CANCELLED)}
+    monkeypatch.setattr(
+        task_outcomes,
+        "project_stages",
+        lambda _settings: SimpleNamespace(get=stages.get),
+    )
+    project = _omni_project(db_uri)
+    factory = _factory(db_uri)
+    chat_id = _chat(db_uri, project.id)
+    tickets = factory.tickets
+    task = _recorded_task(tickets, project.id, chat_id, title="Pick a demo color")
+    children = [
+        tickets.create_ticket(
+            project.id,
+            title=title,
+            description="",
+            stage_id="open",
+            actor=EventActor(),
+            labels=[{"key": CANCELLED_WITH_LABEL, "value": task.id}],
+        )
+        for title in ("Step one", "Step two")
+    ]
+    # As the board does it: the task's move is written, its sub-tasks follow, then its line.
+    _move(tickets, project.id, task.id, "dropped")
+    task_event = _last_event(tickets, project.id, task.id)
+    for child in children:
+        tickets.place_child(
+            TicketRef(project.id, task.id),
+            TicketRef(project.id, child.id),
+            position=None,
+            actor=EventActor(),
+        )
+        _move(tickets, project.id, child.id, "dropped")
+        post_outcome(factory, project, _last_event(tickets, project.id, child.id))
+    post_outcome(factory, project, task_event)
+
+    assert _texts(db_uri, chat_id) == [f"T-{task.number} couldn't be finished, with 2 sub-tasks."]
+
+
+def test_a_sub_task_cancelled_alone_after_its_task_reopened_still_tells_its_chat(
+    db_uri: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A label left from an earlier cancel of the task doesn't silence the sub-task's line."""
+    from omnigent.factory.milestones import CANCELLED_WITH_LABEL
+    from omnigent.factory.ticket_store import TicketRef
+
+    stages = {
+        "open": SimpleNamespace(is_complete=False, outcome=None),
+        "dropped": SimpleNamespace(is_complete=True, outcome=CANCELLED),
+    }
+    monkeypatch.setattr(
+        task_outcomes,
+        "project_stages",
+        lambda _settings: SimpleNamespace(get=stages.get),
+    )
+    project = _omni_project(db_uri)
+    factory = _factory(db_uri)
+    chat_id = _chat(db_uri, project.id)
+    tickets = factory.tickets
+    task = _recorded_task(tickets, project.id, chat_id, title="Pick a demo color")
+    child = tickets.create_ticket(
+        project.id,
+        title="Step one",
+        description="",
+        stage_id="open",
+        actor=EventActor(),
+        labels=[{"key": CANCELLED_WITH_LABEL, "value": task.id}],
+    )
+    tickets.place_child(
+        TicketRef(project.id, task.id),
+        TicketRef(project.id, child.id),
+        position=None,
+        actor=EventActor(),
+    )
+    _move(tickets, project.id, child.id, "dropped")
+    post_outcome(factory, project, _last_event(tickets, project.id, child.id))
+
+    assert _texts(db_uri, chat_id) == [
+        f"T-{child.number} (part of T-{task.number}) couldn't be finished."
+    ]
+
+
 def test_a_task_cancelled_from_the_board_doesnt_give_the_move_as_its_reason(
     db_uri: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
