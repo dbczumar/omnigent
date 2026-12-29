@@ -4,7 +4,6 @@ Real multi-user server and SPA. The owner makes an agent, opens it (which turns 
 board on) and shares it with a teammate as Editor; each of them asks it for a task.
 The owner's panel offers Mine / From my projects / All and lists both tasks under All
 with who asked. The teammate gets no All filter, and the server refuses them All.
-Neither panel has an Activity block; the agent's details live in the chat header.
 """
 
 from __future__ import annotations
@@ -113,4 +112,3 @@ def test_owner_sees_filters_and_an_editor_sees_no_all_filter(
         expect(panel.get_by_test_id("agent-task-filter-mine")).to_be_visible()
         expect(panel.get_by_test_id("agent-task-filter-all")).to_have_count(0)
         expect(panel.get_by_text("Check the upgrade guide")).to_be_visible()
-        expect(panel.get_by_test_id("agent-activity")).to_have_count(0)

@@ -120,6 +120,7 @@ def test_share_from_row_menu_gives_editor_access_and_moves_nothing(
         expect(dialog.get_by_role("list", name="People with access")).to_contain_text(
             _TEAMMATE_EMAIL, timeout=30_000
         )
+        expect(dialog.get_by_label(f"Level for {_TEAMMATE_EMAIL}")).to_have_text("Editor")
         dialog.get_by_role("button", name="Close").click()
         expect(dialog).to_be_hidden()
 
