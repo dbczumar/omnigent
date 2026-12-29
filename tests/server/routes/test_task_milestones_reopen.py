@@ -183,3 +183,73 @@ async def test_a_done_task_reopens_for_a_new_milestone_after_one_left_and_much_a
     await _place(client, board, task, await _ticket(client, board, "Fix merged"))
     await briefs.heard(board, task)
     assert await _stage(client, board, task) == "in_progress"
+
+
+async def _move(client: httpx.AsyncClient, project_id: str, ticket_id: str, stage: str) -> None:
+    moved = await client.patch(
+        f"/v1/projects/{project_id}/tickets/{ticket_id}",
+        headers=AS_ALICE,
+        json={"stage_id": stage},
+    )
+    assert moved.status_code == 200, moved.text
+
+
+async def test_a_done_task_with_milestones_open_says_so_and_keeps_counting(
+    server: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    """Guards that a Done task whose milestones aren't all finished never claims they are:
+    its brief reads the same counts as its progress, and follows them while it stays done."""
+    client, _provider, app = await server("factory")
+    board = await _project(client, db_uri)
+    _agent_board(db_uri, board)
+    briefs = TaskBriefs(app.state.factory)
+    task = await _ticket(client, board, "Launch the export", stage_id="in_progress")
+    await _place(client, board, task, await _ticket(client, board, "Spec", stage_id="done"))
+    await briefs.heard(board, task)
+    assert await _stage(client, board, task) == "done"
+    assert (await _task_row(client, board, task))["latest_update"] == "Done: 1 milestone finished."
+
+    opened = [await _ticket(client, board, title) for title in ("Fix merged", "Released", "Docs")]
+    for child in opened:
+        await _place(client, board, task, child)
+        await briefs.heard(board, task)
+    for child in opened:
+        await _move(client, board, child, "done")
+        await briefs.heard(board, child)
+    assert await _stage(client, board, task) == "done"
+    assert (await _task_row(client, board, task))["latest_update"] == (
+        "Done: all 4 milestones finished."
+    )
+
+    # A milestone it closed over opening again leaves the close standing, not its claim.
+    await _move(client, board, opened[2], "in_progress")
+    await briefs.heard(board, opened[2])
+    assert await _stage(client, board, task) == "done"
+    row = await _task_row(client, board, task)
+    assert row["progress"] == {"done": 3, "total": 4, "state": "done"}
+    assert row["latest_update"] == "Done with 3 of 4 milestones finished."
+    # Nothing changed since, so another pass writes nothing.
+    assert await briefs.reconcile(board, task) is None
+
+    # A final update someone writes on the task stands through its milestones' progress.
+    final = await client.post(
+        f"/v1/projects/{board}/tickets/{task}/comments",
+        headers=AS_ALICE,
+        json={
+            "text": (
+                "The export shipped to every workspace on Friday and the fix is merged. "
+                "The docs are still open, so the help pages lag the release for now; "
+                "they follow next week. The release notes and the dashboard show it live."
+            ),
+            "final": True,
+        },
+    )
+    assert final.status_code == 200, final.text
+    written = (await _task_row(client, board, task))["latest_update"]
+    assert written != "Done with 3 of 4 milestones finished."
+    await _move(client, board, opened[1], "in_progress")
+    await briefs.heard(board, opened[1])
+    row = await _task_row(client, board, task)
+    assert row["progress"]["done"] == 2
+    assert row["latest_update"] == written
