@@ -1185,7 +1185,8 @@ export const BubbleView = memo(
     if (bubble.kind === "harness_switch") {
       return <HarnessSwitchMarker from={bubble.from} to={bubble.to} carried={bubble.carried} />;
     }
-    if (bubble.kind === "task_notice") return <TaskNotice text={bubble.text} />;
+    if (bubble.kind === "task_notice")
+      return <TaskNotice text={bubble.text} resolved={bubble.resolved} />;
     if (bubble.kind === "subagent_activity") {
       return <ActivityNotice data={bubble.data} />;
     }
