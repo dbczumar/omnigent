@@ -466,6 +466,15 @@ _SOURCES_SCHEMA = {
 #: Pages of the creator's shares read when copying its Managers.
 _MANAGER_PAGES = 10
 _SHARE_PAGE = 100
+#: What a handed-off request asks of the receiving agent. A job filed as one task never
+#: finishes and gathers every later find as a sub-task, so a job goes in the mandate.
+HAND_OFF_ASK = (
+    "File it on your board as one task and reply to this session with your task number "
+    "only, not whether work has started. If it's an ongoing job rather than a piece of "
+    f"work, add the job to your mandate with `{MANDATE_TOOL_NAME}` instead and file only "
+    "its first concrete piece; what later passes find are tasks of their own. Reply "
+    "again when it's done or waiting."
+)
 
 
 def hand_off_line(
@@ -1011,8 +1020,7 @@ class OmniTaskTools:
             f"{project.name} recorded this as T-{ticket['number']} and handed it to you.\n\n"
             f"{ticket.get('title', record.title)}\n\n"
             + (f"{details}\n\n" if details else "")
-            + "File it on your board and reply to this session with your task number only, "
-            "not whether work has started. Reply again when it's done or waiting."
+            + HAND_OFF_ASK
         )
         stable_id = hand_off_item_id(str(ticket.get("id")), thread.id)
         try:
