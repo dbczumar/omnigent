@@ -263,8 +263,10 @@ async def test_people_edit_milestones_from_the_task_without_board_access(
     assert status[working]["dropped_by"] is not None
     # Dropped work is kept but no longer counts.
     assert body["progress"]["total"] == 2
+    # The agent's board has no Dropped stage, and its tickets always keep an agent assignee.
     kept = await _ticket_view(client, internal, working)
-    assert not any(label["key"] == "assignee" for label in kept["labels"])
+    assignees = [label["value"] for label in kept["labels"] if label["key"] == "assignee"]
+    assert assignees == ["Lead"]
 
     timeline = (
         await client.get(f"/v1/projects/{admin}/tickets/{task}/events", headers=AS_ALICE)
@@ -351,3 +353,31 @@ async def test_a_task_closes_only_when_every_milestone_is_done_and_stays_reopene
     await _patch(client, admin, task, {"stage_id": "in_progress"})
     await briefs.heard(admin, task)
     assert (await _ticket_view(client, admin, task))["stage_id"] == "in_progress"
+
+
+async def test_dropping_a_milestone_on_an_ordinary_board_unassigns_it(
+    server: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    """Guards that a board outside the agent rules still unassigns a dropped milestone
+    when it has no Dropped stage, so no worker carries on."""
+    client, _provider, _app = await server("factory")
+    board = await _project(client, db_uri)
+    task = await _ticket(client, board, "Tidy the wiki")
+    step = await _ticket(client, board, "Archive old pages")
+    await _patch(client, board, step, {"add_labels": [{"key": "assignee", "value": ALICE}]})
+    placed = await client.put(
+        f"/v1/projects/{board}/tickets/{task}/children",
+        headers=AS_ALICE,
+        json={"child_ticket_id": step, "child_project_id": board},
+    )
+    assert placed.status_code == 200, placed.text
+    dropped = await client.post(
+        f"/v1/projects/{board}/tickets/{task}/milestones/drop",
+        headers=AS_ALICE,
+        json={"child_ticket_id": step, "reason": "Nobody reads them."},
+    )
+    assert dropped.status_code == 200, dropped.text
+    kept = await _ticket_view(client, board, step)
+    assert not any(label["key"] == "assignee" for label in kept["labels"])
+    assert any(label["key"] == "dropped-by" for label in kept["labels"])
