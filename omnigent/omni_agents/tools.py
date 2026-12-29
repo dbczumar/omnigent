@@ -36,8 +36,6 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from omnigent.errors import ErrorCode, OmnigentError
 from omnigent.factory import agent_spend
 from omnigent.factory.assignees import ASSIGNEE_LABEL, identity_assignee
-from omnigent.factory.identity_store import BACK_OFFICE_IDENTITY_UUID
-from omnigent.factory.project_settings import factory_settings, validate_mandate
 from omnigent.factory.role_guidance import HANDED_OFF_LABEL_KEY
 from omnigent.factory.stall import WAITING_LABEL
 from omnigent.factory.tools import FactoryTools
@@ -71,6 +69,11 @@ from omnigent.omni_agents.scope import (
     front_lead_scope,
     is_team_session,
     message_refusal,
+)
+from omnigent.planes.project_records import (
+    BACK_OFFICE_IDENTITY_UUID,
+    factory_settings,
+    validate_mandate,
 )
 from omnigent.server.auth import LEVEL_EDIT, LEVEL_MANAGE, LEVEL_OWNER, level_satisfies
 

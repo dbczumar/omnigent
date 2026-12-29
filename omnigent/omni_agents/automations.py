@@ -399,10 +399,9 @@ def _file_task(
     conversation_id: str,
 ) -> str:
     """File the run's task on the agent's board; returns the ticket id."""
-    from omnigent.factory.project_settings import factory_settings
     from omnigent.factory.stages import project_stages
-    from omnigent.factory.ticket_store import EventActor
     from omnigent.omni_agents.escalation import labels_for_new_ticket
+    from omnigent.planes.project_records import EventActor, factory_settings
 
     assert outcome.task_title is not None
     stage_id = project_stages(factory_settings(project.config)).initial.id

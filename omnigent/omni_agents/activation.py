@@ -14,10 +14,10 @@ import logging
 from typing import TYPE_CHECKING, Any
 
 from omnigent.errors import ErrorCode, OmnigentError
-from omnigent.factory.project_settings import factory_enabled, factory_settings
 from omnigent.factory.role_agents import mint_lead_agent
 from omnigent.omni_agents import agent_block
 from omnigent.omni_agents.back_office import ensure_back_office
+from omnigent.planes.project_records import factory_enabled, factory_settings
 
 if TYPE_CHECKING:
     from omnigent.entities import Project

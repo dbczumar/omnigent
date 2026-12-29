@@ -238,13 +238,11 @@ def _own_session(factory: FactoryRuntime, scope: PersonScope, session_id: str) -
 def file_in_scope(factory: FactoryRuntime, scope: PersonScope, file_id: str) -> bool:
     """Whether *scope*'s person may use *file_id*: it's on an in-scope ticket, or, when
     on no ticket, it was saved from their own chat."""
-    from omnigent.factory import files
+    from omnigent.planes.project_records import stored_file_view
 
-    try:
-        stored = files._scoped_file(factory, scope.project_id, file_id)
-    except OmnigentError:
+    view = stored_file_view(factory, scope.project_id, file_id)
+    if view is None:
         return False
-    view = files.file_view(scope.project_id, stored)
     ticket_id = view.get("ticket_id")
     if isinstance(ticket_id, str) and ticket_id:
         return ticket_id_in_scope(factory, scope, ticket_id)
@@ -324,7 +322,7 @@ def _child_refusal(
 ) -> str | None:
     """A child on the agent's project must be in scope; one on another project needs
     the person's own Editor access there to be added."""
-    from omnigent.factory.ticket_store import parse_id
+    from omnigent.util.uuid import parse_uuid as parse_id
 
     child_id = parse_id(arguments.get("child_ticket_id"))
     if child_id is None:
@@ -343,7 +341,7 @@ def _child_refusal(
 def _scoped_family(factory: FactoryRuntime, scope: PersonScope, payload: dict[str, Any]) -> Any:
     """*payload* with each link's ticket hidden unless the person may read it: in scope on
     the agent's project, or on a project the person can read themselves."""
-    from omnigent.factory.ticket_store import parse_id
+    from omnigent.util.uuid import parse_uuid as parse_id
 
     readable: dict[str, bool] = {}
 
@@ -531,7 +529,7 @@ class WorkerScope:
 
 
 def _same_id(left: str, right: str) -> bool:
-    from omnigent.factory.identity_store import parse_id
+    from omnigent.util.uuid import parse_uuid as parse_id
 
     return (parse_id(left) or left) == (parse_id(right) or right)
 
@@ -586,14 +584,11 @@ def _worker_may_write_ticket(factory: FactoryRuntime, scope: WorkerScope, ticket
 
 
 def _worker_may_write_file(factory: FactoryRuntime, scope: WorkerScope, file_id: str) -> bool:
-    from omnigent.factory import files
+    from omnigent.planes.project_records import stored_file_view
 
-    project_id = scope.person.project_id
-    try:
-        stored = files._scoped_file(factory, project_id, file_id)
-    except OmnigentError:
+    view = stored_file_view(factory, scope.person.project_id, file_id)
+    if view is None:
         return False
-    view = files.file_view(project_id, stored)
     ticket_id = view.get("ticket_id")
     if isinstance(ticket_id, str) and ticket_id:
         return _worker_may_write_ticket(factory, scope, ticket_id)

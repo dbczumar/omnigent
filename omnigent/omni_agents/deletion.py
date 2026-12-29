@@ -19,8 +19,8 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from omnigent.errors import ErrorCode, OmnigentError
-from omnigent.factory.project_settings import factory_enabled
 from omnigent.omni_agents.activation import ensure_agent_active
+from omnigent.planes.project_records import factory_enabled
 from omnigent.server.auth import RESERVED_USER_LOCAL
 from omnigent.server.omni_agents import OMNI_BUILTIN, OmniAgent, OmniAgentService
 

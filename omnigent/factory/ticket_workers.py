@@ -675,15 +675,10 @@ class TicketWorkers:
     async def _unarchive(
         self, project: Project, ticket: Ticket, worker: Conversation, involvement: str | None
     ) -> None:
-        from omnigent.server.routes.sessions import _cancel_pending_archive_stop
-        from omnigent.server.scheduled import session_triggers
-
-        store = self._factory.conversation_store
-        if store is None:
+        unarchive = getattr(self._app.state, "session_unarchive", None)
+        if unarchive is None:
             return
-        await asyncio.to_thread(store.update_conversation, worker.id, archived=False)
-        _cancel_pending_archive_stop(worker.id)
-        session_triggers.notify("session.unarchived", worker.id)
+        await unarchive(_background_request(self._app), worker.id)
         await asyncio.to_thread(
             self._factory.tickets.link_session,
             project.id,

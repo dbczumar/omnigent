@@ -6183,6 +6183,9 @@ def create_app(
             register_session_archive=lambda handler: setattr(
                 app.state, "session_archive", handler
             ),
+            register_session_unarchive=lambda handler: setattr(
+                app.state, "session_unarchive", handler
+            ),
             register_role_session_replace=(
                 lambda handler: setattr(app.state, "role_session_replace", handler)
             )

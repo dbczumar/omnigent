@@ -41,9 +41,7 @@ from typing import TYPE_CHECKING, Any, Literal
 from omnigent.entities import Conversation, Project
 from omnigent.factory.assignees import Roles, project_roles
 from omnigent.factory.background import OwnedProjects, background_scope, project_owner_scope
-from omnigent.factory.identity_store import parse_id
 from omnigent.factory.instructions import WRAPPER_TAGS, defuse_tags, fenced_data
-from omnigent.factory.project_settings import factory_settings
 from omnigent.factory.runtime import FactoryRuntime
 from omnigent.factory.stages import project_stages
 from omnigent.factory.stall import (
@@ -54,14 +52,21 @@ from omnigent.factory.stall import (
     stall_rules,
 )
 from omnigent.factory.ticket_card_status import _agent_state
-from omnigent.factory.ticket_store import EventActor, Ticket, TicketChange, TicketEvent
 from omnigent.factory.ticket_workers import open_ticket_worker, ticket_workers_on
 from omnigent.mcp_selection import FACTORY_MCP_SERVICE
 from omnigent.omni_agents import agent_block
 from omnigent.planes.api import TurnDelivery, TurnDeliveryRequest
+from omnigent.planes.project_records import (
+    EventActor,
+    Ticket,
+    TicketChange,
+    TicketEvent,
+    factory_settings,
+)
 from omnigent.stores.conversation_store import PROJECT_IDENTITY_LABEL_KEY, ConversationStore
 from omnigent.stores.conversation_store.activity_error import LATEST_ACTIVITY_ERROR_LABEL_KEY
 from omnigent.util.session_lifecycle import CLOSED_LABEL_KEY, is_session_closed
+from omnigent.util.uuid import parse_uuid as parse_id
 
 if TYPE_CHECKING:
     from omnigent.omni_agents.budget import BudgetWatch

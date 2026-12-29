@@ -27,7 +27,7 @@ from omnigent.omni_agents import agent_block
 
 if TYPE_CHECKING:
     from omnigent.entities import Project
-    from omnigent.factory.ticket_store import PendingNotification, TicketEvent
+    from omnigent.planes.project_records import PendingNotification, TicketEvent
 
 WakeUrgency = Literal["urgent", "routine"]
 
