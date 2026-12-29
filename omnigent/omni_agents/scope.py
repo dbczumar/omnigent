@@ -132,8 +132,14 @@ def front_lead_scope(factory: FactoryRuntime, conversation: Conversation) -> Per
     """
     if not factory.authenticated:
         return None
-    project_id = agent_project_id(factory, conversation)
-    if project_id is None or _is_role(conversation):
+    return front_lead_scope_in(factory, conversation, agent_project_id(factory, conversation))
+
+
+def front_lead_scope_in(
+    factory: FactoryRuntime, conversation: Conversation, project_id: str | None
+) -> PersonScope | None:
+    """:func:`front_lead_scope`, given *conversation*'s :func:`agent_project_id`."""
+    if not factory.authenticated or project_id is None or _is_role(conversation):
         return None
     root = _root(factory, conversation)
     if root is None:
@@ -540,12 +546,20 @@ def worker_scope(factory: FactoryRuntime, conversation: Conversation) -> WorkerS
     ``None`` for every other session, including the agent's Lead and role sessions not
     started for one ticket, and on a server without permissions.
     """
-    from omnigent.factory.ticket_workers import TICKET_WORKER_LABEL_KEY
-
     if not factory.authenticated:
         return None
-    project_id = agent_project_id(factory, conversation)
-    if project_id is None or not is_team_session(factory, conversation):
+    return worker_scope_in(factory, conversation, agent_project_id(factory, conversation))
+
+
+def worker_scope_in(
+    factory: FactoryRuntime, conversation: Conversation, project_id: str | None
+) -> WorkerScope | None:
+    """:func:`worker_scope`, given *conversation*'s :func:`agent_project_id`."""
+    from omnigent.factory.ticket_workers import TICKET_WORKER_LABEL_KEY
+
+    if not factory.authenticated or project_id is None:
+        return None
+    if not is_team_session(factory, conversation):
         return None
     root = _root(factory, conversation)
     ticket_id = _labels(conversation).get(TICKET_WORKER_LABEL_KEY) or (
