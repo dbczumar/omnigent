@@ -1131,7 +1131,7 @@ describe("prompt-first automation setup", () => {
     expect(screen.queryByRole("button", { name: "Context" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Controls" })).not.toBeInTheDocument();
     expect(title).toBeVisible();
-    expect(title).toHaveAttribute("placeholder", "Name your automation");
+    expect(title).toHaveAttribute("placeholder", "Automation name");
     expect(title).toHaveClass("font-heading", "text-[1.25em]");
     expect(screen.queryByLabelText("Name")).not.toBeInTheDocument();
     expect(screen.queryByLabelText("Frequency")).not.toBeInTheDocument();
@@ -1640,8 +1640,12 @@ describe("CreateScheduledTaskDialog validation", () => {
     const savedInstructions = (instructions as HTMLTextAreaElement).value;
     fireEvent.change(instructions, { target: { value: "" } });
     await userEvent.hover(screen.getByRole("group", { name: "Save changes" }));
-    // An edit keeps the schedule under Advanced, below the instructions.
-    await waitFor(() => expect(screen.getByRole("tooltip")).toHaveTextContent("Add instructions."));
+    // An edit shows the schedule in the top row, above the instructions.
+    await waitFor(() =>
+      expect(screen.getByRole("tooltip")).toHaveTextContent(
+        "Choose a frequency this server supports.",
+      ),
+    );
     fireEvent.change(instructions, { target: { value: savedInstructions } });
     expect(screen.getByRole("tooltip")).toHaveTextContent(
       "Choose a frequency this server supports.",
@@ -1791,6 +1795,20 @@ describe("CreateScheduledTaskDialog edit mode", () => {
     expect(screen.getByTestId("schedule-time")).toHaveValue("08:30 AM");
   });
 
+  it("shows Schedule at the top level, not under Advanced settings", () => {
+    render(
+      <CreateScheduledTaskDialog
+        open
+        onOpenChange={vi.fn()}
+        editingTask={scheduledTask({ agentId: "ag_1" })}
+      />,
+    );
+    const schedule = screen.getByTestId("task-schedule-trigger");
+    expect(schedule).toBeVisible();
+    expect(schedule.closest('[data-slot="collapsible-content"]')).toBeNull();
+    expect(screen.queryByTestId("task-trigger-type")).not.toBeInTheDocument();
+  });
+
   it("keeps a task bound to an agent the picker hides instead of retargeting it", () => {
     render(
       <CreateScheduledTaskDialog
@@ -1905,7 +1923,7 @@ describe("CreateScheduledTaskDialog edit mode", () => {
     expect(input.permissionMode).toBe("bypassPermissions");
   });
 
-  it("expands Advanced to explain an unsupported saved rule", () => {
+  it("explains an unsupported saved rule without expanding Advanced", () => {
     render(
       <CreateScheduledTaskDialog
         open
@@ -1916,7 +1934,7 @@ describe("CreateScheduledTaskDialog edit mode", () => {
     );
     expect(screen.getByTestId("task-advanced-settings-trigger")).toHaveAttribute(
       "aria-expanded",
-      "true",
+      "false",
     );
     expect(screen.getByRole("alert")).toHaveTextContent("This schedule can't be edited");
     expect(screen.getByLabelText("Frequency")).toBeVisible();
@@ -4069,7 +4087,8 @@ describe("CreateScheduledTaskDialog session mode", () => {
         screen
           .getByTestId("task-host-trigger")
           .compareDocumentPosition(screen.getByTestId("task-schedule-trigger")),
-      ).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+        // Edit keeps Schedule at the top level, above the run setup, as New does.
+      ).toBe(Node.DOCUMENT_POSITION_PRECEDING);
       closeTopLevelPopovers();
       fireEvent.keyDown(screen.getByTestId("task-session-mode-trigger"), { key: "Enter" });
       fireEvent.click(screen.getByRole("menuitemradio", { name: "New session each run" }));

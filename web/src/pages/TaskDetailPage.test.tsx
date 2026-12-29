@@ -947,6 +947,18 @@ describe("header actions", () => {
     );
   });
 
+  it("a tap on the Switch's wider hit area pauses the task too", () => {
+    setTask(task({ state: "active" }));
+    renderPage();
+    const hitArea = screen.getByTestId("task-detail-pause-hit-area");
+    expect(hitArea).toHaveClass("mobile-touch-target");
+    fireEvent.click(hitArea);
+    expect(updateMutate).toHaveBeenCalledWith(
+      { id: "st_1", input: { state: "paused" } },
+      expect.anything(),
+    );
+  });
+
   it("toggling the Switch on resumes a paused task (update to active)", () => {
     setTask(task({ state: "paused" }));
     renderPage();

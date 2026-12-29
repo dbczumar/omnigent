@@ -740,13 +740,19 @@ function TaskDetailContent({
           label={paused ? "Resume automation" : "Pause automation"}
           reason={agentLock ?? (paused ? OWNER_ONLY_REASONS.resume : OWNER_ONLY_REASONS.pause)}
         >
-          <Switch
-            aria-label={paused ? "Resume automation" : "Pause automation"}
-            data-testid="task-detail-pause-toggle"
-            checked={!paused}
-            disabled={!actionAvailable(paused ? "resume" : "pause")}
-            onCheckedChange={handlePauseToggle}
-          />
+          {/* The label widens the tap area on phones; a tap on it toggles the switch. */}
+          <label
+            data-testid="task-detail-pause-hit-area"
+            className="mobile-touch-target inline-flex cursor-pointer items-center justify-center"
+          >
+            <Switch
+              aria-label={paused ? "Resume automation" : "Pause automation"}
+              data-testid="task-detail-pause-toggle"
+              checked={!paused}
+              disabled={!actionAvailable(paused ? "resume" : "pause")}
+              onCheckedChange={handlePauseToggle}
+            />
+          </label>
         </OwnerOnly>
         <span
           data-testid="task-detail-state-pill"
