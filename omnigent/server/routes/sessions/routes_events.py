@@ -5713,6 +5713,18 @@ def register_events_routes(
             conversation=conv,
         )
 
+        # A native harness's items arrive as posts that any instance may take; the
+        # runner relay publishes its items from this instance, under the runner's ids.
+        try:
+            native_items = is_native_harness(
+                await asyncio.to_thread(
+                    _native_pane_harness, conv, agent_store=agent_store, agent_cache=agent_cache
+                )
+            )
+        except Exception:  # The stream still serves this instance's own events.
+            _logger.debug("stream: harness lookup failed for %s", session_id, exc_info=True)
+            native_items = False
+
         async def _resource_snapshot() -> list[dict[str, Any]]:
             """Gather current resource state to emit as snapshot-on-connect.
 
@@ -5815,6 +5827,7 @@ def register_events_routes(
                     auth_provider=auth_provider,
                     permission_store=permission_store,
                 ),
+                item_store=conversation_store if native_items else None,
             ),
             media_type="text/event-stream",
             headers={
