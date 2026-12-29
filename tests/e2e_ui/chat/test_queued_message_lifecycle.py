@@ -75,7 +75,7 @@ _TRACK_REPLY_ACTIONS = """
     const bubble = [...document.querySelectorAll(
       '[data-testid="message-bubble"][data-role="assistant"]')].find(
       (b) => (b.textContent || '').includes(reply));
-    const link = bubble && bubble.querySelector('[data-testid="copy-message-link"]');
+    const link = bubble && bubble.querySelector('[data-testid="assistant-message-menu"]');
     if (link) {
       window.__replyActionOpacity.push(
         Number(getComputedStyle(link.parentElement.parentElement).opacity));

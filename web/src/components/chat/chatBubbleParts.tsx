@@ -28,7 +28,6 @@ import {
   MessageSquarePlusIcon,
   PencilIcon,
   RepeatIcon,
-  SplitIcon,
   SquareTerminalIcon,
   XIcon,
 } from "lucide-react";
@@ -137,7 +136,7 @@ import { isSessionScopedDecision, showsRoutingDecisionChip } from "@/lib/routing
 import { useWorkingLabelTick } from "@/hooks/useWorkingLabelTick";
 import { useForkDialog } from "@/shell/ForkDialogContext";
 import { useTerminalFirst } from "@/shell/TerminalFirstContext";
-import { DisabledActionTooltip } from "@/components/DisabledActionTooltip";
+import { AssistantMessageMenu } from "./AssistantMessageMenu";
 import { ImageAttachmentPlaceholder, InlineImage, SessionImage } from "@/components/SessionImage";
 import { FailedAttachment, PendingAttachment } from "./PendingAttachment";
 import { UndeliveredMessageNotice } from "@/components/chat/UndeliveredMessageNotice";
@@ -1279,7 +1278,10 @@ function DesignRequestCard({ request }: { request: DesignRequest }) {
  *
  * @param messageId - Stable id stamped on the bubble (user itemId / assistant responseId).
  */
-function useCopyMessageLink(messageId: string | null): {
+function useCopyMessageLink(
+  messageId: string | null,
+  { alwaysToast = false }: { alwaysToast?: boolean } = {},
+): {
   isLinkCopied: boolean;
   handleCopyLink: () => void;
 } {
@@ -1296,7 +1298,7 @@ function useCopyMessageLink(messageId: string | null): {
         setIsLinkCopied(true);
         window.clearTimeout(timeoutRef.current);
         timeoutRef.current = window.setTimeout(() => setIsLinkCopied(false), 2000);
-        if (isMobile) {
+        if (isMobile || alwaysToast) {
           showToast(<span className="text-ui">Link copied</span>, { duration: 1500 });
         }
       },
@@ -1304,7 +1306,7 @@ function useCopyMessageLink(messageId: string | null): {
         console.warn("Failed to copy message link", error);
       },
     );
-  }, [messageId, isLinkCopied, isMobile]);
+  }, [messageId, isLinkCopied, isMobile, alwaysToast]);
 
   return { isLinkCopied, handleCopyLink };
 }
@@ -1832,7 +1834,8 @@ function AssistantBubble({
     () => collectBubbleMarkdown(bubble.items),
     copyMarkdown,
   );
-  const { isLinkCopied, handleCopyLink } = useCopyMessageLink(bubble.responseId);
+  // The menu closes on select, so the copy is confirmed with a toast on every screen.
+  const { handleCopyLink } = useCopyMessageLink(bubble.responseId, { alwaysToast: true });
   const flashing = useChatStore((s) => s.flashItemId === bubble.responseId);
   const foldNarration = useFoldAssistantNarration();
   // An Omni Agent thread shows only the conversation; its work folds away.
@@ -2013,6 +2016,8 @@ function AssistantBubble({
               className={cn(
                 "flex mobile-app:flex-wrap items-center gap-3 mobile-app:py-0",
                 visibilityClassName,
+                // Stay shown while the "..." menu is open and the pointer has left the reply.
+                "md:has-[[aria-expanded=true]]:opacity-100",
               )}
             >
               <MessageActions>
@@ -2020,35 +2025,12 @@ function AssistantBubble({
                   <MessageAction
                     tooltip="Copy"
                     size="icon-xxs"
-                    className="max-md:size-8"
+                    className="max-md:size-11"
                     onClick={handleCopy}
                     componentId="chat.message.copy_assistant"
                   >
                     {isCopied ? <CheckIcon size={14} /> : <CopyIcon size={14} />}
                   </MessageAction>
-                )}
-                {/* Fork from this response: clone the session with history
-                    truncated after this turn. Hidden while streaming and when
-                    the session can't be forked. */}
-                {forkDialog && isCommandListed(forkAvailability) && (
-                  <DisabledActionTooltip reason={forkDialog.disabledReason} label="Fork from here">
-                    <MessageAction
-                      tooltip={forkDialog.disabledReason ? undefined : "Fork from here"}
-                      label="Fork from here"
-                      disabled={!!forkDialog.disabledReason}
-                      size="icon-xxs"
-                      data-testid="fork-from-response"
-                      onClick={() =>
-                        forkDialog.openForkDialog({
-                          sourceSessionId: scopedConversationId ?? undefined,
-                          upToResponseId: bubble.responseId,
-                        })
-                      }
-                      componentId="chat.message.fork"
-                    >
-                      <SplitIcon size={14} />
-                    </MessageAction>
-                  </DisabledActionTooltip>
                 )}
                 {/* Side chat from this response: a private fork whose transcript
                     ends here, opened in the Workspace rail. */}
@@ -2064,14 +2046,21 @@ function AssistantBubble({
                     <MessageSquarePlusIcon size={14} />
                   </MessageAction>
                 )}
-                <MessageAction
-                  tooltip={isLinkCopied ? "Copied!" : "Copy link"}
-                  size="icon-xxs"
-                  data-testid="copy-message-link"
-                  onClick={handleCopyLink}
-                >
-                  {isLinkCopied ? <CheckIcon size={14} /> : <Link2Icon size={14} />}
-                </MessageAction>
+                <AssistantMessageMenu
+                  fork={
+                    forkDialog && isCommandListed(forkAvailability)
+                      ? {
+                          disabledReason: forkDialog.disabledReason,
+                          onFork: () =>
+                            forkDialog.openForkDialog({
+                              sourceSessionId: scopedConversationId ?? undefined,
+                              upToResponseId: bubble.responseId,
+                            }),
+                        }
+                      : undefined
+                  }
+                  onCopyLink={handleCopyLink}
+                />
               </MessageActions>
               {ts && (
                 <span

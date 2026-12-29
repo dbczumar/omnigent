@@ -761,6 +761,84 @@ describe("Mermaid diagram width", () => {
   });
 });
 
+function openReplyMenu() {
+  fireEvent.pointerDown(screen.getByRole("button", { name: "More actions" }), { button: 0 });
+}
+
+describe("AssistantBubble action row", () => {
+  const bubble: Extract<Bubble, { kind: "assistant" }> = {
+    kind: "assistant",
+    responseId: "resp_row",
+    stableId: "row",
+    lifecycle: "completed",
+    error: null,
+    createdAtS: 1_700_000_000,
+    items: [{ kind: "text", itemId: "row_text", text: "A reply", final: true }],
+  };
+
+  function renderReply() {
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <ForkDialogContextProvider value={{ canFork: true, openForkDialog: vi.fn() }}>
+          <BubbleView bubble={bubble} isLastAssistant={false} />
+        </ForkDialogContextProvider>
+      </QueryClientProvider>,
+    );
+  }
+
+  it("shows only Copy, the menu and the time under a reply", () => {
+    renderReply();
+    const row = screen.getByTestId("message-timestamp").parentElement!;
+    expect(
+      within(row)
+        .getAllByRole("button")
+        .map((button) => button.textContent),
+    ).toEqual(["Copy", ""]);
+    expect(within(row).getByRole("button", { name: "More actions" })).toBeInTheDocument();
+    expect(screen.queryByTestId("fork-from-response")).toBeNull();
+    expect(screen.queryByTestId("copy-message-link")).toBeNull();
+  });
+
+  it("lists Fork from here and Copy link in the menu", async () => {
+    renderReply();
+    openReplyMenu();
+    const items = await screen.findAllByRole("menuitem");
+    expect(items.map((item) => item.textContent)).toEqual(["Fork from here", "Copy link"]);
+  });
+
+  it("copies a link to the reply from the menu", async () => {
+    const writeText = vi.fn(() => Promise.resolve());
+    vi.stubGlobal("navigator", { clipboard: { writeText } });
+    renderReply();
+    openReplyMenu();
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Copy link" }));
+
+    await waitFor(() => expect(writeText).toHaveBeenCalledOnce());
+    expect(new URL(writeText.mock.calls[0][0]).searchParams.get("message")).toBe("resp_row");
+    expect(screen.queryByRole("menu")).toBeNull();
+    vi.unstubAllGlobals();
+  });
+
+  it("keeps the row shown after a menu choice on a phone", async () => {
+    const matchMedia = window.matchMedia;
+    vi.spyOn(window, "matchMedia").mockImplementation((query) => ({
+      ...matchMedia(query),
+      matches: query.includes("max-width"),
+    }));
+    renderReply();
+    const row = screen.getByTestId("message-timestamp").parentElement!;
+    expect(row).toHaveClass("invisible");
+    fireEvent.click(screen.getByText("A reply"));
+    expect(row).not.toHaveClass("invisible");
+
+    openReplyMenu();
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Fork from here" }));
+
+    expect(row).not.toHaveClass("invisible");
+    vi.mocked(window.matchMedia).mockRestore();
+  });
+});
+
 describe("AssistantBubble fork source", () => {
   const bubble: Extract<Bubble, { kind: "assistant" }> = {
     kind: "assistant",
@@ -771,7 +849,7 @@ describe("AssistantBubble fork source", () => {
     items: [{ kind: "text", itemId: "side_text", text: "Side reply", final: true }],
   };
 
-  it("disables the message fork without hiding its explanation", () => {
+  it("greys the menu's fork and shows why", async () => {
     const openForkDialog = vi.fn();
     render(
       <QueryClientProvider client={new QueryClient()}>
@@ -786,12 +864,25 @@ describe("AssistantBubble fork source", () => {
         </ForkDialogContextProvider>
       </QueryClientProvider>,
     );
-    const fork = screen.getByTestId("fork-from-response");
-    expect(fork).toBeDisabled();
-    expect(fork.parentElement).toHaveAttribute("tabindex", "0");
+    openReplyMenu();
+    const fork = await screen.findByTestId("fork-from-response");
+    expect(fork).toHaveAttribute("aria-disabled", "true");
+    expect(fork).toHaveTextContent("Forking this sandbox session is not supported yet.");
     fireEvent.click(fork);
-    fireEvent.keyDown(fork.parentElement!, { key: "Enter" });
     expect(openForkDialog).not.toHaveBeenCalled();
+  });
+
+  it("leaves Fork from here out of the menu when the session can't fork", async () => {
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <ForkDialogContextProvider value={{ canFork: false, openForkDialog: vi.fn() }}>
+          <BubbleView bubble={bubble} isLastAssistant={false} />
+        </ForkDialogContextProvider>
+      </QueryClientProvider>,
+    );
+    openReplyMenu();
+    const items = await screen.findAllByRole("menuitem");
+    expect(items.map((item) => item.textContent)).toEqual(["Copy link"]);
   });
 
   it.each([
@@ -808,7 +899,7 @@ describe("AssistantBubble fork source", () => {
       scope: null,
       expected: { sourceSessionId: undefined, upToResponseId: "resp_side_reply" },
     },
-  ])("opens from the $name session", ({ scope, expected }) => {
+  ])("opens from the $name session", async ({ scope, expected }) => {
     const openForkDialog = vi.fn();
     render(
       <QueryClientProvider client={new QueryClient()}>
@@ -820,7 +911,8 @@ describe("AssistantBubble fork source", () => {
       </QueryClientProvider>,
     );
 
-    fireEvent.click(screen.getByTestId("fork-from-response"));
+    openReplyMenu();
+    fireEvent.click(await screen.findByTestId("fork-from-response"));
 
     expect(openForkDialog).toHaveBeenCalledOnce();
     expect(openForkDialog).toHaveBeenCalledWith(expected);

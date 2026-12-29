@@ -96,7 +96,8 @@ def test_fork_onto_new_sandbox_lists_its_gateway_models(
     assistant = page.locator(_ASSISTANT)
     expect(assistant).to_have_count(1, timeout=30_000)
     assistant.first.hover()
-    page.get_by_test_id("fork-from-response").first.click()
+    assistant.first.get_by_test_id("assistant-message-menu").click()
+    page.get_by_test_id("fork-from-response").click()
     dialog = page.get_by_test_id("fork-session-dialog")
     expect(dialog.get_by_text("Fork from this response")).to_be_visible()
     # With no host connected, the fork starts on a new sandbox.
