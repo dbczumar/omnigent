@@ -41,7 +41,6 @@ from typing import TYPE_CHECKING, Any, Literal
 from omnigent.entities import Conversation, Project
 from omnigent.factory.assignees import Roles, project_roles
 from omnigent.factory.background import OwnedProjects, background_scope, project_owner_scope
-from omnigent.factory.identity_store import BACK_OFFICE_IDENTITY_UUID, identity_key
 from omnigent.factory.instructions import WRAPPER_TAGS, defuse_tags, fenced_data
 from omnigent.factory.runtime import FactoryRuntime
 from omnigent.factory.stages import project_stages
@@ -74,11 +73,13 @@ from omnigent.omni_agents.hand_offs import (
 from omnigent.omni_agents.scope import TASK_LABEL_KEY
 from omnigent.planes.api import TurnDelivery, TurnDeliveryRequest
 from omnigent.planes.project_records import (
+    BACK_OFFICE_IDENTITY_UUID,
     EventActor,
     Ticket,
     TicketChange,
     TicketEvent,
     factory_settings,
+    identity_key,
 )
 from omnigent.stores.conversation_store import PROJECT_IDENTITY_LABEL_KEY, ConversationStore
 from omnigent.stores.conversation_store.activity_error import LATEST_ACTIVITY_ERROR_LABEL_KEY

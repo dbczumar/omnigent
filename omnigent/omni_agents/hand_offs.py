@@ -18,7 +18,7 @@ from omnigent.errors import StaleCursorError
 from omnigent.factory.stall import HANDED_OFF_LABEL
 
 if TYPE_CHECKING:
-    from omnigent.factory.ticket_store import Ticket
+    from omnigent.planes.project_records import Ticket
     from omnigent.stores.conversation_store import ConversationStore
 
 _logger = logging.getLogger(__name__)
