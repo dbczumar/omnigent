@@ -527,6 +527,8 @@ export interface HarnessSwitched {
 export interface TaskNoticeEvent {
   type: "task_notice";
   text: string;
+  outcome?: string;
+  ticketId?: string;
   itemId: string;
   responseId: string;
 }

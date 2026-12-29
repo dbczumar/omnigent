@@ -5,7 +5,9 @@ import { buildBubbles } from "./renderItems";
 import { parseEvent } from "./sse";
 import {
   readTaskNotice,
+  resolveStuckNotices,
   splitTaskReferences,
+  STUCK_PAUSED_RESOLUTION,
   TASK_OUTCOME_EVENT_TYPE,
   TASK_VISIBILITY_NOTICE_EVENT_TYPE,
 } from "./taskNotice";
@@ -44,7 +46,11 @@ describe("task outcome lines", () => {
   };
 
   it("reads a task outcome line as a notice", () => {
-    expect(readTaskNotice(OUTCOME_ITEM)).toEqual({ text: OUTCOME });
+    expect(readTaskNotice(OUTCOME_ITEM)).toEqual({
+      text: OUTCOME,
+      outcome: "done",
+      ticketId: "ticket_1",
+    });
   });
 
   it("splits a line into text and task references to link", () => {
@@ -69,8 +75,91 @@ describe("task outcome lines", () => {
         type: "task_notice",
         ctx: expect.objectContaining({ itemId: "item_notice" }),
         text: OUTCOME,
+        outcome: "done",
+        ticketId: "ticket_1",
       },
     ]);
+  });
+});
+
+describe("a stuck line the spend limit settles", () => {
+  const STUCK = "T-6 is stuck: Work on it hasn't started after 9 min.";
+  const PAUSED =
+    "T-6 is paused: Auto J reached its $1 monthly limit. Raise the limit, or it waits until next month.";
+  const line = (id: string, text: string, outcome: string, ticket = "ticket_6") => ({
+    id,
+    type: "resource_event",
+    response_id: `task_outcome_${id}`,
+    event_type: TASK_OUTCOME_EVENT_TYPE,
+    resource_id: ticket,
+    resource_type: "ticket",
+    resource: { text, outcome },
+  });
+  const REPLY = {
+    id: "reply",
+    type: "message",
+    role: "assistant",
+    response_id: "resp_reply",
+    content: [{ type: "output_text", text: "Should I try the task again?" }],
+  };
+  const notices = (items: Record<string, unknown>[]) =>
+    buildBubbles(itemsToBlocks(items as unknown as ConversationItem[]), null).filter(
+      (bubble) => bubble.kind === "task_notice",
+    );
+
+  it("keeps the stuck line in place and marks it resolved once the paused line follows", () => {
+    const bubbles = notices([
+      line("stuck", STUCK, "stuck"),
+      REPLY,
+      line("paused", PAUSED, "paused"),
+    ]);
+    expect(bubbles).toEqual([
+      expect.objectContaining({
+        itemId: "stuck",
+        text: STUCK,
+        resolved: STUCK_PAUSED_RESOLUTION,
+      }),
+      expect.objectContaining({ itemId: "paused", text: PAUSED }),
+    ]);
+  });
+
+  it("leaves a stuck line open with no paused line, or one for another task", () => {
+    expect(notices([line("stuck", STUCK, "stuck")])[0]).not.toHaveProperty("resolved");
+    expect(
+      notices([line("stuck", STUCK, "stuck"), line("paused", PAUSED, "paused", "ticket_7")])[0],
+    ).not.toHaveProperty("resolved");
+  });
+
+  it("doesn't settle a stuck line posted after the paused one", () => {
+    const bubbles = notices([line("paused", PAUSED, "paused"), line("stuck", STUCK, "stuck")]);
+    expect(bubbles[1]).toMatchObject({ itemId: "stuck" });
+    expect(bubbles[1]).not.toHaveProperty("resolved");
+  });
+
+  it("settles only the stuck line just before the paused one", () => {
+    const bubbles = notices([
+      line("stuck-1", STUCK, "stuck"),
+      line("stuck-2", "T-6 is stuck: Work on it hasn't started after 20 min.", "stuck"),
+      line("paused", PAUSED, "paused"),
+      line("stuck-3", "T-6 is stuck: Work on it hasn't started after 40 min.", "stuck"),
+    ]);
+    expect(bubbles.map((bubble) => (bubble as { resolved?: string }).resolved)).toEqual([
+      undefined,
+      STUCK_PAUSED_RESOLUTION,
+      undefined,
+      undefined,
+    ]);
+  });
+
+  it("resolves it live too: the stream carries the outcome and task", () => {
+    expect(
+      parseEvent("response.output_item.done", { item: line("paused", PAUSED, "paused") }),
+    ).toMatchObject({ type: "task_notice", outcome: "paused", ticketId: "ticket_6" });
+  });
+
+  it("returns the same array when nothing needs settling", () => {
+    const entries = [{ kind: "task_notice", outcome: "done", ticketId: "ticket_6" }];
+    expect(resolveStuckNotices(entries)).toBe(entries);
   });
 });
 

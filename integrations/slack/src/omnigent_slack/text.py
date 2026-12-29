@@ -18,11 +18,14 @@ GENERIC_FAILURE_TEXT = (
 )
 
 
-def strip_bot_mention(text: str, bot_user_id: str | None) -> str:
+def strip_bot_mention(text: str, bot_user_id: str | None, *, keep_lines: bool = False) -> str:
     if bot_user_id:
         text = re.sub(rf"<@{re.escape(bot_user_id)}(?:\|[^>]+)?>", " ", text)
     else:
         text = MENTION_RE.sub(" ", text, count=1)
+    if keep_lines:
+        # A tag's first line titles its task; the rest are the task's details.
+        return "\n".join(normalize_whitespace(line) for line in text.splitlines()).strip()
     return normalize_whitespace(text)
 
 

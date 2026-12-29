@@ -352,3 +352,64 @@ def test_the_preview_waits_on_you_after_the_agent_answers_mid_plan(
     expect(preview).to_have_text(
         re.compile(r"^Plan1/2·Waiting on you · Next: Add the TTL branch$"), timeout=15_000
     )
+
+
+def test_a_finished_plan_leaves_the_preview_at_the_next_message(
+    page: Page,
+    seeded_session: tuple[str, str],
+    mock_llm_server_url: str,
+) -> None:
+    """A plan that finished belongs to that job: once the person asks for the next
+    one, the preview stops saying "All done" for the old plan, live and after a
+    reload.
+
+    :param page: Playwright page fixture.
+    :param seeded_session: ``(base_url, session_id)`` from the local server.
+    :param mock_llm_server_url: Mock LLM server that scripts both turns.
+    :returns: None.
+    """
+    base_url, session_id = seeded_session
+    first_marker = "finished-plan-first-job"
+    second_marker = "finished-plan-second-job"
+    first_answer = "finished-plan-first-done"
+    second_answer = "finished-plan-second-done"
+    step = {"id": "ship", "name": "Ship the converter", "depends_on": []}
+    configure_mock_llm(
+        mock_llm_server_url,
+        [
+            _one_call("call_fp_plan", "sys_journal_write_plan", name="Converter", steps=[step]),
+            _one_call("call_fp_start", "sys_journal_write_status", step="ship", status="started"),
+            _one_call(
+                "call_fp_done", "sys_journal_write_status", step="ship", status="done", text="Out"
+            ),
+            {"text": first_answer},
+        ],
+        key="finished_plan_first",
+        match=first_marker,
+    )
+    configure_mock_llm(
+        mock_llm_server_url,
+        [{"text": second_answer}],
+        key="finished_plan_second",
+        match=second_marker,
+    )
+
+    page.goto(f"{base_url}/c/{session_id}")
+    composer = page.get_by_placeholder("Send a message…")
+    send = page.get_by_role("button", name="Send", exact=True)
+    expect(composer).to_be_visible()
+    composer.fill(f"Ship the converter. ({first_marker})")
+    send.click()
+
+    expect(page.get_by_text(first_answer, exact=True)).to_be_visible(timeout=60_000)
+    preview = page.locator(_PREVIEW)
+    expect(preview).to_have_text(re.compile(r"^Plan1/1·All done$"), timeout=15_000)
+
+    composer.fill(f"Now look into the flaky test. ({second_marker})")
+    send.click()
+    expect(page.get_by_text(second_answer, exact=True)).to_be_visible(timeout=60_000)
+    expect(preview).to_have_count(0, timeout=15_000)
+
+    page.reload()
+    expect(page.get_by_text(second_answer, exact=True)).to_be_visible(timeout=30_000)
+    expect(preview).to_have_count(0)
