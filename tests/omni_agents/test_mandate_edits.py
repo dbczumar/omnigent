@@ -227,6 +227,9 @@ class _RacedFactory:
     """Stands in for the Factory runtime so a person's edit can land between the tool's
     read and its write; it refuses a stale base the way the agent's mandate write does."""
 
+    #: One person's server: no person scope, so the edit isn't held to a Manager check.
+    authenticated = False
+
     def __init__(self, mandate: str, races: list[str]) -> None:
         self.mandate, self.races, self.writes = mandate, races, 0
 

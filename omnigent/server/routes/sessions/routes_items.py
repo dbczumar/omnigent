@@ -41,7 +41,12 @@ from omnigent.server.auth import (
     AuthProvider,
     level_satisfies,
 )
-from omnigent.server.message_sender import runner_message_content, session_sender_context
+from omnigent.server.message_sender import (
+    from_another_session,
+    runner_message_content,
+    sender_role,
+    session_sender_context,
+)
 from omnigent.server.permissions import check_session_access
 from omnigent.server.routes._auth_helpers import SessionAccess, require_access_and_level_sync
 from omnigent.server.routes._auth_helpers import (
@@ -267,12 +272,19 @@ def register_items_routes(
             )
             # Only SDK replay reads this; native transcripts replay what was typed.
             if harness not in {None, "auto"} and not is_native_harness(harness):
+                factory = getattr(request.app.state, "factory", None)
+                roles: dict[str | None, str | None] = {}
                 for item in data:
                     content = item.get("content", [])
                     if item.get("type") != "message" or item.get("role") != "user":
                         continue
+                    sender = item.get("created_by")
+                    if sender not in roles:
+                        roles[sender] = await sender_role(factory, conv, sender)
+                    # Another session's message carries no role, as in live delivery.
+                    role = None if from_another_session(content) else roles[sender]
                     # The same rendering as live delivery: the sender beside the text.
-                    rendered = runner_message_content(content, item.get("created_by"), harness)
+                    rendered = runner_message_content(content, sender, harness, role)
                     if rendered != content:
                         item["agent_content"] = rendered
         payload = PaginatedList(
