@@ -248,6 +248,10 @@ describe("GlobalTasksPage", () => {
     await userEvent.click(screen.getByTestId("global-tasks-new"));
     const dialog = await screen.findByTestId("new-task-dialog");
     await userEvent.type(within(dialog).getByLabelText("Task title"), "Checkout is down");
+    await userEvent.click(within(dialog).getByTestId("new-task-assign"));
+    await userEvent.click(
+      within(await screen.findByTestId("new-task-assign-options")).getByText("Docs"),
+    );
     await userEvent.click(within(dialog).getByLabelText("Priority"));
     await userEvent.click(await screen.findByRole("option", { name: "Urgent" }));
     await userEvent.click(within(dialog).getByRole("button", { name: "Create task" }));
