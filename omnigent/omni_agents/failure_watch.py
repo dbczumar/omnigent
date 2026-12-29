@@ -240,11 +240,18 @@ def read_cycle(events: Sequence[TicketEvent]) -> Cycle:
     return Cycle(key, tries, last_try_at, last_try_position, prompt_session, after_lasting_failure)
 
 
-def lasting_failure(session: Conversation | None) -> str | None:
-    """Why *session*'s last turn failed, when a restart would only fail the same way."""
-    labels = session.labels if session is not None else None
-    code = (labels or {}).get(_LAST_TASK_ERROR_CODE_LABEL_KEY)
-    message = (labels or {}).get(_LAST_TASK_ERROR_MESSAGE_LABEL_KEY)
+def lasting_failure(session: Conversation | None, *, now: float) -> str | None:
+    """Why *session* failed, when a restart would only fail the same way.
+
+    Only a session that failed counts: a closed or archived one keeps its last turn's error,
+    but a fresh worker started in its place doesn't carry, say, an overlong conversation.
+    """
+    if session is None or _agent_state(session, int(now)) not in ("error", "failed"):
+        return None
+    if is_session_closed(session.labels, session.title, conversation_id=session.id):
+        return None
+    code = session.labels.get(_LAST_TASK_ERROR_CODE_LABEL_KEY)
+    message = session.labels.get(_LAST_TASK_ERROR_MESSAGE_LABEL_KEY)
     if not code or not message:
         return None
     return _LASTING_FAILURES.get(classify_native_turn_error(code, message))
@@ -252,6 +259,11 @@ def lasting_failure(session: Conversation | None) -> str | None:
 
 def _lower_first(text: str) -> str:
     return text[:1].lower() + text[1:]
+
+
+def _their_reason(agent: str, theirs: Ticket, reason: str) -> str:
+    """A hand-off's Stuck reason for the receiving *agent*'s task *theirs*, stuck for *reason*."""
+    return f"{agent}'s {_reference(theirs)} is stuck: {_lower_first(reason)}"
 
 
 def _sub_task_reason(reference: str, reason: str) -> str:
@@ -482,8 +494,15 @@ class FailureWatch:
         if via is not None:
             # Flagged for the agent's own task being stuck: clear it once that one isn't.
             theirs = await asyncio.to_thread(self._ticket_at, via)
-            if theirs is None or label_value(theirs, STUCK_LABEL) is None:
+            their_stuck = (
+                await asyncio.to_thread(self._open_stuck, theirs) if theirs is not None else None
+            )
+            if theirs is None or their_stuck is None:
                 await self._roll_up(project, ticket, None, f"{agent} is moving on it again.")
+            else:
+                await self._roll_up(
+                    project, ticket, via, _their_reason(agent, theirs, their_stuck)
+                )
             return
         flag_prefix = hand_off_stall_reason(agent, 0).rsplit(" after ", 1)[0]
         stuck = label_value(ticket, STUCK_LABEL)
@@ -498,13 +517,15 @@ class FailureWatch:
             if started is True and acknowledged and not ours
             else None
         )
-        their_stuck = label_value(theirs, STUCK_LABEL) if theirs is not None else None
+        their_stuck = (
+            await asyncio.to_thread(self._open_stuck, theirs) if theirs is not None else None
+        )
         if theirs is not None and their_stuck is not None:
             await self._roll_up(
                 project,
                 ticket,
                 f"{theirs.project_id}:{theirs.id}",
-                f"{agent}'s {_reference(theirs)} is stuck: {_lower_first(their_stuck)}",
+                _their_reason(agent, theirs, their_stuck),
             )
             return
         # Once flagged Stuck, the person decides whether to send it again.
@@ -580,7 +601,9 @@ class FailureWatch:
             child = await asyncio.to_thread(
                 self._factory.tickets.get_ticket, ref.project_id, ref.ticket_id
             )
-            reason = label_value(child, STUCK_LABEL) if child is not None else None
+            reason = (
+                await asyncio.to_thread(self._open_stuck, child) if child is not None else None
+            )
             if child is None or reason is None:
                 continue
             if label_value(child, STUCK_VIA_LABEL) is None:
@@ -590,6 +613,17 @@ class FailureWatch:
         if via is not None:
             await self._roll_up(project, ticket, None, "Its sub-tasks are moving again.")
         return False
+
+    def _open_stuck(self, ticket: Ticket) -> str | None:
+        """*ticket*'s Stuck reason while it's still open: closing it doesn't drop the label."""
+        reason = label_value(ticket, STUCK_LABEL)
+        if reason is None:
+            return None
+        board = self._factory.project(ticket.project_id, refresh_gate=False)
+        stage = (
+            project_stages(factory_settings(board.config)).get(ticket.stage_id) if board else None
+        )
+        return reason if stage is not None and not stage.is_complete else None
 
     def _ticket_at(self, via: str) -> Ticket | None:
         project_id, _, ticket_id = via.partition(":")
@@ -635,11 +669,20 @@ class FailureWatch:
                         MARKER_KEY: {"kind": "roll_up_cleared"},
                     },
                 )
-            if has_label(locked, STUCK_LABEL):
+            current = label_value(locked, STUCK_VIA_LABEL)
+            if has_label(locked, STUCK_LABEL) and (
+                current is None
+                or (current == via and label_value(locked, STUCK_LABEL) == text[:200])
+            ):
+                # Its own flag stays; one for the same stuck work is already there.
                 return TicketChange()
             return TicketChange(
                 labels=[
-                    *locked.labels,
+                    *(
+                        label
+                        for label in locked.labels
+                        if label.get("key") not in (STUCK_LABEL, STUCK_VIA_LABEL)
+                    ),
                     {"key": STUCK_LABEL, "value": text[:200]},
                     {"key": STUCK_VIA_LABEL, "value": via},
                 ],
@@ -1056,7 +1099,7 @@ class FailureWatch:
             return
         if cycle.tries and now - cycle.last_try_at < RESTART_COOLDOWN_S:
             return
-        cause = lasting_failure(worker) if found.health == "dead" else None
+        cause = lasting_failure(worker, now=now) if found.health == "dead" else None
         if cause is not None and (cycle.tries or not cycle.after_lasting_failure):
             # A restart meets the same error: say what it is now. Once a person clears the
             # flag, the worker gets one restart before this applies again.

@@ -38,6 +38,7 @@ from omnigent.omni_agents.failure_watch import (
     STUCK_LABEL,
     FailureWatch,
     assess_worker,
+    lasting_failure,
     read_cycle,
 )
 from omnigent.omni_agents.hand_offs import (
@@ -97,6 +98,22 @@ def test_assess_worker_sorts_each_failure() -> None:
     fresh = _session(live_status="running", runner_id="r", runner_last_seen=int(NOW))
     # A long turn is the stuck tool call check's to judge, not a stall.
     assert assess(fresh, NOW - 10 * STALL) == ("ok", "")
+
+
+def test_lasting_failure_is_named_only_for_a_session_that_failed() -> None:
+    budget = {
+        "omnigent.last_task_error_code": "native_turn_error",
+        "omnigent.last_task_error_message": 'API Error: 403 Budget "shared" has reached its limit',
+    }
+    failed = {LATEST_ACTIVITY_ERROR_LABEL_KEY: "error", **budget}
+    assert lasting_failure(_session(labels=failed), now=NOW) == "model error (budget)"
+    # Archived or idle, it keeps its last turn's error, but a fresh worker may not hit it.
+    assert lasting_failure(_session(labels=failed, archived=True), now=NOW) is None
+    assert lasting_failure(_session(labels=budget, live_status="idle"), now=NOW) is None
+    # A failure a restart can get past isn't one.
+    transient = {**failed, "omnigent.last_task_error_message": "Connection reset by peer"}
+    assert lasting_failure(_session(labels=transient), now=NOW) is None
+    assert lasting_failure(None, now=NOW) is None
 
 
 def _event(position: int, *, marker: dict[str, Any] | None = None, person: bool = False) -> Any:
@@ -1427,3 +1444,21 @@ async def test_a_failed_sub_task_worker_flags_it_its_task_and_the_hand_off_at_on
     await watch.check_once()
     assert stuck(builder_id, sub_task.id) == "Work on it stopped: model error (budget)"
     assert len(delivery.sent) == 1
+    for _ in range(2):
+        await watch.check_once()
+    assert stuck(builder_id, task.id) == f"Work on {reference} stopped: model error (budget)"
+    assert stuck(omni_id, handed.id) is not None
+
+    # Someone finishes the sub-task by hand without clearing its flag: closed work isn't
+    # stuck, so its task and the hand-off clear.
+    assert tickets.update_ticket(
+        builder_id,
+        sub_task.id,
+        stage_id=project_stages(factory_settings(project.config)).stages[-1].id,
+        actor=EventActor(user_id=ALICE),
+    )
+    assert stuck(builder_id, sub_task.id) is not None
+    for _ in range(2):
+        await watch.check_once()
+    assert stuck(builder_id, task.id) is None
+    assert stuck(omni_id, handed.id) is None
