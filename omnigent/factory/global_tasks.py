@@ -2,11 +2,11 @@
 
 A task is a ticket. Its state is read from the board it's on: Done in an end stage
 (cancelled ones are labeled so), In progress in any active stage, though one still in
-the board's first stage with no session on it and no milestones hasn't started. An open ask the
+the board's first stage with no session on it and no sub-tasks hasn't started. An open ask the
 caller can answer puts it in "Needs you", as does a permission prompt in a session
 working it (:mod:`omnigent.factory.task_approvals`), and an open task on an agent at its monthly
-limit is paused for the budget. A task's child tickets are its milestones
-(:mod:`omnigent.factory.milestones`): they show in it rather than as tasks, its
+limit is paused for the budget. A task's child tickets are its sub-tasks
+(:mod:`omnigent.factory.sub_tasks`): they show in it rather than as tasks, its
 progress counts them, and a question on one the caller answers is the task's.
 Nothing new is stored.
 """
@@ -33,19 +33,19 @@ from omnigent.factory.assignees import (
     names_a_role,
     project_roles,
 )
-from omnigent.factory.milestones import (
-    STUCK_LABEL,
-    TARGET_DATE_LABEL,
-    Milestone,
-    TaskProgress,
-    milestone_needs,
-    milestone_progress,
-    progress_view,
-)
 from omnigent.factory.priority import priority_name
 from omnigent.factory.project_settings import factory_settings
 from omnigent.factory.runtime import FactoryRuntime
 from omnigent.factory.stages import CANCELLED, Stages, project_stages
+from omnigent.factory.sub_tasks import (
+    STUCK_LABEL,
+    TARGET_DATE_LABEL,
+    SubTask,
+    TaskProgress,
+    progress_view,
+    sub_task_needs,
+    sub_task_progress,
+)
 from omnigent.factory.ticket_store import TICKET_PAGE_MAX, Ticket, TicketFamily
 from omnigent.omni_agents import agent_block
 from omnigent.server.auth import LEVEL_EDIT, LEVEL_MANAGE
@@ -165,6 +165,9 @@ def _task_row(
         "updated_at": ticket.updated_at,
         "ask": ask.view(owner=project.user_id) if ask is not None else None,
         "needs_you": needs_you,
+        # Whether the viewer answers the task's own ask or prompt. A waiting sub-task also
+        # makes the row need them (``needs_you``), but its question isn't this one.
+        "ask_needs_you": needs_you,
         "needs_human": needs_human(ticket.labels),
         "mine": mine,
         # Flagged with its reason (a hand-off that never arrived), or quiet too long.
@@ -183,16 +186,16 @@ def _task_progress(
     asks: dict[tuple[str, str], Any],
 ) -> tuple[
     dict[tuple[str, str], TaskProgress | None],
-    dict[tuple[str, str], list[Milestone]],
+    dict[tuple[str, str], list[SubTask]],
     set[tuple[str, str]],
 ]:
-    """Each listed task's milestone progress, and the listed tickets that are milestones
+    """Each listed task's sub-task progress, and the listed tickets that are sub-tasks
     of a task on a board in the list."""
     by_project: dict[str, list[Ticket]] = {}
     for ticket in tickets:
         by_project.setdefault(ticket.project_id, []).append(ticket)
     progress: dict[tuple[str, str], TaskProgress | None] = {}
-    milestones: dict[tuple[str, str], list[Milestone]] = {}
+    sub_tasks: dict[tuple[str, str], list[SubTask]] = {}
     children: set[tuple[str, str]] = set()
     for project_id, listed in by_project.items():
         project = projects[project_id][0]
@@ -214,7 +217,7 @@ def _task_progress(
             for ticket in listed
             if ticket.id in families and families[ticket.id].children
         }
-        found, rows = milestone_progress(
+        found, rows = sub_task_progress(
             factory,
             project,
             [ticket for ticket in listed if ticket.id in task_asks],
@@ -224,8 +227,8 @@ def _task_progress(
         for ticket_id, value in found.items():
             progress[(project_id, ticket_id)] = value
         for ticket_id, value in rows.items():
-            milestones[(project_id, ticket_id)] = value
-    return progress, milestones, children
+            sub_tasks[(project_id, ticket_id)] = value
+    return progress, sub_tasks, children
 
 
 def _staffed_tickets(
@@ -254,33 +257,33 @@ def _staffed_tickets(
 def _with_progress(
     row: dict[str, Any],
     progress: TaskProgress | None,
-    milestones: list[Milestone],
+    sub_tasks: list[SubTask],
     user_id: str | None,
     levels: dict[str, int],
 ) -> None:
-    """Fold a task's milestones into its row: its progress, and a milestone's question
+    """Fold a task's sub-tasks into its row: its progress, and a sub-task's question
     or stall counts as the task's."""
     row["progress"] = progress_view(progress)
     row["waiting_on"] = None
     row["waiting_on_all"] = []
     if progress is None:
         return
-    # Its milestones are planned work, so the task is under way.
+    # Its sub-tasks are planned work, so the task is under way.
     row["started"] = True
     if row["state"] != "done":
-        # Every waiting milestone, in the task's own order, so each question keeps its place.
+        # Every waiting sub-task, in the task's own order, so each question keeps its place.
         waiting = [
             {
-                **milestone.ref.view(),
-                "number": milestone.ticket.number,
-                "title": milestone.ticket.title,
-                "ask": milestone.ask.view(owner=milestone.project.user_id)
-                if milestone.ask is not None and milestone.project is not None
+                **sub_task.ref.view(),
+                "number": sub_task.ticket.number,
+                "title": sub_task.ticket.title,
+                "ask": sub_task.ask.view(owner=sub_task.project.user_id)
+                if sub_task.ask is not None and sub_task.project is not None
                 else None,
-                "needs_human": needs_human(milestone.ticket.labels),
+                "needs_human": needs_human(sub_task.ticket.labels),
             }
-            for milestone in milestones
-            if milestone.ticket is not None and milestone_needs(milestone, user_id, levels)
+            for sub_task in sub_tasks
+            if sub_task.ticket is not None and sub_task_needs(sub_task, user_id, levels)
         ]
         if waiting:
             row["needs_you"] = True
@@ -292,7 +295,7 @@ def _with_progress(
 
 
 def _sub_task_rows(
-    milestones: list[Milestone],
+    sub_tasks: list[SubTask],
     built: dict[tuple[str, str], dict[str, Any]],
     levels: dict[str, int],
     user_id: str | None,
@@ -304,13 +307,13 @@ def _sub_task_rows(
     """A task's sub-tasks as rows of the list, in the task's order, from what's read.
 
     One level deep: a sub-task's own sub-tasks show in it, not here. A sub-task the list
-    read is its own row; another is built from the milestone read, without its sessions,
+    read is its own row; another is built from the sub-task read, without its sessions,
     prompts or budget.
     """
     rows: list[dict[str, Any]] = []
-    for milestone in milestones:
-        ticket, project = milestone.ticket, milestone.project
-        # The milestones were read without a visibility check, so this gate is what keeps
+    for sub_task in sub_tasks:
+        ticket, project = sub_task.ticket, sub_task.project
+        # The sub-tasks were read without a visibility check, so this gate is what keeps
         # a board the viewer can't read out; its sub-tasks still count in the progress.
         if ticket is None or project is None or project.id not in levels:
             continue
@@ -335,12 +338,13 @@ def _sub_task_rows(
             roles.get(project.id),
             False,
         )
-        ask = milestone.ask
+        ask = sub_task.ask
         row["ask"] = ask.view(owner=project.user_id) if ask is not None else None
         # The same test as a listed row's: the ask is one the viewer answers.
         row["needs_you"] = ask is not None and answers(
             FactoryCaller(user_id, project, levels[project.id]), ask
         )
+        row["ask_needs_you"] = row["needs_you"]
         row["mine"] = row["mine"] or row["needs_you"]
         if project.id not in roles and names_a_role(ticket.labels):
             # Its board's roles weren't read, so a raw role id isn't shown as its agent.
@@ -443,7 +447,7 @@ def list_tasks(
 
     *project_id* narrows it to one board, such as an agent's admin board in its chat;
     a board the caller can't see reads as empty. A project that realizes an agent's
-    task also lists that task, which its own milestones fold into, as the board shows
+    task also lists that task, which its own sub-tasks fold into, as the board shows
     it at the top. An agent's board also carries the
     tasks of the agents it made that the caller can see, each marked ``via`` that
     agent's name: the creator handed that work over but still answers for it. The
@@ -452,7 +456,7 @@ def list_tasks(
     question for them is in its Waiting on you too.
 
     *agent_filter* is the agent chat's filter over *project_id*, in place of *show*:
-    ``mine`` is the tasks the caller requested; ``projects`` is milestones whose task
+    ``mine`` is the tasks the caller requested; ``projects`` is sub-tasks whose task
     is on another board the caller can see; ``all`` is every task, for Managers only.
 
     :raises OmnigentError: ``INVALID_INPUT`` for *agent_filter* without *project_id*,
@@ -534,7 +538,7 @@ def list_tasks(
         for ticket_id, event in factory.tickets.card_asks(project_id, ticket_ids).items():
             asks[(project_id, ticket_id)] = event
     staffed = _staffed_tickets(factory, tickets, stages)
-    progress, milestones, children = _task_progress(
+    progress, sub_tasks, children = _task_progress(
         factory, projects, tickets, families, settings, asks
     )
     levels = {project.id: level for project, level in visible}
@@ -601,7 +605,7 @@ def list_tasks(
         _with_progress(
             row,
             progress.get((ticket.project_id, ticket.id)),
-            milestones.get((ticket.project_id, ticket.id), []),
+            sub_tasks.get((ticket.project_id, ticket.id), []),
             user_id,
             levels,
         )
@@ -610,6 +614,7 @@ def list_tasks(
         row["approval"] = approval
         if approval is not None:
             row["needs_you"] = True
+            row["ask_needs_you"] = True
             row["mine"] = True
         row["paused"] = paused_reason(
             ticket,
@@ -618,7 +623,7 @@ def list_tasks(
             budget=budgets.get(ticket.project_id),
         )
         built[(ticket.project_id, ticket.id)] = row
-    # A milestone that's the viewer's makes its task theirs too.
+    # A sub-task that's the viewer's makes its task theirs too.
     for key in children:
         parent = families[key].parent
         assert parent is not None
@@ -635,9 +640,10 @@ def list_tasks(
             and task_row["ask"] is None
             and task_row["waiting_on"] is None
         ):
-            # A milestone's worker stopped on a prompt stops its task too.
+            # A sub-task's worker stopped on a prompt stops its task too.
             task_row["approval"] = approval
             task_row["needs_you"] = True
+            task_row["ask_needs_you"] = True
 
     def from_my_projects(ticket: Ticket) -> bool:
         parent = families[(ticket.project_id, ticket.id)].parent
@@ -680,7 +686,7 @@ def list_tasks(
         if key in children:
             parent = families[key].parent
             assert parent is not None
-            # A milestone shows in its task, or on its own when its task isn't listed.
+            # A sub-task shows in its task, or on its own when its task isn't listed.
             if (parent.project_id, parent.ticket_id) in emitted or not shown(ticket):
                 continue
         elif key not in emitted:
@@ -689,7 +695,7 @@ def list_tasks(
     # After every row is final, so a sub-task reads as it would listed on its own.
     for row in rows:
         row["sub_tasks"] = _sub_task_rows(
-            milestones.get((row["project_id"], row["id"]), []),
+            sub_tasks.get((row["project_id"], row["id"]), []),
             built,
             levels,
             user_id,

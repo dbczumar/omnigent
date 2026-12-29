@@ -4,13 +4,13 @@ import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, expect, it, vi } from "vitest";
 
-import type { GlobalTask, WaitingMilestone } from "@/lib/globalTasksApi";
+import type { GlobalTask, WaitingSubtask } from "@/lib/globalTasksApi";
 
 import { TaskRow } from "./TaskList";
 
 const ME = "me@example.com";
 
-function milestone(ticketId: string, title: string, question: string): WaitingMilestone {
+function subtask(ticketId: string, title: string, question: string): WaitingSubtask {
   return {
     project_id: "p-agent",
     ticket_id: ticketId,
@@ -21,8 +21,8 @@ function milestone(ticketId: string, title: string, question: string): WaitingMi
   };
 }
 
-const COLOURS = milestone("t-colours", "Pick the code colours", "Which code colours?");
-const SIGN_OFF = milestone("t-sign-off", "Sign off the project", "Approve the project?");
+const COLOURS = subtask("t-colours", "Pick the code colours", "Which code colours?");
+const SIGN_OFF = subtask("t-sign-off", "Sign off the project", "Approve the project?");
 
 const TASK: GlobalTask = {
   id: "t-1",
@@ -80,7 +80,7 @@ it("shows each of a task's two open questions in its own place", () => {
   expect(screen.getByTestId("task-ask-question-p-agent:t-sign-off")).toHaveTextContent(
     "Approve the project?",
   );
-  // A refresh that names the other milestone first moves nothing.
+  // A refresh that names the other sub-task first moves nothing.
   view.rerender(
     wrap(
       <TaskRow
@@ -121,7 +121,7 @@ it("sends a reply to the question it was opened on, as the other comes and goes"
         task={{
           ...TASK,
           waiting_on_all: [
-            milestone("t-colours", "Pick the code colours", "Dark or light?"),
+            subtask("t-colours", "Pick the code colours", "Dark or light?"),
             { ...SIGN_OFF, ask: { ...SIGN_OFF.ask!, question: "Could you approve it now?" } },
           ],
         }}
@@ -154,4 +154,64 @@ it("keeps a task with one question on its row's gray line", () => {
   );
   expect(screen.getByTestId("task-row-subtitle-t-1")).toHaveTextContent(/^Which code colours\?$/);
   expect(screen.queryByTestId("task-ask-question-p-agent:t-colours")).toBeNull();
+});
+
+it("leaves out the task's own question when it's someone else's to answer", () => {
+  render(
+    wrap(
+      <TaskRow
+        task={{
+          ...TASK,
+          ask: {
+            reason: "question",
+            question: "Which repo, Bob?",
+            responders: ["bob@example.com"],
+          },
+          ask_needs_you: false,
+          waiting_on_all: [COLOURS],
+        }}
+        onOpen={() => undefined}
+        context={{ viewerId: ME }}
+      />,
+    ),
+  );
+  expect(screen.getByTestId("task-row-subtitle-t-1")).toHaveTextContent(/^Which code colours\?$/);
+  expect(screen.queryByTestId("answer-t-1")).toBeNull();
+  expect(screen.getByTestId("answer-t-colours")).toBeInTheDocument();
+});
+
+it("holds an open reply's question when the other question leaves", () => {
+  const view = render(
+    wrap(<TaskRow task={TASK} onOpen={() => undefined} context={{ viewerId: ME }} />),
+  );
+  const signOff = screen.getByTestId("answer-t-sign-off");
+  fireEvent.click(within(signOff).getByRole("button", { name: "Reply" }));
+  fireEvent.change(within(signOff).getByRole("textbox"), { target: { value: "Yes" } });
+  const reworded = {
+    ...SIGN_OFF,
+    ask: { ...SIGN_OFF.ask!, question: "Could you approve it now?" },
+  };
+  // The colours question is answered elsewhere: one question is left, on the gray line.
+  view.rerender(
+    wrap(
+      <TaskRow
+        task={{ ...TASK, waiting_on: SIGN_OFF, waiting_on_all: [SIGN_OFF] }}
+        onOpen={() => undefined}
+        context={{ viewerId: ME }}
+      />,
+    ),
+  );
+  expect(screen.getByTestId("task-row-subtitle-t-1")).toHaveTextContent(/^Approve the project\?$/);
+  // A refresh rewords it while the reply is still open.
+  view.rerender(
+    wrap(
+      <TaskRow
+        task={{ ...TASK, waiting_on: reworded, waiting_on_all: [reworded] }}
+        onOpen={() => undefined}
+        context={{ viewerId: ME }}
+      />,
+    ),
+  );
+  expect(screen.getByTestId("task-row-subtitle-t-1")).toHaveTextContent(/^Approve the project\?$/);
+  expect(within(screen.getByTestId("answer-t-sign-off")).getByRole("textbox")).toHaveValue("Yes");
 });

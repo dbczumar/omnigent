@@ -543,7 +543,7 @@ async def test_a_kickoff_no_host_takes_is_sent_again_then_flags_the_task_stuck(
     import asyncio
 
     from omnigent.factory import ticket_workers
-    from omnigent.factory.milestones import STUCK_LABEL
+    from omnigent.factory.sub_tasks import STUCK_LABEL
     from omnigent.omni_agents.hand_offs import OWN_WORK_NO_HOST_REASON
 
     client = client_for("factory")
@@ -612,7 +612,7 @@ async def test_a_held_kickoff_leaves_a_finished_task_alone(
     import asyncio
 
     from omnigent.factory import ticket_workers
-    from omnigent.factory.milestones import STUCK_LABEL
+    from omnigent.factory.sub_tasks import STUCK_LABEL
 
     client = client_for("factory")
     app = client._transport.app

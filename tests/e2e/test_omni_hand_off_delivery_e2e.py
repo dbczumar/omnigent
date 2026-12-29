@@ -18,7 +18,7 @@ import httpx
 import pytest
 import yaml
 
-from omnigent.factory.milestones import STUCK_LABEL
+from omnigent.factory.sub_tasks import STUCK_LABEL
 from omnigent.runner.identity import (
     ORCHESTRATION_SOURCE_HEADER,
     RUNNER_TUNNEL_TOKEN_HEADER,

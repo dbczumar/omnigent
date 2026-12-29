@@ -287,11 +287,11 @@ def _prompt(session_id: str, command: str) -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_milestones_approval_waits_on_its_task_unless_an_ask_comes_first(
+async def test_a_sub_tasks_approval_waits_on_its_task_unless_an_ask_comes_first(
     server: Any,  # noqa: F811
     db_uri: str,
 ) -> None:
-    """A prompt in a milestone's worker stops the task it belongs to as well, and a
+    """A prompt in a sub-task's worker stops the task it belongs to as well, and a
     question on the ticket is shown before the prompt."""
     from omnigent.runtime import pending_elicitations
 
@@ -340,7 +340,7 @@ async def test_a_milestones_approval_waits_on_its_task_unless_an_ask_comes_first
         "remember_fingerprint": None,
         "tool_name": None,
     }
-    # The list shows the task, not its milestones.
+    # The list shows the task, not its sub-tasks.
     assert step not in rows
     assert rows[task]["approval"] == expected
     assert rows[task]["needs_you"] is True
@@ -366,7 +366,7 @@ async def _place(client: Any, task_board: str, task: str, board: str, child: str
 
 @pytest.mark.asyncio
 async def test_agent_task_filters_scope_rows_to_the_caller(server: Any, db_uri: str) -> None:  # noqa: F811
-    """Mine is what the caller requested, From my projects is milestones of tasks on
+    """Mine is what the caller requested, From my projects is sub-tasks of tasks on
     boards they're on, and All is every task, for Managers only."""
     client, _provider, _app = await server("factory")
     board = await _project(client, db_uri)

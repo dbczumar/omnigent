@@ -19,7 +19,7 @@ import {
 import { useNavigate } from "@/lib/routing";
 import { cn } from "@/lib/utils";
 import { useViewerId } from "@/hooks/useViewerId";
-import { openGlobalTask } from "@/pages/globalTasks/openGlobalTask";
+import { openAgentTaskChat, openGlobalTask } from "@/pages/globalTasks/openGlobalTask";
 import { TaskList, useTaskList } from "@/pages/globalTasks/TaskList";
 import { groupTasks } from "@/pages/globalTasks/taskGrouping";
 import { personName } from "@/projectHome/factoryTicketLabels";
@@ -178,13 +178,23 @@ function AgentTaskList({
       // Another agent owns it, so it opens in the viewer's thread with that agent.
       void openGlobalTask(task, navigate);
     } else if (conversationId) {
-      focusTask(conversationId, {
+      const ref = {
         projectId: task.project_id,
         ticketId: task.id,
         number: task.number ?? null,
         title: task.title,
+      };
+      // The agent's own task opens in the viewer's chat about it. One they can't chat about,
+      // such as another person's task a Manager sees under All, opens here.
+      openAgentTaskChat(
+        { id: task.project_id, name: agentName },
+        ref,
+        navigate,
+        conversationId,
+      ).catch(() => {
+        focusTask(conversationId, ref);
+        showTaskDetail(conversationId);
       });
-      showTaskDetail(conversationId);
     } else if (agent && task.project_id === projectId) {
       // Before the viewer's thread with the agent exists, its board stays internal: the new
       // chat with the agent starts focused on the task, as from the Tasks page.
