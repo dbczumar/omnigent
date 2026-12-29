@@ -3,12 +3,13 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { HarnessPicker, HarnessPickerConfigRow } from "./HarnessPicker";
 import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
+import type * as NativeBridge from "@/lib/nativeBridge";
 
 // The desktop app's native browser view draws over popups, so only there do flyouts keep to
 // their pane; the flag lets one test cover both shells.
 const shell = vi.hoisted(() => ({ nativeBrowser: false }));
 vi.mock("@/lib/nativeBridge", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@/lib/nativeBridge")>()),
+  ...(await importOriginal<typeof NativeBridge>()),
   supportsBrowser: () => shell.nativeBrowser,
 }));
 
