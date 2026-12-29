@@ -47,7 +47,12 @@ const board: GlobalTask[] = [
     title: "Pick a date for the review sync",
     needs_you: true,
     needs_human: "Pick a date",
-    ask: { reason: "question", question: "Pick a date for the review sync", responders: ["me"] },
+    ask: {
+      reason: "question",
+      question: "Pick a date for the review sync",
+      responders: ["me"],
+      options: ["Monday", "Tuesday"],
+    },
     created_at: now - 50,
   }),
   task({
@@ -132,6 +137,24 @@ describe("AgentTasksPanel", () => {
             path === "/v1/projects/p-agent/tickets/t-merge/comments" &&
             init?.method === "POST" &&
             JSON.parse(String(init.body)).text === "Merge it",
+        ),
+      ).toBe(true),
+    );
+  });
+
+  it("answers a question with choices by picking one, never offering Approve", async () => {
+    renderPanel();
+    const card = await screen.findByTestId("agent-task-waiting-t-later");
+    expect(within(card).queryByRole("button", { name: "Approve" })).toBeNull();
+    expect(within(card).queryByRole("button", { name: "Hold" })).toBeNull();
+    await userEvent.click(within(card).getByRole("button", { name: "Tuesday" }));
+    await waitFor(() =>
+      expect(
+        fetchMock.mock.calls.some(
+          ([path, init]) =>
+            path === "/v1/projects/p-agent/tickets/t-later/comments" &&
+            init?.method === "POST" &&
+            JSON.parse(String(init.body)).text === "Tuesday",
         ),
       ).toBe(true),
     );

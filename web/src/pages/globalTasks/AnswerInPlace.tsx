@@ -19,7 +19,9 @@ export function AnswerInPlace({ task }: { task: GlobalTask }) {
     mutationFn: (action: () => Promise<unknown>) => action(),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: globalTaskKeys.all }),
   });
-  const isQuestion = task.ask?.reason === "question" && (task.ask.options ?? []).length === 0;
+  // A question is answered with a reply (or one of its offered choices), never approved.
+  const isQuestion = task.ask?.reason === "question";
+  const choices = isQuestion ? (task.ask?.options ?? []) : [];
   const stop = (event: { stopPropagation: () => void }) => event.stopPropagation();
 
   return (
@@ -47,6 +49,18 @@ export function AnswerInPlace({ task }: { task: GlobalTask }) {
           </Button>
         </>
       )}
+      {choices.map((choice) => (
+        <Button
+          key={choice}
+          size="xs"
+          variant="outline"
+          componentId="global-tasks.choice"
+          disabled={answer.isPending}
+          onClick={() => answer.mutate(() => replyToTask(task, choice))}
+        >
+          {choice}
+        </Button>
+      ))}
       {!replying ? (
         <Button
           size="xs"
