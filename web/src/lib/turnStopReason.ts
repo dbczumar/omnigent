@@ -1,4 +1,5 @@
 import type { AnyBlock } from "./blocks";
+import { isFinishedText } from "./factoryReply";
 import type { RenderItem } from "./renderItems";
 
 /** Why a turn ended before the agent replied. */
@@ -69,11 +70,21 @@ export function turnStopCause({
   return "no_reply";
 }
 
-/** Blocks a turn can record after its reply without changing that it answered. */
+/**
+ * Blocks a turn can record after its reply without changing that it answered: reasoning,
+ * notices and markers, and what the user does next.
+ */
 const AFTER_REPLY_BLOCK_TYPES: ReadonlySet<AnyBlock["type"]> = new Set([
   "reasoning_start",
   "reasoning_chunk",
   "reasoning_block",
+  "task_notice",
+  "file",
+  "compaction",
+  "routing_decision",
+  "harness_switch",
+  "slash_command",
+  "terminal_command",
 ]);
 
 /**
@@ -88,7 +99,7 @@ export function turnEndedWithReply(blocks: readonly AnyBlock[]): boolean {
       continue;
     }
     if (AFTER_REPLY_BLOCK_TYPES.has(block.type)) continue;
-    return block.type === "text_done" && !block.interrupted && block.phase !== "commentary";
+    return isFinishedText(block) && block.phase !== "commentary";
   }
   return false;
 }

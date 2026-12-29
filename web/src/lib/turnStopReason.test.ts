@@ -103,4 +103,22 @@ describe("turnEndedWithReply", () => {
     expect(turnEndedWithReply([reply({ phase: "commentary" }), end("completed")])).toBe(false);
     expect(turnEndedWithReply([reply(), toolCall, end("completed")])).toBe(false);
   });
+
+  it("is false while a native harness's reply is still a live preview", () => {
+    expect(turnEndedWithReply([reply({ ctx: { itemId: "live:m1" } })])).toBe(false);
+    expect(turnEndedWithReply([reply({ previewInterrupted: true })])).toBe(false);
+  });
+
+  it.each([
+    "task_notice",
+    "file",
+    "compaction",
+    "routing_decision",
+    "harness_switch",
+    "slash_command",
+    "terminal_command",
+  ])("looks past a %s after the reply", (type) => {
+    const after = { type, ctx } as unknown as AnyBlock;
+    expect(turnEndedWithReply([reply(), after, end("completed")])).toBe(true);
+  });
 });
