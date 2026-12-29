@@ -5650,9 +5650,12 @@ function ComposerImpl(
                     ? "Respond to the pending request above to continue"
                     : disabled && sendDisabledReason === null
                       ? "Waiting for agents…"
-                      : isStreaming
-                        ? "Send a follow-up (queued) — Esc to stop"
-                        : readyPlaceholder,
+                      : isMobile && !sendReconnectsArca
+                        ? // Beside a phone's mode chip only a short hint fits.
+                          "Reply…"
+                        : isStreaming
+                          ? "Send a follow-up (queued) — Esc to stop"
+                          : readyPlaceholder,
           rows: 1,
           heightMode: draft.quotes.length > 0 && replyDocument === null ? "unbounded" : "compact",
           disabled: inputDisabled,

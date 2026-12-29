@@ -8316,7 +8316,7 @@ function NewChatLandingContent({
           : homeProjectDraft !== null
             ? "Describe what this project should do…"
             : isMobileViewport
-              ? "Describe a task..."
+              ? "Ask anything…"
               : selectedProject
                 ? `Start a new session in ${selectedProject}`
                 : "Describe a task to start a new session…";

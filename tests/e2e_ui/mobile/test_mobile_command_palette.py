@@ -21,7 +21,7 @@ from playwright.sync_api import Page, ViewportSize, expect
 # (1181px) so ``useIsMobileViewport`` reports mobile and the sheet layout applies.
 _MOBILE_VIEWPORT: ViewportSize = {"width": 390, "height": 844}
 
-_COMPOSER = "Send a message…"
+_COMPOSER = "Reply…"
 
 
 def _open_palette(page: Page, base_url: str, session_id: str) -> None:
