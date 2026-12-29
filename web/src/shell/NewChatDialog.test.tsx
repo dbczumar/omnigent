@@ -2040,6 +2040,40 @@ function selectUnconfiguredAgent(agentId: string): void {
   closeMenu();
 }
 
+/** With the picker open: the harness isn't offered inline or under "Other...". */
+function expectHarnessNotOffered(agentId: string): void {
+  expect(screen.queryByTestId(`new-chat-landing-agent-${agentId}`)).toBeNull();
+  const more = screen.queryByTestId("new-chat-landing-harness-more");
+  if (more) {
+    fireEvent.click(more);
+    expect(screen.queryByTestId(`new-chat-landing-agent-${agentId}`)).toBeNull();
+  }
+}
+
+/**
+ * Select a harness while the host can run it, then have the host report new readiness.
+ * Only the selected harness stays in the picker once it can't run.
+ */
+function selectThenReportReadiness(
+  agentId: string,
+  configured_harnesses: Host["configured_harnesses"],
+): void {
+  selectUnconfiguredAgent(agentId);
+  mockHosts([{ ...host("online"), configured_harnesses } as Host]);
+  fireEvent.change(screen.getByTestId("new-chat-landing-input"), {
+    target: { value: "Readiness changed" },
+  });
+}
+
+/** Open the picker on the row for *agentId*, inline or under "Other...". */
+function openPickerAt(agentId: string): HTMLElement {
+  fireEvent.pointerDown(screen.getByTestId("new-chat-landing-agent-select"), { button: 0 });
+  if (screen.queryByTestId(`new-chat-landing-agent-${agentId}`) == null) {
+    fireEvent.click(screen.getByTestId("new-chat-landing-harness-more"));
+  }
+  return screen.getByTestId(`new-chat-landing-agent-${agentId}`);
+}
+
 function breakSelectedHarness(
   agentId: string,
   harness: string,
@@ -5446,34 +5480,36 @@ describe("NewChatLandingScreen", () => {
   );
 
   it.each([
-    ["claude-native", "needs-auth", true],
-    ["codex-native", "binary-missing", false],
-    ["pi-native", "version-too-low", false],
-    ["devin-native", false, false],
-  ])(
-    "skips unavailable %s and loads it when the host reports readiness",
-    (harness, readiness, poll) => {
-      mockAgents(catalogAgents);
-      mockHosts([
-        {
-          ...host("online"),
-          configured_harnesses: { ...readyCatalogs, [harness as string]: readiness },
-        },
-      ]);
-      renderLanding();
-      const agent = catalogAgents.find((candidate) => candidate.harness === harness)!;
-      selectUnconfiguredAgent(agent.id);
-      const calls = () => useHostModelOptionsMock.mock.calls.filter(([, h]) => h === harness);
-      expect(calls().every(([, , enabled]) => !enabled)).toBe(true);
-      expect(screen.queryByTestId("new-chat-landing-picker-loading")).toBeNull();
+    ["claude-native", "needs-auth"],
+    ["codex-native", "binary-missing"],
+    ["pi-native", "version-too-low"],
+    ["devin-native", false],
+  ])("skips unavailable %s and loads it when the host reports readiness", (harness, readiness) => {
+    mockAgents(catalogAgents);
+    mockHosts([{ ...host("online"), configured_harnesses: readyCatalogs }]);
+    renderLanding();
+    const agent = catalogAgents.find((candidate) => candidate.harness === harness)!;
+    selectUnconfiguredAgent(agent.id);
+    mockHosts([
+      {
+        ...host("online"),
+        configured_harnesses: { ...readyCatalogs, [harness as string]: readiness },
+      },
+    ]);
+    useHostModelOptionsMock.mockClear();
+    fireEvent.change(screen.getByTestId("new-chat-landing-input"), {
+      target: { value: "Needs setup" },
+    });
+    const calls = () => useHostModelOptionsMock.mock.calls.filter(([, h]) => h === harness);
+    expect(calls().every(([, , enabled]) => !enabled)).toBe(true);
+    expect(screen.queryByTestId("new-chat-landing-picker-loading")).toBeNull();
 
-      mockHosts([{ ...host("online"), configured_harnesses: readyCatalogs }]);
-      fireEvent.change(screen.getByTestId("new-chat-landing-input"), {
-        target: { value: "Ready" },
-      });
-      expect(calls().at(-1)).toEqual(["host_1", harness, poll, { poll }]);
-    },
-  );
+    mockHosts([{ ...host("online"), configured_harnesses: readyCatalogs }]);
+    fireEvent.change(screen.getByTestId("new-chat-landing-input"), {
+      target: { value: "Ready" },
+    });
+    expect(calls().at(-1)).toEqual(["host_1", harness, true, { poll: true }]);
+  });
 
   it.each(["pending", "offline"])(
     "waits for a %s restored host, then loads only the selected catalog",
@@ -5550,7 +5586,7 @@ describe("NewChatLandingScreen", () => {
   );
 
   it.each(["claude-opus-5", "fusion-fable-medium-swe2high", ""])(
-    "shows the saved Devin model %s before loading its catalog",
+    "keeps the saved Devin model %s while Devin can't run on the host",
     (savedModel) => {
       mockAgents([
         ...DEFAULT_LANDING_AGENTS,
@@ -5565,11 +5601,7 @@ describe("NewChatLandingScreen", () => {
       );
       renderLanding();
       fireEvent.pointerDown(screen.getByTestId("new-chat-landing-agent-select"), { button: 0 });
-      fireEvent.click(screen.getByTestId("new-chat-landing-harness-more"));
-
-      expect(screen.getByTestId("new-chat-landing-agent-summary-a3")).toHaveTextContent(
-        savedModel || "Default",
-      );
+      expectHarnessNotOffered("a3");
       expect(readHarnessOptions("devin-native").model).toBe(savedModel);
       expect(useHostModelOptionsMock).not.toHaveBeenCalledWith(
         "host_1",
@@ -5585,21 +5617,17 @@ describe("NewChatLandingScreen", () => {
       "distinguishes $display_name's absent catalog from an empty result",
       (agent) => {
         mockAgents(catalogAgents);
-        mockHosts([
-          {
-            ...host("online"),
-            configured_harnesses: Object.fromEntries(
-              catalogHarnesses.map((harness) => [harness, enabled]),
-            ),
-          },
-        ]);
+        mockHosts([{ ...host("online"), configured_harnesses: readyCatalogs }]);
         mockModelQueries(() => ({ ...SUCCESS_QUERY_STATE, data: [] }));
         localStorage.setItem(
           HARNESS_OPTIONS_KEY,
           JSON.stringify({ [agent.harness!]: { model: "saved-model" } }),
         );
         renderLanding();
-        selectUnconfiguredAgent(agent.id);
+        selectThenReportReadiness(
+          agent.id,
+          Object.fromEntries(catalogHarnesses.map((harness) => [harness, enabled])),
+        );
         fireEvent.pointerDown(screen.getByTestId("new-chat-landing-agent-select"), { button: 0 });
         if (!screen.queryByTestId(`new-chat-landing-agent-summary-${agent.id}`)) {
           fireEvent.click(screen.getByTestId("new-chat-landing-harness-more"));
@@ -6978,15 +7006,14 @@ describe("NewChatLandingScreen", () => {
     ]);
   }
 
-  it("demotes unconfigured primary harnesses to the Other submenu when hiding is off", () => {
+  it("offers only what the host can run when hiding is off too", () => {
+    // With one runnable harness left there's nothing for "Other..." to hold.
     mockHostWithHarnessReadiness();
     renderLanding();
     fireEvent.pointerDown(screen.getByTestId("new-chat-landing-agent-select"), { button: 0 });
     expect(screen.getByTestId("new-chat-landing-agent-a1")).toBeTruthy();
-    // Unconfigured primaries leave the inline list but stay discoverable.
     expect(screen.queryByTestId("new-chat-landing-agent-a_cursor")).toBeNull();
-    fireEvent.click(screen.getByTestId("new-chat-landing-harness-more"));
-    expect(screen.getByTestId("new-chat-landing-agent-a_cursor")).toBeTruthy();
+    expect(screen.queryByTestId("new-chat-landing-harness-more")).toBeNull();
   });
 
   it("hides harnesses unconfigured on the selected host when the preference is on", () => {
@@ -7002,9 +7029,7 @@ describe("NewChatLandingScreen", () => {
     expect(screen.queryByTestId("new-chat-landing-harness-more")).toBeNull();
   });
 
-  it("demotes primary harnesses that need setup on the host to the Other submenu", () => {
-    // Readiness gates the primary list: an unconfigured Codex demotes to
-    // "Other..." (still badged) instead of leading inline.
+  it("leaves a harness that needs setup on the host out of the picker", () => {
     mockHosts([
       {
         ...host("online"),
@@ -7014,9 +7039,7 @@ describe("NewChatLandingScreen", () => {
     renderLanding();
     fireEvent.pointerDown(screen.getByTestId("new-chat-landing-agent-select"), { button: 0 });
     expect(screen.getByTestId("new-chat-landing-agent-a1")).toBeTruthy();
-    expect(screen.queryByTestId("new-chat-landing-agent-a2")).toBeNull();
-    fireEvent.click(screen.getByTestId("new-chat-landing-harness-more"));
-    expect(screen.getByTestId("new-chat-landing-agent-a2")).toBeTruthy();
+    expectHarnessNotOffered("a2");
   });
 
   it("falls back from an unavailable remembered native harness to the first ready harness", () => {
@@ -7936,15 +7959,11 @@ describe("NewChatLandingScreen", () => {
     expect(installMutate).toHaveBeenCalledWith("codex-native", expect.anything());
   });
 
-  it("shows setup-required harness badges with a real tooltip", async () => {
-    mockHosts([
-      { ...host("online"), configured_harnesses: { "codex-native": "needs-auth" } } as Host,
-    ]);
+  it("shows a setup-required badge with a real tooltip on the selected harness", async () => {
     renderLanding({ harness_install_enabled: true });
+    selectThenReportReadiness("a2", { "codex-native": "needs-auth" });
 
-    fireEvent.pointerDown(screen.getByTestId("new-chat-landing-agent-select"), { button: 0 });
-    // needs-auth Codex demotes to "Other..."; the badge rides along.
-    fireEvent.click(screen.getByTestId("new-chat-landing-harness-more"));
+    openPickerAt("a2");
     const warning = screen.getByTestId("new-chat-landing-agent-warning-a2");
     expect(warning).not.toHaveAttribute("title");
     fireEvent.focus(warning);
@@ -8140,22 +8159,18 @@ describe("NewChatLandingScreen", () => {
     expect(body).toMatchObject({ host_type: "managed", sandbox_provider: "modal" });
   });
 
-  it("disables broken harness rows and explains the actionable failure", async () => {
-    mockHosts([
-      { ...host("online"), configured_harnesses: { "codex-native": "future-error" } } as Host,
-    ]);
+  it("disables a selected harness that broke and explains the actionable failure", async () => {
     renderLanding();
+    // Only the selected harness stays listed once it breaks.
+    selectThenReportReadiness("a2", { "claude-native": true, "codex-native": "future-error" });
 
-    fireEvent.pointerDown(screen.getByTestId("new-chat-landing-agent-select"), { button: 0 });
-    // Broken Codex demotes to "Other..."; the row stays disabled there.
-    fireEvent.click(screen.getByTestId("new-chat-landing-harness-more"));
-    const row = screen.getByTestId("new-chat-landing-agent-a2");
+    const row = openPickerAt("a2");
     expect(row.closest("[data-harness-menu-row]")).toHaveAttribute("data-disabled");
     expect(row).toHaveAttribute("aria-disabled", "true");
     const selectedHarnessName = screen
       .getByTestId("new-chat-landing-agent-select")
       .getAttribute("aria-label");
-    await userEvent.hover(within(row).getByText("Codex"));
+    fireEvent.focus(row);
     expect(await screen.findByRole("tooltip")).toHaveTextContent(
       "Codex isn't configured on machine-1 — run omni setup on that machine.",
     );
@@ -8165,15 +8180,14 @@ describe("NewChatLandingScreen", () => {
     expect(screen.getByTestId("new-chat-landing-agent-select")).toHaveAccessibleName(
       selectedHarnessName ?? "",
     );
-    await userEvent.unhover(row);
-    const healthyRow = screen.getByTestId("new-chat-landing-agent-a1");
+    fireEvent.blur(row);
+    const healthyRow = screen.queryByTestId("new-chat-landing-agent-a1") ?? openPickerAt("a1");
     healthyRow.focus();
     expect(healthyRow).toHaveFocus();
     await waitFor(() => expect(screen.queryByRole("tooltip")).toBeNull());
-    // Moving focus to the main menu closes the submenu; reopen it before
+    // Moving focus to the main menu may close a submenu; reopen it before
     // checking the same tooltip appears on keyboard focus.
-    fireEvent.click(screen.getByTestId("new-chat-landing-harness-more"));
-    fireEvent.focus(screen.getByTestId("new-chat-landing-agent-a2"));
+    fireEvent.focus(screen.queryByTestId("new-chat-landing-agent-a2") ?? openPickerAt("a2"));
     expect(await screen.findByRole("tooltip")).toHaveTextContent(
       "Codex isn't configured on machine-1 — run omni setup on that machine.",
     );
@@ -13582,11 +13596,9 @@ describe("NewChatLandingScreen Smart Routing harness row", () => {
       expect(screen.queryByTestId("new-chat-landing-smart-routing-dropped")).toBeNull();
       openPicker();
       if (configured?.["claude-native"] === false) {
-        // Claude missing on the host demotes its row to "Other...".
+        // Claude missing on the host takes its row and Smart Routing out of the picker.
         expect(screen.queryByTestId(SMART_ROUTING_ROW)).toBeNull();
-        expect(screen.queryByTestId("new-chat-landing-agent-a1")).toBeNull();
-        fireEvent.click(screen.getByTestId("new-chat-landing-harness-more"));
-        expect(screen.getByTestId("new-chat-landing-agent-a1")).toBeTruthy();
+        expectHarnessNotOffered("a1");
       } else {
         expectSmartRoutingHidden();
       }
