@@ -581,7 +581,13 @@ it("offers only the harnesses set up on the session's host", async () => {
 });
 
 it("does not gate harnesses whose readiness the host never reported", async () => {
-  vi.mocked(fetchAgentCatalog).mockResolvedValue(BUILTIN_CATALOG);
+  vi.mocked(fetchAgentCatalog).mockResolvedValue({
+    ...BUILTIN_CATALOG,
+    agents: [
+      ...BUILTIN_CATALOG.agents,
+      { id: "agent_opencode", name: "opencode-native-ui", builtin: true },
+    ],
+  } as typeof BUILTIN_CATALOG);
   useChatStore.setState({
     conversationId: "active",
     sessionHarness: "claude-native",
@@ -596,6 +602,29 @@ it("does not gate harnesses whose readiness the host never reported", async () =
     expect(screen.getByTestId("composer-harness-codex")).not.toHaveAttribute("data-disabled"),
   );
   expect(screen.getByTestId("composer-harness-pi")).toBeInTheDocument();
+  fireEvent.keyDown(screen.getByTestId("composer-harness-other"), { key: "ArrowRight" });
+  const other = await screen.findByTestId("composer-harness-other-menu");
+  expect(
+    Array.from(other.querySelectorAll('[role="menuitemcheckbox"]')).map((row) => row.textContent),
+  ).toEqual(["OpenCode", "Goose"]);
+});
+
+it("gates by an offline host's last readiness report", async () => {
+  vi.mocked(fetchAgentCatalog).mockResolvedValue(BUILTIN_CATALOG);
+  useChatStore.setState({
+    conversationId: "active",
+    sessionHarness: "claude-native",
+    llmModel: "opus",
+  });
+  renderDesktopPicker({
+    hostId: "host_1",
+    hosts: [{ ...HOST, status: "offline", configured_harnesses: { "pi-native": "needs-auth" } }],
+  });
+  await openHarnessMenu();
+  await waitFor(() =>
+    expect(screen.getByTestId("composer-harness-codex")).not.toHaveAttribute("data-disabled"),
+  );
+  expect(screen.queryByTestId("composer-harness-pi")).toBeNull();
 });
 
 it("names a Claude model id by its family next to the effort", () => {

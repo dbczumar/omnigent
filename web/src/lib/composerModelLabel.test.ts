@@ -217,11 +217,17 @@ describe("claudeModelFamilyLabel", () => {
     expect(claudeModelFamilyLabel("claude-opus-4-5")).toBe("Opus");
     expect(claudeModelFamilyLabel("gateway-claude-sonnet-4-5")).toBe("Sonnet");
     expect(claudeModelFamilyLabel("anthropic/claude-3-5-haiku-latest")).toBe("Haiku");
+    expect(claudeModelFamilyLabel("us.anthropic.claude-3-5-sonnet-20241022-v2:0")).toBe("Sonnet");
+    expect(claudeModelFamilyLabel("my-gw-claude-opus-4-5")).toBe("Opus");
+    expect(claudeModelFamilyLabel("claude-sonnet-5")).toBe("Sonnet 5");
+    expect(claudeModelFamilyLabel("claude-sonnet-4-5")).toBe("Sonnet");
   });
 
   it("leaves aliases and other ids alone", () => {
     expect(claudeModelFamilyLabel("opus")).toBeNull();
     expect(claudeModelFamilyLabel("gpt-5")).toBeNull();
     expect(claudeModelFamilyLabel("claude-instant")).toBeNull();
+    expect(claudeModelFamilyLabel("claude-opusx")).toBeNull();
+    expect(claudeModelFamilyLabel("Default (claude-opus-4-5)")).toBeNull();
   });
 });

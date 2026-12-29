@@ -221,12 +221,10 @@ export const SessionHarnessPicker = memo(function SessionHarnessPicker({
     ? SMART_ROUTING_LABEL
     : modelLabelLoading
       ? ""
-      : compactModelTriggerLabel(
-          (modelSummary && claudeModelFamilyLabel(modelSummary)) ??
-            modelSummary ??
-            nativeAgent?.displayName ??
-            harnessLabel ??
-            "Session",
+      : claudeFamilyOr(
+          compactModelTriggerLabel(
+            modelSummary ?? nativeAgent?.displayName ?? harnessLabel ?? "Session",
+          ),
         );
   const availableEfforts =
     modelPickerKind === "codex"
@@ -718,6 +716,11 @@ export const SessionHarnessPicker = memo(function SessionHarnessPicker({
 const HARNESS_SWITCH_CHOICES = ["claude-native", "codex-native", "pi-native"]
   .map((harness) => nativeCodingAgentForHarness(harness))
   .filter((spec): spec is NativeCodingAgentSpec => spec !== undefined);
+/** A full Claude model id reads by its family ("Opus"); any other label stays as it is. */
+function claudeFamilyOr(label: string): string {
+  return claudeModelFamilyLabel(label) ?? label;
+}
+
 const HARNESS_OTHER_CHOICES = NATIVE_CODING_AGENTS.filter(
   (spec) => !HARNESS_SWITCH_CHOICES.includes(spec),
 );
@@ -812,8 +815,12 @@ function HarnessSwitchChoices({
   // never reported readiness, gates nothing.
   const hosts = useHosts({ includeSandbox: true, enabled: hostId !== null });
   const host = hostId === null ? undefined : hosts.data?.find((entry) => entry.host_id === hostId);
+  // An offline host's last report still says what's set up; a switch applies on its next wake.
   const setUp = (spec: NativeCodingAgentSpec) =>
-    host === undefined || harnessReadinessOnHost(spec.harness, host).selectable;
+    host === undefined ||
+    harnessReadinessOnHost(spec.harness, { ...host, status: "online" }).selectable;
+  // Rows wait for the host's report, so none vanish under the pointer once it lands.
+  const hostPending = hostId !== null && hosts.isPending;
   const listed = current !== undefined && HARNESS_SWITCH_CHOICES.includes(current);
   const choices = HARNESS_SWITCH_CHOICES.filter((spec) => spec === current || setUp(spec));
   const others = HARNESS_OTHER_CHOICES.filter(
@@ -838,7 +845,8 @@ function HarnessSwitchChoices({
         key={spec.key}
         checked={spec === current}
         disabled={
-          spec !== current && (sessionId === null || switching || !builtinIds.has(spec.agentName))
+          spec !== current &&
+          (sessionId === null || switching || hostPending || !builtinIds.has(spec.agentName))
         }
         onSelect={pick(spec)}
         className="mobile-touch-target"
