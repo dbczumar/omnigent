@@ -9616,34 +9616,31 @@ function NewChatLandingContent({
                       </DropdownMenu>
                     </MobileHeaderControlPortal>
 
-                    {/* An agent's thread is a chat with the agent, not a coding session, so
-                it has no permission mode to pick. */}
-                    {landingAgentId === null && (
-                      <SessionControlPortal sessionId={null} slot="permission">
-                        {/* With no host there is no mode to pick yet. */}
-                        {noExecutionTargetSelected ? null : pickerLoading &&
-                          !interactiveWhileLoading &&
-                          cachedPermission === null ? (
-                          <NewChatPickerLoading
-                            label="Loading permissions"
-                            testId="new-chat-landing-permission-loading"
-                          />
-                        ) : visiblePermissionRow ? (
-                          <ComposerPermissionPicker
-                            label={visiblePermissionRow.label}
-                            value={visiblePermissionRow.value}
-                            harness={smartRoutingHarnessSelected ? null : permissionHarness}
-                            selectedValue={selectedDirectMode}
-                            loading={pickerLoading}
-                            interactiveWhileLoading={interactiveWhileLoading}
-                            disabled={homeProjectSaved}
-                            options={permissionOptions}
-                            onSelect={selectPermissionOption}
-                            testIdPrefix="new-chat-landing"
-                          />
-                        ) : null}
-                      </SessionControlPortal>
-                    )}
+                    {/* An agent's new chat shows its mode too (Auto unless picked). */}
+                    <SessionControlPortal sessionId={null} slot="permission">
+                      {/* With no host there is no mode to pick yet. */}
+                      {noExecutionTargetSelected ? null : pickerLoading &&
+                        !interactiveWhileLoading &&
+                        cachedPermission === null ? (
+                        <NewChatPickerLoading
+                          label="Loading permissions"
+                          testId="new-chat-landing-permission-loading"
+                        />
+                      ) : visiblePermissionRow ? (
+                        <ComposerPermissionPicker
+                          label={visiblePermissionRow.label}
+                          value={visiblePermissionRow.value}
+                          harness={smartRoutingHarnessSelected ? null : permissionHarness}
+                          selectedValue={selectedDirectMode}
+                          loading={pickerLoading}
+                          interactiveWhileLoading={interactiveWhileLoading}
+                          disabled={homeProjectSaved}
+                          options={permissionOptions}
+                          onSelect={selectPermissionOption}
+                          testIdPrefix="new-chat-landing"
+                        />
+                      ) : null}
+                    </SessionControlPortal>
                     {codexPlanModeSelectable && codexPlanMode && (
                       <span
                         data-testid="new-chat-landing-plan-mode"

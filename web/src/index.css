@@ -684,7 +684,11 @@
 
     @media (prefers-reduced-motion: no-preference) {
       [data-composer-action-group="left"]
-        > :not([data-composer-action="add"], :has([data-composer-action="add"])),
+        > :not(
+          [data-composer-action="add"],
+          [data-composer-action="permission"],
+          :has([data-composer-action="add"], [data-composer-action="permission"])
+        ),
       [data-composer-action-group="right"]
         > :not(
           [data-composer-action="microphone"],
@@ -698,8 +702,7 @@
     [data-composer-action]:is(
       [data-composer-action="add"],
       [data-composer-action="microphone"],
-      [data-composer-action="send"],
-      [data-composer-action="permission"]
+      [data-composer-action="send"]
     ) {
       width: 44px;
       min-width: 44px;
@@ -708,14 +711,28 @@
       border-radius: 100%;
     }
 
+    /* The mode is read at a glance, so the chip keeps its label as a 44px pill. */
     [data-composer-action="permission"] {
-      gap: 0;
-      padding: 0;
+      width: auto;
+      min-width: 44px;
+      height: 44px;
+      min-height: 44px;
+      border-radius: 22px;
+      gap: 4px;
+      padding-inline: 10px 12px;
     }
 
-    [data-composer-permission-label],
     [data-composer-action="permission"] > svg:last-child {
       display: none;
+    }
+
+    /* Leaves a small phone's collapsed input room beside the label. */
+    [data-composer-action="permission"] [data-composer-permission-label] {
+      max-width: 5.5rem;
+    }
+
+    &:has([data-composer-action="permission"]) {
+      --composer-compact-start: var(--composer-permission-compact-start, 56px);
     }
 
     &[data-composer-hint-placeholder] > [data-composer-input-area] > textarea::placeholder,
@@ -723,9 +740,11 @@
       color: transparent;
     }
 
-    /* Add opens independently of the compact input layout. */
+    /* Add and the mode chip open their menus without leaving the compact layout. */
     &[data-mobile-composer="collapsed"]:not(
-        :has([data-state="open"]:not([data-composer-action="add"]))
+        :has(
+          [data-state="open"]:not([data-composer-action="add"], [data-composer-action="permission"])
+        )
       ) {
       border-radius: 30px;
 
@@ -763,7 +782,11 @@
       }
 
       [data-composer-action-group="left"]
-        > :not([data-composer-action="add"], :has([data-composer-action="add"])) {
+        > :not(
+          [data-composer-action="add"],
+          [data-composer-action="permission"],
+          :has([data-composer-action="add"], [data-composer-action="permission"])
+        ) {
         display: none;
       }
 
