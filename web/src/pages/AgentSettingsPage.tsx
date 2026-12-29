@@ -569,7 +569,7 @@ function BudgetSettings({
             {spend.data.tracked ? spendSummary(spend.data) : "Nothing yet"}
             <span className="block text-sm text-muted-foreground">
               {spend.data.tracked
-                ? "Approximate: every session the agent ran, at known model prices."
+                ? "Approximate: every chat and task session on the agent, at known model prices."
                 : "Spend shows after the agent's first chat or task."}
             </span>
           </span>
