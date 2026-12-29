@@ -4994,8 +4994,12 @@ def create_app(
                 factory_getter=lambda: getattr(app.state, "factory", None),
             )
         )
-        from omnigent.omni_agents.launch_defaults import note_answered_turn
+        from omnigent.omni_agents.launch_defaults import (
+            note_answered_turn,
+            reset_answered_models,
+        )
 
+        reset_answered_models()
         # An agent's new sessions start on the model its sessions are answering on.
         session_live_state.add_turn_ended_hook(
             lambda conversation_id: note_answered_turn(conversation_store, conversation_id)
