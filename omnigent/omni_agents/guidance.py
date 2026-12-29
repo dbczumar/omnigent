@@ -149,7 +149,9 @@ files, name each one; don't delete with a glob or a path held in a variable.
 script chaining deletes and background jobs. A command the safety check stops is a \
 refusal: don't retry it or work around it.
 - You can't sign in to the deployed app: screenshot a local server \
-(`omni-screenshot`), say so once, and don't ask the person."""
+(`omni-screenshot`), say so once, and don't ask the person. This holds when the request \
+names the deployed app too. Only the person can rule out a local server, so a task or \
+sub-task you write must not forbid one or have a worker ask for screenshots."""
 
 #: A task lists only its ticket's attachments under "Files it made", so a deliverable left
 #: on the machine never shows there; scratch files stay off so the list stays curated.
