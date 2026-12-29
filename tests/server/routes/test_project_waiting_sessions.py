@@ -1,4 +1,4 @@
-"""An agent lists every session of its project that waits on an approval.
+"""An agent lists every session of its project that waits on an approval, for its Managers.
 
 The agent's Waiting on you reads these sessions to show their tool approvals. A
 paged, owner-scoped project list missed a waiting session past its first page and
@@ -15,7 +15,13 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from omnigent.runtime import pending_elicitations
-from omnigent.server.auth import LEVEL_OWNER, LEVEL_READ, UnifiedAuthProvider
+from omnigent.server.auth import (
+    LEVEL_EDIT,
+    LEVEL_MANAGE,
+    LEVEL_OWNER,
+    LEVEL_READ,
+    UnifiedAuthProvider,
+)
 from omnigent.server.routes.sessions import create_sessions_router
 from omnigent.stores.agent_store.sqlalchemy_store import SqlAlchemyAgentStore
 from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConversationStore
@@ -118,17 +124,20 @@ def test_a_waiting_session_past_the_first_page_is_listed(db_uri: str) -> None:
     assert rows[0]["pending_elicitations_revision"] > 0
 
 
-def test_a_shared_session_someone_else_owns_is_listed_for_whoever_can_read_it(
+def test_a_shared_session_someone_else_owns_is_listed_only_for_its_managers(
     db_uri: str,
 ) -> None:
     seed = _Seed(db_uri)
     bobs = seed.session(owner=BOB, waiting=True)
-    seed.perms.grant(ALICE, bobs, LEVEL_READ)
+    seed.perms.grant(ALICE, bobs, LEVEL_MANAGE)
+    seed.perms.grant(MALLORY, bobs, LEVEL_READ)
     alices = seed.session(waiting=True)
+    seed.perms.grant(MALLORY, alices, LEVEL_EDIT)
     client = _client(db_uri)
 
     assert {row["id"] for row in _waiting(client, ALICE)} == {alices, bobs}
     assert [row["id"] for row in _waiting(client, BOB)] == [bobs]
+    # A reader or editor of the agent's work doesn't decide what its workers may do.
     assert _waiting(client, MALLORY) == []
 
 
