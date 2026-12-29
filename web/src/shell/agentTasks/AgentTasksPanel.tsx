@@ -79,8 +79,7 @@ export function agentTaskFilters(agent: OmniAgent | null): AgentTaskFilter[] {
 /** How many questions and tool approvals are waiting on the viewer, for the tab's count. */
 export function useAgentTasksWaitingCount(projectId: string | null): number {
   const { data } = useAgentTasks(projectId);
-  const agent = useBoardAgent(projectId ?? "") ?? null;
-  const approvals = useAgentSessionApprovals(projectId ? (agent?.name ?? null) : null, data?.data);
+  const approvals = useAgentSessionApprovals(projectId, data?.data);
   const questions = useMemo(
     () => (data?.data ?? []).filter((task) => task.needs_you).length,
     [data],
@@ -160,7 +159,7 @@ function AgentTaskList({
   const rows = useMemo(() => data?.data ?? [], [data]);
   const groups = useMemo(() => groupTasks(rows, "state"), [rows]);
   // A tool approval in the agent's own sessions waits on the viewer just like a question.
-  const approvals = useAgentSessionApprovals(agentName, rows);
+  const approvals = useAgentSessionApprovals(projectId, rows);
   // Only the agent's own tasks have a cost here; a task from another agent's board is its own,
   // and a ticket working on a task has its cost counted in that task's.
   // Work it handed to other agents is charged to them, so it's listed by who paid.

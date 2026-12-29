@@ -9196,6 +9196,29 @@ class SqlAlchemyConversationStore(ConversationStore):
 
         run_write_transaction(self._session_immediate, "set_pending_elicitation_count", write)
 
+    def list_stored_waiting_session_ids(self, project_id: str, limit: int = 500) -> list[str]:
+        """
+        Return runner-bound sessions of a project whose stored pending count is above zero.
+
+        See the abstract method. Served by the project index.
+
+        :param project_id: The project's id, e.g. ``"proj_abc123"``.
+        :param limit: Most ids to return.
+        :returns: Session ids, e.g. ``["conv_abc"]``, in no particular order.
+        """
+        with self._session("list_stored_waiting_session_ids") as session:
+            rows = session.execute(
+                select(SqlConversationMetadata.id)
+                .where(
+                    SqlConversationMetadata.workspace_id == current_workspace_id(),
+                    SqlConversationMetadata.project_id == project_id,
+                    SqlConversationMetadata.pending_elicitation_count > 0,
+                    SqlConversationMetadata.runner_id.is_not(None),
+                )
+                .limit(limit)
+            ).all()
+        return [row.id for row in rows]
+
     def set_background_work_running(
         self,
         conversation_id: str,
