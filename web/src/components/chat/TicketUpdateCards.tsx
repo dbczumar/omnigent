@@ -20,9 +20,9 @@ import { useSession } from "@/hooks/useSession";
 import { useProjects } from "@/hooks/useConversations";
 import { useViewerId } from "@/hooks/useViewerId";
 import { factoryKeys, type FactorySettings } from "@/lib/factoryApi";
-import { OMNI_AGENT_THREAD_LABEL } from "@/lib/omniAgentsApi";
+import { agentOfChat } from "@/lib/omniAgentsApi";
 import { retryTransientErrors } from "@/lib/queryRetry";
-import { Link } from "@/lib/routing";
+import { Link, useNavigate } from "@/lib/routing";
 import { ApiError, fetchSessionItemsPage } from "@/lib/sessionsApi";
 import { cn } from "@/lib/utils";
 import {
@@ -40,6 +40,7 @@ import { factoryTicketQuery } from "@/projectHome/factoryTicketQuery";
 import { sharedProjectName } from "@/components/blocks/useFenceCardProject";
 import { openTasksTab } from "@/store/sessionTasksActions";
 import { openTask, showTaskDetail } from "@/store/taskFocus";
+import { openAgentTaskChat } from "@/pages/globalTasks/openGlobalTask";
 
 // A missing timestamp is preferable to scanning an entire conversation for an old card.
 const MAX_RECEIPT_PAGES = 5;
@@ -87,7 +88,7 @@ function useTicketUpdateProject(sessionId: string | null) {
   const projectName = ownName ?? (!shared.isError ? shared.data : null);
   return {
     // An agent's thread has no Factory project of its own; its tasks are on the agent's board.
-    agentBoardId: (featureOn && session?.labels?.[OMNI_AGENT_THREAD_LABEL]) || null,
+    agentBoardId: (featureOn && agentOfChat(session?.labels, session?.projectId)) || null,
     loading:
       featureOn &&
       (sessionLoading ||
@@ -182,6 +183,7 @@ function AgentTaskCommentLine({
   title: string;
 }) {
   const viewer = useViewerId();
+  const navigate = useNavigate();
   const client = useQueryClient();
   // Only for the task's number; without it the line names the task by title.
   const ticket = useQuery({
@@ -202,9 +204,12 @@ function AgentTaskCommentLine({
         type="button"
         className="font-medium text-foreground hover:underline"
         onClick={() => {
-          openTask(conversationId, { projectId: boardId, ticketId, number, title });
-          showTaskDetail(conversationId);
-          openTasksTab(conversationId);
+          const task = { projectId: boardId, ticketId, number, title };
+          openAgentTaskChat({ id: boardId }, task, navigate, conversationId).catch(() => {
+            openTask(conversationId, task);
+            showTaskDetail(conversationId);
+            openTasksTab(conversationId);
+          });
         }}
       >
         {name}
