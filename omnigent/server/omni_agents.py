@@ -1,3 +1,4 @@
+# Before editing the agent prompt text here, read omnigent/omni_agents/CLAUDE.md.
 """Omni Agents: long-lived agents you chat with, each backed by a hidden project.
 
 An agent is stored on its own project row, with no table of its own: the project's

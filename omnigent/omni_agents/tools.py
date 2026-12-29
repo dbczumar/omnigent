@@ -1,3 +1,4 @@
+# Before editing, read CLAUDE.md in this directory.
 """An Omni Agent's own tools: record a task, make another agent, edit its mandate and
 manage its budget.
 
