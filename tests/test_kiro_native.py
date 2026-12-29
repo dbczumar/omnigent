@@ -288,7 +288,7 @@ def test_update_startup_progress_is_a_noop_without_renderer() -> None:
 
 
 def test_update_startup_progress_forwards_to_renderer() -> None:
-    """An active renderer receives the milestone message verbatim."""
+    """An active renderer receives the startup step message verbatim."""
     seen: list[str] = []
 
     class _Progress:

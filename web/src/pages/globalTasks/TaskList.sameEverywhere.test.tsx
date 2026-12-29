@@ -47,7 +47,7 @@ function task(overrides: Partial<GlobalTask>): GlobalTask {
   };
 }
 
-// One of each kind of row: a question, an older server's stuck task with a milestone count and a hand-off,
+// One of each kind of row: a question, an older server's stuck task with a sub-task count and a hand-off,
 // an overdue Urgent task realized through a project, a task nobody has picked up, and one
 // of another agent's.
 const tasks: GlobalTask[] = [

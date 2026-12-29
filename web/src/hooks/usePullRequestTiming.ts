@@ -3,7 +3,7 @@ import { reportPullRequestTiming } from "@/lib/nativeBridge";
 import {
   PullRequestTiming,
   type PullRequestReadPath,
-  type PullRequestTimingMilestone,
+  type PullRequestTimingCheckpoint,
 } from "@/lib/pullRequestTiming";
 
 export interface PullRequestTimingInput {
@@ -18,11 +18,11 @@ export interface PullRequestTimingInput {
 }
 
 /**
- * Reports a pull request view's own milestones to the panel's timer. Changes showing or not is
+ * Reports a pull request view's own checkpoints to the panel's timer. Changes showing or not is
  * reported each time it changes, as `changesShown` and `changesHidden`.
  */
 export type PullRequestTimingMark = (
-  milestone: Exclude<PullRequestTimingMilestone, "state"> | "changesHidden",
+  checkpoint: Exclude<PullRequestTimingCheckpoint, "state"> | "changesHidden",
 ) => void;
 
 /**
@@ -54,7 +54,7 @@ export function usePullRequestTiming({
     if (report) reportPullRequestTiming(report);
   }, []);
 
-  // A layout effect, so the clock exists before any child view's effect reports a milestone.
+  // A layout effect, so the clock exists before any child view's effect reports a checkpoint.
   useLayoutEffect(() => {
     if (!active) return;
     const current = {
@@ -79,14 +79,14 @@ export function usePullRequestTiming({
   // A new identity for each opening, so a PR view's effects replay what it already
   // shows when a hidden panel reopens; selecting another PR keeps the same opening.
   return useCallback<PullRequestTimingMark>(
-    (milestone) => {
+    (checkpoint) => {
       const current = timing.current;
       if (current?.opening !== opening) return;
       const now = performance.now();
-      if (milestone === "changesShown" || milestone === "changesHidden") {
-        current.clock.showChanges(milestone === "changesShown", now);
+      if (checkpoint === "changesShown" || checkpoint === "changesHidden") {
+        current.clock.showChanges(checkpoint === "changesShown", now);
       } else {
-        current.clock.mark(milestone, now);
+        current.clock.mark(checkpoint, now);
       }
       settle(current.clock);
     },

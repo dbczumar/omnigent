@@ -1,4 +1,4 @@
-"""Correlated, content-free native CLI startup milestones.
+"""Correlated, content-free native CLI startup steps.
 
 Elapsed times use the client process's monotonic clock. Resource availability
 and subprocess creation are not evidence of terminal rendering or model output.
@@ -174,7 +174,7 @@ def record_startup_event(
     exit_code: int | None = None,
     details: Mapping[str, object] | None = None,
 ) -> None:
-    """Record a milestone only inside an instrumented CLI launch."""
+    """Record a startup step only inside an instrumented CLI launch."""
     attempt = _attempt.get()
     if attempt is not None:
         attempt.record(event, session_id=session_id, exit_code=exit_code, details=details)

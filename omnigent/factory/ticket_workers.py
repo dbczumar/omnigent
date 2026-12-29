@@ -400,7 +400,7 @@ def kickoff_text(
         f"You're this role's worker for T-{number}: {title}\n"
         f"{_priority_note(priority)}"
         f"Work only T-{number}, end to end. Read it with ticket_get, move it to the stage "
-        "that fits, and post milestones on it. Comments and answers on it come to this "
+        "that fits, and post progress on it. Comments and answers on it come to this "
         "session. It ends when the ticket reaches an end stage, so save anything later "
         "tickets need in memory."
     )
@@ -965,7 +965,7 @@ class TicketWorkers:
 
     async def _mark_unplaced(self, project: Project, ticket_id: str, *, unplaced: bool) -> None:
         """Flag the task Stuck because no host could take its turn, or clear that flag."""
-        from omnigent.factory.milestones import STUCK_LABEL
+        from omnigent.factory.sub_tasks import STUCK_LABEL
         from omnigent.factory.ticket_store import EventActor, TicketChange
         from omnigent.omni_agents.hand_offs import OWN_WORK_NO_HOST_REASON
 
