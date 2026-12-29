@@ -65,7 +65,7 @@ def _user_message(
     )
 
 
-def _hand_offs(db_uri: str, omni_id: str, owner: str, chat_id: str, agent_id: str) -> None:
+def _hand_offs(db_uri: str, omni_id: str, owner: str, chat_id: str, agent_id: str) -> int:
     conversations = SqlAlchemyConversationStore(db_uri)
     project = SqlAlchemyProjectStore(db_uri).get(omni_id, user_id=owner)
     assert project is not None
@@ -92,7 +92,15 @@ def _hand_offs(db_uri: str, omni_id: str, owner: str, chat_id: str, agent_id: st
     thread = conversations.create_conversation(title="Builder", agent_id=agent_id)
     acked = hand_off(_ACKED, thread.id)
     conversations.append(
-        thread.id, [_user_message("hand-off", _ACKED, hand_off_item_id(acked.id, thread.id))]
+        thread.id,
+        [
+            _user_message(
+                "hand-off",
+                f"[Message from session {chat_id}]\nOmni recorded this as "
+                f"T-{acked.number} and handed it to you.\n\n{_ACKED}",
+                hand_off_item_id(acked.id, thread.id),
+            )
+        ],
     )
     # Builder's answer arrives in the handing chat as a message from its thread.
     conversations.append(
@@ -122,7 +130,8 @@ def _hand_offs(db_uri: str, omni_id: str, owner: str, chat_id: str, agent_id: st
     finally:
         engine.dispose()
     # Two more go to Builder together, and it answers both in one message: each row shows
-    # its own pair, not the other task's number.
+    # its own pair, not the other task's number. Builder's own number for the first happens
+    # to be the one the chat gave the earlier, already answered hand-off.
     batch = [hand_off(title, thread.id) for title in _BATCH]
     for ticket in batch:
         conversations.append(
@@ -143,10 +152,40 @@ def _hand_offs(db_uri: str, omni_id: str, owner: str, chat_id: str, agent_id: st
                 "peer-batch",
                 f"[Message from session {thread.id}]\nGot T-{batch[0].number} and "
                 f"T-{batch[1].number}, thanks. Filed both, and on them now:\n"
-                f"- T-{batch[0].number} \u2192 my T-12\n- T-{batch[1].number} \u2192 my T-13",
+                f"- T-{batch[0].number} \u2192 my T-{acked.number}\n"
+                f"- T-{batch[1].number} \u2192 my T-13",
             )
         ],
     )
+    # Builder keeps working long after, so its thread grows far past the requests.
+    conversations.append(
+        thread.id,
+        [
+            NewConversationItem(
+                response_id="work",
+                type="message",
+                data=MessageData(
+                    role="assistant",
+                    agent="Builder",
+                    content=[{"type": "output_text", "text": f"Step {n}"}],
+                ),
+            )
+            for n in range(600)
+        ],
+    )
+    engine = sa.create_engine(db_uri)
+    try:
+        with engine.begin() as connection:
+            connection.execute(
+                sa.update(SqlConversationItem)
+                .where(
+                    SqlConversationItem.conversation_id == thread.id,
+                    SqlConversationItem.response_id == "work",
+                )
+                .values(created_at=int(time.time()) + 600)
+            )
+    finally:
+        engine.dispose()
     # Its delivery failed, so its request never reached the thread.
     unsent = hand_off(_UNSENT, thread.id)
     engine = sa.create_engine(db_uri)
@@ -159,6 +198,7 @@ def _hand_offs(db_uri: str, omni_id: str, owner: str, chat_id: str, agent_id: st
             )
     finally:
         engine.dispose()
+    return acked.number
 
 
 @pytest.mark.timeout(300)
@@ -207,7 +247,7 @@ def test_the_tasks_list_reads_an_acknowledged_hand_off_and_flags_one_never_deliv
             permissions = SqlAlchemyPermissionStore(stack.database_uri)
             permissions.ensure_user(person)
             permissions.grant(person, chat.id, LEVEL_OWNER)
-            _hand_offs(stack.database_uri, omni["id"], person, chat.id, agent_id)
+            acked_number = _hand_offs(stack.database_uri, omni["id"], person, chat.id, agent_id)
 
             listed = owner.get(
                 "/v1/factory/tasks",
@@ -223,7 +263,7 @@ def test_the_tasks_list_reads_an_acknowledged_hand_off_and_flags_one_never_deliv
             assert acked["hand_off"]["started"] is True and acked["started"] is True
             assert not acked["stuck"], acked
 
-            for title, theirs in zip(_BATCH, ("T-12", "T-13"), strict=True):
+            for title, theirs in zip(_BATCH, (f"T-{acked_number}", "T-13"), strict=True):
                 assert rows[title]["hand_off"]["acknowledged"] is True, rows[title]
                 assert rows[title]["hand_off"]["their_task"] == theirs, rows[title]["hand_off"]
 
