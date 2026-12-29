@@ -1437,3 +1437,29 @@ def test_queued_plain_prompt_recorded_after_a_later_one_is_still_lost(
     [skipped] = match.skipped
     assert skipped.content == [_text_block(older)]
     assert match.uncertain == []
+
+
+def test_runner_held_conversation_ids_lists_only_runner_taken_live_entries(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Only a live, uninterrupted message a runner accepted or started counts as held."""
+    clock = [1_000.0]
+    monkeypatch.setattr(pending_inputs, "_now", lambda: clock[0])
+    accepted = pending_inputs.record("conv_accepted", [_text_block("a")])
+    pending_inputs.mark_delivery_stage("conv_accepted", accepted, "forward_accepted")
+    pending_inputs.record("conv_started", [_text_block("b")], stable_id="c" * 32)
+    pending_inputs.mark_lifecycle("conv_started", "c" * 32, stage="native_turn_started")
+    pending_inputs.record("conv_queued", [_text_block("c")])
+    requested = pending_inputs.record("conv_requested", [_text_block("d")])
+    pending_inputs.mark_delivery_stage("conv_requested", requested, "forward_requested")
+    cancelled = pending_inputs.record("conv_cancelled", [_text_block("e")])
+    pending_inputs.mark_interrupted("conv_cancelled", [cancelled])
+    pending_inputs.mark_delivery_stage("conv_cancelled", cancelled, "forward_accepted")
+
+    assert sorted(pending_inputs.runner_held_conversation_ids()) == [
+        "conv_accepted",
+        "conv_started",
+    ]
+
+    clock[0] += pending_inputs._TTL_S + 1
+    assert pending_inputs.runner_held_conversation_ids() == []
