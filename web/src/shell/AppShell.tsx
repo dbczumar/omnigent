@@ -127,7 +127,7 @@ import {
   readInitialWorkspaceTab,
   readPinnedWorkspaceTabs,
 } from "@/lib/workspaceTabPreferences";
-import { AGENT_THREAD_LABEL } from "@/lib/globalTasksApi";
+import { OMNI_AGENT_THREAD_LABEL } from "@/lib/omniAgentsApi";
 import {
   Dialog,
   DialogContent,
@@ -1159,7 +1159,7 @@ function AppShellImpl() {
     [activeConv?.labels, activeSession?.labels],
   );
   // A person's thread with an agent: its right panel shows the agent's board, not this session's work.
-  const agentThreadLabel = sessionLabels[AGENT_THREAD_LABEL];
+  const agentThreadLabel = sessionLabels[OMNI_AGENT_THREAD_LABEL];
   const agentBoardId = agentThreadLabel ? (activeSession?.projectId ?? agentThreadLabel) : null;
   const agentFilesOpen = openFiles.length > 0;
   const agentTasksWaiting = useAgentTasksWaitingCount(agentBoardId);

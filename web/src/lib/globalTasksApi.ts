@@ -131,9 +131,6 @@ export async function holdTask(task: GlobalTask): Promise<unknown> {
   return res.json();
 }
 
-/** The label that marks a chat as a person's thread with an agent; its value is the agent id. */
-export const AGENT_THREAD_LABEL = "omni_agent_thread";
-
 export const agentTaskKeys = {
   board: (projectId: string) => ["global-tasks", "board", projectId] as const,
 };
