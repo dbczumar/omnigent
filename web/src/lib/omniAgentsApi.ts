@@ -5,6 +5,7 @@
 
 import { authenticatedFetch } from "./identity";
 import { apiErrorFromResponse } from "./apiError";
+import { timezoneRequestHeaders } from "./timezones";
 
 /** This month's work from an agent's board (server: `agent_activity`). */
 export interface OmniAgentActivity {
@@ -122,7 +123,12 @@ export async function createOmniAgent(input: {
 }
 
 export async function getOmniAgentThread(agentId: string): Promise<OmniAgentThread> {
-  return json(await authenticatedFetch(`${BASE}/${encodeURIComponent(agentId)}/thread`));
+  // The time zone is kept on the thread, so the agent reads today's date as the person does.
+  return json(
+    await authenticatedFetch(`${BASE}/${encodeURIComponent(agentId)}/thread`, {
+      headers: timezoneRequestHeaders(),
+    }),
+  );
 }
 
 /**
@@ -137,7 +143,7 @@ export async function claimOmniAgentThread(
   return json(
     await authenticatedFetch(`${BASE}/${encodeURIComponent(agentId)}/thread`, {
       method: "PUT",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", ...timezoneRequestHeaders() },
       body: JSON.stringify({ conversation_id: conversationId }),
       retryRateLimited: true,
       replaces: `omni-agent:${agentId}:thread`,
