@@ -1,5 +1,5 @@
 import type { FactoryStage, Ticket } from "@/lib/factoryApi";
-import type { TaskMilestones as TaskMilestonesData } from "@/lib/globalTasksApi";
+import type { GlobalTask, TaskMilestones as TaskMilestonesData } from "@/lib/globalTasksApi";
 
 /** What a requester sees a task as: never a board stage, which is the agents' own workflow. */
 export type TaskState = "In progress" | "Done" | "Canceled" | "Waiting on you" | "Stuck";
@@ -23,4 +23,13 @@ export function taskState(
   if (milestones?.data.some((milestone) => milestone.needs_you)) return "Waiting on you";
   if (milestones?.progress?.state === "stuck") return "Stuck";
   return "In progress";
+}
+
+/**
+ * A listed task's state, the same words its detail uses. The list already answered "is
+ * the viewer asked?", so only its stage is left to read; Stuck shows as a flag beside it.
+ */
+export function listedTaskState(task: Pick<GlobalTask, "needs_you" | "stage">): TaskState {
+  if (task.needs_you) return "Waiting on you";
+  return taskState({ ask: null, completed_at: null }, task.stage, null);
 }
