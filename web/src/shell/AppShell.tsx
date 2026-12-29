@@ -3982,6 +3982,13 @@ function AppShellImpl() {
                     rightPanelOpen={rightPanelOpen}
                     rightPanelWaiting={agentTasksWaiting}
                     onToggleRightPanel={toggleRightPanel}
+                    onOpenAgentTasks={
+                      agentBoardId === null
+                        ? undefined
+                        : tabsSidebar
+                          ? () => showTabsPage("tasks")
+                          : openTasksPanel
+                    }
                     pending={isTempConvId(headerConversationId)}
                     mobileMenu={{
                       fileViewerOpen,
@@ -4016,7 +4023,8 @@ function AppShellImpl() {
                         ? () => showTabsPage("subagents")
                         : openSubagentsPanel,
                       onOpenGithub: tabsSidebar ? () => showTabsPage("github") : openGithubPanel,
-                      showTasks: railTabsAvailable.tasks,
+                      // Agent chats open Tasks from their own header button instead.
+                      showTasks: railTabsAvailable.tasks && agentBoardId === null,
                       onOpenTasks: tabsSidebar ? () => showTabsPage("tasks") : openTasksPanel,
                       showContentSearch: railTabsAvailable["content-search"],
                       onOpenContentSearch: tabsSidebar
@@ -4287,6 +4295,7 @@ function AppShellImpl() {
                 openContentSearchResult={openContentSearchResult}
                 setMobileFileTarget={setMobileFileTarget}
                 structurallyReadOnly={structurallyReadOnly}
+                agentBoardId={agentBoardId}
               />
             </GridWorkspace>
           </div>

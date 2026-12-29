@@ -273,6 +273,11 @@ interface ChatHeaderProps {
   rightPanelWaiting?: number;
   /** Toggle the right workspace panel. */
   onToggleRightPanel: () => void;
+  /**
+   * Open an agent chat's Tasks as a full-screen sheet. Set only in agent chats; phones
+   * show it as a labeled header button because their right-panel toggle is hidden.
+   */
+  onOpenAgentTasks?: () => void;
   /** Show dependency-free disabled chrome while the server session is pending. */
   pending?: boolean;
   /** Gating + handlers for the mobile session-menu FAB. */
@@ -431,6 +436,7 @@ export function ChatHeader({
   rightPanelOpen,
   rightPanelWaiting = 0,
   onToggleRightPanel,
+  onOpenAgentTasks,
   pending = false,
   viewToggleHidden = false,
   mobileMenu,
@@ -1064,6 +1070,30 @@ export function ChatHeader({
           </Tooltip>
         )}
         {!conversationId && pageActions}
+        {isMobile && conversationId && !pending && onOpenAgentTasks && (
+          <Button
+            type="button"
+            variant="ghost"
+            aria-label={
+              rightPanelWaiting > 0 ? `Tasks, ${rightPanelWaiting} waiting on you` : "Tasks"
+            }
+            onClick={onOpenAgentTasks}
+            componentId="chat.header.mobile_agent_tasks"
+            data-testid="mobile-agent-tasks-button"
+            className="h-11 shrink-0 gap-1.5 rounded-full border-none bg-transparent px-3 text-ui font-medium shadow-none hover:bg-transparent"
+          >
+            <ListChecksIcon className="size-5" />
+            Tasks
+            {rightPanelWaiting > 0 && (
+              <span
+                data-testid="mobile-agent-tasks-waiting"
+                className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-pink-600 px-1 text-[9px] font-semibold leading-none text-white tabular-nums"
+              >
+                {rightPanelWaiting}
+              </span>
+            )}
+          </Button>
+        )}
         {/* Mobile-only session-actions kebab, rightmost in the cluster. Same
             menu the desktop breadcrumb hangs off its title. */}
         {isMobile && conversationMenu}
