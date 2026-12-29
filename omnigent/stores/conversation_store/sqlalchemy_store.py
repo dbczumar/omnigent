@@ -10482,6 +10482,9 @@ class SqlAlchemyConversationStore(ConversationStore):
                 overrides["reasoning_effort"] = None
             # The brain-harness override belongs to the previous agent.
             overrides["harness_override"] = None
+            # So does the model it reported: until the new harness reports
+            # its own, the session shows the model it will request.
+            overrides["reported_model"] = None
             row.session_overrides = _encode_session_overrides(overrides)
             row.updated_at = now
             existing = _fetch_labels(ap_sess, conversation_id)

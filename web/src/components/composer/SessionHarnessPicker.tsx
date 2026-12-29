@@ -202,7 +202,8 @@ export const SessionHarnessPicker = memo(function SessionHarnessPicker({
     ? "Loading model…"
     : modelLabelUnavailable
       ? "Model name unavailable"
-      : modelLabel;
+      : // A native harness that hasn't reported a model yet runs its default.
+        (modelLabel ?? (modelPickerKind !== null && showModels ? "Default" : null));
   const nativeAgent =
     nativeCodingAgentForHarness(sessionHarness) ??
     (modelPickerKind ? nativeCodingAgentForHarness(modelPickerKind + "-native") : undefined);

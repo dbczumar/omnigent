@@ -245,11 +245,13 @@ function renderDesktopPicker({
   hosts,
   harnessLabel = "Claude Code",
   modelPickerKind = "claude",
+  options = OPTIONS,
 }: {
   hostId?: string | null;
   hosts?: Host[];
   harnessLabel?: string;
-  modelPickerKind?: "claude" | null;
+  modelPickerKind?: "claude" | "codex" | null;
+  options?: typeof OPTIONS;
 } = {}) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   // The shared host list every useHosts consumer reads.
@@ -268,8 +270,8 @@ function renderDesktopPicker({
           effortLevels={["low", "medium", "high", "xhigh", "max"]}
           modelPickerKind={modelPickerKind}
           supportsModelReset={false}
-          codexModelOptions={OPTIONS}
-          modelLabelOptions={OPTIONS}
+          codexModelOptions={options}
+          modelLabelOptions={options}
           modelLabelHostId={hostId}
           costRoutingEligible={false}
           modelPickWakesSession={false}
@@ -695,6 +697,30 @@ it("gates by an offline host's last readiness report", async () => {
   );
   expect(screen.queryByTestId("composer-harness-pi")).toBeNull();
 });
+
+it.each([
+  ["desktop", false],
+  ["phone", true],
+])(
+  "right after a switch to Codex, names its default model with the effort on %s",
+  async (_, mobile) => {
+    viewport.mobile = mobile;
+    // A switched session has no report from Codex yet, and its model list is still empty.
+    useChatStore.setState({
+      conversationId: "active",
+      sessionHarness: "codex-native",
+      llmModel: null,
+      sessionReasoningEffort: "high",
+    });
+    renderDesktopPicker({ harnessLabel: "Codex", modelPickerKind: "codex", options: [] });
+    const gear = screen.getByTestId("composer-config-gear");
+    expect(gear).toHaveTextContent("Default·High");
+    expect(screen.queryByTestId("composer-model-loading")).toBeNull();
+    fireEvent.keyDown(gear, { key: "ArrowDown" });
+    const menu = await screen.findByTestId("composer-agent-menu");
+    expect(menu).not.toHaveTextContent(/Loading model|Model name unavailable/);
+  },
+);
 
 it("names a Claude model id by its family next to the effort", () => {
   useChatStore.setState({
