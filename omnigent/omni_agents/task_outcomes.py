@@ -23,7 +23,12 @@ from omnigent.entities.conversation import NewConversationItem, parse_item_data
 from omnigent.factory.instructions import WRAPPER_TAGS, defuse_tags
 from omnigent.factory.milestones import STUCK_LABEL
 from omnigent.factory.stages import CANCELLED, project_stages
-from omnigent.omni_agents.hand_offs import HAND_OFF_CHAT_LABEL
+from omnigent.omni_agents.hand_offs import (
+    ASKED_BY_LABEL,
+    HAND_OFF_CHAT_LABEL,
+    HAND_OFF_THREAD_LABEL,
+    open_hand_off,
+)
 from omnigent.omni_agents.wakes import is_agent_board
 from omnigent.planes.project_records import factory_settings
 
@@ -51,6 +56,10 @@ _SUB_TASK_OUTCOMES = 3
 _COUNT_BRIEF = re.compile(
     r"^done(:|\s+with\b).*\b(sub-tasks?|milestones?) finished\.?$", re.IGNORECASE
 )
+#: The update the board writes itself for a change with no comment (``tickets._summary``).
+_BOARD_SUMMARY = re.compile(
+    r"^(Moved to .+|Priority: .+|Updated the ticket|Linked (a pull request|pull requests))$"
+)
 #: A leading "Done" the line's own verb already says.
 _DONE_PREFIX = re.compile(r"^done(?:\s*[:.!,-]\s*|\s*$)", re.IGNORECASE)
 
@@ -70,7 +79,13 @@ def outcome_line(
         "stuck": "is stuck",
     }[outcome]
     text = _one_line(reason)
-    return f"{subject} {verb}: {text}." if text else f"{subject} {verb}."
+    if not text:
+        return f"{subject} {verb}."
+    # A clipped reason already ends in its ellipsis; the task holds the rest.
+    return f"{subject} {verb}: {text}" + ("" if text.endswith(_CLIP) else ".")
+
+
+_CLIP = "…"
 
 
 def _one_line(text: str) -> str:
@@ -78,7 +93,7 @@ def _one_line(text: str) -> str:
     flat = " ".join(defuse_tags(text, WRAPPER_TAGS).split()).rstrip(" .")
     if len(flat) <= _REASON_CHARS:
         return flat
-    return flat[: _REASON_CHARS - 3].rstrip() + "..."
+    return flat[: _REASON_CHARS - 1].rstrip(" .,;:") + _CLIP
 
 
 def outcome_item_id(ticket_id: str, key: str) -> str:
@@ -95,19 +110,30 @@ def _label(ticket: Ticket, key: str) -> str | None:
 
 
 def _own_update(factory: FactoryRuntime, project: Project, ticket: Ticket) -> str:
-    """The ticket's last final update, else its latest update, unless it only counts sub-tasks."""
+    """The ticket's last final update, else its latest update, else its newest comment.
+
+    A move, an edit or a count of sub-tasks, as the board sums them up, says nothing about
+    what was delivered, so none of those counts.
+    """
     events = factory.tickets.list_events(project.id, ticket.id, newest_first=True, limit=50).items
-    text = next(
-        (
-            str(event.payload["text"])
-            for event in events
-            if event.kind == "comment"
-            and event.payload.get("final") is True
-            and event.payload.get("text")
-        ),
-        ticket.latest_update or "",
-    ).strip()
-    return "" if _COUNT_BRIEF.match(text) else text
+    written = [
+        str(event.payload["text"]).strip()
+        for event in events
+        if event.kind == "comment"
+        and event.payload.get("text")
+        and not event.payload.get("system_actor")
+    ]
+    finals = [
+        str(event.payload["text"]).strip()
+        for event in events
+        if event.kind == "comment"
+        and event.payload.get("final") is True
+        and event.payload.get("text")
+    ]
+    for text in (*finals[:1], (ticket.latest_update or "").strip(), *written[:1]):
+        if text and not _COUNT_BRIEF.match(text) and not _BOARD_SUMMARY.match(text):
+            return text
+    return ""
 
 
 def _final_update(
@@ -131,20 +157,31 @@ def _final_update(
             if child.project_id == project.id
         ]
         found = factory.tickets.get_tickets(project.id, children) if children else {}
-        parts: list[str] = []
+        finished: list[tuple[Project, Ticket]] = []
         for child_id in children:
             child = found.get(child_id)
             stage = stages.get(child.stage_id) if child is not None else None
-            delivered = stage is not None and stage.is_complete and stage.outcome != CANCELLED
-            if child is None or not delivered:
-                continue
-            own = _own_update(factory, project, child)
-            if part := _DONE_PREFIX.sub("", own).rstrip(" ."):
-                parts.append(part)
-            if len(parts) == _SUB_TASK_OUTCOMES:
-                break
-        text = "; ".join(parts)
+            if child is not None and stage is not None and stage.is_complete:
+                if stage.outcome != CANCELLED:
+                    finished.append((project, child))
+        text = delivered_text(factory, finished)
     return _DONE_PREFIX.sub("", text) or ticket.title
+
+
+def delivered_text(factory: FactoryRuntime, finished: list[tuple[Project, Ticket]]) -> str:
+    """What the first few of these finished sub-tasks delivered, each in its own words.
+
+    *finished* pairs each sub-task with its board. One that only counts its own sub-tasks,
+    or says nothing, adds nothing.
+    """
+    parts: list[str] = []
+    for project, child in finished:
+        own = _own_update(factory, project, child)
+        if part := _DONE_PREFIX.sub("", own).rstrip(" ."):
+            parts.append(part)
+        if len(parts) == _SUB_TASK_OUTCOMES:
+            break
+    return "; ".join(parts)
 
 
 def _chat_for(
@@ -218,6 +255,49 @@ def _post_outcome(factory: FactoryRuntime, project: Project, event: TicketEvent)
         ticket,
         outcome_line(f"T-{ticket.number}", outcome, reason, part_of=part_of),
         outcome_item_id(ticket.id, key),
+        outcome=outcome,
+    )
+    if part_of is None and outcome != "stuck":
+        _post_to_asker(factory, project, ticket, chat_id, outcome, reason, key)
+
+
+def _post_to_asker(
+    factory: FactoryRuntime,
+    project: Project,
+    ticket: Ticket,
+    thread_id: str,
+    outcome: Outcome,
+    reason: str,
+    key: str,
+) -> None:
+    """Also tell the chat that handed this task over, under its own task's number.
+
+    That chat hears it from the server, not only from the agent remembering to report
+    back. The label is writable from the board, so the line only goes to a chat whose
+    open task the server sent into the thread that recorded this one.
+    """
+    store = factory.conversation_store
+    asker_id = _label(ticket, ASKED_BY_LABEL)
+    if store is None or asker_id is None:
+        return
+    asker = store.get_conversation(asker_id)
+    if asker is None or not asker.project_id:
+        return
+    handed = open_hand_off(factory, asker, project.id)
+    if handed is None or handed.number is None:
+        return
+    if _label(handed, HAND_OFF_THREAD_LABEL) != thread_id:
+        return
+    board = factory.project(asker.project_id, refresh_gate=False)
+    if board is None:
+        return
+    _write_line(
+        factory,
+        board,
+        asker.id,
+        handed,
+        outcome_line(f"T-{handed.number}", outcome, reason),
+        outcome_item_id(handed.id, f"asked:{key}"),
         outcome=outcome,
     )
 

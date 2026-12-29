@@ -28,6 +28,8 @@ _logger = logging.getLogger(__name__)
 HAND_OFF_THREAD_LABEL = "omni-via-thread"
 #: The chat that handed it off, which hears when it doesn't start.
 HAND_OFF_CHAT_LABEL = "omni-via-chat"
+#: On a task one agent's thread recorded for another agent's chat: that asking chat.
+ASKED_BY_LABEL = "omni-asked-by"
 #: A hand-off whose agent hasn't taken a turn on it this long after it was sent is stalled.
 HAND_OFF_STALL_SECONDS = 5 * 60
 #: A task for the agent's own workers with no worker this long after it's recorded gets
