@@ -98,6 +98,7 @@ from omnigent.inner._subprocess_lifecycle import to_thread_joined
 from omnigent.omni_agents import automations as omni_agent_automations
 from omnigent.omni_agents.guidance import OmniGuidanceProvider
 from omnigent.omni_agents.preferences import OmniPreferencesInstructionsProvider
+from omnigent.omni_agents.project_leads import ProjectLeadTools
 from omnigent.omni_agents.routes import create_omni_activation_router
 from omnigent.omni_agents.skill_delivery import AgentSkillsProvider, push_agent_skill_changes
 from omnigent.omni_agents.skill_routes import create_omni_skill_router
@@ -3904,6 +3905,11 @@ def create_app(
             if app.state.factory is not None
             else None
         )
+        unregister_project_lead_tools = (
+            app.state.factory.register_tool_provider(ProjectLeadTools(app.state.factory))
+            if app.state.factory is not None
+            else None
+        )
         unregister_omni_skill_tools = (
             app.state.factory.register_tool_provider(OmniSkillTools(app.state.factory))
             if app.state.factory is not None
@@ -3991,6 +3997,8 @@ def create_app(
                 unregister_omni_skill_tools()
             if unregister_omni_tools is not None:
                 unregister_omni_tools()
+            if unregister_project_lead_tools is not None:
+                unregister_project_lead_tools()
             if unregister_omni_preferences is not None:
                 unregister_omni_preferences()
             if unregister_omni_skills_instructions is not None:
