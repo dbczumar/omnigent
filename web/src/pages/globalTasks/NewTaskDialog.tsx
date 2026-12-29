@@ -28,6 +28,7 @@ import {
   type GlobalTaskProject,
   globalTaskKeys,
 } from "@/lib/globalTasksApi";
+import { cn } from "@/lib/utils";
 import { AgentMark } from "@/pages/globalTasks/AgentMark";
 
 export interface NewTaskDialogProps {
@@ -191,17 +192,29 @@ export function NewTaskDialog({
               </Command>
             </PopoverContent>
           </Popover>
-          <label className="flex h-9 items-center gap-2 rounded-md border border-input px-3 text-sm">
+          <label className="relative flex h-9 items-center gap-2 rounded-md border border-input px-3 text-sm">
             <CalendarIcon className="size-4 text-muted-foreground" />
-            <span className="sr-only">Target date (optional)</span>
+            {/* An empty date field shows the browser's "mm/dd/yyyy"; it reads as the field's name
+                instead until it's focused or filled. */}
             <input
               type="date"
               value={targetDate}
               aria-label="Target date (optional)"
               data-testid="new-task-target-date"
-              className="min-w-0 flex-1 bg-transparent outline-none"
+              className={cn(
+                "peer min-w-0 flex-1 bg-transparent outline-none",
+                !targetDate && "text-transparent focus:text-foreground",
+              )}
               onChange={(event) => setTargetDate(event.target.value)}
             />
+            {!targetDate && (
+              <span
+                aria-hidden
+                className="pointer-events-none absolute left-9 text-muted-foreground peer-focus:hidden"
+              >
+                Target date (optional)
+              </span>
+            )}
           </label>
         </div>
         <Textarea

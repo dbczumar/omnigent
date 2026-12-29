@@ -13,7 +13,6 @@ import {
   commentOnTicket,
   factoryKeys,
   getFactorySettings,
-  type FactoryStage,
   getTicket,
   type ProjectIdentity,
   type Ticket,
@@ -33,24 +32,11 @@ import {
   ticketAssignee,
 } from "@/projectHome/factoryTicketLabels";
 
+import { taskState } from "./taskState";
+
+export { type TaskState, taskState } from "./taskState";
+
 const COMMENT_MAX_CHARS = 2000;
-
-/** What a requester sees a task as: never a board stage, which is the agents' own workflow. */
-export type TaskState = "In progress" | "Done" | "Canceled" | "Waiting on you";
-
-export function taskState(
-  ticket: Pick<Ticket, "ask" | "completed_at">,
-  stage: FactoryStage | undefined,
-  viewerId: string | null,
-): TaskState {
-  if (viewerId !== null && ticket.ask != null && (ticket.ask.responders ?? []).includes(viewerId))
-    return "Waiting on you";
-  if (stage?.outcome === "cancelled") return "Canceled";
-  if (stage?.is_complete || stage?.outcome === "done") return "Done";
-  // Before the board's stages load, a recorded finish still reads as Done.
-  if (!stage && ticket.completed_at) return "Done";
-  return "In progress";
-}
 
 /** A target date label's day like "Jan 8", or the raw value when it isn't an ISO day. */
 export function formatTargetDate(value: string): string {

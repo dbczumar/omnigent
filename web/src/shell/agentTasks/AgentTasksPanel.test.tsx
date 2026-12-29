@@ -120,6 +120,12 @@ function renderPanel(
         ? new Response(JSON.stringify(spend), { status: 200 })
         : new Response(JSON.stringify({ detail: "Not found" }), { status: 404 });
     }
+    if (url === "/v1/omni-agents") {
+      return new Response(
+        JSON.stringify({ data: [{ id: "p-agent", project_id: "p-agent", name: "Omni" }] }),
+        { status: 200 },
+      );
+    }
     if (url.startsWith("/v1/factory/tasks?")) {
       return new Response(JSON.stringify({ data: rows, projects: [], truncated: false }), {
         status: 200,
@@ -240,6 +246,37 @@ describe("AgentTasksPanel", () => {
     expect(within(tasks).getByText("Both PRs in review.")).toBeInTheDocument();
     expect(within(tasks).getByText("4 open")).toBeInTheDocument();
     expect(within(tasks).getByText("Stuck 3d")).toBeInTheDocument();
+  });
+
+  it("labels each task with its state, not its board stage", async () => {
+    renderPanel([
+      ...board,
+      task({
+        id: "t-done",
+        number: 5,
+        title: "Shipped",
+        state: "done",
+        stage: { id: "done", name: "Released", is_complete: true, outcome: "done" },
+      }),
+    ]);
+    const work = await screen.findByTestId("agent-task-t-work");
+    expect(work).toHaveTextContent("In progress");
+    expect(work).not.toHaveTextContent("Build");
+    expect(screen.getByTestId("agent-task-t-merge")).toHaveTextContent("Waiting on you");
+    const stuck = screen.getByTestId("agent-task-t-stuck");
+    expect(stuck).toHaveTextContent("In progress");
+    expect(stuck).toHaveTextContent("Stuck 3d");
+    const done = await screen.findByTestId("agent-task-t-done");
+    expect(done).toHaveTextContent("Done");
+    expect(done).not.toHaveTextContent("Released");
+  });
+
+  it("asks the person to give the agent its first task when its board is empty", async () => {
+    renderPanel([]);
+    const empty = await screen.findByTestId("agent-tasks-empty");
+    expect(empty).toHaveTextContent("No tasks yet");
+    await waitFor(() => expect(empty).toHaveTextContent("Ask Omni for something"));
+    expect(screen.queryByTestId("agent-tasks-open")).toBeNull();
   });
 
   it("answers a question in place by commenting on its ticket", async () => {

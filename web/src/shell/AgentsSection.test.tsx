@@ -55,7 +55,9 @@ function renderSection() {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
     <QueryClientProvider client={client}>
-      <AgentsSection />
+      <MemoryRouter>
+        <AgentsSection />
+      </MemoryRouter>
     </QueryClientProvider>,
   );
 }
@@ -172,6 +174,21 @@ it("highlights the agent whose thread is open", async () => {
   const row = await screen.findByTestId("sidebar-agent-authoring");
   expect(row.getAttribute("aria-current")).toBe("page");
   expect(screen.getByTestId("sidebar-agent-omni").getAttribute("aria-current")).toBeNull();
+});
+
+it("highlights an agent on its page before its thread exists", async () => {
+  api.listOmniAgents.mockResolvedValue([omni, agent("authoring")]);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(
+    <QueryClientProvider client={client}>
+      <MemoryRouter initialEntries={["/?project=Omni"]}>
+        <AgentsSection />
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+  const row = await screen.findByTestId("sidebar-agent-omni");
+  await waitFor(() => expect(row.getAttribute("aria-current")).toBe("page"));
+  expect(screen.getByTestId("sidebar-agent-authoring").getAttribute("aria-current")).toBeNull();
 });
 
 it("gives Omni no menu, since it can only be reset", async () => {

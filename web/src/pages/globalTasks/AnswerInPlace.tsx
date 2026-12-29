@@ -27,11 +27,16 @@ export function AnswerInPlace({ task, inline = false }: { task: GlobalTask; inli
 
   return (
     // The row opens the task; clicks on its answers stay here. Inline, it sits to the
-    // question's right in a list row; otherwise below it, as in a card.
+    // question's right in a list row, and a reply drops to its own line under the row's
+    // text so the title and question stay readable; otherwise below it, as in a card.
     <div
       className={cn(
         "flex flex-wrap items-center gap-2",
-        inline ? "max-w-[60%] shrink-0 justify-end" : "mt-1.5",
+        !inline
+          ? "mt-1.5"
+          : replying
+            ? "order-last basis-full pl-7"
+            : "max-w-[60%] shrink-0 justify-end",
       )}
       data-testid={`answer-${task.id}`}
       onClick={stop}
@@ -83,7 +88,7 @@ export function AnswerInPlace({ task, inline = false }: { task: GlobalTask; inli
         </Button>
       ) : (
         <form
-          className={cn("flex items-center gap-2", !inline && "flex-1")}
+          className="flex flex-1 items-center gap-2"
           onSubmit={(event) => {
             event.preventDefault();
             if (!text.trim()) return;
@@ -94,10 +99,7 @@ export function AnswerInPlace({ task, inline = false }: { task: GlobalTask; inli
             autoFocus
             value={text}
             aria-label={`Reply to ${task.title}`}
-            className={cn(
-              "h-7 min-w-0 rounded-md border border-input bg-background px-2 text-sm",
-              inline ? "w-56" : "flex-1",
-            )}
+            className="h-7 min-w-0 flex-1 rounded-md border border-input bg-background px-2 text-sm"
             onChange={(event) => setText(event.target.value)}
           />
           <Button

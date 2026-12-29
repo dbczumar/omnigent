@@ -1002,22 +1002,17 @@ function InboxBadge({
   count,
   incomplete,
   capped,
-  onActiveRow,
 }: {
   count: number;
   incomplete: boolean;
   capped: boolean;
-  /** On the active row, whose --sidebar-active wash would double-composite under the badge. */
-  onActiveRow: boolean;
 }) {
   return (
     <span
       title={incomplete ? "Open Tasks to check older automations." : undefined}
       aria-label={inboxBadgeLabel(count, incomplete, capped)}
-      className={cn(
-        "ml-auto inline-flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-[0.75em] font-medium text-[var(--sidebar-active-foreground)] tabular-nums",
-        onActiveRow ? "bg-transparent" : "bg-[var(--sidebar-active)]",
-      )}
+      // A pink pill beside "Tasks": solid, so it reads the same on the active row's wash.
+      className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-pink-600 px-1 text-[0.75em] font-medium text-white tabular-nums"
     >
       {count > 0 ? count : ""}
       {incomplete || capped ? "+" : ""}
@@ -1423,14 +1418,9 @@ function SidebarImpl({
     onNavClick(event);
   });
   // Null with nothing waiting, so a hidden Inbox puts a dot on More only when it has news.
-  const inboxBadge = (onActiveRow: boolean) =>
+  const inboxBadge = () =>
     inboxCount > 0 || inboxCountIncomplete ? (
-      <InboxBadge
-        count={inboxCount}
-        incomplete={inboxCountIncomplete}
-        capped={inboxCountCapped}
-        onActiveRow={onActiveRow}
-      />
+      <InboxBadge count={inboxCount} incomplete={inboxCountIncomplete} capped={inboxCountCapped} />
     ) : null;
   // The promoted rows available to this viewer, in sidebar order, for Edit sidebar and More.
   const promotedNavItems: PromotedNavItem[] = [
@@ -1440,7 +1430,7 @@ function SidebarImpl({
       label: "Tasks",
       icon: ListChecksIcon,
       to: "/inbox",
-      badge: inboxBadge(false),
+      badge: inboxBadge(),
     },
     ...(automationsEnabled
       ? [{ id: "automations", label: "Automations", icon: ClockIcon, to: "/tasks" }]
@@ -2097,7 +2087,7 @@ function SidebarImpl({
                           )}
                         />
                         Tasks
-                        {inboxBadge(isInboxPage)}
+                        {inboxBadge()}
                       </Link>
                     </Button>
                   </PromotedNavItemMenu>
@@ -4024,6 +4014,13 @@ function ConversationList({
     () => (temporarySharedProject ? [temporarySharedProject] : sharedProjects.projects),
     [temporarySharedProject, sharedProjects.projects],
   );
+  // Projects appear in the nav once the viewer has one, owned or shared; a failed load
+  // keeps the section for its Retry.
+  const hasProjects =
+    sections.projectGroups.length > 0 ||
+    visibleSharedProjects.length > 0 ||
+    sharedProjects.hasNextPage ||
+    sharedProjects.isError;
   // An id in the URL names the shared project even under a stale name.
   const sharedProjectHomeActive = (project: { name: string; id: string }) =>
     projectHomeName !== null &&
@@ -5039,7 +5036,7 @@ function ConversationList({
               it holds the one filter menu; Shared and grouped views hide it, and the
               first list section takes its place. */}
                   {activeTab !== "archived" && <AgentsSection />}
-                  {!grouped && (
+                  {!grouped && hasProjects && (
                     <SectionGroup
                       title="Projects"
                       collapsed={effectiveCollapsedSections.includes("Projects")}
@@ -5210,13 +5207,6 @@ function ConversationList({
                           )}
                         </>
                       )}
-                      {sections.projectGroups.length === 0 &&
-                        visibleSharedProjects.length === 0 &&
-                        !sharedProjects.hasNextPage &&
-                        !sharedProjects.isFetching &&
-                        !effectiveCollapsedSections.includes("Projects") && (
-                          <p className="px-2 py-1 text-ui text-muted-foreground">No projects</p>
-                        )}
                     </SectionGroup>
                   )}
                   {/* Other owners' sessions, above the viewer's own. On the Shared
@@ -5235,7 +5225,9 @@ function ConversationList({
                       afterHeader={sharedListOnly ? sessionsBulkBar : undefined}
                       headerAction={sharedListOnly ? sessionsHeaderActions : undefined}
                       persistentHeaderAction={
-                        sharedListOnly && !groupingUi ? sessionsFilterMenu : undefined
+                        sharedListOnly && !(groupingUi && !grouped && hasProjects)
+                          ? sessionsFilterMenu
+                          : undefined
                       }
                       headerStatus={sharedListOnly ? importStatus : undefined}
                       {...sessionRowProps}
@@ -5302,7 +5294,7 @@ function ConversationList({
                           headerAction={sessionsHeaderActions}
                           headerStatus={importStatus}
                           persistentHeaderAction={
-                            groupingUi && !grouped ? undefined : sessionsFilterMenu
+                            groupingUi && !grouped && hasProjects ? undefined : sessionsFilterMenu
                           }
                           reorderGroup={reorderable ? "Sessions" : undefined}
                           {...sessionRowProps}

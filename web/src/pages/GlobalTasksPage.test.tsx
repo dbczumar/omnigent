@@ -189,6 +189,17 @@ describe("GlobalTasksPage", () => {
     expect(answer.parentElement).toBe(row);
   });
 
+  it("moves an open reply to its own line, leaving the row's text its width", async () => {
+    renderPage();
+    const row = await screen.findByTestId("global-task-t-asked");
+    const answer = within(row).getByTestId("answer-t-asked");
+    expect(row).toHaveClass("flex-wrap");
+    expect(answer).toHaveClass("max-w-[60%]");
+    await userEvent.click(within(row).getByRole("button", { name: "Reply" }));
+    expect(answer).toHaveClass("order-last", "basis-full");
+    expect(answer).not.toHaveClass("max-w-[60%]");
+  });
+
   it("assigns to Omni by default, filing on its board", async () => {
     renderPage();
     await screen.findByTestId("global-tasks-needs-you");
