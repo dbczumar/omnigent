@@ -304,6 +304,8 @@ export interface TicketAsk {
   /** The person who raised it; null when an agent did. */
   raised_by_user_id?: string | null;
   raised_by_session_id?: string | null;
+  /** The recovery ask this task's stall is part of, when it is one. */
+  recovery_id?: string | null;
 }
 
 /** Viewer-specific, recorded facts returned with a Factory ticket list row. */

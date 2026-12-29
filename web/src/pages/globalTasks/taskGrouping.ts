@@ -1,4 +1,4 @@
-import type { GlobalTask } from "@/lib/globalTasksApi";
+import type { GlobalTask, RecoveryAsk, RecoveryTaskRef } from "@/lib/globalTasksApi";
 import { priorityRank } from "@/lib/ticketPriority";
 
 export type FilterKey = "project" | "agent" | "state" | "requestedBy";
@@ -18,9 +18,6 @@ const NO_AGENT = "__no_agent__";
 /** The State filter's value for an open task nobody has picked up. */
 const NOT_STARTED = "not_started";
 const CANCELED = "canceled";
-/** The State filter's value, and the Tasks page's group key, for an open task flagged Stuck. */
-export const STUCK_GROUP = "stuck";
-const STUCK = STUCK_GROUP;
 /** The key of the Tasks page's group of open tasks nobody has picked up. */
 export const NOT_STARTED_GROUP = "not-started";
 
@@ -48,8 +45,8 @@ function filterValue(task: GlobalTask, key: FilterKey): string {
       return task.agent ? `name:${task.agent}` : NO_AGENT;
     case "state":
       if (task.state === "done") return task.canceled ? CANCELED : "done";
-      if (task.stuck) return STUCK;
-      return task.started === false ? NOT_STARTED : task.state;
+      // A newer server's "needs_you" is open work too; Needs you is its own group.
+      return task.started === false ? NOT_STARTED : "in_progress";
     case "requestedBy":
       return task.requested_by ?? "";
   }
@@ -63,7 +60,6 @@ function filterLabel(task: GlobalTask, key: FilterKey): string {
       return task.agent ?? "Unassigned";
     case "state":
       if (task.state === "done") return task.canceled ? "Canceled" : "Done";
-      if (task.stuck) return "Stuck";
       return task.started === false ? "Not started" : "In progress";
     case "requestedBy":
       return task.requested_by ?? "Unknown";
@@ -123,18 +119,21 @@ function localToday(): string {
 
 /** Whether an unfinished task's target date has passed. */
 export function isOverdue(task: GlobalTask, today: string = localToday()): boolean {
-  return task.state === "in_progress" && !!task.target_date && task.target_date < today;
+  return task.state !== "done" && !!task.target_date && task.target_date < today;
 }
 
 /**
- * Within a group: what waits on you first, then Urgent, High, Medium, Low and none (a
- * stuck task sorts within its level), then the nearest target date, then the oldest.
+ * Within a group: what waits on you first, then Urgent, High, Medium, Low and none, then
+ * the nearest target date, then the oldest.
  */
-export function compareTasks(a: GlobalTask, b: GlobalTask): number {
-  if (a.needs_you !== b.needs_you) return a.needs_you ? -1 : 1;
+export function compareTasks(
+  a: GlobalTask,
+  b: GlobalTask,
+  waitsOnYou: (task: GlobalTask) => boolean = (task) => task.needs_you,
+): number {
+  if (waitsOnYou(a) !== waitsOnYou(b)) return waitsOnYou(a) ? -1 : 1;
   const byPriority = priorityRank(a.priority) - priorityRank(b.priority);
   if (byPriority !== 0) return byPriority;
-  if (a.stuck !== b.stuck) return a.stuck ? -1 : 1;
   const aDate = a.target_date ?? "9999-12-31";
   const bDate = b.target_date ?? "9999-12-31";
   if (aDate !== bDate) return aDate < bDate ? -1 : 1;
@@ -142,29 +141,83 @@ export function compareTasks(a: GlobalTask, b: GlobalTask): number {
 }
 
 export interface TaskGroups {
+  /** The recovery ask each stalled task is answered through, by `recoveryKey`. */
+  recoveries: ReadonlyMap<string, RecoveryAsk>;
   needsYou: GlobalTask[];
   active: { key: string; title: string; tasks: GlobalTask[] }[];
   done: GlobalTask[];
 }
 
+function refMatches(ref: RecoveryTaskRef, task: GlobalTask): boolean {
+  return typeof ref === "string"
+    ? ref === task.id
+    : ref.ticket_id === task.id && ref.project_id === task.project_id;
+}
+
+/** A task's key in `TaskGroups.recoveries`: ticket ids are unique only within a board. */
+export function recoveryKey(task: Pick<GlobalTask, "project_id" | "id">): string {
+  return `${task.project_id}\u0000${task.id}`;
+}
+
 /**
- * Needs you always comes first, whatever the grouping; then in-progress tasks grouped by
- * state, project or agent; done tasks fold away at the bottom, most recent first.
+ * The recovery ask each open task's stall is answered through. A stall needs the requester,
+ * so its task is a Needs you row like any other; answering acts on every task the ask covers.
  */
-export function groupTasks(tasks: GlobalTask[], groupBy: GroupBy): TaskGroups {
-  const needsYou = tasks.filter((task) => task.needs_you).sort(compareTasks);
-  const rest = tasks.filter((task) => !task.needs_you);
+export function recoveryAsksByTask(
+  tasks: GlobalTask[],
+  asks: readonly RecoveryAsk[],
+): Map<string, RecoveryAsk> {
+  const byTask = new Map<string, RecoveryAsk>();
+  const byId = new Map(asks.map((ask) => [ask.id, ask]));
+  const oldestFirst = [...asks].sort((a, b) => a.raised_at - b.raised_at);
+  for (const task of tasks) {
+    if (task.state === "done") continue;
+    // The ask the task names is its own; otherwise the oldest ask that lists it.
+    const named = task.ask?.recovery_id ? byId.get(task.ask.recovery_id) : undefined;
+    const ask =
+      named ??
+      oldestFirst.find((candidate) => candidate.ticket_ids.some((ref) => refMatches(ref, task)));
+    if (ask) byTask.set(recoveryKey(task), ask);
+  }
+  return byTask;
+}
+
+/** Whether a task is listed under Needs you: asked of the viewer, or stalled. */
+function inNeedsYou(task: GlobalTask, recoveries: ReadonlyMap<string, RecoveryAsk>): boolean {
+  return task.needs_you || recoveries.has(recoveryKey(task));
+}
+
+/** How many rows the Needs you group lists. */
+export function needsYouItemCount(tasks: GlobalTask[], asks: readonly RecoveryAsk[] = []): number {
+  const recoveries = recoveryAsksByTask(tasks, asks);
+  return tasks.filter((task) => inNeedsYou(task, recoveries)).length;
+}
+
+/**
+ * Needs you always comes first, whatever the grouping: what's asked of you, stalls included.
+ * Then in-progress tasks grouped by state, project or agent; done tasks fold away at the
+ * bottom, most recent first.
+ */
+export function groupTasks(
+  tasks: GlobalTask[],
+  groupBy: GroupBy,
+  recoveryAsks: readonly RecoveryAsk[] = [],
+): TaskGroups {
+  const recoveries = recoveryAsksByTask(tasks, recoveryAsks);
+  const waitsOnYou = (task: GlobalTask) => inNeedsYou(task, recoveries);
+  const needsYou = tasks.filter(waitsOnYou).sort((a, b) => compareTasks(a, b, waitsOnYou));
+  const rest = tasks.filter((task) => !inNeedsYou(task, recoveries));
   const done = tasks.filter(inDoneSection).sort((a, b) => b.updated_at - a.updated_at);
-  const inProgress = rest.filter((task) => task.state !== "done").sort(compareTasks);
+  const inProgress = rest
+    .filter((task) => task.state !== "done")
+    .sort((a, b) => compareTasks(a, b));
   if (groupBy === "state") {
-    // A flagged task reads as Stuck wherever it shows, so it isn't listed as not started.
-    const stuck = inProgress.filter((task) => task.stuck);
-    const started = inProgress.filter((task) => !task.stuck && task.started !== false);
-    const notStarted = inProgress.filter((task) => !task.stuck && task.started === false);
+    const started = inProgress.filter((task) => task.started !== false);
+    const notStarted = inProgress.filter((task) => task.started === false);
     return {
+      recoveries,
       needsYou,
       active: [
-        ...(stuck.length ? [{ key: STUCK, title: "Stuck", tasks: stuck }] : []),
         ...(started.length ? [{ key: "in-progress", title: "In progress", tasks: started }] : []),
         ...(notStarted.length
           ? [{ key: NOT_STARTED_GROUP, title: "Not started", tasks: notStarted }]
@@ -187,6 +240,7 @@ export function groupTasks(tasks: GlobalTask[], groupBy: GroupBy): TaskGroups {
     byKey.set(key, group);
   }
   return {
+    recoveries,
     needsYou,
     // Agent tasks, with no project, come after the projects.
     active: [...byKey.values()].sort(
