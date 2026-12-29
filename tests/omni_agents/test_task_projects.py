@@ -1,0 +1,105 @@
+"""Unit tests for scaling a task up into a project, one way only."""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from omnigent.errors import OmnigentError
+from omnigent.omni_agents.guidance import OMNI_GUIDANCE, SCALE_UP_TOOL_NAME
+from omnigent.omni_agents.task_projects import (
+    LABEL_SET_REFUSED,
+    SCALE_DOWN_REFUSED,
+    SCALE_UP_LINE,
+    TASK_PROJECT_CONFIG_KEY,
+    TASK_PROJECT_LABEL,
+    check_label_change,
+    check_label_edit,
+    linked_task,
+    scale_up_view,
+)
+from omnigent.omni_agents.tools import OmniTaskTools
+
+LINK = {"key": TASK_PROJECT_LABEL, "value": "p1"}
+
+
+def _project(config: dict[str, Any], project_id: str = "p1") -> Any:
+    return SimpleNamespace(id=project_id, name="Offsite", user_id="ann", config=config)
+
+
+class _Factory:
+    def __init__(self, *projects: Any) -> None:
+        self._projects = {project.id: project for project in projects}
+
+    def project(self, project_id: str, *, refresh_gate: bool = True) -> Any:
+        return self._projects.get(project_id)
+
+
+def test_removing_or_changing_the_link_is_refused() -> None:
+    with pytest.raises(OmnigentError, match="stays one"):
+        check_label_change([LINK], [], {TASK_PROJECT_LABEL})
+    with pytest.raises(OmnigentError) as raised:
+        check_label_change([LINK], [{"key": TASK_PROJECT_LABEL, "value": "p2"}], set())
+    assert raised.value.message == SCALE_DOWN_REFUSED
+
+
+def test_other_edits_to_a_linked_task_go_through() -> None:
+    check_label_change([LINK], [{"key": "priority", "value": "High"}], {"waiting"})
+    check_label_change([LINK], [dict(LINK)], set())
+    # Only a link checked to name this task back may replace one, and none may go.
+    check_label_change([LINK], [{"key": TASK_PROJECT_LABEL, "value": "p2"}], set(), checked=True)
+    with pytest.raises(OmnigentError, match="stays one"):
+        check_label_change([LINK], [], {TASK_PROJECT_LABEL}, checked=True)
+    # A task that isn't a project has nothing to protect.
+    check_label_change([], [], {TASK_PROJECT_LABEL})
+
+
+def test_the_link_is_set_only_to_the_project_that_names_the_task() -> None:
+    linked = _project({TASK_PROJECT_CONFIG_KEY: {"board": "omni", "ticket_id": "t1"}})
+    factory: Any = _Factory(linked)
+    assert check_label_edit(factory, "omni", "t1", [LINK]) is True
+    for board, ticket_id, value in (
+        ("omni", "t2", "p1"),
+        ("other", "t1", "p1"),
+        ("omni", "t1", "nope"),
+    ):
+        with pytest.raises(OmnigentError) as raised:
+            check_label_edit(
+                factory, board, ticket_id, [{"key": TASK_PROJECT_LABEL, "value": value}]
+            )
+        assert raised.value.message == LABEL_SET_REFUSED
+    # An edit without the label reads nothing.
+    check_label_edit(_Factory(), "omni", "t1", [{"key": "priority", "value": "Low"}])  # type: ignore[arg-type]
+
+
+def test_linked_task_reads_only_a_complete_link() -> None:
+    assert linked_task(_project({TASK_PROJECT_CONFIG_KEY: {"board": "b", "ticket_id": "t"}})) == (
+        "b",
+        "t",
+    )
+    assert linked_task(_project({})) is None
+    assert linked_task(_project({TASK_PROJECT_CONFIG_KEY: {"board": "b"}})) is None
+    assert linked_task(_project({TASK_PROJECT_CONFIG_KEY: "b/t"})) is None
+
+
+def test_only_a_new_project_is_announced() -> None:
+    project = _project({})
+    assert scale_up_view(project, True)["announcement"] == SCALE_UP_LINE
+    assert scale_up_view(project, False)["announcement"] is None
+
+
+def test_guidance_scales_up_without_asking_and_leaves_sharing_to_the_person() -> None:
+    text = OMNI_GUIDANCE.format(name="Omni")
+    section = text.split("### A task that grows", 1)[1].split("###", 1)[0]
+    assert f"`{SCALE_UP_TOOL_NAME}` without asking" in section
+    assert "`announcement`" in section
+    assert "stays one until it's done or dropped" in section
+    assert "only the person shares" in section and "suggest sharing it once" in section
+
+
+def test_the_tool_is_served() -> None:
+    tools = OmniTaskTools(SimpleNamespace())  # type: ignore[arg-type]
+    names = [tool["name"] for tool in tools.tools()]
+    assert SCALE_UP_TOOL_NAME in names

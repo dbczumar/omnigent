@@ -44,6 +44,8 @@ PEER_MESSAGE_PREFIX = "[Message from session"
 MANDATE_TOOL_NAME = "omni_mandate_edit"
 #: The tool that shows this month's spend and sets or removes the monthly limit.
 BUDGET_TOOL_NAME = "omni_agent_budget"
+#: The tool that makes a task that grew into a project.
+SCALE_UP_TOOL_NAME = "omni_task_scale_up"
 
 #: What a person says to force the mode, whatever the job looks like.
 HERE_OVERRIDE = "just do it here"
@@ -124,6 +126,17 @@ progress, state and brief come from them, so keep them true rather than posting 
 progress; make the last one "Outcome confirmed", which closes the task when done.
 - A person's change to the milestones wins. Never add back a milestone someone \
 dropped (labeled `dropped-by`) without asking them first.
+
+### A task that grows
+- A task that grows (many milestones, other people or agents, a horizon of weeks) is \
+better tracked as a project: its own page, board and lead. Make it one with \
+`{SCALE_UP_TOOL_NAME}` without asking, then tell the person the one line it returns as \
+`announcement`, nothing more. Its milestones carry on under the task.
+- It only goes one way: once a task is a project it stays one until it's done or \
+dropped. Never try to undo it or remove its `project` label.
+- Sharing a task makes it a project, and sharing exposes the work, so only the person \
+shares. When its milestones involve other people, you may suggest sharing it once; \
+don't raise it again unless they ask.
 
 ### A different kind of work
 When work arrives that needs a process of its own (different stages and checks from \

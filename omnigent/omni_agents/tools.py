@@ -49,6 +49,7 @@ from omnigent.omni_agents.guidance import (
     AGENT_LIST_TOOL_NAME,
     BUDGET_TOOL_NAME,
     MANDATE_TOOL_NAME,
+    SCALE_UP_TOOL_NAME,
     SESSION_MESSAGE_TOOL_NAME,
     TASK_TOOL_NAME,
 )
@@ -253,6 +254,31 @@ _BUDGET_SCHEMA = {
     "inputSchema": BudgetRequest.model_json_schema(),
 }
 
+
+class TaskScaleUp(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    task_id: str = Field(
+        min_length=1,
+        max_length=64,
+        description="The id of the task on this agent's board, as its ticket has it.",
+    )
+
+
+_SCALE_UP_SCHEMA = {
+    "name": SCALE_UP_TOOL_NAME,
+    "description": (
+        "Make a task on this agent's board that has grown into a project: its own page, "
+        "board and lead, owned by this agent's owner, with the task's outcome as its "
+        "mandate. The task keeps its milestones and links to the project. One way only, "
+        "and calling it again returns the same project. Returns project_id, project_name "
+        "and `announcement`: the one line to tell the person, or null when the task "
+        "already was a project. Needs Manager access; only works in an Omni Agent's "
+        "sessions."
+    ),
+    "inputSchema": TaskScaleUp.model_json_schema(),
+}
+
 #: Pages of the creator's shares read when copying its Managers.
 _MANAGER_PAGES = 10
 _SHARE_PAGE = 100
@@ -372,6 +398,7 @@ class OmniTaskTools:
             _BUDGET_SCHEMA,
             _SHARE_REVIEW_SCHEMA,
             _LIST_SCHEMA,
+            _SCALE_UP_SCHEMA,
         ]
 
     def _agent_service(self) -> OmniAgentService:
@@ -405,6 +432,8 @@ class OmniTaskTools:
             return await self._budget(conversation, arguments, actor, request)
         if name == SHARE_REVIEW_TOOL_NAME:
             return await to_thread_joined(self._share_reviewed, conversation, arguments)
+        if name == SCALE_UP_TOOL_NAME:
+            return await self._scale_up(conversation, arguments, actor, request)
         if name != TASK_TOOL_NAME:
             return _error(f"Unknown Omni tool {name!r}")
         try:
@@ -527,6 +556,33 @@ class OmniTaskTools:
 
         announce_projects_changed(creator.user_id)
         return {"result": {"output": json.dumps(receipt)}, "isError": False}
+
+    async def _scale_up(
+        self,
+        conversation: Conversation,
+        arguments: dict[str, Any],
+        actor: dict[str, str] | None,
+        request: Request | None,
+    ) -> dict[str, Any]:
+        from omnigent.omni_agents.task_projects import scale_up, scale_up_view
+
+        try:
+            spec = TaskScaleUp.model_validate(arguments)
+        except ValidationError as exc:
+            return _error(f"Invalid arguments: {exc.errors(include_url=False)}")
+        owner = getattr(request.state, "factory_credential_owner", None) if request else None
+        try:
+            caller = await to_thread_joined(self._board_tools._caller, conversation, actor, owner)
+            if agent_block(caller.project.config) is None:
+                return _error(f"{SCALE_UP_TOOL_NAME} only works in an Omni Agent's sessions")
+            project, made = await to_thread_joined(scale_up, self._factory, caller, spec.task_id)
+        except OmnigentError as exc:
+            return _error(exc.message)
+        if made:
+            from omnigent.server.routes.sessions import announce_projects_changed
+
+            announce_projects_changed(project.user_id)
+        return {"result": {"output": json.dumps(scale_up_view(project, made))}, "isError": False}
 
     async def _budget(
         self,

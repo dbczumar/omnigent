@@ -26,6 +26,7 @@ import {
 import { useNavigate } from "@/lib/routing";
 import { cn } from "@/lib/utils";
 import { useViewerId } from "@/hooks/useViewerId";
+import { projectHomePath } from "@/projectHome/projectHomeNavigation";
 import { AnswerInPlace } from "@/pages/globalTasks/AnswerInPlace";
 import { compareTasks } from "@/pages/globalTasks/taskGrouping";
 import { personName } from "@/projectHome/factoryTicketLabels";
@@ -474,6 +475,7 @@ function TaskItem({
             requested by {requester}
           </span>
         )}
+        {task.task_project && <ProjectLink task={task} project={task.task_project} />}
         {target && <span className="text-muted-foreground">{target}</span>}
         {cost != null && (
           <span
@@ -488,6 +490,33 @@ function TaskItem({
         )}
       </div>
     </div>
+  );
+}
+
+/** A task realized through a project links to its page; the nav calls it a project. */
+function ProjectLink({
+  task,
+  project,
+}: {
+  task: GlobalTask;
+  project: { id: string; name: string };
+}) {
+  const navigate = useNavigate();
+  return (
+    <button
+      type="button"
+      data-testid={`agent-task-project-${task.id}`}
+      aria-label={`Open project ${project.name}`}
+      className="font-medium text-brand-accent hover:underline"
+      onClick={(event) => {
+        // The row opens the task; this opens its project instead.
+        event.stopPropagation();
+        navigate(projectHomePath(project.name, project.id));
+      }}
+      onKeyDown={(event) => event.stopPropagation()}
+    >
+      ▦ Project · Open →
+    </button>
   );
 }
 
