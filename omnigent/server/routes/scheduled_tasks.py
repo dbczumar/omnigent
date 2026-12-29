@@ -512,7 +512,8 @@ class UpdateScheduledTaskRequest(BaseModel):
             raise ValueError("agent_id cannot be null")
         if self.prompt is not None and reserves_event_trigger_header(self.prompt):
             raise ValueError(_RESERVED_PROMPT_MSG)
-        if "omni_agent_id" in self.model_fields_set:
+        # A null echoes a non-agent task's GET; unfiling goes through ``project_id``.
+        if "omni_agent_id" in self.model_fields_set and self.omni_agent_id is not None:
             if "project_id" in self.model_fields_set and self.project_id != self.omni_agent_id:
                 raise ValueError(_AGENT_WITH_PROJECT_MSG)
             self.project_id = self.omni_agent_id
@@ -1359,12 +1360,14 @@ def create_scheduled_tasks_router(
                 omni_agent_automations.require_agent_manager(
                     factory, project, _project_owner(owner), action
                 )
-                await asyncio.to_thread(
-                    omni_agent_automations.ensure_agent_active,
-                    factory,
-                    project.id,
-                    project.user_id,
-                )
+                if project.user_id == _project_owner(owner):
+                    # Only the owner activates; a shared agent is active already.
+                    await asyncio.to_thread(
+                        omni_agent_automations.ensure_agent_active,
+                        factory,
+                        project.id,
+                        project.user_id,
+                    )
             elif (
                 project is not None
                 and _project_owner(owner) is not None
@@ -1444,8 +1447,14 @@ def create_scheduled_tasks_router(
         """Add ``agent_outcome`` and ``agent_ticket`` to an agent automation's run rows."""
         factory = getattr(request.app.state, "factory", None)
 
+        viewer = _project_owner(_owner(request))
+
         def fill() -> None:
             agent_project = _read_task_agent(request, task)
+            if agent_project is not None and (
+                omni_agent_automations.agent_level(factory, agent_project, viewer) is None
+            ):
+                agent_project = None
             for run, row in zip(runs, rows, strict=True):
                 if agent_project is None:
                     row.update({"agent_outcome": None, "agent_ticket": None})
@@ -2354,12 +2363,17 @@ def create_scheduled_tasks_router(
                 f"This automation can't be cloned: {exc.errors()[0]['msg']}",
                 code=ErrorCode.INVALID_INPUT,
             ) from exc
-        if create.project_id is not None and (
-            project_store is None
-            or await asyncio.to_thread(
-                project_store.get, create.project_id, user_id=_project_owner(owner)
+        clone_agent = await asyncio.to_thread(_read_task_agent, request, task)
+        if (
+            create.project_id is not None
+            and (clone_agent is None or clone_agent.id != create.project_id)
+            and (
+                project_store is None
+                or await asyncio.to_thread(
+                    project_store.get, create.project_id, user_id=_project_owner(owner)
+                )
+                is None
             )
-            is None
         ):
             # A run files nothing into a deleted project, so the copy starts unfiled.
             create = create.model_copy(update={"project_id": None})

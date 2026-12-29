@@ -11,11 +11,14 @@ import pytest
 
 from omnigent.entities import MessageData, NewConversationItem, ScheduledTask, ScheduledTaskRun
 from omnigent.omni_agents.automations import (
+    has_outcome_line,
     parse_outcome,
     resolve_run_outcome,
     run_outcome_fields,
     source_label,
+    task_agent_fields,
 )
+from omnigent.server.routes.scheduled_tasks import UpdateScheduledTaskRequest
 from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConversationStore
 from omnigent.stores.project_store.sqlalchemy_store import SqlAlchemyProjectStore
 from tests.server.test_factory_beta import ALICE, beta_app
@@ -211,3 +214,24 @@ def test_run_without_a_reply_has_no_outcome_fields(
         "agent_outcome": None,
         "agent_ticket": None,
     }
+
+
+def test_reply_without_marker_is_not_final() -> None:
+    assert not has_outcome_line("Looking into it now.")
+    assert has_outcome_line("Done.\nOUTCOME: Answered the question")
+    assert has_outcome_line("TASK: Fix the alert")
+
+
+def test_update_ignores_a_null_agent_id() -> None:
+    body = UpdateScheduledTaskRequest(omni_agent_id=None, name="x")
+    assert "project_id" not in body.model_fields_set
+    body = UpdateScheduledTaskRequest(omni_agent_id="agent-1")
+    assert body.project_id == "agent-1"
+
+
+def test_viewer_without_access_sees_no_agent(factory_app: Any, agent_project: Any) -> None:
+    factory = factory_app.state.factory
+    hidden = task_agent_fields(factory, agent_project, "someone-else")
+    assert hidden == {"omni_agent_id": None, "omni_agent": None}
+    shown = task_agent_fields(factory, agent_project, ALICE)
+    assert shown["omni_agent"]["can_manage"] is True

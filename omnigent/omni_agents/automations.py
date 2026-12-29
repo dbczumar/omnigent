@@ -15,6 +15,7 @@ continued session can hold one per run and no schema change is needed.
 from __future__ import annotations
 
 import contextvars
+import importlib.util
 import logging
 import re
 import threading
@@ -90,15 +91,12 @@ def read_agent_project(
 
     Agents are Factory projects, so nothing is read unless Factory is on for *owner*.
     A shared agent's project belongs to its owner, not to whoever aims an
-    automation at it, so the read isn't owner-scoped.
+    automation at it, so the read isn't owner-scoped. A failed read raises, so the
+    Manager check that depends on it fails closed.
     """
     if project_id is None or factory is None or not factory.enabled_for(owner):
         return None
-    try:
-        project = factory.project(project_id, refresh_gate=False)
-    except Exception:
-        _logger.exception("omni agent: could not read project %s", project_id)
-        return None
+    project = factory.project(project_id, refresh_gate=False)
     return project if agent_block(project) is not None else None
 
 
@@ -153,12 +151,10 @@ def ensure_agent_active(
 
     Uses the activation module when this build has it; otherwise the project is used as is.
     """
-    if factory is None:
+    if factory is None or importlib.util.find_spec("omnigent.omni_agents.activation") is None:
         return
-    try:
-        from omnigent.omni_agents import activation
-    except ImportError:
-        return
+    from omnigent.omni_agents import activation
+
     activation.ensure_agent_active(factory, agent_project_id, owner_user_id)
 
 
@@ -218,6 +214,13 @@ def parse_outcome(text: str | None) -> AgentOutcome:
             return AgentOutcome(line=_quick_line(quick.group("text")))
     first = next((line.strip() for line in lines if line.strip()), "")
     return AgentOutcome(line=_quick_line(first or "Finished"))
+
+
+def has_outcome_line(text: str | None) -> bool:
+    """Whether *text* carries the ``OUTCOME:`` or ``TASK:`` line the brief asks for."""
+    return any(
+        _TASK_LINE.match(line) or _OUTCOME_LINE.match(line) for line in (text or "").splitlines()
+    )
 
 
 def _quick_line(text: str) -> str:
@@ -297,7 +300,8 @@ def resolve_run_outcome(
     try:
         deadline = time.monotonic() + wait_s
         reply = _final_reply(conversation_store, conversation_id)
-        while reply is None and time.monotonic() < deadline:
+        # A reply without the outcome line may be an intermediate message.
+        while not has_outcome_line(reply) and time.monotonic() < deadline:
             time.sleep(_TRANSCRIPT_POLL_S)
             reply = _final_reply(conversation_store, conversation_id)
         outcome = parse_outcome(reply)
@@ -334,7 +338,11 @@ def run_finished_hook(
         if task is None or task.project_id is None or run.conversation_id is None:
             return
         factory = factory_getter()
-        project = read_agent_project(factory, task.project_id, owner=task.user_id)
+        try:
+            project = read_agent_project(factory, task.project_id, owner=task.user_id)
+        except Exception:
+            _logger.exception("omni agent: could not read project %s", task.project_id)
+            return
         if project is None:
             return
         context = contextvars.copy_context()
@@ -396,7 +404,11 @@ def task_agent_fields(
     :param agent_project: The agent the task targets, from :func:`read_agent_project`.
     """
     block = agent_block(agent_project)
-    if agent_project is None or block is None:
+    if (
+        agent_project is None
+        or block is None
+        or agent_level(factory, agent_project, viewer) is None
+    ):
         return {"omni_agent_id": None, "omni_agent": None}
     return {
         "omni_agent_id": agent_project.id,
