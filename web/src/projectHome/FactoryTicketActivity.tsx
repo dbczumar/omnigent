@@ -42,6 +42,7 @@ import {
 import { rolesBySession, useFactoryIdentities } from "./FactoryTicketRoles";
 import {
   askingComments,
+  agentScanNote,
   eventBody,
   eventSummary,
   eventTag,
@@ -601,16 +602,20 @@ function ActivityEntry({
   since?: number;
   children?: ReactNode;
 }) {
-  const rawBody = eventBody(event);
-  // A question reads as a sentence to the person it's for, not as an @address to them.
-  const body =
-    rawBody !== null && (ask || event.kind === "ask")
-      ? questionForViewer(rawBody, viewerId)
-      : rawBody;
-  const tag = eventTag(event);
-  const actor = useEntryActor(event, roles, viewerId);
   // The agent's own icon already says an agent acted.
   const boardAgent = useContext(ActivityAgentActorContext);
+  const rawBody = eventBody(event);
+  // A question reads as a sentence to the person it's for, not as an @address to them.
+  // An agent's board never shows the scanner's role names or its board wording.
+  const scanNote = boardAgent ? agentScanNote(event, boardAgent.name) : null;
+  const body =
+    scanNote !== null
+      ? scanNote
+      : rawBody !== null && (ask || event.kind === "ask")
+        ? questionForViewer(rawBody, viewerId)
+        : rawBody;
+  const tag = eventTag(event);
+  const actor = useEntryActor(event, roles, viewerId);
   const agentBadge = event.session_id && !boardAgent;
   const onBehalfOf =
     event.session_id && event.user_id ? personLabel(event.user_id, viewerId) : null;

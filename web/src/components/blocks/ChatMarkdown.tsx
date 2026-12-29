@@ -47,9 +47,10 @@ import {
   WORKSPACE_IMAGE_ATTR,
 } from "@/components/ai-elements/streamdown-security";
 import { WorkspaceMarkdownImage } from "./WorkspaceMarkdownImage";
-import { FactoryTicketLink, useFactoryTicketLinks } from "./FactoryTicketLink";
+import { AgentTaskLink, FactoryTicketLink, useFactoryTicketLinks } from "./FactoryTicketLink";
 import {
   remarkFactoryTicketReferences,
+  boardTicketFromHref,
   ticketReferenceFromHref,
 } from "@/lib/factoryTicketReferences";
 import { ConversationScopeContext } from "@/components/chat/conversationScope";
@@ -1136,8 +1137,20 @@ export function MarkdownLink(props: WithHastNode<React.ComponentPropsWithoutRef<
 }
 
 function MarkdownLinkContent(props: WithHastNode<React.ComponentPropsWithoutRef<"a">>) {
+  const ticketScope = useFactoryTicketLinks();
   const ticketReference = ticketReferenceFromHref(props.href);
   if (ticketReference) return <FactoryTicketLink reference={ticketReference} />;
+  const boardTicket = boardTicketFromHref(props.href);
+  if (boardTicket && ticketScope?.agentSessionId && boardTicket.projectId === ticketScope.projectId)
+    return (
+      <AgentTaskLink
+        conversationId={ticketScope.agentSessionId}
+        projectId={ticketScope.projectId}
+        ticket={{ ticketId: boardTicket.ticketId }}
+      >
+        {props.children}
+      </AgentTaskLink>
+    );
   const personName = trustedPersonMentionName(props);
   if (personName !== null) {
     const node = props.node as { properties?: Record<string, unknown> } | undefined;

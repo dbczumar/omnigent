@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { TicketEvent } from "@/lib/factoryApi";
 import {
+  agentScanNote,
   askingComments,
   eventSummary,
   groupTicketEvents,
@@ -210,5 +211,41 @@ describe("eventSummary", () => {
     expect(eventSummary(event(2, "updated", { changes: { parent: null } }))).toBe(
       "removed it from its parent",
     );
+  });
+});
+
+describe("agentScanNote", () => {
+  const scanEvent = (text: string) =>
+    ({
+      id: "e1",
+      position: 1,
+      kind: "execution",
+      user_id: null,
+      session_id: null,
+      payload: { text, system_actor: "board-stall-scanner" },
+      created_at: 1,
+    }) as TicketEvent;
+
+  it.each([
+    [
+      '"Ship" has stalled for 45 minutes. Assignee: Lead;',
+      "No progress for 45 min. Omni is checking on it.",
+    ],
+    [
+      '"Ship" has stalled for 90 minutes. Assignee: Lead;',
+      "No progress for 1h. Omni is checking on it.",
+    ],
+    [
+      'Urgent "Ship" has stalled for 150 minutes. Assignee: Lead;',
+      "No progress for 2h. Omni is checking on it.",
+    ],
+    ['T-3 "Ship" is due.', "Omni is checking on it."],
+  ])("words %s in the agent's terms", (text, note) => {
+    expect(agentScanNote(scanEvent(text), "Omni")).toBe(note);
+  });
+
+  it("leaves other entries alone", () => {
+    const ordinary = { ...scanEvent("Done."), payload: { text: "Done." } } as TicketEvent;
+    expect(agentScanNote(ordinary, "Omni")).toBeNull();
   });
 });
