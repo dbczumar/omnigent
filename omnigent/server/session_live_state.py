@@ -54,6 +54,7 @@ from omnigent.db.workspace_cache import WorkspaceScopedCache
 from omnigent.runtime import pending_elicitations
 from omnigent.stores.conversation_store import (
     SCHEDULED_TASK_ACTIVITY_LABEL_KEY,
+    SCHEDULED_TASK_INITIAL_RUN_LABEL_KEY,
     SCHEDULED_TASK_RUN_LABEL_KEY,
 )
 
@@ -152,6 +153,8 @@ def configure(
     _last_blocked_on.clear()
     _handoffs.clear()
     _last_liveness_stamp.clear()
+    with _output_noted_lock:
+        _output_noted_at.clear()
     with _child_activity_lock:
         _active_child_parents.clear()
         _active_child_counts.clear()
@@ -333,6 +336,37 @@ def persist_live_status(session_id: str, status: str) -> None:
     submit("live_status", _store.set_session_live_status, session_id, status, on_failure=_evict)
 
 
+def clear_turn_source(session_id: str, ended_at: float) -> None:
+    """
+    Clear a turn-source mark written before a turn ended at *ended_at*.
+
+    A mark written after the end belongs to the next turn and stays. See
+    :mod:`omnigent.turn_source`.
+
+    :param session_id: Session/conversation identifier.
+    :param ended_at: ``time.time()`` when the turn-end edge was published.
+    """
+    from omnigent.turn_source import (
+        TURN_PERSON_STARTED_LABEL_KEY,
+        TURN_SOURCE_OTHER,
+        marked_at,
+    )
+
+    store = _store
+    if store is None:
+        return
+
+    def _clear() -> None:
+        current = store.get_labels(session_id, (TURN_PERSON_STARTED_LABEL_KEY,)).get(
+            TURN_PERSON_STARTED_LABEL_KEY
+        )
+        stamp = marked_at(current)
+        if stamp is not None and stamp <= ended_at:
+            store.set_labels(session_id, {TURN_PERSON_STARTED_LABEL_KEY: TURN_SOURCE_OTHER})
+
+    submit("turn_source", _clear)
+
+
 def note_live_status_stored_elsewhere(session_id: str, status: str) -> None:
     """
     Record a status another instance stored, so this one's next different edge is written.
@@ -510,6 +544,60 @@ def _agent_worked_on_run(conversation_id: str, run_id: str) -> bool:
         SCHEDULED_TASK_RUN_LABEL_KEY not in conversation.labels
         or conversation.labels.get(SCHEDULED_TASK_ACTIVITY_LABEL_KEY) == run_id
     )
+
+
+# Streamed output is never persisted, so a long first thinking block would look
+# silent to another replica. Noting it at most this often per session keeps the
+# delta hot path to a dict lookup.
+_OUTPUT_NOTE_INTERVAL_S = 30.0
+_OUTPUT_NOTE_CACHE_SIZE = 4096
+# custom-lint: disable-next=workspace-scoped-cache -- keyed by session id, a dedupe hint only
+_output_noted_at: LRUCache[str, float] = LRUCache(maxsize=_OUTPUT_NOTE_CACHE_SIZE)
+_output_noted_lock = threading.Lock()
+
+
+def note_scheduled_run_output(session_id: str) -> None:
+    """Record that a session streamed output, so its scheduled run is seen as started.
+
+    Called on every delta. Only the first call in a window reaches the writer, and
+    the writer latches the activity label only when the session belongs to a run
+    that hasn't latched yet.
+
+    :param session_id: The session that streamed a delta.
+    """
+    if _store is None:
+        return
+    now = time.monotonic()
+    with _output_noted_lock:
+        last = _output_noted_at.get(session_id)
+        if last is not None and now - last < _OUTPUT_NOTE_INTERVAL_S:
+            return
+        _output_noted_at[session_id] = now
+    submit("scheduled_run_output", _latch_scheduled_run_activity, session_id)
+
+
+def _latch_scheduled_run_activity(session_id: str) -> None:
+    """Latch the session's current scheduled run as active, if it isn't already."""
+    store = _store
+    if store is None:
+        return
+    conversation = store.get_conversation(
+        session_id,
+        label_keys=(
+            SCHEDULED_TASK_INITIAL_RUN_LABEL_KEY,
+            SCHEDULED_TASK_RUN_LABEL_KEY,
+            SCHEDULED_TASK_ACTIVITY_LABEL_KEY,
+        ),
+    )
+    if conversation is None:
+        return
+    # Matches the store's latch: the session-creating run, independent of continuations.
+    run_id = conversation.labels.get(
+        SCHEDULED_TASK_INITIAL_RUN_LABEL_KEY
+    ) or conversation.labels.get(SCHEDULED_TASK_RUN_LABEL_KEY)
+    if not run_id or conversation.labels.get(SCHEDULED_TASK_ACTIVITY_LABEL_KEY) == run_id:
+        return
+    store.set_labels(session_id, {SCHEDULED_TASK_ACTIVITY_LABEL_KEY: run_id})
 
 
 def persist_pending_count(conversation_id: str, count: int) -> None:

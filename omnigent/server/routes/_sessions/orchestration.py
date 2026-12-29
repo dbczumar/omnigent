@@ -293,6 +293,7 @@ from omnigent.server.routes._sessions.common import (  # noqa: F401
     _TERMINAL_RESPONSE_EVENT_TYPES,
     _TURN_ACTOR_LABEL,
     _TURN_LEVEL_CAP_LABEL,
+    _TURN_PERSON_STARTED_LABEL,
     _deferred_elicitation_clear_tasks,
     _intentional_runner_stop_locks,
     _intentional_stop_sessions,
@@ -10877,6 +10878,101 @@ def _runner_reject_detail(response: httpx.Response) -> str:
     return f"{code}: {detail}" if code else detail
 
 
+# A non-person input whose turn never reported its end stops blocking the mark after this.
+_TURN_SOURCE_PENDING_TTL_S = 15 * 60
+
+
+async def _record_turn_source(
+    conversation_store: ConversationStore,
+    conv: Conversation,
+    *,
+    user_authored: bool,
+    factory: FactoryRuntime | None,
+) -> None:
+    """Mark whether a person's own message started the turn in their chat with an agent.
+
+    A person's message that starts a turn there marks it as theirs; one sent mid-turn
+    leaves the mark as it is. Any other input marks the session pending, written before
+    it is forwarded. Until that input's turn ends, a person's message can't claim the
+    turn, even before the runner reports it running. Turn ends clear both marks (see
+    :func:`session_live_state.clear_turn_source`). Sessions that are never marked get
+    no label.
+    """
+    from omnigent.turn_source import (
+        pending_mark,
+        pending_since,
+        person_mark,
+        person_started,
+    )
+
+    # Read fresh: the row the caller holds may carry only some labels.
+    current = (
+        await asyncio.to_thread(
+            conversation_store.get_labels, conv.id, (_TURN_PERSON_STARTED_LABEL,)
+        )
+    ).get(_TURN_PERSON_STARTED_LABEL)
+    now = time.time()
+    if not user_authored:
+        if current is None and not (
+            factory is not None
+            and await asyncio.to_thread(_is_person_agent_chat, factory, conversation_store, conv)
+        ):
+            return
+        await asyncio.to_thread(
+            conversation_store.set_labels, conv.id, {_TURN_PERSON_STARTED_LABEL: pending_mark(now)}
+        )
+        return
+    mid_turn = (
+        _session_status_cache.get(conv.id, conv.live_status) in _MID_TURN_STATUSES
+        or conv.live_status in _MID_TURN_STATUSES
+    )
+    pending = pending_since(current)
+    if (
+        mid_turn
+        or person_started(current)
+        or (pending is not None and now - pending < _TURN_SOURCE_PENDING_TTL_S)
+    ):
+        return
+    if factory is None or not await asyncio.to_thread(
+        _is_person_agent_chat, factory, conversation_store, conv
+    ):
+        return
+    await asyncio.to_thread(
+        conversation_store.set_labels, conv.id, {_TURN_PERSON_STARTED_LABEL: person_mark(now)}
+    )
+
+
+def _is_person_agent_chat(
+    factory: FactoryRuntime, conversation_store: ConversationStore, conv: Conversation
+) -> bool:
+    """Whether *conv* is a person's own top-level chat with Omni or an agent they made."""
+    from omnigent.omni_agents.scope import agent_project_id, is_team_session
+    from omnigent.server.scheduled.harness_settings import (
+        REVIEW_SELECTION_LABEL_KEYS,
+        started_by_an_agent,
+    )
+    from omnigent.stores.conversation_store import PROJECT_IDENTITY_LABEL_KEY
+
+    try:
+        labels = conversation_store.get_labels(
+            conv.id, (*REVIEW_SELECTION_LABEL_KEYS, PROJECT_IDENTITY_LABEL_KEY)
+        )
+        row = replace(conv, labels={**(conv.labels or {}), **labels})
+        # Label-only exits first: every forward to every session asks this.
+        if (
+            row.project_id is None
+            or row.labels.get(PROJECT_IDENTITY_LABEL_KEY)
+            or started_by_an_agent(row)
+        ):
+            return False
+        return agent_project_id(factory, row) is not None and not is_team_session(factory, row)
+    except Exception:
+        logging.getLogger(__name__).warning(
+            "Couldn't tell whether %s is an agent chat", conv.id, exc_info=True
+        )
+        return False
+
+
 async def _record_turn_actor(
     conversation_store: ConversationStore,
     conv: Conversation,
@@ -11096,6 +11192,9 @@ async def _forward_event_to_runner(
         caller_user_id = RESERVED_USER_LOCAL
     if caller_user_id is not None:
         runner_body["caller_user_id"] = caller_user_id
+    await _record_turn_source(
+        conversation_store, conv, user_authored=user_authored, factory=factory
+    )
     # Queued person inputs can still change the fallback label before acceptance;
     # verified opener proof takes precedence over it while the previous turn runs.
     await _record_turn_actor(
@@ -12353,6 +12452,9 @@ async def _dispatch_session_event_to_runner_impl(
             # Native initialization or model routing may outlast the run shown by the UI.
             await require_current_workflow_run(
                 conversation_store, session_id, body.workflow_run_id
+            )
+            await _record_turn_source(
+                conversation_store, conv, user_authored=user_authored, factory=factory
             )
             # A non-person input changes the actor only when no turn is live.
             # Recheck Factory live before adding its per-input label write.
@@ -13924,6 +14026,9 @@ async def _relay_runner_stream_once(
 
                     # Plain deltas need no item conversion after observation. An
                     # attached item can still introduce a tool boundary.
+                    if evt_type in _RELAY_DELTA_TYPES:
+                        # A scheduled run's watch counts streamed thinking as output.
+                        session_live_state.note_scheduled_run_output(session_id)
                     if evt_type in _RELAY_DELTA_TYPES and "item" not in event:
                         session_stream.publish(session_id, event)
                         continue
@@ -15247,6 +15352,7 @@ def configure_subagent_block_notifier(
         loop=loop,
     )
 
+    from omnigent.server.activity_measures import observe_prompt
     from omnigent.server.child_questions import child_question_observer
 
     observe_question = child_question_observer()
@@ -15255,6 +15361,7 @@ def configure_subagent_block_notifier(
         observe_question(conversation_id, event)
         notifier.observe(conversation_id, event)
         session_triggers.observe_elicitation(conversation_id, event)
+        observe_prompt(conversation_id, event)
 
     previous_observer = _pending_elicitations.set_elicitation_observer(_observe)
 

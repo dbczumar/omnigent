@@ -4,6 +4,9 @@ import re
 from collections.abc import Sequence
 from pathlib import Path
 
+#: Chat notice code: a running Claude got only a preview of an instructions update.
+INSTRUCTIONS_PREVIEW_ONLY_CODE = "instructions_update_preview_only"
+
 #: Runner hello capability: the runner saves project-instruction updates for its sessions.
 CAP_PROJECT_INSTRUCTION_REFRESH = "project_instruction_refresh"
 
@@ -33,6 +36,14 @@ PROJECT_INSTRUCTIONS_SESSION_START_NOTICE = (
 PROJECT_INSTRUCTIONS_CHANGED_SECTIONS_NOTICE = (
     "Omnigent: this session's guidance changed after it launched. Each section below "
     "replaces the section with the same heading that Omnigent supplied earlier "
+    + _PRESERVED_CONTEXT_NOTICE
+    + "A replaced section keeps its place and rank. Follow them from now on. "
+    + _SAVED_OUTPUT_PREVIEW_SUFFIX
+)
+PROJECT_INSTRUCTIONS_SESSION_START_CHANGED_NOTICE = (
+    "Omnigent: this session's project instructions changed after it launched. Each section "
+    "below replaces the section with the same heading in the guidance Omnigent supplied at "
+    "launch "
     + _PRESERVED_CONTEXT_NOTICE
     + "A replaced section keeps its place and rank. Follow them from now on. "
     + _SAVED_OUTPUT_PREVIEW_SUFFIX
@@ -76,7 +87,11 @@ def _binding_first(sections: list[str]) -> list[str]:
     return binding + [s for s in sections if s not in binding]
 
 
-def _changed_sections(text: str, earlier: Sequence[str | None]) -> str | None:
+def _changed_sections(
+    text: str,
+    earlier: Sequence[str | None],
+    notice: str = PROJECT_INSTRUCTIONS_CHANGED_SECTIONS_NOTICE,
+) -> str | None:
     """The sections of *text* that some *earlier* text lacks, or ``None`` when they can't be
     matched by heading: text before the first heading, a heading used twice, or a change
     that no section shows."""
@@ -102,7 +117,7 @@ def _changed_sections(text: str, earlier: Sequence[str | None]) -> str | None:
     if removed:
         gone = ", ".join(f'"{heading}"' for heading in removed)
         body += f"\n\nThese sections Omnigent supplied earlier no longer apply: {gone}."
-    return PROJECT_INSTRUCTIONS_CHANGED_SECTIONS_NOTICE + body.lstrip("\n")
+    return notice + body.lstrip("\n")
 
 
 def compose_project_instructions_update(
@@ -124,12 +139,50 @@ def compose_project_instructions_update(
     return PROJECT_INSTRUCTIONS_UPDATED_NOTICE + "\n\n".join(_binding_first(_sections(text)))
 
 
+def compose_session_start_update(text: str | None, *, launched: tuple[str | None] | None) -> str:
+    """What a SessionStart (after /clear, compaction or resume) adds to the launch prompt.
+
+    The launch prompt keeps its text, so only what changed since launch is added
+    once the whole text would be over :data:`INLINE_UPDATE_BUDGET_CHARS`.
+
+    :param launched: ``(text,)`` with the text the process launched with, or ``None``
+        when it isn't known.
+    :returns: The update, or ``""`` when the text is the one it launched with.
+    """
+    if launched is not None and text == launched[0]:
+        return ""
+    if not text:
+        return PROJECT_INSTRUCTIONS_REMOVED_NOTICE
+    whole = PROJECT_INSTRUCTIONS_SESSION_START_NOTICE + text
+    if len(whole) <= INLINE_UPDATE_BUDGET_CHARS:
+        return whole
+    changed = (
+        _changed_sections(text, launched, PROJECT_INSTRUCTIONS_SESSION_START_CHANGED_NOTICE)
+        if launched is not None
+        else None
+    )
+    if changed is not None:
+        return changed
+    return PROJECT_INSTRUCTIONS_SESSION_START_NOTICE + "\n\n".join(_binding_first(_sections(text)))
+
+
+def update_fits_inline(update: str) -> bool:
+    """Whether Claude Code shows the model all of *update* rather than a saved-file preview."""
+    return len(update) <= INLINE_UPDATE_BUDGET_CHARS
+
+
 def deliver_claude_instructions_update(
-    bridge_dir: Path, text: str | None, *, earlier: Sequence[str | None] | None = None
-) -> None:
+    bridge_dir: Path,
+    text: str | None,
+    *,
+    earlier: Sequence[str | None] | None = None,
+    launched: tuple[str | None] | None = None,
+) -> bool:
     """Reconcile hidden prompt guidance and retain the current version for SessionStart.
 
     :param earlier: As for :func:`compose_project_instructions_update`.
+    :param launched: As for :func:`compose_session_start_update`.
+    :returns: Whether the prompt update fits inline, so the model sees all of it.
     """
     from omnigent.harnesses.claude_native.bridge import (
         write_instructions_update,
@@ -138,10 +191,8 @@ def deliver_claude_instructions_update(
 
     update = compose_project_instructions_update(text, earlier=earlier)
     write_instructions_update(bridge_dir, update)
-    startup = (
-        PROJECT_INSTRUCTIONS_SESSION_START_NOTICE + text
-        if text
-        else PROJECT_INSTRUCTIONS_REMOVED_NOTICE
-    )
     # A failure here propagates, so delivery stays pending and the next turn retries.
-    write_startup_instructions_update(bridge_dir, startup)
+    write_startup_instructions_update(
+        bridge_dir, compose_session_start_update(text, launched=launched)
+    )
+    return update_fits_inline(update)

@@ -4,6 +4,7 @@
 import type { ComponentType } from "react";
 import {
   GitHubIcon,
+  GmailIcon,
   GoogleCalendarIcon,
   JiraIcon,
   LinearIcon,
@@ -17,7 +18,7 @@ import {
 } from "@/lib/savedWorkflowRun";
 
 export type TriggerSource =
-  "jira" | "slack" | "github" | "linear" | "pagerduty" | "google_calendar";
+  "jira" | "slack" | "github" | "linear" | "pagerduty" | "google_calendar" | "gmail";
 
 /** Where the manager starts each worker: next to itself, or in a new sandbox. */
 export type WorkerPlacement = "same_host" | "managed";
@@ -543,6 +544,53 @@ export const TRIGGER_TEMPLATES: Record<TriggerSource, TriggerTemplate> = {
     itemPlural: "events",
     toolsExample: "a Google Calendar MCP server",
   },
+  gmail: {
+    source: "gmail",
+    icon: GmailIcon,
+    iconClassName: "text-red-600 dark:text-red-400",
+    title: "Gmail emails",
+    description: "Watch your mailbox for new email and start a session for each.",
+    name: "Gmail emails",
+    // A draft reply holds the link, so it reaches no one until the owner sends it.
+    events: [
+      {
+        id: "received",
+        label: "Email received",
+        authorAction: "email you",
+        linkBackDefault: false,
+      },
+    ],
+    scopeLabel: "label",
+    scopePlaceholder: "INBOX, Customers",
+    defaultScope: "INBOX",
+    scopeWord: "in",
+    scopeOperators: ["in"],
+    fields: [
+      {
+        id: "from",
+        label: "From",
+        operators: ["contains", "not_contains"],
+        placeholder: "ana@example.com or example.com",
+      },
+      {
+        id: "to",
+        label: "To",
+        operators: ["contains", "not_contains"],
+        placeholder: "support@example.com",
+      },
+      {
+        id: "subject",
+        label: "Subject",
+        operators: ["contains", "not_contains"],
+        placeholder: "invoice",
+      },
+      { id: "topic", label: "Email", operators: ["about"], placeholder: "a customer request" },
+    ],
+    instructionsPlaceholder: "Read the email, look up what it asks about and draft a reply.",
+    linkBackLabel: "Save the session link as a draft reply",
+    itemPlural: "emails",
+    toolsExample: "a Gmail MCP server",
+  },
 };
 
 /** The fields a new trigger starts with: the default event, nothing else filled. */
@@ -1017,6 +1065,7 @@ const SERVICE_NAMES: Record<TriggerSource, string> = {
   linear: "Linear",
   pagerduty: "PagerDuty",
   google_calendar: "Google Calendar",
+  gmail: "Gmail",
 };
 
 /** The service a template watches, e.g. "Jira". */
@@ -1067,6 +1116,37 @@ export function isTriggerPrompt(prompt: string): boolean {
 export function triggerPromptSource(prompt: string): TriggerSource | null {
   const body = stripTriggerHeader(prompt);
   return TRIGGER_SOURCES.find((source) => body.startsWith(triggerPromptOpening(source))) ?? null;
+}
+
+/**
+ * What a template watch covers, e.g. `PagerDuty · Incident triggered · services containing “Omnigent”`,
+ * or null when the prompt has no readable header. Lists show it where a generic
+ * "runs when new items match" would hide which service the watch reads.
+ */
+export function triggerWatchSummary(prompt: string): string | null {
+  const config = decodeTriggerPrompt(prompt);
+  if (config === null) return null;
+  const parts = [
+    triggerServiceName(config.source),
+    triggerEvent(config.source, config.event).label,
+    triggerScopeSummary(config),
+  ];
+  return parts.filter((part) => part !== "").join(" · ");
+}
+
+function triggerScopeSummary(config: TriggerConfig): string {
+  const label = triggerScope(config.source, config.event).label;
+  const names = triggerScopeEntries(config.source, config);
+  if (names.length === 0) return "";
+  // Labels with a space, e.g. "group DM with", don't take a plural "s".
+  const plural = label.includes(" ") ? label : `${label}s`;
+  if (config.scopeOperator === "contains") {
+    return `${plural} containing “${config.scope.trim()}”`;
+  }
+  // Older configs omit the operator; several names then meant "in".
+  const operator = config.scopeOperator ?? (names.length > 1 ? "in" : "is");
+  const quoted = names.map((name) => `“${name}”`).join(", ");
+  return operator === "in" || names.length > 1 ? `${plural} ${quoted}` : `${label} ${quoted}`;
 }
 
 /** Whether a trigger prompt sends every match to one task session. */
@@ -1694,6 +1774,31 @@ function describeGoogleCalendarFilter(fields: TriggerFields): string {
   return phrases.length === 0 ? "" : `that ${joinAnd(phrases)}`;
 }
 
+/** The Gmail condition rows as a clause, e.g. `that have "invoice" in the subject`; "" with none. */
+function describeGmailFilter(fields: TriggerFields): string {
+  const phrases = fields.conditions.map((c) => {
+    const value = `"${c.value.trim()}"`;
+    const not = c.operator === "not_contains";
+    if (c.field === "from")
+      return `${not ? "aren't" : "are"} from an address or name containing ${value}`;
+    if (c.field === "to")
+      return `${not ? "aren't" : "are"} addressed to an address or name containing ${value}`;
+    if (c.field === "topic") return `are about ${c.value.trim()}`;
+    return `${not ? "don't have" : "have"} ${value} in the subject`;
+  });
+  return phrases.length === 0 ? "" : `that ${joinAnd(phrases)}`;
+}
+
+/** A label as both the prompt and its search show it: quotes and braces would break the query. */
+function gmailLabelName(label: string): string {
+  return label.replace(/["{}]/g, "").trim();
+}
+
+/** The Gmail search operator for one label, e.g. `in:inbox` or `label:"Customers"`. */
+function gmailLabelQuery(label: string): string {
+  return label.toLowerCase() === "inbox" ? "in:inbox" : `label:"${label}"`;
+}
+
 /** Calendar entries that aren't meetings, whichever event the trigger fires on. */
 const GOOGLE_CALENDAR_NOT_MEETINGS =
   "cancelled events and working location, focus time, out of office and birthday entries";
@@ -2041,6 +2146,38 @@ function sourceText(source: TriggerSource, fields: TriggerFields, shared: boolea
         `${list} that changed since that time, for example events.list with calendarId set to ${calendarId}, updatedMin set to that time in RFC 3339, singleEvents false, so a recurring event counts once, and showDeleted false. If that tool can't filter by update time, use another of your Google tools that can pass updatedMin to that API method; only when none can, list the events that start between that time and 90 days from now instead. ${GOOGLE_CALENDAR_FIELDS} The service can't filter by creation time, so keep only the events whose created time is since that time: an older event that was only edited doesn't count. An invite is such an event organized by someone other than you, the account your Google Calendar tools use; ${GOOGLE_CALENDAR_NOT_MEETINGS} don't count.${only}`,
       createdAt: "created",
       title: '"Google Calendar <event ID>"',
+    };
+  }
+  if (source === "gmail") {
+    const named = scopeList(fields.scope)
+      .map(gmailLabelName)
+      .filter((l) => l !== "");
+    const labels = named.length > 0 ? named : ["INBOX"];
+    const where = joinAnd(
+      labels.map((l) => (l.toLowerCase() === "inbox" ? "your inbox" : `label "${l}"`)),
+    );
+    const labelQuery =
+      labels.length === 1
+        ? gmailLabelQuery(labels[0])
+        : `{${labels.map(gmailLabelQuery).join(" ")}}`;
+    const filter = describeGmailFilter(fields);
+    return {
+      watch: () => `Watch: new Gmail emails in ${where}${filter !== "" ? ` ${filter}` : ""}`,
+      search: () =>
+        `Use your Gmail tools to search for the messages in ${where} received since that time, for example users.messages.list with q set to "${labelQuery} after:<that time in Unix seconds>". A search by time can include older messages, so keep only the ones whose internalDate is since that time. Messages you sent, drafts, spam and trash don't count; you are the account your Gmail tools use. Ask only for each message's ID, thread ID, headers and labels, never its body.` +
+        (filter !== ""
+          ? ` Only emails ${filter} count. Check the conditions against each message's From, To, Cc and Subject headers yourself, ignoring case.`
+          : " Every email counts."),
+      readOrder: `The tool lists newest first: follow nextPageToken until you have read every page, then work through the results oldest first by their internalDate. If you can't read every page, ${startNone} in this run and keep the previous check time.`,
+      createdAt: "received",
+      item: "email",
+      fence: "gmail-message",
+      title: '"Gmail <message ID>"',
+      details:
+        "the email's message ID, thread ID, sender, recipients, date and subject, never its body,",
+      linkBack: (link) =>
+        `For each email ${handled}, create a draft reply in its thread with the text "${link}", and never send it.`,
+      opening: "newly received email",
     };
   }
   const query = compileGithubQuery(fields);

@@ -82,6 +82,34 @@ async def test_a_trigger_template_saves_what_its_form_would(
     assert "/c/CONVERSATION_ID" in body
 
 
+async def test_a_gmail_trigger_template_watches_the_inbox_without_reading_bodies(
+    auth_client: httpx.AsyncClient,  # noqa: F811
+    db_uri: str,
+) -> None:
+    _make_user(db_uri)
+    template = {
+        "source": "gmail",
+        "event": "received",
+        "scope": "INBOX",
+        "scope_operator": "in",
+        "conditions": [{"field": "from", "operator": "contains", "value": "billing@example.com"}],
+        "instructions": "Check the invoice and draft a reply.",
+    }
+    resp = await auth_client.post(
+        "/v1/scheduled-tasks",
+        json=_trigger_body(template, name="Billing email"),
+        headers=_headers(),
+    )
+    assert resp.status_code == 200, resp.text
+    config, body = _saved_config(resp.json()["prompt"])
+    # Link-back would draft a reply in the owner's mailbox, so it starts off.
+    assert (config["source"], config["event"], config["linkBack"]) == ("gmail", "received", False)
+    assert body.startswith("This automation watches Gmail and starts one Omnigent session")
+    assert 'q set to "in:inbox after:<that time in Unix seconds>"' in body
+    assert "never its body" in body
+    assert 'title "Gmail <message ID>"' in body
+
+
 async def test_a_trigger_template_keeps_a_chosen_link_back_and_worker_settings(
     auth_client: httpx.AsyncClient,  # noqa: F811
     db_uri: str,

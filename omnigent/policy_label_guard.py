@@ -12,6 +12,7 @@ from omnigent.chrome_browser_desktop_binding import (
 )
 from omnigent.errors import ErrorCode, OmnigentError
 from omnigent.session_level_cap import reject_level_cap_labels
+from omnigent.turn_source import TURN_PERSON_STARTED_LABEL_KEY
 
 
 def reject_policy_label_writes(keys: Iterable[str]) -> None:
@@ -28,7 +29,12 @@ def reject_policy_label_writes(keys: Iterable[str]) -> None:
             code=ErrorCode.INVALID_INPUT,
         )
     for key in sorted(present):
-        if server_owned_label(key) or key.casefold() in PROJECT_IDENTITY_LABEL_KEYS:
+        if (
+            server_owned_label(key)
+            or key.casefold() in PROJECT_IDENTITY_LABEL_KEYS
+            # It lets a person's automation requests skip review, so only the server sets it.
+            or key.casefold() == TURN_PERSON_STARTED_LABEL_KEY
+        ):
             raise OmnigentError(
                 f"label {key!r} is server-internal and cannot be set or cleared",
                 code=ErrorCode.INVALID_INPUT,
