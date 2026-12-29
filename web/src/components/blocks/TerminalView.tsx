@@ -990,10 +990,11 @@ export function TerminalView({
   // disposes the dead session and attaches a fresh one — tmux
   // re-renders the full screen on attach, so nothing visible is lost.
   useEffect(() => {
+    // Every re-dial, by whatever path, starts from a fresh verdict.
+    if (state.kind !== "closed") setHandshakeRefused(false);
     if (state.kind === "connected") {
       connectedAtRef.current = Date.now();
       unopenedClosesRef.current = 0;
-      setHandshakeRefused(false);
       setReconnectPending(false);
       return;
     }
@@ -1031,7 +1032,11 @@ export function TerminalView({
     ) {
       reconnectAttemptsRef.current = 0;
     }
-    unopenedClosesRef.current = connectedAtRef.current === null ? unopenedClosesRef.current + 1 : 0;
+    // The socket knows whether it opened; React may never have committed "connected"
+    // for an accept the server closed straight away.
+    const neverOpened =
+      state.opened === undefined ? connectedAtRef.current === null : !state.opened;
+    unopenedClosesRef.current = neverOpened ? unopenedClosesRef.current + 1 : 0;
     connectedAtRef.current = null;
     if (reconnectAttemptsRef.current >= RECONNECT_BACKOFF_MS.length) {
       setReconnectPending(false);
@@ -1067,6 +1072,8 @@ export function TerminalView({
           if (!res.ok || probe.signal.aborted || redialed) return;
           redialed = true;
           window.clearTimeout(timer);
+          // A later re-dial needs its own run of refusals before this shows again.
+          unopenedClosesRef.current = 0;
           setReconnectPending(false);
           setHandshakeRefused(true);
         },
@@ -1189,7 +1196,7 @@ function StatusOverlay({
           {startingShell ? "Starting shell…" : "Connecting…"}
         </span>
       )}
-      {state.kind === "closed" && reconnectPending && (
+      {state.kind === "closed" && reconnectPending && !handshakeRefused && (
         // An automatic re-dial is scheduled — show recovery, not the
         // dead-end message, so a transient drop never reads as fatal.
         <span data-testid="terminal-reconnecting" className="flex items-center gap-2">

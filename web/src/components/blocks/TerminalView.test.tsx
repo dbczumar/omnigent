@@ -2185,9 +2185,16 @@ describe("automatic reconnect", () => {
   });
 
   /** Close the newest dial before it opens, ``count`` times, each after its backoff. */
-  async function closeUnopened(count: number): Promise<void> {
+  async function closeUnopened(count: number, opened = false): Promise<void> {
     for (let attempt = 0; attempt < count; attempt += 1) {
-      closeNewest(1006);
+      act(() => {
+        terminalSessionMock.instances.at(-1)!.onState({
+          kind: "closed",
+          reason: "code 1006",
+          code: 1006,
+          opened,
+        });
+      });
       // oxlint-disable-next-line no-await-in-loop
       await act(async () => {});
       if (attempt < count - 1) {
@@ -2223,6 +2230,49 @@ describe("automatic reconnect", () => {
       await act(async () => {});
       expect(terminalSessionMock.instances).toHaveLength(dials + 1);
       expect(screen.queryByTestId("terminal-connection-refused")).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("doesn't call a socket the server accepted and then closed refused", async () => {
+    // The page may never render "connected" for an accept closed straight away.
+    const serverUp = vi.fn(async (_input: RequestInfo | URL) => Response.json({ data: [] }));
+    vi.stubGlobal("fetch", serverUp);
+    try {
+      await renderAndAttach();
+      await closeUnopened(REFUSED_HANDSHAKE_LIMIT, true);
+      await act(async () => {});
+      expect(serverUp).not.toHaveBeenCalled();
+      expect(screen.getByTestId("terminal-reconnecting")).toBeInTheDocument();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("drops the refused message once something else re-dials the terminal", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_input: RequestInfo | URL) => Response.json({ data: [] })),
+    );
+    try {
+      const props = { sessionId: "conv_abc", terminalId: "terminal_bash_s1" };
+      const { rerender } = render(<TerminalView {...props} resumeGeneration={0} />);
+      await act(async () => {});
+      await closeUnopened(REFUSED_HANDSHAKE_LIMIT);
+      for (let hop = 0; hop < 5; hop += 1) {
+        // oxlint-disable-next-line no-await-in-loop
+        await act(async () => {});
+      }
+      expect(screen.getByTestId("terminal-connection-refused")).toBeInTheDocument();
+
+      // A resumed sandbox re-dials; its terminal is gone this time.
+      rerender(<TerminalView {...props} resumeGeneration={1} />);
+      await act(async () => {});
+      closeNewest(4404);
+      await act(async () => {});
+      expect(screen.queryByTestId("terminal-connection-refused")).toBeNull();
+      expect(screen.getByText("Bridge closed: code 4404")).toBeInTheDocument();
     } finally {
       vi.unstubAllGlobals();
     }
