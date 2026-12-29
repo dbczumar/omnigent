@@ -73,3 +73,23 @@ export function usePhoneLane(projectId: string, laneIds: readonly string[]) {
   };
   return [lane, pick] as const;
 }
+
+/** How a project page shows its work: the lanes, or the shared task list. */
+export type BoardLayout = "board" | "list";
+
+/** The layout last picked on *projectId*'s page; the board until one is. */
+export function useBoardLayout(projectId: string) {
+  const key = storageKey("layout", projectId);
+  const [picked, setPicked] = useState(() => ({
+    key,
+    layout: readJson<unknown>(key, null) === "list" ? ("list" as const) : ("board" as const),
+  }));
+  // Another project's page reads its own choice.
+  const layout: BoardLayout =
+    picked.key === key ? picked.layout : readJson<unknown>(key, null) === "list" ? "list" : "board";
+  const pick = (next: BoardLayout) => {
+    setPicked({ key, layout: next });
+    writeJson(key, next);
+  };
+  return [layout, pick] as const;
+}

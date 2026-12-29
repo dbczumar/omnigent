@@ -82,6 +82,7 @@ from tests._helpers.mock_llm import mock_llm_answers, mock_llm_url
 from tests._helpers.native_session import create_native_session
 from tests._helpers.operator_agents import operator_agent_store, post_operator_session
 from tests._helpers.session import bind_session_runner, bundle_files, post_session_bundle
+from tests._helpers.sidebar_baseline import WHOLE_SIDEBAR_INIT_SCRIPT
 from tests._helpers.workspace_geometry import (
     workspace_bar_needs_collapse as workspace_bar_needs_collapse,
 )
@@ -2399,24 +2400,13 @@ def _workspace_panel_test_baseline(request: pytest.FixtureRequest) -> None:
     page.add_init_script("window.localStorage.setItem('omnigent:default-workspace-panel', 'open')")
 
 
-# The fork's shipped sidebar hides New session and Workflows under More and starts the
-# Sessions list collapsed. Like the web unit tests (web/src/test/sidebarNavDefaults.ts),
-# UI tests start from the whole sidebar as a stored choice, set only when absent so a
-# test's own collapse or hide survives its reloads.
-_WHOLE_SIDEBAR_INIT_SCRIPT = """
-for (const key of ['omnigent:sidebar-hidden-nav-items', 'omnigent:collapsed-sidebar-sections']) {
-  if (window.localStorage.getItem(key) === null) window.localStorage.setItem(key, '[]');
-}
-"""
-
-
 def _fork_landing_init_scripts(node: pytest.Item) -> list[str]:
     """The baseline storage scripts *node* gets, minus the ones its markers opt out of."""
     scripts = []
     if node.get_closest_marker("first_visit_product_default") is None:
         scripts.append("window.localStorage.setItem('omnigent:first-visit-done', '1')")
     if node.get_closest_marker("sidebar_product_default") is None:
-        scripts.append(_WHOLE_SIDEBAR_INIT_SCRIPT)
+        scripts.append(WHOLE_SIDEBAR_INIT_SCRIPT)
     return scripts
 
 
