@@ -636,6 +636,7 @@ function FactoryTicketPanelBody({
                   ticketId={ticketId}
                   priority={ticket.priority}
                   canEdit={canEdit}
+                  manager={canManageShares(permissionLevel ?? (canEdit ? LEVEL_EDIT : LEVEL_READ))}
                   active={!activityPaused}
                   write={priorityWrite}
                 />

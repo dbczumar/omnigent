@@ -77,13 +77,14 @@ from omnigent.factory.ticket_store import EVENT_PAGE_MAX, TICKET_PAGE_MAX
 from omnigent.factory.work_rules import project_work_rules
 from omnigent.inner._subprocess_lifecycle import to_thread_joined
 from omnigent.omni_agents import agent_block
-from omnigent.omni_agents.scope import filter_result as filter_scoped_result
 from omnigent.omni_agents.scope import (
-    front_lead_scope,
+    agent_project_id,
+    front_lead_scope_in,
     worker_create_fields,
     worker_refusal,
-    worker_scope,
+    worker_scope_in,
 )
+from omnigent.omni_agents.scope import filter_result as filter_scoped_result
 from omnigent.omni_agents.scope import refusal as scope_refusal
 from omnigent.planes.api import (
     SessionPromptAnswer,
@@ -1424,7 +1425,15 @@ class FactoryTools:
             return _error(exc.message)
         assert parsed is not None
         try:
-            scope = await to_thread_joined(front_lead_scope, self._factory, conversation)
+            # One project read serves both scope checks: every Factory tool call pays it.
+            agent_project = (
+                await to_thread_joined(agent_project_id, self._factory, conversation)
+                if self._factory.authenticated
+                else None
+            )
+            scope = await to_thread_joined(
+                front_lead_scope_in, self._factory, conversation, agent_project
+            )
             if scope is not None:
                 refused = await to_thread_joined(
                     scope_refusal, self._factory, scope, name, parsed.model_dump()
@@ -1432,7 +1441,9 @@ class FactoryTools:
                 if refused is not None:
                     return _error(refused)
             else:
-                worker = await to_thread_joined(worker_scope, self._factory, conversation)
+                worker = await to_thread_joined(
+                    worker_scope_in, self._factory, conversation, agent_project
+                )
                 if worker is not None:
                     refused = await to_thread_joined(
                         worker_refusal,

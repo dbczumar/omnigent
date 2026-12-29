@@ -766,19 +766,24 @@ describe("MessageResponse table fullscreen", () => {
 
 /** The chat code block rules of index.css, compiled by Tailwind with the phone variant they use. */
 function compiledCodeBlockCss(): Promise<Root> {
-  return compiledCss((node) => node.type === "rule" && node.selector.startsWith(".chat-code-"));
+  return compiledCss(
+    (node) => node.type === "rule" && node.selector.startsWith(".chat-code-"),
+    `${TAILWIND_THEME}\n@tailwind utilities;`,
+  );
 }
 
 /** These utility classes, then index.css's table card rule: unlayered in the app, so it wins there too. */
 function compiledTableCss(classes: string[]): Promise<Root> {
-  const theme =
-    "@theme { --spacing: 4px; --radius-lg: 8px; --radius-md: 6px; --color-border: gray; --color-sidebar: silver; --color-background: white; }";
   return compiledCss(
     (node) => node.type === "rule" && node.selector === '[data-streamdown="table-wrapper"]',
-    `${theme}\n@tailwind utilities;`,
+    `${TAILWIND_THEME}\n@tailwind utilities;`,
     classes,
   );
 }
+
+/** The app's theme values; index.css's `@apply` of spacing and colour utilities needs them to compile. */
+const TAILWIND_THEME =
+  "@theme { --spacing: 4px; --radius-lg: 8px; --radius-md: 6px; --color-border: gray; --color-sidebar: silver; --color-background: white; }";
 
 async function compiledCss(
   pick: (node: ChildNode) => boolean,
@@ -873,8 +878,9 @@ describe("MessageResponse code-block copy", () => {
     });
 
     expect(styles("phone", short!)).toEqual({ frame: "0", number: "none", indent: "0" });
-    // Everything else keeps Streamdown's frame and numbers, and the wrapped hang-indent.
-    const unchanged = { frame: undefined, number: undefined, indent: "-2.5rem" };
+    // Everything else keeps Streamdown's frame and numbers; the table layout of the numbers
+    // keeps wrapped lines aligned, so no hang-indent is needed.
+    const unchanged = { frame: undefined, number: "table-cell", indent: undefined };
     expect(styles("desktop", short!)).toEqual(unchanged);
     expect(styles("phone", long!)).toEqual(unchanged);
     expect(styles("desktop", long!)).toEqual(unchanged);

@@ -16,6 +16,7 @@ import {
   isTextEntry,
 } from "@/lib/hotkeys";
 import { isImeCompositionKeyEvent } from "@/lib/ime";
+import { requestUrgentNoticePermission } from "@/lib/urgentNotices";
 import { cn } from "@/lib/utils";
 import type { TicketEditWrite } from "./FactoryTicketLabelControls";
 
@@ -74,19 +75,25 @@ export function TicketPriorityIcon({
   );
 }
 
+/** An Editor may only raise a ticket to Urgent; changing it to anything else is a Manager's call. */
+const URGENT_LEVEL: Priority = 1;
+
 export function TicketPriorityPicker({
   ticketId,
   priority,
   canEdit,
+  manager,
   active,
   write,
 }: {
   ticketId: string;
   priority: Ticket["priority"];
   canEdit: boolean;
+  manager: boolean;
   active: boolean;
   write: TicketEditWrite;
 }) {
+  const pickable = (next: Priority) => manager || next === URGENT_LEVEL;
   const [open, setOpen] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);
   const editable = canEdit && isTicketPriority(priority);
@@ -140,11 +147,19 @@ export function TicketPriorityPicker({
       {TICKET_PRIORITY_NAMES[priority]}
     </>
   );
-  if (!canEdit) return <Badge variant="outline">{chip}</Badge>;
+  if (!canEdit) {
+    return (
+      <Badge variant="outline" data-testid="ticket-priority">
+        {chip}
+      </Badge>
+    );
+  }
   function choose(next: Priority) {
-    if (!editable || !active || write.isPending) return;
+    if (!editable || !active || write.isPending || !pickable(next)) return;
     setOpen(false);
-    if (next !== priority) write.mutate({ priority: next });
+    if (next === priority) return;
+    if (next === URGENT_LEVEL) requestUrgentNoticePermission();
+    write.mutate({ priority: next });
   }
   return (
     <span className="flex min-w-0 flex-col items-start gap-1">
@@ -187,7 +202,12 @@ export function TicketPriorityPicker({
           }}
         >
           {TICKET_PRIORITY_NAMES.map((name, value) => (
-            <SelectItem key={name} value={String(value)} aria-keyshortcuts={String(value)}>
+            <SelectItem
+              key={name}
+              value={String(value)}
+              aria-keyshortcuts={String(value)}
+              disabled={!pickable(value as Priority)}
+            >
               <TicketPriorityIcon priority={value} />
               {name}
             </SelectItem>

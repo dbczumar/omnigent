@@ -32,7 +32,7 @@ from omnigent.omni_agents.project_leads import (
     ProjectLeadTools,
 )
 from omnigent.runner.identity import ORCHESTRATION_SOURCE_HEADER
-from omnigent.server.auth import LEVEL_EDIT
+from omnigent.server.auth import LEVEL_EDIT, LEVEL_READ
 from omnigent.stores.conversation_store import PROJECT_IDENTITY_LABEL_KEY
 from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConversationStore
 from omnigent.stores.project_store.sqlalchemy_store import SqlAlchemyProjectStore
@@ -84,6 +84,10 @@ async def _daves_shared_agent(client: Any, db_uri: str, board: str) -> str:
     project = SqlAlchemyProjectStore(db_uri).get(deploys, user_id=DAVE)
     assert project is not None
     SqlProjectShareProvider(db_uri).grant(project, ALICE, LEVEL_EDIT, actor=DAVE)
+    # Board readers must be readable by whoever changes them.
+    board_project = SqlAlchemyProjectStore(db_uri).get(board, user_id=ALICE)
+    assert board_project is not None
+    SqlProjectShareProvider(db_uri).grant(board_project, DAVE, LEVEL_READ, actor=ALICE)
     changed = await client.patch(
         f"/v1/projects/{deploys}/factory/settings",
         headers=daves,

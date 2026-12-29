@@ -484,9 +484,7 @@ class SqlProjectShareProvider:
             {project_id: config for _, project_id, _, config, _, _ in rows}
         )
         agent_projects = {
-            project_id
-            for _, project_id, _, config, _, _ in rows
-            if is_agent_config(config)
+            project_id for _, project_id, _, config, _, _ in rows if is_agent_config(config)
         }
         agent_sessions = [row[0] for row in rows if row[1] in agent_projects]
         session_owners = self._session_owners(agent_sessions)
@@ -665,7 +663,7 @@ class SqlProjectShareProvider:
 def _reaches_agent_session(
     project_level: int,
     user_id: str,
-    project_owner: str,
+    project_owner: str | None,
     session_owner: str | None,
     *,
     internal: bool,

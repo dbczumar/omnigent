@@ -6,6 +6,7 @@ from typing import Any
 
 import pytest
 
+from omnigent.factory.priority import PRIORITY_HIGH, PRIORITY_URGENT
 from omnigent.server.auth import LEVEL_EDIT, LEVEL_MANAGE
 from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConversationStore
 from tests._helpers.statements import recorded_statements
@@ -148,7 +149,7 @@ async def test_tasks_list_carries_each_tickets_priority(server: Any, db_uri: str
     project = await _project(client, db_uri)
     urgent = await client.post(
         f"/v1/projects/{project}/tickets",
-        json={"title": "Checkout is down", "priority": "urgent"},
+        json={"title": "Checkout is down", "priority": PRIORITY_URGENT},
         headers=AS_ALICE,
     )
     assert urgent.status_code == 200, urgent.text
@@ -174,7 +175,7 @@ async def test_a_task_nobody_has_picked_up_reads_as_not_started(server: Any, db_
     finished = await _file(client, project, "Finished", AS_ALICE)
     tickets = f"/v1/projects/{project}/tickets"
     for ticket, change in (
-        (edited, {"priority": "high"}),
+        (edited, {"priority": PRIORITY_HIGH}),
         (moved, {"stage_id": "in_progress"}),
         (finished, {"stage_id": "done"}),
     ):

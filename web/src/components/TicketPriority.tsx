@@ -1,4 +1,3 @@
-import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { SignalIcon } from "lucide-react";
 
 import {
@@ -8,23 +7,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import {
-  canEditBoard,
-  canManageShares,
-  factoryKeys,
-  type Ticket,
-  updateTicket,
-} from "@/lib/factoryApi";
-import { globalTaskKeys } from "@/lib/globalTasksApi";
-import {
-  isUrgent,
-  priorityLabel,
-  priorityLevel,
-  priorityName,
-  TICKET_PRIORITIES,
-  type TicketPriority,
-} from "@/lib/ticketPriority";
-import { requestUrgentNoticePermission } from "@/lib/urgentNotices";
+import { isUrgent, TICKET_PRIORITIES, type TicketPriority } from "@/lib/ticketPriority";
 import { cn } from "@/lib/utils";
 
 /** The red mark an Urgent task's row carries; nothing for other levels. */
@@ -98,68 +81,5 @@ export function PrioritySelect({
         ))}
       </SelectContent>
     </Select>
-  );
-}
-
-export interface TicketPriorityFieldProps {
-  projectId: string;
-  ticket: Ticket;
-  /** The viewer's level on the board; below Editor the priority only reads. */
-  level: number;
-  size?: "sm" | "default";
-}
-
-/**
- * A task's priority on its detail, saved as it's picked. An Editor may only raise a task to
- * Urgent, as the server allows; other changes are a Manager's. A refusal still shows here.
- */
-export function TicketPriorityField({
-  projectId,
-  ticket,
-  level,
-  size = "sm",
-}: TicketPriorityFieldProps) {
-  const queryClient = useQueryClient();
-  const current = priorityName(ticket.priority);
-  const manager = canManageShares(level);
-  const save = useMutation({
-    mutationFn: (priority: TicketPriority) =>
-      updateTicket(projectId, ticket.id, { priority: priorityLevel(priority) }),
-    onSuccess: async () => {
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: factoryKeys.ticket(projectId, ticket.id) }),
-        queryClient.invalidateQueries({ queryKey: factoryKeys.board(projectId) }),
-        queryClient.invalidateQueries({ queryKey: globalTaskKeys.all }),
-      ]);
-    },
-  });
-  if (!canEditBoard(level)) {
-    return (
-      <span data-testid="ticket-priority" className="flex items-center gap-1.5">
-        {priorityLabel(current)}
-        <UrgentMark priority={current} />
-      </span>
-    );
-  }
-  return (
-    <span className="flex min-w-0 flex-col gap-1">
-      <PrioritySelect
-        value={save.isPending && save.variables ? save.variables : current}
-        size={size}
-        disabled={save.isPending}
-        canPick={(next) => manager || next === "urgent"}
-        data-testid="ticket-priority"
-        onChange={(next) => {
-          if (next === current) return;
-          if (next === "urgent") requestUrgentNoticePermission();
-          save.mutate(next);
-        }}
-      />
-      {save.error && (
-        <span role="alert" className="text-xs text-destructive">
-          {save.error instanceof Error ? save.error.message : "Couldn't change the priority"}
-        </span>
-      )}
-    </span>
   );
 }

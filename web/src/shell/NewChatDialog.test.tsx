@@ -5408,9 +5408,9 @@ describe("NewChatLandingScreen", () => {
   });
 
   it.each([
-    { label: "High", effort: "high" },
-    { label: "Default", effort: undefined },
-  ])("submits the selected Codex model with $label effort", async ({ label, effort }) => {
+    { title: "High", effort: "high" },
+    { title: "Default", effort: undefined },
+  ])("submits the selected Codex model with $title effort", async ({ effort }) => {
     await serveModelCatalogsAndSessionCreate({
       "claude-native": CLAUDE_MODEL_OPTIONS_RESULT.data,
       "codex-native": CODEX_MODEL_OPTIONS_RESULT.data,
@@ -5422,12 +5422,13 @@ describe("NewChatLandingScreen", () => {
     clickAgentConfig("a2");
 
     await screen.findByTestId("new-chat-landing-agent-model-databricks-gpt-5-6");
-    const slider = screen.getByRole("slider", { name: "Effort" });
-    expect(slider).toHaveAttribute("aria-valuetext", "Default");
+    expect(screen.getByTestId("new-chat-landing-agent-effort-default")).toHaveAttribute(
+      "aria-checked",
+      "true",
+    );
     expect(screen.getByTestId("new-chat-landing-agent-effort-low")).toBeTruthy();
     expect(screen.queryByTestId("new-chat-landing-agent-effort-xhigh")).toBeNull();
-    fireEvent.keyDown(slider, { key: "End" });
-    expect(slider).toHaveAttribute("aria-valuetext", "High");
+    fireEvent.click(screen.getByTestId("new-chat-landing-agent-effort-high"));
     expect(screen.queryByRole("button", { name: "Use default" })).toBeNull();
     expect(screen.getAllByRole("menu")).toHaveLength(2);
     expect(screen.getByTestId("new-chat-landing-agent-effort-high")).toHaveAttribute(
@@ -5447,12 +5448,12 @@ describe("NewChatLandingScreen", () => {
       "aria-checked",
       "true",
     );
-    const modelEffort = screen.getByRole("slider", { name: "Effort" });
-    if (effort === undefined) fireEvent.keyDown(modelEffort, { key: "Home" });
-    expect(modelEffort).toHaveAttribute("aria-valuetext", label);
+    if (effort === undefined) {
+      fireEvent.click(screen.getByTestId("new-chat-landing-agent-effort-default"));
+    }
     expect(
       screen.getByTestId(`new-chat-landing-agent-effort-${effort ?? "default"}`),
-    ).toBeChecked();
+    ).toHaveAttribute("aria-checked", "true");
     closeMenu();
     const { body } = await submitAndReadBody();
     expect(body.reasoning_effort).toBe(effort);
@@ -5773,10 +5774,11 @@ describe("NewChatLandingScreen", () => {
     const highSidekick = screen.getByTestId("new-chat-landing-agent-fusion-sidekick-swe-2-high");
     fireEvent.click(highSidekick);
     expect(highSidekick).toHaveAttribute("aria-checked", "true");
-    const slider = screen.getByRole("slider", { name: "Effort" });
-    expect(slider).toHaveAttribute("aria-valuetext", "Medium");
-    fireEvent.keyDown(slider, { key: "End" });
-    expect(slider).toHaveAttribute("aria-valuetext", "High");
+    expect(screen.getByTestId("new-chat-landing-agent-fusion-effort-medium")).toHaveAttribute(
+      "aria-checked",
+      "true",
+    );
+    fireEvent.click(screen.getByTestId("new-chat-landing-agent-fusion-effort-high"));
     fireEvent.click(screen.getByTestId("new-chat-landing-agent-fusion-fast"));
     const { body } = await submitAndReadBody();
     expect(body.model_override).toBe("fusion-fable-high-fast-swe2high");

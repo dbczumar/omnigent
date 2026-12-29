@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 import pytest_asyncio
 
+from omnigent.factory.priority import PRIORITY_URGENT
 from omnigent.factory.runtime import SessionTurnEnd
 from omnigent.factory.ticket_store import Ticket
 from omnigent.omni_agents import budget as omni_budget
@@ -346,7 +347,7 @@ async def test_at_the_limit_the_team_pauses_and_chat_keeps_answering(agent: Any)
         )
     assert delivered == [chat]
 
-    new = await _file(agent, "Write the changelog", priority="urgent")
+    new = await _file(agent, "Write the changelog", priority=PRIORITY_URGENT)
     rows = await _tasks(agent)
     assert rows[running]["paused"] == "budget"
     assert rows[new]["paused"] == "budget"

@@ -113,13 +113,9 @@ it("changes only the side session and uses the selected model's effort ladder", 
       reasoningEffort: null,
     }),
   );
-  const maxStop = await screen.findByRole("menuitemcheckbox", { name: "Max" });
-  await waitFor(() => expect(maxStop).not.toHaveAttribute("data-disabled"));
+  await waitFor(() => expect(screen.getByRole("menuitemcheckbox", { name: "Max" })).toBeEnabled());
   expect(screen.queryByRole("menuitemcheckbox", { name: "High" })).not.toBeInTheDocument();
-  // Radix picks a stop from the pointer position. jsdom gives the rail zero width.
-  const rail = maxStop.closest<HTMLElement>(".composer-effort-slider")!;
-  vi.spyOn(rail, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 200, 32));
-  await user.pointer({ keys: "[MouseLeft]", target: maxStop, coords: { x: 190, y: 16 } });
+  await user.click(screen.getByRole("menuitemcheckbox", { name: "Max" }));
   await waitFor(() =>
     expect(sessionsApi.updateSession).toHaveBeenLastCalledWith("side", { reasoningEffort: "max" }),
   );

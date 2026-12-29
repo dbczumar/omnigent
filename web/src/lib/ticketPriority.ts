@@ -17,7 +17,13 @@ const PRIORITY_LEVELS: Record<TicketPriority, 0 | 1 | 2 | 3 | 4> = {
   medium: 3,
   low: 4,
 };
-const PRIORITY_NAMES_BY_LEVEL: readonly TicketPriority[] = ["none", "urgent", "high", "medium", "low"];
+const PRIORITY_NAMES_BY_LEVEL: readonly TicketPriority[] = [
+  "none",
+  "urgent",
+  "high",
+  "medium",
+  "low",
+];
 
 const RANKS: Record<TicketPriority, number> = { urgent: 1, high: 2, medium: 3, low: 4, none: 5 };
 

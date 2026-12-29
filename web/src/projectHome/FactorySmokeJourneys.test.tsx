@@ -760,6 +760,7 @@ function TicketView({
       ticketId={TICKET_ID}
       stages={STAGES}
       canEdit={canEdit}
+      permissionLevel={LEVEL_MANAGE}
       activityPaused={activityPaused}
       boardHref="/projects/Payments"
       expanded={false}

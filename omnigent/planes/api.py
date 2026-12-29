@@ -491,7 +491,7 @@ class TicketReceipt(BaseModel):
     stage_id: str
     labels: list[dict[str, JsonValue]]
     last_position: int
-    priority: str = "none"
+    priority: int = Field(default=0, ge=0, le=4)
 
 
 class TicketAskReceipt(BaseModel):

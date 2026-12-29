@@ -531,11 +531,11 @@
   )[data-active="true"],
 .composer-agent-menu[data-input-method="pointer"]:not([data-initial-selection="true"])
   :is(
-    [role^="menuitem"]:not(.composer-agent-select, .composer-agent-edit, .composer-effort-stop),
+    [role^="menuitem"]:not(.composer-agent-select, .composer-agent-edit),
     .composer-agent-row
   ):not([data-disabled]):hover,
 .composer-agent-menu[data-input-method="keyboard"]
-  [role^="menuitem"]:not(.composer-agent-select, .composer-agent-edit, .composer-effort-stop):focus,
+  [role^="menuitem"]:not(.composer-agent-select, .composer-agent-edit):focus,
 .composer-agent-menu[data-input-method="keyboard"] .composer-agent-row:focus-within,
 .composer-agent-menu
   [role="menuitem"][aria-haspopup="menu"][data-state="open"]:not(
@@ -589,35 +589,6 @@
 }
 .composer-agent-menu [data-model-section]:has(> [data-model-list]):has(input) {
   min-height: 6.5rem;
-}
-
-.composer-agent-menu .composer-effort-slider .composer-effort-stop {
-  display: grid;
-  width: 1.25rem;
-  height: 1.75rem;
-  min-height: 0;
-  place-items: center;
-  padding: 0;
-  background: transparent;
-  @variant max-md {
-    /* Grow the hit area equally on both sides so each dot stays aligned with the thumb. */
-    margin-inline: calc((1.25rem - 44px) / 2);
-  }
-}
-.composer-effort-stop [data-slot="dropdown-menu-checkbox-item-indicator"] {
-  display: none;
-}
-.composer-agent-menu[data-input-method="keyboard"]
-  .composer-effort-slider
-  :is(.composer-effort-stop, [role="slider"]):focus {
-  outline: 2px solid var(--foreground);
-  outline-offset: 2px;
-}
-.composer-effort-slider > span:has(> [role="slider"]) {
-  pointer-events: none;
-}
-.composer-effort-slider:has([role="slider"][data-disabled]) {
-  opacity: 0.6;
 }
 
 /* Density rules above are unlayered, so opted-in app targets need the same cascade priority. */
@@ -2312,7 +2283,6 @@ body {
 /* Keep Streamdown's actions aligned with our header overlays; sticky controls
  * otherwise drift into the block body when the transcript scrolls. */
 .chat-code-block > [data-streamdown="code-block"] > .sticky,
-.chat-mermaid > [data-streamdown="mermaid-block"] > .sticky {
 .chat-mermaid > [data-streamdown="mermaid-block"] > .sticky {
   position: static;
 }

@@ -113,7 +113,7 @@ class OpenAICompatibleAdapter(BaseAdapter):
         if api_key_override:
             headers["Authorization"] = f"Bearer {api_key_override}"
         # Databricks-local divergence (see third_party/sync): caller-supplied headers
-        # win so MAS can reach CP serving endpoints through the Barnacle proxy with a
+        # win so MAS can reach CP serving endpoints through the internal forward proxy with a
         # `host` header plus s2s auth headers instead of a bearer token.
         if isinstance(extra_headers, dict):
             headers.update(

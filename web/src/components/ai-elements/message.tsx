@@ -555,7 +555,10 @@ function ChatTable({ children, className, node: _node, ...props }: ChatTableProp
     : null;
 
   return (
-    <div className="my-4 flex flex-col" data-streamdown="table-wrapper">
+    <div
+      className="my-4 flex flex-col gap-2 rounded-lg border border-border bg-sidebar p-2"
+      data-streamdown="table-wrapper"
+    >
       <div className="overflow-auto rounded-xl border border-border bg-background">
         <table
           className={cn("w-full divide-y divide-border", className)}

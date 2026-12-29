@@ -406,7 +406,6 @@ export const SessionHarnessPicker = memo(function SessionHarnessPicker({
   ): ComposerConfigSection => ({
     testId: "composer-agent-efforts",
     header: modelPickerKind === "pi" ? "Thinking level" : "Effort",
-    unselectedLabel: routed ? SMART_ROUTING_LABEL : undefined,
     choices: levels.map((effort) => ({
       key: effort,
       label: formatStatusEffortLabel(effort) ?? effort,
@@ -581,7 +580,7 @@ export const SessionHarnessPicker = memo(function SessionHarnessPicker({
   };
   const { preview, dismissPreview } = useComposerConfigCycleHotkeys(
     cycleModelSection?.choices,
-    cycleEffortSection?.choices,
+    cycleEffortSection?.choices.filter(({ key }) => key !== "__fast__"),
     // The window-wide hotkeys belong to the main composer's picker.
     sessionId === undefined && !disabled && !busy && pendingModelChange === null,
     busy || pendingModelChange !== null,

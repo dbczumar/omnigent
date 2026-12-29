@@ -5315,7 +5315,6 @@ function NewChatLandingContent({
       ? {
           testId: "new-chat-landing-agent-efforts",
           header: selectedNativeHarness === "pi-native" ? "Thinking level" : "Effort",
-          unselectedLabel: routingOn ? SMART_ROUTING_LABEL : undefined,
           choices: [
             {
               key: "__default__",
