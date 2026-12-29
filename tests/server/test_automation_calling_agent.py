@@ -7,6 +7,7 @@ Omni Agent's project, that Omni Agent.
 
 from __future__ import annotations
 
+import uuid
 from typing import Any
 
 import pytest
@@ -16,8 +17,10 @@ from omnigent.runner.identity import ORCHESTRATION_SOURCE_HEADER
 from omnigent.server.omni_agents import THREAD_LABEL_KEY
 from omnigent.session_level_cap import FORWARDED_INPUT_CAP_LABEL
 from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConversationStore
+from omnigent.stores.host_store import HostStore
 from omnigent.stores.scheduled_task_store.sqlalchemy_store import SqlAlchemyScheduledTaskStore
 from tests.server.routes.test_factory_identity_sessions import (
+    ALICE,
     HEADERS,
     IDENTITY_AGENT_ID,
     PROJECT_AGENT_ID,
@@ -392,3 +395,113 @@ async def test_omni_chat_cannot_aim_an_automation_at_an_agent_it_didnt_make(
     )
     assert response.status_code == 403, response.text
     assert SqlAlchemyScheduledTaskStore(db_uri).list() == []
+
+
+def _alices_host(db_uri: str) -> str:
+    host_id = uuid.uuid4().hex
+    HostStore(db_uri).upsert_on_connect(host_id, "alice-laptop", ALICE)
+    return host_id
+
+
+def _watch(**overrides: Any) -> dict[str, Any]:
+    body: dict[str, Any] = {
+        "name": "Omnigent incidents",
+        "permission_mode": None,
+        "trigger_template": {
+            "source": "pagerduty",
+            "event": "triggered",
+            "scope": "Omnigent",
+            "scope_operator": "contains",
+            "instructions": "Investigate the incident.",
+            "link_back": False,
+        },
+    }
+    body.update(overrides)
+    return body
+
+
+async def test_a_chat_naming_its_own_agent_and_host_makes_its_watch(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    """Spelling out the chat's own agent and host is the same as leaving them out."""
+    client = _client(client_for, db_uri)
+    agent_id = _agent_project(db_uri, name="Oncall", builtin=None)
+    activated = await client.post(f"/v1/omni-agents/{agent_id}/activate", headers=HEADERS)
+    assert activated.status_code == 200, activated.text
+    host_id = _alices_host(db_uri)
+    chat = _agent_in(db_uri, agent_id, host_id=host_id)
+    body = _watch(agent_id=IDENTITY_AGENT_ID, host_id=host_id)
+    response = await client.post("/v1/scheduled-tasks", json=body, headers=chat)
+    assert response.status_code == 200, response.text
+    task = response.json()
+    assert (task["omni_agent_id"], task["project_id"]) == (agent_id, agent_id)
+    assert (task["agent_id"], task["host_id"]) == (IDENTITY_AGENT_ID, host_id)
+
+
+async def test_a_chats_watch_runs_on_the_chats_host(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client = _client(client_for, db_uri)
+    agent_id = _agent_project(db_uri, name="Oncall", builtin=None)
+    activated = await client.post(f"/v1/omni-agents/{agent_id}/activate", headers=HEADERS)
+    assert activated.status_code == 200, activated.text
+    host_id = _alices_host(db_uri)
+    chat = _agent_in(db_uri, agent_id, host_id=host_id)
+    response = await client.post("/v1/scheduled-tasks", json=_watch(), headers=chat)
+    assert response.status_code == 200, response.text
+    assert response.json()["host_id"] == host_id
+
+
+async def test_a_chat_naming_another_agent_is_told_to_leave_it_out(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client = _client(client_for, db_uri)
+    agent_id = _agent_project(db_uri, name="Oncall", builtin=None)
+    activated = await client.post(f"/v1/omni-agents/{agent_id}/activate", headers=HEADERS)
+    assert activated.status_code == 200, activated.text
+    chat = _agent_in(db_uri, agent_id, placed=True)
+    response = await client.post(
+        "/v1/scheduled-tasks",
+        json=_watch(agent_id=PROJECT_AGENT_ID, project_id=agent_id),
+        headers=chat,
+    )
+    assert response.status_code == 403, response.text
+    assert "leave out agent_id" in response.text
+
+
+async def test_a_chat_naming_its_own_agent_with_the_runners_default_project_makes_its_watch(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client = _client(client_for, db_uri)
+    agent_id = _agent_project(db_uri, name="Oncall", builtin=None)
+    activated = await client.post(f"/v1/omni-agents/{agent_id}/activate", headers=HEADERS)
+    assert activated.status_code == 200, activated.text
+    default = await client.post(
+        "/v1/projects", json={"name": DEFAULT_AUTOMATION_PROJECT_NAME}, headers=HEADERS
+    )
+    assert default.status_code == 200, default.text
+    chat = _agent_in(db_uri, agent_id, host_id=_alices_host(db_uri))
+    body = _watch(agent_id=IDENTITY_AGENT_ID, project_id=default.json()["id"])
+    response = await client.post("/v1/scheduled-tasks", json=body, headers=chat)
+    assert response.status_code == 200, response.text
+    assert response.json()["project_id"] == agent_id
+
+
+async def test_a_chat_on_someone_elses_host_makes_an_unpinned_watch(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client = _client(client_for, db_uri)
+    agent_id = _agent_project(db_uri, name="Oncall", builtin=None)
+    activated = await client.post(f"/v1/omni-agents/{agent_id}/activate", headers=HEADERS)
+    assert activated.status_code == 200, activated.text
+    host_id = uuid.uuid4().hex
+    HostStore(db_uri).upsert_on_connect(host_id, "bob-laptop", "bob@example.com")
+    chat = _agent_in(db_uri, agent_id, host_id=host_id)
+    response = await client.post("/v1/scheduled-tasks", json=_watch(), headers=chat)
+    assert response.status_code == 200, response.text
+    assert response.json()["host_id"] is None

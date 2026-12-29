@@ -186,6 +186,7 @@ def log_task_created(
         "linear",
         "pagerduty",
         "google_calendar",
+        "gmail",
         "follow-up-monitor",
         "pr-sweep",
         "news-digest",

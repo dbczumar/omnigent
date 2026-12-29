@@ -956,6 +956,10 @@ def _trigger_template_link_back_line(template: dict[object, object]) -> str:
         # Slack sessions answer in the message's thread whether or not they link back.
         link = "its session's link, then " if link_back else ""
         return f"Replies: posts {link}each session's results in the message's thread, as you\n"
+    if template.get("source") == "gmail":
+        if link_back:
+            return "Link back: saves each session's link as a draft reply, never sent\n"
+        return "Link back: saves nothing in Gmail\n"
     if link_back:
         return f"Link back: posts each session's link on its item in {service}, as you\n"
     return f"Link back: posts nothing in {service}\n"
@@ -969,6 +973,7 @@ _TRIGGER_TEMPLATE_SERVICES = {
     "linear": "Linear",
     "slack": "Slack",
     "google_calendar": "Google Calendar",
+    "gmail": "Gmail",
 }
 
 

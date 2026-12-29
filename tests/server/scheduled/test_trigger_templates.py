@@ -99,6 +99,7 @@ def _config(source: str, event: str, scope: str, **overrides: Any) -> dict[str, 
         ("linear", "created", "ENG, OPS", {"scopeOperator": "in"}),
         ("google_calendar", "invited", "primary", {"scopeOperator": "in", "linkBack": False}),
         ("google_calendar", "ended", "primary, Team events", {"scopeOperator": "in"}),
+        ("gmail", "received", "INBOX, Customers", {"scopeOperator": "in", "linkBack": False}),
     ],
 )
 def test_each_source_accepts_a_valid_config(
@@ -111,7 +112,7 @@ def test_each_source_accepts_a_valid_config(
 def test_unknown_source_is_refused_with_the_list() -> None:
     error = trigger_config_error(_config("trello", "created", "ENG"), INSTRUCTIONS_MAX)
     assert error == (
-        "source must be one of: jira, slack, github, linear, pagerduty, google_calendar"
+        "source must be one of: jira, slack, github, linear, pagerduty, google_calendar, gmail"
     )
 
 
@@ -180,6 +181,67 @@ def test_google_calendar_empty_scope_is_refused() -> None:
     config = _config("google_calendar", "ended", " , ", scopeOperator="in")
     error = trigger_config_error(config, INSTRUCTIONS_MAX)
     assert error is not None and "scope is empty: name at least one calendar" in error
+
+
+def test_gmail_only_takes_the_in_operator_and_a_label() -> None:
+    error = trigger_config_error(
+        _config("gmail", "received", "INBOX", scopeOperator="is"), INSTRUCTIONS_MAX
+    )
+    assert error == "scopeOperator must be one of: in for gmail (got 'is')"
+    error = trigger_config_error(
+        _config("gmail", "received", " , ", scopeOperator="in"), INSTRUCTIONS_MAX
+    )
+    assert error is not None and "scope is empty: name at least one label" in error
+
+
+def test_gmail_refuses_a_body_condition() -> None:
+    config = _config(
+        "gmail",
+        "received",
+        "INBOX",
+        scopeOperator="in",
+        conditions=[{"field": "body", "operator": "contains", "value": "x"}],
+    )
+    error = trigger_config_error(config, INSTRUCTIONS_MAX)
+    assert error is not None and "body" in error
+
+
+def test_gmail_prompt_matches_on_headers_and_never_reads_the_body() -> None:
+    config = _config(
+        "gmail",
+        "received",
+        "INBOX, Customers",
+        scopeOperator="in",
+        linkBack=False,
+        conditions=[
+            {"field": "from", "operator": "contains", "value": "example.com"},
+            {"field": "subject", "operator": "not_contains", "value": "newsletter"},
+        ],
+    )
+    prompt = encode_trigger_prompt(config, {"sessionLink": "https://omnigent.example.com/c/X"})
+    assert "This automation watches Gmail and starts one Omnigent session" in prompt
+    assert (
+        'Watch: new Gmail emails in your inbox and label "Customers" that are from an address or '
+        'name containing "example.com" and don\'t have "newsletter" in the subject'
+    ) in prompt
+    assert 'q set to "{in:inbox label:"Customers"} after:<that time in Unix seconds>"' in prompt
+    assert "never its body" in prompt
+    assert '"Gmail <message ID>"' in prompt
+    assert "date and subject, never its body, between <gmail-message> and" in prompt
+    assert "draft reply" not in prompt
+
+
+def test_gmail_names_a_quoted_label_the_way_it_searches_for_it() -> None:
+    config = _config("gmail", "received", 'Support "VIP", {Team}', scopeOperator="in")
+    prompt = encode_trigger_prompt(config, {"sessionLink": "https://omnigent.example.com/c/X"})
+    assert 'in label "Support VIP" and label "Team"' in prompt
+    assert '{label:"Support VIP" label:"Team"} after:' in prompt
+
+
+def test_gmail_link_back_is_a_draft_that_is_never_sent() -> None:
+    config = _config("gmail", "received", "INBOX", scopeOperator="in", linkBack=True)
+    prompt = encode_trigger_prompt(config, {"sessionLink": "https://omnigent.example.com/c/X"})
+    assert "create a draft reply in its thread" in prompt and "never send it" in prompt
 
 
 def test_null_target_is_refused() -> None:

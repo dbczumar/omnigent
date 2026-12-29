@@ -1459,6 +1459,7 @@ describe("trigger header", () => {
     linear: [{ field: "status", operator: "is", value: "Triage" }],
     pagerduty: [{ field: "urgency", operator: "is", value: "high" }],
     google_calendar: [{ field: "external", operator: "not_empty", value: "" }],
+    gmail: [{ field: "subject", operator: "contains", value: "invoice" }],
   };
   const EVENTS: Record<TriggerConfig["source"], string> = {
     jira: "created",
@@ -1467,6 +1468,7 @@ describe("trigger header", () => {
     linear: "created",
     pagerduty: "triggered",
     google_calendar: "ended",
+    gmail: "received",
   };
   function config(source: TriggerConfig["source"], overrides: Partial<TriggerConfig> = {}) {
     return {
@@ -1611,6 +1613,7 @@ describe("trigger header", () => {
       linear: "ENG",
       pagerduty: "Checkout",
       google_calendar: "primary",
+      gmail: "INBOX",
     };
     const save = (source: TriggerConfig["source"], taskSession: boolean, details = "Only bugs") =>
       encodeTriggerPrompt(
@@ -2171,6 +2174,68 @@ describe("renderTriggerPrompt", () => {
     for (const text of ["calendarList.list", "Watching since:"]) expect(prompt).not.toContain(text);
   });
 
+  it("renders the Gmail search on headers only, keeping the body out of the session message", () => {
+    const prompt = renderTriggerPrompt(
+      "gmail",
+      fields({
+        event: "received",
+        scope: "INBOX, Customers",
+        scopeOperator: "in",
+        linkBack: false,
+        conditions: [
+          { field: "from", operator: "contains", value: "example.com" },
+          { field: "to", operator: "not_contains", value: "list@example.com" },
+          { field: "subject", operator: "contains", value: "invoice" },
+          { field: "topic", operator: "about", value: "a refund request" },
+        ],
+      }),
+      CTX,
+    );
+    const filter =
+      'that are from an address or name containing "example.com", aren\'t addressed to an address or name containing "list@example.com", have "invoice" in the subject and are about a refund request';
+    for (const text of [
+      "This automation watches Gmail and starts one Omnigent session for each newly received email that matches.",
+      `Watch: new Gmail emails in your inbox and label "Customers" ${filter}\n`,
+      "On the first run, use one hour ago and nothing pending.",
+      'for example users.messages.list with q set to "{in:inbox label:"Customers"} after:<that time in Unix seconds>".',
+      "keep only the ones whose internalDate is since that time. Messages you sent, drafts, spam and trash don't count",
+      "Ask only for each message's ID, thread ID, headers and labels, never its body.",
+      `Only emails ${filter} count. Check the conditions against each message's From, To, Cc and Subject headers yourself, ignoring case.`,
+      "then work through the results oldest first by their internalDate. If you can't read every page, start no sessions in this run and keep the previous check time.",
+      'title "Gmail <message ID>"',
+      "gives the email's message ID, thread ID, sender, recipients, date and subject, never its body, between <gmail-message> and </gmail-message> lines.",
+      "say that this automation needs a Gmail MCP server where it runs.",
+    ]) {
+      expect(prompt).toContain(text);
+    }
+    for (const text of ["draft reply", "Watching since:"]) expect(prompt).not.toContain(text);
+  });
+
+  it("starts Gmail on the inbox with link-back off, and saves the link as an unsent draft", () => {
+    expect(emptyTriggerFields("gmail")).toMatchObject({
+      event: "received",
+      scope: "INBOX",
+      scopeOperator: "in",
+      linkBack: false,
+    });
+    const prompt = renderTriggerPrompt(
+      "gmail",
+      fields({
+        event: "received",
+        scope: "INBOX",
+        scopeOperator: "in",
+        linkBack: true,
+        conditions: [],
+      }),
+      CTX,
+    );
+    expect(prompt).toContain('q set to "in:inbox after:<that time in Unix seconds>"');
+    expect(prompt).toContain(
+      'For each email you started a session for, create a draft reply in its thread with the text "Omnigent session: https://omni.example.com/c/CONVERSATION_ID", and never send it.',
+    );
+    expect(prompt).toContain(" Every email counts.");
+  });
+
   it("renders the Google Calendar ended search by end time, from when the automation started", () => {
     const prompt = renderTriggerPrompt(
       "google_calendar",
@@ -2688,6 +2753,7 @@ describe("triggerMcpService", () => {
     { id: "system.ai.slack", title: "Slack workspace" },
     { id: "atlassian", title: "Jira" },
     { id: "system.ai.google_calendar", title: "Calendar" },
+    { id: "google-mail", title: "Gmail" },
   ];
 
   it.each([
@@ -2696,6 +2762,7 @@ describe("triggerMcpService", () => {
     ["jira", "atlassian"],
     ["linear", undefined],
     ["google_calendar", "system.ai.google_calendar"],
+    ["gmail", "google-mail"],
   ] as const)("matches %s to %s", (source, id) => {
     expect(triggerMcpService(source, services)?.id).toBe(id);
   });
