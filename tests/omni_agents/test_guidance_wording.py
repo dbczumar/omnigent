@@ -29,3 +29,17 @@ def test_a_clear_hand_off_starts_in_the_same_turn_with_its_assumptions() -> None
     assert "list those assumptions in `details`" in text
     assert "goes on the task's ticket as its ask once the task is recorded" in text
     assert "Never answer a hand-off with a list of questions in the chat." in text
+
+
+def test_guidance_answers_and_edits_from_the_board() -> None:
+    _, _, board = OMNI_GUIDANCE.partition("### Working from the board")
+    board, _, _ = board.partition("###")
+    assert "Look it up" in board and "never say you can't see it" in board
+    assert "Never point the person to the Tasks tab" in board
+    assert "never name tools, ids, labels" in board
+    assert "you make yourself on its ticket" in board
+    _, _, never_block = OMNI_GUIDANCE.partition("### Never block the chat")
+    never_block, _, _ = never_block.partition("###")
+    assert "Lookups and edits on your own board" in never_block
+    assert "try another way" in never_block
+    assert "Never hand the edit back to the person" in never_block
