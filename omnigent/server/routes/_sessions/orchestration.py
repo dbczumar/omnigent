@@ -5080,10 +5080,6 @@ async def _persist_external_conversation_item_unlocked(
             event=SessionEventInput(type=item.type, data=item.data.model_dump()),
             enabled=enabled and (drained is None or drained.background_titles_enabled),
         )
-        # Its receipts are published after further awaits and may name a queued entry.
-        session_stream_tail.expect_local_publish(
-            session_id, [entry.stable_id for entry in batch if entry.stable_id is not None]
-        )
         persisted_items = await asyncio.to_thread(conversation_store.append, session_id, batch)
     except Exception:
         # Nothing was committed: unhold every drained entry so the forwarder's
@@ -5107,6 +5103,10 @@ async def _persist_external_conversation_item_unlocked(
     # record — their mirror may already have been attributed by position);
     # older messages a slash command jumped over are still on their way and
     # go back into play.
+    # Its receipts are published after further awaits and may name a queued entry.
+    session_stream_tail.expect_local_publish(
+        session_id, [item.id for item in persisted_items if not item.deduplicated]
+    )
     _release_drained_inputs(session_id, [*skipped_pending, *uncertain_pending, drained])
     _restore_drained_inputs(session_id, held_older, None)
     # Typed in the terminal: no queued message, not even by position, matched it.
@@ -9814,6 +9814,8 @@ async def _persist_native_terminal_failure(
         session_id,
         [user_item],
     )
+    # Its receipt follows the title and error writes.
+    session_stream_tail.expect_local_publish(session_id, [persisted_items[0].id])
     await _seed_missing_title_from_user_message(
         conv,
         user_item,
@@ -9926,6 +9928,8 @@ async def _persist_host_launch_failure_turn(
         session_id,
         [user_item],
     )
+    # Its receipt follows the title and error writes.
+    session_stream_tail.expect_local_publish(session_id, [persisted_items[0].id])
     await _seed_missing_title_from_user_message(conv, user_item, conversation_store)
     error_persist_result = await _relay_persist_error_once(
         conversation_store,

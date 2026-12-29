@@ -46,9 +46,14 @@ def _mirror(text: str) -> NewConversationItem:
 
 @contextlib.asynccontextmanager
 async def _page(
-    store: SqlAlchemyConversationStore, conv: Conversation
+    store: SqlAlchemyConversationStore,
+    conv: Conversation,
+    done: list[str] | None = None,
 ) -> AsyncIterator[list[dict[str, Any]]]:
-    """A live stream on this instance with the store tail it opens, collecting receipts."""
+    """A live stream on this instance with the store tail it opens, collecting receipts.
+
+    Ids of completed output items go to *done* when given.
+    """
     receipts: list[dict[str, Any]] = []
     subscribed = asyncio.Event()
 
@@ -60,6 +65,8 @@ async def _page(
                     subscribed.set()
                 elif event.get("type") == "session.input.consumed":
                     receipts.append(event["data"])
+                elif event.get("type") == "response.output_item.done" and done is not None:
+                    done.append(event["item"]["id"])
 
     reader = asyncio.create_task(read())
     try:
@@ -142,3 +149,30 @@ async def test_a_send_queued_and_mirrored_here_is_received_once(
         await _wait_for(receipts, 1)
     assert [(r["item_id"], r["cleared_pending_id"]) for r in receipts] == [(item_id, sent)]
     assert _queued_ids(conv) == []
+
+
+async def test_an_item_another_instance_stored_first_still_reaches_this_page(
+    db_uri: str,
+) -> None:
+    store = SqlAlchemyConversationStore(db_uri)
+    conv = store.create_conversation(title="Native")
+    body = SessionEventInput(
+        type="external_conversation_item",
+        data={
+            "source_id": "native-call-1",
+            "item_type": "function_call",
+            "item_data": {"name": "bash", "call_id": "call_1", "arguments": "{}", "agent": "a"},
+            "response_id": "resp_native",
+        },
+    )
+    done: list[str] = []
+    async with _page(store, conv, done):
+        # Another instance stores the call; the forwarder's retry lands here as a duplicate.
+        (stored,) = store.append(
+            conv.id, [orchestration._new_external_conversation_item(conv.id, body)]
+        )
+        await orchestration._persist_external_conversation_item(conv.id, conv, body, store)
+        async with asyncio.timeout(5):
+            while not done:
+                await asyncio.sleep(_INTERVAL_S)
+    assert done == [stored.id]

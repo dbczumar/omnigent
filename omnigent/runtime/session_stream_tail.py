@@ -10,7 +10,7 @@ While a session has a live stream here, one tail per session reads the items sto
 the stream opened and publishes those this instance didn't. An item is held for one read
 before it is published, so an item stored here is published by its own request first and the
 tail skips it; should that request publish only after the tail did, its copy is dropped. A
-request that publishes after slower work names its items up front
+request that publishes after slower work names its items as soon as they are stored
 (:func:`expect_local_publish`).
 
 Items stored in place of earlier ones keep their position, so the tail doesn't deliver
@@ -111,14 +111,14 @@ def observe_published(conversation_id: str, event: Mapping[str, Any]) -> bool:
 
 def expect_local_publish(conversation_id: str, item_ids: Iterable[str]) -> None:
     """
-    Keep the tail from publishing items this instance is storing and will publish itself.
+    Keep the tail from publishing items this instance just stored and will publish itself.
 
     For a request that publishes only after other awaits, which may outlast the tail's
     one-read hold. A user message mirror needs it: its own receipt names the queued entry it
     settles, which only this instance's queue knows.
 
     :param conversation_id: The conversation being stored to, e.g. ``"conv_abc123"``.
-    :param item_ids: Ids the items will be stored under.
+    :param item_ids: Ids of the newly stored items, named before the request's next await.
     """
     with _lock:
         tail = _tails.get(conversation_id)
@@ -158,6 +158,11 @@ async def _run_tail(
                 token = _tail_publishing.set(item.id)
                 try:
                     publish_item(conversation_id, item)
+                except Exception:
+                    # Marked sent above: let one bad item cost only itself.
+                    _logger.warning(
+                        "session stream tail could not publish %s", item.id, exc_info=True
+                    )
                 finally:
                     _tail_publishing.reset(token)
             held = []

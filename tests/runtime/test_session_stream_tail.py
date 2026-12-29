@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import uuid
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -147,9 +146,8 @@ async def test_items_expected_here_are_left_to_their_own_request(
     published = _Published()
     async with session_stream_tail.tailing(conv.id, store, published, interval_s=_INTERVAL_S):
         await _settle()
-        expected_id = uuid.uuid4().hex
-        session_stream_tail.expect_local_publish(conv.id, [expected_id])
-        store.append(conv.id, [_call("call_1").model_copy(update={"stable_id": expected_id})])
+        (expected,) = store.append(conv.id, [_call("call_1")])
+        session_stream_tail.expect_local_publish(conv.id, [expected.id])
         (other,) = store.append(conv.id, [_call("call_2")])
         await published.wait_for(1)
         await _settle()
