@@ -1353,6 +1353,10 @@ def _legacy_side_chat_attachment(
     return len(texts) == 1 and side_chat_question_from_text(texts[0]) is not None
 
 
+#: Errors that mean a peer message was refused, not misrouted or to be retried.
+_REPORT_REFUSAL_CODES = frozenset({ErrorCode.FORBIDDEN, ErrorCode.NOT_FOUND})
+
+
 def register_events_routes(
     router: APIRouter,
     *,
@@ -1967,7 +1971,25 @@ def register_events_routes(
             request=request,
             body=body,
         ) as activity:
-            return await _submit_event(request, session_id, body, activity=activity, **options)
+            try:
+                return await _submit_event(request, session_id, body, activity=activity, **options)
+            except OmnigentError as exc:
+                # A refusal is told to the chat that handed the sender its task. A routing,
+                # rate or conflict error isn't one: the sender's retry still delivers, and an
+                # offline host keeps the message until it's back.
+                source = (
+                    getattr(request.state, "verified_peer_source", None)
+                    if isinstance(request, Request)
+                    and body.type == "session_message"
+                    and exc.code in _REPORT_REFUSAL_CODES
+                    else None
+                )
+                factory = getattr(request.app.state, "factory", None) if source else None
+                if factory is not None:
+                    from omnigent.omni_agents.task_outcomes import post_undelivered_report
+
+                    await asyncio.to_thread(post_undelivered_report, factory, source, session_id)
+                raise
 
     async def _submit_event(
         request: Request | _RunnerEventContext | StartupInputContext,
@@ -2201,6 +2223,9 @@ def register_events_routes(
             else None
         )
         if peer_message:
+            if isinstance(request, Request):
+                # A batch shares one request; each event names its own sender.
+                request.state.verified_peer_source = None
             if not isinstance(request, Request):
                 raise OmnigentError(
                     "Session messages require a runner HTTP request", code=ErrorCode.FORBIDDEN
@@ -2222,6 +2247,9 @@ def register_events_routes(
                 refused = await asyncio.to_thread(message_refusal, agents_factory, source, conv)
                 if refused is not None:
                     raise OmnigentError(refused, code=ErrorCode.FORBIDDEN)
+            # A refusal after this point names a sender the thread rules allow here; see
+            # _post_event_impl.
+            request.state.verified_peer_source = source
             factory_message_actor = getattr(request.state, "factory_message_actor", None)
             if factory_message_actor is not None and not getattr(
                 request.state, "factory_message_project_active", False

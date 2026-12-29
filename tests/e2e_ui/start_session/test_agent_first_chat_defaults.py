@@ -84,7 +84,10 @@ def claude_host(
         if proc.poll() is not None:
             raise RuntimeError(f"omnigent host exited: {log_path.read_text()[-2000:]}")
         resp = httpx.get(f"{live_server}/v1/hosts", timeout=5.0)
-        if resp.status_code == 200 and resp.json().get("hosts"):
+        # An earlier test's host on the same server stays listed, offline.
+        if resp.status_code == 200 and any(
+            host.get("status") == "online" for host in resp.json().get("hosts", [])
+        ):
             break
         time.sleep(1.0)
     else:
@@ -99,6 +102,12 @@ def claude_host(
         except subprocess.TimeoutExpired:
             proc.kill()
             proc.wait(timeout=10)
+
+
+def _online_host_id(base_url: str) -> str:
+    """The connected host, not an earlier test's that the server still lists."""
+    hosts = httpx.get(f"{base_url}/v1/hosts", timeout=5.0).json()["hosts"]
+    return next(host["host_id"] for host in hosts if host.get("status") == "online")
 
 
 def _session(base_url: str, session_id: str) -> dict[str, object]:
@@ -141,7 +150,7 @@ def test_an_agents_first_chat_shows_what_it_runs_and_keeps_a_pick_across_a_reloa
     created = httpx.post(f"{base_url}/v1/omni-agents", json={"name": name}, timeout=15.0)
     created.raise_for_status()
     agent = created.json()
-    host_id = httpx.get(f"{base_url}/v1/hosts", timeout=5.0).json()["hosts"][0]["host_id"]
+    host_id = _online_host_id(base_url)
     expected = httpx.get(
         f"{base_url}/v1/hosts/{host_id}/harnesses/claude-native/agent-defaults",
         params={"project_id": agent["project_id"]},

@@ -18,6 +18,9 @@ const NO_AGENT = "__no_agent__";
 /** The State filter's value for an open task nobody has picked up. */
 const NOT_STARTED = "not_started";
 const CANCELED = "canceled";
+/** The State filter's value, and the Tasks page's group key, for an open task flagged Stuck. */
+export const STUCK_GROUP = "stuck";
+const STUCK = STUCK_GROUP;
 /** The key of the Tasks page's group of open tasks nobody has picked up. */
 export const NOT_STARTED_GROUP = "not-started";
 
@@ -45,6 +48,7 @@ function filterValue(task: GlobalTask, key: FilterKey): string {
       return task.agent ? `name:${task.agent}` : NO_AGENT;
     case "state":
       if (task.state === "done") return task.canceled ? CANCELED : "done";
+      if (task.stuck) return STUCK;
       return task.started === false ? NOT_STARTED : task.state;
     case "requestedBy":
       return task.requested_by ?? "";
@@ -59,6 +63,7 @@ function filterLabel(task: GlobalTask, key: FilterKey): string {
       return task.agent ?? "Unassigned";
     case "state":
       if (task.state === "done") return task.canceled ? "Canceled" : "Done";
+      if (task.stuck) return "Stuck";
       return task.started === false ? "Not started" : "In progress";
     case "requestedBy":
       return task.requested_by ?? "Unknown";
@@ -152,11 +157,14 @@ export function groupTasks(tasks: GlobalTask[], groupBy: GroupBy): TaskGroups {
   const done = tasks.filter(inDoneSection).sort((a, b) => b.updated_at - a.updated_at);
   const inProgress = rest.filter((task) => task.state !== "done").sort(compareTasks);
   if (groupBy === "state") {
-    const started = inProgress.filter((task) => task.started !== false);
-    const notStarted = inProgress.filter((task) => task.started === false);
+    // A flagged task reads as Stuck wherever it shows, so it isn't listed as not started.
+    const stuck = inProgress.filter((task) => task.stuck);
+    const started = inProgress.filter((task) => !task.stuck && task.started !== false);
+    const notStarted = inProgress.filter((task) => !task.stuck && task.started === false);
     return {
       needsYou,
       active: [
+        ...(stuck.length ? [{ key: STUCK, title: "Stuck", tasks: stuck }] : []),
         ...(started.length ? [{ key: "in-progress", title: "In progress", tasks: started }] : []),
         ...(notStarted.length
           ? [{ key: NOT_STARTED_GROUP, title: "Not started", tasks: notStarted }]

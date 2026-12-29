@@ -10,7 +10,8 @@ export type TaskState =
  * Tasks panel and the task's detail all use. A task with milestones also reads from them:
  * a question on one that's the viewer's to answer is waiting on them, and a stalled one
  * makes it stuck. *started* is the Tasks list's word on whether anyone has picked it up;
- * `false` reads as Not started, never as work under way.
+ * `false` reads as Not started, never as work under way. *stuck* is its word that the task
+ * is flagged, which outranks both.
  */
 export function taskState(
   ticket: Pick<Ticket, "ask" | "completed_at">,
@@ -18,8 +19,10 @@ export function taskState(
   viewerId: string | null,
   milestones?: TaskMilestonesData,
   started?: boolean,
+  stuck?: boolean,
 ): TaskState {
   const state = stageState(ticket, stage, viewerId, milestones);
+  if (state === "In progress" && stuck) return "Stuck";
   return state === "In progress" && started === false ? "Not started" : state;
 }
 
@@ -42,12 +45,19 @@ function stageState(
 
 /**
  * A listed task's state, the same words its detail uses. The list already answered "is
- * the viewer asked?", so only its stage and whether it has started are left to read;
- * Stuck shows as a flag beside it.
+ * the viewer asked?", so only its stage, whether it has started and whether it's flagged
+ * are left to read.
  */
 export function listedTaskState(
-  task: Pick<GlobalTask, "needs_you" | "stage" | "started">,
+  task: Pick<GlobalTask, "needs_you" | "stage" | "started" | "stuck">,
 ): TaskState {
   if (task.needs_you) return "Waiting on you";
-  return taskState({ ask: null, completed_at: null }, task.stage, null, undefined, task.started);
+  return taskState(
+    { ask: null, completed_at: null },
+    task.stage,
+    null,
+    undefined,
+    task.started,
+    task.stuck,
+  );
 }
