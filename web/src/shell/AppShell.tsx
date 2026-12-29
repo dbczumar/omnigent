@@ -2825,6 +2825,9 @@ function AppShellImpl() {
   const tasksTabToOpen = useSessionTasksActions((state) => state.tasksTabToOpen);
   useEffect(() => {
     if (tasksTabToOpen === null || tasksTabToOpen !== conversationId) return;
+    // A request made before navigating here waits for the session: an agent thread's Tasks
+    // tab only appears once its labels load.
+    if (!railTabsAvailable.tasks && activeSession == null && activeConv == null) return;
     const requestedBy = useSessionTasksActions.getState().tasksTabRequestedBy;
     useSessionTasksActions.setState({ tasksTabToOpen: null, tasksTabRequestedBy: "click" });
     if (!railTabsAvailable.tasks) return;

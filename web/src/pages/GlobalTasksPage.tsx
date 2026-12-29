@@ -42,6 +42,7 @@ import { cn } from "@/lib/utils";
 import { AgentMark } from "@/pages/globalTasks/AgentMark";
 import { AnswerInPlace } from "@/pages/globalTasks/AnswerInPlace";
 import { NewTaskDialog } from "@/pages/globalTasks/NewTaskDialog";
+import { openGlobalTask } from "@/pages/globalTasks/openGlobalTask";
 import {
   applyTaskFilters,
   EMPTY_TASK_FILTERS,
@@ -110,9 +111,7 @@ export function GlobalTasksPage() {
       };
     });
 
-  const open = (task: GlobalTask) => {
-    if (task.number != null) navigate(`/projects/${task.project_id}/T-${task.number}`);
-  };
+  const open = (task: GlobalTask) => void openGlobalTask(task, navigate);
 
   return (
     <PageScroll maxWidthClassName="max-w-5xl" contentClassName="px-4 md:px-8">

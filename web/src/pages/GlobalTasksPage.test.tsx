@@ -1,12 +1,14 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, useLocation } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { authenticatedFetch } from "@/lib/identity";
 import type { GlobalTask, GlobalTaskList } from "@/lib/globalTasksApi";
 import { GlobalTasksPage } from "@/pages/GlobalTasksPage";
+import { useSessionTasksActions } from "@/store/sessionTasksActions";
+import { getFocusedTask, resetTaskFocusForTesting, useTaskDetailShown } from "@/store/taskFocus";
 
 vi.mock("@/lib/identity", () => ({ authenticatedFetch: vi.fn() }));
 
@@ -108,10 +110,25 @@ function respond(body: unknown): Response {
   });
 }
 
-function renderPage() {
+function Location() {
+  const location = useLocation();
+  return <output data-testid="location">{location.pathname + location.search}</output>;
+}
+
+function DetailShown({ conversationId }: { conversationId: string }) {
+  return <output data-testid="detail-shown">{String(useTaskDetailShown(conversationId))}</output>;
+}
+
+function renderPage(omniThread: string | null | "forbidden" = "c-omni") {
   fetchMock.mockImplementation(async (path, init) => {
     const url = String(path);
     if (url.startsWith("/v1/factory/tasks")) return respond(listing);
+    if (url === "/v1/omni-agents/p-omni/thread") {
+      if (omniThread === "forbidden") {
+        return new Response(JSON.stringify({ error: { code: "not_found" } }), { status: 404 });
+      }
+      return respond({ agent_id: "p-omni", conversation_id: omniThread });
+    }
     if (init?.method === "POST") return respond({ id: "new", ticket: { id: "x" } });
     throw new Error(`unexpected ${url}`);
   });
@@ -121,6 +138,8 @@ function renderPage() {
     >
       <MemoryRouter initialEntries={["/inbox"]}>
         <GlobalTasksPage />
+        <Location />
+        <DetailShown conversationId="c-omni" />
       </MemoryRouter>
     </QueryClientProvider>,
   );
@@ -128,6 +147,8 @@ function renderPage() {
 
 afterEach(() => {
   fetchMock.mockReset();
+  resetTaskFocusForTesting();
+  useSessionTasksActions.setState({ tasksTabToOpen: null });
 });
 
 describe("GlobalTasksPage", () => {
@@ -180,6 +201,48 @@ describe("GlobalTasksPage", () => {
     expect(within(late).getByText("Reviewer")).toBeTruthy();
     expect(within(late).getByText("Launch")).toBeTruthy();
     expect(within(omni).queryByText("Overdue")).toBeNull();
+  });
+
+  it("opens an agent's task in your thread with it, focused on the task", async () => {
+    renderPage();
+    fireEvent.click(await screen.findByTestId("global-task-t-omni"));
+    await waitFor(() => expect(screen.getByTestId("location").textContent).toBe("/c/c-omni"));
+    expect(getFocusedTask("c-omni")).toEqual({
+      projectId: "p-omni",
+      ticketId: "t-omni",
+      number: 5,
+      title: "Answer the release question",
+    });
+    expect(screen.getByTestId("detail-shown").textContent).toBe("true");
+    expect(useSessionTasksActions.getState().tasksTabToOpen).toBe("c-omni");
+    expect(fetchMock.mock.calls.some(([path]) => String(path).includes("/projects/p-omni"))).toBe(
+      false,
+    );
+  });
+
+  it("starts a chat with the agent when you have no thread with it yet", async () => {
+    renderPage(null);
+    fireEvent.click(await screen.findByTestId("global-task-t-omni"));
+    await waitFor(() => expect(screen.getByTestId("location").textContent).toBe("/?project=Omni"));
+    expect(getFocusedTask("c-omni")).toBeNull();
+  });
+
+  it("keeps an agent's task on its board when you can't chat with the agent", async () => {
+    renderPage("forbidden");
+    fireEvent.click(await screen.findByTestId("global-task-t-omni"));
+    await waitFor(() =>
+      expect(screen.getByTestId("location").textContent).toBe("/projects/p-omni/T-5"),
+    );
+    expect(getFocusedTask("c-omni")).toBeNull();
+  });
+
+  it("opens a project's task on its project page", async () => {
+    renderPage();
+    fireEvent.click(await screen.findByTestId("global-task-t-working"));
+    await waitFor(() =>
+      expect(screen.getByTestId("location").textContent).toBe("/projects/p-launch/T-1"),
+    );
+    expect(fetchMock.mock.calls.some(([path]) => String(path).includes("/thread"))).toBe(false);
   });
 
   it("puts the answer beside the question rather than under it", async () => {
