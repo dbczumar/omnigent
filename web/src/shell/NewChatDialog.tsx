@@ -1766,8 +1766,9 @@ export function AgentHarnessPicker({
     );
   };
 
-  // Opt-in "hide unconfigured harnesses" filter (Settings › Appearance). When
-  // on, drop harness rows that can't launch on the selected host. Fails open:
+  // Opt-in "hide unconfigured harnesses" filter (Settings › Appearance) for a
+  // deployment's curated list; the grouped menu always drops rows that can't
+  // launch on the selected host. Fails open:
   // harnessUnconfiguredOnHost returns false with no host / no readiness map, so
   // nothing is hidden in those cases, and unrecognized harnesses stay visible.
   const hideUnconfigured = useMemo(() => readHideUnconfiguredHarnesses(), []);
@@ -1789,7 +1790,9 @@ export function AgentHarnessPicker({
       const selected = agent.id === effectiveAgentId;
       const readiness = harnessReadinessOnHost(agent.harness, host);
       const unavailable = !readiness.selectable && readiness.fallbackRelevant;
-      if (!selected && hideUnconfigured && unavailable) continue;
+      // Only what the host can run is offered, as in the chat's own harness menu. The
+      // selected harness stays so its choice is still shown.
+      if (!selected && unavailable) continue;
       // Readiness runs first, so this records only hides that removed an offered row.
       if (isHiddenEntry(agent)) {
         hidOffered = true;
@@ -1827,7 +1830,7 @@ export function AgentHarnessPicker({
       }
     }
     return { readyHarnessEntries: ready, moreHarnessEntries: more, hidOfferedHarness: hidOffered };
-  }, [harnessEntries, host, hideUnconfigured, isHiddenEntry, effectiveAgentId, promotedHarnessId]);
+  }, [harnessEntries, host, isHiddenEntry, effectiveAgentId, promotedHarnessId]);
   // A curated list keeps the deployment's order but honours the same per-entry
   // hides and "hide unconfigured harnesses" preference as the grouped menu, with
   // the selected row always kept so the trigger's choice stays in the list.
