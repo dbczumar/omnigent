@@ -4331,6 +4331,8 @@ def create_app(
     app.state.sidebar_owner_filter_all_default = sidebar_owner_filter_all_default
     app.state.mcp_disabled_servers = app_mcp_disabled_servers
     app.state.automations = True if automations is None else automations
+    # How often a trigger template's automation polls its service, for one an agent creates.
+    app.state.automation_trigger_poll_minutes = trigger_poll_minutes
     app.state.policy_modules = list(policy_modules or [])
 
     def automations_available() -> bool:
