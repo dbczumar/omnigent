@@ -1,5 +1,5 @@
 import { agentManagerLock } from "@/components/scheduled/automationAgents";
-import { isSharedWithViewer } from "@/components/scheduled/ownerOnlyActions";
+import { isSharedWithViewer, managerActsOn } from "@/components/scheduled/ownerOnlyActions";
 import {
   RUN_IN_PROGRESS,
   type AutomationDetailFacts,
@@ -85,6 +85,7 @@ export function automationTaskFacts(
     readOnly: isSharedWithViewer(task),
     watcherLock: factoryWatcherValue(task).lock,
     agentLock: agentManagerLock(task),
+    managerActs: managerActsOn(task),
     triggerMode: task.sessionMode === "continue" && isTriggerPrompt(task.prompt),
     runStarting: false,
     paused: task.state === "paused",

@@ -148,6 +148,7 @@ from omnigent.factory.ticket_store import (
     ticket_filter,
 )
 from omnigent.factory.work_rules import InvalidWorkRules, WorkRules, project_work_rules
+from omnigent.omni_agents import escalation
 from omnigent.server.auth import LEVEL_EDIT, LEVEL_MANAGE, LEVEL_READ
 
 logger = logging.getLogger(__name__)
@@ -301,6 +302,8 @@ def _labels(
             else label
             for label in checked
         ]
+    if escalation.applies(project):
+        checked = escalation.check_stored_labels(factory, project, checked)
     return checked
 
 
@@ -743,15 +746,13 @@ def _with_ask(
             owner=caller.project.user_id,
             settings=factory_settings(caller.project.config),
         )
-    return _with_family(
-        factory,
-        caller,
-        {
-            **_shown(factory, caller.project, ticket),
-            "ask": ask.view(owner=caller.project.user_id) if ask is not None else None,
-            "completed_at": completed_at(factory, ticket, _stages(caller.project)),
-        },
-    )
+    view = {
+        **_shown(factory, caller.project, ticket),
+        "ask": ask.view(owner=caller.project.user_id) if ask is not None else None,
+        "completed_at": completed_at(factory, ticket, _stages(caller.project)),
+    }
+    escalation.with_escalations(factory, caller.project, [view])
+    return _with_family(factory, caller, view)
 
 
 # ── Sign-offs and asks ──────────────────────────────────────────────────────
@@ -1052,6 +1053,8 @@ def create_ticket(
     description = _scanned(
         caller, "description", _description(description), DESCRIPTION_MAX_CHARS, found
     )
+    if escalation.applies(caller.project):
+        labels = escalation.with_defaults(caller.project, labels)
     validated_labels = _labels(factory, caller.project, labels)
     stored = _scanned_labels(caller, validated_labels, found)
     created: dict[str, Any] = {"title": title, "description": description, "labels": stored}
@@ -1239,6 +1242,8 @@ def update_ticket(
     removed = {key.strip() for key in remove_labels}
     if removed & {label["key"] for label in added}:
         raise _invalid("A label key can't be both added and removed")
+    if escalation.applies(caller.project):
+        escalation.check_edit(factory, caller, added, removed)
     related = _related(ticket_key, related_ids) if related_ids is not None else None
     new_priority = _priority(priority) if priority is not None else None
     linked = _outputs(caller, outputs)
@@ -1844,15 +1849,13 @@ def get_ticket(factory: FactoryRuntime, caller: FactoryCaller, ticket_id: str) -
         if needs_human(ticket.labels) is not None
         else None
     )
-    return _with_family(
-        factory,
-        caller,
-        {
-            **ticket_view(ticket, _view_roles(caller.project, names, [ticket.labels])),
-            "ask": ask.view(owner=caller.project.user_id) if ask is not None else None,
-            "completed_at": completed_at(factory, ticket, _stages(caller.project)),
-        },
-    )
+    view = {
+        **ticket_view(ticket, _view_roles(caller.project, names, [ticket.labels])),
+        "ask": ask.view(owner=caller.project.user_id) if ask is not None else None,
+        "completed_at": completed_at(factory, ticket, _stages(caller.project)),
+    }
+    escalation.with_escalations(factory, caller.project, [view])
+    return _with_family(factory, caller, view)
 
 
 def _with_family(
@@ -2352,10 +2355,9 @@ def list_tickets(
     next_cursor = page.next_cursor
     if next_cursor is not None and fingerprint is not None:
         next_cursor = f"{_FILTER_CURSOR_PREFIX}{fingerprint}.{next_cursor}"
-    return {
-        "data": [ticket_view(ticket, roles) for ticket in page.items],
-        "next_cursor": next_cursor,
-    }
+    views = [ticket_view(ticket, roles) for ticket in page.items]
+    escalation.with_escalations(factory, caller.project, views)
+    return {"data": views, "next_cursor": next_cursor}
 
 
 def _by_priority(
