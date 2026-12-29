@@ -1009,6 +1009,22 @@ describe("automations shared with the viewer", () => {
     if (dismissGuide) fireEvent.click(dismissGuide);
   }
 
+  it("keeps each tab's full name while a phone shows the short label", () => {
+    setSharedPages([{ tasks: [], nextCursor: null }]);
+    openSharedTab();
+    const tabs = screen.getAllByRole("tab");
+    expect(tabs.map((tab) => tab.getAttribute("aria-label") ?? tab.textContent)).toEqual([
+      "Your automations",
+      "Shared with me",
+      "Templates",
+    ]);
+    // Each long label carries a phone-only short form; the full form hides on a phone.
+    expect(within(tabs[0]).getByText("Yours")).toHaveClass("md:hidden");
+    expect(within(tabs[0]).getByText("Your automations")).toHaveClass("max-md:hidden");
+    expect(within(tabs[1]).getByText("Shared")).toHaveClass("md:hidden");
+    for (const tab of tabs) expect(tab).toHaveClass("max-md:h-11", "max-md:flex-1");
+  });
+
   it("lists them on their own tab, naming each owner", () => {
     setSharedPages([{ tasks: [shared()], nextCursor: null }]);
     openSharedTab();
