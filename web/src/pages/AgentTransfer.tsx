@@ -110,6 +110,7 @@ export function AgentTransfer({
               variant="outline"
               size="sm"
               onClick={() => setOpen(true)}
+              className="max-md:h-11"
               data-testid="agent-transfer-open"
             >
               Transfer…
@@ -128,6 +129,7 @@ export function AgentTransfer({
               size="sm"
               disabled={busy}
               onClick={() => void run(() => setOmniAgentIdentity(agent.id))}
+              className="max-md:h-11"
               data-testid="agent-transfer-accept"
             >
               Run as me
@@ -146,6 +148,7 @@ export function AgentTransfer({
               size="sm"
               disabled={busy}
               onClick={() => void run(() => cancelOmniAgentTransfer(agent.id))}
+              className="max-md:h-11"
               data-testid="agent-transfer-cancel"
             >
               Cancel transfer

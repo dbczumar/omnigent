@@ -107,6 +107,9 @@ function AnswerOnTicket({ task, inline }: { task: GlobalTask; inline: boolean })
           key={choice}
           size="xs"
           variant="outline"
+          // A choice can be a whole sentence: it wraps inside the list rather than running
+          // past the panel's edge.
+          className="h-auto min-h-6 max-w-full py-0.5 text-left break-words whitespace-normal"
           componentId="global-tasks.choice"
           disabled={answer.isPending}
           onClick={() => answer.mutate(() => replyToTask(task, choice))}

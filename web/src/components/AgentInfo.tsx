@@ -35,7 +35,12 @@ import {
   type PolicyRegistryEntry,
 } from "@/hooks/usePolicies";
 import { usePermissions, useSessionOwner } from "@/hooks/usePermissions";
-import { isOwnerLevel, isSessionSharedWithOthers } from "@/lib/permissionsApi";
+import {
+  grantCovers,
+  isOwnerLevel,
+  isSessionSharedWithOthers,
+  LEVEL_MANAGE,
+} from "@/lib/permissionsApi";
 import { getCurrentUserId } from "@/lib/identity";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -1398,6 +1403,10 @@ export function AgentInfoContent({
   ]
     .filter(Boolean)
     .join(" · ");
+  // Developer detail, kept out of the way: only Managers and owners can open it.
+  const showDebug = permissionLevel == null || grantCovers(permissionLevel, LEVEL_MANAGE);
+  const showUsage =
+    !!sessionId && !hideSessionCost && usageByModel != null && Object.keys(usageByModel).length > 0;
   // Session owner (the user_id granted LEVEL_OWNER), so a viewer can see whose
   // session this is — e.g. a chat shared into a workspace group. ``null`` /
   // undefined when permissions are off (single-user) or still loading, in
@@ -1457,56 +1466,17 @@ export function AgentInfoContent({
           </span>
         </div>
       )}
-      {sessionId && (
-        <div className="flex flex-col gap-1.5 py-3">
-          <SectionLabel>Session ID</SectionLabel>
-          <div className="flex items-center gap-2">
-            <code
-              className="min-w-0 flex-1 truncate py-1 font-mono text-sm text-muted-foreground"
-              data-testid="agent-info-session-id"
-              title={sessionId}
-            >
-              {sessionId}
-            </code>
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-sm"
-              aria-label={sessionIdCopied ? "Copied session ID" : "Copy session ID"}
-              data-testid="agent-info-copy-session-id"
-              onClick={copySessionId}
-              className="shrink-0"
-            >
-              {sessionIdCopied ? (
-                <CheckIcon className="size-3.5" />
-              ) : (
-                <CopyIcon className="size-3.5" />
-              )}
-            </Button>
-          </div>
+      {sessionId && !hideSessionCost && sessionCostUsd != null && (
+        <div className="flex items-baseline justify-between gap-3 py-3">
+          <SectionLabel>Session cost</SectionLabel>
+          <span
+            className="font-mono text-sm tabular-nums text-muted-foreground"
+            data-testid="agent-info-session-cost"
+          >
+            {formatSessionCostUsd(sessionCostUsd)}
+          </span>
         </div>
       )}
-      {sessionId &&
-        !hideSessionCost &&
-        (sessionCostUsd != null ||
-          (usageByModel != null && Object.keys(usageByModel).length > 0)) && (
-          <div className="flex flex-col gap-2 py-3">
-            {sessionCostUsd != null && (
-              <div className="flex items-baseline justify-between gap-3">
-                <SectionLabel>Session cost</SectionLabel>
-                <span
-                  className="font-mono text-sm tabular-nums text-muted-foreground"
-                  data-testid="agent-info-session-cost"
-                >
-                  {formatSessionCostUsd(sessionCostUsd)}
-                </span>
-              </div>
-            )}
-            {usageByModel != null && Object.keys(usageByModel).length > 0 && (
-              <ModelUsageBreakdown usageByModel={usageByModel} />
-            )}
-          </div>
-        )}
       <McpServersSection
         sessionId={sessionId}
         servers={servers}
@@ -1519,15 +1489,52 @@ export function AgentInfoContent({
       {sessionId && (
         <SessionPoliciesSection sessionId={sessionId} onAddOpenChange={onSubdialogOpenChange} />
       )}
-      {versionFooter && (
-        <div className="py-3">
-          <span
-            className="font-mono text-[10px] text-muted-foreground/70"
-            data-testid="agent-info-versions"
-          >
-            {versionFooter}
-          </span>
-        </div>
+      {showDebug && (sessionId || showUsage || versionFooter) && (
+        <details className="py-3" data-testid="agent-info-debug">
+          <summary className="flex min-h-8 cursor-pointer select-none items-center text-sm text-muted-foreground max-md:min-h-11">
+            Debug details
+          </summary>
+          <div className="flex flex-col gap-3 pt-2">
+            {sessionId && (
+              <div className="flex flex-col gap-1.5">
+                <SectionLabel>Session ID</SectionLabel>
+                <div className="flex items-center gap-2">
+                  <code
+                    className="min-w-0 flex-1 truncate py-1 font-mono text-sm text-muted-foreground"
+                    data-testid="agent-info-session-id"
+                    title={sessionId}
+                  >
+                    {sessionId}
+                  </code>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-sm"
+                    aria-label={sessionIdCopied ? "Copied session ID" : "Copy session ID"}
+                    data-testid="agent-info-copy-session-id"
+                    onClick={copySessionId}
+                    className="shrink-0"
+                  >
+                    {sessionIdCopied ? (
+                      <CheckIcon className="size-3.5" />
+                    ) : (
+                      <CopyIcon className="size-3.5" />
+                    )}
+                  </Button>
+                </div>
+              </div>
+            )}
+            {showUsage && <ModelUsageBreakdown usageByModel={usageByModel} />}
+            {versionFooter && (
+              <span
+                className="font-mono text-[10px] text-muted-foreground/70"
+                data-testid="agent-info-versions"
+              >
+                {versionFooter}
+              </span>
+            )}
+          </div>
+        </details>
       )}
     </div>
   );
