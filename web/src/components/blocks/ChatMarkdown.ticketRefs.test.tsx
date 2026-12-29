@@ -12,6 +12,9 @@ import { BubbleView } from "@/components/chat/chatBubbleParts";
 import { CapabilitiesProvider } from "@/lib/CapabilitiesContext";
 import { FALLBACK_SERVER_INFO } from "@/lib/capabilities";
 import { factoryKeys } from "@/lib/factoryApi";
+import { OMNI_AGENT_THREAD_LABEL } from "@/lib/omniAgentsApi";
+import { useSessionTasksActions } from "@/store/sessionTasksActions";
+import { getFocusedTask, resetTaskFocusForTesting } from "@/store/taskFocus";
 import { BlockRenderer } from "./BlockRenderer";
 import { FactoryTicketLinksProvider, useFactoryTicketLinks } from "./FactoryTicketLink";
 
@@ -124,6 +127,8 @@ afterEach(() => {
   conversationRegistry.clear();
   useChatStore.setState(initialStoreState);
   vi.unstubAllGlobals();
+  resetTaskFocusForTesting();
+  useSessionTasksActions.setState({ tasksTabToOpen: null });
 });
 
 function renderChat({
@@ -138,8 +143,12 @@ function renderChat({
   legacyProject = false,
   settingsEnabled = undefined as boolean | undefined,
   cacheControl = false,
+  agentThread = false,
 } = {}) {
-  client.setQueryData(["session", "chat-a"], { projectId });
+  client.setQueryData(["session", "chat-a"], {
+    projectId,
+    labels: agentThread ? { [OMNI_AGENT_THREAD_LABEL]: "agent-a" } : {},
+  });
   if (separatePanes) client.setQueryData(["session", "chat-b"], { projectId });
   client.setQueryData(
     ["projects"],
@@ -320,6 +329,55 @@ it.each(["project", "server"])(
     expect(requests).toEqual([]);
   },
 );
+
+it("opens a task reference in an agent's chat in its Tasks panel, not on the board", async () => {
+  renderChat({ agentThread: true });
+  const reference = screen.getByRole("button", { name: "T-5" });
+  expect(screen.queryByRole("link", { name: "T-5" })).toBeNull();
+  fireEvent.click(reference);
+  await waitFor(() =>
+    expect(getFocusedTask("chat-a")).toEqual({
+      projectId: "project-a",
+      ticketId: "ticket-a",
+      number: 5,
+      title: "Ship the page",
+    }),
+  );
+  expect(useSessionTasksActions.getState().tasksTabToOpen).toBe("chat-a");
+  expect(screen.getByTestId("location")).toHaveTextContent("/c/chat-a");
+  expect(requests).toEqual([`${PROJECT}/tickets/numbers/T-5`, `${PROJECT}/tickets/ticket-a`]);
+});
+
+it("opens a link to a task on the agent's own board in the agent's Tasks panel", async () => {
+  renderChat({
+    agentThread: true,
+    text: "See [the export](/projects/Project?projectId=project-a&ticket=ticket-b) and [other](/projects/Other?projectId=project-z&ticket=ticket-b).",
+  });
+  fireEvent.click(screen.getByRole("button", { name: "the export" }));
+  await waitFor(() => expect(getFocusedTask("chat-a")?.ticketId).toBe("ticket-b"));
+  expect(getFocusedTask("chat-a")).toMatchObject({
+    projectId: "project-a",
+    title: "Fix the export",
+  });
+  expect(useSessionTasksActions.getState().tasksTabToOpen).toBe("chat-a");
+  expect(screen.getByTestId("location")).toHaveTextContent("/c/chat-a");
+  // Another project's board keeps its ordinary link.
+  expect(screen.getByRole("link", { name: "other" })).toHaveAttribute(
+    "href",
+    "/projects/Other?projectId=project-z&ticket=ticket-b",
+  );
+});
+
+it("keeps board links in an ordinary chat", () => {
+  renderChat({
+    text: "See [the export](/projects/Project?projectId=project-a&ticket=ticket-b).",
+  });
+  expect(screen.getByRole("link", { name: "the export" })).toHaveAttribute(
+    "href",
+    "/projects/Project?projectId=project-a&ticket=ticket-b",
+  );
+  expect(getFocusedTask("chat-a")).toBeNull();
+});
 
 it.each([
   { enabled: false },

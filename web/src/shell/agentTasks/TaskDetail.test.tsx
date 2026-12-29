@@ -347,6 +347,37 @@ it("leaves the task's progress posts out of its activity, showing it as the late
   expect(screen.queryByText("Work update")).toBeNull();
 });
 
+it("tells the requester of an agent's task how long it stalled, without the board's roles or wording", async () => {
+  server.ticket = { ...server.ticket, ask: null };
+  const scan =
+    "Automatic board check: the board stall scanner wrote this message. " +
+    "The project owner did not write this message.\n" +
+    '"Ship the payments retry" has stalled for 120 minutes. Assignee: Lead; stage: Building. ' +
+    "Please check the work and decide the next step.";
+  server.events = [
+    {
+      ...event(1, ""),
+      kind: "execution",
+      user_id: null,
+      session_id: null,
+      system: true,
+      payload: { text: scan, system_actor: "board-stall-scanner" },
+    } as TicketEvent,
+    {
+      ...event(2, "Ran the retry suite."),
+      session_id: null,
+      user_id: null,
+    },
+  ];
+  mount(<TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={() => undefined} />);
+  expect(await screen.findByText("No progress for 2h. Omni is checking on it.")).toBeVisible();
+  const panel = screen.getByTestId("task-detail");
+  expect(panel).not.toHaveTextContent("Assignee: Lead");
+  expect(panel).not.toHaveTextContent("stall scanner");
+  expect(panel).not.toHaveTextContent("Automatic board check");
+  expect(panel).toHaveTextContent("Work update");
+});
+
 it("rewords a progress brief stored before sub-tasks had their name", async () => {
   server.ticket = {
     ...server.ticket,
@@ -469,7 +500,8 @@ it("shows the focused task in the tray, opens its detail, and × ends the focus"
     }),
   );
   const tray = screen.getByTestId("composer-task-tray");
-  expect(tray).toHaveTextContent("Chatting about task Ship the payments retry");
+  expect(tray).toHaveTextContent("Chatting about T-17 ·");
+  expect(tray).toHaveTextContent("Ship the payments retry");
   await userEvent.click(within(tray).getByTestId("composer-task-tray-open"));
   const dialog = await screen.findByRole("dialog");
   expect(await within(dialog).findByTestId("factory-ticket-agent-assignee")).toHaveTextContent(
@@ -482,6 +514,27 @@ it("shows the focused task in the tray, opens its detail, and × ends the focus"
   await userEvent.click(screen.getByRole("button", { name: "Stop chatting about this task" }));
   expect(screen.queryByTestId("composer-task-tray")).toBeNull();
   expect(getFocusedTask("conv_1")).toBeNull();
+});
+
+it("keeps the task number whole and leaves the full title on hover when the tray is narrow", () => {
+  mount(<TaskComposerTray conversationId="conv_1" />);
+  act(() =>
+    openTask("conv_1", {
+      projectId: PROJECT_ID,
+      ticketId: TICKET_ID,
+      number: 13,
+      title: "UX test: sign-up flow across every device size",
+    }),
+  );
+  const tray = screen.getByTestId("composer-task-tray");
+  const open = within(tray).getByTestId("composer-task-tray-open");
+  expect(open).toHaveAttribute("title", "UX test: sign-up flow across every device size");
+  // The title is the one part that gives way; the number and its label never truncate.
+  expect(open).toHaveClass("min-w-0", "truncate");
+  const label = open.previousElementSibling;
+  expect(label).toHaveTextContent("Chatting about T-13 ·");
+  expect(label).toHaveClass("shrink-0", "whitespace-nowrap");
+  expect(label).not.toHaveClass("truncate");
 });
 
 function DetailShown() {
