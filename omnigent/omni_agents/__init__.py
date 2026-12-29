@@ -29,6 +29,18 @@ def agent_block(config: Any) -> dict[str, Any] | None:
     return block if isinstance(block, dict) else None
 
 
+#: Factory tools an agent's own board doesn't offer. Its mandate changes only through
+#: ``omni_mandate_edit``, which keeps the same history; a proposal would be a second path.
+UNOFFERED_ON_AGENT_BOARD = frozenset({"mandate_propose"})
+
+
+def offered_factory_tools(tools: list[dict[str, Any]], config: Any) -> list[dict[str, Any]]:
+    """The Factory tools a session on a project with this ``config`` is offered."""
+    if agent_block(config) is None:
+        return tools
+    return [tool for tool in tools if tool.get("name") not in UNOFFERED_ON_AGENT_BOARD]
+
+
 def agent_name(name: str, config: Any) -> str:
     """An agent's name. Deleting one renames its project to free the name and keeps the
     name in the delete record, so read it from there while the agent is deleted."""

@@ -122,3 +122,43 @@ def test_phone_empty_agent_chat(page: Page, live_server: str, online_host: str) 
     expect(composer).to_have_attribute("placeholder", _PLACEHOLDER, timeout=30_000)
     expect(page.get_by_role("heading", name="New agent")).to_be_visible()
     _screenshot(page, "new-agent-chat-phone")
+
+
+def _route_in_app(page: Page, path: str) -> None:
+    """Route without a reload, so the page keeps the drafts it holds in memory."""
+    page.evaluate(
+        "path => { window.history.pushState({}, '', path);"
+        " dispatchEvent(new PopStateEvent('popstate')) }",
+        path,
+    )
+
+
+@pytest.mark.sidebar_product_default
+@pytest.mark.parametrize("viewport", [_DESKTOP, _PHONE], ids=["desktop", "phone"])
+def test_an_unsent_new_agent_request_stays_out_of_omnis_composer(
+    page: Page, live_server: str, viewport: dict[str, int]
+) -> None:
+    before = _agent_ids(live_server)
+    page.set_viewport_size(viewport)
+    page.goto(f"{live_server}/?new-agent=1")
+    composer = page.get_by_test_id("new-chat-landing-input")
+    expect(composer).to_have_attribute("placeholder", _PLACEHOLDER, timeout=30_000)
+    composer.fill("Draft that is never sent")
+
+    _route_in_app(page, "/automations")
+    expect(page).to_have_url(re.compile(r"/automations$"))
+    _route_in_app(page, "/")
+
+    home = page.get_by_test_id("new-chat-landing-input")
+    expect(home).not_to_have_attribute("placeholder", _PLACEHOLDER)
+    expect(home).to_have_value("")
+    _screenshot(
+        page, f"omni-home-after-unsent-new-agent-{'phone' if viewport is _PHONE else 'desktop'}"
+    )
+
+    page.goto(f"{live_server}/")
+    expect(page.get_by_test_id("new-chat-landing-input")).to_have_value("")
+
+    page.goto(f"{live_server}/?new-agent=1")
+    expect(page.get_by_test_id("new-chat-landing-input")).to_have_value("Draft that is never sent")
+    assert _agent_ids(live_server) == before

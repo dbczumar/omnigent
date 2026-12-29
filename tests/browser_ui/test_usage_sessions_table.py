@@ -71,6 +71,8 @@ def test_phone_sessions_read_in_full_without_sideways_scroll(
         expect(table.get_by_role("columnheader")).to_have_text(["Session", "Cost", "Last active"])
 
         row = table.get_by_role("row").filter(has_text=LONG_TITLE)
+        # The charts above push the table below the fold on a phone; scroll down to it.
+        row.scroll_into_view_if_needed()
         title_cell = row.get_by_role("cell").first
         # Nothing is clipped: the title wraps, and the model and harness sit below it.
         assert title_cell.evaluate("c => c.scrollWidth <= c.clientWidth")

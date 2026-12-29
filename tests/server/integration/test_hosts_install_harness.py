@@ -7,7 +7,7 @@ endpoint's contract end-to-end. Mirrors ``test_hosts_create_directory.py``
 (the create-folder action) — installing a harness shares the same
 owner-scoped, host-forwarded design.
 
-These are the executable acceptance criteria for Milestone 1 of the
+These are the executable acceptance criteria for phase 1 of the
 "Setup From the UI" project: turning the dead-end "binary missing"
 warning into a working Install action. The route is gated by
 ``harness_install`` in ``OMNIGENT_FEATURES``; the fixture enables it so the
@@ -487,7 +487,7 @@ async def test_install_harness_codex_reports_needs_auth_not_ready(
     Installing codex succeeds but readiness stays ``"needs-auth"``.
 
     codex-native is auth-gated: the binary installs, but readiness only
-    flips to ready once a credential is configured (Milestone 2). M1 must
+    flips to ready once a credential is configured (phase 2). Phase 1 must
     faithfully surface the intermediate ``"needs-auth"`` state rather than
     pretending the harness is ready.
     """

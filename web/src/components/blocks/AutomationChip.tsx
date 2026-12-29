@@ -89,16 +89,17 @@ export function AutomationChip({ automation }: { automation: CreatedAutomation }
         <span className="min-w-0 text-muted-foreground sm:truncate">· {automation.schedule}</span>
       ) : null}
       {removed || missing ? null : (
+        // On a phone each is a full-size tap target, apart, since Undo deletes at once.
         <span className="flex shrink-0 items-center gap-2">
           <Link
             to={`/automations/${encodeURIComponent(automation.id)}`}
-            className="text-primary hover:underline"
+            className="mobile-touch-target inline-flex items-center justify-center text-primary hover:underline"
           >
             Edit
           </Link>
           <button
             type="button"
-            className="text-primary hover:underline disabled:opacity-50"
+            className="mobile-touch-target inline-flex items-center justify-center text-primary hover:underline disabled:opacity-50"
             disabled={remove.isPending}
             aria-label={`Undo automation ${automation.name}`}
             onClick={() => remove.mutate(automation.id)}
