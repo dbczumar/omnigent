@@ -343,6 +343,12 @@ def test_rate_limited_project_delete_goes_through_on_its_own(
     """Deleting an ordinary project retries a rate-limited DELETE without another click."""
     base_url, session_id = seeded_session
     project = f"Project {uuid4().hex[:6]}"
+    # The sidebar shows its "Projects" header only once a project exists, so
+    # don't rely on an earlier test having made one.
+    existing = httpx.post(
+        f"{base_url}/v1/projects", json={"name": f"Existing {uuid4().hex[:6]}"}, timeout=10.0
+    )
+    assert existing.status_code in (200, 201), existing.text
     page.goto(f"{base_url}/c/{session_id}")
     # Fine-pointer layouts reveal this control only while its header is hovered.
     page.get_by_role("button", name="Projects", exact=True).hover()
