@@ -8,6 +8,7 @@ import starfishIcon from "@/assets/omnigent-starfish-icon.png";
 import { listOmniAgents, OMNI_AGENTS_QUERY_KEY, type OmniAgent } from "@/lib/omniAgentsApi";
 import type { ScheduledTask } from "@/lib/scheduledTasksApi";
 import { cn } from "@/lib/utils";
+import { retryTransientErrors } from "@/lib/queryRetry";
 
 export interface AutomationAgent {
   id: string;
@@ -40,7 +41,7 @@ export function useAutomationAgents(enabled: boolean) {
         })),
     enabled,
     staleTime: 30_000,
-    retry: false,
+    retry: retryTransientErrors,
   });
 }
 

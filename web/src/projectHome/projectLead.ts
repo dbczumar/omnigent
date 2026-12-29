@@ -2,6 +2,7 @@
 
 import { useQuery } from "@tanstack/react-query";
 import { getProject, projectByIdKey, type ProjectConfig } from "@/lib/projectsApi";
+import { retryTransientErrors } from "@/lib/queryRetry";
 
 /** The lead stored in *config*, or `null` when it names none and the owner leads. */
 export function storedProjectLead(config: Pick<ProjectConfig, "lead"> | undefined): string | null {
@@ -37,7 +38,7 @@ export function useProjectHeaderRead(projectId: string | null): ProjectHeaderRea
     queryFn: ({ signal }) => getProject(projectId as string, signal),
     enabled: projectId !== null,
     staleTime: 30_000,
-    retry: false,
+    retry: retryTransientErrors,
   });
   return {
     ownerId: data?.owner_id ?? data?.user_id ?? null,

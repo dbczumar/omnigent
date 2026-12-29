@@ -2,6 +2,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { ApiError } from "@/lib/apiError";
 import type * as FactoryApi from "@/lib/factoryApi";
 import type * as OmniAgentsApi from "@/lib/omniAgentsApi";
 import type { OmniAgent, OmniAgentSpend, WorkerHarnessSetting } from "@/lib/omniAgentsApi";
@@ -134,7 +135,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   api.viewerId.mockReturnValue("me@example.com");
   // Where Factory is off, the board's settings route answers 404.
-  api.readFactorySettings.mockRejectedValue(Object.assign(new Error("Not found"), { status: 404 }));
+  api.readFactorySettings.mockRejectedValue(new ApiError("Not found", 404, "not_found"));
   api.getOmniAgentSpend.mockResolvedValue(spend());
   api.getWorkerHarness.mockResolvedValue(workerHarness());
 });
@@ -321,12 +322,20 @@ describe("AgentSettingsPage", () => {
   });
 
   it("offers no instructions editor until it knows whether the board is on", async () => {
-    api.getOmniAgent.mockResolvedValue(agent());
-    api.readFactorySettings.mockRejectedValue(Object.assign(new Error("down"), { status: 503 }));
-    renderPage();
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      api.getOmniAgent.mockResolvedValue(agent());
+      api.readFactorySettings.mockRejectedValue(new ApiError("down", 503, null));
+      renderPage();
 
-    expect(await screen.findByTestId("agent-settings-mandate-error")).toBeInTheDocument();
-    expect(screen.queryByLabelText("Instructions")).not.toBeInTheDocument();
+      // A 503 is retried first, so the error shows only once the retries run out.
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(await screen.findByTestId("agent-settings-mandate-error")).toBeInTheDocument();
+      expect(api.readFactorySettings.mock.calls.length).toBeGreaterThan(1);
+      expect(screen.queryByLabelText("Instructions")).not.toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("keeps unsaved typing when the agent changes elsewhere", async () => {
@@ -538,7 +547,7 @@ describe("AgentSettingsPage", () => {
   });
   it("reads the saved harness from the agent where the setting's route is off", async () => {
     api.getOmniAgent.mockResolvedValue(agent());
-    api.getWorkerHarness.mockRejectedValue(Object.assign(new Error("Not found"), { status: 404 }));
+    api.getWorkerHarness.mockRejectedValue(new ApiError("Not found", 404, "not_found"));
     renderPage();
 
     expect(await screen.findByTestId("agent-settings-harness")).toHaveTextContent("Claude Code");

@@ -190,7 +190,7 @@ async def test_an_editor_starts_a_chat_with_a_shared_agent_and_a_viewer_is_refus
         assert [row["access"] for row in listed if row["id"] == agent["id"]] == ["viewer"]
         refused = await chat(VIEWER, upload=upload)
         assert refused.status_code == 404, refused.text
-        mine = await client.get("/v1/sessions", headers=_as(VIEWER))
+        mine = await client.get("/v1/sessions", params={"visibility": "all"}, headers=_as(VIEWER))
         assert mine.status_code == 200, mine.text
         assert mine.json()["data"] == []
         assert (await chat(STRANGER, upload=upload)).status_code == 404

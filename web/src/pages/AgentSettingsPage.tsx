@@ -47,6 +47,7 @@ import { readFactorySettings } from "@/projectHome/useFactoryProject";
 import { agentDestination } from "@/shell/AgentsSection";
 import { AgentIcon } from "@/shell/agentLanding/AgentIcon";
 import { DeleteAgentDialog } from "@/shell/DeleteAgentDialog";
+import { retryTransientErrors } from "@/lib/queryRetry";
 
 function errorStatus(error: unknown): number | null {
   const status = (error as { status?: unknown } | null)?.status;
@@ -142,7 +143,7 @@ function AgentSettings({ agent }: { agent: OmniAgent }) {
   const factory = useQuery({
     queryKey: factoryKeys.settings(agent.project_id),
     queryFn: () => readFactorySettings(agent.project_id),
-    retry: false,
+    retry: retryTransientErrors,
     staleTime: 0,
   });
   const boardOn = factory.data?.enabled === true;
@@ -613,7 +614,7 @@ function WorkerHarnessSettings({ agent, canManage }: { agent: OmniAgent; canMana
   const setting = useQuery({
     queryKey,
     queryFn: ({ signal }) => getWorkerHarness(agent.project_id, signal),
-    retry: false,
+    retry: retryTransientErrors,
   });
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);

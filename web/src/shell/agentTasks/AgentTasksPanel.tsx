@@ -39,6 +39,7 @@ import {
 } from "@/store/taskFocus";
 import { TaskDetail } from "./TaskDetail";
 import { listedTaskState, type TaskState } from "./taskState";
+import { retryTransientErrors } from "@/lib/queryRetry";
 
 const DAY_SECONDS = 24 * 3600;
 
@@ -68,7 +69,7 @@ export function useAgentSpend(agentId: string | null) {
     queryKey: omniAgentSpendQueryKey(agentId ?? ""),
     queryFn: ({ signal }) => getOmniAgentSpend(agentId as string, signal),
     enabled: agentId != null,
-    retry: false,
+    retry: retryTransientErrors,
     refetchInterval: AGENT_TASKS_REFETCH_MS,
   });
 }

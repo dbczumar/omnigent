@@ -31,6 +31,7 @@ import {
   globalTaskKeys,
 } from "@/lib/globalTasksApi";
 import { listOmniAgents, OMNI_AGENTS_QUERY_KEY, type OmniAgent } from "@/lib/omniAgentsApi";
+import { retryTransientErrors } from "@/lib/queryRetry";
 import { cn } from "@/lib/utils";
 import { AgentMark } from "@/pages/globalTasks/AgentMark";
 import type { TicketPriority } from "@/lib/ticketPriority";
@@ -90,7 +91,7 @@ export function NewTaskDialog({
     select: (list) => new Map(list.map((agent): [string, OmniAgent] => [agent.project_id, agent])),
     enabled: open && fileableAgents.length > 0,
     staleTime: 30_000,
-    retry: false,
+    retry: retryTransientErrors,
   }).data;
   const shownProjects = fileableProjects.filter((project) => matches(project.name, search));
   const choose = (id: string) => {

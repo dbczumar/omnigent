@@ -9,6 +9,7 @@ import {
   omniAgentSpendQueryKey,
   paidByLine,
 } from "@/lib/omniAgentsApi";
+import { retryTransientErrors } from "@/lib/queryRetry";
 
 export function FactoryTaskCost({
   projectId,
@@ -24,7 +25,7 @@ export function FactoryTaskCost({
     queryKey: omniAgentSpendQueryKey(projectId),
     queryFn: ({ signal }) => getOmniAgentSpend(projectId, signal),
     enabled: isTask,
-    retry: false,
+    retry: retryTransientErrors,
   });
   const tasks = spend.data?.tasks;
   const paidBy = tasks?.via?.[ticketId] ?? [];
