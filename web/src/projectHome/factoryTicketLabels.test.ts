@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
 
-import { briefForViewer, questionForViewer } from "./factoryTicketLabels";
+import {
+  SLACK_THREAD_LABEL,
+  VIA_SLACK_LABEL,
+  briefForViewer,
+  questionForViewer,
+  slackSource,
+} from "./factoryTicketLabels";
 
 describe("questionForViewer", () => {
   const me = "ada.l@example.com";
@@ -69,5 +75,22 @@ describe("briefForViewer", () => {
     expect(briefForViewer("Question: @bob@example.com Which?", me)).toBe(
       "Question: @bob@example.com Which?",
     );
+  });
+});
+
+describe("slackSource", () => {
+  const via = { key: VIA_SLACK_LABEL, value: "slack" };
+  it("is null for a task not filed from Slack", () => {
+    expect(slackSource([{ key: SLACK_THREAD_LABEL, value: "https://x.test/p1" }])).toBeNull();
+    expect(slackSource([{ ...via, removed: true }])).toBeNull();
+  });
+  it("links only a thread that's an https link", () => {
+    expect(slackSource([via])).toEqual({ threadUrl: null });
+    expect(slackSource([via, { key: SLACK_THREAD_LABEL, value: " https://x.test/p1 " }])).toEqual({
+      threadUrl: "https://x.test/p1",
+    });
+    for (const value of ["javascript:alert(1)", "http://x.test/p1", ""]) {
+      expect(slackSource([via, { key: SLACK_THREAD_LABEL, value }])).toEqual({ threadUrl: null });
+    }
   });
 });
