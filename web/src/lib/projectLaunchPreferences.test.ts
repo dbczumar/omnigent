@@ -5,7 +5,9 @@ import {
   clearProjectLaunchDefaults,
   onProjectLaunchDefaultsCleared,
   projectConfigWithLaunch,
+  readAgentComposerPick,
   readProjectLaunchDefaults,
+  writeAgentComposerPick,
   writeProjectLaunchDefaults,
   type ProjectLaunchDefaults,
 } from "./projectLaunchPreferences";
@@ -140,5 +142,28 @@ describe("projectConfigWithLaunch", () => {
     },
   ])("$label", ({ launch, expected }) => {
     expect(projectConfigWithLaunch(stored, launch)).toEqual(expected);
+  });
+});
+
+describe("agent composer picks", () => {
+  afterEach(() => localStorage.clear());
+
+  it("keeps a pick per agent project and harness, merging model and effort", () => {
+    writeAgentComposerPick("proj_a", "claude-native", { effort: "medium" });
+    writeAgentComposerPick("proj_a", "claude-native", { model: "opus" });
+    writeAgentComposerPick("proj_b", "claude-native", { effort: "low" });
+    expect(readAgentComposerPick("proj_a", "claude-native")).toEqual({
+      model: "opus",
+      effort: "medium",
+    });
+    expect(readAgentComposerPick("proj_a", "codex-native")).toEqual({});
+    expect(readAgentComposerPick("proj_b", "claude-native")).toEqual({ effort: "low" });
+  });
+
+  it("reads nothing from a corrupt entry", () => {
+    localStorage.setItem("omnigent:agent-composer-picks", "{not json");
+    expect(readAgentComposerPick("proj_a", "claude-native")).toEqual({});
+    writeAgentComposerPick("proj_a", "claude-native", { effort: "high" });
+    expect(readAgentComposerPick("proj_a", "claude-native")).toEqual({ effort: "high" });
   });
 });

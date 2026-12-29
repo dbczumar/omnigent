@@ -279,10 +279,13 @@ import {
 import { getCliServerUrl, getOmnigentHostConfig, getOmnigentServerIdentity } from "@/lib/host";
 import { quoteShellArgument } from "@/lib/shell";
 import { readLastAgentId, writeLastAgentId } from "@/lib/agentPreferences";
+import { useAgentLaunchDefaults } from "@/hooks/useAgentLaunchDefaults";
 import {
   onProjectLaunchDefaultsCleared,
   readProjectLaunchDefaults,
   writeProjectLaunchDefaults,
+  readAgentComposerPick,
+  writeAgentComposerPick,
 } from "@/lib/projectLaunchPreferences";
 import {
   readLastHostChoice,
@@ -4203,6 +4206,22 @@ function NewChatLandingContent({
     hostSelected &&
     selectedHost?.status === "online" &&
     !hostModelsBlocked(harness);
+  // An agent's project starts its chats on the server's pick, shown before the first send.
+  const agentProjectId =
+    projectParam !== "" && resolvedProject?.omni_agent_id ? resolvedProject.id : null;
+  const agentLaunchDefaults = useAgentLaunchDefaults(
+    hostSelected ? selectedHostId : null,
+    selectedNativeHarness ?? null,
+    agentProjectId,
+    selectedHost?.status === "online",
+  );
+  const agentComposerPick = useMemo(
+    () =>
+      agentProjectId !== null && selectedNativeHarness
+        ? readAgentComposerPick(agentProjectId, selectedNativeHarness)
+        : {},
+    [agentProjectId, selectedNativeHarness],
+  );
   const {
     data: hostClaudeModelOptions,
     isLoading: hostClaudeModelsLoading,
@@ -4962,6 +4981,11 @@ function NewChatLandingContent({
       },
     });
     writeHarnessOption(harness, options);
+    if (agentProjectId !== null && (options.model !== undefined || options.effort !== undefined))
+      writeAgentComposerPick(agentProjectId, harness, {
+        ...(options.model !== undefined ? { model: options.model } : {}),
+        ...(options.effort !== undefined ? { effort: options.effort } : {}),
+      });
   };
   const selectPickerModel = (model: string) => {
     const selectionHarness =
@@ -5490,7 +5514,7 @@ function NewChatLandingContent({
   // remembered per-harness pick — but only while the composer sits on the
   // project's configured agent; switching to another agent falls back to the
   // remembered pick / harness default.
-  const projectDefaultModel =
+  const configDefaultModel =
     prefillConfig?.model != null &&
     prefillConfig.agentId != null &&
     effectiveAgentId === prefillConfig.agentId
@@ -5498,6 +5522,10 @@ function NewChatLandingContent({
       : prefillConfig === undefined && cachedPickerOptions?.agent.id === effectiveAgentId
         ? cachedPickerOptions.model
         : null;
+  // In an agent's project, its own earlier pick, then the project's setting, then the
+  // model the server would launch, so the chip shows what the first turn runs.
+  const projectDefaultModel =
+    agentComposerPick.model || configDefaultModel || agentLaunchDefaults?.model || null;
   // The same default validated against the selected harness's current vocab.
   // An unknown/retired stored id must behave as "no project default": the
   // model seed falls back to the remembered pick, and the remembered-routing
@@ -5520,12 +5548,14 @@ function NewChatLandingContent({
       : null;
   // A project-configured default effort, scoped to the project's agent like the
   // model. The seeds below validate it against the harness's effort ladder.
-  const projectDefaultEffort =
+  const configDefaultEffort =
     prefillConfig?.effort != null &&
     prefillConfig.agentId != null &&
     effectiveAgentId === prefillConfig.agentId
       ? prefillConfig.effort
       : null;
+  const projectDefaultEffort =
+    agentComposerPick.effort || configDefaultEffort || agentLaunchDefaults?.effort || null;
   const projectDefaultEffortValid =
     projectDefaultEffort != null &&
     (
