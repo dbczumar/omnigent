@@ -336,6 +336,15 @@ def agent_run_brief(task: ScheduledTask, *, match: str | None = None) -> str:
         f"{AGENT_RUN_BRIEF_MARKER}\n"
         f"You are handling this automation ({task.name!r}) as yourself, the agent. "
         "Handle what it found. Do not post into anyone's chat with you.\n"
+        # Runs go unattended, so an unrequested post would go out unseen.
+        "Investigating is read-only: post to an outside service as the owner (a note, comment, "
+        "reply, message, issue or pull request) only if the person asked for that post. "
+        "Otherwise leave it out, and if a post would help, ask the owner one plain question in "
+        "your reply.\n"
+        # MCP servers can still be connecting a few seconds into a run.
+        "Before you conclude that a service has no tools here, search for them with tool search "
+        "if your harness has it. If its MCP server is still connecting, wait and check again, for "
+        "about 30 seconds in all; only then say the service is unreachable.\n"
         + scope
         + "Finish your final reply with exactly one of these:\n"
         "- If it was quick and nothing needs tracking (a question answered, an alert "
