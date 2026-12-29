@@ -116,7 +116,7 @@ class SysScheduledTaskCreateTool(Tool):
         return (
             "Create an automation: a saved prompt that runs an agent session on a "
             "recurring schedule (rrule) or on Omnigent events (trigger_config). "
-            "Provide the agent to run, the prompt to send it, and either an rrule "
+            "Provide the prompt to send, the agent to run unless it's you, and either an rrule "
             "or a trigger_config. The workspace is optional: a connected-host "
             "directory (defaulting to its home), or a repository URL for "
             "managed_sandbox (defaulting to the provider's repository). With "
@@ -143,7 +143,10 @@ class SysScheduledTaskCreateTool(Tool):
                         "prompt": {
                             "type": "string",
                             "description": (
-                                "The instruction dispatched to the agent on each firing. "
+                                "The instruction dispatched to the agent on each firing: "
+                                "the work each run does, written out in full (what to "
+                                "check, what to do, what to report), never just the "
+                                "user's reply such as 'ok'. "
                                 "Required unless workflow_id names a saved workflow to run."
                             ),
                         },
@@ -168,7 +171,10 @@ class SysScheduledTaskCreateTool(Tool):
                             "type": "string",
                             "description": (
                                 "The agent to run, e.g. 'ag_abc123' — from "
-                                "sys_agent_list or sys_agent_get."
+                                "sys_agent_list or sys_agent_get. Leave it out to run "
+                                "the automation as yourself, the agent the user is "
+                                "chatting with (an Omni Agent runs as itself). Name "
+                                "another agent only when the user asks for that agent."
                             ),
                         },
                         "timezone": {
@@ -311,7 +317,6 @@ class SysScheduledTaskCreateTool(Tool):
                     },
                     "required": [
                         "name",
-                        "agent_id",
                         "permission_mode",
                     ],
                     "additionalProperties": False,
