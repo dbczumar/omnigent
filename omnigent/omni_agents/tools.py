@@ -307,7 +307,8 @@ _SOURCES_SCHEMA = {
         "each source with `connected`, `via` (how it's read), `how_to_connect` for one "
         "that isn't, GitHub's waiting pull requests as `items`, and `summary`, one line "
         "naming what's connected. Read chat and calendar through the MCP tools `via` "
-        "names. Only works in the owner's own chats and runs on an Omni Agent."
+        "names. Call it first when the owner asks to be caught up or what's on their "
+        "plate. Only works in the owner's own chats and runs on an Omni Agent."
     ),
     "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
 }

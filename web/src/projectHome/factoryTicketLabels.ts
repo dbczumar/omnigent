@@ -17,6 +17,20 @@ export const APPROVED_LABEL = "approved";
 export const NEEDS_HUMAN_LABEL = "needs-human";
 /** A task's optional target date, as an ISO day (`2027-01-08`); New task writes it. */
 export const TARGET_DATE_LABEL = "target-date";
+/** The agent a task was handed to; its value is the agent's name. */
+export const HANDED_TO_LABEL = "omni-via";
+export const WAITING_LABEL = "waiting";
+/**
+ * Bookkeeping labels an agent's board keeps on its tasks. Cards hide them; the ticket
+ * panel still lists them.
+ */
+export const AGENT_BOOKKEEPING_LABELS: ReadonlySet<string> = new Set([
+  "omni-task",
+  "omni-task-notice",
+  HANDED_TO_LABEL,
+  "omni-via-thread",
+  "omni-via-chat",
+]);
 /** Prefix of a requester outside the project, such as an imported pull request's author. */
 const OUTSIDE_REQUESTER_PREFIX = "github:";
 const PROJECT_REQUESTER_PREFIX = "project:";

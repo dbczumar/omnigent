@@ -103,6 +103,7 @@ from omnigent.server._elicitation_registry import (
     _harness_elicitation_registry,
     _harness_parked_elicitations,
     _harness_pre_resolved_elicitations,
+    _harness_reparking_elicitations,
     _ParkedHarnessElicitation,
     _PreResolvedHarnessElicitation,
 )
@@ -523,8 +524,9 @@ def _turn_bound_elicitation_ids(session_id: str) -> list[str]:
     """
     Open prompts that only the current turn is waiting on, so a Stop strands them.
 
-    Those are a hook or native ASK gate parked on a server future, and an MCP-gate ASK, which
-    has no waiter once its tool call returned "pending". Runner-held prompts are left out: the
+    Those are a hook or native ASK gate parked on a server future, or between a severed
+    long-poll and the hook's retry, and an MCP-gate ASK, which has no waiter once its tool call
+    returned "pending". Runner-held prompts are left out: the
     runner settles them on interrupt itself, and some (workflow questions) are meant to outlive
     the turn. So are a child's prompts mirrored here and ones a terminal answers natively.
     """
@@ -544,8 +546,10 @@ def _turn_bound_elicitation_ids(session_id: str) -> list[str]:
             and not future.done()
             and _harness_elicitation_owners.get(elicitation_id) == session_id
         )
+        reparking = _harness_reparking_elicitations.get(elicitation_id)
+        awaiting_retry = reparking is not None and reparking[0] == session_id
         ask = _pending_policy_ask_writes.get(elicitation_id)
-        if parked_here or (ask is not None and ask.from_mcp):
+        if parked_here or awaiting_retry or (ask is not None and ask.from_mcp):
             ids.append(elicitation_id)
     return ids
 

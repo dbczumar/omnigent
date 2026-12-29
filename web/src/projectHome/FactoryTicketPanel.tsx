@@ -92,7 +92,7 @@ import {
 import { useInitialUnreadPosition } from "./FactoryTicketUnreadDivider";
 import { FactoryTicketAttachments } from "./FactoryTicketAttachments";
 import { FactoryTaskCost } from "./FactoryTaskCost";
-import { FactoryAvatar } from "./FactoryAvatar";
+import { FactoryAvatar, PHONE_AVATAR_CLASS } from "./FactoryAvatar";
 import { FactoryTicketDecision } from "./FactoryTicketDecisionPanel";
 import { FactoryTicketWaitCard } from "./FactoryTicketWaitCard";
 import { askCommentText } from "./factoryTicketEvents";
@@ -607,7 +607,10 @@ function FactoryTicketPanelBody({
                 <FactoryAvatar
                   name={personName(escalationPerson)}
                   colorKey={escalationPerson}
-                  className={cn(!ticket.escalation.has_access && "opacity-50 grayscale")}
+                  className={cn(
+                    PHONE_AVATAR_CLASS,
+                    !ticket.escalation.has_access && "opacity-50 grayscale",
+                  )}
                 />
                 <span className="truncate">{personLabel(escalationPerson, viewerId)}</span>
                 {!ticket.escalation.has_access && (
@@ -643,6 +646,7 @@ function FactoryTicketPanelBody({
                 <FactoryAvatar
                   name={personName(ticket.requested_by)}
                   colorKey={ticket.requested_by}
+                  className={PHONE_AVATAR_CLASS}
                 />
                 <span className="truncate">{personLabel(ticket.requested_by, viewerId)}</span>
               </dd>

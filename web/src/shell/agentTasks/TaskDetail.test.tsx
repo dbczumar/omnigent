@@ -799,6 +799,9 @@ it("on a phone, makes every control a tap target and lets sub-task titles wrap",
   const title = within(row).getByRole("button", {
     name: /^(T-\d+ )?Move the nightly export onto the new scheduler$/,
   });
-  expect(title).toHaveClass("line-clamp-2", "break-words", "md:truncate");
+  // On a phone the whole title shows on a line of its own; only desktop cuts it to one line.
+  expect(title).toHaveClass("break-words", "md:truncate");
+  expect(title.nextElementSibling).toHaveClass("max-md:basis-full");
   expect(title).not.toHaveClass("truncate");
+  expect(title.className).not.toMatch(/line-clamp/);
 });
