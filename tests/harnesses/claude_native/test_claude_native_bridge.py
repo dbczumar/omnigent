@@ -8501,6 +8501,30 @@ def test_set_permission_mode_raises_when_target_not_in_cycle(
         claude_native_bridge.set_permission_mode(bridge_dir, mode="auto", timeout_s=5.0)
 
 
+@pytest.mark.parametrize("start", ["default", "acceptEdits", "plan"])
+def test_an_unreachable_mode_leaves_the_pane_in_its_starting_mode(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    start: str,
+) -> None:
+    """A failed switch stops after one lap, so the pane isn't left on another mode."""
+    bridge_dir = tmp_path / "bridge"
+    write_tmux_target(
+        bridge_dir,
+        socket_path=Path("/tmp/example/tmux.sock"),
+        tmux_target="claude:0.0",
+    )
+    # A model without auto: the cycle is three wide.
+    fake = _FakeModeCycleTmux(["default", "acceptEdits", "plan"], start=start)
+    monkeypatch.setattr("subprocess.run", fake.run)
+
+    with pytest.raises(RuntimeError, match="not available in this session's cycle"):
+        claude_native_bridge.set_permission_mode(bridge_dir, mode="auto", timeout_s=5.0)
+
+    assert fake.cycle[fake.index] == start
+    assert fake.presses == 3
+
+
 @pytest.mark.parametrize(
     ("target", "presses"),
     [("auto", 1), ("acceptEdits", 3)],
