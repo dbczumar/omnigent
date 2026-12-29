@@ -174,8 +174,9 @@ _SCHEMA = {
     "description": (
         "Record a task someone gave this Omni Agent, as one ticket on the agent's board. "
         "Returns the ticket's id, number and title, and `reply`: the one hand-off line to "
-        "send back. On the person's first task, `notice` is the privacy note the chat "
-        "already shows them. With `handed_to`, the task is labeled for that agent and "
+        "send back. On the person's first task, if someone else manages the agent, `notice` "
+        "is the privacy note the chat already shows them. With `handed_to`, the task is "
+        "labeled for that agent and "
         "the request is sent into the person's thread with it (`handed_to.session_id`), "
         "starting a turn there; `delivered` is false, and `reply` says why, when it "
         "couldn't be, and the task is marked Stuck. "
@@ -675,7 +676,7 @@ class OmniTaskTools:
                     via=handed["name"] if handed else None,
                     paused=True,
                 )
-        # The first task a person records tells them the agent's Managers can see it.
+        # A person's first task tells them who else manages the agent and so sees it.
         notice = await to_thread_joined(
             record_first_task_notice, self._factory, conversation, receipt["id"]
         )
