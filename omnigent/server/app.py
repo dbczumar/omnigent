@@ -3952,14 +3952,24 @@ def create_app(
         if stuck_tool_calls is not None and conversation_store is not None:
             conversation_store.stuck_tool_call_cleanup_enabled = factory_background_open
             stuck_tool_calls.start()
+        from omnigent.omni_agents import budget as omni_budget
         from omnigent.omni_agents.failure_watch import FailureWatch
 
+        budget_watch = (
+            omni_budget.BudgetWatch(app, app.state.factory)
+            if app.state.factory is not None and app.state.factory.may_be_enabled()
+            else None
+        )
+        if budget_watch is not None:
+            budget_watch.start()
+        omni_budget.install(budget_watch)
         failure_watch = (
             FailureWatch(
                 app.state.factory,
                 conversation_store,
                 app.state.turn_delivery,
                 reconcile=ticket_workers.reconcile if ticket_workers is not None else None,
+                budget=budget_watch,
                 owner_scope=resolved_factory_owner_scope,
                 owned_projects=factory_owned_projects,
             )
@@ -3988,6 +3998,9 @@ def create_app(
                 await failure_watch.stop()
             if task_briefs is not None:
                 await task_briefs.stop()
+            if budget_watch is not None:
+                omni_budget.install(None)
+                await budget_watch.stop()
             if stuck_tool_calls is not None:
                 if conversation_store is not None:
                     conversation_store.stuck_tool_call_cleanup_enabled = None
@@ -4151,8 +4164,12 @@ def create_app(
 
     app.state.session_inputs = factory_inputs
     # Deployments can replace this session-side boundary before workers start.
-    app.state.turn_delivery = (
-        turn_delivery if turn_delivery is not None else InProcessTurnDelivery(app, factory_inputs)
+    from omnigent.omni_agents.budget import BudgetGatedDelivery
+
+    # An agent at its monthly limit gets no Factory turns for its team.
+    app.state.turn_delivery = BudgetGatedDelivery(
+        turn_delivery if turn_delivery is not None else InProcessTurnDelivery(app, factory_inputs),
+        lambda: getattr(app.state, "factory", None),
     )
 
     async def deliver_factory_turn(

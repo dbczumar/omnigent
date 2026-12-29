@@ -36,7 +36,7 @@ import uuid
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from omnigent.entities import Conversation, Project
 from omnigent.factory.assignees import Roles, project_roles
@@ -62,6 +62,9 @@ from omnigent.planes.api import TurnDelivery, TurnDeliveryRequest
 from omnigent.stores.conversation_store import PROJECT_IDENTITY_LABEL_KEY, ConversationStore
 from omnigent.stores.conversation_store.activity_error import LATEST_ACTIVITY_ERROR_LABEL_KEY
 from omnigent.util.session_lifecycle import CLOSED_LABEL_KEY, is_session_closed
+
+if TYPE_CHECKING:
+    from omnigent.omni_agents.budget import BudgetWatch
 
 _logger = logging.getLogger(__name__)
 
@@ -208,9 +211,11 @@ class FailureWatch:
         reconcile: Reconcile | None = None,
         owner_scope: Callable[[str | None], AbstractContextManager[object]] | None = None,
         owned_projects: OwnedProjects | None = None,
+        budget: BudgetWatch | None = None,
         clock: Callable[[], float] = time.time,
     ) -> None:
         self._factory = factory
+        self._budget = budget
         self._conversations = conversations
         self._delivery = delivery
         self._reconcile = reconcile
@@ -273,6 +278,13 @@ class FailureWatch:
         scope = await project_owner_scope(self._factory, project, self._owner_scope)
         with scope:
             if not await asyncio.to_thread(self._factory.project_active, project):
+                return
+            # An agent at its monthly limit keeps its work paused; a new month resumes it.
+            if (
+                self._budget is not None
+                and agent_block(project.config) is not None
+                and await self._budget.check_project(project)
+            ):
                 return
             settings = await asyncio.to_thread(factory_settings, project.config)
             board = project_stages(settings).stages

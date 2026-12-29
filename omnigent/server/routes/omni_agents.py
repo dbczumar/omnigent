@@ -19,6 +19,7 @@ from pydantic import BaseModel, Field
 from omnigent.errors import ErrorCode, OmnigentError
 from omnigent.factory import agent_spend
 from omnigent.factory.access import LEVEL_MANAGE
+from omnigent.omni_agents import budget as omni_budget
 from omnigent.omni_agents.activation import ensure_agent_active
 from omnigent.omni_agents.automations import agent_level
 from omnigent.omni_agents.deletion import AgentDeletion
@@ -125,8 +126,12 @@ def create_omni_agents_router(
         request: Request, agent_id: str, body: UpdateOmniAgentRequest
     ) -> dict[str, Any]:
         user_id = require_user(request, auth_provider)
+        previous: list[int | None] = []
 
         def write() -> OmniAgent | None:
+            if "monthly_limit_micros" in body.model_fields_set:
+                before = service.get(user_id, agent_id)
+                previous.append(before.monthly_limit_micros if before is not None else None)
             agent = service.update(
                 user_id,
                 agent_id,
@@ -141,6 +146,9 @@ def create_omni_agents_router(
         agent = await asyncio.to_thread(write)
         if agent is None:
             raise _not_found()
+        watch = omni_budget.current()
+        if previous and watch is not None:
+            watch.schedule_limit_changed(agent.project, previous[0])
         announce_projects_changed(user_id)
         return agent.to_response()
 

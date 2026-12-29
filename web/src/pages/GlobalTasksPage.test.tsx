@@ -108,10 +108,10 @@ function respond(body: unknown): Response {
   });
 }
 
-function renderPage() {
+function renderPage(list: GlobalTaskList = listing) {
   fetchMock.mockImplementation(async (path, init) => {
     const url = String(path);
-    if (url.startsWith("/v1/factory/tasks")) return respond(listing);
+    if (url.startsWith("/v1/factory/tasks")) return respond(list);
     if (init?.method === "POST") return respond({ id: "new", ticket: { id: "x" } });
     throw new Error(`unexpected ${url}`);
   });
@@ -180,6 +180,21 @@ describe("GlobalTasksPage", () => {
     expect(within(late).getByText("Reviewer")).toBeTruthy();
     expect(within(late).getByText("Launch")).toBeTruthy();
     expect(within(omni).queryByText("Overdue")).toBeNull();
+  });
+
+  it("flags a task held back by its agent's monthly limit", async () => {
+    renderPage({
+      ...listing,
+      data: [
+        task({ id: "t-paused", title: "Rebuild the docs index", paused: "budget" }),
+        task({ id: "t-going", title: "Write the changelog" }),
+      ],
+    });
+    const paused = await screen.findByTestId("global-task-t-paused");
+    expect(within(paused).getByText("Paused · budget")).toBeTruthy();
+    expect(
+      within(screen.getByTestId("global-task-t-going")).queryByText("Paused · budget"),
+    ).toBeNull();
   });
 
   it("puts the answer beside the question rather than under it", async () => {

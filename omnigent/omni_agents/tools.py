@@ -40,6 +40,7 @@ from omnigent.factory.project_settings import factory_settings, validate_mandate
 from omnigent.factory.tools import FactoryTools
 from omnigent.inner._subprocess_lifecycle import to_thread_joined
 from omnigent.omni_agents import OMNI_AGENT_CONFIG_KEY, agent_block
+from omnigent.omni_agents import budget as omni_budget
 from omnigent.omni_agents.back_office import BACK_OFFICE_SETUP_FAILED, ensure_back_office
 from omnigent.omni_agents.guidance import (
     AGENT_CREATE_TOOL_NAME,
@@ -271,6 +272,14 @@ def _managers(factory: FactoryRuntime, project: Project) -> list[str]:
     raise OmnigentError("This agent has too many Managers to copy", code=ErrorCode.INVALID_INPUT)
 
 
+#: Why the agent's own coordinators and workers can't change its limit.
+TEAM_CANT_CHANGE_LIMIT = (
+    "Refused: only a person can change this agent's monthly limit. The agent's own "
+    "coordinators and workers can't, even when they run as its owner. A Manager sets it "
+    "in their chat with the agent or on its Settings page."
+)
+
+
 #: Why an Editor's chat can't change the agent's rules, and what the agent does instead.
 MANAGERS_ONLY_MANDATE = (
     "Refused: only this agent's Managers can change its rules (its mandate), and the "
@@ -481,17 +490,31 @@ class OmniTaskTools:
         # Spend and the limit are for the agent's owner and Managers, as on its Settings page.
         if caller.level < LEVEL_MANAGE:
             return _error("The agent's budget needs Manager access to this agent")
+        # The team's sessions run as the owner, so they'd pass the Manager check; only a
+        # person, through their chat with the agent, changes the limit.
+        if spec.action != "show" and await to_thread_joined(
+            omni_budget.team_session, self._factory, conversation
+        ):
+            return _error(TEAM_CANT_CHANGE_LIMIT)
         try:
-            receipt = await to_thread_joined(self._budget_blocking, project, spec)
+            receipt, previous = await to_thread_joined(self._budget_blocking, project, spec)
         except OmnigentError as exc:
             return _error(exc.message)
+        watch = omni_budget.current()
+        if spec.action != "show" and watch is not None:
+            updated = await to_thread_joined(self._factory.project, project.id, refresh_gate=False)
+            if updated is not None:
+                watch.schedule_limit_changed(updated, previous)
         return {"result": {"output": json.dumps(receipt)}, "isError": False}
 
-    def _budget_blocking(self, project: Project, spec: BudgetRequest) -> dict[str, Any]:
+    def _budget_blocking(
+        self, project: Project, spec: BudgetRequest
+    ) -> tuple[dict[str, Any], int | None]:
         service = self._agent_service()
         agent = service.get(project.user_id, project.id)
         if agent is None:
             raise OmnigentError("This agent wasn't found", code=ErrorCode.NOT_FOUND)
+        previous = agent.monthly_limit_micros
         if spec.action != "show":
             limit = (
                 None if spec.action == "remove" else round((spec.limit_usd or 0) * 100) * 10_000
@@ -508,7 +531,7 @@ class OmniTaskTools:
             "limit_micros": view["limit_micros"],
             "remaining_micros": view["remaining_micros"],
             "over_limit": view["over_limit"],
-        }
+        }, previous
 
     def _create_blocking(self, creator: Project, spec: AgentCreate) -> dict[str, Any]:
         """Make the agent as the creator's owner, copy its Managers and turn it on."""
