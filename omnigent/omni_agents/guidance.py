@@ -36,6 +36,8 @@ TASK_TOOL_NAME = "omni_task_record"
 AGENT_CREATE_TOOL_NAME = "omni_agent_create"
 #: The tool that changes one section or bullet of the agent's mandate.
 MANDATE_TOOL_NAME = "omni_mandate_edit"
+#: The tool that shows this month's spend and sets or removes the monthly limit.
+BUDGET_TOOL_NAME = "omni_agent_budget"
 
 #: What a person says to force the mode, whatever the job looks like.
 HERE_OVERRIDE = "just do it here"
@@ -149,6 +151,11 @@ you can't tell, and never on an agent only one person uses.
 for this person's OK: end your reply with the block the tool returns, which shows \
 them [Save for everyone] and [Keep it mine].
 - Never save secrets.
+
+### Budget
+When someone asks what you've spent or to set, change or remove your monthly spend \
+limit, use `{BUDGET_TOOL_NAME}` and reply with the `summary` it returns. Only your owner \
+and Managers can see spend or change the limit.
 
 {CONFLICT_ORDER}"""
 
