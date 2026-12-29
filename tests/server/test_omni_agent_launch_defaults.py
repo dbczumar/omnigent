@@ -269,6 +269,25 @@ async def _rows(_harness: str) -> list[dict[str, Any]]:
     return CLAUDE_ROWS
 
 
+# A gateway host whose own Claude config defaults to Haiku: it lists Haiku as its
+# default, a Sonnet, its organization's default Opus and a newer Opus.
+LIGHTWEIGHT_DEFAULT_HOST_ROWS = [
+    {
+        "id": "gw.claude-haiku-4-5",
+        "model": "gw.claude-haiku-4-5",
+        "displayName": "Haiku 4.5",
+        "isDefault": True,
+    },
+    {"id": "gw.claude-sonnet-4-6", "model": "gw.claude-sonnet-4-6", "displayName": "Sonnet 4.6"},
+    {"id": DEFAULT_OPUS, "model": DEFAULT_OPUS, "displayName": "Opus 5.5"},
+    {"id": NEWER_OPUS, "model": NEWER_OPUS, "displayName": "Opus 5.6"},
+]
+
+
+async def _host_with_a_lightweight_default(_harness: str) -> list[dict[str, Any]]:
+    return LIGHTWEIGHT_DEFAULT_HOST_ROWS
+
+
 async def _apply(store: _Store, rows: Any = _rows, **kwargs: Any) -> None:
     await apply_agent_launch_defaults(store.conv, store, "claude-native", rows, **kwargs)  # type: ignore[arg-type]
 
@@ -286,12 +305,47 @@ class TestApplyDefaults:
         await _apply(store)
         assert store.updates == [{"reasoning_effort": "medium"}]
 
-    async def test_a_later_default_pick_survives_relaunches(self) -> None:
+    async def test_a_session_marked_but_left_without_a_model_is_pinned_again(self) -> None:
         store = _Store(_Conv())
         await _apply(store)
         store.conv.model_override = store.conv.reasoning_effort = None
         await _apply(store)
-        assert (store.conv.model_override, store.conv.reasoning_effort) == (None, None)
+        assert (store.conv.model_override, store.conv.reasoning_effort) == ("opus", "medium")
+
+    async def test_a_switch_whose_host_cant_list_models_yet_leaves_no_applied_pin(self) -> None:
+        # The new harness's host lists nothing in time, so nothing is pinned;
+        # the next launch must still pin the strongest model, not skip.
+        async def cold(_harness: str) -> list[dict[str, Any]]:
+            raise TimeoutError
+
+        store = _Store(_Conv())
+        await _apply(store)
+        store.conv.model_override = store.conv.reasoning_effort = None
+        await _apply(store, cold, after_harness_switch=True)
+        assert store.conv.model_override is None
+        await _apply(store, _host_with_a_lightweight_default)
+        assert store.conv.model_override == DEFAULT_OPUS
+        assert store.conv.labels[DEFAULTS_APPLIED_LABEL_KEY] == DEFAULTS_APPLIED
+
+    async def test_a_new_agents_chat_on_a_host_that_defaults_to_haiku_starts_on_opus(
+        self,
+    ) -> None:
+        store = _Store(_Conv())
+        await _apply(store, _host_with_a_lightweight_default)
+        assert (store.conv.model_override, store.conv.reasoning_effort) == (
+            DEFAULT_OPUS,
+            "medium",
+        )
+        assert store.conv.labels[DEFAULTS_APPLIED_LABEL_KEY] == DEFAULTS_APPLIED
+
+    async def test_never_marked_without_a_model(self) -> None:
+        async def empty(_harness: str) -> list[dict[str, Any]]:
+            return []
+
+        store = _Store(_Conv())
+        await _apply(store, empty)
+        assert store.conv.model_override is None
+        assert DEFAULTS_APPLIED_LABEL_KEY not in store.conv.labels
 
     async def test_a_pick_made_while_the_host_listed_models_wins(self) -> None:
         store = _Store(_Conv())
