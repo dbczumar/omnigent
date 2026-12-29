@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 
 import pytest
@@ -10,9 +11,29 @@ from playwright.async_api import async_playwright, expect
 from tests.e2e_ui.start_session.test_model_flows_prelaunch import _CLAUDE_HOST_ROWS
 from tests.e2e_ui.start_session.test_start_session import (
     _HOST_ID,
+    _agents_body,
     _register_common_routes,
     _run_in_fresh_loop,
 )
+
+# A custom agent, so the picker has an "Other..." group to hover into.
+_CUSTOM_AGENT_ID = "ag_reviewer_e2e"
+
+
+def _agents_with_custom_body() -> str:
+    body = json.loads(_agents_body())
+    body["data"].append(
+        {
+            "id": _CUSTOM_AGENT_ID,
+            "name": "reviewer-e2e",
+            "display_name": "Reviewer",
+            "description": "Reviews changes",
+            "harness": "claude-native",
+            "builtin": False,
+            "skills": [],
+        }
+    )
+    return json.dumps(body)
 
 
 @pytest.mark.parametrize("width", [1181, 1600])
@@ -30,7 +51,12 @@ async def _drive_adjacent_selector(base_url: str, session_id: str, width: int, t
         context = await browser.new_context(viewport={"width": width, "height": 1000})
         page = await context.new_page()
         try:
-            await _register_common_routes(page, created_session_id=session_id, create_bodies=[])
+            await _register_common_routes(
+                page,
+                created_session_id=session_id,
+                create_bodies=[],
+                agents_body=_agents_with_custom_body(),
+            )
             await page.route(
                 re.compile(r"/v1/sessions\?"),
                 lambda route: route.fulfill(json={"data": [], "has_more": False}),
@@ -63,20 +89,20 @@ async def _drive_adjacent_selector(base_url: str, session_id: str, width: int, t
             await other.hover()
             await expect(harness_row).to_have_css("background-color", "rgba(0, 0, 0, 0)")
             await expect(other).to_have_css("background-color", hovered_background)
-            create_agent = page.get_by_test_id("new-chat-landing-create-agent")
-            await expect(create_agent).to_be_visible()
-            create_box = await create_agent.bounding_box()
-            assert create_box is not None
+            custom_agent = page.get_by_test_id(f"new-chat-landing-agent-{_CUSTOM_AGENT_ID}")
+            await expect(custom_agent).to_be_visible()
+            custom_box = await custom_agent.bounding_box()
+            assert custom_box is not None
             await page.mouse.move(
-                create_box["x"] + create_box["width"] / 2,
-                create_box["y"] + create_box["height"] / 2,
+                custom_box["x"] + custom_box["width"] / 2,
+                custom_box["y"] + custom_box["height"] / 2,
                 steps=12,
             )
             await expect(other).to_have_attribute("data-state", "open")
             await expect(other).to_have_css("background-color", hovered_background)
             await expect(other).to_have_css("outline-style", "none")
             await expect(harness_row).to_have_css("background-color", "rgba(0, 0, 0, 0)")
-            await page.get_by_test_id("new-chat-landing-create-agent").press("ArrowLeft")
+            await custom_agent.press("ArrowLeft")
             await expect(other).to_have_attribute("data-state", "closed")
             menu = page.get_by_role("menu").first
             for gap in (
@@ -172,7 +198,7 @@ async def _drive_adjacent_selector(base_url: str, session_id: str, width: int, t
             await expect(models).to_be_visible()
             await other.click()
             await expect(models).not_to_be_visible()
-            await expect(page.get_by_role("menuitem", name="Create custom agent")).to_be_visible()
+            await expect(custom_agent).to_be_visible()
             await page.mouse.click(20, 20)
             await expect(page.get_by_role("menu")).to_have_count(0)
         finally:

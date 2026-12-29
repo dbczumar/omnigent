@@ -522,6 +522,37 @@ def _rejected_reply(item_id: str, reason: str) -> dict[str, Any]:
     return {"queued": True, "item_id": item_id, "rejected": True, "reason": reason}
 
 
+def _claude_hook_prompts_waiting(session_id: str, elicitation_ids: list[str]) -> list[str]:
+    """The given prompts a Claude Code permission hook is waiting on now.
+
+    Cancelling one ends Claude's turn (its deny carries ``interrupt``); other
+    vendors' denials let the turn go on, so they wait for the forwarded Stop.
+    """
+    wanted = set(elicitation_ids)
+    ids: list[str] = []
+    for event in pending_elicitations.snapshot_for(session_id):
+        elicitation_id = event.get("elicitation_id")
+        params = event.get("params")
+        if (
+            elicitation_id in wanted
+            and isinstance(params, dict)
+            and params.get("policy_name") == _CLAUDE_NATIVE_PERMISSION_POLICY
+            and _parked_on_server_future(session_id, elicitation_id)
+        ):
+            ids.append(elicitation_id)
+    return ids
+
+
+def _parked_on_server_future(session_id: str, elicitation_id: str) -> bool:
+    """Whether a hook or native gate of this session is waiting on the prompt right now."""
+    future = _harness_elicitation_registry.get(elicitation_id)
+    return (
+        future is not None
+        and not future.done()
+        and _harness_elicitation_owners.get(elicitation_id) == session_id
+    )
+
+
 def _turn_bound_elicitation_ids(session_id: str) -> list[str]:
     """
     Open prompts that only the current turn is waiting on, so a Stop strands them.
@@ -542,12 +573,7 @@ def _turn_bound_elicitation_ids(session_id: str) -> list[str]:
             "native_delivery"
         ):
             continue
-        future = _harness_elicitation_registry.get(elicitation_id)
-        parked_here = (
-            future is not None
-            and not future.done()
-            and _harness_elicitation_owners.get(elicitation_id) == session_id
-        )
+        parked_here = _parked_on_server_future(session_id, elicitation_id)
         reparking = _harness_reparking_elicitations.get(elicitation_id)
         awaiting_retry = reparking is not None and reparking[0] == session_id
         ask = _pending_policy_ask_writes.get(elicitation_id)
@@ -558,6 +584,23 @@ def _turn_bound_elicitation_ids(session_id: str) -> list[str]:
 
 # Long enough for the resolver to settle one prompt; Stop has already been delivered.
 _INTERRUPT_ELICITATION_CANCEL_TIMEOUT_S = 5.0
+
+# Time for a waiting hook to hand its stopped verdict to the agent before Stop's
+# keystroke reaches the agent's own prompt; ends early once the turn is over.
+_HOOK_VERDICT_HANDOFF_S = 0.75
+_HOOK_VERDICT_POLL_S = 0.05
+_CLAUDE_NATIVE_PERMISSION_POLICY = "claude_native_permission"
+
+
+async def _let_hook_verdicts_land(session_id: str, stopped_turn_id: str | None) -> None:
+    """Wait briefly for cancelled hooks' verdicts to reach the agent, or for the turn to end."""
+    deadline = time.monotonic() + _HOOK_VERDICT_HANDOFF_S
+    while time.monotonic() < deadline:
+        if stopped_turn_id is not None and (
+            _session_active_response_cache.get(session_id) != stopped_turn_id
+        ):
+            return
+        await asyncio.sleep(_HOOK_VERDICT_POLL_S)
 
 
 async def _cancel_elicitations_for_interrupt(
@@ -3227,7 +3270,42 @@ def register_events_routes(
                 # newer turn may own the session's active response id.
                 stopped_turn_id = _session_active_response_cache.get(session_id)
             forward_completed = False
+            # Set when the stopped turn already ended through its prompt's hook.
+            stopped_by_hook = False
             try:
+                # Claude Code's own prompt, reached first by Stop's Escape, records the
+                # call as rejected by the user. Its waiting hook, cancelled first, denies
+                # with the stopped reason and ends the turn itself.
+                hook_parked_ids = (
+                    []
+                    if codex_child
+                    else _claude_hook_prompts_waiting(session_id, stopped_elicitation_ids)
+                )
+                if hook_parked_ids:
+                    await _cancel_elicitations_for_interrupt(
+                        session_id,
+                        hook_parked_ids,
+                        conv,
+                        runner_router,
+                        conversation_store,
+                        agent_store,
+                        created_by,
+                    )
+                    stopped_elicitation_ids = [
+                        elicitation_id
+                        for elicitation_id in stopped_elicitation_ids
+                        if elicitation_id not in hook_parked_ids
+                    ]
+                    await _let_hook_verdicts_land(session_id, stopped_turn_id)
+                    current_turn_id = _session_active_response_cache.get(session_id)
+                    if stopped_turn_id is not None and current_turn_id not in (
+                        None,
+                        stopped_turn_id,
+                    ):
+                        # A newer turn started meanwhile; an Escape now would stop it.
+                        activity.attributes["outcome"] = "accepted"
+                        return {"queued": False}
+                    stopped_by_hook = stopped_turn_id is not None and current_turn_id is None
                 if internal_interrupt:
                     runner_client = await _get_runner_client(
                         target_session_id,
@@ -3283,7 +3361,7 @@ def register_events_routes(
                 # running edge, so anything set now belongs to a later Stop.
                 if not superseded:
                     _lift_interrupt_fence(session_id)
-                if interrupt_refused or require_confirmed_stop:
+                if (interrupt_refused or require_confirmed_stop) and not stopped_by_hook:
                     # Refused delivery, or a caller requiring confirmation, must
                     # report failure instead of publishing an "Interrupted".
                     raise OmnigentError(
@@ -3297,7 +3375,8 @@ def register_events_routes(
                 if not superseded:
                     _publish_interrupted(session_id, response_id=stopped_turn_id)
             elif not codex_child and not superseded:
-                # Fence left as is: it was set for this Stop and nothing has lifted it.
+                # Fence left as is: it was set for this Stop (the stopped turn's own end
+                # may have lifted it while its hook's verdict landed).
                 _publish_interrupted(session_id, response_id=stopped_turn_id)
                 pending_inputs.mark_interrupted(session_id, queued_pending_ids)
             if not codex_child and not superseded and stopped_elicitation_ids:

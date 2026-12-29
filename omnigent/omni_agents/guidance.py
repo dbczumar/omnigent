@@ -140,6 +140,24 @@ files, name each one; don't delete with a glob or a path held in a variable.
 long script that chains deletes, functions and background jobs. A command the safety \
 check stops is a refusal: don't retry it or work around it."""
 
+#: A task lists only its ticket's attachments under "Files it made", so a deliverable left
+#: on the machine never shows there; scratch files stay off so the list stays curated.
+DELIVERABLES_GUIDANCE = """### Files your work makes
+- A file the person asked for or will want, such as a report, a doc, a screenshot or an \
+export, is a deliverable. Save it under your working folder as Markdown, text, CSV, PDF \
+or an image, then attach it to the person's task (the top-level ticket, not a sub-task) \
+with `sys_files_upload`, passing `factory_project_id` and `factory_ticket_id`. The task \
+lists its attached files under "Files it made"; a file left only on the machine never \
+shows there.
+- Attach a deliverable once it's final, and name it in the task's update.
+- Everything attached to a task shows under "Files it made", so attach only \
+deliverables. Logs, working drafts, intermediate output and screenshots you took only \
+to check your own work stay off it, even where other instructions say to attach \
+evidence: say in the update what you checked and what you saw. Attach evidence only \
+when the person or a reviewer asks for it.
+- With no task, as when the work runs in this chat, give the result in your reply. \
+Don't record a task just to attach a file."""
+
 #: When another agent's own chat serves the person better, and remarks about its craft.
 SPECIALIST_CHAT_GUIDANCE = f"""### Another agent's own chat
 - You're the usual way in. Another agent's own chat is the better place to teach that \
@@ -164,6 +182,15 @@ session with the rule as it now reads. If the receipt says it isn't saved, it wa
 the person's OK: end your reply here with the block the tool returns, and tell that \
 session it waits for them in this chat. If the tool refuses, reply with its reason, so \
 the person hears it."""
+
+
+#: Only the built-in Omni's list carries every task the person cares about.
+CENTRAL_LIST_GUIDANCE = """### Tasks other agents own
+- Your Tasks list also shows what the person asked of any other agent and what they \
+lead, each marked with the agent doing it. Those agents own that work: watch it, don't \
+take it over or redo it.
+- When asked, report on those tasks from the list. Flag a stuck one to the person \
+once, not on every turn. Nudge its agent only when the person asks you to."""
 
 
 #: The agent's own fixed text. Only ``{purpose}``, its quoted description, is anyone's
@@ -250,6 +277,8 @@ task, the question goes on its ticket.
 {CHECK_BEFORE_CLOSING_GUIDANCE}
 
 {SCRATCH_FILES_GUIDANCE}
+
+{DELIVERABLES_GUIDANCE}
 
 ### Working from the board
 - Catching your owner up, or saying what's on their plate, starts with their sources, \
@@ -458,6 +487,8 @@ tasks people give it. What it's for, as its description puts it: "{{purpose}}".
 
 {SCRATCH_FILES_GUIDANCE}
 
+{DELIVERABLES_GUIDANCE}
+
 A ticket labeled `omni-budget` is a question for the agent's owner and Managers about its \
 monthly spend limit. Leave it alone: don't assign, work or close it. Only people change \
 the limit.
@@ -502,6 +533,15 @@ class OmniGuidanceProvider:
         """Only sessions in a project, while Factory may be on. Reads nothing."""
         return bool(conversation.project_id) and self._runtime.may_be_enabled()
 
+    def _owners_chat(self, conversation: Conversation, owner: str) -> bool:
+        """Whether *conversation* chats for its agent's owner, whose Omni lists every task."""
+        from omnigent.omni_agents.scope import front_lead_scope
+
+        with background_scope(current_workspace_id()):
+            scope = front_lead_scope(self._runtime, conversation)
+        # Without a scope one person uses the server and owns every agent.
+        return scope is None or scope.person == owner
+
     def current_instructions(self, conversation: Conversation) -> str | None:
         if not self.applies(conversation):
             return None
@@ -516,4 +556,9 @@ class OmniGuidanceProvider:
         purpose = agent_purpose(agent_block(project.config))
         if (conversation.labels or {}).get(PROJECT_IDENTITY_LABEL_KEY):
             return ROLE_OMNI_GUIDANCE.format(name=name, purpose=purpose)
-        return OMNI_GUIDANCE.format(name=name, purpose=purpose)
+        guidance = OMNI_GUIDANCE.format(name=name, purpose=purpose)
+        if (agent_block(project.config) or {}).get("builtin") == "omni" and self._owners_chat(
+            conversation, project.user_id
+        ):
+            guidance = f"{guidance}\n\n{CENTRAL_LIST_GUIDANCE}"
+        return guidance

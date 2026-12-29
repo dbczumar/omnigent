@@ -67,11 +67,12 @@ async def test_a_created_agents_tasks_show_on_its_creators_board_via_it(
 
     own = await _file(client, omni_id, "Answer the release question")
     handed = await _file(client, made["id"], "Deploy the spring release")
-    await _file(client, unrelated_id, "Someone else's work")
+    unrelated = await _file(client, unrelated_id, "Research the vendor options")
 
     body = await _tasks(client, omni_id, HEADERS)
     via = {row["id"]: row["via"] for row in body["data"]}
-    assert via == {own: None, handed: "Deploys"}
+    # Research is Alice's own agent, so its work is hers and in her central list too.
+    assert via == {own: None, handed: "Deploys", unrelated: "Research"}
     # Filing from the panel stays on the creator's own board.
     assert [entry["id"] for entry in body["projects"]] == [omni_id]
 
