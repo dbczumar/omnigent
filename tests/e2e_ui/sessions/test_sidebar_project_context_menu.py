@@ -32,7 +32,9 @@ def _expanded(header: Locator) -> str:
 
 
 @pytest.fixture
-def project_page(page: Page, seeded_session: tuple[str, str]) -> tuple[Page, str]:
+def project_page(
+    page: Page, seeded_session: tuple[str, str], projects_section_shown: None
+) -> tuple[Page, str]:
     """Open a desktop sidebar containing a fresh project folder."""
     base_url, session_id = seeded_session
     project = f"Project {uuid.uuid4().hex[:6]}"
@@ -48,6 +50,7 @@ def project_page(page: Page, seeded_session: tuple[str, str]) -> tuple[Page, str
 def touch_project_page(
     browser: Browser,
     seeded_session: tuple[str, str],
+    projects_section_shown: None,
 ) -> Iterator[tuple[Page, str]]:
     """Open a touch-enabled mobile sidebar with a fresh project folder."""
     base_url, session_id = seeded_session

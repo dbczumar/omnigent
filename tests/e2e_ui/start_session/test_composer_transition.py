@@ -34,6 +34,8 @@ async def _drive(
         selected = "claude-opus-4-8[1m]"
         selected_label = "Opus 4.8 (1M context)"
         previous = "claude-sonnet-5"
+        # This fork's composer names a full Claude model id by its family and version.
+        previous_label = "Sonnet 5"
         rows = [{"id": selected, "model": selected, "displayName": selected_label}]
         create_bodies = []
         try:
@@ -86,7 +88,7 @@ async def _drive(
             await page.route(re.compile(r"/v1/sessions(?:\?.*)?$"), create)
             await page.goto(f"{base_url}/c/{previous_id}")
             await expect(page.get_by_test_id("composer-agent-config-value")).to_contain_text(
-                previous
+                previous_label
             )
             await page.evaluate(
                 "localStorage.setItem('omnigent:recent-workspaces', "
@@ -150,7 +152,9 @@ async def _drive(
                 samples
             )
             assert all(
-                previous not in sample["text"] and selected not in sample["text"]
+                previous_label not in sample["text"]
+                and previous not in sample["text"]
+                and selected not in sample["text"]
                 for sample in samples
             ), samples
             assert all(
