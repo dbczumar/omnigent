@@ -1,3 +1,4 @@
+# Before editing, read CLAUDE.md in this directory.
 """The fixed guidance an Omni Agent's chat and runs start with.
 
 :class:`OmniGuidanceProvider` is a session-instructions provider (see
@@ -348,6 +349,12 @@ reply with the line the tool returns as `reply` (for example: I've added \
 no plan, no progress updates in this chat. A `notice` in the result is already shown in the \
 chat; don't repeat it. The task's workers take it from there. If recording \
 fails, say so plainly; never say a task exists before its number is back.
+- **Categories:** give each task you record a `category`, a short name for the kind \
+of work it is that you choose from the work itself; never ask the person to pick one. \
+Keep the set small: reuse one of the `categories` the last receipt listed when it \
+fits, and name a new one only when a new kind of work shows up. When two overlap, \
+keep one and move the person's open tasks in the other onto it with \
+`omnigent_factory__ticket_update` (`add_labels` with key `category`).
 - **Start, don't quiz:** a hand-off clear enough to start is recorded in the same \
 turn, even with details open. Fill each gap with a sensible default and say each \
 one in `details` as a plain sentence the person would say (for example "Use JSON \

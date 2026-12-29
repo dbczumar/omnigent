@@ -1,3 +1,4 @@
+# Before editing, read CLAUDE.md in this directory.
 """An Omni Agent's own tools: record a task, make another agent, edit its mandate and
 manage its budget.
 
@@ -54,6 +55,13 @@ from omnigent.omni_agents import board_sources as omni_board_sources
 from omnigent.omni_agents import budget as omni_budget
 from omnigent.omni_agents import sources as omni_sources
 from omnigent.omni_agents.back_office import BACK_OFFICE_SETUP_FAILED, ensure_back_office
+from omnigent.omni_agents.categories import (
+    CATEGORY_LABEL,
+    CATEGORY_MAX_CHARS,
+    RECENT_TICKETS,
+    categories_in_use,
+    settled_category,
+)
 from omnigent.omni_agents.entries import entry_details
 from omnigent.omni_agents.guidance import (
     AGENT_CREATE_TOOL_NAME,
@@ -93,8 +101,10 @@ from omnigent.omni_agents.scope import (
     acting_for,
     agent_project_id,
     front_lead_scope,
+    is_task,
     is_team_session,
     message_refusal,
+    ticket_in_scope,
 )
 from omnigent.planes.project_records import (
     BACK_OFFICE_IDENTITY_UUID,
@@ -174,6 +184,16 @@ class TaskRecord(BaseModel):
         description=(
             "When another agent's message asked for this, the session id from that "
             "message's header, so the task names that agent and you can tell it later."
+        ),
+    )
+    category: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=CATEGORY_MAX_CHARS,
+        description=(
+            'A short name for the kind of work this is, such as "Incidents", '
+            '"Releases" or "Dependency updates". Reuse one of the board\'s '
+            "`categories` when it fits; name a new one only for a new kind of work."
         ),
     )
     why: str = Field(
@@ -734,6 +754,25 @@ class OmniTaskTools:
             self._agents = OmniAgentService(store)
         return self._agents
 
+    def _categories_in_use(self, conversation: Conversation, project_id: str) -> list[str]:
+        """The categories on the tasks this chat may read; none when they can't be read.
+
+        A person's chat sees only their own tasks' categories, as it sees only their tasks.
+        Best effort: a board read that fails still lets the task be filed.
+        """
+        try:
+            scope = front_lead_scope(self._factory, conversation)
+            page = self._factory.tickets.list_tickets(project_id, limit=RECENT_TICKETS)
+            return categories_in_use(
+                ticket.labels
+                for ticket in page.items
+                if is_task(ticket)
+                and (scope is None or ticket_in_scope(self._factory, scope, ticket))
+            )
+        except Exception as exc:  # noqa: BLE001 -- Filing the task matters more.
+            _logger.warning("Couldn't read the categories in use: %s", type(exc).__name__)
+            return []
+
     def _in_agent_run(self, conversation_id: str) -> bool:
         from omnigent.omni_agents.automations import is_agent_run_turn
         from omnigent.server.session_live_state import conversation_store
@@ -839,6 +878,10 @@ class OmniTaskTools:
             )
             # The chat hears from the failure watch if no worker starts on it.
             labels.append({"key": HAND_OFF_CHAT_LABEL, "value": conversation.id})
+        in_use = await to_thread_joined(self._categories_in_use, conversation, project.id)
+        category = settled_category(record.category, in_use) if record.category else None
+        if category is not None:
+            labels.append({"key": CATEGORY_LABEL, "value": category})
         created = await self._board_tools.call(
             conversation,
             "ticket_create",
@@ -877,6 +920,10 @@ class OmniTaskTools:
             "reference": reference,
             "reply": hand_off_line(recorded_title, via=handed["name"] if handed else None),
         }
+        # The set the next task picks from, so the agent reuses a name before adding one.
+        categories = sorted({*in_use, *([category] if category else [])}, key=str.casefold)
+        if categories:
+            receipt["categories"] = categories
         if handed is not None:
             receipt["handed_to"] = handed
             failure = await self._deliver_hand_off(

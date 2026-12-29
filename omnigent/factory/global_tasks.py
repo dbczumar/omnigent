@@ -32,6 +32,7 @@ from omnigent.factory.assignees import (
     assigned_identity,
     names_a_role,
     project_roles,
+    shown_labels,
 )
 from omnigent.factory.priority import priority_name
 from omnigent.factory.project_settings import factory_settings
@@ -48,6 +49,7 @@ from omnigent.factory.sub_tasks import (
 )
 from omnigent.factory.ticket_store import TICKET_PAGE_MAX, Ticket, TicketFamily
 from omnigent.omni_agents import agent_block
+from omnigent.omni_agents.categories import CATEGORY_LABEL, CATEGORY_MAX_CHARS, category_key
 from omnigent.server.auth import LEVEL_EDIT, LEVEL_MANAGE
 from omnigent.server.routes._auth_helpers import require_user
 
@@ -93,6 +95,13 @@ def _shown_assignee(ticket: Ticket, roles: Roles | None) -> str | None:
     if identity_id is None or roles is None:
         return value
     return roles.names.get(identity_id, REMOVED_ROLE)
+
+
+def _shown_labels(ticket: Ticket, roles: Roles | None) -> list[dict[str, Any]]:
+    """The labels as the ticket view shows them; without roles, no assignee to misname."""
+    if roles is not None:
+        return shown_labels(ticket.labels, roles)
+    return [dict(label) for label in ticket.labels if label.get("key") != ASSIGNEE_LABEL]
 
 
 def _stage_view(stages: Stages, stage_id: str) -> dict[str, Any]:
@@ -161,6 +170,8 @@ def _task_row(
         "agent_icon": _icon(project, block),
         "target_date": _label(ticket, TARGET_DATE_LABEL),
         "priority": priority_name(ticket.priority),
+        "category": _label(ticket, CATEGORY_LABEL),
+        "labels": _shown_labels(ticket, roles),
         "created_at": ticket.created_at,
         "updated_at": ticket.updated_at,
         "ask": ask.view(owner=project.user_id) if ask is not None else None,
@@ -442,6 +453,7 @@ def list_tasks(
     done_days: int = 7,
     project_id: str | None = None,
     agent_filter: AgentTaskFilter | None = None,
+    category: str | None = None,
 ) -> dict[str, Any]:
     """The caller's Tasks list: one ticket read across all their projects.
 
@@ -458,6 +470,9 @@ def list_tasks(
     *agent_filter* is the agent chat's filter over *project_id*, in place of *show*:
     ``mine`` is the tasks the caller requested; ``projects`` is sub-tasks whose task
     is on another board the caller can see; ``all`` is every task, for Managers only.
+
+    *category* keeps only the listed tasks in that category, matched ignoring case and
+    spacing; a milestone's own category doesn't list it.
 
     :raises OmnigentError: ``INVALID_INPUT`` for *agent_filter* without *project_id*,
         ``FORBIDDEN`` for ``all`` below Manager.
@@ -554,6 +569,7 @@ def list_tasks(
         if key in listed_boards and limit_of(project) is not None
     }
     done_since = now - max(done_days, 0) * DAY_SECONDS
+    from omnigent.omni_agents.hand_off_link import asking_of, linked_receiver
     from omnigent.omni_agents.hand_offs import hand_off_stall_reason, hand_off_view
 
     sessions = factory.conversation_store
@@ -577,6 +593,7 @@ def list_tasks(
             if agent_block(projects[ticket.project_id][0].config) is not None
         },
     )
+    receiver_of: dict[tuple[str, str], tuple[str, str]] = {}
     for ticket in tickets:
         project, level = projects[ticket.project_id]
         row = _task_row(
@@ -592,7 +609,16 @@ def list_tasks(
             (ticket.project_id, ticket.id) in staffed,
         )
         row["via"] = via.get(ticket.project_id)
-        hand_off = None if row["state"] == "done" else hand_off_view(ticket, sessions, now)
+        receiver = None if row["state"] == "done" else linked_receiver(factory, ticket)
+        asking = asking_of(factory, receiver) if receiver is not None else None
+        hand_off = (
+            None
+            if row["state"] == "done"
+            else hand_off_view(ticket, sessions, now, receiver=receiver, asking=asking)
+        )
+        if receiver is not None:
+            # Re-sent or re-recorded hand-offs of one request link to one receiving ticket.
+            receiver_of[(ticket.project_id, ticket.id)] = (receiver.project_id, receiver.id)
         row["hand_off"] = hand_off
         if hand_off is not None and hand_off["started"]:
             # The agent it was handed to is working it, so the row mustn't say otherwise.
@@ -681,6 +707,19 @@ def list_tasks(
         if (ticket.project_id, ticket.id) not in children and shown(ticket)
     }
     rows = []
+    claimed: set[tuple[str, str]] = set()
+
+    def own_state(row: dict[str, Any]) -> bool:
+        return bool(
+            row["ask"] is not None
+            or row["approval"] is not None
+            or row["needs_you"]
+            or row["stuck"]
+        )
+
+    own_targets = {
+        target for key, target in receiver_of.items() if key in emitted and own_state(built[key])
+    }
     for ticket in tickets:
         key = (ticket.project_id, ticket.id)
         if key in children:
@@ -691,7 +730,18 @@ def list_tasks(
                 continue
         elif key not in emitted:
             continue
+        # One row per request: hand-offs whose receiving ticket another row shows are one task.
+        target = receiver_of.get(key)
+        if target is not None and not own_state(built[key]):
+            # A row with its own ask, approval or stuck flag is never dropped; a plain one is,
+            # when another row of the same request is kept.
+            if target in own_targets or target in claimed:
+                continue
+            claimed.add(target)
         rows.append(built[key])
+    if category is not None:
+        wanted = category_key(category)
+        rows = [row for row in rows if category_key(row["category"] or "") == wanted]
     # After every row is final, so a sub-task reads as it would listed on its own.
     for row in rows:
         row["sub_tasks"] = _sub_task_rows(
@@ -742,6 +792,7 @@ def create_global_tasks_router(access: FactoryAccess) -> APIRouter:
         done_days: int = Query(default=7, ge=0, le=365),
         project: str | None = Query(default=None, min_length=1, max_length=64),
         task_filter: Annotated[AgentTaskFilter | None, Query(alias="filter")] = None,
+        category: str | None = Query(default=None, min_length=1, max_length=CATEGORY_MAX_CHARS),
     ) -> dict[str, Any]:
         """Tickets across every Factory project the caller can see, for the Tasks page."""
         user_id = require_user(request, access.auth_provider)
@@ -754,6 +805,7 @@ def create_global_tasks_router(access: FactoryAccess) -> APIRouter:
             done_days=done_days,
             project_id=project,
             agent_filter=task_filter,
+            category=category,
         )
 
     return router

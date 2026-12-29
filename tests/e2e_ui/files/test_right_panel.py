@@ -26,6 +26,9 @@ from tests.e2e_ui.conftest import (
     open_right_rail,
 )
 
+# A phone shows the short "Reply…" hint.
+_COMPOSER_PLACEHOLDER = re.compile(r"^(Send a message…|Reply…)$")
+
 
 @pytest.mark.parametrize(
     ("tab_name", "tooltip", "shortcut", "expected_state"),
@@ -141,7 +144,7 @@ def test_right_panel_terminals_and_file_viewer(
         # open so the shell tab and Files panel below are reachable.
         open_right_rail(page)
 
-        composer = page.get_by_placeholder("Send a message…")
+        composer = page.get_by_placeholder(_COMPOSER_PLACEHOLDER)
         expect(composer).to_be_visible()
         composer.fill("spin up zsh")
         page.get_by_role("button", name="Send", exact=True).click()
@@ -248,7 +251,7 @@ def test_agent_opens_workspace_file(
         required_tools=["ui_open_file"],
     )
     page.goto(f"{base_url}/c/{session_id}")
-    composer = page.get_by_placeholder("Send a message…")
+    composer = page.get_by_placeholder(_COMPOSER_PLACEHOLDER)
     expect(composer).to_be_visible(timeout=30_000)
     composer.fill(prompt)
     page.get_by_role("button", name="Send", exact=True).click()
