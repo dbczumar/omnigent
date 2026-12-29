@@ -13,6 +13,7 @@ import { useElementWidth } from "@/hooks/useElementWidth";
 import { useIsMobileViewport } from "@/hooks/useIsMobileViewport";
 import { Link } from "@/lib/routing";
 import { cn } from "@/lib/utils";
+import { useMobilePanelHeaderTarget } from "@/shell/MobilePanelDrawer";
 import { useScrollRestore } from "@/shell/useScrollRestore";
 
 const TWO_COLUMN_MIN_WIDTH_PX = 900;
@@ -61,6 +62,10 @@ export function FactoryTicketLayout({
   const mainRef = useRef<HTMLDivElement>(null);
   const onScroll = useScrollRestore(mainRef, scrollKey ?? null, true, restoreScroll);
   const phone = useIsMobileViewport();
+  // In a phone's drawer, a panel with a way back puts it in the drawer's own header, so the
+  // sheet has one header row rather than the drawer's and then the panel's.
+  const drawerHeader = useMobilePanelHeaderTarget();
+  const inDrawer = phone && backLabel !== undefined && drawerHeader !== undefined;
   const width = useElementWidth(panelRef);
   const hasProperties = properties !== undefined;
   const twoColumns = !phone && expanded && hasProperties && width >= TWO_COLUMN_MIN_WIDTH_PX;
@@ -77,6 +82,20 @@ export function FactoryTicketLayout({
       propertyFocus.current = null;
     },
     [propertyContainer],
+  );
+  const backButton = backLabel !== undefined && (
+    <button
+      type="button"
+      onClick={onClose}
+      data-testid="factory-ticket-back"
+      className={cn(
+        "inline-flex shrink-0 items-center gap-0.5 text-sm text-muted-foreground hover:text-foreground",
+        phone && "min-h-10",
+      )}
+    >
+      <ChevronLeftIcon className="size-4" aria-hidden="true" />
+      {backLabel}
+    </button>
   );
   useLayoutEffect(() => {
     const active = document.activeElement;
@@ -100,21 +119,25 @@ export function FactoryTicketLayout({
         !phone && "rounded-[16px] border",
       )}
     >
-      <header className="flex shrink-0 flex-wrap items-center gap-2 border-b px-4 py-3">
-        {backLabel !== undefined && (
-          <button
-            type="button"
-            onClick={onClose}
-            data-testid="factory-ticket-back"
-            className={cn(
-              "inline-flex shrink-0 items-center gap-0.5 text-sm text-muted-foreground hover:text-foreground",
-              phone && "min-h-10",
-            )}
-          >
-            <ChevronLeftIcon className="size-4" aria-hidden="true" />
-            {backLabel}
-          </button>
+      {inDrawer &&
+        drawerHeader.title &&
+        createPortal(
+          <div data-mobile-panel-title className="flex min-w-0 items-center">
+            {backButton}
+          </div>,
+          drawerHeader.title,
         )}
+      {inDrawer &&
+        drawerHeader.actions &&
+        createPortal(
+          <div className="flex items-center gap-1 [&>button]:size-11">{actions}</div>,
+          drawerHeader.actions,
+        )}
+      <header
+        hidden={inDrawer}
+        className="flex shrink-0 flex-wrap items-center gap-2 border-b px-4 py-3"
+      >
+        {backButton}
         <div
           hidden={backLabel !== undefined || (!phone && !expanded)}
           className={cn(backLabel === undefined && (phone || expanded) && "contents")}
@@ -135,20 +158,28 @@ export function FactoryTicketLayout({
             className={cn("size-4 shrink-0 text-muted-foreground", phone && "hidden")}
           />
         </div>
-        <div className={cn("min-w-0 flex-1", phone && "order-last basis-full")}>
-          {titleContent ?? (
-            <h2
-              className={cn("min-w-0 font-medium", phone ? "break-words" : "truncate")}
-              title={title}
-            >
-              {title}
-            </h2>
+        {/* With a way back, the title follows just below, so the header doesn't repeat it. */}
+        <div
+          className={cn(
+            "min-w-0 flex-1",
+            phone && backLabel === undefined && "order-last basis-full",
           )}
+        >
+          {backLabel !== undefined
+            ? null
+            : (titleContent ?? (
+                <h2
+                  className={cn("min-w-0 font-medium", phone ? "break-words" : "truncate")}
+                  title={title}
+                >
+                  {title}
+                </h2>
+              ))}
         </div>
         <div
           className={cn("flex shrink-0 items-center gap-1", phone && "ml-auto [&>button]:size-10")}
         >
-          {actions}
+          {!inDrawer && actions}
         </div>
         <Button
           hidden={phone || backLabel !== undefined}

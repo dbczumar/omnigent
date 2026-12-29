@@ -49,6 +49,7 @@ import { AnswerInPlace } from "@/pages/globalTasks/AnswerInPlace";
 import { type CreatedTask, NewTaskDialog } from "@/pages/globalTasks/NewTaskDialog";
 import { openGlobalTask } from "@/pages/globalTasks/openGlobalTask";
 import { listedTaskState } from "@/shell/agentTasks/taskState";
+import { TASK_LIST_TITLE_CLASS } from "@/shell/agentTasks/taskTitle";
 import {
   applyTaskFilters,
   EMPTY_TASK_FILTERS,
@@ -579,7 +580,7 @@ function TaskRow({
       <div className={cn("flex-1", task.needs_you ? "min-w-56" : "min-w-0")}>
         <div className="flex items-start gap-2 md:items-center">
           <span
-            className="line-clamp-2 min-w-0 text-sm break-words md:line-clamp-none md:truncate"
+            className={cn(TASK_LIST_TITLE_CLASS, "text-sm")}
             data-testid={`task-row-title-${task.id}`}
           >
             {task.title}

@@ -20,6 +20,7 @@ import {
   resetTaskFocusForTesting,
   useTaskDetailShown,
 } from "@/store/taskFocus";
+import { MobilePanelDrawer } from "@/shell/MobilePanelDrawer";
 import { TaskComposerTray, useTaskFocusLink } from "./TaskComposerTray";
 import { TARGET_DATE_LABEL } from "@/projectHome/factoryTicketLabels";
 import { TICKET_SECTION_HEADING_CLASS } from "@/projectHome/factoryBoardStyles";
@@ -51,6 +52,10 @@ interface FakeServer {
   onAgentBoard: boolean;
   settingsFail: boolean;
   sessions: Partial<TicketSession>[];
+  /** Whether the agent's Tasks list says anyone has picked the task up. */
+  started?: boolean;
+  /** Whether the Tasks list says something under the task waits on the viewer. */
+  needsYou?: boolean;
 }
 
 const OMNI = {
@@ -146,6 +151,21 @@ beforeEach(() => {
     const method = init?.method ?? "GET";
     const body = typeof init?.body === "string" ? JSON.parse(init.body) : {};
     if (path === "/v1/me") return json({ user_id: VIEWER });
+    if (path === "/v1/factory/tasks")
+      return json({
+        truncated: false,
+        projects: [],
+        agents: [],
+        data: [
+          {
+            id: TICKET_ID,
+            project_id: PROJECT_ID,
+            stage: { id: "in_progress", name: "Build", is_complete: false, outcome: null },
+            needs_you: server.needsYou ?? false,
+            started: server.started,
+          },
+        ],
+      });
     if (path === "/v1/info") return json(FALLBACK_SERVER_INFO);
     if (path === "/v1/omni-agents") return json({ data: server.onAgentBoard ? [OMNI] : [] });
     if (path === `${TICKET}/sessions`) return json({ data: server.sessions, next_cursor: null });
@@ -684,4 +704,80 @@ it("shows a question for the viewer as a sentence under the title and in the act
   const asked = await screen.findAllByText("Which color should the demo use?");
   expect(asked.length).toBeGreaterThan(0);
   expect(screen.getByTestId("factory-ticket-latest-update")).not.toHaveTextContent(`@${VIEWER}`);
+});
+
+it("reads the task's state as the Tasks page does, never its board stage", async () => {
+  server.ticket = { ...server.ticket, ask: null };
+  mount(<TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={() => undefined} />);
+  const panel = await screen.findByTestId("factory-ticket-panel");
+  expect(await within(panel).findByTestId("factory-ticket-task-state")).toHaveTextContent(
+    "In progress",
+  );
+  // The stage ("Build") and its picker are the agent's workings.
+  expect(within(panel).queryByTestId("factory-ticket-stage")).toBeNull();
+  expect(within(panel).queryByRole("combobox", { name: "Stage" })).toBeNull();
+  expect(panel).not.toHaveTextContent("Build");
+});
+
+it("says Not started when the Tasks list says nobody has picked the task up", async () => {
+  server.ticket = { ...server.ticket, ask: null };
+  server.started = false;
+  mount(<TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={() => undefined} />);
+  await waitFor(() =>
+    expect(screen.getByTestId("factory-ticket-task-state")).toHaveTextContent("Not started"),
+  );
+});
+
+it("says Waiting on you when its row does, for a question asked on a sub-task", async () => {
+  server.ticket = { ...server.ticket, ask: null };
+  server.needsYou = true;
+  mount(<TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={() => undefined} />);
+  await waitFor(() =>
+    expect(screen.getByTestId("factory-ticket-task-state")).toHaveTextContent("Waiting on you"),
+  );
+});
+
+it("has one header with the way back, no breadcrumb, and no bare + for labels", async () => {
+  server.ticket = { ...server.ticket, ask: null };
+  mount(<TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={() => undefined} />);
+  const panel = await screen.findByTestId("factory-ticket-panel");
+  await within(panel).findByTestId("factory-ticket-agent-assignee");
+  const header = panel.querySelector("header") as HTMLElement;
+  expect(within(header).getByTestId("factory-ticket-back")).toHaveTextContent("Tasks");
+  // The title and number follow just below, so the header doesn't repeat them.
+  expect(header).not.toHaveTextContent("Ship the payments retry");
+  expect(header).not.toHaveTextContent("T-17");
+  expect(within(panel).queryAllByText("T-17").length).toBeLessThanOrEqual(1);
+  expect(within(panel).queryByRole("button", { name: "Add or remove labels" })).toBeNull();
+});
+
+it("on a phone's Tasks sheet, the way back takes the sheet's own header", async () => {
+  setDesktopLayout(false);
+  server.ticket = { ...server.ticket, ask: null };
+  const onBack = vi.fn();
+  mount(
+    <MobilePanelDrawer open title="Tasks" onClose={() => undefined} testId="drawer">
+      <TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={onBack} />
+    </MobilePanelDrawer>,
+  );
+  const drawer = await screen.findByTestId("drawer");
+  await within(drawer).findByTestId("factory-ticket-agent-assignee");
+  const [sheetHeader, ...rest] = Array.from(drawer.querySelectorAll("header")).filter(
+    (header) => !header.hidden,
+  );
+  expect(rest).toHaveLength(0);
+  expect(within(sheetHeader).getByTestId("factory-ticket-back")).toHaveTextContent("Tasks");
+  // The back row stands in for the sheet's "Tasks" title, and the link button sits beside ×.
+  // (The sheet's CSS hides its heading when a title marker sits beside it.)
+  const back = within(sheetHeader).getByTestId("factory-ticket-back");
+  const marker = back.closest("[data-mobile-panel-title]") as HTMLElement;
+  expect(marker.parentElement).toContainElement(
+    within(sheetHeader).getByRole("heading", { name: "Tasks" }),
+  );
+  expect(within(sheetHeader).getByRole("button", { name: "Close" })).toBeTruthy();
+  // The link button comes along beside ×, still a 44px target.
+  const link = within(sheetHeader).getByRole("button", { name: /link/i });
+  expect(link.parentElement).toHaveClass("[&>button]:size-11");
+  await userEvent.click(within(sheetHeader).getByTestId("factory-ticket-back"));
+  expect(onBack).toHaveBeenCalledOnce();
 });
