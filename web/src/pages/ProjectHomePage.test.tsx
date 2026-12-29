@@ -1,4 +1,5 @@
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import type { ReactNode } from "react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { CapabilitiesProvider } from "@/lib/CapabilitiesContext";
 import { FALLBACK_SERVER_INFO } from "@/lib/capabilities";
@@ -21,12 +22,15 @@ vi.mock("@/projectHome/ProjectKanbanBoard", async () => {
     ProjectKanbanBoard: ({
       quickViewHref,
       selectedSessionId,
+      newSessionAction,
     }: {
       quickViewHref?: (conversationId: string) => string;
       selectedSessionId: string | null;
+      newSessionAction?: ReactNode;
     }) => (
       <>
         <output data-testid="selected-card">{selectedSessionId ?? "none"}</output>
+        <section aria-label="Board">{newSessionAction}</section>
         {quickViewHref && <Link to={quickViewHref("session-1")}>Quick view</Link>}
       </>
     ),
@@ -95,5 +99,33 @@ describe("ProjectHomePage session quick view", () => {
     expect(screen.queryByRole("link", { name: "Quick view" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Close session-1" })).toBeNull();
     expect(screen.getByTestId("selected-card")).toHaveTextContent("none");
+  });
+});
+
+describe("ProjectHomePage title and first session", () => {
+  it("titles the page on a phone, where the top bar has no room for the name", () => {
+    mocks.isMobile = true;
+    renderPage("/projects/Payments");
+    expect(screen.getByRole("heading", { level: 1, name: "Payments" })).toBeVisible();
+  });
+
+  it("leaves the desktop title to the header", () => {
+    renderPage("/projects/Payments");
+    expect(screen.queryByRole("heading", { level: 1 })).toBeNull();
+  });
+
+  it("starts an empty project's first session from the board, full-screen on a phone", () => {
+    mocks.isMobile = true;
+    renderPage("/projects/Payments");
+    const board = within(screen.getByRole("region", { name: "Board" }));
+    fireEvent.click(board.getByRole("button", { name: "New session" }));
+    expect(screen.getByTestId("location")).toHaveTextContent(/^\/\?project=Payments$/);
+  });
+
+  it("opens the desktop composer from an empty project's board", () => {
+    renderPage("/projects/Payments");
+    const board = within(screen.getByRole("region", { name: "Board" }));
+    fireEvent.click(board.getByRole("button", { name: "New session" }));
+    expect(screen.getByTestId("project-floating-composer")).toBeInTheDocument();
   });
 });

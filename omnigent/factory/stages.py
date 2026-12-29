@@ -91,7 +91,14 @@ _DEFAULT_STAGES = {
         "Done",
         "Delivered. The last comment says what shipped and links its pull requests.",
     ),
+    "canceled": (
+        "Canceled",
+        "Stopped without delivering. The last comment says why, so nobody picks it back up.",
+    ),
 }
+#: The default end stages and their outcomes, so a requester can cancel a task on a board
+#: that keeps the defaults.
+_DEFAULT_END_OUTCOMES: dict[str, StageOutcome] = {"done": DONE, "canceled": CANCELLED}
 #: Names a stage can have to count as the review stage when it has no review id.
 _REVIEW_STAGE_NAMES = ("review", "in review")
 
@@ -277,7 +284,13 @@ def default_stages() -> Stages:
     """The stages of a project that hasn't defined its own."""
     return Stages(
         stages=[
-            Stage(id=stage_id, name=name, instructions=instructions)
+            Stage(
+                id=stage_id,
+                name=name,
+                instructions=instructions,
+                is_complete=stage_id in _DEFAULT_END_OUTCOMES,
+                outcome=_DEFAULT_END_OUTCOMES.get(stage_id),
+            )
             for stage_id, (name, instructions) in _DEFAULT_STAGES.items()
         ]
     )
