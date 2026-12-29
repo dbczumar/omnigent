@@ -472,9 +472,19 @@ it("on a phone, a Harness row under the session row opens the host's harnesses",
   ]);
   expect(page).toHaveTextContent("Other");
 
-  fireEvent.click(screen.getByTestId("composer-harness-codex"));
+  fireEvent.click(screen.getByTestId("composer-harness-back"));
+  expect(await screen.findByTestId("composer-harness-row")).toBeInTheDocument();
+  expect(screen.queryByTestId("composer-harness-menu")).toBeNull();
+
+  fireEvent.click(screen.getByTestId("composer-harness-row"));
+  fireEvent.click(await screen.findByTestId("composer-harness-codex"));
   await waitFor(() => expect(switchSessionHarness).toHaveBeenCalledWith("active", "agent_codex"));
   await waitFor(() => expect(screen.queryByTestId("composer-agent-menu")).toBeNull());
+
+  // The switch closed the menu itself; the next open starts from the menu's first page.
+  fireEvent.keyDown(screen.getByTestId("composer-config-gear"), { key: "ArrowDown" });
+  expect(await screen.findByTestId("composer-harness-row")).toBeInTheDocument();
+  expect(screen.queryByTestId("composer-harness-menu")).toBeNull();
 });
 
 it("switches the session's harness from the Harness row and closes the menu", async () => {

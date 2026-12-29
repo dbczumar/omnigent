@@ -145,6 +145,12 @@ export const SessionHarnessPicker = memo(function SessionHarnessPicker({
   const [configOpen, setConfigOpen] = useState(false);
   // On a phone, rows open pages in the same menu: the config page or the harness page.
   const [harnessOpen, setHarnessOpen] = useState(false);
+  // A switch closes the menu itself, which Radix doesn't report through onOpenChange.
+  const closeMenu = () => {
+    setMenuOpen(false);
+    setConfigOpen(false);
+    setHarnessOpen(false);
+  };
   const [startingSession, setStartingSession] = useState(false);
   const [cycleDraft, setCycleDraft] = useState<{
     sessionId: string | null;
@@ -239,12 +245,14 @@ export const SessionHarnessPicker = memo(function SessionHarnessPicker({
       cancelCycle();
       setMenuOpen(true);
       setConfigOpen(true);
+      setHarnessOpen(false);
     }
   }, [openNonce, disabled, configurable, cancelCycle]);
   useEffect(() => {
     cancelCycle();
     setMenuOpen(false);
     setConfigOpen(false);
+    setHarnessOpen(false);
   }, [conversationId, cancelCycle]);
   const apply = async (change: () => Promise<unknown>, wakesSession = false) => {
     if (disabled || busyRef.current || pendingModelChange !== null) return;
@@ -669,7 +677,7 @@ export const SessionHarnessPicker = memo(function SessionHarnessPicker({
           <HarnessSwitchChoices
             sessionId={conversationId ?? null}
             hostId={modelLabelHostId ?? null}
-            onSwitched={() => setMenuOpen(false)}
+            onSwitched={closeMenu}
             current={nativeAgent}
             currentLabel={harnessRowLabel}
             currentIcon={<ComposerAgentIcon agent={iconAgent} />}
@@ -683,7 +691,7 @@ export const SessionHarnessPicker = memo(function SessionHarnessPicker({
           <HarnessSwitchRow
             sessionId={conversationId ?? null}
             hostId={modelLabelHostId ?? null}
-            onSwitched={() => setMenuOpen(false)}
+            onSwitched={closeMenu}
             current={nativeAgent}
             currentLabel={harnessRowLabel}
             currentIcon={<ComposerAgentIcon agent={iconAgent} />}
