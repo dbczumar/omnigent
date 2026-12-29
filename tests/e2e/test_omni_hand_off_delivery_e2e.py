@@ -182,7 +182,7 @@ async def test_a_hand_off_to_a_new_agent_starts_a_turn_in_its_thread(
         )
         poll_until(lambda: _ACK in json.dumps(items()), timeout_s=120)
         assert task["delivered"] is True, task
-        assert "Handing it to Builder" in task["reply"], task
+        assert "to Builder" in task["reply"] and "Tracking" not in task["reply"], task
 
         with httpx.Client(base_url=stack.base_url, timeout=60, trust_env=False) as owner:
             ticket = owner.get(f"/v1/projects/{omni['id']}/tickets/{task['id']}")

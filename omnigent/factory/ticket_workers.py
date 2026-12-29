@@ -185,6 +185,59 @@ def open_ticket_worker(
     return _worker(factory, project, ticket_id, identity_id, include_archived=False, review=review)
 
 
+#: Parents read up from a sub-task to find the task its agent's chat recorded.
+_CHAT_ANCESTORS = 5
+
+
+def _recording_chat(
+    factory: FactoryRuntime, project: Project, ticket: Ticket
+) -> Conversation | None:
+    """The placed session on this board that recorded *ticket*, or the task above it.
+
+    That's the agent chat that recorded the task, or the session that filed the ticket,
+    such as the back office filing work under the task. Its host and folder are where the
+    task's workers start when nothing saves one.
+    """
+    from omnigent.omni_agents.hand_offs import HAND_OFF_CHAT_LABEL
+
+    sessions = factory._sessions
+    if sessions is None:
+        return None
+
+    def on_board(session_id: str | None) -> Conversation | None:
+        if not session_id:
+            return None
+        session = sessions.get_conversation(session_id)
+        placed = session is not None and session.project_id == project.id and session.host_id
+        return session if placed else None
+
+    current: Ticket | None = ticket
+    for _ in range(_CHAT_ANCESTORS):
+        if current is None:
+            return None
+        chat_id = next(
+            (
+                label.get("value")
+                for label in current.labels
+                if label.get("key") == HAND_OFF_CHAT_LABEL and label.get("value")
+            ),
+            None,
+        )
+        # A sub-task's worker can start before it's placed under its task, so the
+        # session that filed it is read too.
+        created = factory.tickets.list_events(project.id, current.id, limit=1).items
+        creator = created[0].actor.session_id if created else None
+        found = on_board(chat_id) or on_board(creator)
+        if found is not None:
+            return found
+        family = factory.tickets.get_family(project.id, current.id)
+        parent = family.parent if family is not None else None
+        if parent is None or parent.project_id != project.id:
+            return None
+        current = factory.tickets.get_ticket(project.id, parent.ticket_id)
+    return None
+
+
 def _assigned_role(ticket: Ticket) -> str | None:
     for label in ticket.labels:
         if label.get("key") == ASSIGNEE_LABEL:
@@ -591,6 +644,7 @@ class TicketWorkers:
         caller = FactoryCaller(project.user_id, project, LEVEL_MANAGE)
         # The back office files work and writes no code, so it gets no branch of its own.
         office = not review and identity_key(role_id) == BACK_OFFICE_IDENTITY_UUID
+        chat = await asyncio.to_thread(_recording_chat, self._factory, project, ticket)
         started = await start_identity_session(
             request,
             self._factory,
@@ -603,6 +657,8 @@ class TicketWorkers:
                 review=review,
                 # A reviewer reads the worker's branch; only a worker writes, on its own.
                 branch_name=None if review or office else ticket_branch_name(ticket.number),
+                chat_host_id=chat.host_id if chat is not None else None,
+                chat_workspace=chat.workspace if chat is not None else None,
             ),
         )
         session_id = started["session_id"]

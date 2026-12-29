@@ -185,6 +185,11 @@ class TicketWorker:
     review: bool = False
     #: The branch of the worker's own worktree, made when its host folder is a git repo.
     branch_name: str | None = None
+    #: The host and folder of the agent chat that recorded the task, which the worker
+    #: starts on when neither its role nor its board saves a host. Without one, a hosted
+    #: server has nowhere to run the worker.
+    chat_host_id: str | None = None
+    chat_workspace: str | None = None
 
 
 #: How long a worker's start waits to learn whether its host folder is a git repo.
@@ -1109,6 +1114,18 @@ async def _start_identity_session(
     # claim, and preparing the session, read the same host's natives again otherwise.
     native_defaults: dict[tuple[str | None, str], tuple[Agent | None, list[str]]] = {}
 
+    def chat_host(identity: ProjectIdentity) -> tuple[str, str | None] | None:
+        """The recording chat's host, for a ticket worker whose role and board save none."""
+        if ticket is None or ticket.chat_host_id is None:
+            return None
+        if (
+            identity.session_overrides.get("host_id")
+            or project.config.get("host_id")
+            or uses_sandbox_placement(identity.session_overrides, project.config)
+        ):
+            return None
+        return ticket.chat_host_id, ticket.chat_workspace
+
     def host_native_agent(identity: ProjectIdentity, *, keep_on_miss: bool) -> Agent | None:
         """The native default the identity's host resolves.
 
@@ -1117,7 +1134,8 @@ async def _start_identity_session(
         native default), a connected host that resolves no usable native default
         returns ``None``, and the role keeps its copy; otherwise that refuses too."""
         launch_settings = _role_agent_launch_settings(project, identity)
-        saved_host = launch_settings.get("host_id")
+        fallback = chat_host(identity)
+        saved_host = fallback[0] if fallback is not None else launch_settings.get("host_id")
         sandbox = saved_host == SANDBOX_HOST_CHOICE
         hosts = request.app.state.host_store
         host = None
@@ -1196,6 +1214,11 @@ async def _start_identity_session(
         )
         fields = dict(start.fields)
         project_agents = dict(start.project_agents)
+        fallback = None if managed else chat_host(identity)
+        if fallback is not None:
+            fields["host_id"], workspace = fallback
+            if workspace:
+                fields["workspace"] = workspace
         if managed:
             # A sandbox clones the project's repository; it has no host path or worktree.
             for field in ("workspace", "git"):
