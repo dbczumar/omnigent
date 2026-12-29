@@ -6391,6 +6391,22 @@ def create_app(
             announce_projects_changed=announce_projects_changed,
         ),
     )
+    if project_store is not None:
+        from omnigent.factory.agent_worker_harness import create_worker_harness_router
+
+        app.include_router(
+            create_worker_harness_router(
+                FactoryAccess(
+                    auth_provider=auth_provider,
+                    conversation_store=conversation_store,
+                    permission_store=permission_store,
+                    announce_projects_changed=announce_projects_changed,
+                ),
+                project_store,
+            ),
+            prefix="/v1",
+            tags=["factory"],
+        )
     # Each beta route answers 404 while Factory is off for the caller or the project.
     if app.state.factory is not None:
         app.state.factory.mount_beta(app, auth_provider=auth_provider)

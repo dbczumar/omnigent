@@ -32,6 +32,7 @@ from omnigent.errors import ErrorCode, OmnigentError
 from omnigent.factory.access import FactoryAccess, FactoryAuthority, FactoryCaller, factory_for
 from omnigent.factory.agent_rules import require_agent_keeps_approval, usable_by_identities
 from omnigent.factory.agent_selection import resolve_fallback_agent
+from omnigent.factory.agent_worker_harness import worker_default_agent_name
 from omnigent.factory.identities import _RoleAgents, identity_launch_settings, router_identity
 from omnigent.factory.identity_store import (
     IDENTITY_PAGE_MAX,
@@ -395,6 +396,8 @@ def default_project_agent(
         )
     curation = getattr(request.app.state, "picker_curation", None) if request else None
     return resolve_fallback_agent(
+        # An Omni Agent's chosen worker harness outranks the deployment's default.
+        preferred_agent_name=worker_default_agent_name(project),
         default_agent_name=curation.default_agent_name if curation else None,
         lookup=lookup,
         usable=lambda agent: usable_by_identities(agent, project),
