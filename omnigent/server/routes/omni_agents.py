@@ -22,6 +22,7 @@ from typing import Any, Literal
 from fastapi import APIRouter, Request
 from pydantic import BaseModel, Field
 
+from omnigent.entities import ScheduledTask
 from omnigent.errors import ErrorCode, OmnigentError
 from omnigent.factory import agent_spend
 from omnigent.factory.access import LEVEL_MANAGE
@@ -476,22 +477,38 @@ def create_omni_agents_router(
             host_store=getattr(request.app.state, "host_store", None),
         )
 
-    def check_in(request: Request, user_id: str | None, agent: OmniAgent, thread_id: str) -> None:
-        """Keep Omni's daily check-in in the owner's thread; never fails the request."""
+    def check_in(
+        request: Request, user_id: str | None, agent: OmniAgent, thread_id: str
+    ) -> ScheduledTask | None:
+        """Keep Omni's daily check-in in the owner's thread; never fails the request.
+
+        :returns: A check-in just made, for :func:`arm_check_in` on the event loop.
+        """
         if agent.builtin != OMNI_BUILTIN or agent.project.user_id != user_id:
-            return
+            return None
         timezone = request_timezone(request.headers.get(TIMEZONE_HEADER))
         try:
-            omni_check_in.ensure_check_in(
+            return omni_check_in.ensure_check_in(
                 request.app.state, conversation_store, user_id, thread_id, timezone
             )
         except Exception:
             _logger.exception("Could not set up Omni's daily check-in for %s", agent.id)
+            return None
+
+    def arm_check_in(request: Request, task: ScheduledTask | None) -> None:
+        if task is None:
+            return
+        try:
+            omni_check_in.arm(request.app.state, task)
+        except Exception:
+            _logger.exception("Could not schedule Omni's daily check-in %s", task.id)
 
     @router.get("/omni-agents/{agent_id}/thread")
     async def get_thread(request: Request, agent_id: str) -> dict[str, Any]:
         """The caller's thread with the agent, or ``null`` when they have none yet."""
         user_id = require_user(request, auth_provider)
+
+        made: list[ScheduledTask | None] = []
 
         def read() -> dict[str, Any]:
             agent = require_agent(request, user_id, agent_id)
@@ -499,14 +516,16 @@ def create_omni_agents_router(
             service.mark_opened(user_id, agent)
             current = threads.current(user_id, agent)
             if current is not None:
-                check_in(request, user_id, agent, current)
+                made.append(check_in(request, user_id, agent, current))
             return {
                 "object": "omni_agent.thread",
                 "agent_id": agent.id,
                 "conversation_id": current,
             }
 
-        return await asyncio.to_thread(read)
+        response = await asyncio.to_thread(read)
+        arm_check_in(request, made[0] if made else None)
+        return response
 
     @router.put("/omni-agents/{agent_id}/thread")
     async def claim_thread(
@@ -520,11 +539,13 @@ def create_omni_agents_router(
         """
         user_id = require_user(request, auth_provider)
 
+        made: list[ScheduledTask | None] = []
+
         def claim() -> dict[str, Any]:
             agent = require_agent(request, user_id, agent_id, min_level=LEVEL_EDIT)
             activate(request, user_id, agent)
             winner, claimed = threads.claim(user_id, agent, body.conversation_id)
-            check_in(request, user_id, agent, winner)
+            made.append(check_in(request, user_id, agent, winner))
             return {
                 "object": "omni_agent.thread",
                 "agent_id": agent.id,
@@ -532,7 +553,9 @@ def create_omni_agents_router(
                 "claimed": claimed,
             }
 
-        return await asyncio.to_thread(claim)
+        response = await asyncio.to_thread(claim)
+        arm_check_in(request, made[0] if made else None)
+        return response
 
     return router
 

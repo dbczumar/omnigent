@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from collections.abc import AsyncIterator
 from pathlib import Path
+from typing import Any
 
 import httpx
 import pytest
@@ -127,14 +129,74 @@ async def test_a_deleted_check_in_stays_deleted(
     db_uri: str,
     conversations: SqlAlchemyConversationStore,
 ) -> None:
-    """Guards the owner's choice: deleting the check-in isn't undone by the next open."""
+    """Guards the owner's choice: deleting the check-in, which purges its row, isn't
+    undone by the next open of the same thread."""
     omni = (await client.get("/v1/omni-agents/omni", headers=AS_ALICE)).json()
     url = f"/v1/omni-agents/{omni['id']}/thread"
     thread = _chat(app, conversations, db_uri, omni["id"])
     await client.put(url, json={"conversation_id": thread}, headers=AS_ALICE)
     store = app.state.scheduled_task_store
     task_id = check_in_task_id(ALICE)
-    store.update(task_id, state="deleted")
+    assert store.delete(task_id)
+    assert store.get(task_id) is None
 
     await client.get(url, headers=AS_ALICE)
-    assert store.get(task_id).state == "deleted"
+    assert store.get(task_id) is None
+
+
+async def test_the_check_in_follows_a_harness_switch_in_place(
+    app: FastAPI,
+    client: httpx.AsyncClient,
+    db_uri: str,
+    conversations: SqlAlchemyConversationStore,
+) -> None:
+    """Guards every weekday run failing as "a different agent" after the thread's
+    harness is switched under the same id."""
+    omni = (await client.get("/v1/omni-agents/omni", headers=AS_ALICE)).json()
+    url = f"/v1/omni-agents/{omni['id']}/thread"
+    thread = _chat(app, conversations, db_uri, omni["id"])
+    await client.put(url, json={"conversation_id": thread}, headers=AS_ALICE)
+    other = _chat(app, conversations, db_uri, omni["id"])
+    switched_to = conversations.get_conversation(other).agent_id
+    conversations.switch_conversation_harness(
+        thread,
+        target_agent_id=switched_to,
+        copy_model_settings=False,
+        carry_history_into_native=False,
+        presentation_labels={},
+    )
+
+    await client.get(url, headers=AS_ALICE)
+    task = app.state.scheduled_task_store.get(check_in_task_id(ALICE))
+    assert task.agent_id == switched_to
+    problem = check_continued_session(
+        task,
+        conversations.get_conversation(thread),
+        host_store=None,
+        permission_store=app.state.permission_store,
+    )
+    assert problem is None
+
+
+async def test_a_new_check_in_is_armed_on_the_event_loop(
+    app: FastAPI,
+    client: httpx.AsyncClient,
+    db_uri: str,
+    conversations: SqlAlchemyConversationStore,
+) -> None:
+    """Guards the legacy timers: a timer armed off the event loop never fires."""
+    armed: list[str] = []
+
+    class _Timers:
+        def add(self, task: Any) -> None:
+            asyncio.get_running_loop()  # The real scheduler's call_later needs it.
+            armed.append(task.id)
+
+    app.state.scheduled_task_dispatch_enabled = False
+    app.state.scheduled_task_scheduler = _Timers()
+    omni = (await client.get("/v1/omni-agents/omni", headers=AS_ALICE)).json()
+    url = f"/v1/omni-agents/{omni['id']}/thread"
+    thread = _chat(app, conversations, db_uri, omni["id"])
+    await client.put(url, json={"conversation_id": thread}, headers=AS_ALICE)
+    await client.get(url, headers=AS_ALICE)
+    assert armed == [check_in_task_id(ALICE)]
