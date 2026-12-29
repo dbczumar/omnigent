@@ -3856,19 +3856,12 @@ def create_app(
             stuck_tool_calls.start()
         from omnigent.omni_agents.failure_watch import FailureWatch
 
-        async def reconcile_ticket_worker(project_id: str, ticket_id: str) -> None:
-            # Present once per-ticket workers land; until then the coordinator restarts.
-            workers = getattr(app.state, "ticket_workers", None)
-            if workers is None:
-                raise RuntimeError("per-ticket workers are unavailable")
-            await workers.reconcile(project_id, ticket_id)
-
         failure_watch = (
             FailureWatch(
                 app.state.factory,
                 conversation_store,
                 app.state.turn_delivery,
-                reconcile=reconcile_ticket_worker,
+                reconcile=ticket_workers.reconcile if ticket_workers is not None else None,
                 owner_scope=resolved_factory_owner_scope,
                 owned_projects=factory_owned_projects,
             )

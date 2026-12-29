@@ -19,6 +19,7 @@ from omnigent.factory.identity_store import SqlAlchemyProjectIdentityStore
 from omnigent.factory.project_settings import factory_settings
 from omnigent.factory.stages import project_stages
 from omnigent.factory.ticket_store import EventActor, SqlAlchemyProjectTicketStore, TicketEvent
+from omnigent.factory.ticket_workers import TICKET_WORKER_LABEL_KEY
 from omnigent.omni_agents.failure_watch import (
     MARKER_KEY,
     MAX_RESTARTS,
@@ -29,9 +30,11 @@ from omnigent.omni_agents.failure_watch import (
     read_cycle,
 )
 from omnigent.planes.api import TurnDeliveryRequest
+from omnigent.server.auth import LEVEL_OWNER
 from omnigent.stores.conversation_store import PROJECT_IDENTITY_LABEL_KEY
 from omnigent.stores.conversation_store.activity_error import LATEST_ACTIVITY_ERROR_LABEL_KEY
 from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConversationStore
+from omnigent.stores.permission_store.sqlalchemy_store import SqlAlchemyPermissionStore
 from omnigent.stores.project_store.sqlalchemy_store import SqlAlchemyProjectStore
 from tests.server.routes.test_factory_identity_sessions import (
     ALICE,
@@ -140,6 +143,22 @@ def _role_session(db_uri: str, project_id: str, role: str) -> str:
     return session.id
 
 
+def _ticket_worker(db_uri: str, project_id: str, ticket_id: str, role: str) -> str:
+    """The ticket's own worker session, labelled and linked as the per-ticket start does."""
+    conversations = SqlAlchemyConversationStore(db_uri)
+    session = conversations.create_conversation(
+        title="Worker", agent_id=IDENTITY_AGENT_ID, project_id=project_id
+    )
+    conversations.set_labels(
+        session.id, {PROJECT_IDENTITY_LABEL_KEY: role, TICKET_WORKER_LABEL_KEY: ticket_id}
+    )
+    permissions = SqlAlchemyPermissionStore(db_uri)
+    permissions.ensure_user(ALICE)
+    permissions.grant(ALICE, session.id, LEVEL_OWNER)
+    assert SqlAlchemyProjectTicketStore(db_uri).link_session(project_id, ticket_id, session.id)
+    return session.id
+
+
 def _watch_events(tickets: SqlAlchemyProjectTicketStore, project_id: str, ticket_id: str) -> list:
     events = tickets.list_events(project_id, ticket_id, limit=100).items
     return [event for event in events if MARKER_KEY in event.payload]
@@ -165,7 +184,6 @@ async def test_a_killed_worker_is_restarted_and_a_repeatedly_killed_one_shows_st
     roles = project_roles(factory.identities, project)
     assert roles.router is not None
     lead_session = _role_session(db_uri, project_id, roles.router)
-    worker = _role_session(db_uri, project_id, builder.id)
     building = project_stages(factory_settings(project.config)).stages[1]
     tickets = SqlAlchemyProjectTicketStore(db_uri)
     ticket = tickets.create_ticket(
@@ -176,6 +194,7 @@ async def test_a_killed_worker_is_restarted_and_a_repeatedly_killed_one_shows_st
         stage_id=building.id,
         labels=[{"key": "assignee", "value": identity_assignee(builder.id)}],
     )
+    worker = _ticket_worker(db_uri, project_id, ticket.id, builder.id)
 
     clock = [time.time()]
     delivery = _RecordingDelivery()
@@ -257,7 +276,6 @@ async def test_a_permission_prompt_is_surfaced_once_and_a_missing_worker_is_star
     roles = project_roles(factory.identities, project)
     assert roles.router is not None
     _role_session(db_uri, project_id, roles.router)
-    worker = _role_session(db_uri, project_id, builder.id)
     building = project_stages(factory_settings(project.config)).stages[1]
     tickets = SqlAlchemyProjectTicketStore(db_uri)
     ticket = tickets.create_ticket(
@@ -268,6 +286,7 @@ async def test_a_permission_prompt_is_surfaced_once_and_a_missing_worker_is_star
         stage_id=building.id,
         labels=[{"key": "assignee", "value": identity_assignee(builder.id)}],
     )
+    worker = _ticket_worker(db_uri, project_id, ticket.id, builder.id)
     started: list[tuple[str, str]] = []
 
     async def reconcile(project_id: str, ticket_id: str) -> None:
@@ -283,8 +302,8 @@ async def test_a_permission_prompt_is_surfaced_once_and_a_missing_worker_is_star
     assert [event.payload[MARKER_KEY]["kind"] for event in lines] == ["prompt"]
     assert delivery.sent == [] and started == []
 
-    # With no session left, the worker is started through the per-ticket path.
-    identities.set_active_session(project_id, builder.id, None)
+    # With its session archived, the worker is started through the per-ticket path.
+    assert conversations.archive_conversation_if_project(worker, expected_project_id=project_id)
     await watch.check_once()
     assert started == [(project_id, ticket.id)]
     assert delivery.sent == []
@@ -309,7 +328,6 @@ async def test_a_stalled_worker_that_only_runs_again_still_reaches_stuck(
     roles = project_roles(factory.identities, project)
     assert roles.router is not None
     _role_session(db_uri, project_id, roles.router)
-    worker = _role_session(db_uri, project_id, builder.id)
     building = project_stages(factory_settings(project.config)).stages[1]
     tickets = SqlAlchemyProjectTicketStore(db_uri)
     ticket = tickets.create_ticket(
@@ -320,6 +338,7 @@ async def test_a_stalled_worker_that_only_runs_again_still_reaches_stuck(
         stage_id=building.id,
         labels=[{"key": "assignee", "value": identity_assignee(builder.id)}],
     )
+    worker = _ticket_worker(db_uri, project_id, ticket.id, builder.id)
     # Two stall thresholds with nothing done on the ticket.
     clock = [time.time() + 2 * 30 * 60 + 1]
     delivery = _RecordingDelivery()

@@ -13,7 +13,7 @@ it into one of four states:
 A prompt gets one activity line, so the person who can answer sees why work paused.
 A dead or stalled worker is restarted, at most :data:`MAX_RESTARTS` times and
 :data:`RESTART_COOLDOWN_S` apart. A worker with no live session is started again through
-the per-ticket worker path when the server has one. Otherwise the project's coordinator
+the per-ticket worker path. Otherwise the project's coordinator
 (the router, usually the Lead) is asked to restart it with its own authority. When the
 worker is the coordinator itself, the request goes to that session, which resumes it.
 If the worker still isn't healthy after the last try, the ticket gets a ``stuck`` label
@@ -55,6 +55,7 @@ from omnigent.factory.stall import (
 )
 from omnigent.factory.ticket_card_status import _agent_state
 from omnigent.factory.ticket_store import EventActor, Ticket, TicketChange, TicketEvent
+from omnigent.factory.ticket_workers import open_ticket_worker, ticket_workers_on
 from omnigent.mcp_selection import FACTORY_MCP_SERVICE
 from omnigent.omni_agents import agent_block
 from omnigent.planes.api import TurnDelivery, TurnDeliveryRequest
@@ -195,15 +196,6 @@ def _reference(ticket: Ticket) -> str:
     return f"T-{ticket.number}" if ticket.number else f"ticket {ticket.id}"
 
 
-def _open_ticket_worker() -> Callable[..., Conversation | None] | None:
-    """The per-ticket worker lookup, on servers that have one."""
-    try:
-        from omnigent.factory.ticket_workers import open_ticket_worker
-    except ImportError:
-        return None
-    return open_ticket_worker
-
-
 class FailureWatch:
     """Restart or surface dead, stalled and prompt-stuck workers on agent boards."""
 
@@ -321,13 +313,11 @@ class FailureWatch:
 
     async def _worker(self, project: Project, ticket: Ticket, role: str, roles: Roles) -> Any:
         """The ticket's own worker when the server keeps one, else the role's session."""
-        lookup = _open_ticket_worker()
-        if lookup is not None:
-            worker = await asyncio.to_thread(lookup, self._factory, project, ticket.id, role)
-            if worker is not None:
-                return await self._session(worker.id)
-            if agent_block(project.config) is not None:
-                return None
+        if ticket_workers_on(project.config):
+            worker = await asyncio.to_thread(
+                open_ticket_worker, self._factory, project, ticket.id, role
+            )
+            return await self._session(worker.id) if worker is not None else None
         session_id = roles.sessions.get(role)
         return await self._session(session_id) if session_id else None
 
