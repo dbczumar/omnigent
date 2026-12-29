@@ -15,6 +15,7 @@ it hears ticket writes on the writer's thread and does the work on the server's 
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import hashlib
 import logging
 from collections.abc import Callable
@@ -23,7 +24,7 @@ from typing import TYPE_CHECKING, Any
 from omnigent.db.db_models import current_workspace_id
 from omnigent.factory.assignees import ASSIGNEE_LABEL, assigned_identity
 from omnigent.factory.background import background_scope
-from omnigent.factory.identity_store import LEAD_IDENTITY_UUID, identity_key
+from omnigent.factory.identity_store import LEAD_IDENTITY_UUID, identity_key, parse_id
 from omnigent.factory.project_settings import factory_settings
 from omnigent.factory.stages import project_stages
 from omnigent.stores.conversation_store import PROJECT_IDENTITY_LABEL_KEY
@@ -41,7 +42,10 @@ _logger = logging.getLogger(__name__)
 TICKET_WORKER_LABEL_KEY = "omnigent.factory_ticket_worker"
 
 _WORKER_LABEL_KEYS = (PROJECT_IDENTITY_LABEL_KEY, TICKET_WORKER_LABEL_KEY)
-_LINK_PAGE = 50
+_LINK_PAGE = 200
+#: A worker's link involvement while it works its ticket, and once the ticket ended it.
+_WORKING = "Works this ticket: its own session from the role"
+_ENDED = "Worked this ticket; ended when it closed"
 
 
 def ticket_workers_on(config: dict[str, Any] | None) -> bool:
@@ -49,6 +53,36 @@ def ticket_workers_on(config: dict[str, Any] | None) -> bool:
     from omnigent.omni_agents import agent_block
 
     return agent_block(config) is not None
+
+
+def _workers(
+    factory: FactoryRuntime, project: Project, ticket_id: str
+) -> list[tuple[Conversation, str | None]]:
+    """Every worker linked to the ticket, newest first, with its link's involvement.
+
+    Only sessions the project's owner owns count, so a stray link can't pose as one.
+    """
+    page = factory.tickets.ticket_sessions(
+        project.id, ticket_id, limit=_LINK_PAGE, newest_first=True
+    )
+    sessions = factory._sessions
+    if sessions is None:
+        return []
+    workers = []
+    for link in page.items:
+        # A full read: a caller's bounded label projection would hide the worker labels.
+        session = sessions.get_conversation(link.session_id)
+        if (
+            session is not None
+            and parse_id(session.project_id) == parse_id(project.id)
+            and session.labels.get(TICKET_WORKER_LABEL_KEY) == ticket_id
+            and (
+                factory._session_owner is None
+                or factory._session_owner(session) == project.user_id
+            )
+        ):
+            workers.append((session, link.involvement))
+    return workers
 
 
 def _worker(
@@ -60,17 +94,8 @@ def _worker(
     include_archived: bool,
 ) -> Conversation | None:
     """The newest linked session the role started for this ticket."""
-    page = factory.tickets.ticket_sessions(
-        project.id, ticket_id, limit=_LINK_PAGE, newest_first=True
-    )
-    for link in page.items:
-        session = factory.session_conversation(link.session_id)
-        if (
-            session is not None
-            and session.project_id == project.id
-            and session.labels.get(TICKET_WORKER_LABEL_KEY) == ticket_id
-            and session.labels.get(PROJECT_IDENTITY_LABEL_KEY) == identity_id
-        ):
+    for session, _involvement in _workers(factory, project, ticket_id):
+        if session.labels.get(PROJECT_IDENTITY_LABEL_KEY) == identity_id:
             if include_archived:
                 return session
             return factory.eligible_project_session(project, session)
@@ -132,6 +157,7 @@ class TicketWorkers:
         self._tasks: set[asyncio.Task[None]] = set()
         self._locks: dict[tuple[str, str], asyncio.Lock] = {}
         self._remove: Callable[[], None] | None = None
+        self._stopped = False
 
     def start(self) -> None:
         """Listen for ticket writes; call on the server's loop."""
@@ -140,6 +166,7 @@ class TicketWorkers:
 
     async def stop(self) -> None:
         """Stop listening and wait for reconciles in flight."""
+        self._stopped = True
         if self._remove is not None:
             self._remove()
             self._remove = None
@@ -151,15 +178,24 @@ class TicketWorkers:
     def _heard(self, change: TicketActivityChange) -> None:
         # On the writer's thread: hand the ticket to the loop and return at once.
         loop = self._loop
-        if loop is None or loop.is_closed() or not change.events:
+        if self._stopped or loop is None or loop.is_closed() or not change.events:
             return
+        # A fresh context: the reconcile acts as the project's owner, not with the
+        # writer's account authority or its bounded session reads.
         loop.call_soon_threadsafe(
-            self._schedule, change.workspace_id, change.project_id, change.ticket_id
+            self._schedule,
+            change.workspace_id,
+            change.project_id,
+            change.ticket_id,
+            context=contextvars.Context(),
         )
 
     def _schedule(self, workspace_id: int, project_id: str, ticket_id: str) -> None:
+        if self._stopped:
+            return
         task = asyncio.get_running_loop().create_task(
-            self.reconcile(project_id, ticket_id, workspace_id=workspace_id)
+            self.reconcile(project_id, ticket_id, workspace_id=workspace_id),
+            context=contextvars.Context(),
         )
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
@@ -169,7 +205,8 @@ class TicketWorkers:
     ) -> str | None:
         """Bring the ticket's worker in line with the ticket; returns its session id."""
         # One reconcile per ticket at a time, so two quick writes start one worker.
-        lock = self._locks.setdefault((project_id, ticket_id), asyncio.Lock())
+        key = (project_id, ticket_id)
+        lock = self._locks.setdefault(key, asyncio.Lock())
         workspace = workspace_id if workspace_id is not None else current_workspace_id()
         try:
             async with lock:
@@ -180,6 +217,9 @@ class TicketWorkers:
         except Exception:
             _logger.warning("Ticket worker for %s/%s failed", project_id, ticket_id, exc_info=True)
             return None
+        finally:
+            if not lock.locked() and self._locks.get(key) is lock:
+                del self._locks[key]
 
     async def _reconcile(self, project_id: str, ticket_id: str) -> str | None:
         factory = self._factory
@@ -187,24 +227,39 @@ class TicketWorkers:
         if (
             project is None
             or not ticket_workers_on(project.config)
-            or not factory.project_active(project)
+            or not await asyncio.to_thread(factory.project_active, project)
         ):
             return None
         ticket = await asyncio.to_thread(factory.tickets.get_ticket, project.id, ticket_id)
         if ticket is None:
             return None
         role_id = _assigned_role(ticket)
-        if role_id is None or identity_key(role_id) == LEAD_IDENTITY_UUID:
+        if role_id is not None and identity_key(role_id) == LEAD_IDENTITY_UUID:
+            role_id = None
+        ended = _ended(project, ticket)
+        current: tuple[Conversation, str | None] | None = None
+        for session, involvement in await asyncio.to_thread(_workers, factory, project, ticket.id):
+            if (
+                current is None
+                and not ended
+                and role_id is not None
+                and session.labels.get(PROJECT_IDENTITY_LABEL_KEY) == role_id
+            ):
+                current = (session, involvement)
+            elif not session.archived:
+                # Done, unassigned or handed to another role: this worker's part is over.
+                await self._archive(project, ticket, session)
+        if ended or role_id is None:
             return None
-        worker = await asyncio.to_thread(
-            _worker, factory, project, ticket.id, role_id, include_archived=True
-        )
-        if _ended(project, ticket):
-            if worker is not None and not worker.archived:
-                await self._archive(project, worker)
-            return worker.id if worker is not None else None
-        if worker is not None and worker.archived:
-            await self._unarchive(worker)
+        if current is None:
+            return await self._start(project, ticket, role_id)
+        worker, involvement = current
+        if worker.archived:
+            # Only a worker that ended with its ticket comes back; one a person
+            # archived by hand stays archived.
+            if involvement != _ENDED:
+                return None
+            await self._unarchive(project, ticket, worker)
             await self._deliver(
                 project,
                 worker.id,
@@ -212,7 +267,7 @@ class TicketWorkers:
                 f"reopen:{ticket.next_event_position}",
             )
             return worker.id
-        if worker is not None and factory.eligible_project_session(project, worker) is not None:
+        if await asyncio.to_thread(factory.eligible_project_session, project, worker) is not None:
             return worker.id
         return await self._start(project, ticket, role_id)
 
@@ -237,12 +292,13 @@ class TicketWorkers:
             project.id,
             ticket.id,
             session_id,
-            involvement="Works this ticket: its own session from the role",
+            involvement=_WORKING,
         )
-        if started.get("created"):
-            await self._deliver(
-                project, session_id, kickoff_text(ticket.number, ticket.title), "start"
-            )
+        # Also when this start joined one a timed-out attempt left unlinked: the
+        # stable id keeps it to one kickoff per session.
+        await self._deliver(
+            project, session_id, kickoff_text(ticket.number, ticket.title), "start"
+        )
         return session_id
 
     async def _deliver(self, project: Project, session_id: str, text: str, key: str) -> None:
@@ -261,20 +317,37 @@ class TicketWorkers:
             ),
         )
 
-    async def _archive(self, project: Project, worker: Conversation) -> None:
+    async def _archive(self, project: Project, ticket: Ticket, worker: Conversation) -> None:
         archive = getattr(self._app.state, "session_archive", None)
         if archive is None or project.user_id is None:
             return
+        # Marked first, so a reopen knows this archive was the ticket's doing.
+        await asyncio.to_thread(
+            self._factory.tickets.link_session,
+            project.id,
+            ticket.id,
+            worker.id,
+            involvement=_ENDED,
+        )
         await archive(_background_request(self._app), project.user_id, worker.id)
 
-    async def _unarchive(self, worker: Conversation) -> None:
+    async def _unarchive(self, project: Project, ticket: Ticket, worker: Conversation) -> None:
+        from omnigent.server.routes.sessions import _cancel_pending_archive_stop
         from omnigent.server.scheduled import session_triggers
 
         store = self._factory.conversation_store
         if store is None:
             return
         await asyncio.to_thread(store.update_conversation, worker.id, archived=False)
+        _cancel_pending_archive_stop(worker.id)
         session_triggers.notify("session.unarchived", worker.id)
+        await asyncio.to_thread(
+            self._factory.tickets.link_session,
+            project.id,
+            ticket.id,
+            worker.id,
+            involvement=_WORKING,
+        )
 
 
 def _background_request(app: FastAPI) -> Any:

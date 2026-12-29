@@ -28,6 +28,7 @@ from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConver
 from omnigent.stores.project_store.sqlalchemy_store import SqlAlchemyProjectStore
 from tests.server.routes.test_factory_identity_sessions import (  # noqa: F401
     ALICE,
+    IDENTITY_AGENT_ID,
     _project_with_identity,
     client_for,
 )
@@ -125,19 +126,22 @@ async def test_each_assigned_ticket_gets_its_own_session_from_the_role(
         again = open_ticket_worker(factory, factory.project(project_id), first["id"], role_id)
         assert again is not None and again.id == sessions[first["id"]]
 
-        # Done ends the first ticket's session; the second keeps working.
-        tickets.update_ticket(
-            factory,
-            _caller(app, project_id),
-            first["id"],
-            stage_id="done",
-            comment=(
-                "Renewed the cert for another year, so the site keeps serving without warnings. "
-                "Nothing else changes for you. The new expiry date is on the ticket, and the "
-                "renewal log is attached as evidence."
-            ),
-            final=True,
-        )
+        # Done ends the first ticket's session; the second keeps working. The write
+        # runs under a bounded label projection, as the ticket-write plane's do, which
+        # must not hide the worker from the reconcile it sets off.
+        with factory.bounded_session_reads((PROJECT_IDENTITY_LABEL_KEY,)):
+            tickets.update_ticket(
+                factory,
+                _caller(app, project_id),
+                first["id"],
+                stage_id="done",
+                comment=(
+                    "Renewed the cert for another year, so the site keeps serving without "
+                    "warnings. Nothing else changes for you. The new expiry date is on the "
+                    "ticket, and the renewal log is attached as evidence."
+                ),
+                final=True,
+            )
         await _settled(workers)
         ended = conversations.get_conversation(sessions[first["id"]])
         assert ended is not None and ended.archived
@@ -172,6 +176,66 @@ async def test_each_assigned_ticket_gets_its_own_session_from_the_role(
         assert back is not None and not back.archived
         assert turns.sent[-1][0] == sessions[first["id"]]
         assert "reopened" in turns.sent[-1][1]
+    finally:
+        await workers.stop()
+
+
+async def test_a_handed_off_ticket_ends_the_old_workers_session(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client = client_for("factory")
+    app, project_id, role_id, turns = await _board(client, db_uri, agent=True)
+    factory = app.state.factory
+    other_id = (
+        SqlAlchemyProjectIdentityStore(db_uri)
+        .create_identity(
+            project_id,
+            actor_user_id=ALICE,
+            name="Writer",
+            agent_id=IDENTITY_AGENT_ID,
+            session_overrides={"workspace": "/work/writer"},
+        )
+        .id
+    )
+    workers = TicketWorkers(app, factory)
+    workers.start()
+    conversations = SqlAlchemyConversationStore(db_uri)
+    try:
+        ticket = tickets.create_ticket(
+            factory,
+            _caller(app, project_id),
+            title="Renew the cert",
+            labels=[{"key": "assignee", "value": role_id}],
+        )
+        await _settled(workers)
+        first = open_ticket_worker(factory, factory.project(project_id), ticket["id"], role_id)
+        assert first is not None
+
+        tickets.update_ticket(
+            factory,
+            _caller(app, project_id),
+            ticket["id"],
+            add_labels=[{"key": "assignee", "value": other_id}],
+        )
+        await _settled(workers)
+        handed = conversations.get_conversation(first.id)
+        assert handed is not None and handed.archived
+        second = open_ticket_worker(factory, factory.project(project_id), ticket["id"], other_id)
+        assert second is not None and second.id != first.id
+
+        # A worker a person archived by hand stays archived; nothing restarts or revives it.
+        conversations.update_conversation(second.id, archived=True)
+        sent = len(turns.sent)
+        tickets.update_ticket(factory, _caller(app, project_id), ticket["id"], comment="Any news?")
+        await _settled(workers)
+        kept = conversations.get_conversation(second.id)
+        assert kept is not None and kept.archived
+        assert len(turns.sent) == sent
+        assert (
+            open_ticket_worker(factory, factory.project(project_id), ticket["id"], other_id)
+            is None
+        )
     finally:
         await workers.stop()
 
