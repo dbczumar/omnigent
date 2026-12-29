@@ -323,6 +323,18 @@ function FactoryTicketPanelBody({
   const assigneeWrite = useTicketWrite(projectId, ticketId, (changes: TicketEdit) =>
     updateTicket(projectId, ticketId, changes),
   );
+  // Canceling from a task's State is the requester's cancel, so its comment tells the
+  // workers to stop, and the panel's other stage moves wait for it as for the header's.
+  const cancelFromState = useTicketWrite(
+    projectId,
+    ticketId,
+    (stageId: string) =>
+      updateTicket(projectId, ticketId, {
+        stage_id: stageId,
+        comment: "Canceled by its requester.",
+      }),
+    { mutationKey: cancelTicketMutationKey(projectId, ticketId) },
+  );
   const answer = useTicketWrite(projectId, ticketId, (text: string) =>
     commentOnTicket(projectId, ticketId, text),
   );
@@ -453,21 +465,44 @@ function FactoryTicketPanelBody({
     canEdit && viewerId !== null && ticket.requested_by === viewerId && !isEndStage(stages, stage)
       ? endStages(stages).find((candidate) => candidate.outcome === "cancelled")
       : undefined;
-  const finishStages = endStages(stages);
-  const doneStage = finishStages.find((candidate) => stageOutcome(stages, candidate) === "done");
-  const cancelledStage = finishStages.find(
-    (candidate) => stageOutcome(stages, candidate) === "cancelled",
+  const outcome = stageOutcome(stages, stage);
+  // A server without outcomes ends tickets in its last stage, which reads as finished too.
+  const ticketState = taskState(
+    ticket,
+    outcome === "done" && stage ? { ...stage, is_complete: true } : stage,
+    viewerId,
+    undefined,
+    undefined,
+    ticket.labels.some((label) => label.key === STUCK_LABEL),
   );
+  // The Tasks list knows more (whether it started, whether it's asked), but the ticket's own
+  // stage wins once it's finished or reopened and the list hasn't caught up.
+  const listedFinished = listedState === "Done" || listedState === "Canceled";
   const shownState =
-    listedState ??
-    taskState(
-      ticket,
-      stage,
-      viewerId,
-      undefined,
-      undefined,
-      ticket.labels.some((label) => label.key === STUCK_LABEL),
-    );
+    listedState === undefined || outcome !== null || listedFinished ? ticketState : listedState;
+  const finishOptions = [
+    {
+      label: "Done",
+      stage:
+        outcome === "done"
+          ? undefined
+          : endStages(stages).find((candidate) => stageOutcome(stages, candidate) === "done"),
+    },
+    {
+      label: "Canceled",
+      // Only the requester cancels a task, as from its header.
+      stage:
+        outcome === "cancelled" || viewerId === null || ticket.requested_by !== viewerId
+          ? undefined
+          : endStages(stages).find((candidate) => stageOutcome(stages, candidate) === "cancelled"),
+    },
+  ].flatMap((option) => (option.stage ? [{ label: option.label, stageId: option.stage.id }] : []));
+  const stateReopenTo = outcome !== null ? reopenTo : undefined;
+  function moveFromState(stageId: string) {
+    if (finishOptions.some((option) => option.label === "Canceled" && option.stageId === stageId))
+      cancelFromState.mutate(stageId);
+    else changeStage.mutate(stageId);
+  }
   const { title, description } = editor.fields(ticket);
   const titleError = editor.error("title");
   const descriptionError = editor.error("description");
@@ -528,13 +563,13 @@ function FactoryTicketPanelBody({
             <div className="flex min-w-0 items-center gap-2 group-data-[columns=2]/ticket:contents">
               <dt className="text-muted-foreground">State</dt>
               <dd data-testid="factory-ticket-task-state" className="flex min-w-0 items-center">
-                {canEdit && (doneStage || cancelledStage) ? (
+                {canEdit && (finishOptions.length > 0 || stateReopenTo !== undefined) ? (
                   // The person's only moves are to finish it or reopen it; the board's stages
                   // are the agent's own workflow, so they never list here.
                   <Select
                     value={ticket.stage_id}
                     disabled={writePending}
-                    onValueChange={(value) => changeStage.mutate(value)}
+                    onValueChange={moveFromState}
                   >
                     <SelectTrigger aria-label="State" size="sm" className="min-w-0 flex-1">
                       <SelectValue>
@@ -542,18 +577,19 @@ function FactoryTicketPanelBody({
                       </SelectValue>
                     </SelectTrigger>
                     <SelectContent position="popper" side="bottom" align="start">
-                      <SelectGroup>
-                        <SelectLabel>Finish as</SelectLabel>
-                        {doneStage && doneStage.id !== ticket.stage_id && (
-                          <SelectItem value={doneStage.id}>Done</SelectItem>
-                        )}
-                        {cancelledStage && cancelledStage.id !== ticket.stage_id && (
-                          <SelectItem value={cancelledStage.id}>Canceled</SelectItem>
-                        )}
-                      </SelectGroup>
-                      {reopenTo !== undefined && isEndStage(stages, stage) && (
+                      {finishOptions.length > 0 && (
                         <SelectGroup>
-                          <SelectItem value={reopenTo.id}>Reopen</SelectItem>
+                          <SelectLabel>Finish as</SelectLabel>
+                          {finishOptions.map((option) => (
+                            <SelectItem key={option.stageId} value={option.stageId}>
+                              {option.label}
+                            </SelectItem>
+                          ))}
+                        </SelectGroup>
+                      )}
+                      {stateReopenTo !== undefined && (
+                        <SelectGroup>
+                          <SelectItem value={stateReopenTo.id}>Reopen</SelectItem>
                         </SelectGroup>
                       )}
                     </SelectContent>
@@ -1035,6 +1071,9 @@ function FactoryTicketPanelBody({
           )}
           {changeStage.isError && !isSupersededWrite(changeStage.error) && (
             <WriteError error={changeStage.error} />
+          )}
+          {cancelFromState.isError && !isSupersededWrite(cancelFromState.error) && (
+            <WriteError error={cancelFromState.error} />
           )}
           {!twoColumns && !agent && (
             <div ref={placeAttachments} className="w-full has-[>div:empty]:hidden" />

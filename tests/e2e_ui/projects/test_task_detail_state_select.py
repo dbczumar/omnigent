@@ -98,6 +98,21 @@ def _open_detail(page: Page, base_url: str, ticket_id: str, title: str, phone: b
     return detail
 
 
+def _shoot_project_ticket(page: Page, base_url: str, path: Path) -> None:
+    """A project ticket's panel, to compare a task's detail against."""
+    name = f"launch-{uuid.uuid4().hex[:6]}"
+    project = _post(base_url, "/v1/projects", {"name": name, "config": {"host_type": "managed"}})
+    project_id = str(project["id"])
+    httpx.put(
+        f"{base_url}/v1/projects/{project_id}/factory", json={"enabled": True}, timeout=30.0
+    ).raise_for_status()
+    ticket = _post(base_url, f"/v1/projects/{project_id}/tickets", {"title": "Draft the post"})
+    page.goto(f"{base_url}/projects/{name}?projectId={project_id}&ticket={ticket['id']}")
+    panel = page.get_by_test_id("factory-ticket-panel")
+    expect(panel.get_by_text("Draft the post").first).to_be_visible(timeout=60_000)
+    page.screenshot(path=str(path))
+
+
 def _finish_then_reopen(page: Page, base_url: str, shot: str, phone: bool = False) -> None:
     title = f"Rotate the build keys {uuid.uuid4().hex[:6]}"
     project_id, ticket_id = _agent_task(base_url, title)
@@ -108,6 +123,8 @@ def _finish_then_reopen(page: Page, base_url: str, shot: str, phone: bool = Fals
     expect(state).to_have_text(re.compile("Not started|In progress"), timeout=30_000)
     if shots := os.environ.get("TASK_STATE_SCREENSHOT_DIR"):
         page.screenshot(path=str(Path(shots) / f"{shot}.png"))
+        _shoot_project_ticket(page, base_url, Path(shots) / f"{shot}-project-ticket.png")
+        detail = _open_detail(page, base_url, ticket_id, title, phone)
     state.click()
     listbox = page.get_by_role("listbox")
     expect(listbox.get_by_text("Finish as")).to_be_visible()
