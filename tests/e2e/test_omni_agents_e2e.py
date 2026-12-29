@@ -244,3 +244,34 @@ def test_opening_a_chat_keeps_the_persons_time_zone_for_todays_date(env: _Env) -
     assert zone() == "America/New_York"
     client.get(thread_url, headers={"X-Omnigent-Timezone": "Asia/Tokyo"})
     assert zone() == "Asia/Tokyo"
+
+
+def test_a_new_chat_keeps_the_persons_time_zone_for_its_first_message(env: _Env) -> None:
+    """A new chat's first message goes out before any reopen, so the zone is kept at creation."""
+    client = env.client
+    created = client.post("/v1/omni-agents", json={"name": "Scheduler"})
+    assert created.status_code == 200, created.text
+    agent = created.json()
+
+    def start(labels: dict[str, str], zone: str) -> str:
+        resp = client.post(
+            "/v1/sessions",
+            headers={"X-Omnigent-Timezone": zone},
+            json={
+                "agent_id": env.agent_id,
+                "host_id": env.host_id,
+                "workspace": str(env.workspace),
+                "project_id": agent["project_id"],
+                "labels": labels,
+                "initial_items": [],
+            },
+        )
+        assert resp.status_code == 201, resp.text
+        return str(
+            client.get(f"/v1/sessions/{resp.json()['id']}").json()["labels"].get("omni-timezone")
+        )
+
+    assert start({_THREAD_LABEL: agent["id"]}, "Pacific/Kiritimati") == "Pacific/Kiritimati"
+    # A zone the server doesn't know is never kept, and a chat that isn't an agent's thread keeps none.
+    assert start({_THREAD_LABEL: agent["id"]}, "Not/AZone") == "None"
+    assert start({}, "Pacific/Kiritimati") == "None"
