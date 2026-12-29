@@ -6,7 +6,11 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { GlobalTask } from "@/lib/globalTasksApi";
 import { authenticatedFetch } from "@/lib/identity";
-import { getFocusedTask, resetTaskFocusForTesting } from "@/store/taskFocus";
+import {
+  getFocusedTask,
+  resetTaskFocusForTesting,
+  takeNextAgentThreadFocus,
+} from "@/store/taskFocus";
 import { AgentTasksPanel, agentTaskFilters } from "./AgentTasksPanel";
 
 vi.mock("@/lib/identity", () => ({ authenticatedFetch: vi.fn() }));
@@ -113,6 +117,10 @@ function spendBody(overrides: Record<string, unknown> = {}) {
   };
 }
 
+// The viewer's thread with the board's agent: an id, null before it exists, or undefined when
+// the viewer can't read it.
+let agentThread: string | null | undefined = null;
+
 function renderPanel(
   rows: GlobalTask[] | ((filter: string | null) => GlobalTask[]) = board,
   conversationId: string | null = "conv_1",
@@ -141,6 +149,11 @@ function renderPanel(
       return new Response(JSON.stringify({ data, projects: [], truncated: false }), {
         status: 200,
       });
+    }
+    if (url === "/v1/omni-agents/p-agent/thread") {
+      return agentThread === undefined
+        ? new Response(JSON.stringify({ detail: "Not found" }), { status: 404 })
+        : new Response(JSON.stringify({ conversation_id: agentThread }), { status: 200 });
     }
     if (url === "/v1/omni-agents/p-deploys/thread") {
       return new Response(JSON.stringify({ conversation_id: "conv_deploys" }), { status: 200 });
@@ -192,6 +205,7 @@ let agentSessions: { row: Record<string, unknown>; pending: unknown[] }[] = [];
 
 afterEach(() => {
   agentSessions = [];
+  agentThread = null;
   fetchMock.mockReset();
   resetTaskFocusForTesting();
 });
@@ -827,10 +841,40 @@ describe("AgentTasksPanel", () => {
     expect(getFocusedTask("conv_1")?.ticketId).toBe("t-later");
   });
 
-  it("without a chat, opens the task on its board", async () => {
+  it("without a thread yet, starts a new chat with the agent focused on the task", async () => {
+    agentThread = null;
     renderPanel(board, null);
     await userEvent.click(await screen.findByTestId("global-task-t-work"));
-    expect(screen.getByLabelText("Location")).toHaveTextContent("/projects/p-agent/T-1");
+    await waitFor(() =>
+      expect(screen.getByLabelText("Search")).toHaveTextContent("?project=Omni&agent=p-agent"),
+    );
+    expect(screen.getByLabelText("Location")).toHaveTextContent(/^\/$/);
+    // The board stays internal; the new thread opens on the task once it exists.
+    expect(takeNextAgentThreadFocus("p-agent", Date.now())).toEqual({
+      projectId: "p-agent",
+      ticketId: "t-work",
+      number: 1,
+      title: "Timer wake-ups are never lost",
+    });
+  });
+
+  it("without this chat, opens the task in the viewer's existing thread with the agent", async () => {
+    agentThread = "conv_omni";
+    renderPanel(board, null);
+    await userEvent.click(await screen.findByTestId("global-task-t-work"));
+    await waitFor(() =>
+      expect(screen.getByLabelText("Location")).toHaveTextContent("/c/conv_omni"),
+    );
+    expect(getFocusedTask("conv_omni")?.ticketId).toBe("t-work");
+  });
+
+  it("without a chat it can read, opens the task on its board", async () => {
+    agentThread = undefined;
+    renderPanel(board, null);
+    await userEvent.click(await screen.findByTestId("global-task-t-work"));
+    await waitFor(() =>
+      expect(screen.getByLabelText("Location")).toHaveTextContent("/projects/p-agent/T-1"),
+    );
   });
 
   it("keeps a task's milestone and count off its row, and answers a milestone's question there", async () => {
