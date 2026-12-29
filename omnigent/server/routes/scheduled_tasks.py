@@ -1368,6 +1368,7 @@ def create_scheduled_tasks_router(
                 omni_agent_automations.require_agent_manager(
                     factory, project, _project_owner(owner), action
                 )
+                omni_agent_automations.require_live_agent(project, action)
                 if project.user_id == _project_owner(owner):
                     # Only the owner activates; a shared agent is active already.
                     await asyncio.to_thread(
@@ -1428,6 +1429,8 @@ def create_scheduled_tasks_router(
             omni_agent_automations.require_agent_manager(
                 getattr(request.app.state, "factory", None), agent_project, user_id, action
             )
+            if action != "delete":
+                omni_agent_automations.require_live_agent(agent_project, action)
 
     async def _agent_manager_of(
         request: Request, task: ScheduledTask | None, caller_id: str | None

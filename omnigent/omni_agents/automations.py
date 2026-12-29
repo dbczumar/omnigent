@@ -160,6 +160,24 @@ def is_agent_project(project: Project | None) -> bool:
     return project is not None and agent_block(project.config) is not None
 
 
+def is_deleted_agent(project: Project | None) -> bool:
+    """Whether *project* is an agent that was deleted and is waiting to be restored."""
+    block = agent_block(project.config) if project is not None else None
+    return block is not None and isinstance(block.get("deleted"), dict)
+
+
+def require_live_agent(project: Project | None, action: str) -> None:
+    """Refuse to *action* a deleted agent's automations; restoring it brings them back.
+
+    :raises OmnigentError: ``CONFLICT`` for a deleted agent.
+    """
+    if is_deleted_agent(project):
+        raise OmnigentError(
+            f"This agent was deleted. Restore it before you {action} its automations.",
+            code=ErrorCode.CONFLICT,
+        )
+
+
 def read_agent_project(
     factory: FactoryRuntime | None,
     project_id: str | None,
