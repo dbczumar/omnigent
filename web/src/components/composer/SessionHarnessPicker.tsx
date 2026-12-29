@@ -240,15 +240,23 @@ export const SessionHarnessPicker = memo(function SessionHarnessPicker({
     showEffort && !routingOn
       ? formatStatusEffortLabel(selectedEffort ?? harnessDefaultEffort)
       : null;
-  const label = routingOn
+  const resolvedLabel = routingOn
     ? SMART_ROUTING_LABEL
     : modelLabelLoading
-      ? ""
+      ? null
       : claudeFamilyOr(
           compactModelTriggerLabel(
             modelSummary ?? nativeAgent?.displayName ?? harnessLabel ?? "Session",
           ),
         );
+  // A reload (on load, or after a send) keeps naming the model this session last
+  // showed. Another host can name its models differently, so a host change starts over.
+  const labelScope = `${sessionId ?? ""}\u0000${modelLabelHostId ?? ""}`;
+  const lastLabelRef = useRef<{ scope: string; label: string } | null>(null);
+  if (resolvedLabel) lastLabelRef.current = { scope: labelScope, label: resolvedLabel };
+  const lastLabel = lastLabelRef.current;
+  const label =
+    resolvedLabel ?? (lastLabel !== null && lastLabel.scope === labelScope ? lastLabel.label : "");
   const availableEfforts =
     modelPickerKind === "codex"
       ? codexEffortLevelsForModel(codexModelOptions, pickerSelectedModel)

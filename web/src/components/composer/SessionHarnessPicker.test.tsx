@@ -20,6 +20,8 @@ import { toast } from "sonner";
 import { fetchAgentCatalog } from "@/hooks/useAvailableAgents";
 import { switchSessionHarness } from "@/lib/harnessSwitch";
 import type * as AvailableAgentsModule from "@/hooks/useAvailableAgents";
+import type * as SessionModelLabelModule from "@/hooks/useSessionModelLabel";
+import { useSessionModelLabel } from "@/hooks/useSessionModelLabel";
 import type * as HarnessSwitchModule from "@/lib/harnessSwitch";
 import type { Host } from "@/hooks/useHosts";
 import type { NativeModelOption } from "@/lib/types";
@@ -40,6 +42,12 @@ vi.mock("@/lib/omniAgentsApi", async (importOriginal) => ({
   ...(await importOriginal<typeof OmniAgentsApiModule>()),
   listOmniAgents: vi.fn(),
 }));
+
+// The label hook stays real unless a test drives a reload through it.
+vi.mock("@/hooks/useSessionModelLabel", async (importOriginal) => {
+  const actual = await importOriginal<typeof SessionModelLabelModule>();
+  return { ...actual, useSessionModelLabel: vi.fn(actual.useSessionModelLabel) };
+});
 
 // A phone's menu opens pages in place of flyouts; the viewport is the browser's to report.
 const viewport = vi.hoisted(() => ({ mobile: false }));
@@ -1054,4 +1062,30 @@ it("truncates a long current harness label instead of running under the check", 
     "title",
     "A very long custom agent name (Claude SDK)",
   );
+});
+
+it.each([
+  ["desktop", false],
+  ["phone", true],
+])("keeps naming the model while its label reloads on %s", async (_, mobile) => {
+  viewport.mobile = mobile;
+  const actual = (
+    await vi.importActual<typeof SessionModelLabelModule>("@/hooks/useSessionModelLabel")
+  ).useSessionModelLabel;
+  const labelHook = vi.mocked(useSessionModelLabel);
+  try {
+    labelHook.mockReturnValue({ label: "Claude Opus 5.5", loading: false, unavailable: false });
+    useChatStore.setState({ conversationId: "active", sessionReasoningEffort: "medium" });
+    renderDesktopPicker();
+    const gear = screen.getByTestId("composer-config-gear");
+    expect(gear).toHaveTextContent("Opus 5.5");
+    // A send refetches the label; the chip must not drop to a spinner and the effort.
+    labelHook.mockReturnValue({ label: null, loading: true, unavailable: false });
+    act(() => useChatStore.setState({ sessionReasoningEffort: "high" }));
+    expect(screen.getByTestId("composer-model-loading")).toBeInTheDocument();
+    expect(screen.getByTestId("composer-agent-model-value")).toHaveTextContent("Opus 5.5");
+    expect(screen.queryByTestId("composer-model-placeholder")).toBeNull();
+  } finally {
+    labelHook.mockImplementation(actual);
+  }
 });

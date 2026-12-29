@@ -511,6 +511,14 @@ export const ComposerHarnessTrigger = forwardRef<
         )}
         data-testid={`${testIdPrefix}-agent-config-value`}
       >
+        {loading && !model && (
+          // Holds the name's place so the chip never reads as just a spinner and an effort.
+          <span
+            aria-hidden="true"
+            className="inline-block h-3 w-16 shrink-0 self-center rounded bg-muted"
+            data-testid={`${testIdPrefix}-model-placeholder`}
+          />
+        )}
         {model && (
           <span
             className="min-w-0 truncate text-left text-ui leading-5 font-medium text-foreground"
