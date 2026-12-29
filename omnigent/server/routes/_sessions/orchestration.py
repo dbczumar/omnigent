@@ -120,6 +120,7 @@ from omnigent.native.permission_modes import (
     automatic_review_launch_args,
     manual_review_launch_args,
 )
+from omnigent.omni_agents import is_agent_config
 from omnigent.planes.api import RoleSessionRequest
 from omnigent.policies.types import (
     ElicitationRequest,
@@ -15969,24 +15970,26 @@ def _automatic_approval_launch_args(
     smart_routing: bool,
     selected_harness: str | None,
     spec: AgentSpec | None,
+    omni_agent: bool = False,
 ) -> list[str] | None:
     """
     Launch args that start a top-level session in its harness's review mode.
 
-    A Smart Routing create gets the routed harness's automatic-review mode, or its
-    explicit manual mode when it opts out with ``automatic_approval: false``. Any
-    other create gets the automatic mode only when it asks with ``true``. Applied once
-    the launch harness is resolved.
+    A Smart Routing create, or a person's chat in an Omni Agent's project, gets the
+    harness's automatic-review mode, or its explicit manual mode when it opts out with
+    ``automatic_approval: false``. Any other create gets the automatic mode only when
+    it asks with ``true``. Applied once the launch harness is resolved.
 
     :param body: The create request.
     :param smart_routing: Whether the router picked this session's harness.
     :param selected_harness: The harness the create resolved from the request and spec.
     :param spec: The agent's own spec, when it loaded.
+    :param omni_agent: Whether the session is filed in an Omni Agent's project.
     :returns: The CLI args, or ``None`` to keep the harness default.
     """
-    # Outside Smart Routing the caller picks the harness and its mode, so only an
-    # explicit request changes anything.
-    if not smart_routing and body.automatic_approval is not True:
+    # Elsewhere the caller picks the harness and its mode, so only an explicit
+    # request changes anything.
+    if not (smart_routing or omni_agent) and body.automatic_approval is not True:
         return None
     # Codex's full bypass rides a label rather than launch args.
     if body.labels.get(CODEX_NATIVE_BYPASS_SANDBOX_LABEL_KEY) == "1":
@@ -17132,9 +17135,10 @@ async def _create_session_from_existing_agent(
                     )
                 )
 
-    # A person's own top-level Smart Routing session starts in the routed harness's
-    # automatic-review mode, or its explicit manual mode when it opts out, when nothing
-    # above chose a mode; another create gets automatic review only when it asks.
+    # A person's own top-level Smart Routing session, or their chat with an Omni Agent,
+    # starts in the harness's automatic-review mode, or its explicit manual mode when it
+    # opts out, when nothing above chose a mode; another create gets automatic review
+    # only when it asks.
     # Nested, worker, automation and role sessions keep the rules above.
     if (
         needs_launch_args_from_spec
@@ -17151,6 +17155,7 @@ async def _create_session_from_existing_agent(
             smart_routing=_native_smart_routing,
             selected_harness=selected_harness,
             spec=own_spec,
+            omni_agent=launch_project is not None and is_agent_config(launch_project.config),
         )
 
     # An unflagged Genie session runs with full access, which only a person picks, so a

@@ -570,10 +570,17 @@ class AgentSessionScope:
         source_session_id: str | None = None,
         automation_project: Any = None,
         existing_target: bool = False,
+        editing: bool = False,
         load_session: Callable[[str], Conversation | None] | None = None,
         cache: dict[str, Any] | None = None,
     ) -> bool:
-        """Scoped agents may schedule only a session whose scope can be checked."""
+        """Scoped agents may schedule only a session whose scope can be checked.
+
+        *editing* marks an update's checks, made on the task both before and after the
+        change: a person's own chat with an Omni Agent may change one that runs as that
+        Omni Agent, as it may create one, since the chat is where people manage them.
+        Deleting one still needs the owner.
+        """
         if cache is None:
             cache = connection.scope.get(_EVENT_ANCESTRY_KEY)
         cache = {} if cache is None else cache
@@ -669,7 +676,7 @@ class AgentSessionScope:
                     actor=actor,
                 ):
                     return True
-        if not existing_target and self._agent_chat_runs_itself(
+        if (not existing_target or editing) and self._agent_chat_runs_itself(
             session_id,
             project_id,
             session_mode=session_mode,

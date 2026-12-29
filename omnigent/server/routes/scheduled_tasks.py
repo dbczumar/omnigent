@@ -3667,6 +3667,7 @@ def create_scheduled_tasks_router(
             source_session_id=stored.source_session_id,
             automation_project=automation_project,
             existing_target=True,
+            editing=True,
             load_session=load_automation_session,
             cache=automation_scope_cache,
         )
@@ -3998,6 +3999,7 @@ def create_scheduled_tasks_router(
                 source_session_id=continuing.source_session_id,
                 automation_project=automation_project,
                 existing_target=True,
+                editing=True,
                 load_session=load_automation_session,
                 cache=automation_scope_cache,
             )
@@ -4091,6 +4093,7 @@ def create_scheduled_tasks_router(
                         source_session_id=target["source_session_id"],
                         automation_project=locked_project,
                         existing_target=True,
+                        editing=True,
                         load_session=load_locked_session,
                         cache=locked_scope_cache,
                     )

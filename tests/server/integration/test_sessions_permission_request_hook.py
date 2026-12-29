@@ -908,6 +908,62 @@ async def test_permission_request_hook_auto_mode_round_trip(
     }
 
 
+async def test_switching_to_auto_on_a_card_keeps_the_session_in_auto(
+    client: httpx.AsyncClient, db_uri: str
+) -> None:
+    from omnigent._wrapper_labels import WRAPPER_LABEL_KEY
+    from omnigent.harness_plugins import CLAUDE_NATIVE_CODING_AGENT
+    from omnigent.harnesses.claude_native.bridge import (
+        _safe_stored_permission_args,
+        claude_launch_permission_mode,
+    )
+    from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConversationStore
+
+    agent = await create_test_agent(client, "test-permission-auto-mode-sticks")
+    session_id = await _create_session(client, agent["id"])
+    store = SqlAlchemyConversationStore(db_uri)
+    store.set_labels(session_id, {WRAPPER_LABEL_KEY: CLAUDE_NATIVE_CODING_AGENT.wrapper_label})
+    drain_task = asyncio.create_task(_drain_until_elicitation(session_id))
+    hook_task = asyncio.create_task(
+        client.post(
+            f"/v1/sessions/{session_id}/hooks/permission-request",
+            json=await _claude_permission_payload(tool_name="Bash"),
+        )
+    )
+    event = await drain_task
+    verdict = await _post_approval(
+        client, session_id, event["elicitation_id"], "accept", {"allow_auto_mode": True}
+    )
+    assert verdict.status_code == 202, verdict.text
+    assert (await hook_task).status_code == 200
+
+    # A relaunch rebuilds Claude from the stored args, so the next turn starts in Auto
+    # and the composer's chip reads it from the label.
+    stored = store.get_conversation(session_id)
+    assert stored is not None
+    assert stored.terminal_launch_args[-2:] == ["--permission-mode", "auto"]
+    assert stored.labels["omnigent.claude_native.permission_mode"] == "auto"
+
+    # The runner relaunches only a mode whose launch memory matches.
+    relaunch = _safe_stored_permission_args(
+        stored.terminal_launch_args,
+        stored.labels.get("omnigent.claude_native.launch_permission_mode"),
+    )
+    assert claude_launch_permission_mode(relaunch) == "auto"
+
+    # The next tool call reports Auto, so its card no longer offers the switch.
+    payload = await _claude_permission_payload(tool_name="Write")
+    payload["permission_mode"] = "auto"
+    drain_task = asyncio.create_task(_drain_until_elicitation(session_id))
+    hook_task = asyncio.create_task(
+        client.post(f"/v1/sessions/{session_id}/hooks/permission-request", json=payload)
+    )
+    event = await drain_task
+    assert not event["params"].get("allow_auto_mode")
+    await _post_approval(client, session_id, event["elicitation_id"], "accept", {})
+    await hook_task
+
+
 @pytest.mark.parametrize(
     ("tool_name", "permission_mode"),
     [

@@ -29,9 +29,20 @@ const SessionControlSlotsContext = createContext<{
   ) => void;
 } | null>(null);
 
+/** Where a page with no session title, such as an agent's empty chat, names itself on a phone. */
+const MobileHeaderTitleContext = createContext<{
+  target: HTMLDivElement | null;
+  setTarget: (target: HTMLDivElement | null) => void;
+} | null>(null);
+
 export function MobileHeaderControlsProvider({ children }: { children: ReactNode }) {
   const [target, setTarget] = useState<HeaderControlsTarget>(null);
   const value = useMemo(() => ({ target, setTarget }), [target]);
+  const [titleTarget, setTitleTarget] = useState<HTMLDivElement | null>(null);
+  const titleValue = useMemo(
+    () => ({ target: titleTarget, setTarget: setTitleTarget }),
+    [titleTarget],
+  );
   const [slotTarget, setSlotTarget] = useState<SessionControlSlots>(null);
   const setSlot = useCallback(
     (sessionId: string | null, slot: SessionControlSlot, element: HTMLElement | null) =>
@@ -51,7 +62,9 @@ export function MobileHeaderControlsProvider({ children }: { children: ReactNode
   return (
     <MobileHeaderControlsContext.Provider value={value}>
       <SessionControlSlotsContext.Provider value={slotValue}>
-        {children}
+        <MobileHeaderTitleContext.Provider value={titleValue}>
+          {children}
+        </MobileHeaderTitleContext.Provider>
       </SessionControlSlotsContext.Provider>
     </MobileHeaderControlsContext.Provider>
   );
@@ -72,6 +85,24 @@ export function MobileHeaderControlsSlot({ sessionId }: { sessionId: string | nu
       className="no-drag pointer-events-auto flex items-center empty:hidden max-md:gap-2"
     />
   );
+}
+
+export function MobileHeaderTitleSlot() {
+  const setTarget = useContext(MobileHeaderTitleContext)?.setTarget;
+  return (
+    <div
+      ref={setTarget}
+      data-testid="mobile-header-title-slot"
+      className="pointer-events-auto flex min-w-0 items-center pl-2 empty:hidden"
+    />
+  );
+}
+
+/** Renders a page's title in the phone header; nothing elsewhere. */
+export function MobileHeaderTitlePortal({ children }: { children: ReactNode }) {
+  const target = useContext(MobileHeaderTitleContext)?.target ?? null;
+  const isMobile = useIsMobileViewport();
+  return isMobile && target ? createPortal(children, target) : null;
 }
 
 /** A ref that offers `element` as the session's `slot` while it is mounted. */

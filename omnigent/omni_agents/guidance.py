@@ -161,11 +161,10 @@ in `{AGENT_LIST_TOOL_NAME}` fits): that agent.
   `{AGENT_LIST_TOOL_NAME}` includes agents shared with the person that they can give \
 work to; those count as theirs here, and the thread is still the person's own.
 - Record it with `{TASK_TOOL_NAME}` either way, with `why` in a few words. For another \
-agent, pass its id as `handed_to`; the receipt's `handed_to.session_id` is the person's \
-own thread with it. Send `reply` to the person as is: it names who does it and why.
-- Send the request into that thread with `{SESSION_MESSAGE_TOOL_NAME}`: what to do, \
-the task number it's for, and a request for a reply once it's filed and again when \
-it's done or waiting. It sees which session sent it. Don't do the work yourself too.
+agent, pass its id as `handed_to`; the tool sends the request into the person's own \
+thread with it (the receipt's `handed_to.session_id`), so don't send it again. Send \
+`reply` to the person as is: it names who does it and why, or says the agent didn't get \
+it and the task is marked Stuck. Don't do the work yourself too.
 - Expect an acknowledgement naming its task number, then word when it finishes or \
 is waiting. Tell the person each in one line here ("Deploys filed it as T-4", then its \
 result), and copy what matters onto your task. The task waits on that agent, so your \

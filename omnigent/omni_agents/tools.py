@@ -27,8 +27,10 @@ over the same bridge. Both refuse outside an agent's project.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
+from dataclasses import replace
 from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
@@ -135,7 +137,9 @@ _SCHEMA = {
         "Returns the ticket's id, number and title, and `reply`: the one hand-off line to "
         "send back. On the person's first task, `notice` is the privacy note the chat "
         "already shows them. With `handed_to`, the task is labeled for that agent and "
-        "`handed_to` returns its session_id, the thread to send the request into. "
+        "the request is sent into the person's thread with it (`handed_to.session_id`), "
+        "starting a turn there; `delivered` is false, and `reply` says why, when it "
+        "couldn't be, and the task is marked Stuck. "
         "Only works in an Omni Agent's sessions."
     ),
     "inputSchema": TaskRecord.model_json_schema(),
@@ -229,7 +233,7 @@ _LIST_SCHEMA = {
 
 #: What every listed agent is sent and sends back, whatever it takes on.
 AGENT_INTAKE = (
-    f"Send its session_id a message with {SESSION_MESSAGE_TOOL_NAME}: the work in the "
+    f"Hand it work with {TASK_TOOL_NAME}'s `handed_to`, which sends it the work in the "
     "person's words, your task number, and a request for word back. It records the "
     "task on its own board, replies with its task number, and messages you again when "
     "the task finishes or is waiting on someone."
@@ -294,16 +298,29 @@ _MANAGER_PAGES = 10
 _SHARE_PAGE = 100
 
 
-def hand_off_line(reference: str, title: str, *, via: str | None = None, why: str = "") -> str:
+def hand_off_line(
+    reference: str,
+    title: str,
+    *,
+    via: str | None = None,
+    why: str = "",
+    failure: str | None = None,
+) -> str:
     """The chat's whole reply once a task is recorded: its number, its title, where it goes on.
 
-    *via* names the agent doing it, when it isn't this one; *why* is the reason for the choice.
+    *via* names the agent doing it, when it isn't this one; *why* is the reason for the choice;
+    *failure* is why the request never reached that agent.
     """
     why = " ".join(why.split()).rstrip(".").strip()
     reason = f" ({why})" if why else ""
     if via is None:
         doer = f" My own workers have it{reason}." if reason else ""
         return f"Tracking {reference}: {title.rstrip('.')}.{doer} Progress is in the Tasks tab."
+    if failure is not None:
+        return (
+            f"Tracking {reference}: {title.rstrip('.')}. Handing it to {via}{reason}, but it "
+            f"didn't get it: {failure}. It's marked Stuck."
+        )
     return (
         f"Tracking {reference}: {title.rstrip('.')}. Handing it to {via}{reason}; "
         "I'll pass on what it says here."
@@ -527,6 +544,29 @@ class OmniTaskTools:
         }
         if handed is not None:
             receipt["handed_to"] = handed
+            failure = await self._deliver_hand_off(
+                conversation, project, ticket, record, handed, actor, request
+            )
+            receipt["delivered"] = failure is None
+            if failure is not None:
+                from omnigent.factory.milestones import STUCK_LABEL
+
+                receipt["reply"] = hand_off_line(
+                    reference, recorded_title, via=handed["name"], why=record.why, failure=failure
+                )
+                flagged = await self._board_tools.call(
+                    conversation,
+                    "ticket_update",
+                    {
+                        "ticket_id": ticket["id"],
+                        "add_labels": [{"key": STUCK_LABEL, "value": failure[:200]}],
+                        "comment": f"Flagged Stuck: {handed['name']} didn't get it: {failure}.",
+                    },
+                    actor,
+                    request=request,
+                )
+                if flagged.get("isError"):
+                    _logger.warning("Couldn't flag hand-off ticket %s Stuck", ticket["id"])
         # The first task a person records tells them the agent's Managers can see it.
         notice = await to_thread_joined(
             record_first_task_notice, self._factory, conversation, receipt["id"]
@@ -534,6 +574,102 @@ class OmniTaskTools:
         if notice is not None:
             receipt["notice"] = notice
         return {"result": {"output": json.dumps(receipt)}, "isError": False}
+
+    async def _deliver_hand_off(
+        self,
+        conversation: Conversation,
+        project: Project,
+        ticket: dict[str, Any],
+        record: TaskRecord,
+        handed: dict[str, Any],
+        actor: dict[str, str] | None,
+        request: Request | None,
+    ) -> str | None:
+        """Send a handed-off task into the receiving agent's thread as its next turn.
+
+        Left to the chat, the request could go unsent and the agent never hear of it.
+        Returns why it wasn't delivered, or ``None`` once that thread has it.
+        """
+        from omnigent.db.db_models import current_workspace_id
+        from omnigent.planes.api import TurnDeliveryRequest
+        from omnigent.server.factory_turn_cap import effective_level_cap
+        from omnigent.server.feature_flags import Feature
+        from omnigent.server.session_orchestration import PEER_MESSAGE_PREFIX
+        from omnigent.server.sharing_settings import peer_session_messaging_enabled
+        from omnigent.stores.factory_delivery import FactoryDeliveryDeferred
+
+        state = request.app.state if request is not None else None
+        delivery = getattr(state, "turn_delivery", None)
+        if state is None or delivery is None:
+            return "this server can't start a turn in its thread"
+        # The same switches that govern one session messaging another.
+        flags = state.feature_flags
+        if not flags.enabled(Feature.SESSION_ORCHESTRATION) or not (
+            peer_session_messaging_enabled(flags)
+        ):
+            return "messaging other sessions is turned off on this server"
+        # A delivered turn runs at the person's level, so a capped chat can't hand work on.
+        try:
+            capped = effective_level_cap(conversation.labels, forwarded=True, actor=actor)
+        except OmnigentError:
+            return "this chat's turn limit couldn't be read"
+        if capped is not None:
+            return "this chat's turn is limited, so it can't start one there"
+        thread = await to_thread_joined(self._factory.session_conversation, handed["session_id"])
+        if thread is None or not thread.project_id:
+            return "its thread is gone"
+        try:
+            person = await to_thread_joined(self._person, conversation)
+        except OmnigentError as exc:
+            return exc.message
+        # The turn is the person's own, so only they may start it from their chat.
+        author = (actor or {}).get("run_as") or None
+        if author is not None and person is not None and author != person:
+            return "only the chat's owner can hand work on from it"
+        details = record.details.strip()
+        text = (
+            f"{PEER_MESSAGE_PREFIX}{conversation.id}]\n"
+            f"{project.name} recorded this as T-{ticket['number']} and handed it to you.\n\n"
+            f"{ticket.get('title', record.title)}\n\n"
+            + (f"{details}\n\n" if details else "")
+            + "File it on your board, reply to this session with your task number, and again "
+            "when it's done or waiting."
+        )
+        stable_id = hashlib.sha256(
+            f"omni-hand-off:{ticket.get('id')}:{thread.id}".encode()
+        ).hexdigest()[:32]
+        try:
+            delivered = await delivery.deliver(
+                thread.id,
+                TurnDeliveryRequest(
+                    workspace_id=current_workspace_id(),
+                    project_id=thread.project_id,
+                    stable_id=stable_id,
+                    text=text,
+                    user_id=person,
+                    automatic=None,
+                ),
+            )
+        except FactoryDeliveryDeferred:
+            return "its thread is busy taking other work"
+        except OmnigentError as exc:
+            return exc.message
+        except Exception:
+            _logger.exception("Couldn't deliver a hand-off to session %s", thread.id)
+            return "its thread couldn't take the message"
+        if delivered is True:
+            return None
+        conversations = self._factory.conversation_store
+        # Saved for a host that's asleep: it runs when the host wakes.
+        if (
+            delivered is None
+            and conversations is not None
+            and await to_thread_joined(conversations.get_item, thread.id, stable_id) is not None
+        ):
+            return None
+        if thread.host_id is None:
+            return "its thread has no machine to run on"
+        return "its thread couldn't take the message"
 
     async def _create_agent(
         self,
@@ -830,7 +966,9 @@ class OmniTaskTools:
         The person's own agent has its board turned on first, as opening it from the Agents
         list does. An existing thread that wins the claim is kept.
         """
+        from omnigent.native.permission_modes import automatic_review_launch_args
         from omnigent.omni_agents.activation import ensure_agent_active
+        from omnigent.planes.session_harness import resolve_session_harness
         from omnigent.server.project_session_cleanup import project_fence_options
 
         factory = self._factory
@@ -847,15 +985,28 @@ class OmniTaskTools:
         saved_host = config.get("host_id")
         placed = isinstance(saved_host, str) and bool(saved_host)
         saved_agent = config.get("agent_id")
+        agent_id = (
+            saved_agent if isinstance(saved_agent, str) and saved_agent else conversation.agent_id
+        )
+        harness_override = None if placed else conversation.harness_override
+        # Like a thread started from the app, it starts in the harness's automatic reviewer.
+        harness = resolve_session_harness(
+            replace(
+                conversation,
+                agent_id=agent_id,
+                harness_override=harness_override,
+                sub_agent_name=None,
+            ),
+            agent_store=factory.agent_store,
+        )
         created = conversations.create_conversation(
             title=project.name,
-            agent_id=saved_agent
-            if isinstance(saved_agent, str) and saved_agent
-            else conversation.agent_id,
+            agent_id=agent_id,
             host_id=saved_host if placed else conversation.host_id,
             workspace=config.get("workspace") if placed else conversation.workspace,
-            harness_override=None if placed else conversation.harness_override,
+            harness_override=harness_override,
             project_id=project.id,
+            terminal_launch_args=automatic_review_launch_args(harness),
             **project_fence_options(factory, person),
         )
         # Owned before it's labeled, as the web flow does, so a racing claim sees it.

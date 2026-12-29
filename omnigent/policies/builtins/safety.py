@@ -795,7 +795,34 @@ def scheduled_task_review_error(
             return f"permission_mode must be {_PERMISSION_MODE_VALUES}."
     if action == "update" and not args.get("scheduled_task_id"):
         return "Provide the scheduled_task_id of the automation to update."
-    return None
+    return _trigger_provider_error(args.get("trigger_config"), action=action)
+
+
+def _trigger_provider_error(trigger_config: object, *, action: str) -> str | None:
+    """Refuse an event trigger the server can't run, before anyone is asked to approve it.
+
+    Servers run only Omnigent's own session and Factory events; one from an outside
+    service such as PagerDuty would be approved and then refused, so it never reaches
+    a card.
+    """
+    if not isinstance(trigger_config, dict):
+        return None
+    from omnigent.server.scheduled.session_triggers import SESSION_TRIGGER_PROVIDER
+
+    provider = trigger_config.get("provider")
+    if provider == SESSION_TRIGGER_PROVIDER:
+        return None
+    if provider is None:
+        return f"trigger_config needs provider {SESSION_TRIGGER_PROVIDER!r}; add it and retry."
+    outcome = "created" if action == "create" else "changed"
+    return (
+        f"Automations can't start on {_clip(str(provider))} events: trigger_config takes "
+        f"only provider {SESSION_TRIGGER_PROVIDER!r} (Omnigent session and Factory events). "
+        f"Nothing was {outcome}. Tell the person, and offer the template for that service "
+        "under New automation on the Automations page, which checks it on a schedule "
+        "(it needs that service's tools, such as its MCP server). Don't retry with "
+        "another trigger_config."
+    )
 
 
 def _scheduled_task_review(args: dict[str, object], *, action: str, subject: str) -> str:

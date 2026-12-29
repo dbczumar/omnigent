@@ -104,6 +104,7 @@ from omnigent.mcp_selection import mcp_selection_revision
 from omnigent.native.permission_modes import (
     APPROVAL_SKIPPING_PERMISSION_MODES,
     PERMISSION_LAUNCH_ARGS,
+    automatic_review_launch_args,
     genie_session_permission_mode,
 )
 from omnigent.omni_agents import automations as omni_agent_automations
@@ -2734,8 +2735,13 @@ async def _permission_mode_launch_options(
     executor: ExecutorSpec | None,
     source: Conversation | None = None,
     factory_active: bool = False,
+    omni_agent: bool = False,
 ) -> tuple[list[str] | None, dict[str, str]]:
-    """Translate a saved mode, failing if its harness or launch options cannot be resolved."""
+    """Translate a saved mode, failing if its harness or launch options cannot be resolved.
+
+    :param omni_agent: Whether the run is filed in an Omni Agent's project, whose runs
+        start in the harness's automatic reviewer when the automation saves no mode.
+    """
     if source is not None:
         try:
             role_options = await role_source_launch_options(
@@ -2757,7 +2763,7 @@ async def _permission_mode_launch_options(
         # Genie's reviewer approve, rather than run unflagged with full access.
         return list(PERMISSION_LAUNCH_ARGS["genie"]["approve-for-me"]), {}
     if task.permission_mode is None and not factory_active:
-        return None, {}
+        return (automatic_review_launch_args(harness) if omni_agent else None), {}
     if task.permission_mode is None:
         return factory_scheduled_launch_args(harness, executor, source), {}
     if harness is None:
@@ -3137,6 +3143,7 @@ async def _create_session_resources(
         executor=executor,
         source=source,
         factory_active=factory_active,
+        omni_agent=omni_agent_automations.is_agent_project(project),
     )
     workspace = task.workspace
     labels = {**labels, **permission_labels}

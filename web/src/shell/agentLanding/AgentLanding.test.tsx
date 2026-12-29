@@ -21,6 +21,28 @@ function renderGreeting(onSend = vi.fn(), disabled = false) {
 }
 
 describe("AgentGreeting", () => {
+  it("reads as sentences under the greeting for a capitalized or lowercase description", () => {
+    for (const description of ["Tracks a 3-day trip plan.", "tracks a 3-day trip plan"]) {
+      render(
+        <AgentGreeting
+          icon={null}
+          agentName="Trip agent"
+          heading="What can I take off your plate?"
+          intro={agentIntro({ name: "Trip agent", description }, false)}
+          starters={[]}
+          disabled={false}
+          onSend={vi.fn()}
+        />,
+      );
+      const intro = screen.getByText(/^I'm Trip agent\./);
+      expect(intro).toHaveTextContent(
+        "I'm Trip agent. Tracks a 3-day trip plan. Ask for anything, big or small.",
+      );
+      expect(intro.textContent).not.toMatch(/, T|\.\./);
+      cleanup();
+    }
+  });
+
   it("shows the featured starter first, then the rest", () => {
     renderGreeting();
     const cards = screen.getAllByTestId("agent-starter");
@@ -116,5 +138,25 @@ describe("agent starters", () => {
     const agent = { name: "Omni", description: "your built-in agent" };
     expect(agentIntro(agent, true)).toMatch(/one of these/);
     expect(agentIntro(agent, false)).not.toMatch(/one of these/);
+  });
+
+  it("gives the description its own sentence, however it was typed", () => {
+    const name = "UX test nav agent";
+    const expected = "I'm UX test nav agent. Tracks x. Ask for anything, big or small.";
+    for (const description of [
+      "Tracks x.",
+      "tracks x",
+      "  tracks x..  ",
+      "Tracks x",
+      "tracks x .",
+    ]) {
+      expect(agentIntro({ name, description }, false)).toBe(expected);
+    }
+    expect(agentIntro({ name, description: "Who am I?" }, false)).toBe(
+      "I'm UX test nav agent. Who am I? Ask for anything, big or small.",
+    );
+    expect(agentIntro({ name, description: "  " }, false)).toBe(
+      "I'm UX test nav agent. Ask for anything, big or small.",
+    );
   });
 });
