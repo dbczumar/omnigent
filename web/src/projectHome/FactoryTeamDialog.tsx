@@ -55,6 +55,7 @@ import { ConnectHostInstructions } from "@/shell/NewChatDialog";
 import { cn } from "@/lib/utils";
 import { FactoryAvatar } from "./FactoryAvatar";
 import { personName } from "./factoryTicketLabels";
+import { RoleHistoryPanel } from "./RoleHistory";
 import {
   APPROVAL_SKIPPING_MODES,
   IdentitySessionSettings,
@@ -666,7 +667,12 @@ export function useTeamCache(projectId: string) {
   const queryClient = useQueryClient();
   const queryKey = factoryKeys.identities(projectId);
   return {
-    refresh: () => queryClient.invalidateQueries({ queryKey }),
+    // Every role write on an agent's project also adds to its role history.
+    refresh: () =>
+      Promise.all([
+        queryClient.invalidateQueries({ queryKey }),
+        queryClient.invalidateQueries({ queryKey: factoryKeys.roleHistory(projectId) }),
+      ]),
     cacheIdentity: (identity: ProjectIdentity) =>
       queryClient.setQueryData<IdentityPage>(
         queryKey,
@@ -1258,6 +1264,14 @@ function IdentityPane({
           <ConnectHostInstructions serverUrl={getCliServerUrl()} />
         </DialogContent>
       </Dialog>
+      {!identity.is_lead && (
+        <RoleHistoryPanel
+          projectId={projectId}
+          identityId={identity.id}
+          canRestore={access.canManage}
+          blocked={Object.keys(edit).length > 0 || busy}
+        />
+      )}
       {access.canManage && !identity.is_lead && (
         <ManagerIdentityActions projectId={projectId} identity={identity} onDeleted={onDeleted} />
       )}

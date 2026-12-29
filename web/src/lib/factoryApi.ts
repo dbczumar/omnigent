@@ -535,6 +535,7 @@ export const factoryKeys = {
   spend: (projectId: string, days: number) => ["factory", projectId, "spend", days] as const,
   mandateProposals: (projectId: string) => ["factory", projectId, "mandate-proposals"] as const,
   mandateHistory: (projectId: string) => ["factory", projectId, "mandate-history"] as const,
+  roleHistory: (projectId: string) => ["factory", projectId, "role-history"] as const,
   mandateProposalState: (projectId: string, proposalId: string) =>
     ["factory", projectId, "mandate-proposal-state", proposalId] as const,
   board: (projectId: string) => ["factory", projectId, "board"] as const,
@@ -1811,6 +1812,34 @@ export function restoreMandateRevision(
   revisionId: string,
 ): Promise<{ restored: boolean; revision_id: string | null }> {
   return send(projectPath(projectId, "/factory/mandate-history/restore"), "POST", {
+    revision_id: revisionId,
+  });
+}
+
+/** A role as one change left it; `text` is its instructions. A role absent (`present`
+ * false) before the agent added it, or after a Manager undid the add, is retired. */
+export interface RoleRevision extends MandateRevision {
+  identity_id: string;
+  name: string | null;
+  present: boolean;
+}
+
+/** Every role's changes, newest first, and whether this project keeps them at all. */
+export interface RoleHistory {
+  kept: boolean;
+  items: RoleRevision[];
+}
+
+export function listRoleHistory(projectId: string): Promise<RoleHistory> {
+  return request(projectPath(projectId, "/factory/role-history"));
+}
+
+/** Put a role back as a revision left it (Manager or owner, in person). */
+export function restoreRoleRevision(
+  projectId: string,
+  revisionId: string,
+): Promise<{ restored: boolean; revision_id: string | null }> {
+  return send(projectPath(projectId, "/factory/role-history/restore"), "POST", {
     revision_id: revisionId,
   });
 }
