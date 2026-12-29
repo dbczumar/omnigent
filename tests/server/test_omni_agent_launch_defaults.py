@@ -42,9 +42,12 @@ from omnigent.stores.host_store import HostStore
 from tests.server.routes.test_factory_identity_routes import _NoSocket
 from tests.server.routes.test_factory_identity_sessions import (  # noqa: F401
     ALICE,
+    NATIVE_AGENT_ID,
     client_for,
 )
 from tests.server.test_factory_ticket_workers import _board, _caller, _settled
+
+MALLORY = "mallory@example.com"
 
 # What a Claude Code host lists when its own default is the lighter model.
 CLAUDE_ROWS = [
@@ -230,19 +233,21 @@ class TestApplyDefaults:
 
 
 @contextlib.asynccontextmanager
-async def _claude_host(app: Any, db_uri: str) -> AsyncIterator[tuple[str, list[str]]]:
-    """A connected host of Alice's that lists Claude Code's models and launches runners."""
+async def _claude_host(
+    app: Any, db_uri: str, owner: str = ALICE
+) -> AsyncIterator[tuple[str, list[str]]]:
+    """A connected host of *owner*'s that lists Claude Code's models and launches runners."""
     host_id = uuid.uuid4().hex
     app.state.host_store = HostStore(db_uri)
-    HostStore(db_uri).upsert_on_connect(host_id, "alice-host", ALICE)
+    HostStore(db_uri).upsert_on_connect(host_id, f"{owner}-host", owner)
     hello = HostHelloFrame(
         version="0.1.0-test",
         frame_protocol_version=1,
-        name="alice-host",
+        name=f"{owner}-host",
         capabilities=HOST_CAPABILITIES,
     )
     conn = app.state.host_registry.register(
-        host_id=host_id, ws=_NoSocket(), hello=hello, owner=ALICE
+        host_id=host_id, ws=_NoSocket(), hello=hello, owner=owner
     )
     launched: list[str] = []
 
@@ -362,3 +367,63 @@ async def test_an_agents_task_worker_and_chat_start_on_the_strongest_model_at_me
         )
         untouched = await _launch(app, db_uri, plain.id, host_id)
         assert (untouched.model_override, untouched.reasoning_effort) == (None, None)
+
+
+async def test_the_composer_reads_the_model_and_effort_the_first_launch_pins(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    tmp_path: Path,
+) -> None:
+    client = client_for("factory")
+    app, project_id, _role_id, _turns = await _board(client, db_uri, agent=True)
+    workspace = tmp_path / "work"
+    workspace.mkdir()
+    store = SqlAlchemyConversationStore(db_uri)
+    async with _claude_host(app, db_uri) as (host_id, _launched):
+        url = f"/v1/hosts/{host_id}/harnesses/claude-native/agent-defaults"
+        alice = {"X-Forwarded-Email": ALICE}
+        shown = (await client.get(url, params={"project_id": project_id}, headers=alice)).json()
+        assert shown == {"model": "opus", "effort": "medium"}
+
+        chat = store.create_conversation(
+            title="Chat",
+            agent_id=NATIVE_AGENT_ID,
+            host_id=host_id,
+            workspace=str(workspace),
+            project_id=project_id,
+        )
+        started = await _launch(app, db_uri, chat.id, host_id)
+        assert (started.model_override, started.reasoning_effort) == (
+            shown["model"],
+            shown["effort"],
+        )
+
+        unknown = await client.get(url, params={"project_id": "not-a-project"}, headers=alice)
+        assert unknown.status_code == 404
+
+
+async def test_only_a_caller_who_can_read_the_agent_sees_its_launch_defaults(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client = client_for("factory")
+    app, project_id, _role_id, _turns = await _board(client, db_uri, agent=True)
+    params = {"project_id": project_id}
+    async with _claude_host(app, db_uri, owner=MALLORY) as (host_id, _launched):
+        url = f"/v1/hosts/{host_id}/harnesses/claude-native/agent-defaults"
+        refused = await client.get(url, params=params, headers={"X-Forwarded-Email": MALLORY})
+        assert refused.status_code == 404
+        assert (
+            refused.json()
+            == (
+                await client.get(
+                    url,
+                    params={"project_id": "not-a-project"},
+                    headers={"X-Forwarded-Email": MALLORY},
+                )
+            ).json()
+        )
+    async with _claude_host(app, db_uri) as (host_id, _launched):
+        url = f"/v1/hosts/{host_id}/harnesses/claude-native/agent-defaults"
+        owner = await client.get(url, params=params, headers={"X-Forwarded-Email": ALICE})
+        assert owner.json() == {"model": "opus", "effort": "medium"}

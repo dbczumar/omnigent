@@ -150,7 +150,7 @@ def _mcp(app_state: Any, owner: str, source: _ChatSource) -> dict[str, Any]:
         and any(word in f"{entry.id} {entry.title}".casefold() for word in source.keywords)
     ]
     for entry in matches:
-        if registry.connected(entry, owner, app_state):
+        if registry is not None and registry.connected(entry, owner, app_state):
             return _source(
                 source.id,
                 source.name,

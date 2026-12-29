@@ -2208,6 +2208,17 @@ body {
   font-size: 1em;
 }
 
+/* On the phone layout a table drops its outer card, so its own border is the
+ * only frame. Set here rather than on ChatTable, since Streamdown draws the
+ * tables in reasoning itself. */
+[data-streamdown="table-wrapper"] {
+  @variant max-md {
+    padding: 0;
+    border-width: 0;
+    background-color: transparent;
+  }
+}
+
 /* Keep Streamdown's actions aligned with our header overlays; sticky controls
  * otherwise drift into the block body when the transcript scrolls. */
 .chat-code-block > [data-streamdown="code-block"] > .sticky,

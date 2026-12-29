@@ -2350,11 +2350,12 @@ describe("NewChatLandingScreen initial picker loading", () => {
       mockModelQueries(() => pendingModels);
       renderLanding();
 
-      expect(screen.getByTestId("new-chat-landing-host-chip")).toHaveAccessibleName(
-        expect.stringContaining("No host selected"),
-      );
-      // With no host there is nothing to pick, so the folder and branch chips are hidden
-      // instead of showing as unlabeled icons.
+      const hostChip = screen.getByTestId("new-chat-landing-host-chip");
+      expect(hostChip).toHaveAccessibleName(expect.stringContaining("No host selected"));
+      // The chip says what to do instead of showing only a status dot and an icon.
+      expect(hostChip).toHaveTextContent("Choose host");
+      // With no host there is nothing to pick, so the folder, branch and permission chips
+      // are hidden instead of showing as unlabeled icons.
       expect(screen.queryByTestId("new-chat-landing-workspace-controls")).toBeNull();
       expect(screen.queryByTestId("new-chat-landing-workspace-chip")).toBeNull();
       expect(screen.queryByTestId("new-chat-landing-branch-chip")).toBeNull();
@@ -2362,13 +2363,7 @@ describe("NewChatLandingScreen initial picker loading", () => {
         "No host selected",
       );
       expect(screen.getByTestId("new-chat-landing-agent-select")).toBeDisabled();
-      expect(screen.getByTestId("new-chat-landing-permission-chip")).toHaveAccessibleName(
-        "Permission mode: No host selected",
-      );
-      expect(screen.getByTestId("new-chat-landing-permission-chip")).not.toHaveTextContent(
-        "No host selected",
-      );
-      expect(screen.getByTestId("new-chat-landing-permission-chip")).toBeDisabled();
+      expect(screen.queryByTestId("new-chat-landing-permission-chip")).toBeNull();
       expect(useHostModelOptionsMock).toHaveBeenCalledWith(
         null,
         "claude-native",
@@ -4221,6 +4216,66 @@ describe("NewChatLandingScreen", () => {
         expect.stringContaining("No host selected"),
       ),
     );
+  });
+
+  it("defaults to the online host on the server's commit over the name order", async () => {
+    // machine-1 sorts first by name, so only the build preference picks machine-2.
+    mockHosts([
+      { ...host("online", 1), build_commit: null, on_server_build: null },
+      { ...host("online", 2), build_commit: "abc123", on_server_build: true },
+    ]);
+    renderLanding();
+
+    await waitFor(() =>
+      expect(screen.getByTestId("new-chat-landing-host-chip")).toHaveAccessibleName(
+        "Host: machine-2, Online",
+      ),
+    );
+  });
+
+  it("moves its own pick to the host on the server's commit once that host reconnects", async () => {
+    // After a server restart both hosts list as online before their tunnels report a build.
+    mockHosts([
+      { ...host("online", 1), on_server_build: null },
+      { ...host("online", 2), on_server_build: null },
+    ]);
+    renderLanding();
+    const chip = screen.getByTestId("new-chat-landing-host-chip");
+    await waitFor(() => expect(chip).toHaveAccessibleName("Host: machine-1, Online"));
+
+    mockHosts([
+      { ...host("online", 1), on_server_build: null },
+      { ...host("online", 2), on_server_build: true },
+    ]);
+    fireEvent.change(screen.getByTestId("new-chat-landing-input"), {
+      target: { value: "rerender" },
+    });
+
+    await waitFor(() => expect(chip).toHaveAccessibleName("Host: machine-2, Online"));
+  });
+
+  it("keeps a remembered host when a host on the server's commit appears", async () => {
+    localStorage.setItem("omnigent:last-host-choice", "host_1");
+    mockHosts([
+      { ...host("online", 1), on_server_build: null },
+      { ...host("online", 2), on_server_build: null },
+    ]);
+    renderLanding();
+    const chip = screen.getByTestId("new-chat-landing-host-chip");
+    await waitFor(() => expect(chip).toHaveAccessibleName("Host: machine-1, Online"));
+
+    mockHosts([
+      { ...host("online", 1), on_server_build: null },
+      { ...host("online", 2), on_server_build: true },
+    ]);
+    fireEvent.change(screen.getByTestId("new-chat-landing-input"), {
+      target: { value: "rerender" },
+    });
+
+    await new Promise((resolve) => {
+      setTimeout(resolve, 50);
+    });
+    expect(chip).toHaveAccessibleName("Host: machine-1, Online");
   });
 
   it.each([false, true])(
@@ -11696,7 +11751,7 @@ describe("NewChatLandingScreen agent picker + Edit settings", () => {
     fireEvent.pointerMove(screen.getByRole("menuitemradio", { name: "Plan" }));
     closeMenu();
     expect(screen.getByTestId("new-chat-landing-permission-chip")).toHaveAccessibleName(
-      "Permission mode: Manual",
+      "Permission mode: Auto",
     );
   });
 
@@ -13383,10 +13438,15 @@ describe("NewChatLandingScreen Smart Routing harness row", () => {
     expect(screen.queryByTestId("new-chat-landing-permission-option-bypassPermissions")).toBeNull();
   });
 
-  it("ignores a non-default mode remembered for the wrapper it binds", () => {
+  it("ignores a non-default mode remembered for the wrapper it binds", async () => {
     // The placeholder rides claude-native, whose remembered "plan" is live in
     // state when the row is picked. It must not surface on the locked row, and
-    // must not survive the pick — the create sends no override either way.
+    // must not survive the pick: back on Claude Code, nothing is picked, so the
+    // chip shows the Auto the create sends.
+    authenticatedFetchMock.mockResolvedValue({
+      ok: true,
+      json: async () => ({ id: "conv_claude" }),
+    } as unknown as Response);
     localStorage.setItem(
       HARNESS_OPTIONS_KEY,
       JSON.stringify({ "claude-native": { mode: "plan" } }),
@@ -13402,8 +13462,11 @@ describe("NewChatLandingScreen Smart Routing harness row", () => {
     );
     selectAgent("a1");
     expect(screen.getByTestId("new-chat-landing-permission-chip")).toHaveAccessibleName(
-      "Permission mode: Manual",
+      "Permission mode: Auto",
     );
+    const { body } = await submitAndReadBody();
+    expect(body.agent_id).toBe("a1");
+    expect(body.terminal_launch_args).toEqual(["--permission-mode", "auto"]);
   });
 
   it("leaves Smart Routing by re-picking a harness row", () => {
@@ -13753,7 +13816,7 @@ describe("NewChatLandingScreen Smart Routing harness row", () => {
         JSON.stringify({ "smart-routing": { approval: "manual" } }),
       );
       await renderReady();
-      expect(permissionChip()).toHaveAccessibleName("Permission mode: Manual");
+      expect(permissionChip()).toHaveAccessibleName("Permission mode: Auto");
       openPermissions();
       expect(screen.queryByTestId("new-chat-landing-permission-option-manual")).toBeNull();
       closeMenu();
@@ -13814,9 +13877,9 @@ describe("claude-code default permission mode (payload anchor for Auto)", () => 
     expect(input).not.toHaveAttribute("aria-keyshortcuts");
   });
 
-  it("omits terminal_launch_args when the permission mode is left on Default", async () => {
-    // The behavior Auto matches: Default = inherit the machine's own config, so
-    // the create call carries no permission flag at all.
+  it("starts in Auto, sent as a flag, when nobody picked a mode", async () => {
+    // Left to the host, Claude Code would start in that machine's own default, which
+    // the chip can't know; the chip's Auto is sent so the two agree.
     authenticatedFetchMock.mockResolvedValue({
       ok: true,
       json: async () => ({ id: "conv_claude" }),
@@ -13826,10 +13889,12 @@ describe("claude-code default permission mode (payload anchor for Auto)", () => 
       expect(screen.getByTestId("new-chat-landing-workspace-chip").textContent).toContain("repo"),
     );
     selectAgent("a1");
+    expect(screen.getByTestId("new-chat-landing-permission-chip")).toHaveAccessibleName(
+      "Permission mode: Auto",
+    );
     const { raw } = await submitAndReadBody();
     expect(JSON.parse(raw).agent_id).toBe("a1");
-    expect(JSON.parse(raw).terminal_launch_args).toBeUndefined();
-    expect(raw).not.toContain("permission");
+    expect(JSON.parse(raw).terminal_launch_args).toEqual(["--permission-mode", "auto"]);
   });
 });
 // ---------------------------------------------------------------------------
@@ -16524,10 +16589,30 @@ describe("NewChatLandingScreen agent landing", () => {
     fireEvent.click(cards[0]);
     const { body } = await readCreateBody();
     expect(body.labels).toMatchObject({ omni_agent_thread: "omni_proj" });
+    expect(body.terminal_launch_args).toEqual(["--permission-mode", "auto"]);
+    expect(body).not.toHaveProperty("automatic_approval");
     await waitFor(() => expect(setPendingInitialPromptMock).toHaveBeenCalled());
     expect(JSON.stringify(setPendingInitialPromptMock.mock.calls[0]![1])).toContain(
       "Set this up as an automation, then run it once now.",
     );
+  });
+
+  it("starts in Auto even when Manual was picked for another chat", async () => {
+    localStorage.setItem(
+      "omnigent:last-mode-by-harness",
+      JSON.stringify({ "claude-native": { mode: "default", modeChosen: "1" } }),
+    );
+    renderLanding({}, "/?project=Omni");
+    const cards = await screen.findAllByTestId("agent-starter");
+    await waitFor(() => expect(cards[0]).toBeEnabled());
+    fireEvent.click(cards[0]);
+    const { body } = await readCreateBody();
+    expect(body.terminal_launch_args).toEqual(["--permission-mode", "auto"]);
+    // The agent chat's own Auto doesn't replace the Manual other chats start in.
+    await waitFor(() => expect(setPendingInitialPromptMock).toHaveBeenCalled());
+    expect(
+      JSON.parse(localStorage.getItem("omnigent:last-mode-by-harness") ?? "{}")["claude-native"],
+    ).toMatchObject({ mode: "default", modeChosen: "1" });
   });
 
   it("shows the agent's Tasks beside the greeting before its thread exists", async () => {

@@ -114,8 +114,12 @@ def _wait(row: dict[str, Any], ask: dict[str, Any] | None) -> dict[str, Any] | N
     }
 
 
-def _agent_state(session: Conversation, now: int) -> str:
-    """The roster's state words, from persisted approval, turn and error observations."""
+def _agent_state(session: Conversation, now: int, *, background_counts: bool = True) -> str:
+    """The roster's state words, from persisted approval, turn and error observations.
+
+    A background shell outliving its turn reads as running unless *background_counts* is
+    false: a finished ticket's leftover shell is not work anyone is waiting on.
+    """
     if session.archived:
         return "archived"
     if (session.pending_elicitation_count or 0) > 0 or (
@@ -130,7 +134,7 @@ def _agent_state(session: Conversation, now: int) -> str:
         return "disconnected"
     if error == "error" or (session.live_status == "failed" and error != "disconnected"):
         return "error"
-    if session.background_work_running:
+    if session.background_work_running and background_counts:
         return "running" if fresh else "unknown"
     return session.live_status or "unknown"
 
@@ -143,6 +147,7 @@ def _agent(
     roles: dict[str, str],
     ask: dict[str, Any] | None,
     now: int,
+    background_counts: bool = True,
 ) -> dict[str, Any]:
     row: dict[str, Any] = {
         "session_id": session_id,
@@ -158,7 +163,7 @@ def _agent(
     if session_id not in readable:
         return row
     session = sessions[session_id]
-    state = _agent_state(session, now)
+    state = _agent_state(session, now, background_counts=background_counts)
     raised_ask = bool(
         ask and ask["reason"] == "question" and ask["raised_by_session_id"] == session_id
     )
@@ -399,6 +404,7 @@ def enrich_ticket_page(
         _logger.warning("Could not read ticket card stall clocks (%s)", type(exc).__name__)
         stalls = {}
     settings = factory_settings(caller.project.config)
+    end_stages = {stage.id for stage in project_stages(settings).stages if stage.is_complete}
     for row in rows:
         ask = open_ask(
             row["labels"],
@@ -419,6 +425,7 @@ def enrich_ticket_page(
                     named.roles,
                     row["ask"],
                     now,
+                    background_counts=row["stage_id"] not in end_stages,
                 )
                 for session_id in links[row["id"]]
             ]

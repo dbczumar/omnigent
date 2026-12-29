@@ -102,6 +102,27 @@ _logger = logging.getLogger(__name__)
 VIA_LABEL_KEY = HANDED_OFF_LABEL_KEY
 
 
+def _thread_workspace(
+    saved: object, chat_workspace: str | None, *, placed: bool, same_host: bool
+) -> str | None:
+    """Where a thread started from another chat runs: the agent's saved folder, else the chat's.
+
+    An agent's own folder is home-relative, so it's used only when it can be resolved on the
+    thread's host: next to the chat's folder when that's an agent folder on the same host.
+    """
+    from omnigent.omni_agents.folders import is_agent_folder
+
+    if is_agent_folder(saved):
+        if same_host and chat_workspace:
+            parent, _, _leaf = chat_workspace.rstrip("/").rpartition("/")
+            if parent.endswith("/omni-agents"):
+                return f"{parent}/{str(saved).rsplit('/', 1)[-1]}"
+        saved = None
+    if not placed:
+        return chat_workspace
+    return saved if isinstance(saved, str) else None
+
+
 class TaskRecord(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -685,7 +706,7 @@ class OmniTaskTools:
             and await to_thread_joined(conversations.get_item, thread.id, stable_id) is not None
         ):
             inputs = getattr(state, "session_inputs", None)
-            if inputs is not None:
+            if inputs is not None and request is not None:
                 try:
                     await inputs.deliver_pending(request.app, thread.id)
                 except Exception:
@@ -1075,7 +1096,12 @@ class OmniTaskTools:
             title=project.name,
             agent_id=agent_id,
             host_id=saved_host if placed else conversation.host_id,
-            workspace=config.get("workspace") if placed else conversation.workspace,
+            workspace=_thread_workspace(
+                config.get("workspace"),
+                conversation.workspace,
+                placed=placed,
+                same_host=not placed or saved_host == conversation.host_id,
+            ),
             harness_override=harness_override,
             project_id=project.id,
             terminal_launch_args=automatic_review_launch_args(harness),

@@ -91,7 +91,8 @@ def _omni_thread(base_url: str) -> str:
 def _menu_items(page: Page) -> list[str]:
     page.get_by_test_id("header-conversation-actions").click()
     menu = page.get_by_role("menu")
-    expect(menu.get_by_role("menuitem", name="Rename", exact=True)).to_be_visible()
+    # Every chat's menu ends in Delete; an agent chat has no Rename.
+    expect(menu.get_by_role("menuitem", name="Delete", exact=True)).to_be_visible()
     return [text.strip() for text in menu.get_by_role("menuitem").all_inner_texts()]
 
 

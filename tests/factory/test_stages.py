@@ -168,9 +168,14 @@ def test_a_new_project_starts_with_the_standard_lanes_each_with_instructions() -
         ("in_progress", "In progress"),
         ("review", "In review"),
         ("done", "Done"),
+        ("canceled", "Canceled"),
     ]
     assert all(stage.instructions for stage in stages.stages)
-    assert [stage.id for stage in stages.stages if stage.is_complete] == ["done"]
+    # A requester can cancel on a board that keeps the defaults, and it doesn't count as done.
+    assert [(stage.id, stage.outcome) for stage in stages.end_stages] == [
+        ("done", "done"),
+        ("canceled", "cancelled"),
+    ]
     assert review_stage({}, stages) is not None
     assert review_stage({}, stages).id == "review"
 

@@ -319,27 +319,14 @@ def create_omni_agents_router(
 
     @router.get("/omni-agents/{agent_id}/spend")
     async def read_spend(request: Request, agent_id: str) -> dict[str, Any]:
-        """This month's spend against the agent's limit, and each of its tasks' cost.
-
-        Reading it also starts rebuilding a stale task-cost snapshot in the background.
-        """
+        """This month's spend against the agent's limit, and each of its tasks' cost."""
         user_id = require_user(request, auth_provider)
         factory = getattr(request.app.state, "factory", None)
 
         def read() -> dict[str, Any]:
             # Spend is the owner's to manage, so its Managers see it too.
             agent = require_agent(request, user_id, agent_id, min_level=LEVEL_MANAGE)
-            view = agent_spend.agent_spend(factory, agent, reader=user_id)
-            if factory is not None:
-                now = time.time()
-                view["tasks"]["refreshing"] = agent_spend.refresh_if_stale(
-                    factory, agent.id, now=now
-                )
-                # The boards that paid for this agent's tasks rebuild theirs the same way,
-                # where the reader may refresh them.
-                for board_id in agent_spend.refreshable_boards(factory, view, user_id):
-                    agent_spend.refresh_if_stale(factory, board_id, now=now)
-            return view
+            return agent_spend.agent_spend(factory, agent, reader=user_id)
 
         return await asyncio.to_thread(read)
 

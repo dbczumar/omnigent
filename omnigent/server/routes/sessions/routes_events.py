@@ -41,8 +41,10 @@ from omnigent.entities import (
     NewConversationItem,
 )
 from omnigent.entities.conversation import (
+    FAILURE_WATCH_ORIGIN,
     RUNTIME_MESSAGE_ORIGIN,
     parse_item_data,
+    without_failure_watch_origin,
     without_runtime_origin,
 )
 from omnigent.errors import ErrorCode, OmnigentError, WrongReplicaError
@@ -1422,8 +1424,16 @@ def register_events_routes(
     async def _without_claimed_runtime_origin(
         request: Request | _RunnerEventContext | StartupInputContext, conv: Any, body: Any
     ) -> Any:
-        """Where sender context is on, only the bound runner's transcript keeps the runtime origin."""
+        """Only the bound runner's transcript keeps the server-only origins.
+
+        The runtime origin is checked only where sender context is on.
+        """
         item_data = body.data.get("item_data")
+        if not _has_runner_created_by_authority(request, conv):
+            watch_cleaned = without_failure_watch_origin(item_data)
+            if watch_cleaned is not item_data:
+                body = body.model_copy(update={"data": {**body.data, "item_data": watch_cleaned}})
+                item_data = watch_cleaned
         cleaned = without_runtime_origin(item_data)
         if (
             cleaned is item_data
@@ -2425,6 +2435,12 @@ def register_events_routes(
             origin = body.data.get("origin")
             # A saved input replays from the server itself, after this check let it be saved.
             replayed = isinstance(request, StartupInputContext)
+            if origin == FAILURE_WATCH_ORIGIN and not runner_post and not replayed:
+                # Chats show it as the app's own status line, so nobody else may claim it.
+                raise OmnigentError(
+                    f"origin {FAILURE_WATCH_ORIGIN!r} is reserved for the server's notes",
+                    code=ErrorCode.FORBIDDEN,
+                )
             claims = origin == RUNTIME_MESSAGE_ORIGIN and not runner_post and not replayed
             stamps = runner_post and origin is None and body.data.get("role", "user") == "user"
             # The gate is read only for a post that would be stamped or refused.
@@ -5713,6 +5729,18 @@ def register_events_routes(
             conversation=conv,
         )
 
+        # A native harness's items arrive as posts that any instance may take; the
+        # runner relay publishes its items from this instance, under the runner's ids.
+        try:
+            native_items = is_native_harness(
+                await asyncio.to_thread(
+                    _native_pane_harness, conv, agent_store=agent_store, agent_cache=agent_cache
+                )
+            )
+        except Exception:  # The stream still serves this instance's own events.
+            _logger.debug("stream: harness lookup failed for %s", session_id, exc_info=True)
+            native_items = False
+
         async def _resource_snapshot() -> list[dict[str, Any]]:
             """Gather current resource state to emit as snapshot-on-connect.
 
@@ -5815,6 +5843,7 @@ def register_events_routes(
                     auth_provider=auth_provider,
                     permission_store=permission_store,
                 ),
+                item_store=conversation_store if native_items else None,
             ),
             media_type="text/event-stream",
             headers={

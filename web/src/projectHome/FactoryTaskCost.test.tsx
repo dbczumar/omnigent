@@ -21,7 +21,7 @@ function renderCost(
         tracked: true,
         spent_micros: 0,
         limit_micros: null,
-        tasks: { status: taskStatus, days: 90, as_of: 0, by_task: { "tk-1": 3_250_000 }, via },
+        tasks: { status: taskStatus, days: 29, by_task: { "tk-1": 3_250_000 }, via },
       }),
       { status },
     ),
@@ -57,7 +57,7 @@ describe("FactoryTaskCost", () => {
   });
 
   it("shows what another agent paid before this agent's own costs are calculated", async () => {
-    renderCost([{ key: "omni-task" }], 200, "not_calculated", {
+    renderCost([{ key: "omni-task" }], 200, "untracked", {
       "tk-1": [{ agent_id: "p-prs", agent_name: "Authoring PRs", micros: 1_000_000 }],
     });
     expect(await screen.findByTestId("factory-ticket-task-cost")).toHaveTextContent(

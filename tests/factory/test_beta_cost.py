@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from collections import Counter
 from collections.abc import Iterator
 from contextlib import AbstractContextManager, contextmanager, nullcontext
@@ -20,14 +21,16 @@ from omnigent.factory.background import set_background_scope
 from omnigent.factory.beta import cost, hooks
 from omnigent.factory.beta.cost import spend, total_key
 from omnigent.factory.beta.store import (
+    Additions,
     BetaStoreError,
     SqlAlchemyBetaFactoryStore,
     day_of,
 )
+from omnigent.factory.ticket_store import EventActor
 from tests._helpers.statements import recorded_statements
 from tests.db.test_envelope import _XorCipher
 from tests.factory.conftest import FakeClock
-from tests.factory.test_notifications import _Board
+from tests.factory.test_notifications import OWNER, _Board
 
 
 @pytest.fixture(autouse=True)
@@ -171,9 +174,106 @@ def test_a_scope_that_cannot_open_drops_only_its_own_totals(db_uri: str) -> None
             runtime.cost_delta(session, None, 0.25)
         buffer = runtime._stores["cost_buffer"]
         assert buffer.flush() == 1
-        assert buffer.dropped == 1 and len(entries) == 2
+        # The second project's scope opens again to charge its cost to its tickets.
+        assert buffer.dropped == 1 and len(entries) == 3
         written = [cost.spend(runtime.beta, p.id)["total_micros"] for p in projects]
         assert sorted(written) == [0, 250_000]
     finally:
         set_background_scope(None)
         runtime.close()
+
+
+def test_a_charge_waits_for_its_day_total_and_splits_among_its_tickets(db_uri: str) -> None:
+    """A session's cost reaches its tickets only once its day total is written, shared
+    evenly between them, so the tickets' charges never add up past the day's spend; a
+    sub-agent without links of its own charges its root session's tickets."""
+    board = _Board(db_uri)
+    runtime = board.factory
+    project = board.project()
+    root = board.conversations.get_conversation(board.session(project))
+    assert root is not None
+    child = board.conversations.create_conversation(
+        kind="sub_agent",
+        title="general-purpose:abc",
+        parent_conversation_id=root.id,
+        project_id=project.id,
+        sub_agent_name="general-purpose",
+    )
+    stored_child = board.conversations.get_conversation(child.id)
+    assert stored_child is not None
+    tickets = [
+        runtime.tickets.create_ticket(
+            project.id,
+            title=title,
+            description="",
+            stage_id="in_progress",
+            actor=EventActor(user_id=OWNER),
+        ).id
+        for title in ("Notes", "Build")
+    ]
+    for ticket in tickets:
+        runtime.tickets.link_session(project.id, ticket, root.id)
+    runtime.start_beta_hooks()
+    store = runtime.beta
+    real_add = store.add_to_totals
+    deferring = {"cost_day"}
+
+    def add(project_id: str, kind: str, amounts: Any, *, field: str) -> Any:
+        if kind in deferring:
+            return Additions(deferred=tuple(amounts))
+        return real_add(project_id, kind, amounts, field=field)
+
+    store.add_to_totals = add  # type: ignore[method-assign]
+    try:
+        runtime.cost_delta(root, None, 0.25)
+        runtime.cost_delta(stored_child, None, 0.5)
+        buffer = runtime._stores["cost_buffer"]
+        assert buffer.flush() == 0
+        today = day_of(time.time())
+        assert cost.ticket_spend(store, project.id, today, today) == ({}, 0)
+        deferring.clear()
+        assert buffer.flush() == 1
+        assert cost.spend(store, project.id)["total_micros"] == 750_000
+        assert cost.ticket_spend(store, project.id, today, today) == (
+            dict.fromkeys(tickets, 375_000),
+            0,
+        )
+    finally:
+        runtime.close()
+
+
+def test_a_link_read_that_stops_partway_says_which_sessions_it_finished(db_uri: str) -> None:
+    """A capped read never hands back part of a session's links as if they were all of
+    them; a session with more links than the cap keeps the first ones."""
+    board = _Board(db_uri)
+    runtime = board.factory
+    project = board.project()
+    sessions = sorted(board.session(project) for _ in range(3))
+    tickets = sorted(
+        runtime.tickets.create_ticket(
+            project.id,
+            title=f"Ticket {index}",
+            description="",
+            stage_id="in_progress",
+            actor=EventActor(user_id=OWNER),
+        ).id
+        for index in range(3)
+    )
+    for ticket in tickets:
+        runtime.tickets.link_session(project.id, ticket, sessions[0])
+    for ticket in tickets[:2]:
+        runtime.tickets.link_session(project.id, ticket, sessions[2])
+    read = runtime.tickets.session_ticket_links
+
+    # The read stops inside the last session: it's left for the next read.
+    found, done = read(project.id, sessions, limit=4)
+    assert found == {sessions[0]: tickets}
+    assert done == {sessions[0], sessions[1]}
+    assert read(project.id, [sessions[2]], limit=4) == (
+        {sessions[2]: tickets[:2]},
+        {sessions[2]},
+    )
+    # A session past the cap on its own keeps its first links, and the read moves on.
+    found, done = read(project.id, sessions, limit=2)
+    assert found == {sessions[0]: tickets[:2]}
+    assert done == {sessions[0]}

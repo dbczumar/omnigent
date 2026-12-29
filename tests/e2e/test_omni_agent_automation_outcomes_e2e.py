@@ -155,6 +155,13 @@ def test_each_item_a_trigger_check_finds_runs_as_the_agent_on_its_own(
     _with_server_and_host(tmp_path, mock_llm_server_url, _check_finds_two_items)
 
 
+@pytest.mark.timeout(900)
+def test_a_repeat_of_the_same_incident_adds_to_its_open_task(
+    tmp_path: Path, mock_llm_server_url: str
+) -> None:
+    _with_server_and_host(tmp_path, mock_llm_server_url, _repeat_joins_open_task)
+
+
 def _with_server_and_host(
     tmp_path: Path,
     mock_llm_server_url: str,
@@ -412,3 +419,80 @@ def _assert_run_ran_as_agent(
     brief_items = _items_mentioning(client, session_id, _BRIEF_MARKER)
     assert brief_items, "the run's prompt carries no outcome brief"
     assert "OUTCOME:" in json.dumps(brief_items[0]), brief_items[0]
+
+
+def _repeat_joins_open_task(
+    http_client: httpx.Client, host_id: str, tmp_path: Path, mock_llm_url: str
+) -> None:
+    """The same incident firing twice makes one task with two entries; once that task
+    closes, a third firing makes a new task."""
+    agent_id, workspace, omni_agent_id, suffix = _agent_setup(
+        http_client, host_id, tmp_path, mock_llm_url
+    )
+    marker = f"repeat-{uuid.uuid4().hex[:10]}"
+    task_id = _create_automation(
+        http_client,
+        name=f"Incident triage {suffix}",
+        prompt=f"automation run {marker}: triage the incident.",
+        agent_id=agent_id,
+        host_id=host_id,
+        workspace=workspace,
+        omni_agent_id=omni_agent_id,
+    )
+    configure_mock_llm(
+        mock_llm_url,
+        [
+            {"text": "Login is down.\nTHREAD: INC-42\nTASK: Fix login\nUsers can't sign in."},
+            {"text": "Firing again.\nTHREAD: INC-42\nOUTCOME: The alert fired again"},
+            {"text": "Back again.\nTHREAD: INC-42\nTASK: Login down again\nSame cause."},
+        ],
+        match=marker,
+    )
+
+    def fire(count: int) -> dict[str, Any]:
+        """Run the automation once more; returns its run row once its outcome is recorded."""
+        _run_now(http_client, task_id)
+        rows: list[dict[str, Any]] = []
+
+        def recorded() -> bool:
+            rows[:] = _runs(http_client, task_id)
+            return len(rows) == count and all(row.get("agent_outcome") for row in rows)
+
+        poll_until(recorded, timeout_s=300, interval_s=2.0)
+        return rows[0]  # newest first
+
+    def board() -> list[dict[str, Any]]:
+        return _ok(http_client.get(f"/v1/projects/{omni_agent_id}/tickets", params={"limit": 50}))[
+            "data"
+        ]
+
+    first = fire(1)
+    assert first["agent_outcome"] == "Made a task: Fix login", first
+    ticket_id = first["agent_ticket"]["id"]
+    assert first["agent_ticket"]["added"] is False
+
+    second = fire(2)
+    assert second["agent_outcome"] == "Added to Fix login", second
+    assert second["agent_ticket"]["id"] == ticket_id
+    assert second["agent_ticket"]["added"] is True
+    assert [ticket["id"] for ticket in board()] == [ticket_id]
+    events = _ok(http_client.get(f"/v1/projects/{omni_agent_id}/tickets/{ticket_id}/events"))
+    comments = [event for event in events["data"] if event["kind"] == "comment"]
+    assert [comment["payload"]["text"] for comment in comments] == [
+        "It came up again: The alert fired again."
+    ], events
+
+    stages = _ok(http_client.get(f"/v1/projects/{omni_agent_id}/factory"))["stages"]
+    stage_list = stages["stages"] if isinstance(stages, dict) else stages
+    done = next(stage["id"] for stage in stage_list if stage.get("is_complete"))
+    _ok(
+        http_client.patch(
+            f"/v1/projects/{omni_agent_id}/tickets/{ticket_id}", json={"stage_id": done}
+        )
+    )
+
+    third = fire(3)
+    assert third["agent_outcome"] == "Made a task: Login down again", third
+    assert third["agent_ticket"]["id"] != ticket_id
+    assert third["agent_ticket"]["added"] is False
+    assert len(board()) == 2

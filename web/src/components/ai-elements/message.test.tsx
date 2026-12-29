@@ -1,7 +1,7 @@
 /// <reference types="node" />
 import { readFileSync } from "node:fs";
 import { transform } from "lightningcss";
-import { parse, type AtRule, type Root } from "postcss";
+import { parse, type AtRule, type ChildNode, type Root } from "postcss";
 import { compile } from "tailwindcss";
 import userEvent from "@testing-library/user-event";
 import type { Element as HastElement, Root as HastRoot } from "hast";
@@ -650,6 +650,47 @@ it("preserves ordinary code fences in reasoning", () => {
   expect(screen.queryByRole("button", { name: "Toggle word wrap" })).toBeNull();
 });
 
+describe("MessageResponse table frame", () => {
+  const markdown = "| Time | Plan |\n| --- | --- |\n| 9:00 | Kickoff |";
+  it.each([
+    { name: "a reply", content: <MessageResponse>{markdown}</MessageResponse> },
+    {
+      name: "reasoning",
+      content: (
+        <Reasoning isStreaming>
+          <ReasoningContent>{markdown}</ReasoningContent>
+        </Reasoning>
+      ),
+    },
+  ])("draws one frame around a table in $name on the phone layout only", async ({ content }) => {
+    render(content);
+    const frame = (await screen.findByRole("table")).parentElement!;
+    const card = frame.parentElement!;
+    expect(card).toHaveAttribute("data-streamdown", "table-wrapper");
+    // The actions stay, above the table.
+    expect(within(card).getByTitle("View fullscreen")).toBeInTheDocument();
+
+    const css = await compiledTableCss([...card.classList, ...frame.classList]);
+    const box = (element: Element, layout: "phone" | "desktop") => {
+      const style = matchedStyle(css, element, layout);
+      return {
+        border: style["border-width"],
+        background: style["background-color"],
+        padding: style.padding,
+      };
+    };
+    const inner = { border: "1px", background: "var(--color-background)", padding: undefined };
+    expect(box(card, "phone")).toEqual({ border: "0", background: "#0000", padding: "0" });
+    expect(box(frame, "phone")).toEqual(inner);
+    expect(box(card, "desktop")).toEqual({
+      border: "1px",
+      background: "var(--color-sidebar)",
+      padding: "calc(var(--spacing) * 2)",
+    });
+    expect(box(frame, "desktop")).toEqual(inner);
+  });
+});
+
 describe("MessageResponse table fullscreen", () => {
   const tableMarkdown = "| Name | Value |\n| --- | --- |\n| Alpha | One |";
 
@@ -704,17 +745,36 @@ describe("MessageResponse table fullscreen", () => {
 });
 
 /** The chat code block rules of index.css, compiled by Tailwind with the phone variant they use. */
-async function compiledCodeBlockCss(): Promise<Root> {
+function compiledCodeBlockCss(): Promise<Root> {
+  return compiledCss((node) => node.type === "rule" && node.selector.startsWith(".chat-code-"));
+}
+
+/** These utility classes, then index.css's table card rule: unlayered in the app, so it wins there too. */
+function compiledTableCss(classes: string[]): Promise<Root> {
+  const theme =
+    "@theme { --spacing: 4px; --radius-lg: 8px; --radius-md: 6px; --color-border: gray; --color-sidebar: silver; --color-background: white; }";
+  return compiledCss(
+    (node) => node.type === "rule" && node.selector === '[data-streamdown="table-wrapper"]',
+    `${theme}\n@tailwind utilities;`,
+    classes,
+  );
+}
+
+async function compiledCss(
+  pick: (node: ChildNode) => boolean,
+  before = "",
+  classes: string[] = [],
+): Promise<Root> {
   const picked = parse(readFileSync("src/index.css", "utf8")).nodes.filter(
     (node) =>
       (node.type === "atrule" && node.name === "custom-variant" && /^max-md\b/.test(node.params)) ||
-      (node.type === "rule" && node.selector.startsWith(".chat-code-")),
+      pick(node),
   );
-  const { build } = await compile(picked.map(String).join("\n"));
+  const { build } = await compile([before, ...picked.map(String)].join("\n"));
   // Flattens the nesting, so each selector can be matched on its own.
   const flat = transform({
     filename: "index.css",
-    code: Buffer.from(build([])),
+    code: Buffer.from(build(classes)),
     targets: { safari: 15 << 16 },
   });
   return parse(flat.code.toString());

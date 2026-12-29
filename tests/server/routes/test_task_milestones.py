@@ -363,6 +363,32 @@ async def test_dropping_a_milestone_on_an_ordinary_board_unassigns_it(
     when it has no Dropped stage, so no worker carries on."""
     client, _provider, _app = await server("factory")
     board = await _project(client, db_uri)
+    # Only Done ends a ticket here; the default stages also have a Canceled end stage.
+    only_done = await client.put(
+        f"/v1/projects/{board}/factory/stages",
+        headers=AS_ALICE,
+        json={"stages": [{"id": "open", "name": "Open"}, {"id": "done", "name": "Done"}]},
+    )
+    assert only_done.status_code == 200, only_done.text
+    kept = await _drop_a_step(client, board)
+    assert kept["stage_id"] == "open"
+    assert not any(label["key"] == "assignee" for label in kept["labels"])
+    assert any(label["key"] == "dropped-by" for label in kept["labels"])
+
+
+async def test_dropping_a_milestone_on_a_default_board_cancels_it(
+    server: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    """The default stages end in Canceled too, so a dropped milestone finishes there."""
+    client, _provider, _app = await server("factory")
+    board = await _project(client, db_uri)
+    kept = await _drop_a_step(client, board)
+    assert kept["stage_id"] == "canceled"
+    assert any(label["key"] == "dropped-by" for label in kept["labels"])
+
+
+async def _drop_a_step(client: Any, board: str) -> dict[str, Any]:
     task = await _ticket(client, board, "Tidy the wiki")
     step = await _ticket(client, board, "Archive old pages")
     await _patch(client, board, step, {"add_labels": [{"key": "assignee", "value": ALICE}]})
@@ -378,6 +404,4 @@ async def test_dropping_a_milestone_on_an_ordinary_board_unassigns_it(
         json={"child_ticket_id": step, "reason": "Nobody reads them."},
     )
     assert dropped.status_code == 200, dropped.text
-    kept = await _ticket_view(client, board, step)
-    assert not any(label["key"] == "assignee" for label in kept["labels"])
-    assert any(label["key"] == "dropped-by" for label in kept["labels"])
+    return await _ticket_view(client, board, step)

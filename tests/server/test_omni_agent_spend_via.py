@@ -8,7 +8,7 @@ import pytest
 
 from omnigent.factory import agent_spend
 from omnigent.omni_agents.scope import TASK_LABEL_KEY
-from omnigent.server.auth import LEVEL_EDIT, LEVEL_READ
+from omnigent.server.auth import LEVEL_READ
 from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConversationStore
 from tests.server.routes.test_factory_identity_sessions import (
     HEADERS,
@@ -18,6 +18,11 @@ from tests.server.routes.test_factory_identity_sessions import (
 from tests.server.test_omni_agent_spend import _active_agent, _file, _spend
 
 pytestmark = pytest.mark.asyncio
+
+
+@pytest.fixture(autouse=True)
+def _fresh_board_costs(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(agent_spend, "_board_cache", {})
 
 
 async def _hand_to(client: Any, project_id: str, task_id: str, board_id: str, title: str) -> str:
@@ -35,17 +40,9 @@ async def _hand_to(client: Any, project_id: str, task_id: str, board_id: str, ti
 async def test_the_agent_doing_the_work_pays_and_the_requesters_task_shows_it(
     client_for: Any,  # noqa: F811
     db_uri: str,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Guards that a task handed to another agent counts against that agent's month only, and
     that each requesting task lists what it cost there, by the agent that paid."""
-    refreshed: list[str] = []
-
-    def record(_factory: Any, project_id: str, **_kwargs: Any) -> bool:
-        refreshed.append(project_id)
-        return False
-
-    monkeypatch.setattr(agent_spend, "refresh_if_stale", record)
     client = client_for("factory")
     factory = client._transport.app.state.factory
     factory.start_beta_hooks()
@@ -74,19 +71,6 @@ async def test_the_agent_doing_the_work_pays_and_the_requesters_task_shows_it(
     # The sessions doing the handed-off work count against the agent doing it.
     requester = await _spend(client, omni)
     assert requester["spent_micros"] == 500_000
-    assert (await _spend(client, authoring))["spent_micros"] == 3_750_000
-    # Before the doing agent's task costs are calculated, the task still says who pays.
-    assert requester["tasks"]["via"] == {
-        fix: [{"agent_id": authoring, "agent_name": "Authoring PRs", "micros": None}],
-        docs: [{"agent_id": authoring, "agent_name": "Authoring PRs", "micros": None}],
-    }
-    # Reading the requester's spend starts rebuilding the paying agent's costs too.
-    assert authoring in refreshed
-
-    assert agent_spend.refresh_task_costs(factory, omni)
-    assert agent_spend.refresh_task_costs(factory, authoring)
-    requester = await _spend(client, omni)
-    assert requester["spent_micros"] == 500_000
     assert requester["tasks"]["by_task"] == {fix: 500_000}
     # Each requesting task shows its own share of the doing agent's work.
     assert requester["tasks"]["via"] == {
@@ -103,11 +87,9 @@ async def test_the_agent_doing_the_work_pays_and_the_requesters_task_shows_it(
 async def test_two_milestones_on_one_agent_add_up_under_that_agent(
     client_for: Any,  # noqa: F811
     db_uri: str,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Guards that a task's work on one other agent is one entry, summed, and that a
     milestone on the task's own board isn't listed as paid by anyone else."""
-    monkeypatch.setattr(agent_spend, "refresh_if_stale", lambda *_args, **_kwargs: False)
     client = client_for("factory")
     factory = client._transport.app.state.factory
     factory.start_beta_hooks()
@@ -127,7 +109,6 @@ async def test_two_milestones_on_one_agent_add_up_under_that_agent(
         factory.tickets.link_session(authoring, ticket_id, conversation.id)
         factory.cost_delta(conversation, None, usd)
     factory._stores["cost_buffer"].flush()
-    assert agent_spend.refresh_task_costs(factory, authoring)
 
     via = (await _spend(client, omni))["tasks"]["via"]
     assert via == {
@@ -141,15 +122,7 @@ async def test_a_reader_sees_only_the_paying_boards_they_can_read(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Guards that the paying agent's name and cost reach only readers of its board, as the
-    task's milestones there are hidden from anyone else, and that only an Editor's read
-    rebuilds that board's costs."""
-    refreshed: list[str] = []
-
-    def record(_factory: Any, project_id: str, **_kwargs: Any) -> bool:
-        refreshed.append(project_id)
-        return False
-
-    monkeypatch.setattr(agent_spend, "refresh_if_stale", record)
+    task's milestones there are hidden from anyone else."""
     client = client_for("factory")
     factory = client._transport.app.state.factory
     factory.start_beta_hooks()
@@ -172,27 +145,18 @@ async def test_a_reader_sees_only_the_paying_boards_they_can_read(
 
     levels[authoring] = None
     assert (await _spend(client, omni))["tasks"]["via"] == {}
-    assert authoring not in refreshed
 
     levels[authoring] = LEVEL_READ
     via = (await _spend(client, omni))["tasks"]["via"]
     assert [paid["agent_name"] for paid in via[task]] == ["Authoring PRs"]
-    # A reader there can't rebuild its costs, as Factory's refresh route needs an Editor.
-    assert authoring not in refreshed
-
-    levels[authoring] = LEVEL_EDIT
-    await _spend(client, omni)
-    assert authoring in refreshed
 
 
 async def test_a_milestone_that_isnt_a_task_on_the_paying_board_keeps_its_own_cost(
     client_for: Any,  # noqa: F811
     db_uri: str,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Guards that a milestone filed as a plain ticket, which the paying board counts toward
     one of its own tasks, still shows its own sessions' cost on the requesting task."""
-    monkeypatch.setattr(agent_spend, "refresh_if_stale", lambda *_args, **_kwargs: False)
     client = client_for("factory")
     factory = client._transport.app.state.factory
     factory.start_beta_hooks()
@@ -214,30 +178,30 @@ async def test_a_milestone_that_isnt_a_task_on_the_paying_board_keeps_its_own_co
     factory.tickets.link_session(authoring, plain, conversation.id)
     factory.cost_delta(conversation, None, 0.75)
     factory._stores["cost_buffer"].flush()
-    assert agent_spend.refresh_task_costs(factory, authoring)
 
     via = (await _spend(client, omni))["tasks"]["via"]
     assert [paid["micros"] for paid in via[task]] == [750_000]
 
 
-def test_a_paying_boards_costs_are_read_once_per_snapshot(
+def test_a_paying_boards_costs_are_reused_between_cost_writes(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Guards that polling the agents a board works for doesn't reread that board's costs
-    until its snapshot is rebuilt."""
+    """Guards that polling the agents a board works for rereads that board's costs about
+    once per cost write, not on every poll."""
     reads: list[str] = []
-    as_of = {"value": 100.0}
-    monkeypatch.setattr(agent_spend, "_board_cache", {})
-    monkeypatch.setattr(agent_spend, "_snapshot_as_of", lambda _factory, _board: as_of["value"])
 
-    def costs(_factory: Any, board_id: str) -> tuple[dict[str, Any], dict[str, int]]:
+    def costs(
+        _factory: Any, board_id: str, *, now: float
+    ) -> tuple[dict[str, Any], dict[str, int]]:
         reads.append(board_id)
         return {"status": "ready", "by_task": {"t": 5}}, {"t": 5}
 
     monkeypatch.setattr(agent_spend, "_task_costs", costs)
-    for _ in range(3):
-        assert agent_spend._board_costs(None, "b") == ({"t": 5}, {"t": 5})  # type: ignore[arg-type]
+    for second in range(3):
+        assert agent_spend._board_costs(None, "b", now=100.0 + second) == (  # type: ignore[arg-type]
+            {"t": 5},
+            {"t": 5},
+        )
     assert reads == ["b"]
-    as_of["value"] = 200.0
-    agent_spend._board_costs(None, "b")  # type: ignore[arg-type]
+    agent_spend._board_costs(None, "b", now=100.0 + agent_spend.BOARD_COSTS_SECONDS)  # type: ignore[arg-type]
     assert reads == ["b", "b"]
