@@ -1103,6 +1103,30 @@ describe("Codex compaction on the previous model", () => {
   });
 });
 
+describe("budget refusal", () => {
+  const rawGatewayText =
+    'API Error: 403 Budget "example" (00000000-0000-0000-0000-000000000000) has reached its limit of $1000';
+
+  it("shows the server's one plain line and nothing to expand", () => {
+    const line = "claude-opus-5-6's budget is used up. Pick another model to keep going.";
+    render(<ErrorBanner message={line} source="execution" code="budget_exhausted" title={line} />);
+
+    expect(screen.getByTestId("error-headline")).toHaveTextContent(line);
+    expect(screen.queryByTestId("error-disclosure-icon")).toBeNull();
+    expect(screen.queryByTestId("error-message-content")).toBeNull();
+  });
+
+  it("never shows the gateway's text from an older record", () => {
+    render(<ErrorBanner message={rawGatewayText} source="execution" code="budget_exhausted" />);
+
+    expect(screen.getByTestId("error-headline")).toHaveTextContent(
+      "This model's budget is used up. Pick another model to keep going.",
+    );
+    fireEvent.click(screen.getByTestId("error-headline"));
+    expect(screen.queryByText(/has reached its limit/)).toBeNull();
+  });
+});
+
 describe("missing workspace recovery", () => {
   beforeEach(() => useChatStore.setState({ conversationId: "conv_parent" }));
   afterEach(() => useChatStore.setState({ conversationId: null }));
