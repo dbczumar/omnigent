@@ -14,10 +14,13 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from omnigent.factory.instructions import AGENT_MANDATE_HEADING
 from omnigent.omni_agents.mandate_edits import estimate_tokens
 from omnigent.omni_agents.preferences import PREFERENCES_HEADING
 from omnigent.omni_agents.skills import SKILLS_HEADING
+from omnigent.runtime.project_instructions_notice import (
+    AGENT_MANDATE_HEADING,
+    PROJECT_MANDATE_HEADING,
+)
 
 #: The whole startup text's budget, in estimated tokens. With every part at its usual
 #: largest, the agent's Lead measures about 13,700 and its front lead about 7,100; the
@@ -29,7 +32,7 @@ STARTUP_TEXT_BUDGET_TOKENS = 16_000
 _PARTS: tuple[tuple[str, tuple[str, ...], str | None], ...] = (
     ("omni_guidance", ("## Omni Agent\n",), None),
     ("factory_notice", ("## Factory project notice\n",), None),
-    ("mandate", ("## Project mandate\n", AGENT_MANDATE_HEADING), "</project_mandate>"),
+    ("mandate", (PROJECT_MANDATE_HEADING, AGENT_MANDATE_HEADING), "</project_mandate>"),
     ("role_instructions", ("## Project identity: ",), "</project_identity_instructions>"),
     ("working_state", ("## Saved role working state\n",), "ROLE_WORKING_STATE>>>"),
     ("memory_index", ("## Shared project memory index\n",), "PROJECT_MEMORY_INDEX>>>"),

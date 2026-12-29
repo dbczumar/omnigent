@@ -213,6 +213,7 @@ from omnigent.runner.session_instructions import (
     claude_sdk_session_instructions,
     deliver_in_claim_order,
     forget_session_instructions,
+    held_instructions,
     latest_session_instructions,
     latest_session_skills,
     mark_delivery_unresolved,
@@ -8858,6 +8859,7 @@ def create_runner_app(
                         (spawn_env or {}).get(BRIDGE_DIR_ENV_VAR)
                         or bridge_dir_for_bridge_id(conv_id)
                     )
+                    held = held_instructions(conv_id)
                     # Unresolved until the write returns, so a cancelled or failed write retries.
                     mark_delivery_unresolved(conv_id)
                     publication = claim_instructions_publication()
@@ -8868,6 +8870,7 @@ def create_runner_app(
                             bridge_dir,
                             given_instructions,
                             publication=publication,
+                            earlier=held,
                         )
                     except asyncio.CancelledError:
                         # Nothing reached the harness, so no finalizer will settle this turn.
