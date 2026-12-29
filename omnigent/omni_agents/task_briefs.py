@@ -22,9 +22,9 @@ from typing import TYPE_CHECKING, Any
 
 from omnigent.db.db_models import current_workspace_id
 from omnigent.factory.background import background_scope
-from omnigent.factory.milestones import TaskProgress, brief, done_stage, task_progress
+from omnigent.factory.milestones import Milestone, TaskProgress, brief, done_stage, task_progress
 from omnigent.factory.project_settings import factory_settings
-from omnigent.factory.stages import Stages, project_stages
+from omnigent.factory.stages import DONE, Stages, project_stages
 from omnigent.factory.ticket_store import EventActor, Ticket, TicketChange, TicketRef
 from omnigent.omni_agents import agent_block
 
@@ -40,21 +40,57 @@ TASK_PROGRESS_AGENT_ID = uuid.uuid5(uuid.NAMESPACE_URL, "omnigent:omni-agents:ta
 MARKER_KEY = "task_progress"
 #: How far back a task's activity is read for the last brief.
 _BRIEF_LOOKBACK = 50
+#: How far back a closed task's activity is read for the close: nothing marks it while it
+#: stays closed, however busy it gets.
+_CLOSED_LOOKBACK_PAGES = 20
+#: The marker key listing the milestones it counted, so a milestone added later is told
+#: apart from one taken out and another put in.
+_COUNTED_KEY = "counted"
 #: Event kinds that never change a task's progress, so they don't trigger a read.
 _QUIET_KINDS = frozenset({"execution", "output"})
 
 
-def _last_brief(factory: FactoryRuntime, task: Ticket) -> tuple[dict[str, Any] | None, int]:
+def _last_brief(
+    factory: FactoryRuntime, task: Ticket, *, pages: int = 1
+) -> tuple[dict[str, Any] | None, int]:
     """The marker of the task's newest brief or close, and its position, if it's recent."""
-    page = factory.tickets.list_events(
-        task.project_id, task.id, limit=_BRIEF_LOOKBACK, newest_first=True
-    )
-    for event in page.items:
-        payload = event.payload if isinstance(event.payload, dict) else {}
-        marker = payload.get(MARKER_KEY)
-        if isinstance(marker, dict):
-            return marker, event.position
+    cursor: str | None = None
+    for _ in range(pages):
+        page = factory.tickets.list_events(
+            task.project_id, task.id, after=cursor, limit=_BRIEF_LOOKBACK, newest_first=True
+        )
+        for event in page.items:
+            payload = event.payload if isinstance(event.payload, dict) else {}
+            marker = payload.get(MARKER_KEY)
+            if isinstance(marker, dict):
+                return marker, event.position
+        cursor = page.next_cursor
+        if cursor is None:
+            break
     return None, -1
+
+
+def _counted(milestones: list[Milestone]) -> list[str]:
+    return sorted(milestone.ref.ticket_id for milestone in milestones if milestone.counted)
+
+
+def _milestone_added(
+    last: dict[str, Any], derived: TaskProgress, milestones: list[Milestone]
+) -> bool:
+    """Whether an open milestone counts now that didn't when *last* was written."""
+    if derived.done == derived.total:
+        return False
+    counted = last.get(_COUNTED_KEY)
+    if isinstance(counted, list):
+        return any(
+            milestone.counted
+            and milestone.status != "done"
+            and milestone.ref.ticket_id not in counted
+            for milestone in milestones
+        )
+    # Written before markers listed their milestones.
+    total = last.get("total")
+    return isinstance(total, int) and derived.total > total
 
 
 class TaskBriefs:
@@ -140,7 +176,8 @@ class TaskBriefs:
     ) -> str | None:
         """Bring one task's brief and stage in line with its milestones.
 
-        :returns: ``"closed"``, ``"brief"`` or ``None`` when nothing was written.
+        :returns: ``"closed"``, ``"reopened"``, ``"brief"`` or ``None`` when nothing was
+            written.
         """
         key = (project_id, ticket_id)
         lock = self._locks.setdefault(key, asyncio.Lock())
@@ -171,14 +208,25 @@ class TaskBriefs:
         task = factory.tickets.get_ticket(project.id, ticket_id)
         stages = project_stages(factory_settings(project.config))
         current = stages.get(task.stage_id) if task is not None else None
-        # A closed task keeps its last brief; the move that closed it says why.
-        if task is None or (current is not None and current.is_complete):
+        if task is None:
             return None
-        derived, _milestones = task_progress(factory, project, task)
+        derived, milestones = task_progress(factory, project, task)
         if derived is None:
             return None
         actor = EventActor(user_id=project.user_id, agent_id=TASK_PROGRESS_AGENT_ID)
         text = brief(derived)
+        counted = _counted(milestones)
+        if current is not None and current.is_complete:
+            # A done task an open milestone was added to since it closed reopens: its state
+            # follows its children. Progress on the milestones it closed over, or a dropped
+            # task, leaves it as it is.
+            if current.outcome != DONE:
+                return None
+            last, _position = _last_brief(factory, task, pages=_CLOSED_LOOKBACK_PAGES)
+            if last is None or not _milestone_added(last, derived, milestones):
+                return None
+            reopened = self._reopen(project, stages, task, derived, last, text, counted, actor)
+            return "reopened" if reopened else None
         last, position = _last_brief(factory, task)
         if derived.closes:
             if (
@@ -189,16 +237,24 @@ class TaskBriefs:
                 # Someone reopened the task this closed; it stays open until its
                 # milestones change.
                 return None
-            return "closed" if self._close(project, stages, task, derived, text, actor) else None
+            closed = self._close(project, stages, task, derived, text, counted, actor)
+            return "closed" if closed else None
         marker = derived.marker()
-        if last == marker or (last is None and task.latest_update == text):
+        said = {key: value for key, value in (last or {}).items() if key != _COUNTED_KEY}
+        # Markers written before they listed their milestones stand while their counts do.
+        fresh = last is not None and last.get(_COUNTED_KEY, counted) == counted
+        if (fresh and said == marker) or (last is None and task.latest_update == text):
             return None
         seed = f"{task.id}:{position}:{json.dumps(marker, sort_keys=True)}"
         event = factory.tickets.append_event(
             project.id,
             task.id,
             kind="execution",
-            payload={"text": text, "system_actor": SYSTEM_ACTOR_NAME, MARKER_KEY: marker},
+            payload={
+                "text": text,
+                "system_actor": SYSTEM_ACTOR_NAME,
+                MARKER_KEY: {**marker, _COUNTED_KEY: counted},
+            },
             actor=actor,
             latest_update=text,
             event_id=uuid.uuid5(uuid.NAMESPACE_URL, f"omnigent:task-progress:{seed}").hex,
@@ -215,6 +271,7 @@ class TaskBriefs:
         task: Ticket,
         derived: TaskProgress,
         text: str,
+        counted: list[str],
         actor: EventActor,
     ) -> bool:
         done = done_stage(stages)
@@ -235,11 +292,65 @@ class TaskBriefs:
                     "closed": True,
                     "done": derived.done,
                     "total": derived.total,
+                    # Where a reopen returns the task.
+                    "from": current.id if current is not None else None,
+                    _COUNTED_KEY: counted,
                 },
             }
             if current is not None:
                 payload["previous_stage"] = current.snapshot()
             return TicketChange(stage_id=done.id, latest_update=text, payload=payload)
+
+        written = self._factory.tickets.edit_ticket(project.id, task.id, actor=actor, edit=edit)
+        if written is None or not written[1]:
+            return False
+        self._factory.ticket_events_written(written[0], written[1])
+        return True
+
+    def _reopen(
+        self,
+        project: Project,
+        stages: Stages,
+        task: Ticket,
+        derived: TaskProgress,
+        last: dict[str, Any],
+        text: str,
+        counted: list[str],
+        actor: EventActor,
+    ) -> bool:
+        # Back to the stage the watcher closed it from, else the first active stage past
+        # the initial one.
+        source = last.get("from")
+        target = stages.get(source) if isinstance(source, str) else None
+        if target is None or target.is_complete:
+            active = [stage for stage in stages.stages if not stage.is_complete]
+            target = next((stage for stage in active if stage.id != stages.initial.id), None) or (
+                active[0] if active else None
+            )
+        if target is None:
+            return False
+
+        def edit(_project: Any, locked: Ticket, _latest: Any) -> TicketChange:
+            # Under the ticket's lock: only the done task this read still reopens.
+            current = stages.get(locked.stage_id)
+            if current is None or not current.is_complete or current.outcome != DONE:
+                return TicketChange()
+            return TicketChange(
+                stage_id=target.id,
+                payload={
+                    "changes": {"stage_id": target.id},
+                    "stage": target.snapshot(),
+                    "previous_stage": current.snapshot(),
+                    "system_actor": SYSTEM_ACTOR_NAME,
+                    MARKER_KEY: {
+                        "state": "reopened",
+                        "done": derived.done,
+                        "total": derived.total,
+                        _COUNTED_KEY: counted,
+                    },
+                },
+                latest_update=text,
+            )
 
         written = self._factory.tickets.edit_ticket(project.id, task.id, actor=actor, edit=edit)
         if written is None or not written[1]:
