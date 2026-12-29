@@ -233,8 +233,11 @@ from omnigent.stores.factory_delivery import (
     FactoryDeliveryDeferred,
     delivery_fingerprint,
     delivery_matches,
+    echo_label,
+    find_echo,
     receipt_bucket,
     receipt_exists,
+    record_echo,
     reserve_receipt,
 )
 from omnigent.stores.host_store import (
@@ -6152,6 +6155,43 @@ class SqlAlchemyConversationStore(ConversationStore):
                 delivery_fingerprint(candidate) if candidate is not None else None,
             )
 
+    def factory_delivery_echo(self, conversation_id: str, item_id: str) -> str | None:
+        with self._conv_session("read_factory_delivery_echo") as session:
+            row = session.get(
+                SqlConversationLabel,
+                (current_workspace_id(), conversation_id, echo_label(item_id)),
+            )
+            return find_echo(row.value, item_id) if row is not None else None
+
+    @staticmethod
+    def _record_factory_echo(
+        session: Session, conversation_id: str, saved_id: str, echo_id: str, now: int
+    ) -> None:
+        # Only Factory inputs carry a receipt; other replaced inputs need no record.
+        workspace_id = current_workspace_id()
+        receipts = session.get(
+            SqlConversationLabel, (workspace_id, conversation_id, receipt_bucket(saved_id))
+        )
+        if receipts is None or not receipt_exists(receipts.value, saved_id):
+            return
+        key = echo_label(saved_id)
+        label = session.get(SqlConversationLabel, (workspace_id, conversation_id, key))
+        value = record_echo(label.value if label else None, saved_id, echo_id)
+        if value is None:
+            return
+        if label is None:
+            session.add(
+                SqlConversationLabel(
+                    workspace_id=workspace_id,
+                    conversation_id=conversation_id,
+                    key=key,
+                    value=value,
+                    updated_at=now,
+                )
+            )
+        else:
+            label.value, label.updated_at = value, now
+
     def transcript_boundary_after_item(self, conversation_id: str, item_id: str) -> int | None:
         with self._conv_session("capture_transcript_boundary") as session:
             position = session.scalar(
@@ -6861,6 +6901,9 @@ class SqlAlchemyConversationStore(ConversationStore):
                 ).first()
                 if row is not None:
                     replacements[cast(str, prepared["id"])] = (row.position, row.created_at)
+                    self._record_factory_echo(
+                        session, conversation_id, row.id, cast(str, prepared["id"]), now
+                    )
                     session.execute(
                         delete(SqlConversationItem).where(
                             SqlConversationItem.workspace_id == workspace_id,

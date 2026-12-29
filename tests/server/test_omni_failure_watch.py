@@ -1794,3 +1794,111 @@ async def test_a_failed_sub_task_worker_flags_it_its_task_and_the_hand_off_at_on
         await watch.check_once()
     assert stuck(builder_id, task.id) is None
     assert stuck(omni_id, handed.id) is None
+
+
+def test_a_native_threads_taken_request_reads_as_taken_and_its_reply_as_started(
+    db_uri: str,
+) -> None:
+    """A native thread's transcript takes the saved request under another id; a cancelled
+    one leaves only its receipt and never reads as taken or started."""
+    from omnigent.entities.conversation import StartupInputOptions
+    from omnigent.omni_agents.hand_off_delivery import delivery_state
+    from omnigent.omni_agents.hand_offs import hand_off_started
+    from omnigent.planes.guards import CONVERSATION_READS
+
+    conversations = SqlAlchemyConversationStore(db_uri)
+
+    def save(thread_id: str, ticket_id: str) -> str:
+        [saved] = conversations.append(
+            thread_id,
+            [
+                NewConversationItem(
+                    type="message",
+                    response_id=PENDING_INPUT_RESPONSE_ID,
+                    status="in_progress",
+                    stable_id=hand_off_item_id(ticket_id, thread_id),
+                    data=MessageData(
+                        role="user",
+                        content=[{"type": "input_text", "text": "Do it"}],
+                        startup_options=StartupInputOptions(factory_delivery=True),
+                    ),
+                )
+            ],
+        )
+        return saved.id
+
+    def state(thread_id: str, ticket_id: str) -> tuple[str, bool | None]:
+        return (
+            delivery_state(conversations, ticket_id, thread_id),
+            hand_off_started(conversations, ticket_id, thread_id),
+        )
+
+    thread = conversations.create_conversation(title="Builder", agent_id=IDENTITY_AGENT_ID)
+    ticket_id = "c" * 32
+    assert state(thread.id, ticket_id) == ("the request isn't in its thread", False)
+    pending_id = save(thread.id, ticket_id)
+    # The transcript's echo replaces the saved request under its own id.
+    conversations.append(
+        thread.id,
+        [
+            NewConversationItem(
+                type="message",
+                response_id="turn-1",
+                replaces_pending_id=pending_id,
+                data=MessageData(role="user", content=[{"type": "input_text", "text": "Do it"}]),
+            )
+        ],
+    )
+    assert conversations.get_item(thread.id, pending_id) is None
+    assert state(thread.id, ticket_id) == ("its thread took the request", False)
+    _say(conversations, thread.id, "assistant")
+    assert state(thread.id, ticket_id) == ("its thread took the request", True)
+
+    # Two requests saved together; the thread takes the second, then the first is
+    # cancelled while queued. Its receipt stays, but nothing took it, so the reply to
+    # the other request isn't its start.
+    other = conversations.create_conversation(title="Builder", agent_id=IDENTITY_AGENT_ID)
+    save(other.id, ticket_id)
+    taken_id = save(other.id, "d" * 32)
+    conversations.append(
+        other.id,
+        [
+            NewConversationItem(
+                type="message",
+                response_id="turn-1",
+                replaces_pending_id=taken_id,
+                data=MessageData(role="user", content=[{"type": "input_text", "text": "Do it"}]),
+            )
+        ],
+    )
+    conversations.settle_pending_inputs(other.id, cancel=True)
+    _say(conversations, other.id, "assistant")
+    assert state(other.id, ticket_id) == (
+        "the request was saved, but it's no longer queued in its thread",
+        False,
+    )
+    assert state(other.id, "d" * 32) == ("its thread took the request", True)
+    # The project plane allows the read; a guarded store denies unlisted methods.
+    assert "factory_delivery_echo" in CONVERSATION_READS
+
+
+def test_an_echo_bucket_keeps_its_newest_entries_within_one_label() -> None:
+    """Echo records stay inside the receipt range and one label, so reads stay bounded."""
+    from omnigent.db.db_models import LABEL_VALUE_MAX_LEN
+    from omnigent.stores.factory_delivery import (
+        RECEIPT_LABEL_PREFIX,
+        RECEIPT_LABEL_PREFIX_END,
+        echo_label,
+        find_echo,
+        record_echo,
+    )
+
+    assert RECEIPT_LABEL_PREFIX <= echo_label("x") < RECEIPT_LABEL_PREFIX_END
+    value = None
+    for index in range(10):
+        value = record_echo(value, f"saved-{index}", f"{index:032x}")
+        assert value is not None and len(value) <= LABEL_VALUE_MAX_LEN
+    assert find_echo(value, "saved-9") == f"{9:032x}"
+    assert find_echo(value, "saved-4") == f"{4:032x}"
+    assert find_echo(value, "saved-3") is None
+    assert record_echo(value, "saved-10", "not-an-item-id") is None

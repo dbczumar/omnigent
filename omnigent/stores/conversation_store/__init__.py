@@ -1712,6 +1712,11 @@ class ConversationStore(ABC):
         del conversation_id, item_id, candidate
         return False
 
+    def factory_delivery_echo(self, conversation_id: str, item_id: str) -> str | None:
+        """The id of the transcript item that replaced a saved Factory input, if any."""
+        del conversation_id, item_id
+        return None
+
     def transcript_boundary_after_item(self, conversation_id: str, item_id: str) -> int | None:
         """The exclusive transcript position after an observed item, or None if absent."""
         del conversation_id, item_id
