@@ -933,6 +933,13 @@ class GitStatusUnavailable(RuntimeError):
         self.reason = reason
 
 
+class GitRunnerRequired(GitStatusUnavailable):
+    """Repository changes need the session's runner, and none is bound to this reader.
+
+    A host serves an asleep session's workspace without one; a send brings the runner back.
+    """
+
+
 class _GitStatusFailed(GitStatusUnavailable):
     """``git status`` ran and exited non-zero, as opposed to timing out or not starting."""
 
@@ -2664,9 +2671,7 @@ class MultiRepositoryFilesystemRegistry(AgentEditFilesystemRegistry):
 
     def _reader(self, root: Path) -> GitFilesystemRegistry:
         if self._run_repository_git is None:
-            raise GitStatusUnavailable(
-                "Multi-repository changes require the session runner; reconnect to refresh"
-            )
+            raise GitRunnerRequired("Repository changes need the session runner; a send starts it")
         # Child readers do not start optional Git configuration writes.
         return GitFilesystemRegistry(root, root, run_git=self._run_repository_git)
 
@@ -2693,6 +2698,8 @@ class MultiRepositoryFilesystemRegistry(AgentEditFilesystemRegistry):
         for prefix, root in sorted(roots.items()):
             try:
                 repository_records, repository_untracked = self._reader(root)._list_git_changes()
+            except GitRunnerRequired:
+                raise
             except GitStatusUnavailable as exc:
                 raise GitStatusUnavailable(
                     f"Repository {prefix or root.name!r}: {exc.reason}"

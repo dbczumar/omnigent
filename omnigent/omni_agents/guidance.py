@@ -140,6 +140,24 @@ files, name each one; don't delete with a glob or a path held in a variable.
 long script that chains deletes, functions and background jobs. A command the safety \
 check stops is a refusal: don't retry it or work around it."""
 
+#: A task lists only its ticket's attachments under "Files it made", so a deliverable left
+#: on the machine never shows there; scratch files stay off so the list stays curated.
+DELIVERABLES_GUIDANCE = """### Files your work makes
+- A file the person asked for or will want, such as a report, a doc, a screenshot or an \
+export, is a deliverable. Save it under your working folder as Markdown, text, CSV, PDF \
+or an image, then attach it to the person's task (the top-level ticket, not a sub-task) \
+with `sys_files_upload`, passing `factory_project_id` and `factory_ticket_id`. The task \
+lists its attached files under "Files it made"; a file left only on the machine never \
+shows there.
+- Attach a deliverable once it's final, and name it in the task's update.
+- Everything attached to a task shows under "Files it made", so attach only \
+deliverables. Logs, working drafts, intermediate output and screenshots you took only \
+to check your own work stay off it, even where other instructions say to attach \
+evidence: say in the update what you checked and what you saw. Attach evidence only \
+when the person or a reviewer asks for it.
+- With no task, as when the work runs in this chat, give the result in your reply. \
+Don't record a task just to attach a file."""
+
 #: When another agent's own chat serves the person better, and remarks about its craft.
 SPECIALIST_CHAT_GUIDANCE = f"""### Another agent's own chat
 - You're the usual way in. Another agent's own chat is the better place to teach that \
@@ -259,6 +277,8 @@ task, the question goes on its ticket.
 {CHECK_BEFORE_CLOSING_GUIDANCE}
 
 {SCRATCH_FILES_GUIDANCE}
+
+{DELIVERABLES_GUIDANCE}
 
 ### Working from the board
 - Catching your owner up, or saying what's on their plate, starts with their sources, \
@@ -466,6 +486,8 @@ tasks people give it. What it's for, as its description puts it: "{{purpose}}".
 {CHECK_BEFORE_CLOSING_GUIDANCE}
 
 {SCRATCH_FILES_GUIDANCE}
+
+{DELIVERABLES_GUIDANCE}
 
 A ticket labeled `omni-budget` is a question for the agent's owner and Managers about its \
 monthly spend limit. Leave it alone: don't assign, work or close it. Only people change \

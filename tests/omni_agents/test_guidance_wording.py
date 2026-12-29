@@ -11,6 +11,7 @@ from omnigent.omni_agents.guidance import (
     CONFLICT_ORDER,
     CRAFT_FEEDBACK_PREFIX,
     DEFAULT_AGENT_PURPOSE,
+    DELIVERABLES_GUIDANCE,
     KEEP_GOING_GUIDANCE,
     OMNI_GUIDANCE,
     PURPOSE_MAX_CHARS,
@@ -110,6 +111,21 @@ def test_every_session_reproduces_before_closing_a_fix_as_not_needed(guidance: s
     assert "Reading or comparing the code isn't a check." in text
     assert 'say "couldn\'t confirm"' in text
     assert "leave the work open" in text
+
+
+@pytest.mark.parametrize(
+    "guidance", [OMNI_GUIDANCE, ROLE_OMNI_GUIDANCE], ids=["front-desk", "role"]
+)
+def test_every_session_attaches_deliverables_to_its_task(guidance: str) -> None:
+    assert DELIVERABLES_GUIDANCE in guidance
+    text = " ".join(DELIVERABLES_GUIDANCE.split())
+    assert "Save it under your working folder as Markdown, text, CSV, PDF or an image" in text
+    assert "attach it to the person's task (the top-level ticket, not a sub-task)" in text
+    assert "`sys_files_upload`, passing `factory_project_id` and `factory_ticket_id`" in text
+    assert '"Files it made"' in text
+    assert "attach only deliverables" in text
+    assert "even where other instructions say to attach evidence" in text
+    assert "Don't record a task just to attach a file." in text
 
 
 @pytest.mark.parametrize(

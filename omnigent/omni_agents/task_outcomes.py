@@ -328,7 +328,12 @@ def _handed_over(
     reference = f"T-{ticket.number}"
     for handed in candidates:
         named = hand_off_acknowledgement(
-            factory.conversation_store, asker.id, thread_id, handed.created_at, handed.number
+            factory.conversation_store,
+            asker.id,
+            thread_id,
+            handed.id,
+            handed.created_at,
+            handed.number,
         )
         if named == reference:
             return handed

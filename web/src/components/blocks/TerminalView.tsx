@@ -40,7 +40,7 @@ import {
   type TerminalClipboardPreference,
 } from "@/lib/terminalClipboardPreferences";
 import { subscribeCodeFont } from "@/lib/codeFontPreferences";
-import { resolveSessionHost } from "@/lib/identity";
+import { authenticatedFetch, resolveSessionHost } from "@/lib/identity";
 import { isFeatureEnabled } from "@/lib/capabilities";
 import { useServerInfo } from "@/lib/CapabilitiesContext";
 import { useDesktopHostId, useDesktopHostIdRead } from "@/lib/desktopHostId";
@@ -120,6 +120,13 @@ export const RECONNECT_BACKOFF_MS = [
  * plain reset-on-connect, a connect→drop hot loop would retry forever.
  */
 export const RECONNECT_STABLE_MS = 30_000;
+
+/**
+ * Handshakes in a row that closed before opening, after which the page asks
+ * the server whether it's up. If it is, the socket is being refused (a proxy
+ * that won't pass the sign-in), not dropped, and retrying won't help.
+ */
+export const REFUSED_HANDSHAKE_LIMIT = 3;
 
 /** Closes an attach can get when it arrives before its shell exists. */
 const LAUNCH_REFUSAL_CODES: ReadonlySet<number> = new Set([4404, 4500]);
@@ -348,6 +355,10 @@ export function TerminalView({
   // Consecutive re-dial attempts in the current outage. A ref, not
   // state: it only feeds the scheduling effect, never the render.
   const reconnectAttemptsRef = useRef(0);
+  // Consecutive dials that closed before they ever opened.
+  const unopenedClosesRef = useRef(0);
+  // The server answers but keeps refusing the terminal socket.
+  const [handshakeRefused, setHandshakeRefused] = useState(false);
   // Whether the current attach was dialed while its shell's create was in
   // flight (``await_launch``); such an attach gets one re-dial on 4404.
   const dialedDuringLaunchRef = useRef(false);
@@ -627,6 +638,15 @@ export function TerminalView({
     sessionRef.current?.dispose();
     sessionRef.current = null;
   }, []);
+
+  // A fresh, full budget: the person may have signed in again since.
+  const retryRefusedHandshake = useCallback(() => {
+    unopenedClosesRef.current = 0;
+    reconnectAttemptsRef.current = 0;
+    setHandshakeRefused(false);
+    disposeActiveSession();
+    setConnectAttempt((attempt) => attempt + 1);
+  }, [disposeActiveSession]);
 
   useLayoutEffect(() => {
     mountedRef.current = true;
@@ -970,8 +990,11 @@ export function TerminalView({
   // disposes the dead session and attaches a fresh one — tmux
   // re-renders the full screen on attach, so nothing visible is lost.
   useEffect(() => {
+    // Every re-dial, by whatever path, starts from a fresh verdict.
+    if (state.kind !== "closed") setHandshakeRefused(false);
     if (state.kind === "connected") {
       connectedAtRef.current = Date.now();
+      unopenedClosesRef.current = 0;
       setReconnectPending(false);
       return;
     }
@@ -1009,6 +1032,11 @@ export function TerminalView({
     ) {
       reconnectAttemptsRef.current = 0;
     }
+    // The socket knows whether it opened; React may never have committed "connected"
+    // for an accept the server closed straight away.
+    const neverOpened =
+      state.opened === undefined ? connectedAtRef.current === null : !state.opened;
+    unopenedClosesRef.current = neverOpened ? unopenedClosesRef.current + 1 : 0;
     connectedAtRef.current = null;
     if (reconnectAttemptsRef.current >= RECONNECT_BACKOFF_MS.length) {
       setReconnectPending(false);
@@ -1033,7 +1061,27 @@ export function TerminalView({
       if (document.visibilityState === "visible") redial();
     };
     document.addEventListener("visibilitychange", onVisible);
+    // An outage fails plain requests too; a refused socket doesn't.
+    const probe = new AbortController();
+    if (unopenedClosesRef.current >= REFUSED_HANDSHAKE_LIMIT) {
+      void authenticatedFetch(
+        `/v1/sessions/${encodeURIComponent(sessionId)}/resources/terminals?limit=1`,
+        { signal: probe.signal },
+      ).then(
+        (res) => {
+          if (!res.ok || probe.signal.aborted || redialed) return;
+          redialed = true;
+          window.clearTimeout(timer);
+          // A later re-dial needs its own run of refusals before this shows again.
+          unopenedClosesRef.current = 0;
+          setReconnectPending(false);
+          setHandshakeRefused(true);
+        },
+        () => {},
+      );
+    }
     return () => {
+      probe.abort();
       window.clearTimeout(timer);
       document.removeEventListener("visibilitychange", onVisible);
     };
@@ -1088,6 +1136,8 @@ export function TerminalView({
             state={refusedDuringLaunch ? { kind: "connecting" } : state}
             startingShell={waitingForCreate || refusedDuringLaunch}
             reconnectPending={reconnectPending}
+            handshakeRefused={handshakeRefused}
+            onRetry={retryRefusedHandshake}
             onResume={onResume ? handleResume : undefined}
             resumeTarget={resumeTarget}
             resumePending={resumePending}
@@ -1116,6 +1166,8 @@ function StatusOverlay({
   state,
   startingShell,
   reconnectPending,
+  handshakeRefused,
+  onRetry,
   onResume,
   resumeTarget,
   resumePending,
@@ -1126,6 +1178,9 @@ function StatusOverlay({
   startingShell: boolean;
   /** True while an automatic re-dial is scheduled for a closed bridge. */
   reconnectPending: boolean;
+  /** True when the server is up but keeps refusing the terminal's connection. */
+  handshakeRefused: boolean;
+  onRetry: () => void;
   onResume?: () => void | Promise<void>;
   resumeTarget: "session" | "sandbox";
   resumePending: boolean;
@@ -1141,7 +1196,7 @@ function StatusOverlay({
           {startingShell ? "Starting shell…" : "Connecting…"}
         </span>
       )}
-      {state.kind === "closed" && reconnectPending && (
+      {state.kind === "closed" && reconnectPending && !handshakeRefused && (
         // An automatic re-dial is scheduled — show recovery, not the
         // dead-end message, so a transient drop never reads as fatal.
         <span data-testid="terminal-reconnecting" className="flex items-center gap-2">
@@ -1149,7 +1204,28 @@ function StatusOverlay({
           Reconnecting…
         </span>
       )}
-      {state.kind === "closed" && !reconnectPending && (
+      {state.kind === "closed" && handshakeRefused && (
+        <div
+          data-testid="terminal-connection-refused"
+          className="flex max-w-md flex-col items-center gap-2 px-3 text-center"
+        >
+          <span>
+            The terminal couldn't connect: the connection was refused before it opened. Reload the
+            page to sign in again, then try again.
+          </span>
+          <Button
+            type="button"
+            size="xs"
+            variant="secondary"
+            onClick={onRetry}
+            className="border-zinc-500/50 bg-zinc-100 text-zinc-950 hover:bg-white"
+            componentId="diagnostics.terminal.retry_refused"
+          >
+            Try again
+          </Button>
+        </div>
+      )}
+      {state.kind === "closed" && !reconnectPending && !handshakeRefused && (
         <div className="flex flex-wrap items-center justify-center gap-2 px-3">
           <span>Bridge closed: {state.reason}</span>
           {onResume && (
