@@ -7,6 +7,7 @@ same answer.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -19,8 +20,17 @@ WAITING_LABEL = "waiting"
 #: A task an agent's chat handed to another of the person's agents; that chat follows it up.
 HANDED_OFF_LABEL = "omni-via"
 NEEDS_HUMAN_LABEL = "needs-human"
-#: An untimed wait stays quiet until this long after its ticket's last genuine activity.
-UNTIMED_WAIT_QUIET_SECONDS = 24 * 3600
+#: The waits a ``waiting`` label may hold, named for the person who sets it.
+WAIT_FORMS = (
+    "an ISO time with a timezone, such as 2026-12-30T09:00:00+00:00, "
+    "optionally followed by a note",
+    "question, while the ticket has an open question",
+    "budget, while the spend budget holds it",
+    "on T-12, while another ticket in this project is not done",
+)
+_WAIT_ON_TICKET = re.compile(r"on T-(\d+)")
+#: The text the task hand-off writes, naming the agent that does the work.
+_HAND_OFF_WAIT = re.compile(r"on .+, which does it")
 
 
 def system_event(event: Any) -> bool:
@@ -147,6 +157,34 @@ def stall_watched(
     return needs_link(labels, stage_id, watched) and linked
 
 
+def wait_ticket_number(value: str) -> int | None:
+    """The ticket number a wait on another ticket names, or ``None`` for any other wait."""
+    match = _WAIT_ON_TICKET.fullmatch(value.strip())
+    return int(match.group(1)) if match else None
+
+
+def check_wait_value(value: str) -> str:
+    """*value* as a ``waiting`` label stores it, or ``ValueError`` naming the accepted forms.
+
+    A wait that no watch can end, such as free text, is refused rather than stored.
+    """
+    text = value.strip()
+    if text in ("question", "budget") or wait_ticket_number(text) is not None:
+        return text
+    if _HAND_OFF_WAIT.fullmatch(text):
+        return text
+    when, _, _note = text.partition(" ")
+    try:
+        parsed = datetime.fromisoformat(when)
+    except ValueError:
+        parsed = None
+    if parsed is not None and parsed.tzinfo is not None:
+        return text
+    raise ValueError(
+        "A waiting label must say what it waits on. Use one of: " + "; ".join(WAIT_FORMS) + "."
+    )
+
+
 def parse_wait(labels: Sequence[Mapping[str, Any]]) -> tuple[str, float, str] | None:
     """Read a waiting timestamp with an explicit timezone and its optional note."""
     for label in labels:
@@ -173,8 +211,8 @@ def untimed_wait_watched(
 ) -> bool:
     """A role's wait past the first stage that no ISO time can time.
 
-    Such a wait stays quiet for UNTIMED_WAIT_QUIET_SECONDS after the ticket's last genuine
-    activity, then the stall path reminds the role.
+    Such a wait is judged from the ticket's last genuine activity, like an idle card: its
+    first reminder comes once the stage's stall time has passed.
     """
     return (
         stage_id != first_stage_id

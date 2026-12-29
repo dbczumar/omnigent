@@ -10677,6 +10677,10 @@ def _silent_turn_model_check(
     :returns: The check, or ``None`` when the launch has no served list to compare.
     """
     if claude_config is None or not claude_config.routable_models:
+        _logger.info(
+            "Claude silent-turn model check off: %s",
+            "no provider config" if claude_config is None else "no served model list",
+        )
         return None
     launch_config = claude_config
     from omnigent.harnesses.claude_native.forwarder import UnservedModel
@@ -10692,7 +10696,7 @@ def _silent_turn_model_check(
             fresh_config = await rediscover()
         except Exception:
             # A failed discovery says nothing about the model, so the turn keeps going.
-            _logger.debug("Claude served-model rediscovery failed", exc_info=True)
+            _logger.warning("Claude served-model rediscovery failed", exc_info=True)
             return None
         left = claude_model_left_service(launch_config, fresh_config, model)
         return UnservedModel(*left) if left is not None else None
@@ -10700,6 +10704,7 @@ def _silent_turn_model_check(
     async def answer_check(model_id: str) -> UnservedModel | None:
         alternative = claude_alternative_model(launch_config, model_id)
         if alternative is None:
+            _logger.info("Claude silent-turn model probe skipped: no alternative to %s", model_id)
             return None
         try:
             answered, alternative_answered = await asyncio.gather(
@@ -10707,7 +10712,7 @@ def _silent_turn_model_check(
             )
         except Exception:
             # A probe that can't run says nothing about the model; the listed check stands.
-            _logger.debug("Claude silent-turn model probe failed", exc_info=True)
+            _logger.warning("Claude silent-turn model probe failed", exc_info=True)
             return None
         _logger.info(
             "Claude silent-turn model probe: model=%s answered=%s alternative=%s answered=%s",
@@ -10726,6 +10731,7 @@ def _silent_turn_model_check(
         model = observed_model or launch_model
         model_id = claude_served_model_id(launch_config, model) if model else None
         if not model or model_id is None:
+            _logger.info("Claude silent-turn model check skipped: %s is not a served model", model)
             return None
         left, refused = await asyncio.gather(listed_check(model), answer_check(model_id))
         return left or refused

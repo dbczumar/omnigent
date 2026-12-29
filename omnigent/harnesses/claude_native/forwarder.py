@@ -8262,6 +8262,12 @@ async def _stop_turn_on_unserved_model(
         if dedupe.model_check_key is not None and dedupe.model_check_key[0] == cursor:
             return
         dedupe.model_check_key = (cursor, dedupe.hook_activity_at)
+        _logger.info(
+            "Claude silent turn: checking its model; session=%s observed_model=%s",
+            session_id,
+            dedupe.observed_model,
+            extra={"session_id": session_id},
+        )
         task = asyncio.create_task(
             unserved_model_check(dedupe.observed_model),
             name=f"claude-model-check-{session_id}",
@@ -8286,12 +8292,19 @@ async def _stop_turn_on_unserved_model(
         )
         return
     checked = dedupe.model_check_key
-    if (
-        unserved is None
-        or checked is None
+    stale = (
+        checked is None
         or checked != (cursor, dedupe.hook_activity_at)
         or not _turn_is_silent(dedupe, cursor)
-    ):
+    )
+    _logger.info(
+        "Claude silent-turn model check: session=%s unserved=%s stale=%s",
+        session_id,
+        unserved.model_id if unserved is not None else None,
+        stale,
+        extra={"session_id": session_id},
+    )
+    if unserved is None or stale or checked is None:
         return
     dedupe.unserved_model_pending = (checked[0], unserved)
     await _fail_turn_on_unserved_model(

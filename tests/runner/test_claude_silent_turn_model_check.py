@@ -212,3 +212,27 @@ async def test_a_probe_that_cannot_run_keeps_the_listed_verdict() -> None:
     assert await check("databricks-claude-opus-5-6") == UnservedModel(
         "Opus 5.6", "Opus 5.5", "databricks-claude-opus-5-6"
     )
+
+
+async def test_each_reason_the_check_stands_aside_is_logged(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # A host log must say why a silent turn wasn't failed, since each gate is quiet.
+    rediscover, _ = _rediscovering()
+    answers, _ = _answering()
+    caplog.set_level("INFO", logger="omnigent.runner.app")
+
+    assert _silent_turn_model_check(None, "opus", rediscover, answers) is None
+    unlisted = dataclasses.replace(_LAUNCH, routable_models=())
+    assert _silent_turn_model_check(unlisted, "opus", rediscover, answers) is None
+    check = _silent_turn_model_check(_LAUNCH, "opus", rediscover, answers)
+    assert check is not None
+    assert await check("some-other-gateway-model") is None
+
+    logged = [record.getMessage() for record in caplog.records]
+    assert "Claude silent-turn model check off: no provider config" in logged
+    assert "Claude silent-turn model check off: no served model list" in logged
+    assert (
+        "Claude silent-turn model check skipped: some-other-gateway-model is not a served model"
+        in logged
+    )

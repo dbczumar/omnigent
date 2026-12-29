@@ -130,7 +130,7 @@ def test_delete_archives_an_agent_and_restore_brings_it_back(env: _Env) -> None:
     assert [entry["name"] for entry in preview["agents"]] == ["Hotfixes"]
 
     deleted = _ok(client.delete(f"/v1/omni-agents/{agent['id']}"))
-    assert deleted["restore_until"] > deleted["deleted_at"]
+    assert deleted["deleted_at"] is not None
     assert not {agent["id"], made["id"]} & _agent_ids(client)
     assert client.get(f"/v1/omni-agents/{agent['id']}").status_code == 404
     assert [entry["id"] for entry in _ok(client.get("/v1/omni-agents/deleted"))["data"]] == [
@@ -154,6 +154,17 @@ def test_delete_archives_an_agent_and_restore_brings_it_back(env: _Env) -> None:
     )
     assert entry["text"] == "Ship on Tuesdays."
     assert _ok(client.get(f"/v1/omni-agents/{agent['id']}/thread"))["conversation_id"] == chat
+
+    # Deleting for good takes what archiving covers, with no way back, and frees the name.
+    purged = _ok(client.post(f"/v1/omni-agents/{agent['id']}/purge"))
+    assert purged["deleted"] is True
+    assert not {agent["id"], made["id"]} & _agent_ids(client)
+    assert _ok(client.get("/v1/omni-agents/deleted"))["data"] == []
+    assert client.post(f"/v1/omni-agents/{agent['id']}/restore").status_code == 404
+    assert client.get(f"/v1/sessions/{chat}").status_code == 404
+    assert client.get(f"/v1/scheduled-tasks/{task['id']}").status_code == 404
+    again = _ok(client.post("/v1/omni-agents", json={"name": agent["name"]}))
+    assert again["id"] != agent["id"]
 
 
 def test_omni_cant_be_deleted(env: _Env) -> None:

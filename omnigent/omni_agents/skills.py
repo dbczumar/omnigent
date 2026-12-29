@@ -1,3 +1,4 @@
+# Before editing, read CLAUDE.md in this directory.
 """An Omni Agent's skills, kept in its project: whole folders, latest version only.
 
 A skill is a folder: ``SKILL.md`` (front matter with the skill's name and description,

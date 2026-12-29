@@ -4619,6 +4619,7 @@ def create_scheduled_tasks_router(
             source_session_id=task.source_session_id,
             automation_project=automation_project,
             existing_target=True,
+            editing=True,
         )
         manager_guard = await asyncio.to_thread(manager_mutation_guard, request, task, "delete")
         from omnigent.stores.conversation_store import SCHEDULED_TASK_SOURCE_LABEL_KEY
@@ -4649,6 +4650,7 @@ def create_scheduled_tasks_router(
                     source_session_id=locked.source_session_id,
                     automation_project=locked_project,
                     existing_target=True,
+                    editing=True,
                 )
 
         # Hold the task's registration lock from before the source session's
