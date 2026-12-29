@@ -39,7 +39,8 @@ export interface OmniAgent {
   access?: string;
   /** Another person's agent, shared with the caller. */
   shared?: boolean;
-  icon: "starfish" | null;
+  /** Pixel-avatar name: `"starfish"` for Omni, else one from the avatar pool. */
+  icon: string;
   /** Harness the agent's workers run on, when one is set. */
   worker_harness: string | null;
   /** The agent that made this one, when an agent did. */
