@@ -47,17 +47,17 @@ def test_default_workspace_tab_setting_opens_session_on_chosen_tab(
         (
             "changes",
             "Changes",
-            ["Changes", "Files", "Pull Requests", "Agents", "Tasks", "Content search"],
+            ["Changes", "Files", "Pull Requests", "Agents", "Plan", "Content search"],
         ),
         (
             "github",
             "Pull Requests",
-            ["Pull Requests", "Files", "Changes", "Agents", "Tasks", "Content search"],
+            ["Pull Requests", "Files", "Changes", "Agents", "Plan", "Content search"],
         ),
         (
             "subagents",
             "Agents",
-            ["Agents", "Files", "Changes", "Pull Requests", "Tasks", "Content search"],
+            ["Agents", "Files", "Changes", "Pull Requests", "Plan", "Content search"],
         ),
     ],
 )
@@ -79,7 +79,7 @@ def test_changed_default_applies_to_visited_session_after_reload(
     group = page.get_by_role("radiogroup", name="Default Workspace tab")
     options = group.get_by_role("radio")
     expect(options).to_have_count(5)
-    for index, label in enumerate(["Files", "Changes", "Pull Requests", "Agents", "Tasks"]):
+    for index, label in enumerate(["Files", "Changes", "Pull Requests", "Agents", "Plan"]):
         expect(options.nth(index)).to_have_accessible_name(label)
     preference = page.get_by_test_id(f"workspace-tab-default-{default_tab}")
     preference.click()
@@ -97,7 +97,7 @@ def test_changed_default_applies_to_visited_session_after_reload(
     available_tabs = [
         label
         for label in tab_order
-        if label != "Tasks" or info.json().get("session_journal") is True
+        if label != "Plan" or info.json().get("session_journal") is True
     ]
     expect(nav_tabs).to_have_count(len(available_tabs))
     for index, label in enumerate(available_tabs):

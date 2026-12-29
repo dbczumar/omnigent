@@ -142,7 +142,7 @@ def test_comment_surfaces_in_inbox_until_opened_in_file_browser(
 
     # The sidebar Inbox badge counts the unseen comment. On this process's own
     # server, other sessions were marked read above, so none adds to the count.
-    expect(page.get_by_label("1 inbox item waiting")).to_be_visible()
+    expect(page.get_by_label("1 thing needs you")).to_be_visible()
 
     # Opening the file WITHOUT the comment param leaves the comments
     # panel collapsed — the comment body is not on screen, so it must
@@ -172,7 +172,7 @@ def test_comment_surfaces_in_inbox_until_opened_in_file_browser(
     page.goto(f"{base_url}/inbox")
     expect(page.get_by_text("Nothing waiting on you")).to_be_visible(timeout=15_000)
     expect(page.locator('[data-testid="inbox-comment"]')).to_have_count(0)
-    expect(page.get_by_label("1 inbox item waiting")).to_have_count(0)
+    expect(page.get_by_label("1 thing needs you")).to_have_count(0)
 
 
 @pytest.fixture
@@ -245,4 +245,4 @@ def test_own_comment_never_surfaces_in_inbox(
     # means the author filter regressed (self / unauthored comments leak).
     expect(page.get_by_text("Nothing waiting on you")).to_be_visible(timeout=15_000)
     expect(page.locator('[data-testid="inbox-comment"]')).to_have_count(0)
-    expect(page.get_by_label("1 inbox item waiting")).to_have_count(0)
+    expect(page.get_by_label("1 thing needs you")).to_have_count(0)

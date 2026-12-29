@@ -435,7 +435,7 @@ function TaskRow({ task, onOpen }: { task: GlobalTask; onOpen: (task: GlobalTask
       {task.paused === "budget" && (
         <span
           className="shrink-0 whitespace-nowrap rounded bg-sky-50 px-1.5 py-0.5 text-xs font-semibold text-sky-800 dark:bg-sky-950/40 dark:text-sky-300"
-          data-testid={`global-task-paused-${task.id}`}
+          data-testid={`task-row-paused-${task.id}`}
         >
           {PAUSED_BUDGET_LABEL}
         </span>
@@ -454,7 +454,7 @@ function TaskRow({ task, onOpen }: { task: GlobalTask; onOpen: (task: GlobalTask
           under the other rows' columns. */}
       <div
         className="ml-auto flex shrink-0 items-center gap-3"
-        data-testid={`global-task-columns-${task.id}`}
+        data-testid={`task-row-columns-${task.id}`}
       >
         <span className="hidden w-56 items-center gap-1.5 truncate text-xs text-muted-foreground md:flex">
           {/* A task on an agent's own board belongs to the agent, not a project. */}
