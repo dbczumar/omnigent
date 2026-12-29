@@ -9,6 +9,7 @@ The scope only removes reach; each route still enforces its ordinary permissions
 from __future__ import annotations
 
 import asyncio
+import logging
 from collections import deque
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, replace
@@ -77,6 +78,8 @@ _CHAT_LABEL_KEYS = (
     FORWARDED_INPUT_CAP_LABEL,
 )
 _FORK_ANCESTRY_KEY = "omnigent.agent_fork_ancestry"
+
+_logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -490,7 +493,11 @@ class AgentSessionScope:
             return False
         (agent_project,) = projects
         assert agent_project is not None
-        return open_hand_off(factory, chat, agent_project) is not None
+        try:
+            return open_hand_off(factory, chat, agent_project) is not None
+        except Exception:
+            _logger.warning("Couldn't read the hand-offs of chat %s", chat.id, exc_info=True)
+            return False
 
     def _persons_own_thread(
         self, connection: HTTPConnection, source: AgentSource, target: Any

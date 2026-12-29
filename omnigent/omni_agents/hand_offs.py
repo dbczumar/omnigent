@@ -119,6 +119,12 @@ def hand_off_view(
     }
 
 
+def _hand_off_delivered(factory: Any, ticket_id: str, thread_id: str) -> bool:
+    store = factory.conversation_store
+    item_id = hand_off_item_id(ticket_id, thread_id)
+    return store is not None and store.get_item(thread_id, item_id) is not None
+
+
 #: Pages of the requesting board's open tickets read to find a hand-off; each holds 100.
 _HAND_OFF_PAGES = 5
 
@@ -156,7 +162,9 @@ def open_hand_off(factory: Any, chat: Any, agent_project_id: str) -> Ticket | No
             if thread_id not in threads:
                 thread = factory.session_conversation(thread_id, label_keys=())
                 threads[thread_id] = thread is not None and thread.project_id == agent_project_id
-            if threads[thread_id]:
+            # Labels are writable from the board; the request the server put in the agent's
+            # thread is what proves this chat handed the task to that agent.
+            if threads[thread_id] and _hand_off_delivered(factory, ticket.id, thread_id):
                 return ticket
         after = page.next_cursor
         if after is None:

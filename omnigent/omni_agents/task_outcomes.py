@@ -228,27 +228,23 @@ def _write_line(
     )
 
 
-def post_undelivered_report(
-    factory: FactoryRuntime, source: Any, chat_id: str, message: object, reason: str
-) -> None:
-    """Tell the chat that handed work to *source*'s agent that its report was refused.
+def post_undelivered_report(factory: FactoryRuntime, source: Any, chat_id: str) -> None:
+    """Tell the chat that handed work to *source*'s agent that a report from it was refused.
 
-    *source* is the verified session that sent *message* and was refused for *reason*.
-    Only a chat with an open hand-off to that agent hears it, so the line can't be aimed
-    at any other thread. A retry of the same report writes nothing new.
+    *source* is the session the thread rules allowed to report here. Only a chat with an
+    open hand-off to that agent hears it, once per task, and the line carries none of the
+    sender's words: the task holds its status.
     """
     try:
-        _post_undelivered_report(factory, source, chat_id, message, reason)
+        _post_undelivered_report(factory, source, chat_id)
     except Exception:
         _logger.warning("Could not tell a chat its agent's report was refused", exc_info=True)
 
 
-def _post_undelivered_report(
-    factory: FactoryRuntime, source: Any, chat_id: str, message: object, reason: str
-) -> None:
+def _post_undelivered_report(factory: FactoryRuntime, source: Any, chat_id: str) -> None:
     from omnigent.omni_agents.hand_offs import open_hand_off
 
-    if not isinstance(message, str) or not message.strip() or not source.project_id:
+    if not source.project_id:
         return
     chat = factory.session_conversation(chat_id)
     if chat is None or not chat.project_id:
@@ -258,17 +254,17 @@ def _post_undelivered_report(
     agent = factory.project(source.project_id, refresh_gate=False) if project else None
     if ticket is None or project is None or agent is None or ticket.number is None:
         return
+    reference = f"T-{ticket.number}"
     text = (
-        f"{_one_line(agent.name)} couldn't report back here on T-{ticket.number} "
-        f"({_one_line(reason)}). It said: {_one_line(message)}."
+        f"{_one_line(agent.name)} tried to report back here on {reference}, but the "
+        f"message was refused. Open {reference} for its latest."
     )
-    digest = hashlib.sha256(f"{source.id}:{message}".encode()).hexdigest()
     _write_line(
         factory,
         project,
         chat.id,
         ticket,
         text,
-        outcome_item_id(ticket.id, f"undelivered:{digest}"),
+        outcome_item_id(ticket.id, f"undelivered:{source.project_id}"),
         outcome="undelivered",
     )

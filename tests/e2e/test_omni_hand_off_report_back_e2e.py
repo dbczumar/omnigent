@@ -13,9 +13,12 @@ person's Omni chats stays out of its reach.
 
 from __future__ import annotations
 
+import uuid
+
 import httpx
 
 from omnigent.runner.identity import ORCHESTRATION_SOURCE_HEADER
+from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConversationStore
 from tests.e2e.test_omni_agent_list_e2e import _accepted, _send
 from tests.e2e.test_omni_agent_person_scope_e2e import factory_server  # noqa: F401
 from tests.server.routes.test_factory_identity_sessions import ALICE, HEADERS
@@ -43,6 +46,11 @@ async def test_back_office_reports_back_only_to_the_chat_that_handed_it_the_task
     assert not failed, picked
 
     back_office = _session(db_uri, deploys, ALICE, role=True)
+    # Deploys' thread runs on its own machine, which is away: the hand-off is saved there for
+    # it, as on the app when that host is offline.
+    SqlAlchemyConversationStore(db_uri).set_host_id(
+        picked["data"][0]["session_id"], uuid.uuid4().hex, workspace="/work/deploys"
+    )
 
     # Before any hand-off, Deploys' team can't reach Omni's chat.
     early = await _send(client, back_office, omni_chat_id, "T-1 needs you.")
