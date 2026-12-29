@@ -1828,7 +1828,10 @@ function TurnSettingsInfo({ settings }: { settings: TurnSettings }) {
           {settings.model && (
             <>
               <dt className="text-muted-foreground">Model</dt>
-              <dd className="break-all font-mono text-xs leading-5" data-testid="message-info-model">
+              <dd
+                className="break-all font-mono text-xs leading-5"
+                data-testid="message-info-model"
+              >
                 {settings.model}
               </dd>
             </>
@@ -1888,10 +1891,7 @@ function AssistantBubble({
     ? hasPendingElicitationBlock(scopedState.blocks)
     : rootHasPendingElicitation;
   // Getter computes the markdown lazily at click time.
-  const { isCopied, handleCopy } = useCopyMessage(
-    () => collectBubbleMarkdown(items),
-    copyMarkdown,
-  );
+  const { isCopied, handleCopy } = useCopyMessage(() => collectBubbleMarkdown(items), copyMarkdown);
   const { isLinkCopied, handleCopyLink } = useCopyMessageLink(bubble.responseId);
   const flashing = useChatStore((s) => s.flashItemId === bubble.responseId);
   const foldNarration = useFoldAssistantNarration();
@@ -2011,9 +2011,7 @@ function AssistantBubble({
     ? items.findLastIndex((item) => item.kind === "text") + 1
     : items.length;
   const mainItems =
-    trailingNoticeStart === items.length
-      ? items
-      : items.slice(0, trailingNoticeStart);
+    trailingNoticeStart === items.length ? items : items.slice(0, trailingNoticeStart);
   const trailingNotices = items.slice(trailingNoticeStart);
 
   return (
@@ -2040,21 +2038,21 @@ function AssistantBubble({
           )}
         >
           {mainItems.length > 0 && (
-          <BlockRenderer
-            items={mainItems}
-            sessionStatus={sessionStatus}
-            turnLifecycle={bubble.lifecycle}
-            workedForS={bubble.workedForS}
-            continued={bubble.continued}
-            isLastAssistant={isLastAssistant}
-            hasPendingElicitation={hasPendingElicitation}
-            lastActivityAtS={bubble.lastActivityAtS}
-            showsWorking={showsWorking}
-            defaultExpanded={bubble.defaultExpanded}
-            foldNarration={foldNarration}
-            conversationOnly={conversationOnly}
-            onRetryError={recoveryDisabled ? undefined : handleRetryError}
-          />
+            <BlockRenderer
+              items={mainItems}
+              sessionStatus={sessionStatus}
+              turnLifecycle={bubble.lifecycle}
+              workedForS={bubble.workedForS}
+              continued={bubble.continued}
+              isLastAssistant={isLastAssistant}
+              hasPendingElicitation={hasPendingElicitation}
+              lastActivityAtS={bubble.lastActivityAtS}
+              showsWorking={showsWorking}
+              defaultExpanded={bubble.defaultExpanded}
+              foldNarration={foldNarration}
+              conversationOnly={conversationOnly}
+              onRetryError={recoveryDisabled ? undefined : handleRetryError}
+            />
           )}
         </MessageContent>
         {bubble.lifecycle === "cancelled" && (

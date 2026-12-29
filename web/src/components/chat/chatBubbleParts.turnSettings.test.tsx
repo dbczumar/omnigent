@@ -12,7 +12,14 @@ const LONG_MODEL = "databricks-claude-haiku-4-5-20251001-with-a-very-long-deploy
 const initialStoreState = useChatStore.getState();
 
 function command(name: string, args: string, output: string | null = null): RenderItem {
-  return { kind: "slash_command", itemId: `cmd_${name}`, slashKind: "command", name, arguments: args, output };
+  return {
+    kind: "slash_command",
+    itemId: `cmd_${name}`,
+    slashKind: "command",
+    name,
+    arguments: args,
+    output,
+  };
 }
 
 function reply(items: RenderItem[]): Extract<Bubble, { kind: "assistant" }> {
@@ -27,7 +34,12 @@ function reply(items: RenderItem[]): Extract<Bubble, { kind: "assistant" }> {
   };
 }
 
-const answer: RenderItem = { kind: "text", itemId: "answer", text: "Here is the answer.", final: true };
+const answer: RenderItem = {
+  kind: "text",
+  itemId: "answer",
+  text: "Here is the answer.",
+  final: true,
+};
 
 function renderReply(bubble: Bubble) {
   return render(
@@ -40,7 +52,10 @@ function renderReply(bubble: Bubble) {
 }
 
 beforeEach(() => {
-  vi.stubGlobal("fetch", vi.fn(async () => new Response("{}", { status: 200 })));
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => new Response("{}", { status: 200 })),
+  );
   useChatStore.setState({ conversationId: "conv_settings", sessionStatus: "idle", status: "idle" });
 });
 
