@@ -97,7 +97,9 @@ def test_handle_and_manifest_follow_the_agents_name() -> None:
     assert handle_for("Release Notes Bot!") == "release-notes-bot"
     assert handle_for("  ") == "agent"
     assert len(handle_for("x" * 200)) == 80
-    made = manifest("A very long agent name that Slack would truncate", "https://h/cb")
+    made = manifest(
+        "A very long agent name that Slack would truncate", "https://h/cb", "https://h/ev"
+    )
     assert len(made["display_information"]["name"]) <= 35
     assert made["features"]["bot_user"]["display_name"].startswith("a-very-long-agent-name")
     assert made["oauth_config"]["redirect_urls"] == ["https://h/cb"]

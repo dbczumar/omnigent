@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import collections
+import json
 import logging
 import time
 from dataclasses import replace
@@ -32,7 +33,7 @@ from omnigent.factory.mandate_write import replace_mandate
 from omnigent.omni_agents import budget as omni_budget
 from omnigent.omni_agents import check_in as omni_check_in
 from omnigent.omni_agents import slack_app as agent_slack_app
-from omnigent.omni_agents import slack_tags
+from omnigent.omni_agents import slack_app_events, slack_tags
 from omnigent.omni_agents import sources as omni_sources
 from omnigent.omni_agents.activation import ensure_agent_active
 from omnigent.omni_agents.automations import agent_level
@@ -794,6 +795,120 @@ def create_omni_agents_router(
             _logger.warning("Slack app install for agent %s failed", agent.id, exc_info=True)
             return failed
         return RedirectResponse(f"{page}?slack=installed", status_code=303)
+
+    seen_slack_events = slack_app_events.SeenEvents()
+    # Event handling outlives its request; held here so it isn't collected mid-run.
+    slack_event_tasks: set[asyncio.Task[None]] = set()
+
+    @router.post("/omni-agents/{agent_id}/slack/events", include_in_schema=False)
+    async def slack_app_event(request: Request, agent_id: str) -> dict[str, Any]:
+        """Slack's delivery of the agent app's events; signed, not signed in.
+
+        Answered at once, as Slack expects within seconds; the message is filed
+        after. Slack's retries of an event already taken are acknowledged only.
+        """
+        body = await request.body()
+        creds = await asyncio.to_thread(slack_apps.credentials, agent_id) if slack_apps else None
+        if creds is None or not agent_slack_app.verify_signature(
+            creds.signing_secret,
+            request.headers.get("x-slack-request-timestamp", ""),
+            body,
+            request.headers.get("x-slack-signature", ""),
+            now=time.time(),
+        ):
+            raise OmnigentError("Bad signature", code=ErrorCode.UNAUTHORIZED)
+        try:
+            payload = json.loads(body)
+        except ValueError:
+            raise OmnigentError("Bad event", code=ErrorCode.INVALID_INPUT) from None
+        if not isinstance(payload, dict) or payload.get("api_app_id") not in (None, creds.app_id):
+            raise OmnigentError("Bad signature", code=ErrorCode.UNAUTHORIZED)
+        if payload.get("type") == "url_verification":
+            return {"challenge": str(payload.get("challenge") or "")}
+        team_id = creds.team_id
+        if payload.get("type") != "event_callback" or not creds.bot_token or not team_id:
+            return {}
+        if payload.get("team_id") != team_id:
+            return {}
+        agent = await asyncio.to_thread(service.find, agent_id)
+        block = (agent.slack_app if agent else None) or {}
+        if agent is None or block.get("state") != "installed":
+            return {}
+        event = payload.get("event")
+        message = slack_app_events.message_from(event, block.get("bot_user_id"))
+        # A Slack Connect sender belongs to another workspace, whose admins set its emails.
+        if message is None or event.get("user_team") not in (None, team_id):
+            return {}
+        # Marked only once it's handed off, so a retry after a failure above still files.
+        event_id = payload.get("event_id")
+        if not isinstance(event_id, str) or not seen_slack_events.first_time(
+            f"{agent_id}:{event_id}"
+        ):
+            return {}
+        task = asyncio.create_task(
+            answer_slack_message(request, agent_id, creds.bot_token, team_id, message)
+        )
+        slack_event_tasks.add(task)
+        task.add_done_callback(slack_event_tasks.discard)
+        return {}
+
+    async def answer_slack_message(
+        request: Request,
+        agent_id: str,
+        token: str,
+        team_id: str,
+        message: slack_app_events.AppMessage,
+    ) -> None:
+        assert slack_apps is not None
+        try:
+            reply = await slack_message_reply(request, agent_id, token, team_id, message)
+        except Exception:
+            _logger.exception("Couldn't file a Slack message for agent %s", agent_id)
+            reply = slack_app_events.FAILED
+        try:
+            await slack_apps.reply(token, message.channel, message.thread_ts, reply)
+        except agent_slack_app.SlackApiError:
+            _logger.warning("Couldn't answer a Slack message for agent %s", agent_id)
+
+    async def slack_message_reply(
+        request: Request,
+        agent_id: str,
+        token: str,
+        team_id: str,
+        message: slack_app_events.AppMessage,
+    ) -> str:
+        """File *message* as its sender's task; the line the bot answers with."""
+        assert slack_apps is not None
+        if not message.text:
+            return slack_app_events.EMPTY
+        factory = getattr(request.app.state, "factory", None)
+        # Slack can vouch only for an email, so only email-keyed accounts can be matched.
+        if factory is None or auth_provider is None or not auth_provider.keys_accounts_by_email:
+            return slack_app_events.NO_MATCHING
+        user_id = await slack_apps.member_email(token, message.user, team_id)
+        if user_id is None:
+            return slack_app_events.NO_ACCOUNT
+        allowed = await asyncio.to_thread(
+            slack_tags.tag_access, factory, service, user_id, agent_id, owner_name
+        )
+        if isinstance(allowed, str):
+            return slack_app_events.escape(allowed)
+        await asyncio.to_thread(activate, request, user_id, allowed)
+        thread_url = await slack_apps.permalink(token, message.channel, message.ts)
+        filed = await slack_tags.record_tag(
+            factory,
+            threads,
+            allowed,
+            user_id,
+            message.text[: slack_tags.TAG_MAX_CHARS],
+            thread_url[: slack_tags.THREAD_URL_MAX_CHARS] if thread_url else None,
+            request,
+        )
+        if filed["status"] == "refused":
+            return slack_app_events.escape(str(filed.get("message") or ""))
+        task = filed["task"]
+        url = str(request.base_url).rstrip("/") + task["path"]
+        return slack_app_events.filed_text(task["title"], url)
 
     return router
 

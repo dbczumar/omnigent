@@ -225,6 +225,17 @@ installs it, the row reads "In Slack as @<handle>". The server needs:
 
 Without the token or the cipher, the row says the server isn't set up for it.
 
+Once installed, Slack sends the app's events to
+`/v1/omni-agents/<agent id>/slack/events` on the same origin as the install
+callback, so Slack must be able to reach it. Each request is checked against
+that app's signing secret. An @-mention of the agent, or a DM to it, is filed
+as a task from the sender's own chat with the agent, the way a tag of the
+shared bot is, and the bot answers in the thread with the task's link or why
+it won't take it. The sender is matched to their Omnigent account by their
+Slack email, so this works only on multi-user servers with header auth, where
+an account is its email. Guests, bots and people from other workspaces (Slack
+Connect partners) are refused. Retries are recognized per server process.
+
 ## Authentication
 
 The Slack integration supports accounts, OIDC, and Databricks Apps deployments
