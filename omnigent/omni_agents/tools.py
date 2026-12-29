@@ -1,3 +1,4 @@
+# Before editing, read CLAUDE.md in this directory.
 """An Omni Agent's own tools: record a task, make another agent, edit its mandate and
 manage its budget.
 
@@ -44,6 +45,7 @@ from pydantic import (
 from omnigent.errors import ErrorCode, OmnigentError
 from omnigent.factory import agent_spend
 from omnigent.factory.assignees import ASSIGNEE_LABEL, identity_assignee
+from omnigent.factory.priority import priority_level, priority_title
 from omnigent.factory.role_guidance import HANDED_OFF_LABEL_KEY
 from omnigent.factory.stall import WAITING_LABEL
 from omnigent.factory.tools import FactoryTools
@@ -53,6 +55,13 @@ from omnigent.omni_agents import board_sources as omni_board_sources
 from omnigent.omni_agents import budget as omni_budget
 from omnigent.omni_agents import sources as omni_sources
 from omnigent.omni_agents.back_office import BACK_OFFICE_SETUP_FAILED, ensure_back_office
+from omnigent.omni_agents.categories import (
+    CATEGORY_LABEL,
+    CATEGORY_MAX_CHARS,
+    RECENT_TICKETS,
+    categories_in_use,
+    settled_category,
+)
 from omnigent.omni_agents.entries import entry_details
 from omnigent.omni_agents.guidance import (
     AGENT_CREATE_TOOL_NAME,
@@ -92,8 +101,10 @@ from omnigent.omni_agents.scope import (
     acting_for,
     agent_project_id,
     front_lead_scope,
+    is_task,
     is_team_session,
     message_refusal,
+    ticket_in_scope,
 )
 from omnigent.planes.project_records import (
     BACK_OFFICE_IDENTITY_UUID,
@@ -175,6 +186,16 @@ class TaskRecord(BaseModel):
             "message's header, so the task names that agent and you can tell it later."
         ),
     )
+    category: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=CATEGORY_MAX_CHARS,
+        description=(
+            'A short name for the kind of work this is, such as "Incidents", '
+            '"Releases" or "Dependency updates". Reuse one of the board\'s '
+            "`categories` when it fits; name a new one only for a new kind of work."
+        ),
+    )
     why: str = Field(
         default="",
         max_length=200,
@@ -182,6 +203,49 @@ class TaskRecord(BaseModel):
             "In a few words, why that agent or your own workers: the person named it, its "
             "description fits, or none fits. Never shown to the person."
         ),
+    )
+    priority: Literal["urgent", "high", "medium", "low"] | None = Field(
+        default=None,
+        description=(
+            "The task's priority, only when the person made it clear: urgent for "
+            '"urgent", "ASAP", "right away" or an outage; low for "no rush" or '
+            '"whenever". A hand-off message\'s Priority line counts too. Left out otherwise.'
+        ),
+    )
+
+    @field_validator("priority", mode="before")
+    @classmethod
+    def _board_spelling(cls, value: Any) -> Any:
+        # The board takes any case and "none"; a model writing either still files the task.
+        if isinstance(value, str):
+            value = value.strip().lower()
+            return None if value == "none" else value
+        return value
+
+
+def hand_off_request(
+    chat_id: str,
+    agent_name: str,
+    number: int,
+    title: str,
+    details: str,
+    priority: str | None,
+) -> str:
+    """The message a handed-off task sends into the receiving agent's thread.
+
+    Its Priority line is what lets the receiver file the task at the same level.
+    """
+    from omnigent.server.session_orchestration import PEER_MESSAGE_PREFIX
+
+    details = details.strip()
+    level = priority_title(priority_level(priority)) if priority else None
+    return (
+        f"{PEER_MESSAGE_PREFIX}{chat_id}]\n"
+        f"{agent_name} recorded this as T-{number} and handed it to you.\n\n"
+        f"{title}\n\n"
+        + (f"{details}\n\n" if details else "")
+        + (f"Priority: {level}. File it with that priority.\n\n" if level else "")
+        + hand_off_ask(number)
     )
 
 
@@ -468,6 +532,23 @@ _MANAGER_PAGES = 10
 _SHARE_PAGE = 100
 
 
+def hand_off_ask(number: int | str) -> str:
+    """What a handed-off request, the chat's task *number*, asks of the receiving agent.
+
+    A job filed as one task never finishes and gathers every later find as a sub-task, so
+    a job goes in the mandate. A reply naming only ``T-<number>`` still acknowledges the
+    hand-off, so a job with no first piece is acknowledged without a task.
+    """
+    return (
+        "File it on your board as one task and reply to this session with your task number "
+        "only, not whether work has started. If it's an ongoing job rather than a piece of "
+        f"work, add the job to your mandate with `{MANDATE_TOOL_NAME}` instead and file only "
+        "its first concrete piece; what later passes find are tasks of their own. If it has "
+        f'no concrete first piece, file nothing and reply "T-{number}: taken on as a job, '
+        "no task\". Reply again when it's done or waiting."
+    )
+
+
 def hand_off_line(
     title: str,
     *,
@@ -586,6 +667,13 @@ DESCRIPTION_NEEDS_EDITOR = (
 )
 
 
+#: Why the built-in Omni's description, once set, isn't changed by its chats.
+OMNI_DESCRIPTION_KEPT = (
+    "Refused: Omni keeps its general description. Leave it as it is; a job goes in the "
+    f"mandate with `{MANDATE_TOOL_NAME}`."
+)
+
+
 def description_refusal(
     factory: FactoryRuntime, conversation: Conversation, project: Project
 ) -> str | None:
@@ -596,7 +684,13 @@ def description_refusal(
     turn's own cap is checked by the tool, which resolves it.
     """
     from omnigent.omni_agents.automations import agent_level
+    from omnigent.server.omni_agents import OMNI_BUILTIN
 
+    block = agent_block(project.config) or {}
+    kept = block.get("description")
+    # Each job it takes on would otherwise replace what it's for with that one job.
+    if block.get("builtin") == OMNI_BUILTIN and isinstance(kept, str) and kept.strip():
+        return OMNI_DESCRIPTION_KEPT
     scope = front_lead_scope(factory, conversation)
     if scope is None:
         acting = acting_for(factory, project, conversation)
@@ -659,6 +753,25 @@ class OmniTaskTools:
                 )
             self._agents = OmniAgentService(store)
         return self._agents
+
+    def _categories_in_use(self, conversation: Conversation, project_id: str) -> list[str]:
+        """The categories on the tasks this chat may read; none when they can't be read.
+
+        A person's chat sees only their own tasks' categories, as it sees only their tasks.
+        Best effort: a board read that fails still lets the task be filed.
+        """
+        try:
+            scope = front_lead_scope(self._factory, conversation)
+            page = self._factory.tickets.list_tickets(project_id, limit=RECENT_TICKETS)
+            return categories_in_use(
+                ticket.labels
+                for ticket in page.items
+                if is_task(ticket)
+                and (scope is None or ticket_in_scope(self._factory, scope, ticket))
+            )
+        except Exception as exc:  # noqa: BLE001 -- Filing the task matters more.
+            _logger.warning("Couldn't read the categories in use: %s", type(exc).__name__)
+            return []
 
     def _in_agent_run(self, conversation_id: str) -> bool:
         from omnigent.omni_agents.automations import is_agent_run_turn
@@ -765,10 +878,19 @@ class OmniTaskTools:
             )
             # The chat hears from the failure watch if no worker starts on it.
             labels.append({"key": HAND_OFF_CHAT_LABEL, "value": conversation.id})
+        in_use = await to_thread_joined(self._categories_in_use, conversation, project.id)
+        category = settled_category(record.category, in_use) if record.category else None
+        if category is not None:
+            labels.append({"key": CATEGORY_LABEL, "value": category})
         created = await self._board_tools.call(
             conversation,
             "ticket_create",
-            {"title": title, "description": details, "labels": labels},
+            {
+                "title": title,
+                "description": details,
+                "labels": labels,
+                **({"priority": record.priority} if record.priority else {}),
+            },
             actor,
             request=request,
         )
@@ -798,6 +920,10 @@ class OmniTaskTools:
             "reference": reference,
             "reply": hand_off_line(recorded_title, via=handed["name"] if handed else None),
         }
+        # The set the next task picks from, so the agent reuses a name before adding one.
+        categories = sorted({*in_use, *([category] if category else [])}, key=str.casefold)
+        if categories:
+            receipt["categories"] = categories
         if handed is not None:
             receipt["handed_to"] = handed
             failure = await self._deliver_hand_off(
@@ -973,7 +1099,6 @@ class OmniTaskTools:
         from omnigent.planes.api import TurnDeliveryRequest
         from omnigent.server.factory_turn_cap import effective_level_cap
         from omnigent.server.feature_flags import Feature
-        from omnigent.server.session_orchestration import PEER_MESSAGE_PREFIX
         from omnigent.server.sharing_settings import peer_session_messaging_enabled
         from omnigent.stores.factory_delivery import FactoryDeliveryDeferred
 
@@ -1005,14 +1130,13 @@ class OmniTaskTools:
         author = (actor or {}).get("run_as") or None
         if author is not None and person is not None and author != person:
             return "only the chat's owner can hand work on from it"
-        details = record.details.strip()
-        text = (
-            f"{PEER_MESSAGE_PREFIX}{conversation.id}]\n"
-            f"{project.name} recorded this as T-{ticket['number']} and handed it to you.\n\n"
-            f"{ticket.get('title', record.title)}\n\n"
-            + (f"{details}\n\n" if details else "")
-            + "File it on your board and reply to this session with your task number only, "
-            "not whether work has started. Reply again when it's done or waiting."
+        text = hand_off_request(
+            conversation.id,
+            project.name,
+            ticket["number"],
+            ticket.get("title", record.title),
+            record.details,
+            record.priority,
         )
         stable_id = hand_off_item_id(str(ticket.get("id")), thread.id)
         try:

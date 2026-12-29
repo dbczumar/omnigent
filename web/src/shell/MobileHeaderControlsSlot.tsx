@@ -1,6 +1,7 @@
 import { createContext, useCallback, useContext, useMemo, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useIsMobileViewport } from "@/hooks/useIsMobileViewport";
+import { cn } from "@/lib/utils";
 
 type HeaderControlsTarget = { element: HTMLDivElement; sessionId: string | null } | null;
 
@@ -83,7 +84,13 @@ export function MobileHeaderControlsProvider({ children }: { children: ReactNode
   );
 }
 
-export function MobileHeaderControlsSlot({ sessionId }: { sessionId: string | null }) {
+export function MobileHeaderControlsSlot({
+  sessionId,
+  className,
+}: {
+  sessionId: string | null;
+  className?: string;
+}) {
   const context = useContext(MobileHeaderControlsContext);
   const setTarget = context?.setTarget;
   const registerTarget = useCallback(
@@ -95,27 +102,30 @@ export function MobileHeaderControlsSlot({ sessionId }: { sessionId: string | nu
       ref={registerTarget}
       data-session-id={sessionId}
       data-testid="mobile-header-controls-slot"
-      className="no-drag pointer-events-auto flex items-center empty:hidden max-md:gap-2"
+      className={cn(
+        "no-drag pointer-events-auto flex items-center empty:hidden max-md:gap-2",
+        className,
+      )}
     />
   );
 }
 
-export function MobileHeaderTitleSlot() {
+/** Where a page without a chat names itself, such as an agent's landing before its first message. */
+export function HeaderTitleSlot() {
   const setTarget = useContext(MobileHeaderTitleContext)?.setTarget;
   return (
     <div
       ref={setTarget}
-      data-testid="mobile-header-title-slot"
+      data-testid="header-title-slot"
       className="pointer-events-auto flex min-w-0 items-center pl-2 empty:hidden"
     />
   );
 }
 
-/** Renders a page's title in the phone header; nothing elsewhere. */
-export function MobileHeaderTitlePortal({ children }: { children: ReactNode }) {
+/** Renders a page's title in the header's title slot. */
+export function HeaderTitlePortal({ children }: { children: ReactNode }) {
   const target = useContext(MobileHeaderTitleContext)?.target ?? null;
-  const isMobile = useIsMobileViewport();
-  return isMobile && target ? createPortal(children, target) : null;
+  return target ? createPortal(children, target) : null;
 }
 
 export function MobileHeaderActionsSlot() {

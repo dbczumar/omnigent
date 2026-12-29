@@ -87,7 +87,7 @@ import {
 import {
   MobileHeaderActionsSlot,
   MobileHeaderControlsSlot,
-  MobileHeaderTitleSlot,
+  HeaderTitleSlot,
 } from "./MobileHeaderControlsSlot";
 import { MobileAgentTasksButton } from "./agentTasks/MobileAgentTasksButton";
 import { SessionMenuHeader } from "./SessionMenuHeader";
@@ -821,7 +821,7 @@ export function ChatHeader({
           />
         )}
         {hasPageTitle && pageTitle}
-        {isMobile && !conversationId && !hasPageTitle && !settingsMode && <MobileHeaderTitleSlot />}
+        {!conversationId && !hasPageTitle && !settingsMode && <HeaderTitleSlot />}
       </div>
 
       <MobileHeaderButtonGroup
@@ -880,7 +880,11 @@ export function ChatHeader({
           </Tooltip>
         )}
         {isMobile && !settingsMode && (
-          <MobileHeaderControlsSlot sessionId={conversationId ?? null} />
+          <MobileHeaderControlsSlot
+            sessionId={conversationId ?? null}
+            // The agent's bar's tighter gaps, so its name keeps the room.
+            className={agentChat ? "max-md:gap-1" : undefined}
+          />
         )}
         {/* Other users currently viewing this session (presence).
             Self-contained — reads the chat store directly, renders

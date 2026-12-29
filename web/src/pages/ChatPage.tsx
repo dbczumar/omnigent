@@ -4757,10 +4757,14 @@ function ComposerImpl(
     if (
       (!trimmed && files.length === 0 && !hasMentions && localReviewComments.length === 0) ||
       isReadOnly ||
-      sendDisabledReason !== null ||
-      hasPendingElicitation
+      sendDisabledReason !== null
     )
       return;
+    // A message sent now would sit unread behind the card, so the draft stays and Enter says why.
+    if (hasPendingElicitation) {
+      toast.info(PENDING_REQUEST_SEND_REASON);
+      return;
+    }
     // Drafting while blocked: Enter and Mod+Enter land here too, so nothing sends until unblocked.
     if (sendBlockedReason !== null) {
       toast.error(sendBlockedReason);
@@ -6126,6 +6130,10 @@ export function useWorkingSignals({
       status === "streaming" || awaitingNativePickup || hasPendingInitialMessage || launchNoteShown,
   };
 }
+
+/** Why Enter keeps a draft while the chat waits on an answer to a card above. */
+export const PENDING_REQUEST_SEND_REASON =
+  "Answer the request above first. Your message stays here and you can send it after.";
 
 /**
  * Whether the main chat's display-only "Working…" indicator should light up.

@@ -88,6 +88,29 @@ def _omni_thread(base_url: str) -> str:
     return thread_id
 
 
+def _created_agent_thread(base_url: str, name: str) -> str:
+    """A person's chat with an agent they made, titled the way the server titles a chat."""
+    agent = httpx.post(f"{base_url}/v1/omni-agents", json={"name": name}, timeout=20.0)
+    agent.raise_for_status()
+    created = agent.json()
+    thread_id = _session(base_url)
+    httpx.patch(
+        f"{base_url}/v1/sessions/{thread_id}",
+        json={
+            "project_id": created["project_id"],
+            "title": f"Greeting for {name}",
+            "labels": {"omni_agent_thread": created["id"]},
+        },
+        timeout=20.0,
+    ).raise_for_status()
+    httpx.put(
+        f"{base_url}/v1/omni-agents/{created['id']}/thread",
+        json={"conversation_id": thread_id},
+        timeout=20.0,
+    ).raise_for_status()
+    return thread_id
+
+
 def _menu_items(page: Page) -> list[str]:
     page.get_by_test_id("header-conversation-actions").click()
     menu = page.get_by_role("menu")
@@ -183,3 +206,16 @@ def test_phone_plain_session_menu_keeps_its_entries(page: Page, agent_server: st
         assert name in items, items
     assert any(item.startswith("Agents") for item in items), items
     _shot(page, "plain-session-menu-phone.png")
+
+
+@_PHONE
+@pytest.mark.timeout(300)
+def test_phone_menu_in_a_made_agents_chat_names_the_agent(page: Page, agent_server: str) -> None:
+    page.goto(f"{agent_server}/c/{_created_agent_thread(agent_server, 'Alert watcher')}")
+    _show_chat_on_phone(page)
+
+    items = _menu_items(page)
+    header = page.get_by_role("menu").locator("[data-slot=dropdown-menu-label]").first
+    expect(header).to_have_text("Alert watcher")
+    assert "Rename" not in items, items
+    _shot(page, "made-agent-chat-menu-phone.png")

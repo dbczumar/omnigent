@@ -1162,6 +1162,10 @@ class ClaudeTranscriptItem:
 
     transcript_path: str | None = field(default=None, compare=False)
     transcript_offset: int | None = field(default=None, compare=False)
+    # When Claude wrote the record, from its own ``timestamp``; ``None`` when absent.
+    recorded_at: float | None = field(default=None, compare=False)
+    # For a parent prompt, whether the forwarder saw its turn still open when posting it.
+    turn_open: bool | None = field(default=None, compare=False)
 
 
 @dataclass(frozen=True)
@@ -6358,9 +6362,13 @@ def read_transcript_items_from_offset(
             pending_settled_at=pending_settled_at,
             include_sidechains=include_sidechains,
         )
+        recorded_at = _transcript_timestamp(entry.get("timestamp"))
         parsed = [
             replace(
-                item, transcript_path=str(transcript_path), transcript_offset=record.byte_offset
+                item,
+                transcript_path=str(transcript_path),
+                transcript_offset=record.byte_offset,
+                recorded_at=recorded_at,
             )
             for item in parsed
         ]
