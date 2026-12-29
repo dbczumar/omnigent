@@ -1253,6 +1253,9 @@ def update_ticket(
     removed = {key.strip() for key in remove_labels}
     if removed & {label["key"] for label in added}:
         raise _invalid("A label key can't be both added and removed")
+    from omnigent.omni_agents import task_projects
+
+    linking = task_projects.check_label_edit(factory, caller.project.id, ticket_key, added)
     related = _related(ticket_key, related_ids) if related_ids is not None else None
     new_priority = _priority(priority) if priority is not None else None
     linked = _outputs(caller, outputs)
@@ -1288,6 +1291,8 @@ def update_ticket(
     )
 
     def edit(project: Project | None, ticket: Ticket, latest: TicketEvent | None) -> TicketChange:
+        # A task realized through a project stays linked to it.
+        task_projects.check_label_change(ticket.labels, added, removed, checked=linking)
         stages = _stages(project) if project is not None else None
         previous = stages.get(ticket.stage_id) if stages is not None else None
         target = _stage(stages, stage_id) if stages is not None and stage_id is not None else None

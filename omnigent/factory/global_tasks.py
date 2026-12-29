@@ -243,6 +243,21 @@ def _agent_entry(project: Project, level: int, block: dict[str, Any]) -> dict[st
     }
 
 
+def _task_project(ticket: Ticket, visible: dict[str, Project]) -> dict[str, str] | None:
+    """The project a task is realized through, when the viewer can open it.
+
+    The task's label names it and the project's config names the task back, so a
+    label pointed elsewhere links nowhere.
+    """
+    from omnigent.omni_agents.task_projects import linked_task, task_project_id
+
+    project_id = task_project_id(ticket)
+    project = visible.get(project_id) if project_id else None
+    if project is None or linked_task(project) != (ticket.project_id, ticket.id):
+        return None
+    return {"id": project.id, "name": project.name}
+
+
 #: The agent chat's task filters, for one agent's board.
 AgentTaskFilter = Literal["mine", "projects", "all"]
 
@@ -351,6 +366,7 @@ def list_tasks(
         factory, projects, tickets, families, settings, asks
     )
     levels = {project.id: level for project, level in visible}
+    visible_by_id = {project.id: project for project, _level in visible}
     built: dict[tuple[str, str], dict[str, Any]] = {}
     from omnigent.omni_agents.budget import limit_of, paused_reason, read_budget
 
@@ -376,6 +392,7 @@ def list_tasks(
             roles.get(ticket.project_id),
         )
         row["via"] = via.get(ticket.project_id)
+        row["task_project"] = _task_project(ticket, visible_by_id)
         _with_progress(
             row,
             progress.get((ticket.project_id, ticket.id)),

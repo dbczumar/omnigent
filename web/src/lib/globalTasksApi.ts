@@ -46,6 +46,8 @@ export interface GlobalTask {
   paused?: "budget" | null;
   /** On a creator's board, the name of the agent it made that is doing this task. */
   via?: string | null;
+  /** The project this task is realized through, when the viewer can open it. */
+  task_project?: { id: string; name: string } | null;
   /** Its milestones' count and the state they give it; null for a task without any. */
   progress?: TaskProgress | null;
   /** The milestone whose question is waiting on the viewer, when one is. */
