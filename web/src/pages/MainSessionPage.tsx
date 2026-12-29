@@ -237,7 +237,7 @@ export function MainSessionPage() {
   }
   return (
     <PageScroll maxWidthClassName="max-w-5xl">
-      <div className="w-full px-4 py-8">{content}</div>
+      <div className="w-full px-4 py-8 max-md:pt-2">{content}</div>
     </PageScroll>
   );
 }
