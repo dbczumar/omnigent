@@ -410,24 +410,14 @@ describe("GlobalTasksPage", () => {
     }
   });
 
-  it("adds a tooltip to an agent name only when it is too long for its column", async () => {
-    const fits = "Growth Marketing Manager"; // 24 characters
-    const long = "Growth Marketing Managers"; // 25
+  it("shows an agent's full name in a tooltip, for one too long for its column", async () => {
+    const long = "Growth Marketing Manager for Launches";
     renderPage({
-      list: {
-        ...listing,
-        data: [
-          task({ id: "t-fits", agent: fits, agent_id: "a-1" }),
-          task({ id: "t-long", number: 2, agent: long, agent_id: "a-2" }),
-        ],
-      },
+      list: { ...listing, data: [task({ id: "t-long", agent: long, agent_id: "a-1" })] },
     });
-    const fitting = await screen.findByTestId("task-row-agent-t-fits");
-    expect(within(fitting).getByText(fits)).not.toHaveAttribute("title");
-    expect(within(screen.getByTestId("task-row-agent-t-long")).getByText(long)).toHaveAttribute(
-      "title",
-      long,
-    );
+    const agent = await screen.findByTestId("task-row-agent-t-long");
+    expect(within(agent).getByText(long)).toHaveClass("truncate");
+    expect(within(agent).getByText(long)).toHaveAttribute("title", long);
   });
 
   it("shows the target date on desktop, else when the task last moved, muted", async () => {
@@ -445,12 +435,12 @@ describe("GlobalTasksPage", () => {
       },
     });
     const dated = await screen.findByTestId("task-row-date-t-dated");
-    expect(dated).toHaveTextContent(short(new Date("2099-12-31T00:00:00")));
+    expect(dated.textContent).toBe(short(new Date("2099-12-31T00:00:00")));
     const undated = screen.getByTestId("task-row-date-t-undated");
-    expect(undated).toHaveTextContent(short(new Date(updated_at * 1000)));
+    expect(undated.textContent).toBe(short(new Date(updated_at * 1000)));
     expect(undated).toHaveClass("text-muted-foreground");
     const late = screen.getByTestId("task-row-date-t-late");
-    expect(late).toHaveTextContent(short(new Date("2020-01-02T00:00:00")));
+    expect(late.textContent).toBe(short(new Date("2020-01-02T00:00:00")));
     expect(late).toHaveClass("text-red-700");
   });
 

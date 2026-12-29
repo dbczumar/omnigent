@@ -89,9 +89,6 @@ function doneHeading(days: number): string {
 /** Phone controls are full 44px tap targets; desktop keeps its compact toolbar. */
 const PHONE_TAP_HEIGHT = "max-md:h-11";
 
-/** The desktop agent column fits names up to about this long; longer ones get a tooltip. */
-const AGENT_COLUMN_CHARS = 24;
-
 function formatUpdated(updatedAt: number): string | null {
   // updated_at is in seconds.
   const parsed = new Date(updatedAt * 1000);
@@ -672,21 +669,19 @@ function TaskRow({
             </span>
           </span>
         )}
+        {/* Fits names of about 24 characters; the tooltip covers longer ones. */}
         <span
           className="flex w-52 items-center gap-1.5 text-xs"
           data-testid={`task-row-agent-${task.id}`}
         >
           {task.agent_id && <AgentMark builtin={task.agent_builtin} />}
-          <span
-            className="truncate"
-            title={task.agent && task.agent.length > AGENT_COLUMN_CHARS ? task.agent : undefined}
-          >
+          <span className="truncate" title={task.agent ?? undefined}>
             {task.agent ?? ""}
           </span>
         </span>
         <span
           className={cn(
-            "w-14 text-right text-xs",
+            "w-14 whitespace-nowrap text-right text-xs",
             overdue ? "font-medium text-red-700 dark:text-red-300" : "text-muted-foreground",
           )}
           data-testid={`task-row-date-${task.id}`}
