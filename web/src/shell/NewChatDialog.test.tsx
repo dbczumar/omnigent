@@ -16579,10 +16579,30 @@ describe("NewChatLandingScreen agent landing", () => {
     fireEvent.click(cards[0]);
     const { body } = await readCreateBody();
     expect(body.labels).toMatchObject({ omni_agent_thread: "omni_proj" });
+    expect(body.terminal_launch_args).toEqual(["--permission-mode", "auto"]);
+    expect(body).not.toHaveProperty("automatic_approval");
     await waitFor(() => expect(setPendingInitialPromptMock).toHaveBeenCalled());
     expect(JSON.stringify(setPendingInitialPromptMock.mock.calls[0]![1])).toContain(
       "Set this up as an automation, then run it once now.",
     );
+  });
+
+  it("starts in Auto even when Manual was picked for another chat", async () => {
+    localStorage.setItem(
+      "omnigent:last-mode-by-harness",
+      JSON.stringify({ "claude-native": { mode: "default", modeChosen: "1" } }),
+    );
+    renderLanding({}, "/?project=Omni");
+    const cards = await screen.findAllByTestId("agent-starter");
+    await waitFor(() => expect(cards[0]).toBeEnabled());
+    fireEvent.click(cards[0]);
+    const { body } = await readCreateBody();
+    expect(body.terminal_launch_args).toEqual(["--permission-mode", "auto"]);
+    // The agent chat's own Auto doesn't replace the Manual other chats start in.
+    await waitFor(() => expect(setPendingInitialPromptMock).toHaveBeenCalled());
+    expect(
+      JSON.parse(localStorage.getItem("omnigent:last-mode-by-harness") ?? "{}")["claude-native"],
+    ).toMatchObject({ mode: "default", modeChosen: "1" });
   });
 
   it("shows the agent's Tasks beside the greeting before its thread exists", async () => {

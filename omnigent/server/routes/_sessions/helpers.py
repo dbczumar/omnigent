@@ -440,6 +440,7 @@ from omnigent.stores.conversation_store import (
 from omnigent.stores.file_store import FileStore
 from omnigent.stores.host_store import Host, HostStore
 from omnigent.stores.permission_store import PermissionStore
+from omnigent.terminals.program_status import plain_blocked_reason
 from omnigent.tools.builtins.session_message import LAUNCH_FAILED_MESSAGE_PREFIX
 from omnigent.util.cost_plan import (
     COST_CONTROL_LABEL_NAMESPACE,
@@ -1827,7 +1828,7 @@ def _set_blocked_on(session_id: str, blocked_on: str | None) -> None:
     :param session_id: Session/conversation identifier, e.g. ``"conv_abc123"``.
     :param blocked_on: The edge's reason, e.g. ``"permission prompt"``, or ``None``.
     """
-    reason = blocked_on[:_BLOCKED_ON_LIST_MAX_CHARS] if blocked_on else ""
+    reason = plain_blocked_reason(blocked_on)[:_BLOCKED_ON_LIST_MAX_CHARS] if blocked_on else ""
     _session_blocked_on_cache[session_id] = reason
     session_live_state.persist_blocked_on(session_id, reason or None)
 
@@ -1844,7 +1845,7 @@ def _blocked_on_for(conversation_id: str, db_value: str | None) -> str | None:
     cached = _session_blocked_on_cache.get(conversation_id)
     if cached is not None:
         return cached or None
-    return db_value or None
+    return plain_blocked_reason(db_value) if db_value else None
 
 
 async def _collect_descendant_conversation_ids(
@@ -6418,6 +6419,8 @@ def _publish_status(
         _session_response_opener_cache.pop(session_id, None)
         _session_forwarded_input_ids.pop(session_id, None)
         return
+    if blocked_on:
+        blocked_on = plain_blocked_reason(blocked_on)
     previous_status = _session_status_cache.get(session_id)
     _session_status_cache[session_id] = status
     if status in ("running", "waiting"):
@@ -14211,6 +14214,15 @@ def _mcp_ok_response(rpc_id: int | str | None, result: dict[str, Any]) -> Respon
     """
     body = json.dumps({"jsonrpc": "2.0", "id": rpc_id, "result": result})
     return Response(content=body, media_type="application/json")
+
+
+#: What the harness reads after the person rejects a tool call's approval card. It names
+#: the person's decision, so the agent doesn't take it for a settings or hook block and
+#: ask for the same call again.
+USER_DECLINED_TOOL_CALL_MESSAGE = (
+    "The user declined this tool call. It's their decision, not a setting or a hook: "
+    "say you won't do it and move on, without retrying it or offering it again."
+)
 
 
 def _mcp_error_response(

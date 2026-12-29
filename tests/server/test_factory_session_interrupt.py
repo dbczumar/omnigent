@@ -33,6 +33,7 @@ from omnigent.runtime.harnesses.process_manager import HarnessProcessManager
 from omnigent.server.auth import LEVEL_READ, SharingMode
 from omnigent.server.permissions import project_session_access_scope
 from omnigent.server.routes._sessions.common import _interrupt_fenced_sessions
+from omnigent.server.routes._sessions.helpers import USER_DECLINED_TOOL_CALL_MESSAGE
 from omnigent.server.schemas import SessionEventInput
 from omnigent.server.sharing_settings import write_sharing_mode_override
 from omnigent.session_host import SessionRoutingTransport, set_session_host
@@ -569,7 +570,7 @@ async def test_lead_interrupt_matches_a_persons_stop(
                                     assert "running on another server" in result.get("error", "")
                                 else:
                                     assert result.get("error") in (
-                                        "Tool call denied by user",
+                                        USER_DECLINED_TOOL_CALL_MESSAGE,
                                         "Elicitation not found or already resolved",
                                     )
                                 assert not turn.done()

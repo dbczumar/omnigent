@@ -398,6 +398,7 @@ import {
   SMART_ROUTING_APPROVAL_OPTIONS,
   SMART_ROUTING_MANUAL,
   type SmartRoutingApproval,
+  automaticReviewPermissionMode,
 } from "@/lib/nativeHarnessModes";
 import { profileHarnessId } from "@/lib/harnessAliases";
 import { CODEX_NATIVE_COLLABORATION_MODE_LABEL_KEY } from "@/lib/codexPlanMode";
@@ -5638,6 +5639,11 @@ function NewChatLandingContent({
     projectEffortLadder.some((option) => option.value === projectDefaultEffort)
       ? projectDefaultEffort
       : null;
+  // A chat with an Omni Agent starts in the harness's automatic reviewer, not the
+  // last pick or the harness default; a pick made during this visit still wins.
+  const omniAgentAutoMode = resolvedProject?.omni_agent_id
+    ? automaticReviewPermissionMode(selectedNativeHarness)
+    : null;
   // Seed the harness's knobs from the user's last picks when the selected
   // harness changes (including the first mount), so a returning user starts a
   // new session on the options they used last for that harness instead of the
@@ -5661,8 +5667,14 @@ function NewChatLandingContent({
     // harness's mode in place — e.g. codex's "full-access" carried onto
     // OpenCode — and flow into the launch args unchanged. A stale value not in
     // the current list resolves to the default for the same reason.
+    const seededOptions = omniAgentAutoMode !== null ? editedOptions : stored;
+    const seededMode = seededOptions.mode;
     const resolve = (modes: readonly { value: string }[], dflt: string) =>
-      stored.mode != null && modes.some((m) => m.value === stored.mode) ? stored.mode : dflt;
+      seededMode != null && modes.some((m) => m.value === seededMode)
+        ? seededMode
+        : omniAgentAutoMode !== null && modes.some((m) => m.value === omniAgentAutoMode)
+          ? omniAgentAutoMode
+          : dflt;
     // A remembered "route every turn" outranks a remembered concrete model: the
     // two are mutually exclusive, and sending both makes the server treat the
     // session as model-pinned and never route. Read from storage (not state) so
@@ -5716,10 +5728,10 @@ function NewChatLandingContent({
         resolve(CLAUDE_NATIVE_PERMISSION_MODES, CLAUDE_NATIVE_DEFAULT_PERMISSION_MODE),
       );
       setPermissionModeChosen(
-        stored.mode != null &&
-          CLAUDE_NATIVE_PERMISSION_MODES.some((m) => m.value === stored.mode) &&
-          (stored.mode !== CLAUDE_NATIVE_DEFAULT_PERMISSION_MODE ||
-            stored[PERMISSION_MODE_CHOSEN_KEY] === "1"),
+        seededMode != null &&
+          CLAUDE_NATIVE_PERMISSION_MODES.some((m) => m.value === seededMode) &&
+          (seededMode !== CLAUDE_NATIVE_DEFAULT_PERMISSION_MODE ||
+            seededOptions[PERMISSION_MODE_CHOSEN_KEY] === "1"),
       );
       // The model + effort picker remembers its own last pick (same per-harness
       // snapshot the mode knob uses), validated against the current vocab. With
@@ -5744,7 +5756,7 @@ function NewChatLandingContent({
     } else if (supportsApprovalMode) {
       setBypassSandbox(
         selectedNativeHarness === "codex-native" &&
-          stored.mode === CODEX_NATIVE_BYPASS_APPROVAL_VALUE,
+          seededMode === CODEX_NATIVE_BYPASS_APPROVAL_VALUE,
       );
       setApprovalMode(resolve(CODEX_NATIVE_APPROVAL_MODES, CODEX_NATIVE_DEFAULT_APPROVAL_MODE));
       // A remembered routing "on" outranks a remembered concrete model, and
@@ -5806,6 +5818,7 @@ function NewChatLandingContent({
     projectDefaultModel,
     projectDefaultEffort,
     readRememberedHarnessOptions,
+    omniAgentAutoMode,
   ]);
   useEffect(() => {
     if (!sandboxDefaultModelsEnabled || !previewHarness) return;
@@ -7957,7 +7970,21 @@ function NewChatLandingContent({
           costControlMode,
         });
         if (launchedOptions !== null) {
-          writeHarnessOption(permissionHarness, launchedOptions);
+          // An agent chat's own Auto start isn't a pick, so it mustn't become the mode other
+          // chats start in. A mode picked during this visit is remembered as usual.
+          const modePickedThisVisit =
+            pickerEdits?.agentId === effectiveAgentId &&
+            pickerEdits.harness === permissionHarness &&
+            pickerEdits.options.mode != null;
+          const remembered =
+            omniAgentAutoMode !== null && !modePickedThisVisit
+              ? Object.fromEntries(
+                  Object.entries(launchedOptions).filter(
+                    ([key]) => key !== "mode" && key !== PERMISSION_MODE_CHOSEN_KEY,
+                  ),
+                )
+              : launchedOptions;
+          writeHarnessOption(permissionHarness, remembered);
         }
       }
       const launchProjectId = createProjectId;
