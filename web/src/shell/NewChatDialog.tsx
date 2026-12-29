@@ -548,6 +548,10 @@ const SKILL_PILL_AGENTS = new Set(["polly", "debby"]);
 // launched with, so a saved Manual alone doesn't show that anyone chose it.
 const PERMISSION_MODE_CHOSEN_KEY = "modeChosen";
 
+// Until the person picks a mode, a Claude Code chat shows and starts in Auto. Sent as a flag
+// so the chip holds on any host, whatever that host's own Claude Code settings default to.
+const CLAUDE_NATIVE_UNCHOSEN_PERMISSION_MODE = "auto";
+
 function createdHarnessOptions({
   harness,
   supportsPermissionMode,
@@ -3441,14 +3445,13 @@ function NewChatLandingContent({
     useState<SmartRoutingApproval>(readSmartRoutingApproval);
   // Claude Code permission mode, selected from the composer permissions menu.
   const [permissionMode, setPermissionMode] = useState<string>(
-    () => restoredDraft?.permissionMode ?? CLAUDE_NATIVE_DEFAULT_PERMISSION_MODE,
+    () => restoredDraft?.permissionMode ?? CLAUDE_NATIVE_UNCHOSEN_PERMISSION_MODE,
   );
   // Whether the person chose that mode, now or in a remembered pick. A chosen Manual is
   // sent as a flag: left off, Claude Code would start in its own configured default.
+  // A draft keeps the mode its composer showed.
   const [permissionModeChosen, setPermissionModeChosen] = useState<boolean>(
-    () =>
-      restoredDraft?.permissionMode != null &&
-      restoredDraft.permissionMode !== CLAUDE_NATIVE_DEFAULT_PERMISSION_MODE,
+    () => restoredDraft?.permissionMode != null,
   );
   // Codex approval preset, selected from the composer permissions menu.
   const [approvalMode, setApprovalMode] = useState<string>(
@@ -5712,15 +5715,19 @@ function NewChatLandingContent({
       );
     }
     if (supportsPermissionMode) {
-      setPermissionMode(
-        resolve(CLAUDE_NATIVE_PERMISSION_MODES, CLAUDE_NATIVE_DEFAULT_PERMISSION_MODE),
-      );
-      setPermissionModeChosen(
+      const modeChosen =
         stored.mode != null &&
-          CLAUDE_NATIVE_PERMISSION_MODES.some((m) => m.value === stored.mode) &&
-          (stored.mode !== CLAUDE_NATIVE_DEFAULT_PERMISSION_MODE ||
-            stored[PERMISSION_MODE_CHOSEN_KEY] === "1"),
+        CLAUDE_NATIVE_PERMISSION_MODES.some((m) => m.value === stored.mode) &&
+        (stored.mode !== CLAUDE_NATIVE_DEFAULT_PERMISSION_MODE ||
+          stored[PERMISSION_MODE_CHOSEN_KEY] === "1");
+      // A Manual that was only launched with, never picked, isn't shown: the chip names the
+      // mode the create sends.
+      setPermissionMode(
+        modeChosen
+          ? resolve(CLAUDE_NATIVE_PERMISSION_MODES, CLAUDE_NATIVE_DEFAULT_PERMISSION_MODE)
+          : CLAUDE_NATIVE_UNCHOSEN_PERMISSION_MODE,
       );
+      setPermissionModeChosen(modeChosen);
       // The model + effort picker remembers its own last pick (same per-harness
       // snapshot the mode knob uses), validated against the current vocab. With
       // nothing stored (or a retired id) it resolves to "" — unselected, so the

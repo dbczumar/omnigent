@@ -11756,7 +11756,7 @@ describe("NewChatLandingScreen agent picker + Edit settings", () => {
     fireEvent.pointerMove(screen.getByRole("menuitemradio", { name: "Plan" }));
     closeMenu();
     expect(screen.getByTestId("new-chat-landing-permission-chip")).toHaveAccessibleName(
-      "Permission mode: Manual",
+      "Permission mode: Auto",
     );
   });
 
@@ -13813,7 +13813,7 @@ describe("NewChatLandingScreen Smart Routing harness row", () => {
         JSON.stringify({ "smart-routing": { approval: "manual" } }),
       );
       await renderReady();
-      expect(permissionChip()).toHaveAccessibleName("Permission mode: Manual");
+      expect(permissionChip()).toHaveAccessibleName("Permission mode: Auto");
       openPermissions();
       expect(screen.queryByTestId("new-chat-landing-permission-option-manual")).toBeNull();
       closeMenu();
@@ -13874,9 +13874,9 @@ describe("claude-code default permission mode (payload anchor for Auto)", () => 
     expect(input).not.toHaveAttribute("aria-keyshortcuts");
   });
 
-  it("omits terminal_launch_args when the permission mode is left on Default", async () => {
-    // The behavior Auto matches: Default = inherit the machine's own config, so
-    // the create call carries no permission flag at all.
+  it("starts in Auto, sent as a flag, when nobody picked a mode", async () => {
+    // Left to the host, Claude Code would start in that machine's own default, which
+    // the chip can't know; the chip's Auto is sent so the two agree.
     authenticatedFetchMock.mockResolvedValue({
       ok: true,
       json: async () => ({ id: "conv_claude" }),
@@ -13886,10 +13886,12 @@ describe("claude-code default permission mode (payload anchor for Auto)", () => 
       expect(screen.getByTestId("new-chat-landing-workspace-chip").textContent).toContain("repo"),
     );
     selectAgent("a1");
+    expect(screen.getByTestId("new-chat-landing-permission-chip")).toHaveAccessibleName(
+      "Permission mode: Auto",
+    );
     const { raw } = await submitAndReadBody();
     expect(JSON.parse(raw).agent_id).toBe("a1");
-    expect(JSON.parse(raw).terminal_launch_args).toBeUndefined();
-    expect(raw).not.toContain("permission");
+    expect(JSON.parse(raw).terminal_launch_args).toEqual(["--permission-mode", "auto"]);
   });
 });
 // ---------------------------------------------------------------------------

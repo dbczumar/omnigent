@@ -3123,9 +3123,9 @@ describe("NewChatLandingScreen create flow", () => {
     ).toBe("bypassPermissions");
   });
 
-  it("posts --permission-mode default only when Manual was picked, now or remembered", async () => {
-    // Without the flag Claude Code starts in its own configured default, which may be Auto.
-    // Every create saves the mode it launched with, so a saved Manual alone isn't a pick.
+  it("posts the chip's mode: Auto until Manual is picked, then Manual", async () => {
+    // Without the flag Claude Code starts in its own configured default, which the chip
+    // can't know, so the chip's mode is always sent.
     setAgents([agent({ id: "ag_native", name: "claude-native-ui", display_name: "Claude Code" })]);
     const created = { ok: true, json: async () => ({ id: "conv_native" }) };
     vi.mocked(authenticatedFetch).mockResolvedValue(created as unknown as Response);
@@ -3143,8 +3143,8 @@ describe("NewChatLandingScreen create flow", () => {
       return body.terminal_launch_args;
     };
 
-    expect(await createLaunchArgs(1)).toBeUndefined();
-    expect(await createLaunchArgs(2)).toBeUndefined();
+    expect(await createLaunchArgs(1)).toEqual(["--permission-mode", "auto"]);
+    expect(await createLaunchArgs(2)).toEqual(["--permission-mode", "auto"]);
     expect(await createLaunchArgs(3, "default")).toEqual(["--permission-mode", "default"]);
     expect(await createLaunchArgs(4)).toEqual(["--permission-mode", "default"]);
   });
@@ -3287,9 +3287,9 @@ describe("NewChatLandingScreen create flow", () => {
 
     renderLanding();
     await waitForWorkspaceSeed();
-    // Claude's hand menu stays on Manual and never offers Codex approval presets.
+    // Claude's hand menu stays on its own untouched Auto and never offers Codex presets.
     expect(screen.getByTestId("new-chat-landing-permission-chip")).toHaveAccessibleName(
-      "Permission mode: Manual",
+      "Permission mode: Auto",
     );
     fireEvent.pointerDown(screen.getByTestId("new-chat-landing-permission-chip"), { button: 0 });
     expect(screen.getByTestId("new-chat-landing-permission-option-default")).toHaveTextContent(
@@ -3379,7 +3379,7 @@ describe("NewChatLandingScreen create flow", () => {
     expect(localStorage.getItem("omnigent:recent-harnesses")).toBeNull();
   });
 
-  it("omits terminal_launch_args when permission mode is left at default for claude-native", async () => {
+  it("posts Auto when the permission mode is left untouched for claude-native", async () => {
     setAgents([agent({ id: "ag_native", name: "claude-native-ui", display_name: "Claude Code" })]);
     vi.mocked(authenticatedFetch).mockResolvedValueOnce({
       ok: true,
@@ -3397,12 +3397,9 @@ describe("NewChatLandingScreen create flow", () => {
     await waitFor(() => expect(authenticatedFetch).toHaveBeenCalledTimes(1));
     const [, init] = vi.mocked(authenticatedFetch).mock.calls[0] as [string, RequestInit];
     const body = JSON.parse(init.body as string);
-    // Anchor on the wrapper label so the absence check below isn't vacuous
-    // against a malformed body.
     expect(body.labels?.["omnigent.wrapper"]).toBe("claude-code-native-ui");
-    // "Default" → no flag persisted (undefined is dropped by JSON.stringify),
-    // so the runner launches claude with its own default.
-    expect(body.terminal_launch_args).toBeUndefined();
+    // The untouched chip's Auto is sent, so the host's own configured default can't apply.
+    expect(body.terminal_launch_args).toEqual(["--permission-mode", "auto"]);
   });
 
   it("posts --dangerously-skip-permissions when the bypass is picked for antigravity-native", async () => {
