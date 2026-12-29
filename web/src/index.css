@@ -568,9 +568,10 @@
   @apply mobile-touch-target;
 }
 
-/* Every control in a ticket's detail is a tap target on a phone. Pills and links inside
-   text (comments, descriptions) stay inline, so lines of prose keep their height. */
-.factory-ticket-touch
+/* Every control in a ticket's detail or an agent's settings is a tap target on a phone.
+   Pills and links inside text (comments, descriptions) stay inline, so lines of prose keep
+   their height. */
+:is(.factory-ticket-touch, .agent-settings-touch)
   :is(button, a[href], input:not([type="hidden"]), select, [role="button"], [role="combobox"]):not(
     :is(p, blockquote, h1, h2, h3, h4, h5, h6, [data-streamdown]) *,
     [data-streamdown]
@@ -735,6 +736,11 @@
       --composer-compact-start: var(--composer-permission-compact-start, 56px);
     }
 
+    /* Only the collapsed layout below places the hint; anywhere else the input shows its own. */
+    > [data-composer-input-area] > [data-composer-collapsed-hint] {
+      display: none;
+    }
+
     &[data-composer-hint-placeholder] > [data-composer-input-area] > textarea::placeholder,
     &[data-composer-hint-placeholder] > [data-composer-input-area] .cm-placeholder {
       color: transparent;
@@ -768,13 +774,32 @@
         pointer-events: auto;
       }
 
-      > [data-composer-input-area] > :not([data-composer-engine]) {
+      > [data-composer-input-area] > :not([data-composer-engine], [data-composer-collapsed-hint]) {
         visibility: hidden;
       }
 
       > [data-composer-input-area] > textarea::placeholder,
       > [data-composer-input-area] .cm-placeholder {
         color: var(--muted-foreground);
+      }
+
+      /* The hint is drawn here instead, so a long one ends in an ellipsis beside the
+         mode chip rather than mid-letter (a textarea's placeholder can't). */
+      &:has([data-composer-collapsed-hint]) > [data-composer-input-area] > textarea::placeholder,
+      &:has([data-composer-collapsed-hint]) > [data-composer-input-area] .cm-placeholder {
+        color: transparent;
+      }
+
+      > [data-composer-input-area] > [data-composer-collapsed-hint] {
+        display: block;
+        position: absolute;
+        inset-inline: var(--composer-compact-start) var(--composer-compact-end);
+        top: calc((60px - 1lh) / 2);
+        overflow: hidden;
+        white-space: nowrap;
+        text-overflow: ellipsis;
+        color: var(--muted-foreground);
+        pointer-events: none;
       }
 
       [data-composer-action-group="left"] {

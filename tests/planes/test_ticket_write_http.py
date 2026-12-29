@@ -620,10 +620,12 @@ async def test_live_gate_preserves_local_actions(plane: Any, mode: str) -> None:
                     and mode != "local"
                     and (not active or mode == "missing")
                 ):
+                    # Each Factory tool call reads its session's project once more, for the
+                    # Omni Agent person-scope check.
                     assert tuple(
                         sum(f"FROM {table}" in sql for sql in statements)
                         for table in ("projects", "conversations")
-                    ) == ((4, 5) if active else (8, 5))
+                    ) == ((5, 5) if active else (9, 5))
             for attribution, expected in (("source_owner", OWNER), ("caller", MEMBER)):
                 follow_up = await tool(
                     "ticket_create",
@@ -664,7 +666,8 @@ async def test_live_gate_preserves_local_actions(plane: Any, mode: str) -> None:
     assert len(factory.tickets.list_tickets(plane.project.id).items) == 12
     # Local (gate off) and remote (gate on) update receipts carry the same open ask.
     assert all(
-        set(receipt) == {"id", "number", "title", "stage_id", "labels", "last_position", "ask"}
+        set(receipt)
+        == {"id", "number", "title", "stage_id", "labels", "priority", "last_position", "ask"}
         and receipt["ask"] is not None
         for receipt in ask_receipts
     )
@@ -750,7 +753,8 @@ async def test_stale_forwarded_cap_off_preserves_update(
                 )
     assert not result["isError"], result
     assert len(attempts) == int(mode != "local")
-    assert sum("FROM projects" in sql for sql in statements) == (3 if mode == "remote" else 2)
+    # One of these is the Omni Agent person-scope check's read of the session's project.
+    assert sum("FROM projects" in sql for sql in statements) == (4 if mode == "remote" else 3)
     [saved] = factory.tickets.list_tickets(plane.project.id).items
     assert saved.id == ticket_id and saved.title == "Updated"
     events = factory.tickets.list_events(plane.project.id, ticket_id).items

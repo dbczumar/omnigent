@@ -549,6 +549,101 @@ async def test_a_hand_off_that_never_starts_is_flagged_to_the_chat_and_cleared_o
 
 
 @pytest.mark.asyncio
+async def test_a_hand_off_whose_agent_failed_names_the_cause_at_once_and_clears_on_a_start(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client = client_for("factory")
+    factory = client._transport.app.state.factory
+    project_id = _agent_project(db_uri)
+    activated = await client.post(f"/v1/omni-agents/{project_id}/activate", headers=HEADERS)
+    assert activated.status_code == 200, activated.text
+    conversations = SqlAlchemyConversationStore(db_uri)
+    chat = conversations.create_conversation(
+        title="Omni", agent_id=IDENTITY_AGENT_ID, project_id=project_id
+    )
+    tickets = SqlAlchemyProjectTicketStore(db_uri)
+    failed = {
+        LATEST_ACTIVITY_ERROR_LABEL_KEY: "error",
+        "omnigent.last_task_error_code": "native_turn_error",
+        "omnigent.last_task_error_message": 'API Error: 403 Budget "shared" has reached its limit',
+    }
+
+    def hand_off(title: str) -> tuple[Any, Any]:
+        thread = conversations.create_conversation(title="Builder", agent_id=IDENTITY_AGENT_ID)
+        ticket = tickets.create_ticket(
+            project_id,
+            title=title,
+            description="",
+            actor=EventActor(user_id=ALICE),
+            stage_id=_first_stage(db_uri, project_id),
+            labels=[
+                {"key": HANDED_OFF_LABEL, "value": "Builder"},
+                {"key": HAND_OFF_THREAD_LABEL, "value": thread.id},
+                {"key": HAND_OFF_CHAT_LABEL, "value": chat.id},
+            ],
+        )
+        _say(conversations, thread.id, "user", stable_id=hand_off_item_id(ticket.id, thread.id))
+        return ticket, thread
+
+    def stuck(ticket: Any) -> list[str]:
+        stored = tickets.get_ticket(project_id, ticket.id)
+        assert stored is not None
+        return [label["value"] for label in stored.labels if label["key"] == STUCK_LABEL]
+
+    first, first_thread = hand_off("Draft the release notes")
+    conversations.set_labels(first_thread.id, failed)
+    clock = [float(first.created_at + HAND_OFF_RETRY_SECONDS)]
+    delivery = _RecordingDelivery()
+    resumed: list[str] = []
+
+    async def resume_inputs(session_id: str) -> None:
+        resumed.append(session_id)
+
+    watch = FailureWatch(
+        factory, conversations, delivery, resume_inputs=resume_inputs, clock=lambda: clock[0]
+    )
+    # Builder's chat failed on its budget: flagged with the cause at once, not sent again.
+    await watch.check_once()
+    await watch.check_once()
+    assert stuck(first) == ["Builder couldn't start it: model error (budget)"]
+    assert resumed == []
+    assert [target for target, _ in delivery.sent] == [chat.id]
+    notice = delivery.sent[0][1].text
+    assert notice.startswith(
+        f"[System: Hand-off failed]\nBuilder couldn't start T-{first.number}: model error"
+    )
+    assert "Draft the release notes" in notice
+
+    # One already flagged as not started gets the cause once Builder's chat fails.
+    second, second_thread = hand_off("Book the venue")
+    clock[0] = second.created_at + HAND_OFF_STALL_SECONDS + 1
+    await watch.check_once()
+    assert stuck(second) == ["Builder hasn't started it after 5 min"]
+    conversations.set_labels(second_thread.id, failed)
+    await watch.check_once()
+    await watch.check_once()
+    assert stuck(second) == ["Builder couldn't start it: model error (budget)"]
+    assert [event.payload["text"] for event in _watch_events(tickets, project_id, second.id)][
+        -2:
+    ] == [
+        "Flagged Stuck: Builder hasn't started it after 5 min.",
+        "Flagged Stuck: Builder couldn't start it: model error (budget).",
+    ]
+    # The chat hears once per reason: the stall, then its cause.
+    assert [target for target, _ in delivery.sent] == [chat.id] * 3
+    assert delivery.sent[2][1].text.startswith("[System: Hand-off failed]")
+
+    # Builder runs again and starts it: the flag comes off.
+    _say(conversations, first_thread.id, "assistant")
+    await watch.check_once()
+    assert stuck(first) == []
+    assert _watch_events(tickets, project_id, first.id)[-1].payload["text"] == (
+        "Builder has started it."
+    )
+
+
+@pytest.mark.asyncio
 async def test_a_queued_hand_off_is_sent_again_within_seconds_and_says_where_it_is(
     client_for: Any,  # noqa: F811
     db_uri: str,

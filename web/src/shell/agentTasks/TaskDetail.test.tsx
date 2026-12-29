@@ -53,6 +53,7 @@ interface FakeServer {
   milestones: TaskMilestones;
   milestoneWrites: { method: string; path: string; body: Record<string, unknown> }[];
   stageWrites: Record<string, unknown>[];
+  ownerHandoffs?: boolean;
   /** Why the server refuses a stage move, if it does. */
   stageRefusal?: string;
   /** Whether the ticket is on Omni's own board, so Omni stands in for its roles. */
@@ -202,6 +203,7 @@ beforeEach(() => {
         enabled: true,
         mandate: "",
         permission_level: server.permissionLevel,
+        ticket_owner_handoffs: server.ownerHandoffs ?? false,
         stages: {
           stages: [
             { id: "in_progress", name: "Build" },
@@ -350,6 +352,72 @@ it("opens the task as its ticket panel, with Omni as its assignee and the actor 
   expect(screen.queryByRole("button", { name: "Expand ticket" })).toBeNull();
   await userEvent.click(screen.getByTestId("factory-ticket-back"));
   expect(onBack).toHaveBeenCalledOnce();
+});
+
+it("names each person once, leaving out rows that would only say you again", async () => {
+  server.ticket = {
+    ...server.ticket,
+    requested_by: VIEWER,
+    owner_id: VIEWER,
+    escalation: { person: VIEWER, has_access: true, escalates_to: VIEWER },
+  };
+  const { unmount } = mount(
+    <TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={vi.fn()} />,
+  );
+  const panel = await screen.findByTestId("factory-ticket-panel");
+  expect(await within(panel).findByText("Assignee")).toBeVisible();
+  expect(within(panel).queryByText("Requested by")).toBeNull();
+  expect(within(panel).queryByText("Owner")).toBeNull();
+  expect(within(panel).queryByText("Escalates to")).toBeNull();
+  unmount();
+  // A Manager who can hand the task off keeps the Owner row, where they do it.
+  server.ownerHandoffs = true;
+  const manager = mount(
+    <TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={vi.fn()} />,
+  );
+  const managed = await screen.findByTestId("factory-ticket-panel");
+  expect(await within(managed).findByRole("button", { name: "Ticket owner" })).toBeVisible();
+  expect(within(managed).queryByText("Requested by")).toBeNull();
+  manager.unmount();
+  server.ownerHandoffs = false;
+  server.permissionLevel = LEVEL_EDIT;
+  // Someone else's name is news, so it stays.
+  server.ticket = {
+    ...server.ticket,
+    requested_by: "grace@example.com",
+    owner_id: "grace@example.com",
+    escalation: { person: "grace@example.com", has_access: true, escalates_to: null },
+  };
+  mount(<TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={vi.fn()} />);
+  const again = await screen.findByTestId("factory-ticket-panel");
+  expect(await within(again).findByText("Requested by")).toBeVisible();
+  expect(within(again).getByText("Owner")).toBeVisible();
+  expect(within(again).getByText("Escalates to")).toBeVisible();
+});
+
+it("says the task in its activity, and shows the agent's notes without a fold", async () => {
+  server.events = [
+    {
+      id: "event-created",
+      position: 1,
+      kind: "created",
+      user_id: VIEWER,
+      session_id: null,
+      payload: {},
+      created_at: FILED_AT,
+    },
+    {
+      ...event(2, "Checked the retry queue."),
+      payload: { text: "Checked the retry queue.", audience: "agents" },
+    },
+  ];
+  server.ticket = { ...server.ticket, last_position: 2 };
+  mount(<TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={vi.fn()} />);
+  const panel = await screen.findByTestId("factory-ticket-panel");
+  expect(await within(panel).findByText("Checked the retry queue.")).toBeVisible();
+  expect(within(panel).getByText(/created the task/)).toBeVisible();
+  expect(panel).not.toHaveTextContent("filed the ticket");
+  expect(panel).not.toHaveTextContent(/agent note/);
 });
 
 it("shows a task tagged in Slack as requested via Slack, linked to its thread", async () => {

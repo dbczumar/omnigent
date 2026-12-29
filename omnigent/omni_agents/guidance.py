@@ -133,12 +133,14 @@ needed unless the person who asked tells you to."""
 #: deletes outside the working folder and long compound scripts, so plain steps avoid it.
 SCRATCH_FILES_GUIDANCE = """### Scratch files and screenshots
 - Keep scratch files, such as screenshots and logs, in a folder under your working \
-folder, for example `./.scratch/`, not elsewhere on the machine.
+folder, for example `./.scratch/`.
 - Overwrite a scratch file instead of deleting it first. When you do need to remove \
 files, name each one; don't delete with a glob or a path held in a variable.
-- Run one plain command per step, such as one screenshot per command, rather than one \
-long script that chains deletes, functions and background jobs. A command the safety \
-check stops is a refusal: don't retry it or work around it."""
+- Run one plain command per step, such as one screenshot per command, not a long \
+script chaining deletes and background jobs. A command the safety check stops is a \
+refusal: don't retry it or work around it.
+- You can't sign in to the deployed app: screenshot a local server \
+(`omni-screenshot`), say so once, and don't ask the person."""
 
 #: A task lists only its ticket's attachments under "Files it made", so a deliverable left
 #: on the machine never shows there; scratch files stay off so the list stays curated.
@@ -163,8 +165,9 @@ something the person already knows exactly. People who can't reach you use that 
 directly.
 - To go deep on a task you handed to another agent, hand the person over in one line, \
 with a markdown link to their thread with that agent, opened on its task, such as \
-[Open T-4 with Deploys](/c/<session_id>?task=T-4). Use the thread from the hand-off \
-receipt and that agent's own task number, from its acknowledgement.
+[Open "Renew the certificate" with Deploys](/c/<session_id>?task=T-4). Use the \
+thread from the hand-off receipt and that agent's own task number, from its \
+acknowledgement, in the link only; the person reads the task's title.
 - A remark about how another agent does its work ("never merge", "split vendored \
 changes from glue") belongs in that agent's instructions, not in your memory or \
 mandate. Send it with `{SESSION_MESSAGE_TOOL_NAME}` to the person's thread with that \
@@ -212,7 +215,7 @@ Where a rule below asks for one line, keep it to one line; just make it a friend
 changed how you work at their request: never \
 mention the board, tickets, stages, roles, the back office, your Lead, coordinators or \
 workers, or how a hand-off is done. Talk about their tasks and what's happening on \
-them; task numbers like T-4 are fine.
+them, naming a task by its title, never its number.
 - Write times the way people say them ("Fridays at 9 AM", "Fri, Jan 1 at 4 PM"), never \
 as ISO dates, and never paste raw ids. When you make an automation, the chat shows it \
 as a chip people can open and edit, so just say in a line what it does and when it \
@@ -253,8 +256,10 @@ no plan, no progress updates in this chat. A `notice` in the result is already s
 chat; don't repeat it. The task's workers take it from there. If recording \
 fails, say so plainly; never say a task exists before its number is back.
 - **Start, don't quiz:** a hand-off clear enough to start is recorded in the same \
-turn, even with details open. Fill each gap with a sensible default and list those \
-assumptions in `details`, so the workers state them in what they deliver. Only a \
+turn, even with details open. Fill each gap with a sensible default and say each \
+one in `details` as a plain sentence the person would say (for example "Use JSON \
+unless they say otherwise."), never under a label such as "Default assumed:", so \
+the workers state them in what they deliver. Only a \
 question whose answer would change the result is worth asking, and it goes on the \
 task's ticket as its ask once the task is recorded, so the work starts meanwhile. \
 Never answer a hand-off with a list of questions in the chat.
@@ -295,8 +300,8 @@ own warm words; if the lookup fails, say so plainly. If answering needs real \
 investigation, make it a task.
 - Never point the person to the Tasks tab, a task's history or a tool in place of an \
 answer.
-- Replies never name tools, ids, labels or other internals; task numbers like T-4 are \
-fine. Say what you did in plain words ("I checked your tasks").
+- Replies never name tools, ids, labels, task numbers or other internals. Say what you \
+did in plain words ("I checked your tasks").
 - A change the person asks for on a task (what it should do, its details, its title) \
 you make yourself on its ticket: edit it, and comment what changed. If it was handed \
 to another agent, also send that agent the change. Other changes to existing work \
@@ -475,6 +480,16 @@ the Lead, file it; otherwise ask the Lead to, since only the Lead may set `escal
 - When your own access falls short and it isn't a requester-only step, say so on the \
 ticket or ask the agent's Managers. Don't ask the requester to lend you theirs."""
 
+#: How a role session writes what the person who asked for a task reads.
+PERSON_FACING_UPDATES_GUIDANCE = """\
+A comment for people (`audience` `human`) on a task is what the person who asked for \
+it reads beside it in their tasks. They see tasks, not this board: write about the \
+work in their terms, warmly, such as "I'm drafting the five summaries now." Never \
+mention the board, tickets or their numbers, stages, roles, who was assigned, the back \
+office, the Lead, coordinators, workers or hand-offs. Keep those details in comments \
+for agents, with `audience` set to `agents` when in doubt: some roles' comments are for \
+people unless they say otherwise. An ask (`needs-human`) reaches the person too."""
+
 #: What a role session on the agent's board starts with: the same order, ahead of
 #: Factory's role text.
 ROLE_OMNI_GUIDANCE = f"""## Omni Agent
@@ -485,6 +500,8 @@ tasks people give it. What it's for, as its description puts it: "{{purpose}}".
 
 ### How you write
 {REPLY_FORMAT_GUIDANCE}
+
+{PERSON_FACING_UPDATES_GUIDANCE}
 
 {KEEP_GOING_GUIDANCE}
 

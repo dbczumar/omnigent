@@ -30,6 +30,7 @@ from omnigent.host.frames import (
     HostStatFrame,
     decode_host_frame,
 )
+from omnigent.omni_agents import launch_defaults
 from omnigent.omni_agents.launch_defaults import (
     BUDGET_MOVED_FROM_LABEL_KEY,
     BUDGET_MOVED_MODEL_LABEL_KEY,
@@ -37,6 +38,7 @@ from omnigent.omni_agents.launch_defaults import (
     DEFAULTS_APPLIED,
     DEFAULTS_APPLIED_LABEL_KEY,
     apply_agent_launch_defaults,
+    default_model,
     move_legacy_auto_pick,
     move_sessions_off_budget_exhausted_models,
     pick_default_model,
@@ -90,6 +92,46 @@ class TestPickDefaultModel:
             {"id": "gpt-5.5", "model": "gpt-5.5"},
         ]
         assert pick_default_model("codex-native", rows) == "gpt-5.5"
+
+
+class TestBudgetExhaustedSkip:
+    @pytest.fixture(autouse=True)
+    def _forget(self) -> Any:
+        launch_defaults._budget_exhausted.clear()
+        yield
+        launch_defaults._budget_exhausted.clear()
+
+    def test_an_exhausted_newer_model_changes_nothing(self) -> None:
+        skip = frozenset({NEWER_OPUS})
+        assert pick_default_model("claude-native", MANAGED_ROWS, skip=skip) == DEFAULT_OPUS
+
+    def test_an_exhausted_default_gives_way_to_the_strongest_model_left(self) -> None:
+        skip = frozenset({DEFAULT_OPUS})
+        assert pick_default_model("claude-native", MANAGED_ROWS, skip=skip) == NEWER_OPUS
+
+    def test_a_family_alias_is_skipped_by_the_model_it_runs(self) -> None:
+        skip = frozenset({"claude-opus-5-5"})
+        assert pick_default_model("claude-native", CLAUDE_ROWS, skip=skip) == "sonnet"
+
+    def test_nothing_named_a_default_still_stays_on_the_harness_default(self) -> None:
+        skip = frozenset({"gw.claude-sonnet-5-6"})
+        assert pick_default_model("claude-native", MANAGED_ROWS[1:], skip=skip) is None
+
+    async def test_new_sessions_on_that_host_skip_it_until_it_expires(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        now = [1000.0]
+        monkeypatch.setattr(launch_defaults.time, "monotonic", lambda: now[0])
+
+        async def rows(_harness: str) -> list[dict[str, Any]]:
+            return MANAGED_ROWS
+
+        launch_defaults.note_budget_exhausted("host-a", "claude-native", DEFAULT_OPUS.upper())
+        assert await default_model("claude-native", rows, host_id="host-a") == NEWER_OPUS
+        # Another host has its own budgets.
+        assert await default_model("claude-native", rows, host_id="host-b") == DEFAULT_OPUS
+        now[0] += launch_defaults.BUDGET_EXHAUSTED_SKIP_S + 1
+        assert await default_model("claude-native", rows, host_id="host-a") == DEFAULT_OPUS
 
 
 class TestStrongestModel:
@@ -146,6 +188,7 @@ class _Conv:
         self.id = "conv"
         self.project_id = "agent"
         self.parent_conversation_id = None
+        self.host_id = "host"
         self.model_override = None
         self.reasoning_effort = None
         self.labels: dict[str, str] = {}
@@ -825,3 +868,211 @@ async def test_a_session_whose_turn_ran_out_of_budget_moves_before_its_next_mess
         assert moved.model_override == DEFAULT_OPUS
         # This message carries the switch itself, so nothing is left pending.
         assert BUDGET_MOVED_MODEL_LABEL_KEY not in moved.labels
+
+
+def _on(model: str | None, **labels: str) -> _Conv:
+    return _Conv(model_override=model, labels=dict(labels))
+
+
+async def _fall_back(store: _Store, rows: Any = _managed_rows) -> str | None:
+    return await launch_defaults.fall_back_from_exhausted_budget(
+        store.conv,
+        store,  # type: ignore[arg-type]
+        "claude-native",
+        rows,
+    )
+
+
+class TestBudgetFallback:
+    @pytest.fixture(autouse=True)
+    def _forget(self) -> Any:
+        launch_defaults._budget_exhausted.clear()
+        yield
+        launch_defaults._budget_exhausted.clear()
+
+    async def test_a_session_out_of_budget_moves_once_and_its_next_message_switches(
+        self,
+    ) -> None:
+        store = _Store(_on(DEFAULT_OPUS))
+        assert await _fall_back(store) == NEWER_OPUS
+        assert store.conv.model_override == NEWER_OPUS
+        assert store.conv.labels[launch_defaults.BUDGET_FALLBACK_LABEL_KEY] == DEFAULT_OPUS
+        assert launch_defaults.is_budget_exhausted("host", "claude-native", DEFAULT_OPUS)
+        assert not launch_defaults.is_budget_exhausted("host", "codex-native", DEFAULT_OPUS)
+        # The pane still runs the old model until the next message hands it the new one.
+        assert store.conv.labels[BUDGET_MOVED_MODEL_LABEL_KEY] == NEWER_OPUS
+        assert store.conv.labels[BUDGET_MOVED_FROM_LABEL_KEY] == DEFAULT_OPUS
+
+        # The fallback model out of budget too: the person picks next.
+        assert await _fall_back(store) is None
+        assert store.conv.model_override == NEWER_OPUS
+        assert launch_defaults.is_budget_exhausted("host", "claude-native", NEWER_OPUS)
+
+    async def test_a_persons_pick_out_of_budget_moves_too(self) -> None:
+        store = _Store(_on("gw.claude-sonnet-5-5"))
+        assert await _fall_back(store) == DEFAULT_OPUS
+
+    async def test_a_session_on_the_harness_default_has_no_model_to_skip(self) -> None:
+        store = _Store(_on(None))
+        assert await _fall_back(store) is None
+        assert store.updates == []
+        assert launch_defaults.budget_exhausted_models("host", "claude-native") == frozenset()
+
+    async def test_a_pick_made_meanwhile_wins(self) -> None:
+        store = _Store(_on(DEFAULT_OPUS))
+        stale = _on(DEFAULT_OPUS)
+        store.conv.model_override = "gw.claude-sonnet-5-5"
+        moved = await launch_defaults.fall_back_from_exhausted_budget(
+            stale,
+            store,  # type: ignore[arg-type]
+            "claude-native",
+            _managed_rows,
+        )
+        assert moved is None
+        assert store.conv.model_override == "gw.claude-sonnet-5-5"
+        assert BUDGET_MOVED_MODEL_LABEL_KEY not in store.conv.labels
+
+    async def test_a_pick_made_after_the_fallback_drops_its_pending_switch(self) -> None:
+        from omnigent.server.routes._sessions.helpers import budget_moved_model
+
+        store = _Store(_on(DEFAULT_OPUS))
+        assert await _fall_back(store) == NEWER_OPUS
+        assert budget_moved_model(store.conv) == NEWER_OPUS  # type: ignore[arg-type]
+        store.conv.model_override = "gw.claude-sonnet-5-5"
+        assert budget_moved_model(store.conv) is None  # type: ignore[arg-type]
+
+    async def test_two_refusals_reported_together_move_the_session_once(self) -> None:
+        import asyncio
+
+        store = _Store(_on(DEFAULT_OPUS))
+        moved = await asyncio.gather(_fall_back(store), _fall_back(store))
+        assert moved.count(NEWER_OPUS) == 1 and moved.count(None) == 1
+        assert len(store.updates) == 1
+
+    async def test_no_other_model_listed_leaves_the_session(self) -> None:
+        async def only_default(_harness: str) -> list[dict[str, Any]]:
+            return MANAGED_ROWS[:1]
+
+        store = _Store(_on(DEFAULT_OPUS))
+        assert await _fall_back(store, only_default) is None
+        assert store.updates == []
+
+    async def test_a_failing_host_never_raises(self) -> None:
+        async def broken(_harness: str) -> list[dict[str, Any]]:
+            raise RuntimeError("host went away")
+
+        store = _Store(_on(DEFAULT_OPUS))
+        assert await _fall_back(store, broken) is None
+        assert launch_defaults.is_budget_exhausted("host", "claude-native", DEFAULT_OPUS)
+
+
+_BUDGET_API_ERROR = (
+    'API Error: 403 Budget "example" (00000000-0000-0000-0000-000000000000) '
+    "has reached its limit of $1000"
+)
+
+
+async def test_a_budget_refusal_moves_the_chat_and_shows_one_plain_line(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from omnigent.server.auth import LEVEL_OWNER
+    from omnigent.server.routes.sessions import routes_events, session_stream
+    from omnigent.stores.permission_store.sqlalchemy_store import SqlAlchemyPermissionStore
+
+    launch_defaults._budget_exhausted.clear()
+    published: list[dict[str, Any]] = []
+    monkeypatch.setattr(session_stream, "publish", lambda _sid, event: published.append(event))
+    # The host here is a stub with no runner, so record the continuation the
+    # fallback sends instead of delivering it.
+    continued: list[str] = []
+
+    async def record_continuation(_app: Any, conv: Any, _store: Any) -> None:
+        continued.append(conv.id)
+
+    monkeypatch.setattr(routes_events, "continue_after_budget_fallback", record_continuation)
+
+    client = client_for("factory")
+    app, project_id, _role_id, _turns = await _board(client, db_uri, agent=True)
+    workspace = tmp_path / "work"
+    workspace.mkdir()
+    store = SqlAlchemyConversationStore(db_uri)
+    async with _claude_host(app, db_uri, rows=MANAGED_ROWS) as (host_id, _launched):
+        conv = store.create_conversation(
+            title="Chat",
+            agent_id=NATIVE_AGENT_ID,
+            host_id=host_id,
+            workspace=str(workspace),
+            project_id=project_id,
+        )
+        store.update_conversation_with_changes(conv.id, model_override=DEFAULT_OPUS)
+        SqlAlchemyPermissionStore(db_uri).grant(ALICE, conv.id, LEVEL_OWNER)
+        alice = {"X-Forwarded-Email": ALICE}
+
+        async def refuse(response_id: str) -> dict[str, Any]:
+            item = await client.post(
+                f"/v1/sessions/{conv.id}/events",
+                headers=alice,
+                json={
+                    "type": "external_conversation_item",
+                    "data": {
+                        "item_type": "message",
+                        "response_id": response_id,
+                        "source_id": f"src_{response_id}",
+                        "item_data": {
+                            "role": "assistant",
+                            "agent": "claude-code-native-ui",
+                            "content": [{"type": "output_text", "text": _BUDGET_API_ERROR}],
+                        },
+                    },
+                },
+            )
+            assert item.status_code == 202, item.text
+            status = await client.post(
+                f"/v1/sessions/{conv.id}/events",
+                headers=alice,
+                json={
+                    "type": "external_session_status",
+                    "data": {"status": "failed", "response_id": response_id},
+                },
+            )
+            assert status.status_code == 202, status.text
+            await asyncio.sleep(0)
+            failed = [event for event in published if event.get("status") == "failed"]
+            return failed[-1]["error"]
+
+        error = await refuse("resp_first")
+        line = (
+            "claude-opus-5-5's budget is used up, so this chat switched to "
+            "claude-opus-5-6 and is continuing."
+        )
+        assert (error["code"], error["message"], error["title"]) == (
+            "budget_exhausted",
+            line,
+            line,
+        )
+        moved = store.get_conversation(conv.id)
+        assert moved is not None and moved.model_override == NEWER_OPUS
+        assert continued == [conv.id]
+        assert moved.labels[BUDGET_MOVED_MODEL_LABEL_KEY] == NEWER_OPUS
+        # The gateway's raw text never reaches the chat.
+        texts = [
+            block.get("text")
+            for item in store.list_items(conv.id, limit=50, type="message").data
+            for block in (item.data.content if hasattr(item.data, "content") else [])
+            if isinstance(block, dict)
+        ]
+        assert _BUDGET_API_ERROR not in texts
+        assert "claude-opus-5-5's budget is used up." in texts
+
+        # The fallback model refused too: it says so plainly and stays put.
+        error = await refuse("resp_second")
+        assert error["message"] == (
+            "claude-opus-5-6's budget is used up. Pick another model to keep going."
+        )
+        assert continued == [conv.id]
+        again = store.get_conversation(conv.id)
+        assert again is not None and again.model_override == NEWER_OPUS
+    launch_defaults._budget_exhausted.clear()
