@@ -91,6 +91,13 @@ AGENT_ICONS = (
 )  # fmt: skip
 
 
+def agent_icon(agent_id: str, builtin: object, stored: object) -> str:
+    """An agent's pixel avatar's name; Omni's is the starfish."""
+    if builtin == OMNI_BUILTIN:
+        return OMNI_ICON
+    return stored if isinstance(stored, str) and stored in AGENT_ICONS else pick_icon(agent_id)
+
+
 def pick_icon(agent_id: str, taken: Collection[str] = ()) -> str:
     """The icon for *agent_id*: stable from its id, skipping *taken* while any is free."""
     start = int.from_bytes(hashlib.sha256(agent_id.encode()).digest()[:8], "big")
@@ -156,9 +163,7 @@ class OmniAgent:
     @property
     def icon(self) -> str:
         """Its pixel avatar's name; Omni's is the starfish."""
-        if self.builtin == OMNI_BUILTIN:
-            return OMNI_ICON
-        return self.stored_icon if self.stored_icon in AGENT_ICONS else pick_icon(self.id)
+        return agent_icon(self.id, self.builtin, self.stored_icon)
 
     @property
     def shared(self) -> bool:
@@ -603,7 +608,12 @@ class OmniAgentService:
         for agent in agents:
             if agent.stored_icon not in AGENT_ICONS:
                 icon = pick_icon(agent.id, taken)
-                agent = self._set_flags(user_id, agent, icon=icon)
+                try:
+                    agent = self._set_flags(user_id, agent, icon=icon)
+                except OmnigentError:
+                    # Listing must not fail on it; the next list tries again.
+                    _logger.warning("Couldn't store an icon for agent %s", agent.id, exc_info=True)
+                    agent = replace(agent, stored_icon=icon)
             taken.add(agent.icon)
             stored.append(agent)
         return stored

@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
+from typing import Any
 
+from omnigent.errors import ErrorCode, OmnigentError
 from omnigent.server.omni_agents import (
     AGENT_ICONS,
     OMNI_AGENT_CONFIG_KEY,
@@ -70,3 +72,20 @@ def test_an_agent_from_before_icons_gets_one_stored_on_read(db_uri: str) -> None
     stored = store.get(old.id, user_id=ALICE)
     assert stored is not None and stored.config[OMNI_AGENT_CONFIG_KEY]["icon"] == first[old.id]
     assert {agent.id: agent.icon for agent in agents.list(ALICE)} == first
+
+
+def test_a_failed_icon_write_still_lists_the_agent(db_uri: str, monkeypatch: Any) -> None:
+    store = SqlAlchemyProjectStore(db_uri)
+    agents = OmniAgentService(store)
+    old = agents.create(ALICE, name="Old")
+    project = store.get(old.id, user_id=ALICE)
+    assert project is not None
+    block = {k: v for k, v in project.config[OMNI_AGENT_CONFIG_KEY].items() if k != "icon"}
+    store.update(old.id, user_id=ALICE, config={**project.config, OMNI_AGENT_CONFIG_KEY: block})
+
+    def refuse(*args: Any, **kwargs: Any) -> None:
+        raise OmnigentError("store is busy", code=ErrorCode.INTERNAL_ERROR)
+
+    monkeypatch.setattr(agents, "_set_flags", refuse)
+    listed = {agent.id: agent.icon for agent in agents.list(ALICE)}
+    assert listed[old.id] in AGENT_ICONS
