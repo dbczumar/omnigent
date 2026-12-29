@@ -1179,7 +1179,9 @@ describe("GlobalTasksPage", () => {
     const row = await screen.findByTestId("global-task-t-new");
     expect(row).toHaveAttribute("data-lit", "true");
     const group = screen.getByTestId("global-tasks-group-in-progress");
-    expect(within(group).getAllByRole("button")[0]).toBe(row);
+    expect(within(group).getAllByRole("button")[0].closest("[data-testid^='global-task-']")).toBe(
+      row,
+    );
     await userEvent.click(screen.getByRole("button", { name: "Open" }));
     await waitFor(() => expect(screen.getByTestId("location").textContent).toBe("/c/c-omni"));
   });

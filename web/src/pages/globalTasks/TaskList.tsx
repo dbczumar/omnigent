@@ -365,28 +365,34 @@ export function TaskRow({
       ].filter((part): part is string => Boolean(part));
   const extra = question ? null : (extraOf?.(task) ?? null);
   return (
+    // A click anywhere on the row opens the task; for the keyboard and screen readers the
+    // title is the opener, so the row's own controls aren't nested inside a button.
     <div
-      role="button"
-      tabIndex={0}
       data-testid={`global-task-${task.id}`}
       data-lit={lit || undefined}
       className={cn(
         "flex min-w-0 cursor-pointer flex-col gap-0.5 rounded-xl border border-border bg-card px-4 py-3 transition-colors duration-700 hover:bg-muted/40",
+        // The opener's focus ring is drawn around the whole row.
+        "has-[[data-task-opener]:focus-visible]:outline-2 has-[[data-task-opener]:focus-visible]:outline-offset-2 has-[[data-task-opener]:focus-visible]:outline-ring",
         lit && "bg-amber-100/70 dark:bg-amber-900/30",
       )}
       onClick={() => onOpen(task)}
-      onKeyDown={(event) => {
-        if (event.key === "Enter") onOpen(task);
-      }}
     >
       <div className="flex min-w-0 items-start gap-2 @2xl:items-center">
-        <span
-          // Two lines in a narrow list, where a one-line cut hides most titles.
-          className="line-clamp-2 min-w-0 text-[15px] font-semibold break-words @2xl:line-clamp-none @2xl:truncate"
-          data-testid={`task-row-title-${task.id}`}
+        {/* Its click bubbles to the row, which opens the task. */}
+        <button
+          type="button"
+          data-task-opener=""
+          className="min-w-0 cursor-pointer text-left focus-visible:outline-none"
         >
-          {task.title}
-        </span>
+          <span
+            // Two lines in a narrow list, where a one-line cut hides most titles.
+            className="line-clamp-2 min-w-0 text-[15px] font-semibold break-words @2xl:line-clamp-none @2xl:truncate"
+            data-testid={`task-row-title-${task.id}`}
+          >
+            {task.title}
+          </span>
+        </button>
         {working && (
           <span
             role="img"
