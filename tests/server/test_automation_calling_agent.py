@@ -217,3 +217,64 @@ async def test_create_without_agent_or_source_session_is_refused(
     assert response.status_code == 400, response.text
     assert "agent_id is required" in response.text
     assert ORCHESTRATION_SOURCE_HEADER not in HEADERS
+
+
+async def test_omni_chat_can_watch_an_outside_service_as_its_agent(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    """A watch continues the session its first run starts, on the Omni Agent's project."""
+    client = _client(client_for, db_uri)
+    omni_id = _agent_project(db_uri)
+    activated = await client.post(f"/v1/omni-agents/{omni_id}/activate", headers=HEADERS)
+    assert activated.status_code == 200, activated.text
+    body = {
+        "name": "Omnigent incidents",
+        "permission_mode": None,
+        "trigger_template": {
+            "source": "pagerduty",
+            "event": "triggered",
+            "scope": "Omnigent",
+            "instructions": "Investigate the incident.",
+        },
+    }
+    response = await client.post(
+        "/v1/scheduled-tasks", json=body, headers=_agent_in(db_uri, omni_id)
+    )
+    assert response.status_code == 200, response.text
+    task = response.json()
+    assert (task["omni_agent_id"], task["project_id"]) == (omni_id, omni_id)
+    assert (task["session_mode"], task["session_id"]) == ("continue", None)
+    assert task["agent_id"] == IDENTITY_AGENT_ID
+
+
+async def test_omni_chat_can_still_change_its_watch_after_the_first_run(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    """The first run records the session it started; the chat still pauses the watch."""
+    client = _client(client_for, db_uri)
+    omni_id = _agent_project(db_uri)
+    activated = await client.post(f"/v1/omni-agents/{omni_id}/activate", headers=HEADERS)
+    assert activated.status_code == 200, activated.text
+    chat = _agent_in(db_uri, omni_id)
+    body = {
+        "name": "Omnigent incidents",
+        "permission_mode": None,
+        "trigger_template": {
+            "source": "pagerduty",
+            "event": "triggered",
+            "scope": "Omnigent",
+            "instructions": "Investigate the incident.",
+        },
+    }
+    made = await client.post("/v1/scheduled-tasks", json=body, headers=chat)
+    assert made.status_code == 200, made.text
+    task_id = made.json()["id"]
+    first_run = _agent_in(db_uri, omni_id)[ORCHESTRATION_SOURCE_HEADER]
+    SqlAlchemyScheduledTaskStore(db_uri).update(task_id, session_id=first_run)
+    response = await client.patch(
+        f"/v1/scheduled-tasks/{task_id}", json={"state": "paused"}, headers=chat
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["state"] == "paused"

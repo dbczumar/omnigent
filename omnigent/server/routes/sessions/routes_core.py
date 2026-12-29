@@ -310,6 +310,7 @@ from omnigent.server.routes._sessions.orchestration import (
     _factory_parent_harness_match,
     _get_session_snapshot,
     _host_row_offline,
+    _keep_agent_chat_timezone,
     _labels_for_viewer,
     _mark_session_moving,
     _NativeTerminalCheck,
@@ -3204,6 +3205,8 @@ def register_core_routes(
                 **project_resolution.launch_labels,
             }
         _scope_muted_label_seed(parsed_metadata.labels, user_id)
+        if parsed_metadata.labels:
+            _keep_agent_chat_timezone(parsed_metadata.labels, request)
         stamp_provenance_tracking(
             request, parsed_metadata.labels, parent_session_id=parsed_metadata.parent_session_id
         )

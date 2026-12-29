@@ -168,6 +168,19 @@ def test_persist_live_status_dedupes_transitions(recording_store: _RecordingStor
     ]
 
 
+def test_a_repeated_status_is_written_again_after_the_dedupe_window(
+    recording_store: _RecordingStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Another instance may have stored a different status since this one's last write."""
+    monkeypatch.setattr(session_live_state, "_LIVE_STATUS_DEDUPE_S", 0.05)
+    session_live_state.persist_live_status("conv_1", "running")
+    _wait_until(lambda: len(recording_store.status_writes) >= 1)
+    time.sleep(0.1)
+    session_live_state.persist_live_status("conv_1", "running")
+    _wait_until(lambda: len(recording_store.status_writes) >= 2)
+    assert recording_store.status_writes == [("conv_1", "running"), ("conv_1", "running")]
+
+
 def test_every_background_report_is_written_with_its_runner_and_time(
     recording_store: _RecordingStore,
 ) -> None:
