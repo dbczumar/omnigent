@@ -18,11 +18,20 @@ export function projectLeadId(
   return storedProjectLead(config) ?? ownerId ?? null;
 }
 
+/** What the project read navigation shares says about a project's header. */
+export interface ProjectHeaderRead {
+  /** The owner's user id; `null` in single-user mode, where nobody else could lead. */
+  ownerId: string | null;
+  /** A shared project's header facts from its owner's config; `undefined` for the viewer's own. */
+  sharedConfig: Pick<ProjectConfig, "lead" | "target_date"> | undefined;
+}
+
 /**
- * The project owner's user id, from the project read navigation shares; `null` in single-user
- * mode, where nobody else could lead. A shared project names its owner apart from the viewer.
+ * The owner, and for a shared project the header facts from its owner's config: its viewer
+ * gets them only from this read. The viewer's own project reads its config elsewhere, which
+ * a settings save updates first.
  */
-export function useProjectOwnerId(projectId: string | null): string | null {
+export function useProjectHeaderRead(projectId: string | null): ProjectHeaderRead {
   const { data } = useQuery({
     queryKey: projectByIdKey(projectId),
     queryFn: ({ signal }) => getProject(projectId as string, signal),
@@ -30,5 +39,8 @@ export function useProjectOwnerId(projectId: string | null): string | null {
     staleTime: 30_000,
     retry: false,
   });
-  return data?.owner_id ?? data?.user_id ?? null;
+  return {
+    ownerId: data?.owner_id ?? data?.user_id ?? null,
+    sharedConfig: data?.shared === true ? data.config : undefined,
+  };
 }
