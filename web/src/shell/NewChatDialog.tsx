@@ -22,8 +22,10 @@ import { ComposerTray } from "@/components/composer/ComposerTrayFrame";
 import { PROMPT_APPEND_PARAM, SPACE_START_PARAM } from "@/spaces/host/spacePages";
 import { landingDrafts } from "./landingDrafts";
 import { NewSessionFactory, NewSessionGreeting } from "./newSessionHome/NewSessionHome";
-import { AgentChatTitle } from "./AgentChatTitle";
+import { AgentChatTitle, NewAgentChatTitle } from "./AgentChatTitle";
+import { AgentAvatar } from "@/components/omniAgents/AgentAvatar";
 import { AgentGreeting, AgentNeedsHost } from "./agentLanding/AgentLanding";
+import { NewAgentIconTile, NewAgentNameHeading } from "./agentLanding/NewAgentIdentity";
 import { agentIntro, agentStarters } from "./agentLanding/agentStarters";
 import { AgentIcon } from "./agentLanding/AgentIcon";
 import {
@@ -70,7 +72,7 @@ import { projectHomePath, projectLeadHomePath } from "@/projectHome/projectHomeN
 import { identityPermissionModes } from "@/projectHome/FactoryIdentitySettings";
 import {
   MobileHeaderControlPortal,
-  MobileHeaderTitlePortal,
+  HeaderTitlePortal,
   SessionControlPortal,
 } from "./MobileHeaderControlsSlot";
 import { OmniGlassSurface } from "@/components/OmniGlassSurface";
@@ -2742,6 +2744,14 @@ function NewChatLandingContent({
   const landingDraft = draftState.draft;
   const navigate = useNavigate();
   const replaceSearchParams = useReplaceSearchParams();
+  // A name and icon picked before the first message; nothing is saved until it's sent.
+  const [newAgentName, setNewAgentName] = useState<string | null>(null);
+  const [newAgentIcon, setNewAgentIcon] = useState<string | null>(null);
+  useEffect(() => {
+    if (newAgentLanding) return;
+    setNewAgentName(null);
+    setNewAgentIcon(null);
+  }, [newAgentLanding]);
   const linkedPrompt = searchParams.get("prompt");
   // Text to add after the message already here (a space's later Reply); without one, the prompt.
   const linkedAppend = searchParams.get(PROMPT_APPEND_PARAM);
@@ -7619,7 +7629,10 @@ function NewChatLandingContent({
     const createLocation = window.location.href;
     const text = draftRef.current.message;
     try {
-      const agent = await createOmniAgent({});
+      const agent = await createOmniAgent({
+        ...(newAgentName ? { chosen_name: newAgentName } : {}),
+        ...(newAgentIcon ? { icon: newAgentIcon } : {}),
+      });
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: OMNI_AGENTS_QUERY_KEY }),
         // The composer resolves `?project=` from the projects list.
@@ -9166,6 +9179,7 @@ function NewChatLandingContent({
     </footer>
   ) : null;
 
+  const agentLandingTitled = landingAgent !== null || newAgentLanding;
   const landing = (
     // The full-page home scrolls as one column; project and floating composers
     // keep their existing placement.
@@ -9178,7 +9192,12 @@ function NewChatLandingContent({
           : !onProjectHome &&
               (showNewSessionHome
                 ? "new-session-home min-h-0 flex-1 items-start justify-center overflow-y-auto"
-                : "min-h-0 flex-1 items-stretch justify-center md:items-center md:pb-24"),
+                : cn(
+                    "min-h-0 flex-1 items-stretch justify-center md:pb-24",
+                    // An agent's landing names it in the header, so it starts below that.
+                    "md:items-center",
+                    agentLandingTitled && "md:pt-12",
+                  )),
       )}
       data-testid="new-chat-landing"
       data-presentation={presentation.kind}
@@ -9197,7 +9216,11 @@ function NewChatLandingContent({
                   centerNewSessionHome && "new-session-home-content-centered",
                 )
               : !onProjectHome &&
-                "max-w-[800px] items-center px-4 pt-8 pb-[max(16px,env(safe-area-inset-bottom))] md:pb-16",
+                cn(
+                  "max-w-[800px] items-center px-4 pt-8 pb-[max(16px,env(safe-area-inset-bottom))] md:pb-16",
+                  // Fits the window, so a tall greeting scrolls above a composer that stays in view.
+                  agentLandingTitled && "md:max-h-full",
+                ),
         )}
       >
         {/* The panel has its own header, so it shows no heading. */}
@@ -9209,7 +9232,7 @@ function NewChatLandingContent({
                 so the composer sits at the bottom; my-auto keeps a tall greeting scrollable, and the
                 top padding clears the header. */}
             <div
-              className="flex w-full flex-col max-md:min-h-0 max-md:flex-1 max-md:overflow-y-auto max-md:pt-12"
+              className="flex w-full min-h-0 flex-col overflow-y-auto max-md:flex-1 max-md:pt-12"
               data-testid="agent-landing-area"
             >
               <div className="flex w-full flex-col items-center max-md:my-auto">
@@ -9238,13 +9261,14 @@ function NewChatLandingContent({
             {isMobileViewport && workspaceControls ? (
               <div className="mt-4 mb-3 flex justify-center">{workspaceControls}</div>
             ) : null}
-            <MobileHeaderTitlePortal>
-              <AgentChatTitle agent={landingAgent} compact />
-            </MobileHeaderTitlePortal>
+            {/* Titled as its thread's header will be, before that thread exists. */}
+            <HeaderTitlePortal>
+              <AgentChatTitle agent={landingAgent} compact={isMobileViewport} />
+            </HeaderTitlePortal>
           </>
         ) : newAgentLanding ? (
           <div
-            className="flex w-full flex-col max-md:min-h-0 max-md:flex-1 max-md:overflow-y-auto max-md:pt-12"
+            className="flex w-full min-h-0 flex-col overflow-y-auto max-md:flex-1 max-md:pt-12"
             data-testid="agent-landing-area"
           >
             <div className="flex w-full flex-col items-center max-md:my-auto">
@@ -9256,16 +9280,46 @@ function NewChatLandingContent({
                 />
               ) : (
                 <AgentGreeting
-                  icon={<NewAgentIcon />}
-                  agentName="New agent"
-                  heading="New agent"
-                  intro="Say what it should do. It names itself and gets started."
+                  icon={
+                    <NewAgentIconTile
+                      icon={newAgentIcon}
+                      onPick={setNewAgentIcon}
+                      disabled={creating}
+                    />
+                  }
+                  iconIsControl
+                  agentName={newAgentName ?? "New agent"}
+                  heading={
+                    <NewAgentNameHeading
+                      name={newAgentName}
+                      onChange={setNewAgentName}
+                      disabled={creating}
+                    />
+                  }
+                  intro={
+                    newAgentName
+                      ? "Say what it should do. It gets started."
+                      : "Say what it should do. It names itself and gets started."
+                  }
                   starters={[]}
                   disabled={creating}
                   onSend={() => {}}
                 />
               )}
             </div>
+            <HeaderTitlePortal>
+              <NewAgentChatTitle
+                name={newAgentName ?? "New agent"}
+                avatar={
+                  newAgentIcon ? (
+                    <AgentAvatar icon={newAgentIcon} size={16} className="size-4" />
+                  ) : (
+                    <PlusIcon className="size-4 text-brand-accent" />
+                  )
+                }
+                compact={isMobileViewport}
+              />
+            </HeaderTitlePortal>
           </div>
         ) : showNewSessionHome ? (
           <NewSessionGreeting heading={heading} showGreeting={branding.heading === null} />

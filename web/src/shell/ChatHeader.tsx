@@ -87,7 +87,7 @@ import {
 import {
   MobileHeaderActionsSlot,
   MobileHeaderControlsSlot,
-  MobileHeaderTitleSlot,
+  HeaderTitleSlot,
 } from "./MobileHeaderControlsSlot";
 import { MobileAgentTasksButton } from "./agentTasks/MobileAgentTasksButton";
 import { SessionMenuHeader } from "./SessionMenuHeader";
@@ -821,7 +821,7 @@ export function ChatHeader({
           />
         )}
         {hasPageTitle && pageTitle}
-        {isMobile && !conversationId && !hasPageTitle && !settingsMode && <MobileHeaderTitleSlot />}
+        {!conversationId && !hasPageTitle && !settingsMode && <HeaderTitleSlot />}
       </div>
 
       <MobileHeaderButtonGroup

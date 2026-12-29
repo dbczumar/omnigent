@@ -217,6 +217,16 @@ Then reply to the request as that agent, already doing your job, as the rest of 
 guidance says. Don't mention the naming; the person sees your new name at once."""
 
 
+def _chosen_look_note(block: dict[str, object], name: str) -> str:
+    """What the person already picked for a new agent, which its introduction keeps."""
+    notes = []
+    if block.get("name_chosen") is True:
+        notes.append(f'The person already named you "{name}"; pass that as `name`.')
+    if block.get("icon_chosen") is True and isinstance(icon := block.get("icon"), str):
+        notes.append(f"The person already picked your icon; pass `{icon}` as `icon`.")
+    return "".join(f"\n{note}" for note in notes)
+
+
 #: A person's agent whose description is empty, so the guidance has no line for what it's for.
 EMPTY_DESCRIPTION_NOTE = f"""### Your description is empty
 Nothing says what you're for yet. When the person says what it is, set it with \
@@ -667,13 +677,14 @@ class OmniGuidanceProvider:
         if (conversation.labels or {}).get(PROJECT_IDENTITY_LABEL_KEY):
             return ROLE_OMNI_GUIDANCE.format(name=name, purpose=purpose)
         guidance = OMNI_GUIDANCE.format(name=name, purpose=purpose)
+        block = agent_block(project.config) or {}
         note = empty_description_note(
             agent_block(project.config), may_describe=self._may_describe(conversation, project)
         )
         if note is not None:
             guidance = f"{guidance}\n\n{note}"
-        if (agent_block(project.config) or {}).get("unnamed") is True:
-            guidance = f"{NEW_AGENT_GUIDANCE}\n\n{guidance}"
+        if block.get("unnamed") is True:
+            guidance = f"{NEW_AGENT_GUIDANCE}{_chosen_look_note(block, name)}\n\n{guidance}"
         if (agent_block(project.config) or {}).get("builtin") == "omni" and self._owners_chat(
             conversation, project.user_id
         ):
