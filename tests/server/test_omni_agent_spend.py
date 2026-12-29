@@ -8,8 +8,8 @@ from typing import Any
 
 import pytest
 
+from omnigent.factory import agent_spend
 from omnigent.factory.beta import attribution_snapshot
-from omnigent.omni_agents import spend as agent_spend
 from omnigent.omni_agents.guidance import BUDGET_TOOL_NAME
 from omnigent.omni_agents.scope import TASK_LABEL_KEY
 from omnigent.server.omni_agents import OmniAgentService

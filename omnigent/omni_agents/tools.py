@@ -30,11 +30,11 @@ from typing import TYPE_CHECKING, Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from omnigent.errors import ErrorCode, OmnigentError
+from omnigent.factory import agent_spend
 from omnigent.factory.project_settings import factory_settings, validate_mandate
 from omnigent.factory.tools import FactoryTools
 from omnigent.inner._subprocess_lifecycle import to_thread_joined
 from omnigent.omni_agents import OMNI_AGENT_CONFIG_KEY, agent_block
-from omnigent.omni_agents import spend as agent_spend
 from omnigent.omni_agents.guidance import (
     AGENT_CREATE_TOOL_NAME,
     BUDGET_TOOL_NAME,

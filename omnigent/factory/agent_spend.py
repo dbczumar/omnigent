@@ -14,6 +14,9 @@ the project counts: the owner's and teammates' chats, the leads and the workers.
 
 Turns on a model without a price add nothing anywhere: Factory records only priced
 costs. Every figure is in integer micro-dollars and approximate, as Factory's are.
+
+The beta package is imported inside each function, so the server loads it on the first
+spend read rather than at startup.
 """
 
 from __future__ import annotations
@@ -24,9 +27,6 @@ import logging
 import threading
 import time
 from typing import TYPE_CHECKING, Any
-
-from omnigent.factory.beta import attribution_snapshot, cost
-from omnigent.factory.beta.store import BetaStoreError
 
 if TYPE_CHECKING:
     from omnigent.factory.runtime import FactoryRuntime
@@ -58,6 +58,8 @@ def month_window(now: float) -> tuple[str, int, int]:
 
 def month_spend(factory: FactoryRuntime, project_id: str, *, now: float) -> dict[str, Any]:
     """The project's spend from the first UTC day of this month through today."""
+    from omnigent.factory.beta import cost
+
     month, first_day, today = month_window(now)
     window = {"month": month, "first_day": first_day, "last_day": today}
     if not factory.beta_open(project_id):
@@ -85,6 +87,7 @@ def task_costs(factory: FactoryRuntime, project_id: str) -> dict[str, Any]:
     tasks on this project it relates to, shared evenly; one that relates to no task is
     a task of its own, as the Tasks list shows it.
     """
+    from omnigent.factory.beta import attribution_snapshot
     from omnigent.omni_agents.scope import is_task
 
     if not factory.beta_open(project_id):
@@ -151,6 +154,8 @@ def refresh_task_costs(factory: FactoryRuntime, project_id: str) -> bool:
 
     The caller owns the Editor gate, as for Factory's own refresh route.
     """
+    from omnigent.factory.beta import attribution_snapshot
+
     for _ in range(REFRESH_PHASES_MAX):
         try:
             progress = attribution_snapshot.refresh_snapshot(
@@ -165,6 +170,9 @@ def refresh_task_costs(factory: FactoryRuntime, project_id: str) -> bool:
 
 def _snapshot_age(factory: FactoryRuntime, project_id: str, now: float) -> float | None:
     """Seconds since the task-cost snapshot was built, or ``None`` with none built yet."""
+    from omnigent.factory.beta import attribution_snapshot
+    from omnigent.factory.beta.store import BetaStoreError
+
     try:
         saved = factory.beta.get_doc(
             project_id, attribution_snapshot.HEAD_KIND, str(TASK_COST_DAYS)
