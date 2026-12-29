@@ -20,6 +20,7 @@ import {
 import { useNavigate } from "@/lib/routing";
 import { cn } from "@/lib/utils";
 import { useViewerId } from "@/hooks/useViewerId";
+import { openGlobalTask } from "@/pages/globalTasks/openGlobalTask";
 import { TaskList, useTaskList } from "@/pages/globalTasks/TaskList";
 import { groupTasks } from "@/pages/globalTasks/taskGrouping";
 import { personName } from "@/projectHome/factoryTicketLabels";
@@ -171,7 +172,10 @@ function AgentTaskList({
     return [...(own != null ? [formatUsd(own)] : []), ...paidBy.map(paidByLine)].join(" · ");
   };
   const openTask = (task: GlobalTask) => {
-    if (conversationId) {
+    if (task.via) {
+      // Another agent owns it, so it opens in the viewer's thread with that agent.
+      void openGlobalTask(task, navigate);
+    } else if (conversationId) {
       focusTask(conversationId, {
         projectId: task.project_id,
         ticketId: task.id,
