@@ -243,7 +243,7 @@ def test_run_with_invalid_proxy_env_does_not_crash(
     )
 
     # And the launch actually made it PAST the crash site: without a positive
-    # post-probe milestone, an unrelated early failure (server never booted)
+    # post-probe step, an unrelated early failure (server never booted)
     # would pass the no-crash check without ever exercising the fixed code.
     reached = [marker for marker in _POST_PROBE_MARKERS if marker in output]
     assert reached, (

@@ -217,7 +217,7 @@ made before creating one; build and publish it, then link it yourself with
 If that tool refuses, record the Space with `omnigent_factory__home_space_suggest`
 so the board offers it to the owner. Don't ask the owner to create or link it for you.
 
-The overview must show this project's progress, with real milestones, results
+The overview must show this project's progress, with real steps, results
 or other project-specific data. Show the illustrated empty state until real
 data exists; don't invent progress. After that agreement and setup, as work
 advances, add or update the page's own progress records with `sys_space_records`

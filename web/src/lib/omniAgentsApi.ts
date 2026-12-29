@@ -311,7 +311,7 @@ export interface OmniAgentSpend {
     /** The rest of the month, which no task's sessions spent; with the tasks it adds up to
      * `spent_micros`. */
     coordination_micros?: number;
-    /** By task: what other agents paid for its milestones on their boards. */
+    /** By task: what other agents paid for its sub-tasks on their boards. */
     via?: Record<string, PaidByAgent[]>;
     refreshing?: boolean;
   };

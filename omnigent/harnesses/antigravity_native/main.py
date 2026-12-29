@@ -1926,7 +1926,7 @@ def _update_progress(
     message: str,
 ) -> None:
     """
-    Show one concise startup milestone when a renderer is active.
+    Show one concise startup step when a renderer is active.
 
     :param startup_progress: Optional progress renderer.
     :param message: User-facing status text, e.g.

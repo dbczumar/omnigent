@@ -13,7 +13,7 @@ import {
   listTasks,
   PAUSED_BUDGET_LABEL,
   type TaskListScope,
-  waitingMilestoneTask,
+  waitingSubtaskTask,
 } from "@/lib/globalTasksApi";
 import { useNavigate } from "@/lib/routing";
 import { cn } from "@/lib/utils";
@@ -309,9 +309,9 @@ export function TaskRow({
   const { viewerId = null, requesterOf, extraOf, listAgentId = null, workingOf } = context;
   // A done task's leftover turn isn't work anyone waits on, and a prompt is waiting on you.
   const working = task.state !== "done" && !task.needs_you && (workingOf?.(task) ?? false);
-  // A question on one of the task's milestones is answered on that milestone.
-  const milestone = task.ask == null ? (task.waiting_on ?? null) : null;
-  const asked = milestone ? waitingMilestoneTask(task) : task;
+  // A question on one of the task's sub-tasks is answered on that sub-task.
+  const subtask = task.ask == null ? (task.waiting_on ?? null) : null;
+  const asked = subtask ? waitingSubtaskTask(task) : task;
   // Only the question itself: the rest of the ask, and its "Waiting: … Meanwhile: …", stay
   // in the task.
   const question = task.needs_you
@@ -352,7 +352,7 @@ export function TaskRow({
   const project =
     hasProject(task) && task.project_name !== shownOwner && !onListAgent ? task.project_name : null;
   // One gray line: the question alone, or what's happening, who, and when. The rest
-  // (milestones, progress, the task's own project) is on the task.
+  // (sub-tasks, progress, the task's own project) is on the task.
   const requester = requesterOf?.(task) ?? null;
   const line = question
     ? [question]

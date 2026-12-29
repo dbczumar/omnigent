@@ -200,8 +200,8 @@ function serve({
   let remainingRoutingRefusals = routingRefusals;
   let projectConfig = config;
   const state = {
-    milestones: [] as Record<string, unknown>[],
-    milestoneProgress: null as Record<string, unknown> | null,
+    subtasks: [] as Record<string, unknown>[],
+    subtaskProgress: null as Record<string, unknown> | null,
     enabled,
     agents: [{ id: "intake-agent", name: "intake", harness: null as string | null, skills: [] }],
     ownedProjects: [{ id: PROJECT_ID, name: "Payments" }] as ProjectSummary[],
@@ -671,12 +671,12 @@ function serve({
     // Project settings' repository picker lists GitHub repos; none are connected here.
     if (path === "/v1/connections/github/repos" && method === "GET")
       return json({ connected: false, repos: [] });
-    // The ticket panel's milestones section reads the ticket's children as milestones.
-    if (path === `${TICKET}/milestones` && method === "GET")
+    // The ticket panel's sub-tasks section reads the ticket's children as sub-tasks.
+    if (path === `${TICKET}/subtasks` && method === "GET")
       return json({
         task_id: TICKET_ID,
-        progress: state.milestoneProgress,
-        data: state.milestones,
+        progress: state.subtaskProgress,
+        data: state.subtasks,
       });
     // The new-chat agent picker lists Omni Agents; this journey has none.
     if (path === "/v1/omni-agents" && method === "GET") return json({ data: [] });
@@ -3013,7 +3013,7 @@ it("shows an automatic board check as System, not as the project owner who autho
   expect(within(entry("2")).getByTestId("factory-avatar")).toBeVisible();
 });
 
-it("says a move its milestones made was automatic, and links the child ticket a task gained", async () => {
+it("says a move its sub-tasks made was automatic, and links the child ticket a task gained", async () => {
   // The watcher's entries keep the owner's user id, so without the flag they read "You".
   const server = serve();
   server.events.push(
@@ -3066,8 +3066,8 @@ it("says a move its milestones made was automatic, and links the child ticket a 
 
 it("shows a ticket's sub-tasks in its board panel, as the agent's page does", async () => {
   const server = serve();
-  server.milestoneProgress = { done: 1, total: 2, state: "in_progress" };
-  server.milestones = [
+  server.subtaskProgress = { done: 1, total: 2, state: "in_progress" };
+  server.subtasks = [
     {
       project_id: PROJECT_ID,
       ticket_id: "t-spec",

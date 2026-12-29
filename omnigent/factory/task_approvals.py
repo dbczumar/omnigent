@@ -358,7 +358,7 @@ def pending_approvals(
             events = pending_elicitations.snapshot_for(asking)
             if events:
                 found[key] = {
-                    # The ticket the prompt is on, as a milestone's shows on its task's row.
+                    # The ticket the prompt is on, as a sub-task's shows on its task's row.
                     "project_id": key[0],
                     "ticket_id": key[1],
                     **_approval(working, events[0], through_agent=through_agent),

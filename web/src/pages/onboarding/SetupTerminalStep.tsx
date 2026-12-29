@@ -163,7 +163,7 @@ export function SetupTerminalStep({
           : runningLabel;
   const phaseLabel = inProgress ? `${baseLabel}${".".repeat(dots)}` : baseLabel;
   const pendingHint = phase === "installing" ? "Installing the CLI…" : runningHint;
-  // Coarse progress over real milestones: warmup → install output → server
+  // Coarse progress over real checkpoints: warmup → install output → server
   // starting → done; without an install, the run's first output and the server
   // open fill those steps. Holds within a step (streaming log + pulse show liveness).
   const progress =
