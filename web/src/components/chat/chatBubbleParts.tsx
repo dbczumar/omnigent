@@ -2001,13 +2001,17 @@ function AssistantBubble({
           <TurnQuietNotice
             items={mainItems}
             lifecycle={bubble.lifecycle}
-            live={isTurnPossiblyLive({
-              sessionStatus,
-              turnLifecycle: bubble.lifecycle,
-              isLastAssistant,
-              hasPendingElicitation,
-              showsWorking,
-            })}
+            // A turn parked on the person's answer isn't stuck, so it gets no quiet line.
+            live={
+              !hasPendingElicitation &&
+              isTurnPossiblyLive({
+                sessionStatus,
+                turnLifecycle: bubble.lifecycle,
+                isLastAssistant,
+                hasPendingElicitation,
+                showsWorking,
+              })
+            }
           />
         )}
         {bubble.lifecycle === "cancelled" && (

@@ -89,4 +89,38 @@ describe("TurnQuietNotice", () => {
     );
     expect(screen.queryByTestId("turn-quiet-notice")).toBeNull();
   });
+  it("counts text that is still streaming in as something new", () => {
+    const streaming = (text: string): RenderItem => ({
+      kind: "text",
+      itemId: null,
+      text,
+      final: false,
+    });
+    const { rerender } = render(
+      <TurnQuietNotice items={[streaming("Look")]} live lifecycle="streaming" />,
+    );
+    for (let n = 1; n <= 8; n++) {
+      act(() => vi.advanceTimersByTime(5_000));
+      rerender(
+        <TurnQuietNotice
+          items={[streaming("Look" + "ing".repeat(n))]}
+          live
+          lifecycle="streaming"
+        />,
+      );
+    }
+    expect(screen.queryByTestId("turn-quiet-notice")).toBeNull();
+  });
+
+  it("starts counting from when a settled turn goes live again, not from its old reply", () => {
+    const { rerender } = render(
+      <TurnQuietNotice items={[reply]} live={false} lifecycle="completed" />,
+    );
+    act(() => vi.advanceTimersByTime(20 * 60 * 1000));
+    rerender(<TurnQuietNotice items={[reply]} live lifecycle="completed" />);
+    act(() => vi.advanceTimersByTime(5_000));
+    expect(screen.queryByTestId("turn-quiet-notice")).toBeNull();
+    act(() => vi.advanceTimersByTime(TURN_QUIET_AFTER_S * 1000));
+    expect(screen.getByTestId("turn-quiet-notice").textContent).toMatch(/^Still running/);
+  });
 });

@@ -49,10 +49,18 @@ export function turnQuietNoticeText({
   return explained ? null : "This turn ended without a reply.";
 }
 
-/** Seconds since `items` last changed, re-read every few seconds while `live`. */
+/** How much of the last item has arrived, so text still streaming in counts as new. */
+function lastItemProgress(last: RenderItem | undefined): string {
+  if (last?.kind === "text" || last?.kind === "reasoning") return String(last.text.length);
+  if (last?.kind === "tool") return `${last.state}:${last.output?.length ?? 0}`;
+  return "";
+}
+
+/** Seconds since `items` last changed or the turn went live, re-read every few seconds while `live`. */
 function useQuietForS(items: RenderItem[], live: boolean): number {
   const last = items.at(-1);
-  const signature = `${items.length}:${last?.itemId ?? ""}:${last?.kind === "tool" ? last.state : ""}`;
+  // `live` is part of it so a settled turn that wakes again starts counting from now.
+  const signature = `${live}:${items.length}:${last?.itemId ?? ""}:${lastItemProgress(last)}`;
   const changedAtRef = useRef({ signature, at: Date.now() });
   if (changedAtRef.current.signature !== signature) {
     changedAtRef.current = { signature, at: Date.now() };
@@ -60,6 +68,7 @@ function useQuietForS(items: RenderItem[], live: boolean): number {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     if (!live) return undefined;
+    setNow(Date.now());
     const timer = setInterval(() => setNow(Date.now()), TICK_MS);
     return () => clearInterval(timer);
   }, [live]);
