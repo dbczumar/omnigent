@@ -15,6 +15,19 @@ export function ticketReferenceFromHref(href: string | undefined): string | null
   return /^T-[1-9][0-9]{0,14}$/.test(reference) ? reference : null;
 }
 
+/** The project and ticket a board link names, e.g. `/projects/<name>?projectId=…&ticket=…`. */
+export function boardTicketFromHref(
+  href: string | undefined,
+): { projectId: string; ticketId: string } | null {
+  if (!href) return null;
+  const query = href.indexOf("?");
+  if (query < 0 || !/\/projects\//.test(href.slice(0, query))) return null;
+  const params = new URLSearchParams(href.slice(query + 1).split("#")[0]);
+  const projectId = params.get("projectId");
+  const ticketId = params.get("ticket");
+  return projectId && ticketId ? { projectId, ticketId } : null;
+}
+
 interface MarkdownNode {
   type: string;
   value?: string;

@@ -48,15 +48,21 @@ export function TaskComposerTray({ conversationId }: { conversationId: string | 
           </button>
         }
       >
-        Chatting about task{" "}
-        <button
-          type="button"
-          data-testid="composer-task-tray-open"
-          className="font-semibold hover:underline"
-          onClick={openDetail}
-        >
-          {task.title}
-        </button>
+        {/* The number stays whole; only the title gives way to the tray's width. */}
+        <span className="flex min-w-0 items-baseline gap-1">
+          <span className="shrink-0 whitespace-nowrap">
+            {task.number ? `Chatting about T-${task.number} ·` : "Chatting about task"}
+          </span>
+          <button
+            type="button"
+            data-testid="composer-task-tray-open"
+            title={task.title}
+            className="min-w-0 truncate text-left font-semibold hover:underline"
+            onClick={openDetail}
+          >
+            {task.title}
+          </button>
+        </span>
       </ComposerTray>
       {/* Where no agent Tasks tab can host it, the detail opens over the chat. */}
       <Dialog open={detailOpen} onOpenChange={setDetailOpen}>
