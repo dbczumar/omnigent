@@ -138,7 +138,12 @@ folder, for example `./.scratch/`, not elsewhere on the machine.
 files, name each one; don't delete with a glob or a path held in a variable.
 - Run one plain command per step, such as one screenshot per command, rather than one \
 long script that chains deletes, functions and background jobs. A command the safety \
-check stops is a refusal: don't retry it or work around it."""
+check stops is a refusal: don't retry it or work around it.
+- Screenshots of the deployed app are a known limit: your runs can't sign in to it. \
+When a task asks for them, check the change on a local server instead and screenshot it \
+at desktop and phone sizes, for example with `omni-local-server` and `omni-screenshot` \
+where your machine has them. Attach those, and say once that they're from a local \
+server, not the deployed app. Don't ask the person to take deployed-app screenshots."""
 
 #: A task lists only its ticket's attachments under "Files it made", so a deliverable left
 #: on the machine never shows there; scratch files stay off so the list stays curated.
