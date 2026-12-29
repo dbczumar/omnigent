@@ -263,7 +263,7 @@ function FactoryTicketPanelBody({
     () =>
       agent && {
         name: agent.name,
-        avatar: <AgentMark builtin={agent.builtin} className="size-5" />,
+        avatar: <AgentMark icon={agent.icon} builtin={agent.builtin} className="size-5" />,
       },
     [agent],
   );
@@ -618,7 +618,11 @@ function FactoryTicketPanelBody({
             <dd data-testid="factory-ticket-assignee" className="min-w-0">
               {agentAssignee ? (
                 <span className="flex min-w-0 items-center gap-1.5">
-                  <AgentMark builtin={agentAssignee.builtin} className="size-5" />
+                  <AgentMark
+                    icon={agentAssignee.icon}
+                    builtin={agentAssignee.builtin}
+                    className="size-5"
+                  />
                   <span data-testid="factory-ticket-agent-assignee" className="truncate">
                     {agentAssignee.name}
                   </span>
