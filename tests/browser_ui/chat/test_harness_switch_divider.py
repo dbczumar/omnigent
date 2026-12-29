@@ -76,3 +76,44 @@ def test_harness_switch_divider_stays_thin(
         box = rule.bounding_box()
         assert box is not None
         assert round(box["width"]) >= 24
+
+
+@pytest.mark.parametrize("width", [320, 390], ids=["smallest-phone", "phone"])
+def test_harness_switch_divider_long_harness_name(
+    page: Page, chat_session_contract: ChatSessionContract, width: int
+) -> None:
+    """A long harness name wraps inside the label and keeps both rules on screen."""
+    long_name = "An Extremely Long Custom Harness Name"
+    chat = chat_session_contract
+    chat.set_items(
+        [
+            {
+                "id": "switch",
+                "type": "resource_event",
+                "status": "completed",
+                "response_id": "harness_switch_1",
+                "created_at": 1,
+                "event_type": "session.harness.switched",
+                "resource_id": "custom-harness",
+                "resource_type": "harness",
+                "resource": {"from_label": "Claude Code", "to_label": long_name},
+            },
+            message_item("prompt", "user", "Where is the fix?", response_id="turn-1"),
+        ]
+    )
+    page.set_viewport_size({"width": width, "height": 844})
+    page.goto(chat.url)
+
+    divider = page.get_by_test_id("harness-switch-divider")
+    expect(divider.get_by_text(f"Switched to {long_name}", exact=True)).to_be_visible()
+    box = divider.bounding_box()
+    assert box is not None
+    assert box["x"] >= 0
+    assert box["x"] + box["width"] <= width
+    assert page.evaluate("document.documentElement.scrollWidth") <= width
+    rules = divider.locator(".border-dashed")
+    expect(rules).to_have_count(2)
+    for rule in rules.all():
+        rule_box = rule.bounding_box()
+        assert rule_box is not None
+        assert round(rule_box["width"]) >= 24
