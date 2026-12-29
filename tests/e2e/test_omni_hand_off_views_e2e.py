@@ -39,6 +39,7 @@ from tests._helpers.session import bundle_files, post_session_bundle
 
 _ACKED = "Ship the export fix"
 _UNSENT = "Rotate the staging keys"
+_BATCH = ("Fix the flaky upload test", "Bump the parser version")
 
 
 def _spec(mock: str) -> dict[str, Any]:
@@ -101,6 +102,24 @@ def _hand_offs(db_uri: str, omni_id: str, owner: str, chat_id: str, agent_id: st
                 "peer",
                 f"[Message from session {thread.id}]\n"
                 f"Got T-{acked.number}. Filed it as my T-3 and I'm on it.",
+            )
+        ],
+    )
+    # Two more go to Builder together, and it answers both in one message: each row shows
+    # its own pair, not the other task's number.
+    batch = [hand_off(title, thread.id) for title in _BATCH]
+    for ticket in batch:
+        conversations.append(
+            thread.id,
+            [_user_message("hand-off", ticket.title, hand_off_item_id(ticket.id, thread.id))],
+        )
+    conversations.append(
+        chat_id,
+        [
+            _user_message(
+                "peer-batch",
+                f"[Message from session {thread.id}]\nFiled both, and on them now:\n"
+                f"- T-{batch[0].number} \u2192 my T-12\n- T-{batch[1].number} \u2192 my T-13",
             )
         ],
     )
@@ -172,13 +191,17 @@ def test_the_tasks_list_reads_an_acknowledged_hand_off_and_flags_one_never_deliv
             )
             assert listed.status_code == 200, listed.text
             rows = {row["title"]: row for row in listed.json()["data"]}
-            assert {_ACKED, _UNSENT} <= rows.keys(), rows.keys()
+            assert {_ACKED, _UNSENT, *_BATCH} <= rows.keys(), rows.keys()
 
             acked = rows[_ACKED]
             assert acked["hand_off"]["acknowledged"] is True, acked["hand_off"]
             assert acked["hand_off"]["their_task"] == "T-3", acked["hand_off"]
             assert acked["hand_off"]["started"] is True and acked["started"] is True
             assert not acked["stuck"], acked
+
+            for title, theirs in zip(_BATCH, ("T-12", "T-13"), strict=True):
+                assert rows[title]["hand_off"]["acknowledged"] is True, rows[title]
+                assert rows[title]["hand_off"]["their_task"] == theirs, rows[title]["hand_off"]
 
             unsent = rows[_UNSENT]
             assert unsent["hand_off"]["session_id"] is not None, unsent["hand_off"]

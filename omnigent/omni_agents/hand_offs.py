@@ -100,6 +100,35 @@ def _message_text(item: Any) -> str:
     return "".join(block.get("text") or "" for block in content if isinstance(block, dict))
 
 
+#: Ever finer ways to split a reply, so one that answers several hand-offs at once pairs
+#: each request's number with the agent's own: by line, by sentence, then by clause.
+_REPLY_SPLITS = (
+    re.compile(r"\n+"),
+    re.compile(r"\n+|;|(?<=[.!?])\s+"),
+    re.compile(r"\n+|[;,\u00b7|]|(?<=[.!?])\s+"),
+)
+
+
+def _numbers(text: str) -> list[int]:
+    return [int(n) for n in _TASK_NUMBER.findall(text)]
+
+
+def _their_number(body: str, number: int) -> int | None:
+    """The agent's own task number for request *number*, when its reply pairs them clearly.
+
+    The request's number is quoted back beside the agent's. A reply answering several
+    hand-offs names several pairs, so only a part naming *number* and exactly one other
+    number counts; ``None`` when no part does, rather than show another task's number.
+    """
+    for parts in ([body], *(split.split(body) for split in _REPLY_SPLITS)):
+        others = {
+            n for part in parts if number in _numbers(part) for n in _numbers(part) if n != number
+        }
+        if len(others) == 1:
+            return others.pop()
+    return None
+
+
 def hand_off_acknowledgement(
     store: ConversationStore, chat_id: str, thread_id: str, since: int, number: int | None
 ) -> str | None:
@@ -136,12 +165,11 @@ def hand_off_acknowledgement(
             text = _message_text(item)
             if not text.startswith(header):
                 continue
-            numbers = [int(n) for n in _TASK_NUMBER.findall(text[len(header) :])]
-            if number not in numbers:
+            body = text[len(header) :]
+            if number not in _numbers(body):
                 continue
-            # The request's own number is quoted back; theirs is the other one.
-            theirs = [n for n in numbers if n != number]
-            return f"T-{theirs[-1]}" if theirs else ""
+            theirs = _their_number(body, number)
+            return f"T-{theirs}" if theirs is not None else ""
         if not page.data or not page.has_more:
             return None
         older_than = page.data[-1].id
