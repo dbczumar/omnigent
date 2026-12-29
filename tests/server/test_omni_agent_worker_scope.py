@@ -156,6 +156,15 @@ async def test_a_worker_on_no_ones_task_writes_only_its_own_ticket(
             client, worker, "ticket_comment", parse_json=False, ticket_id=other["id"], text="x"
         )
         assert failed and text == WORKER_OTHER_TICKET
+        # Reshaping the board would move other people's tickets.
+        failed, text = await _call(
+            client,
+            worker,
+            "stages_set",
+            parse_json=False,
+            stages=[{"id": "open", "name": "Ready"}],
+        )
+        assert failed and text == WORKER_OTHER_TICKET
         # A role session not started for one ticket (the coordinator) stays unscoped.
         failed, receipt = await _call(
             client, lead, "ticket_comment", ticket_id=other["id"], text="Archived"

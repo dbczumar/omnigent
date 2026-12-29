@@ -399,6 +399,10 @@ WORKER_WRITE_TOOLS = frozenset(
     }
 )
 
+#: Factory tools a ticket worker can't call at all: reshaping the board moves other
+#: people's tickets, which isn't one ticket's work.
+WORKER_REFUSED_TOOLS = frozenset({"stages_set"})
+
 
 @dataclass(frozen=True)
 class WorkerScope:
@@ -501,16 +505,21 @@ def worker_refusal(
     ticket or saved by the worker. A refusal is logged as a warning, since it means
     the worker was steered at someone else's work.
     """
-    if tool not in WORKER_WRITE_TOOLS:
+    if tool in WORKER_REFUSED_TOOLS:
+        refused: str | None = "the board"
+    elif tool not in WORKER_WRITE_TOOLS or (
+        tool == "file_comments" and arguments.get("action") == "list"
+    ):
         return None
-    refused = next(
-        (
-            ticket_id
-            for ticket_id in _named_ticket_ids(arguments)
-            if not _worker_may_write_ticket(factory, scope, ticket_id)
-        ),
-        None,
-    )
+    else:
+        refused = next(
+            (
+                ticket_id
+                for ticket_id in _named_ticket_ids(arguments)
+                if not _worker_may_write_ticket(factory, scope, ticket_id)
+            ),
+            None,
+        )
     if refused is None:
         for key in ("file_id", "replace_id"):
             file_id = arguments.get(key)
@@ -540,9 +549,9 @@ def worker_create_fields(scope: WorkerScope, arguments: Mapping[str, Any]) -> di
     The new ticket follows up the person's task, so it takes the task's owner as
     requester and relates to the task, where that person's chat can see it. A source
     ticket the worker named stays related. Nothing changes when the worker's ticket is
-    no one's task.
+    no one's task, or the task has no requester to carry over.
     """
-    if scope.task_id is None:
+    if scope.task_id is None or scope.person.person is None:
         return {}
     related = [value for value in arguments.get("related_ids") or [] if isinstance(value, str)]
     source = arguments.get("source_ticket_id")
