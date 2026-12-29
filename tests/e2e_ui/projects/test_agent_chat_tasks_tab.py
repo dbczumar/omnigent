@@ -194,7 +194,7 @@ _LONG_CHOICE = (
     ],
 )
 @pytest.mark.timeout(300)
-def test_a_long_answer_choice_wraps_inside_the_tasks_panel(
+def test_a_long_answer_choice_keeps_its_row_inside_the_tasks_panel(
     page: Page, board_server: tuple[str, str], viewport: dict[str, int]
 ) -> None:
     base_url, db_uri = board_server
@@ -218,8 +218,9 @@ def test_a_long_answer_choice_wraps_inside_the_tasks_panel(
     else:
         scope = page
     waiting = scope.get_by_test_id("global-tasks-needs-you")
-    choice = waiting.get_by_role("button", name=_LONG_CHOICE, exact=True)
-    expect(choice).to_be_visible(timeout=60_000)
+    # A choice too long for the row is picked in the task, which Reply opens.
+    expect(waiting.get_by_role("button", name="Reply", exact=True)).to_be_visible(timeout=60_000)
+    expect(waiting.get_by_role("button", name=_LONG_CHOICE, exact=True)).to_have_count(0)
 
     list_box = scope.get_by_test_id("global-tasks-list").bounding_box()
     assert list_box is not None
@@ -231,10 +232,7 @@ def test_a_long_answer_choice_wraps_inside_the_tasks_panel(
         assert box["x"] + box["width"] <= list_box["x"] + list_box["width"] + 0.5, (
             f"{label!r} runs past the list's right edge"
         )
-    # It wraps onto more lines rather than being cut.
-    choice_box = choice.bounding_box()
-    assert choice_box is not None and choice_box["height"] > 30
-    assert choice.evaluate("el => el.scrollWidth <= el.clientWidth")
+        assert button.evaluate("el => el.scrollWidth <= el.clientWidth"), f"{label!r} is cut"
     if shots := os.environ.get("AGENT_TASKS_SCREENSHOT_DIR"):
         name = "desktop" if viewport["width"] >= 768 else "phone"
         page.screenshot(path=str(Path(shots) / f"tasks-long-choice-{name}.png"))
@@ -308,7 +306,8 @@ def test_a_long_hand_off_chip_leaves_the_task_title_its_width(
     # The title has the row's text column, not the sliver left beside the chip.
     assert title_box["width"] >= 0.6 * row_box["width"], (title_box, row_box)
     # At most two lines.
-    assert title_box["height"] <= 2 * 20 + 1, title_box
+    line_height = title.evaluate("el => parseFloat(getComputedStyle(el).lineHeight)")
+    assert title_box["height"] <= 2 * line_height + 1, (title_box, line_height)
     # The line sits under the title and stays inside the row, shortened, with the whole
     # line in its tooltip.
     assert chip_box["y"] >= title_box["y"] + title_box["height"] - 0.5, (chip_box, title_box)
