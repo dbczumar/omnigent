@@ -9,6 +9,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 
@@ -1136,6 +1137,57 @@ class OmnigentClient:
     def _parse_pending(snapshot: dict[str, Any] | None) -> list[dict[str, Any]]:
         pending = snapshot.get("pending_elicitations") if snapshot else None
         return [e for e in pending if isinstance(e, dict)] if isinstance(pending, list) else []
+
+    async def tag_omni_agent(
+        self, agent_id: str, text: str, thread_url: str | None
+    ) -> dict[str, Any]:
+        """File a tag of an Omni Agent as a task from this client's user.
+
+        Returns the server's ``{"status": "filed", "task": ...}``, or
+        ``{"status": "refused", "message": ...}`` with the line the agent
+        replies with when it won't take work from them.
+        """
+        payload: dict[str, Any] = {"text": text}
+        if thread_url:
+            payload["thread_url"] = thread_url
+        response = await self._request(
+            "POST", f"/v1/omni-agents/{quote(agent_id, safe='')}/slack/tags", json=payload
+        )
+        await _raise_for_status(response)
+        try:
+            body = response.json()
+        except ValueError:
+            body = None
+        task = body.get("task") if isinstance(body, dict) else None
+        filed = isinstance(task, dict) and all(
+            isinstance(task.get(field), str) for field in ("id", "title", "path")
+        )
+        if not isinstance(body, dict) or not (
+            (body.get("status") == "filed" and filed) or body.get("status") == "refused"
+        ):
+            raise OmnigentError("Omnigent server returned an unreadable tag reply.")
+        return body
+
+    async def omni_agent_task(self, agent_id: str, ticket_id: str) -> dict[str, Any] | None:
+        """A tagged task's open question and result, or ``None`` once it's gone.
+
+        ``None`` means the server no longer shows the task to this user (deleted,
+        or their access was removed), so nothing more is posted about it.
+        """
+        response = await self._request(
+            "GET",
+            f"/v1/omni-agents/{quote(agent_id, safe='')}/slack/tasks/{quote(ticket_id, safe='')}",
+        )
+        if response.status_code in (403, 404):
+            return None
+        await _raise_for_status(response)
+        try:
+            body = response.json()
+        except ValueError as exc:
+            raise OmnigentError("Omnigent server returned an unreadable task.") from exc
+        if not isinstance(body, dict):
+            raise OmnigentError("Omnigent server returned an unreadable task.")
+        return body
 
     async def latest_assistant_message(self, session_id: str) -> tuple[str | None, str] | None:
         """Return ``(item_id, text)`` of the newest assistant message, or None.

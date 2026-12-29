@@ -11928,6 +11928,26 @@ async def test_workspace_scope_keeps_host_fallback_confined(
 
 
 @pytest.mark.asyncio
+async def test_changes_the_host_cannot_read_answer_as_an_asleep_runner(
+    offline_env_client: httpx.AsyncClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The panel shows its empty or asleep state, not a raw failure, until a send starts it."""
+    from omnigent.server.routes import _host_filesystem
+
+    async def read_from_host(**kwargs: Any) -> dict[str, Any]:
+        assert kwargs["op"] == "changes"
+        raise _host_filesystem.HostFsError(503, "runner_unavailable", "needs the runner")
+
+    monkeypatch.setattr(_host_filesystem, "read_workspace_from_host", read_from_host)
+    response = await offline_env_client.get(
+        f"/v1/sessions/{_OFFLINE_SESSION}/resources/environments/default/changes"
+    )
+    assert response.status_code == 503, response.text
+    assert response.json()["error"]["code"] == "runner_unavailable"
+
+
+@pytest.mark.asyncio
 async def test_offline_environment_advertises_the_same_reach_as_the_runner(
     offline_env_client: httpx.AsyncClient,
 ) -> None:
