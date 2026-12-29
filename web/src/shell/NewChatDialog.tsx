@@ -541,6 +541,10 @@ const AGENT_PICKER_DESCRIPTIONS: Record<string, string> = {
 // out — other agents keep the "/" menu as the only skill surface.
 const SKILL_PILL_AGENTS = new Set(["polly", "debby"]);
 
+// Remembered with a Claude Code mode the person picked. Every create also saves the mode it
+// launched with, so a saved Manual alone doesn't show that anyone chose it.
+const PERMISSION_MODE_CHOSEN_KEY = "modeChosen";
+
 function createdHarnessOptions({
   harness,
   supportsPermissionMode,
@@ -551,6 +555,7 @@ function createdHarnessOptions({
   supportsModelPicker,
   supportsEffortPicker,
   permissionMode,
+  permissionModeChosen,
   approvalMode,
   bypassSandbox,
   cursorExecMode,
@@ -570,6 +575,7 @@ function createdHarnessOptions({
   supportsModelPicker: boolean;
   supportsEffortPicker: boolean;
   permissionMode: string;
+  permissionModeChosen: boolean;
   approvalMode: string;
   bypassSandbox: boolean;
   cursorExecMode: string;
@@ -587,6 +593,7 @@ function createdHarnessOptions({
   if (supportsEffortPicker && !supportsPermissionMode) options.effort = pickedEffort;
   if (supportsPermissionMode) {
     options.mode = permissionMode;
+    options[PERMISSION_MODE_CHOSEN_KEY] = permissionModeChosen ? "1" : "";
     options.effort = pickedEffort;
   } else if (supportsApprovalMode) {
     options.mode = bypassSandbox ? CODEX_NATIVE_BYPASS_APPROVAL_VALUE : approvalMode;
@@ -5360,6 +5367,10 @@ function NewChatLandingContent({
     if (supportsPermissionMode) {
       setPermissionMode(mode);
       setPermissionModeChosen(true);
+      if (remember) {
+        rememberPickerOptions(permissionHarness, { mode, [PERMISSION_MODE_CHOSEN_KEY]: "1" });
+      }
+      return;
     } else if (supportsApprovalMode) {
       if (selectedNativeHarness === "codex-native") {
         // Bypass is launch-only and preserves the underlying approval preset.
@@ -5620,7 +5631,10 @@ function NewChatLandingContent({
         resolve(CLAUDE_NATIVE_PERMISSION_MODES, CLAUDE_NATIVE_DEFAULT_PERMISSION_MODE),
       );
       setPermissionModeChosen(
-        stored.mode != null && CLAUDE_NATIVE_PERMISSION_MODES.some((m) => m.value === stored.mode),
+        stored.mode != null &&
+          CLAUDE_NATIVE_PERMISSION_MODES.some((m) => m.value === stored.mode) &&
+          (stored.mode !== CLAUDE_NATIVE_DEFAULT_PERMISSION_MODE ||
+            stored[PERMISSION_MODE_CHOSEN_KEY] === "1"),
       );
       // The model + effort picker remembers its own last pick (same per-harness
       // snapshot the mode knob uses), validated against the current vocab. With
@@ -7836,6 +7850,7 @@ function NewChatLandingContent({
           supportsEffortPicker:
             selectedNativeHarness === "pi-native" || selectedNativeHarness === "codex-native",
           permissionMode,
+          permissionModeChosen,
           approvalMode,
           bypassSandbox,
           cursorExecMode,
