@@ -2399,6 +2399,35 @@ def _workspace_panel_test_baseline(request: pytest.FixtureRequest) -> None:
     page.add_init_script("window.localStorage.setItem('omnigent:default-workspace-panel', 'open')")
 
 
+# The fork's shipped sidebar hides New session and Workflows under More and starts the
+# Sessions list collapsed. Like the web unit tests (web/src/test/sidebarNavDefaults.ts),
+# UI tests start from the whole sidebar as a stored choice, set only when absent so a
+# test's own collapse or hide survives its reloads.
+_WHOLE_SIDEBAR_INIT_SCRIPT = """
+for (const key of ['omnigent:sidebar-hidden-nav-items', 'omnigent:collapsed-sidebar-sections']) {
+  if (window.localStorage.getItem(key) === null) window.localStorage.setItem(key, '[]');
+}
+"""
+
+
+@pytest.fixture(autouse=True)
+def _fork_landing_test_baseline(request: pytest.FixtureRequest) -> None:
+    """Start unrelated UI tests on the plain home page with the whole sidebar shown.
+
+    Each test starts with no sessions of its own, which the app treats as a first visit
+    and sends on to Omni; ``first_visit_product_default`` keeps that trip, and
+    ``sidebar_product_default`` keeps the shipped sidebar defaults. Visual snapshot
+    tests set up their own landing and sidebar against committed baselines.
+    """
+    if "page" not in request.fixturenames or request.node.get_closest_marker("visual"):
+        return
+    page = request.getfixturevalue("page")
+    if request.node.get_closest_marker("first_visit_product_default") is None:
+        page.add_init_script("window.localStorage.setItem('omnigent:first-visit-done', '1')")
+    if request.node.get_closest_marker("sidebar_product_default") is None:
+        page.add_init_script(_WHOLE_SIDEBAR_INIT_SCRIPT)
+
+
 def _install_record_video_patches(monkeypatch: pytest.MonkeyPatch, record_dir: str) -> None:
     """Inject ``record_video_dir`` into every page/context a ``Browser`` opens,
     on both the async and sync Playwright APIs. A caller that already passes
