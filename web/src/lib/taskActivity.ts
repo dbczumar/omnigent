@@ -3,6 +3,7 @@
 // user, and each change to the plan. They render like sub-agent markers and link
 // to the Tasks tab, and stand in for the journal writes that made them.
 
+import type { AnyBlock } from "@/lib/blocks";
 import { WAITING_FOR_YOU, type StepProgress, type StepStatus } from "@/lib/sessionJournal";
 import { splitToolName } from "@/lib/toolTitle";
 import { parseToolOutput, toolErrorMessage } from "@/lib/toolValue";
@@ -178,4 +179,23 @@ export function repeatsTaskMarker(name: string, output: string | null, running: 
   if (server !== undefined || !MARKED_JOURNAL_WRITES.has(tool)) return false;
   if (output === null) return running;
   return toolErrorMessage(parseToolOutput(output)) === null;
+}
+
+/**
+ * Whether the person has sent a message since the chat's last task marker, so a list
+ * that had finished by then belongs to an earlier job. False with no marker to go by.
+ */
+export function messagedSinceLastTaskMarker(blocks: readonly AnyBlock[]): boolean {
+  let messaged = false;
+  for (let i = blocks.length - 1; i >= 0; i -= 1) {
+    const block = blocks[i]!;
+    if (block.type === "user_message") messaged = true;
+    else if (
+      block.type === "native_tool" &&
+      block.toolType === "subagent_activity" &&
+      readTaskActivity(block.data) !== null
+    )
+      return messaged;
+  }
+  return false;
 }
