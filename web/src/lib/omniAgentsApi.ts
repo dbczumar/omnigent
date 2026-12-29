@@ -543,3 +543,12 @@ export async function addOmniAgentToSlack(agentId: string): Promise<OmniAgentSla
     }),
   );
 }
+
+/** Drop an app still waiting for a Slack admin, so it can be added afresh. */
+export async function removeOmniAgentFromSlack(agentId: string): Promise<OmniAgentSlackApp> {
+  return json(
+    await authenticatedFetch(`${BASE}/${encodeURIComponent(agentId)}/slack/app`, {
+      method: "DELETE",
+    }),
+  );
+}

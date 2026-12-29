@@ -2,7 +2,7 @@
 
 "Add to Slack" creates the app from a manifest (Slack's ``apps.manifest.create``,
 which takes an app configuration token), keeps its credentials in the encrypted
-credential store under the agent's owner, and records the app's public state on
+credential store under the agent itself, and records the app's public state on
 the agent. A Slack admin then installs it through the app's OAuth link, and the
 callback stores the bot token and marks the agent installed.
 
@@ -41,8 +41,10 @@ REDIRECT_URL_ENV = "OMNIGENT_SLACK_APP_REDIRECT_URL"
 CALLBACK_PATH = "/v1/omni-agents/slack/oauth/callback"
 #: The agent block key holding the app's public state.
 SLACK_APP_KEY = "slack_app"
-#: The credential store provider; each agent's app is one account under its owner.
+#: The credential store provider; each agent's app is one account under :data:`SECRET_HOLDER`.
 SECRET_PROVIDER = "slack-agent-app"
+#: The app belongs to the agent, not a person, so it outlives a change of owner.
+SECRET_HOLDER = "omni-agent"
 BOT_SCOPES = (
     "app_mentions:read",
     "channels:history",
@@ -181,7 +183,7 @@ class SlackApps:
             )
         return body
 
-    async def create(self, owner: str, agent_id: str, name: str, base_url: str) -> dict[str, Any]:
+    async def create(self, agent_id: str, name: str, base_url: str) -> dict[str, Any]:
         """Create the agent's app; returns the agent block to store, in state ``waiting``."""
         if not self.available:
             raise OmnigentError(
@@ -204,7 +206,7 @@ class SlackApps:
             )
         nonce = secrets.token_urlsafe(24)
         self._secrets.upsert(
-            owner,
+            SECRET_HOLDER,
             SECRET_PROVIDER,
             account_id=agent_id,
             secret={
@@ -231,21 +233,27 @@ class SlackApps:
             "created_at": now_epoch(),
         }
 
-    async def install(
-        self,
-        owner: str,
-        agent_id: str,
-        block: dict[str, Any],
-        code: str,
-        nonce: str,
-        base_url: str,
-    ) -> dict[str, Any]:
-        """Finish an admin's install; returns the agent block to store, in state ``installed``."""
+    async def exchange(
+        self, agent_id: str, block: dict[str, Any], code: str, nonce: str, base_url: str
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        """Trade an admin's install code for the bot token.
+
+        :returns: the agent block to store, in state ``installed``, and the secret to
+            keep with :meth:`keep_install` once that block is stored.
+        """
         if self._secrets is None:
             raise OmnigentError("Slack apps are off", code=ErrorCode.CONFLICT)
-        row = self._secrets.get(owner, SECRET_PROVIDER, account_id=agent_id, with_secret=True)
+        row = self._secrets.get(
+            SECRET_HOLDER, SECRET_PROVIDER, account_id=agent_id, with_secret=True
+        )
         stored = row.secret if row is not None else None
-        if not stored or not hmac.compare_digest(str(stored.get("state", "")), nonce):
+        # The credentials must be the same app the agent is waiting on.
+        if (
+            not stored
+            or row is None
+            or row.metadata.get("app_id") != block.get("app_id")
+            or not hmac.compare_digest(str(stored.get("state", "")), nonce)
+        ):
             raise OmnigentError("This install link is no longer valid", code=ErrorCode.FORBIDDEN)
         granted = await self._call(
             "oauth.v2.access",
@@ -260,22 +268,33 @@ class SlackApps:
         if not isinstance(bot_token, str) or not bot_token:
             raise SlackApiError("Slack returned no bot token", code=ErrorCode.CONFLICT)
         team = granted.get("team") if isinstance(granted.get("team"), dict) else {}
-        # The install link is single-use: a new state means a replay can't reinstall.
-        self._secrets.upsert(
-            owner,
-            SECRET_PROVIDER,
-            account_id=agent_id,
-            secret={**stored, "bot_token": bot_token, "state": secrets.token_urlsafe(24)},
-            metadata={"app_id": block.get("app_id"), "team_id": team.get("id")},
-        )
         installed = {k: v for k, v in block.items() if k != "install_url"}
-        return {
+        new_block = {
             **installed,
             "state": "installed",
             "bot_user_id": granted.get("bot_user_id"),
             "team": team.get("name"),
             "installed_at": now_epoch(),
         }
+        # A new state makes the install link single-use.
+        secret = {**stored, "bot_token": bot_token, "state": secrets.token_urlsafe(24)}
+        return new_block, {"secret": secret, "team_id": team.get("id")}
+
+    def keep_install(self, agent_id: str, app_id: str | None, install: dict[str, Any]) -> None:
+        """Store what :meth:`exchange` returned, after the agent shows it installed."""
+        assert self._secrets is not None
+        self._secrets.upsert(
+            SECRET_HOLDER,
+            SECRET_PROVIDER,
+            account_id=agent_id,
+            secret=install["secret"],
+            metadata={"app_id": app_id, "team_id": install.get("team_id")},
+        )
+
+    def forget(self, agent_id: str) -> None:
+        """Drop the agent's app credentials, so it can be added again."""
+        if self._secrets is not None:
+            self._secrets.delete(SECRET_HOLDER, SECRET_PROVIDER, account_id=agent_id)
 
 
 __all__ = [
@@ -284,6 +303,7 @@ __all__ = [
     "CALLBACK_PATH",
     "CONFIG_TOKEN_ENV",
     "REDIRECT_URL_ENV",
+    "SECRET_HOLDER",
     "SECRET_PROVIDER",
     "SLACK_API_BASE",
     "SLACK_APP_KEY",

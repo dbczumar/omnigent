@@ -36,12 +36,14 @@ import {
   omniAgentSourcesQueryKey,
   omniAgentSpendQueryKey,
   parseUsdInput,
+  removeOmniAgentFromSlack,
   resetOmni,
   setWorkerHarness,
   spendSummary,
   updateOmniAgent,
   workerHarnessQueryKey,
   type OmniAgent,
+  type OmniAgentSlackApp,
   type WorkerHarnessOption,
 } from "@/lib/omniAgentsApi";
 import { FactoryMandateDialog } from "@/projectHome/FactoryMandateDialog";
@@ -654,7 +656,6 @@ function harnessName(option: WorkerHarnessOption): string {
   return nativeCodingAgentForHarness(option.harness)?.displayName ?? option.name;
 }
 
-/** The harness new workers on the agent's board start on; Managers change it. */
 /** The agent's own Slack app, which gives it an @-handle there; hidden from viewers until it exists. */
 function SlackSettings({ agentId }: { agentId: string }) {
   const queryClient = useQueryClient();
@@ -665,20 +666,20 @@ function SlackSettings({ agentId }: { agentId: string }) {
     retry: retryTransientErrors,
   });
   const [searchParams] = useSearchParams();
-  const [adding, setAdding] = useState(false);
+  const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const app = slack.data;
   if (!app || (app.state === "none" && !app.can_add)) return null;
 
-  async function add() {
-    setAdding(true);
+  async function change(request: (agentId: string) => Promise<OmniAgentSlackApp>) {
+    setBusy(true);
     setError(null);
     try {
-      queryClient.setQueryData(queryKey, await addOmniAgentToSlack(agentId));
+      queryClient.setQueryData(queryKey, await request(agentId));
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Couldn't add it to Slack.");
+      setError(err instanceof Error ? err.message : "Couldn't change its Slack app.");
     } finally {
-      setAdding(false);
+      setBusy(false);
     }
   }
 
@@ -708,11 +709,26 @@ function SlackSettings({ agentId }: { agentId: string }) {
                   .
                 </span>
               )}
+              {app.can_add && (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={busy}
+                  onClick={() => void change(removeOmniAgentFromSlack)}
+                >
+                  Start over
+                </Button>
+              )}
             </>
           ) : app.available ? (
             <>
-              <Button size="sm" variant="outline" disabled={adding} onClick={() => void add()}>
-                {adding ? "Adding…" : "Add to Slack"}
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={busy}
+                onClick={() => void change(addOmniAgentToSlack)}
+              >
+                {busy ? "Adding…" : "Add to Slack"}
               </Button>
               <span className="text-sm text-muted-foreground">
                 Gives it its own app and @-handle. A Slack admin approves it.
@@ -739,6 +755,7 @@ function SlackSettings({ agentId }: { agentId: string }) {
   );
 }
 
+/** The harness new workers on the agent's board start on; Managers change it. */
 function WorkerHarnessSettings({ agent, canManage }: { agent: OmniAgent; canManage: boolean }) {
   const queryClient = useQueryClient();
   const queryKey = workerHarnessQueryKey(agent.project_id);

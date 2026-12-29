@@ -14,6 +14,7 @@ its identity.
 from __future__ import annotations
 
 import asyncio
+import collections
 import logging
 import time
 from dataclasses import replace
@@ -709,6 +710,11 @@ def create_omni_agents_router(
         agent = await asyncio.to_thread(require_agent, request, user_id, agent_id)
         return slack_app_response(agent)
 
+    # One create at a time per agent, so a double-click can't make two apps.
+    slack_app_locks: collections.defaultdict[str, asyncio.Lock] = collections.defaultdict(
+        asyncio.Lock
+    )
+
     @router.post("/omni-agents/{agent_id}/slack/app")
     async def add_slack_app(request: Request, agent_id: str) -> dict[str, Any]:
         """Create the agent's Slack app (Managers); an existing one is returned as it is."""
@@ -716,13 +722,38 @@ def create_omni_agents_router(
         agent = await asyncio.to_thread(
             require_agent, request, user_id, agent_id, min_level=LEVEL_MANAGE
         )
-        if agent_slack_app.public_state(agent.slack_app, manager=True)["state"] != "none":
-            return slack_app_response(agent)
-        if slack_apps is None:
-            raise OmnigentError("Slack apps are off", code=ErrorCode.CONFLICT)
+        async with slack_app_locks[agent.id]:
+            # Re-read under the lock: a create that just finished is returned, not repeated.
+            agent = await asyncio.to_thread(
+                require_agent, request, user_id, agent_id, min_level=LEVEL_MANAGE
+            )
+            if agent_slack_app.public_state(agent.slack_app, manager=True)["state"] != "none":
+                return slack_app_response(agent)
+            if slack_apps is None:
+                raise OmnigentError("Slack apps are off", code=ErrorCode.CONFLICT)
+            owner = agent.project.user_id
+            app = await slack_apps.create(agent.id, agent.name, str(request.base_url))
+            updated = await asyncio.to_thread(service.set_slack_app, owner, agent.id, app)
+        if updated is None:
+            await asyncio.to_thread(slack_apps.forget, agent.id)
+            raise _not_found()
+        return slack_app_response(replace(updated, access=agent.access))
+
+    @router.delete("/omni-agents/{agent_id}/slack/app")
+    async def reset_slack_app(request: Request, agent_id: str) -> dict[str, Any]:
+        """Start over on an app still waiting for an admin (Managers)."""
+        user_id = require_user(request, auth_provider)
+        agent = await asyncio.to_thread(
+            require_agent, request, user_id, agent_id, min_level=LEVEL_MANAGE
+        )
+        if agent_slack_app.public_state(agent.slack_app, manager=True)["state"] == "installed":
+            raise OmnigentError(
+                "It's installed in Slack; remove the app there first", code=ErrorCode.CONFLICT
+            )
         owner = agent.project.user_id
-        app = await slack_apps.create(owner, agent.id, agent.name, str(request.base_url))
-        updated = await asyncio.to_thread(service.set_slack_app, owner, agent.id, app)
+        updated = await asyncio.to_thread(service.set_slack_app, owner, agent.id, None)
+        if slack_apps is not None:
+            await asyncio.to_thread(slack_apps.forget, agent.id)
         if updated is None:
             raise _not_found()
         return slack_app_response(replace(updated, access=agent.access))
@@ -742,18 +773,26 @@ def create_omni_agents_router(
         if agent is None:
             return RedirectResponse("/agents?slack=failed", status_code=303)
         page = f"/agents/{agent.id}"
-        waiting = agent_slack_app.public_state(agent.slack_app, manager=True)["state"] == "waiting"
+        failed = RedirectResponse(f"{page}?slack=failed", status_code=303)
+        block = agent.slack_app or {}
+        waiting = agent_slack_app.public_state(block, manager=True)["state"] == "waiting"
         if error or not code or not nonce or not waiting or slack_apps is None:
-            return RedirectResponse(f"{page}?slack=failed", status_code=303)
+            return failed
         owner = agent.project.user_id
         try:
-            app = await slack_apps.install(
-                owner, agent.id, agent.slack_app or {}, code, nonce, str(request.base_url)
+            app, install = await slack_apps.exchange(
+                agent.id, block, code, nonce, str(request.base_url)
+            )
+            # The agent shows installed before the link goes single-use, so a failed
+            # write leaves the link working for another try.
+            if await asyncio.to_thread(service.set_slack_app, owner, agent.id, app) is None:
+                return failed
+            await asyncio.to_thread(
+                slack_apps.keep_install, agent.id, block.get("app_id"), install
             )
         except OmnigentError:
             _logger.warning("Slack app install for agent %s failed", agent.id, exc_info=True)
-            return RedirectResponse(f"{page}?slack=failed", status_code=303)
-        await asyncio.to_thread(service.set_slack_app, owner, agent.id, app)
+            return failed
         return RedirectResponse(f"{page}?slack=installed", status_code=303)
 
     return router

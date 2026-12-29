@@ -18,6 +18,7 @@ from omnigent.omni_agents import slack_app
 from omnigent.omni_agents.slack_app import (
     BOT_SCOPES,
     CALLBACK_PATH,
+    SECRET_HOLDER,
     SECRET_PROVIDER,
     SlackApps,
     handle_for,
@@ -215,7 +216,7 @@ async def test_add_to_slack_waits_for_an_admin_then_shows_the_handle(
 
         # Tokens stay in the credential store, never in the agent or any response.
         row = stores[-1].get(
-            agent["owner"], SECRET_PROVIDER, account_id=agent["id"], with_secret=True
+            SECRET_HOLDER, SECRET_PROVIDER, account_id=agent["id"], with_secret=True
         )
         assert row is not None and row.secret is not None
         assert row.secret["bot_token"] == BOT_TOKEN
@@ -229,6 +230,9 @@ async def test_add_to_slack_waits_for_an_admin_then_shows_the_handle(
         )
         for secret in (BOT_TOKEN, CLIENT_SECRET, SIGNING_SECRET, CONFIG_TOKEN):
             assert secret not in seen
+
+        # An installed app is removed in Slack, not here.
+        assert (await client.delete(path, headers=_as(ALICE))).status_code == 409
     finally:
         for stop in unregister:
             stop()
@@ -257,6 +261,44 @@ async def test_slack_refusing_the_manifest_leaves_no_app(
         assert added.status_code == 409, added.text
         assert "invalid_auth" in added.text
         assert (await client.get(path, headers=_as(ALICE))).json()["state"] == "none"
+    finally:
+        for stop in unregister:
+            stop()
+
+
+@pytest.mark.asyncio
+async def test_slack_app_waiting_for_an_admin_can_start_over(
+    client_for: Any,  # noqa: F811
+    fake_slack: tuple[FakeSlack, list[CredentialStore]],
+) -> None:
+    slack, stores = fake_slack
+    client = client_for("factory")
+    unregister = _register(client)
+    try:
+        agent = await _shared_agent(client)
+        path = f"/v1/omni-agents/{agent['id']}/slack/app"
+        first = (await client.post(path, headers=_as(ERIN))).json()
+        old_state = parse_qs(urlsplit(first["install_url"]).query)["state"][0]
+
+        refused = await client.delete(path, headers=_as(CAROL))
+        assert refused.status_code in (403, 404), refused.text
+
+        reset = await client.delete(path, headers=_as(ERIN))
+        assert reset.status_code == 200, reset.text
+        assert reset.json()["state"] == "none"
+        assert stores[-1].get(SECRET_HOLDER, SECRET_PROVIDER, account_id=agent["id"]) is None
+
+        # The old link no longer installs anything.
+        stale = await client.get(
+            "/v1/omni-agents/slack/oauth/callback",
+            params={"code": "good-code", "state": old_state},
+            headers=_as(ALICE),
+        )
+        assert stale.headers["location"].endswith("?slack=failed")
+
+        again = await client.post(path, headers=_as(ERIN))
+        assert again.json()["state"] == "waiting"
+        assert [method for method, _, _ in slack.calls].count("apps.manifest.create") == 2
     finally:
         for stop in unregister:
             stop()

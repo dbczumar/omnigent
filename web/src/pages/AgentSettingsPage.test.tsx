@@ -27,6 +27,7 @@ const api = vi.hoisted(() => ({
   setWorkerHarness: vi.fn(),
   getOmniAgentSlackApp: vi.fn(),
   addOmniAgentToSlack: vi.fn(),
+  removeOmniAgentFromSlack: vi.fn(),
   viewerId: vi.fn<() => string | null>(),
 }));
 
@@ -44,6 +45,7 @@ vi.mock("@/lib/omniAgentsApi", async (importOriginal) => ({
   setWorkerHarness: api.setWorkerHarness,
   getOmniAgentSlackApp: api.getOmniAgentSlackApp,
   addOmniAgentToSlack: api.addOmniAgentToSlack,
+  removeOmniAgentFromSlack: api.removeOmniAgentFromSlack,
 }));
 vi.mock("@/lib/factoryApi", async (importOriginal) => ({
   ...(await importOriginal<typeof FactoryApi>()),
@@ -746,6 +748,22 @@ describe("AgentSettingsPage", () => {
       const link = within(group).getByRole("link", { name: "install link" });
       expect(link).toHaveAttribute("href", "https://slack.example/install");
       expect(link).toHaveAttribute("rel", "noopener noreferrer");
+    });
+
+    it("lets a Manager start over on an app still waiting for an admin", async () => {
+      api.getOmniAgent.mockResolvedValue(agent({ access: "manager" }));
+      api.getOmniAgentSlackApp.mockResolvedValue(
+        slackApp({ state: "waiting", install_url: "https://slack.example/install" }),
+      );
+      api.removeOmniAgentFromSlack.mockResolvedValue(slackApp());
+      renderPage();
+
+      const group = await screen.findByTestId("agent-settings-slack");
+      fireEvent.click(await within(group).findByRole("button", { name: "Start over" }));
+      expect(api.removeOmniAgentFromSlack).toHaveBeenCalledWith("a1");
+      expect(
+        await within(group).findByRole("button", { name: "Add to Slack" }),
+      ).toBeInTheDocument();
     });
 
     it("shows the agent's handle once it's installed", async () => {
