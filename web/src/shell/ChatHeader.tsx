@@ -421,7 +421,7 @@ export function ChatHeader({
   workspacePanelOffset,
   boundAgent,
   wrapperLabel,
-  canShare,
+  canShare: canShareSession,
   canFork,
   forkDisabledReason,
   shareDisabled = false,
@@ -455,6 +455,12 @@ export function ChatHeader({
   useCanvasHeaderPaletteCommands(canvas);
   const { trackClick } = useOmnigentAnalytics();
   const hasPageTitle = !conversationId && pageTitle !== undefined;
+  // A person's thread with an agent: its right panel drops the session tools, so its menu does too.
+  const agentChat = agentThreadId !== null && !isChildSession;
+  // Session sharing isn't how an agent is shared; an agent chat offers neither until it can.
+  const canShare = canShareSession && !agentChat;
+  // The session tabs an agent chat's right panel drops; its own Tasks has a header button.
+  const sessionTabs = !agentChat;
   // Workspace-rail entries (Files · Changes · Agents · Shells · Logs), each
   // opening the matching rail tab as a full-screen drawer. Mobile only: they
   // ride in the header's single kebab rather than a second trigger of their
@@ -474,9 +480,11 @@ export function ChatHeader({
     !mobileMenu.tasksPanelOpen &&
     !mobileMenu.contentSearchPanelOpen &&
     !mobileMenu.sideChatsPanelOpen &&
-    (hasRailContent || mobileMenu.debugMode) ? (
+    (sessionTabs
+      ? hasRailContent || mobileMenu.debugMode
+      : (mobileMenu.spaces?.length ?? 0) > 0 || mobileMenu.debugMode) ? (
       <>
-        {showFilesPanel && (
+        {sessionTabs && showFilesPanel && (
           <DropdownMenuItem
             onSelect={mobileMenu.onOpenFiles}
             className="mobile-touch-target gap-2.5 px-2.5 py-2 text-ui"
@@ -485,7 +493,7 @@ export function ChatHeader({
             Files
           </DropdownMenuItem>
         )}
-        {showFilesPanel && (
+        {sessionTabs && showFilesPanel && (
           <DropdownMenuItem
             onSelect={mobileMenu.onOpenChanges}
             className="mobile-touch-target gap-2.5 px-2.5 py-2 text-ui"
@@ -499,7 +507,7 @@ export function ChatHeader({
             )}
           </DropdownMenuItem>
         )}
-        {mobileMenu.showContentSearch && (
+        {sessionTabs && mobileMenu.showContentSearch && (
           <DropdownMenuItem
             onSelect={mobileMenu.onOpenContentSearch}
             className="mobile-touch-target gap-2.5 px-2.5 py-2 text-ui"
@@ -508,7 +516,7 @@ export function ChatHeader({
             Content search
           </DropdownMenuItem>
         )}
-        {showFilesPanel && (
+        {sessionTabs && showFilesPanel && (
           <DropdownMenuItem
             onSelect={mobileMenu.onOpenGithub}
             className="mobile-touch-target gap-2.5 px-2.5 py-2 text-ui"
@@ -520,26 +528,28 @@ export function ChatHeader({
         {/* Agents — always present (the panel lists at least
             the main agent); the badge counts the whole tree,
             main agent included. */}
-        <DropdownMenuItem
-          onSelect={mobileMenu.onOpenSubagents}
-          className="mobile-touch-target gap-2.5 px-2.5 py-2 text-ui"
-        >
-          <BotIcon className="size-4" />
-          Agents
-          <span
-            className={cn(
-              TAB_BADGE_BASE,
-              "ml-auto",
-              mobileMenu.subagentsWorking > 0
-                ? "bg-success/15 text-success"
-                : "bg-muted text-muted-foreground",
-            )}
+        {sessionTabs && (
+          <DropdownMenuItem
+            onSelect={mobileMenu.onOpenSubagents}
+            className="mobile-touch-target gap-2.5 px-2.5 py-2 text-ui"
           >
-            {mobileMenu.subagentsWorking > 0
-              ? `${mobileMenu.subagentsWorking}/${mobileMenu.agentCount}`
-              : mobileMenu.agentCount}
-          </span>
-        </DropdownMenuItem>
+            <BotIcon className="size-4" />
+            Agents
+            <span
+              className={cn(
+                TAB_BADGE_BASE,
+                "ml-auto",
+                mobileMenu.subagentsWorking > 0
+                  ? "bg-success/15 text-success"
+                  : "bg-muted text-muted-foreground",
+              )}
+            >
+              {mobileMenu.subagentsWorking > 0
+                ? `${mobileMenu.subagentsWorking}/${mobileMenu.agentCount}`
+                : mobileMenu.agentCount}
+            </span>
+          </DropdownMenuItem>
+        )}
         {mobileMenu.showTasks && (
           <DropdownMenuItem
             onSelect={mobileMenu.onOpenTasks}
@@ -550,7 +560,7 @@ export function ChatHeader({
             {PLAN_TAB_LABEL}
           </DropdownMenuItem>
         )}
-        {mobileMenu.showSideChats && (
+        {sessionTabs && mobileMenu.showSideChats && (
           <DropdownMenuItem
             onSelect={mobileMenu.onOpenSideChats}
             className="mobile-touch-target gap-2.5 px-2.5 py-2 text-ui"
@@ -574,7 +584,7 @@ export function ChatHeader({
             visible when a real shell exists, or when the agent spec
             declares shell access so the empty-state "+ New shell"
             affordance is reachable on mobile too. */}
-        {!mobileMenu.hideTerminalsTab && mobileMenu.showShellsTab && (
+        {sessionTabs && !mobileMenu.hideTerminalsTab && mobileMenu.showShellsTab && (
           <DropdownMenuItem
             onSelect={mobileMenu.onOpenShells}
             className="mobile-touch-target gap-2.5 px-2.5 py-2 text-ui"
@@ -600,6 +610,7 @@ export function ChatHeader({
       </>
     ) : null;
   const showShare = !pending && canShare;
+  const paneViewToggleShown = !viewToggleHidden && viewToggleHost != null;
   // Session actions (pin/share/rename/project/archive/delete). Desktop hangs
   // them off the breadcrumb title; mobile puts the kebab in the right-hand
   // control cluster instead — the native iOS/Android shells hide the
@@ -621,8 +632,10 @@ export function ChatHeader({
         onFork={onFork}
         hasAgentInfo={isMobile && hasAgentInfo}
         onAgentInfo={onAgentInfo}
-        viewItems={isMobile ? <ViewModeMenuItems /> : null}
+        // A switch already showing in the agent pane's strip isn't repeated here.
+        viewItems={isMobile && !paneViewToggleShown ? <ViewModeMenuItems /> : null}
         workspaceItems={isMobile ? workspaceItems : null}
+        agentChat={agentChat}
       />
     ) : null;
   // Slack-style "Move to…" shortcut on the breadcrumb's folder tag: click it to

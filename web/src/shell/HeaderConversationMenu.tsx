@@ -120,6 +120,12 @@ interface HeaderConversationMenuProps {
   viewItems?: ReactNode;
   /** Mobile workspace-rail entries (Files · Agents · Shells · Logs). */
   workspaceItems?: ReactNode;
+  /**
+   * A person's thread with an agent. It keeps the actions that fit a standing chat with
+   * one agent and drops the session-tool ones (nested agents, pin, fork, export, unread,
+   * move), which its sidebar row and the command palette still offer.
+   */
+  agentChat?: boolean;
 }
 
 export function HeaderConversationMenu({
@@ -138,6 +144,7 @@ export function HeaderConversationMenu({
   onAgentInfo,
   viewItems = null,
   workspaceItems = null,
+  agentChat = false,
 }: HeaderConversationMenuProps) {
   const hasFixedFactoryProject = useFactorySessionProjectFixed();
   const navigate = useNavigate();
@@ -352,7 +359,7 @@ export function HeaderConversationMenu({
 
   const mainItems = (
     <>
-      {canAddAgent && (
+      {canAddAgent && !agentChat && (
         <>
           <DropdownMenuItem
             data-testid="add-sibling-session"
@@ -378,7 +385,7 @@ export function HeaderConversationMenu({
           Open in new window
         </DropdownMenuItem>
       )}
-      {canPin && !roleActionsHidden && (
+      {canPin && !roleActionsHidden && !agentChat && (
         <DropdownMenuItem
           data-testid="header-pin-conversation"
           className={itemClass}
@@ -392,7 +399,8 @@ export function HeaderConversationMenu({
           )}
         </DropdownMenuItem>
       )}
-      {canShare && (
+      {/* Wider screens show the header's Share button beside this menu. */}
+      {canShare && isMobile && (
         <DropdownMenuItem
           data-testid="header-share-conversation"
           className={itemClass}
@@ -411,7 +419,7 @@ export function HeaderConversationMenu({
           Share
         </DropdownMenuItem>
       )}
-      {canFork && (
+      {canFork && !agentChat && (
         <SessionActionMenuItem
           data-testid="header-fork-conversation"
           disabledReason={forkDisabledReason}
@@ -445,14 +453,16 @@ export function HeaderConversationMenu({
           </DropdownMenuSubContent>
         </DropdownMenuSub>
       )}
-      <DropdownMenuItem
-        data-testid="header-export-conversation"
-        className={itemClass}
-        onSelect={() => void exportConversation()}
-      >
-        <DownloadIcon className="size-3.5" />
-        Export
-      </DropdownMenuItem>
+      {!agentChat && (
+        <DropdownMenuItem
+          data-testid="header-export-conversation"
+          className={itemClass}
+          onSelect={() => void exportConversation()}
+        >
+          <DownloadIcon className="size-3.5" />
+          Export
+        </DropdownMenuItem>
+      )}
       {hasAgentInfo && onAgentInfo && (
         <DropdownMenuItem
           data-testid="header-agent-info"
@@ -478,7 +488,7 @@ export function HeaderConversationMenu({
         Rename
       </DropdownMenuItem>
       {/* A muted session can't be flagged unread, matching its row menu. */}
-      {canFlagUnread(conversation) && (
+      {canFlagUnread(conversation) && !agentChat && (
         <DropdownMenuItem
           data-testid="header-mark-unread-conversation"
           className={itemClass}
@@ -502,6 +512,7 @@ export function HeaderConversationMenu({
           folder tag (HeaderProjectTag); on mobile the native shells hide the
           breadcrumb, so this menu is the sole entry point. */}
       {canMoveProject &&
+        !agentChat &&
         !isIndentedSibling(conversation) &&
         (isMobile ? (
           // Mobile has no room for a side flyout, so this item swaps the menu body

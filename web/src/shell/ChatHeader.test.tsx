@@ -1639,3 +1639,66 @@ describe("ChatHeader — agent chat Tasks on a phone", () => {
     expect(screen.queryByTestId("mobile-agent-tasks-button")).toBeNull();
   });
 });
+
+describe("ChatHeader — an agent chat's menu and Share", () => {
+  const thread: Conversation = {
+    id: "thread-1",
+    object: "conversation",
+    title: "Chat with Omni",
+    created_at: 1,
+    updated_at: 2,
+    labels: {},
+    permission_level: 3,
+  };
+  const phoneMenu = { ...mobileMenu, showSideChats: true, showShellsTab: true };
+
+  function openPhoneMenu(agentThreadId: string | null) {
+    isMobileMock.mockReturnValue(true);
+    renderHeader({
+      sidebarOpen: false,
+      conversationId: thread.id,
+      actionConversation: thread,
+      agentThreadId,
+      canShare: true,
+      showFilesPanel: true,
+      hasRailContent: true,
+      mobileMenu: phoneMenu,
+    });
+    fireEvent.pointerDown(screen.getByRole("button", { name: "Conversation actions" }), {
+      button: 0,
+    });
+    return screen.getAllByRole("menuitem").map((item) => item.textContent?.trim() ?? "");
+  }
+
+  it("leaves the session tools out of an agent chat's phone menu", () => {
+    const items = openPhoneMenu("omni-id");
+    for (const name of ["Files", "Changes", "Pull Requests", "Side chats", "Shells", "Share"]) {
+      expect(items).not.toContain(name);
+    }
+    expect(items.some((item) => item.startsWith("Agents"))).toBe(false);
+    expect(items).toContain("Rename");
+    expect(items.slice(-2)).toEqual(["Archive", "Delete"]);
+  });
+
+  it("keeps a plain session's phone menu", () => {
+    const items = openPhoneMenu(null);
+    for (const name of ["Files", "Changes", "Pull Requests", "Side chats", "Shells", "Share"]) {
+      expect(items).toContain(name);
+    }
+    expect(items.some((item) => item.startsWith("Agents"))).toBe(true);
+  });
+
+  it.each([
+    ["an agent chat", "omni-id", 0],
+    ["a plain session", null, 1],
+  ] as const)("shows the desktop Share button in %s %i times", (_name, agentThreadId, count) => {
+    renderHeader({
+      sidebarOpen: true,
+      conversationId: thread.id,
+      actionConversation: thread,
+      agentThreadId,
+      canShare: true,
+    });
+    expect(screen.queryAllByRole("button", { name: "Share session" })).toHaveLength(count);
+  });
+});
