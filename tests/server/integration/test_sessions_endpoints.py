@@ -9919,6 +9919,59 @@ async def test_post_external_model_change_publishes_session_model(
     assert snapshot["model_override"] is None
 
 
+@pytest.mark.parametrize(
+    ("stored_args", "first_report", "restores"),
+    [
+        (PERMISSION_LAUNCH_ARGS["claude-native"]["auto"], "claude-haiku-4-5", True),
+        (PERMISSION_LAUNCH_ARGS["claude-native"]["default"], "claude-haiku-4-5", False),
+        (PERMISSION_LAUNCH_ARGS["claude-native"]["auto"], None, False),
+    ],
+    ids=["auto-refused-then-switched", "person-chose-default", "launch-report"],
+)
+async def test_a_model_switch_asks_the_pane_for_the_auto_it_launched_with(
+    client: httpx.AsyncClient,
+    db_uri: str,
+    monkeypatch: pytest.MonkeyPatch,
+    stored_args: list[str],
+    first_report: str | None,
+    restores: bool,
+) -> None:
+    """A chat whose model refused auto gets auto once the pane switches to another model."""
+    from omnigent.server.routes._sessions import helpers as session_helpers
+
+    forwarded: list[dict[str, Any]] = []
+
+    # No runner or pane exists here; the forward is what drives the pane's own switch.
+    async def _record_forward(_session_id: str, _router: Any, event: dict[str, Any], **_: Any):
+        forwarded.append(event)
+
+    monkeypatch.setattr(
+        "omnigent.server.routes.sessions._forward_session_change_to_runner", _record_forward
+    )
+    agent = await create_test_agent(client)
+    session = await _create_session(client, agent["id"], terminal_launch_args=stored_args)
+    sid = session["id"]
+    SqlAlchemyConversationStore(db_uri).set_labels(
+        sid,
+        {
+            "omnigent.wrapper": "claude-code-native-ui",
+            "omnigent.claude_native.permission_mode": "default",
+        },
+    )
+    for model in [first_report, "claude-opus-4-6"]:
+        if model is None:
+            continue
+        response = await client.post(
+            f"/v1/sessions/{sid}/events",
+            json={"type": "external_model_change", "data": {"model": model}},
+        )
+        assert response.status_code == 202, response.text
+    await asyncio.gather(*session_helpers._detached_auto_restores)
+    assert forwarded == (
+        [{"type": "permission_mode_change", "permission_mode": "auto"}] if restores else []
+    )
+
+
 @pytest.mark.parametrize("sentinel", ["<synthetic>", " <synthetic> "])
 async def test_external_synthetic_model_preserves_report(
     client: httpx.AsyncClient,

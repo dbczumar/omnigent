@@ -3050,7 +3050,7 @@ async def _persist_external_model_change(
     conv: Conversation,
     body: SessionEventInput,
     conversation_store: ConversationStore,
-) -> None:
+) -> bool:
     """
     Persist and broadcast the model the harness reports it is running.
 
@@ -3078,6 +3078,7 @@ async def _persist_external_model_change(
         be a non-empty string — the harness's verbatim model, e.g.
         ``"claude-opus-4-8[1m]"`` or ``"gpt-5.6-luna"``.
     :param conversation_store: Store used to upsert ``reported_model``.
+    :returns: Whether the reported model changed.
     :raises OmnigentError: If ``data.model`` is missing or not a
         non-empty string.
     """
@@ -3108,7 +3109,7 @@ async def _persist_external_model_change(
                 model,
             )
     if model is None or conv.reported_model == model:
-        return
+        return False
     await asyncio.to_thread(
         conversation_store.update_conversation,
         session_id,
@@ -3120,6 +3121,58 @@ async def _persist_external_model_change(
         model=model,
     )
     session_stream.publish(session_id, event.model_dump())
+    return True
+
+
+_detached_auto_restores: set[asyncio.Task[None]] = set()
+
+
+def _restore_refused_auto_after_model_change(session_id: str, conv: Conversation) -> None:
+    """
+    Ask a Claude pane for the auto it launched with, once its model has changed.
+
+    Claude Code starts a launch that asked for auto in default when the model has no
+    auto, and the stored args keep auto for that case. Switching ``/model`` leaves the
+    pane's mode alone, so a switch onto a model that has auto would otherwise stay in
+    default. If the new model has no auto either, the runner's switch fails and the
+    pane stays as it was.
+
+    :param session_id: Session/conversation identifier, e.g. ``"conv_abc123"``.
+    :param conv: Conversation row from before the model change, e.g. one labeled
+        ``default`` whose ``terminal_launch_args`` pin ``auto``.
+    """
+    from omnigent.factory.role_launch import role_requires_approval
+
+    if (
+        conv.labels.get(_CLAUDE_NATIVE_WRAPPER_LABEL_KEY) != _CLAUDE_NATIVE_WRAPPER_LABEL_VALUE
+        or conv.reported_model is None
+        or conv.labels.get(_CLAUDE_NATIVE_PERMISSION_MODE_LABEL_KEY) != "default"
+        or _claude_native_args_pin_mode(conv.terminal_launch_args) != "auto"
+        or role_requires_approval(conv.labels)
+    ):
+        return
+
+    async def _restore() -> None:
+        # Detached: the runner drives this through the pane, and the forwarder that
+        # reported the model is waiting on this request.
+        try:
+            await _forward_session_change_to_runner(
+                session_id,
+                get_server_runner_router(),
+                {"type": "permission_mode_change", "permission_mode": "auto"},
+                timeout_s=_TUI_INJECT_FORWARD_TIMEOUT_S,
+            )
+        except Exception:  # noqa: BLE001 — must never die unobserved
+            _logger.warning(
+                "Could not restore auto after a model change in session %s",
+                session_id,
+                exc_info=True,
+                extra={"session_id": session_id},
+            )
+
+    task = asyncio.create_task(_restore())
+    _detached_auto_restores.add(task)
+    task.add_done_callback(_detached_auto_restores.discard)
 
 
 async def _persist_external_session_title(
@@ -15101,6 +15154,7 @@ __all__ = [
     "_resolve_skill_meta_text_via_runner",
     "_resolve_subagent_spec",
     "_resource_event_item_from_sse",
+    "_restore_refused_auto_after_model_change",
     "_routing_decision_item_from_sse",
     "_runner_launch_owner",
     "_same_provider_family",

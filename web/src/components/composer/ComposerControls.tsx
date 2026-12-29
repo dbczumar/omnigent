@@ -301,12 +301,10 @@ export function ComposerPermissionPicker({
             >
               <HandIcon className="size-3 shrink-0" />
               {!iconOnly && (
+                // The label stays when the bar collapses to icons, so a phone shows the mode.
                 <span
                   data-composer-permission-label
-                  className={cn(
-                    "min-w-0 truncate text-ui font-normal",
-                    COMPOSER_COLLAPSED_LABEL_CLASS,
-                  )}
+                  className="min-w-0 max-w-[9rem] truncate text-ui font-normal"
                 >
                   {value}
                 </span>
