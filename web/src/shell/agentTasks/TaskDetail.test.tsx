@@ -10,7 +10,14 @@ import { CapabilitiesProvider } from "@/lib/CapabilitiesContext";
 import { FALLBACK_SERVER_INFO } from "@/lib/capabilities";
 import type { FactoryStage, Ticket, TicketEvent } from "@/lib/factoryApi";
 import { LEVEL_EDIT, LEVEL_MANAGE } from "@/lib/permissionsApi";
-import { getFocusedTask, openTask, resetTaskFocusForTesting } from "@/store/taskFocus";
+import { OMNI_AGENT_THREAD_LABEL } from "@/lib/omniAgentsApi";
+import { useSessionTasksActions } from "@/store/sessionTasksActions";
+import {
+  getFocusedTask,
+  openTask,
+  resetTaskFocusForTesting,
+  useTaskDetailShown,
+} from "@/store/taskFocus";
 import { TaskComposerTray, useTaskFocusLink } from "./TaskComposerTray";
 import { TARGET_DATE_LABEL } from "@/projectHome/factoryTicketLabels";
 import { formatTargetDate, TaskDetail, taskState } from "./TaskDetail";
@@ -156,10 +163,11 @@ afterEach(() => {
   resetTaskFocusForTesting();
 });
 
-function mount(children: ReactNode, entry = "/c/conv_1") {
+function mount(children: ReactNode, entry = "/c/conv_1", seed?: (client: QueryClient) => void) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
+  seed?.(client);
   return render(
     <QueryClientProvider client={client}>
       <CapabilitiesProvider info={{ ...FALLBACK_SERVER_INFO, features: { factory: true } }}>
@@ -181,6 +189,10 @@ it("shows who has the task, its pull requests, its brief and its activity", asyn
   expect(screen.getByText("Escalates to").nextElementSibling).toHaveTextContent("you");
   expect(screen.getByText("Requested by").nextElementSibling).toHaveTextContent(
     `Grace, ${shortDay(new Date(FILED_AT * 1000))}`,
+  );
+  // The date follows the name in the same run of text, so no row gap opens before the comma.
+  expect(screen.getByTestId("task-detail-requested-on").previousElementSibling).toHaveTextContent(
+    /^Grace$/,
   );
   expect(screen.getByTestId("task-detail-target").textContent).toBe(shortDay(new Date(2027, 0, 9)));
   // One Activity heading: the timeline's own.
@@ -299,6 +311,71 @@ it("shows the focused task in the tray, opens its detail, and × ends the focus"
   await userEvent.click(screen.getByRole("button", { name: "Stop chatting about this task" }));
   expect(screen.queryByTestId("composer-task-tray")).toBeNull();
   expect(getFocusedTask("conv_1")).toBeNull();
+});
+
+function DetailShown() {
+  return <output aria-label="Detail shown">{String(useTaskDetailShown("conv_1"))}</output>;
+}
+
+function mountAgentThreadTray() {
+  mount(
+    <>
+      <TaskComposerTray conversationId="conv_1" />
+      <DetailShown />
+    </>,
+    "/c/conv_1",
+    (client) =>
+      client.setQueryData(["session", "conv_1"], {
+        id: "conv_1",
+        labels: { [OMNI_AGENT_THREAD_LABEL]: "p-agent" },
+      }),
+  );
+  act(() =>
+    openTask("conv_1", {
+      projectId: PROJECT_ID,
+      ticketId: TICKET_ID,
+      number: 17,
+      title: "Ship the payments retry",
+    }),
+  );
+}
+
+function setDesktopLayout(desktop: boolean) {
+  vi.stubGlobal(
+    "matchMedia",
+    (query: string) =>
+      ({
+        matches: desktop === query.includes("min-width"),
+        media: query,
+        addEventListener: () => undefined,
+        removeEventListener: () => undefined,
+        addListener: () => undefined,
+        removeListener: () => undefined,
+        onchange: null,
+        dispatchEvent: () => false,
+      }) as MediaQueryList,
+  );
+}
+
+it("in a chat with an agent, the tray opens the task in the Tasks panel, not over the chat", async () => {
+  setDesktopLayout(true);
+  mountAgentThreadTray();
+  await userEvent.click(screen.getByTestId("composer-task-tray-open"));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(screen.getByLabelText("Detail shown")).toHaveTextContent("true");
+  expect(useSessionTasksActions.getState().tasksTabToOpen).toBe("conv_1");
+  // Ending the focus also closes the detail.
+  await userEvent.click(screen.getByRole("button", { name: "Stop chatting about this task" }));
+  expect(screen.getByLabelText("Detail shown")).toHaveTextContent("false");
+});
+
+it("on a phone, the tray opens an agent chat's task over the chat", async () => {
+  setDesktopLayout(false);
+  mountAgentThreadTray();
+  await userEvent.click(screen.getByTestId("composer-task-tray-open"));
+  const dialog = await screen.findByRole("dialog");
+  expect(await within(dialog).findByTestId("task-detail-assignee")).toHaveTextContent("Builder");
+  expect(screen.getByLabelText("Detail shown")).toHaveTextContent("false");
 });
 
 function LinkedChat() {

@@ -32,6 +32,7 @@ import {
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { CodeBlock, CodeBlockHeader, CodeBlockTitle } from "@/components/ai-elements/code-block";
+import { ComposerAgentIcon } from "@/components/ComposerAgentIcon";
 import { DatabricksIcon } from "@/components/icons/DatabricksIcon";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -42,6 +43,7 @@ import { shortModelName } from "@/components/CostRoutingControl";
 import { DisabledActionTooltip } from "@/components/DisabledActionTooltip";
 import { useScopedConversationId } from "@/components/chat/conversationScope";
 import { copyText } from "@/lib/clipboard";
+import { NATIVE_CODING_AGENTS } from "@/lib/nativeCodingAgents";
 import { getSessionSignInLink, SIGN_IN_EXPIRED_CODE } from "@/lib/sessionsApi";
 import { useChatStore } from "@/store/chatStore";
 import { useForkDialog } from "@/shell/ForkDialogContext";
@@ -1036,8 +1038,9 @@ export function CompactionMarker() {
 }
 
 /**
- * Divider where the session moved to another harness mid-thread. Rules on both
- * sides keep it a break in the transcript, not a message.
+ * Divider where the session moved to another harness mid-thread: a bordered pill
+ * with the new harness's glyph on a dashed rule, so it reads as a break in the
+ * transcript, not a message.
  */
 export function HarnessSwitchMarker({
   from,
@@ -1048,19 +1051,31 @@ export function HarnessSwitchMarker({
   to: string;
   carried?: boolean;
 }) {
+  // The event carries display labels ("Codex"), or agent names on items without one.
+  const harness = NATIVE_CODING_AGENTS.find(
+    (agent) => agent.displayName === to || agent.agentName === to,
+  );
   return (
     <div
       className="not-prose flex w-full items-center gap-3 py-2 text-xs text-muted-foreground"
       data-testid="harness-switch-divider"
     >
-      <span aria-hidden="true" className="min-w-0 flex-1 border-t border-border" />
-      <span className="min-w-0 text-center break-words">
-        Switched from {from} to {to}
-        {carried
-          ? " · thread, tasks and memory carried over"
-          : " · starts without the earlier thread"}
+      <span aria-hidden="true" className="min-w-0 flex-1 border-t border-dashed border-border" />
+      <span className="inline-flex min-w-0 items-center gap-1.5 rounded-full border border-border bg-background px-2.5 py-0.5 break-words">
+        {harness && (
+          <ComposerAgentIcon
+            agent={{ name: harness.agentName, harness: harness.harness }}
+            className="size-3.5"
+          />
+        )}
+        <span className="min-w-0 text-center">
+          Switched from {from} to {to}
+          {carried
+            ? " · thread, tasks and memory carried over"
+            : " · starts without the earlier thread"}
+        </span>
       </span>
-      <span aria-hidden="true" className="min-w-0 flex-1 border-t border-border" />
+      <span aria-hidden="true" className="min-w-0 flex-1 border-t border-dashed border-border" />
     </div>
   );
 }

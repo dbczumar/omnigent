@@ -33,6 +33,10 @@ export interface OmniAgent {
   is_new?: boolean;
   /** The monthly spend limit in micro-dollars, or null for no limit. */
   monthly_limit_micros?: number | null;
+  /** When the agent was deleted, for one in the recently deleted list. */
+  deleted_at?: number | null;
+  /** Last moment a deleted agent can be restored. */
+  restore_until?: number | null;
   created_at: number;
   updated_at: number;
 }
@@ -244,4 +248,40 @@ export function parseUsdInput(text: string): number | null {
   if (!/^\d+(\.\d{1,2})?$/.test(cleaned)) return null;
   const micros = Math.round(Number(cleaned) * 100) * 10_000;
   return micros > 0 ? micros : null;
+}
+
+/** What deleting an agent archives, so the confirmation can name it. */
+export interface OmniAgentDeletion {
+  object: "omni_agent.deletion";
+  sessions: number;
+  automations: number;
+  /** Private, unshared agents this one made, archived along with it. */
+  agents: { id: string; name: string }[];
+}
+
+export async function getOmniAgentDeletion(agentId: string): Promise<OmniAgentDeletion> {
+  return json(await authenticatedFetch(`${BASE}/${encodeURIComponent(agentId)}/deletion`));
+}
+
+/** Archive the agent and everything it owns; it can be restored for a while. */
+export async function deleteOmniAgent(agentId: string): Promise<OmniAgent> {
+  return json(
+    await authenticatedFetch(`${BASE}/${encodeURIComponent(agentId)}`, { method: "DELETE" }),
+  );
+}
+
+export async function restoreOmniAgent(agentId: string): Promise<OmniAgent> {
+  return json(
+    await authenticatedFetch(`${BASE}/${encodeURIComponent(agentId)}/restore`, { method: "POST" }),
+  );
+}
+
+export const DELETED_OMNI_AGENTS_QUERY_KEY = ["omni-agents", "deleted"] as const;
+
+/** The caller's deleted agents that can still be restored, newest first. */
+export async function listDeletedOmniAgents(signal?: AbortSignal): Promise<OmniAgent[]> {
+  const body = await json<{ data: OmniAgent[] }>(
+    await authenticatedFetch(`${BASE}/deleted`, { signal }),
+  );
+  return body.data;
 }

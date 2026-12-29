@@ -212,7 +212,10 @@ from omnigent.tools.browser_agent_tools import (
     BROWSER_AGENT_TOOLS_CREATION_LABEL_KEYS,
     browser_agent_tools_creation_labels,
 )
-from omnigent.tools.builtins.timer import DURABLE_TIMER_MIN_SECONDS, validate_timer_set_args
+from omnigent.tools.builtins.timer import (
+    resolve_durable_timer_min_seconds,
+    validate_timer_set_args,
+)
 from omnigent.util.session_lifecycle import is_session_closed
 from omnigent.util.uuid import normalize_uuid
 
@@ -1351,6 +1354,7 @@ def create_scheduled_tasks_router(
             and loaded.id == project_id
             and loaded.user_id == _project_owner(owner)
         ):
+            omni_agent_automations.require_live_agent(loaded, action)
             return loaded
         factory = getattr(request.app.state, "factory", None) if request is not None else None
         if (
@@ -1365,6 +1369,7 @@ def create_scheduled_tasks_router(
                 omni_agent_automations.require_agent_manager(
                     factory, project, _project_owner(owner), action
                 )
+                omni_agent_automations.require_live_agent(project, action)
                 if project.user_id == _project_owner(owner):
                     # Only the owner activates; a shared agent is active already.
                     await asyncio.to_thread(
@@ -1386,6 +1391,7 @@ def create_scheduled_tasks_router(
             )
         if project is None and assigned:
             raise OmnigentError("Project not found", code=ErrorCode.NOT_FOUND)
+        omni_agent_automations.require_live_agent(project, action)
         return project
 
     def _agent_project_cache(request: Request) -> dict[str, Project | None]:
@@ -1425,6 +1431,8 @@ def create_scheduled_tasks_router(
             omni_agent_automations.require_agent_manager(
                 getattr(request.app.state, "factory", None), agent_project, user_id, action
             )
+            if action != "delete":
+                omni_agent_automations.require_live_agent(agent_project, action)
 
     async def _agent_manager_of(
         request: Request, task: ScheduledTask | None, caller_id: str | None
@@ -4502,9 +4510,10 @@ def create_scheduled_tasks_router(
                 f"a loop repeats at most every {LOOP_MAX_INTERVAL_SECONDS} seconds (7 days)",
                 code=ErrorCode.INVALID_INPUT,
             )
-        if seconds < DURABLE_TIMER_MIN_SECONDS:
+        durable_min_seconds = resolve_durable_timer_min_seconds()
+        if seconds < durable_min_seconds:
             raise OmnigentError(
-                f"The server saves timers of at least {DURABLE_TIMER_MIN_SECONDS} seconds; "
+                f"The server saves timers of at least {durable_min_seconds:g} seconds; "
                 "the runner keeps shorter ones",
                 code=ErrorCode.INVALID_INPUT,
             )
