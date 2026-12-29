@@ -52,11 +52,24 @@ export function agentStarters(builtin: string | null | undefined): readonly Agen
   return builtin === "omni" ? OMNI_STARTERS : [];
 }
 
+/**
+ * Who the agent is, from its name and description. A lowercase phrase with no closing
+ * punctuation, like Omni's "your chief of staff", reads as part of the name's sentence;
+ * anything else people type in Agent settings, usually a sentence, stands as its own.
+ */
+function agentIntroduction(name: string, description: string | null | undefined): string {
+  const text = description?.trim();
+  if (!text) return `I'm ${name}.`;
+  if (/^\p{Ll}/u.test(text) && !/[.!?]$/.test(text)) return `I'm ${name}, ${text}.`;
+  const sentence = text[0].toUpperCase() + text.slice(1);
+  return `I'm ${name}. ${sentence}${/[.!?]$/.test(text) ? "" : "."}`;
+}
+
 /** The line under an agent's greeting. */
 export function agentIntro(
   agent: { name: string; description?: string | null },
   hasStarters: boolean,
 ): string {
-  const who = agent.description ? `I'm ${agent.name}, ${agent.description}.` : `I'm ${agent.name}.`;
+  const who = agentIntroduction(agent.name, agent.description);
   return `${who} Ask for anything, big or small${hasStarters ? ", or start with one of these." : "."}`;
 }
