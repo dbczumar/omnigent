@@ -1,6 +1,8 @@
 import { ChatPullRequestReferenceScope } from "@/shell/pullRequestReferences/ChatPullRequestReferenceScope";
 import { clearLocalReviewContexts, usePendingLocalReviewContexts } from "@/lib/localReviewContext";
 import { buildOutgoingMessage, carriesMessageContext } from "@/lib/outgoingComposerMessage";
+import { TaskComposerTray, useTaskFocusLink } from "@/shell/agentTasks/TaskComposerTray";
+import { useFocusedTask } from "@/store/taskFocus";
 import { useWarmSwitchConversationId } from "@/lib/warmSessionSwitch";
 import { ApprovalAnswerableContext } from "@/components/blocks/ApprovalCard";
 import { SelectionPopup } from "@/components/chat/SelectionPopup";
@@ -553,6 +555,7 @@ export function ChatPage() {
   const activeConversationId = useChatStore((s) => s.conversationId);
   const rebasePath = useRebasePath();
   const effectiveConvId = useWarmSwitchConversationId(urlConvId);
+  useTaskFocusLink(effectiveConvId ?? null);
   const warmSwitchPending = effectiveConvId !== urlConvId;
   // Main steers every mid-turn message in, whatever this device's Always steer preference.
   const isMainSession = useIsMainSession(effectiveConvId);
@@ -3715,7 +3718,12 @@ function ComposerImpl(
   attachPastedFilesRef.current = attachPastedFiles;
   chipTokensRef.current = ownedChipTokens;
   dechipFileRef.current = dechipFile;
-  const sendContext = { mentions: liveMentions, reviewComments: localReviewComments };
+  const focusedTask = useFocusedTask(conversationId);
+  const sendContext = {
+    mentions: liveMentions,
+    reviewComments: localReviewComments,
+    focusedTask,
+  };
   // A draft with quotes, files or mentions is sent as a message, so it always warms.
   const prewarmSandboxForTyping = useSandboxPrewarmOnTyping(
     composerSessionId,
@@ -5472,6 +5480,7 @@ function ComposerImpl(
             SubagentComposerTray). Truthy (not just non-null) so an empty
             label never peeks a nameless tray. */}
         {subAgentLabel ? <SubagentComposerTray label={subAgentLabel} /> : null}
+        <TaskComposerTray conversationId={conversationId ?? null} />
         {openQuestion !== null && (
           <FactoryQuestionTray
             conversationId={conversationId ?? null}
