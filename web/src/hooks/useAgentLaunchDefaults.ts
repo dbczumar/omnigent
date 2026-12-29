@@ -21,6 +21,11 @@ async function fetchAgentLaunchDefaults(
   return { model: body.model ?? null, effort: body.effort ?? null };
 }
 
+// The server answers with no model while the host can't list its models yet (a cold
+// probe right after a restart), so ask again for about a minute rather than keep that.
+const MODELLESS_REFETCH_MS = 5_000;
+const MODELLESS_REFETCH_LIMIT = 12;
+
 /**
  * What the server will start an agent's new chat on, so the composer shows it
  * before the session exists. `data` is `undefined` while loading, on error or
@@ -41,6 +46,10 @@ export function useAgentLaunchDefaults(
     enabled: active,
     staleTime: 60_000,
     retry: 2,
+    refetchInterval: (query) =>
+      query.state.data?.model === null && query.state.dataUpdateCount <= MODELLESS_REFETCH_LIMIT
+        ? MODELLESS_REFETCH_MS
+        : false,
   });
   return { data, pending: active && isPending };
 }
