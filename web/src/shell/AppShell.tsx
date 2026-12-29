@@ -589,6 +589,10 @@ function useHeaderConversation(conversationId: string | undefined, conversations
     wrapperLabel:
       activeSession?.labels?.[WRAPPER_LABEL_KEY] ?? activeConv?.labels?.[WRAPPER_LABEL_KEY] ?? null,
     agentSettingsTo: agentThreadSettingsPath(activeSession?.labels ?? activeConv?.labels),
+    agentThreadId:
+      activeSession?.labels?.[OMNI_AGENT_THREAD_LABEL] ??
+      activeConv?.labels?.[OMNI_AGENT_THREAD_LABEL] ??
+      null,
   };
 }
 
@@ -3909,6 +3913,7 @@ function AppShellImpl() {
                     projectIcon={header.projectIcon}
                     projectLinkTo={header.projectLinkTo}
                     agentSettingsTo={header.agentSettingsTo}
+                    agentThreadId={header.agentThreadId}
                     leadPortrait={
                       header.leadName && (
                         <FactoryLeadPortrait

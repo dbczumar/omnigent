@@ -16,6 +16,7 @@ import { resetUiFeatureOverridesForTests, writeUiFeatureOverride } from "@/lib/u
 import { writeNestedAgentsPlacement } from "@/lib/nestedAgentsPlacementPreferences";
 import { useFeatureFlagsPickerStore } from "@/store/featureFlagsPicker";
 import { wireListRow } from "@/test/sessionListWire";
+import { OMNI_AGENTS_QUERY_KEY, type OmniAgent } from "@/lib/omniAgentsApi";
 import { ChatHeader } from "./ChatHeader";
 import { MobileHeaderButtonGroup, MobileHeaderLink } from "./MobileHeaderButton";
 import { claimChatPaneViewToggleHost, releaseChatPaneViewToggleHost } from "./chatPaneToolbarHost";
@@ -97,6 +98,7 @@ function renderHeader(props: {
   projectName?: string | null;
   projectLinkTo?: string;
   agentSettingsTo?: string;
+  agentThreadId?: string | null;
   titleLinkTo?: string;
   boundAgent?: Agent;
   wrapperLabel?: string | null;
@@ -139,6 +141,7 @@ function renderHeader(props: {
             projectName={props.projectName ?? null}
             projectLinkTo={props.projectLinkTo}
             agentSettingsTo={props.agentSettingsTo}
+            agentThreadId={props.agentThreadId}
             titleLinkTo={props.titleLinkTo}
             boundAgent={props.boundAgent}
             wrapperLabel={props.wrapperLabel ?? null}
@@ -168,6 +171,23 @@ function renderHeader(props: {
       ),
     },
   );
+}
+
+function omniAgent(extra: Partial<OmniAgent> & Pick<OmniAgent, "id" | "name">): OmniAgent {
+  return {
+    object: "omni_agent",
+    project_id: extra.id,
+    description: "",
+    instructions: "",
+    builtin: null,
+    owner: "me@example.com",
+    access: "owner",
+    icon: null,
+    worker_harness: null,
+    created_at: 0,
+    updated_at: 0,
+    ...extra,
+  };
 }
 
 afterEach(() => {
@@ -474,6 +494,92 @@ describe("ChatHeader — conversation breadcrumb", () => {
     expect(link).toHaveAttribute("href", "/agents/a1");
     fireEvent.click(link);
     expect(screen.getByLabelText("Current URL")).toHaveTextContent("/agents/a1");
+  });
+
+  it("titles an agent thread with the agent's icon, name, description and scope", () => {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    queryClient.setQueryData(OMNI_AGENTS_QUERY_KEY, [
+      omniAgent({
+        id: "omni-id",
+        name: "Omni",
+        description: "your chief of staff",
+        icon: "starfish",
+        builtin: "omni",
+      }),
+      omniAgent({
+        id: "pr-id",
+        name: "Authoring PRs",
+        description: "turns fixes into reviewed PRs",
+        access: "manager",
+        owner: "ana@example.com",
+      }),
+    ]);
+    renderHeader({
+      queryClient,
+      sidebarOpen: true,
+      conversationId: "thread-1",
+      conversationTitle: "Claude Code",
+      projectName: "Omni",
+      agentThreadId: "omni-id",
+    });
+    const title = screen.getByTestId("agent-chat-title");
+    expect(title).toHaveTextContent("Omni· your chief of staff · private to you");
+    expect(title.querySelector("img")).not.toBeNull();
+    expect(screen.queryByText("Claude Code")).toBeNull();
+    cleanup();
+
+    renderHeader({
+      queryClient,
+      sidebarOpen: true,
+      conversationId: "thread-2",
+      conversationTitle: "Authoring PRs",
+      agentThreadId: "pr-id",
+    });
+    expect(screen.getByTestId("agent-chat-title")).toHaveTextContent(
+      "Authoring PRs· turns fixes into reviewed PRs · shared with you by ana@example.com",
+    );
+  });
+
+  it("keeps the sub-agent breadcrumb, not the agent title, inside an agent thread's child", () => {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    queryClient.setQueryData(OMNI_AGENTS_QUERY_KEY, [omniAgent({ id: "omni-id", name: "Omni" })]);
+    renderHeader({
+      queryClient,
+      sidebarOpen: true,
+      conversationId: "child-1",
+      conversationTitle: "Chat with Omni",
+      isChildSession: true,
+      subAgentName: "researcher",
+      titleLinkTo: "/c/thread-1",
+      agentThreadId: "omni-id",
+    });
+    expect(screen.queryByTestId("agent-chat-title")).toBeNull();
+    expect(screen.getByText("researcher")).toBeInTheDocument();
+  });
+
+  it("keeps the session title when the thread's agent isn't in the list", () => {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    queryClient.setQueryData(OMNI_AGENTS_QUERY_KEY, [omniAgent({ id: "omni-id", name: "Omni" })]);
+    renderHeader({
+      queryClient,
+      sidebarOpen: true,
+      conversationId: "thread-9",
+      conversationTitle: "Old agent chat",
+      agentThreadId: "deleted-id",
+    });
+    expect(screen.queryByTestId("agent-chat-title")).toBeNull();
+    expect(screen.getByText("Old agent chat")).toBeInTheDocument();
+  });
+
+  it("keeps the session title until the thread's agent loads", () => {
+    renderHeader({
+      sidebarOpen: true,
+      conversationId: "thread-1",
+      conversationTitle: "Chat with Omni",
+      agentThreadId: "omni-id",
+    });
+    expect(screen.queryByTestId("agent-chat-title")).toBeNull();
+    expect(screen.getByText("Chat with Omni")).toBeInTheDocument();
   });
 
   it("shows no agent settings link on an ordinary chat", () => {
