@@ -60,7 +60,7 @@ describe("taskGrouping", () => {
         task("stuck", { stuck: true }),
         task("none-new", { created_at: 50 }),
       ],
-      "state",
+      "project",
     );
     expect(groups.active[0].tasks.map((t) => t.id)).toEqual([
       "stuck",
@@ -69,6 +69,25 @@ describe("taskGrouping", () => {
       "none-old",
       "none-new",
     ]);
+  });
+
+  it("groups a flagged task as Stuck, whether or not it has started", () => {
+    const groups = groupTasks(
+      [
+        task("working"),
+        task("never-started", { started: false, stuck: true }),
+        task("stalled", { stuck: true }),
+        task("waiting", { started: false }),
+      ],
+      "state",
+    );
+    expect(groups.active.map((group) => [group.title, group.tasks.map((t) => t.id)])).toEqual([
+      ["Stuck", ["never-started", "stalled"]],
+      ["In progress", ["working"]],
+      ["Not started", ["waiting"]],
+    ]);
+    const options = filterOptions([task("never-started", { started: false, stuck: true })]);
+    expect(options.state.map((option) => option.label)).toEqual(["Stuck"]);
   });
 
   it("sets tasks nobody has picked up apart from those in progress", () => {

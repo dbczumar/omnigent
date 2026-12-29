@@ -7,6 +7,7 @@ import {
   getTicketPullRequestFiles,
   type TicketPullRequestFile,
 } from "@/lib/factoryApi";
+import { retryTransientErrors } from "@/lib/queryRetry";
 import { cn } from "@/lib/utils";
 
 // Opened again within a minute, the list is the last read, as the server's cache would be.
@@ -55,7 +56,7 @@ export function FactoryTicketPullRequestFiles({
     queryKey: factoryKeys.ticketPullRequestFiles(projectId, ticketId, url),
     queryFn: () => getTicketPullRequestFiles(projectId, ticketId, url, after),
     staleTime: PULL_REQUEST_FILES_STALE_MS,
-    retry: false,
+    retry: retryTransientErrors,
   });
   const message = (text: string, retry: boolean) => (
     <div id={id} role="status" className="px-3 pb-2.5 text-sm text-muted-foreground">

@@ -24,10 +24,10 @@ from websockets.sync.client import ClientConnection, connect
 
 from omnigent.build_commit import running_build_commit
 from omnigent.host.frames import (
+    HostHelloFrame,
     HostListDirResultFrame,
     HostListWorktreesResultFrame,
     HostStatResultFrame,
-    HostHelloFrame,
     encode_host_frame,
 )
 from omnigent.runner.transports.ws_tunnel.frames import (
