@@ -1,6 +1,6 @@
 // Transferring an agent to another person, on its Settings page. The owner offers
 // it; it keeps running as them until the recipient sets its identity, which makes
-// the recipient its owner. Service principal recipients aren't supported yet.
+// the recipient its owner.
 
 import { useState, type FormEvent } from "react";
 import { Button } from "@/components/ui/button";
@@ -13,7 +13,6 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
-import { RadioGroupSegment, RadioGroupSegmented } from "@/components/ui/radio-group";
 import {
   cancelOmniAgentTransfer,
   setOmniAgentIdentity,
@@ -282,26 +281,6 @@ function TransferDialog({
               Editors, threads, mandate, memory and skills stay; you become an Editor.
             </DialogDescription>
           </DialogHeader>
-          <div className="flex flex-col gap-1.5">
-            <span id="agent-transfer-to-kind" className="text-sm font-medium">
-              Transfer to
-            </span>
-            <RadioGroupSegmented aria-labelledby="agent-transfer-to-kind" value="person">
-              <RadioGroupSegment value="person" data-testid="agent-transfer-to-person">
-                A person
-              </RadioGroupSegment>
-              <RadioGroupSegment
-                value="service_principal"
-                disabled
-                data-testid="agent-transfer-to-service-principal"
-              >
-                A service principal
-              </RadioGroupSegment>
-            </RadioGroupSegmented>
-            <span className="text-sm text-muted-foreground">
-              Service principal owners are coming.
-            </span>
-          </div>
           <Input
             aria-label="New owner"
             placeholder="Their email"
