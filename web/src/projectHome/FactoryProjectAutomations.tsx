@@ -66,7 +66,7 @@ export function automationsFiledUnder(
  * The automations filed under *projectId* that the caller owns or that are shared with them. Reads
  * one bounded page of the project's list at a time.
  */
-function useFiledAutomations(projectId: string) {
+export function useFiledAutomations(projectId: string) {
   const sharedAvailable = sharedAutomationsListed(useServerInfo());
   const own = useScheduledTasks();
   const shared = useSharedScheduledTasks(sharedAvailable, projectId);
@@ -197,7 +197,7 @@ export function FactoryProjectAutomations({
  * One automation, drawn by the Automations page's row. Shared rows have no actions; an owner's
  * ⋯ menu runs, pauses or edits it, and Edit opens its page, where it can also be deleted.
  */
-function AutomationRow({ task }: { task: ScheduledTask }) {
+export function AutomationRow({ task }: { task: ScheduledTask }) {
   const info = useServerInfo();
   const navigate = useNavigate();
   const now = useNow();

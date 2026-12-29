@@ -6,6 +6,7 @@
 // the harness config controls, and the store can all depend on one source of
 // truth without a circular import.
 
+import { CLAUDE_NATIVE_MODELS } from "@/lib/claudeNativeModels";
 import { findNativeModelOption } from "@/lib/codexNativeModels";
 import { fusionModelLabel, isFusionModelUid } from "@/lib/devinFusion";
 import type { NativeModelOption } from "@/lib/types";
@@ -49,6 +50,21 @@ export function nativeModelTooltip(
 export function defaultModelLabel(options: readonly NativeModelLabelFields[]): string {
   const defaultOption = options.find((option) => option.isDefault);
   return defaultOption ? `Default (${nativeModelLabel(defaultOption)})` : "Default";
+}
+
+// A gateway or provider prefix ("us.anthropic.", "gw-"), an optional leading version
+// ("3-5-"), the family, then the major version that follows it.
+const CLAUDE_MODEL_ID =
+  /^(?:\S*?[-./])?claude-(?:\d[\d.-]*-)?(fable|opus|sonnet|haiku)(?:[-_](\d+)(?![\d.]))?(?![a-z])/i;
+
+/** The family name ("Opus") of a pinned Claude model id such as ``claude-opus-4-5``, for a
+ *  trigger with no catalog name to show; ``null`` for anything else, aliases included. */
+export function claudeModelFamilyLabel(value: string): string | null {
+  const match = CLAUDE_MODEL_ID.exec(value.trim());
+  if (!match) return null;
+  const family = match[1].toLowerCase();
+  const id = family === "sonnet" && match[2] === "5" ? "sonnet_5" : family;
+  return CLAUDE_NATIVE_MODELS.find((model) => model.id === id)?.label ?? null;
 }
 
 export function compactModelTriggerLabel(value: string): string {

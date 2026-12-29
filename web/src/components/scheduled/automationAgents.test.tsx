@@ -79,6 +79,13 @@ describe("an automation's row", () => {
     expect(screen.getByTestId("task-agent")).toHaveAttribute("data-agent-id", "proj_omni");
   });
 
+  it("marks a created agent with the sidebar's bot, not a letter", () => {
+    renderRow(task({ omniAgentId: SHARED.id, omniAgent: SHARED }));
+    const agent = screen.getByTestId("task-agent");
+    expect(agent).toHaveTextContent(/^Incidents$/);
+    expect(agent.querySelector('[data-testid="automation-agent-bot"]')).not.toBeNull();
+  });
+
   it("looks as today without an agent", () => {
     renderRow(task());
     expect(screen.queryByTestId("task-agent")).toBeNull();

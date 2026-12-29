@@ -227,6 +227,37 @@ describe("AgentTasksPanel", () => {
     expect(screen.queryByTestId("agent-task-cost-t-own")).not.toBeInTheDocument();
   });
 
+  it("lists what other agents paid for a task's work, by the agent that paid", async () => {
+    renderPanel(
+      [
+        task({ id: "t-own", title: "Answer the release question" }),
+        task({ id: "t-handed-off", number: 3, title: "Fix the flaky login test" }),
+      ],
+      "conv_1",
+      spendBody({
+        tasks: {
+          status: "ready",
+          days: 90,
+          as_of: now,
+          by_task: { "t-own": 4_500_000 },
+          via: {
+            "t-own": [{ agent_id: "p-prs", agent_name: "Authoring PRs", micros: 2_500_000 }],
+            "t-handed-off": [{ agent_id: "p-prs", agent_name: "Authoring PRs", micros: null }],
+          },
+        },
+      }),
+    );
+    expect(await screen.findByTestId("agent-task-cost-t-own")).toHaveTextContent(
+      "$4.50 · $2.50 by Authoring PRs",
+    );
+    // A task whose work is all on another agent shows only what that agent paid.
+    expect(screen.getByTestId("agent-task-cost-t-handed-off")).toHaveTextContent(
+      "cost pending by Authoring PRs",
+    );
+    // The month is this agent's own spend; what others paid isn't in it.
+    expect(screen.getByTestId("agent-spend")).toHaveTextContent("$312 of $500 this month");
+  });
+
   it("shows no spend to someone who can't see it", async () => {
     renderPanel([task({ id: "t-own", title: "Answer the release question" })]);
     await screen.findByTestId("agent-task-t-own");

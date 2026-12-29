@@ -17,7 +17,7 @@ from typing import Any
 
 import httpx
 
-from omnigent.factory.identity_store import LEAD_IDENTITY_UUID
+from omnigent.factory.identity_store import BACK_OFFICE_IDENTITY_UUID
 from omnigent.factory.share_provider import SqlProjectShareProvider
 from omnigent.stores.project_store.sqlalchemy_store import SqlAlchemyProjectStore
 from tests.e2e.test_omni_agent_person_scope_e2e import factory_server  # noqa: F401 — fixture
@@ -40,12 +40,12 @@ async def test_agent_tickets_go_to_the_lead_and_escalate_to_a_person_with_access
     project_id = await _shared_agent(client, db_uri)
     tickets = f"/v1/projects/{project_id}/tickets"
 
-    # A task the agent's chat records goes to its Lead and escalates to its owner.
+    # A task the agent's chat records goes to its back office and escalates to its owner.
     recorded = await _task(client, _session(db_uri, project_id, ALICE), "Rotate the signing key")
     shown = await client.get(f"{tickets}/{recorded}", headers=AS_ALICE)
     assert shown.status_code == 200, shown.text
     assignee = next(label for label in shown.json()["labels"] if label["key"] == "assignee")
-    assert assignee["identity_id"] == LEAD_IDENTITY_UUID
+    assert assignee["identity_id"] == BACK_OFFICE_IDENTITY_UUID
     assert shown.json()["escalation"] == {
         "person": ALICE,
         "has_access": True,
