@@ -4,7 +4,7 @@ name: Lint
 # anti-pattern grep hooks, etc.) on every non-draft PR and on push to main.
 # Surfaces as the `Pre-commit checks` check, a REQUIRED gate entry in
 # merge-ready.yml. Draft PRs are skipped; `ready_for_review` refires so the
-# check doesn't strand pending.
+# check doesn't strand pending. On PRs into omni-agents it is not required.
 
 on:
   pull_request:
