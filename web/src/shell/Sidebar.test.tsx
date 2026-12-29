@@ -5709,6 +5709,28 @@ describe("Sidebar active-row auto-scroll", () => {
     vi.restoreAllMocks();
   });
 
+  it("keeps an agent-started session in the family a person's session leads", () => {
+    vi.spyOn(Element.prototype, "scrollIntoView").mockImplementation(() => {});
+    const family = { id: "fam", representative_id: "conv_head", pinned: false };
+    mockConversations([
+      conv("conv_head", "Claude Code", { family }),
+      conv("conv_sibling", "Claude Code", {
+        family,
+        labels: { [CREATED_BY_SESSION_LABEL_KEY]: "conv_head" },
+      }),
+      conv("conv_alone", "Claude Code", {
+        labels: { [CREATED_BY_SESSION_LABEL_KEY]: "conv_head" },
+      }),
+    ]);
+    renderAtRoute("/");
+
+    expect(screen.getByText("conv_head")).toBeInTheDocument();
+    expect(screen.queryByText("conv_alone")).toBeNull();
+    // The sibling stays nested under its head rather than dropping out of the family.
+    expect(screen.getByText("conv_sibling")).toBeInTheDocument();
+    vi.restoreAllMocks();
+  });
+
   it("hides the draft indicator for the active conversation", () => {
     vi.spyOn(Element.prototype, "scrollIntoView").mockImplementation(() => {});
     mockConversations([conv("conv_active", "Claude Code", { title: "Active draft" })]);
@@ -7379,7 +7401,7 @@ describe("sidebar_grouping_ui release flag", () => {
     },
   );
 
-  it("puts Select on the Projects header, and the filter and New session on Sessions", () => {
+  it("puts the filter on Projects and Sessions, Select on Projects, and New session on Sessions", () => {
     mockConversations(THREE_TYPE_CONVERSATIONS);
     // The Projects section, which carries Select, shows once there is a project.
     projectsMock.push("Alpha");
@@ -7387,13 +7409,13 @@ describe("sidebar_grouping_ui release flag", () => {
 
     expect(
       screen.getAllByRole("button", { name: "Group, sort, and filter sessions" }),
-    ).toHaveLength(1);
+    ).toHaveLength(2);
     expect(screen.getAllByRole("button", { name: "Select sessions" })).toHaveLength(1);
     const sessions = screen.getByRole("button", { name: "Sessions" }).closest("section")!;
     expect(within(sessions).queryByTestId("toggle-selection-mode")).toBeNull();
     expect(within(sessions).getByTestId("sessions-new-session")).toBeInTheDocument();
     const projects = screen.getByRole("button", { name: "Projects" }).closest("section")!;
-    expect(within(projects).queryByTestId("session-filter")).toBeNull();
+    expect(within(projects).getByTestId("projects-session-filter")).toBeInTheDocument();
     const filter = within(sessions).getByTestId("session-filter");
     // Outside the hover-faded wrapper, so it never fades.
     expect(filter.closest("[data-header-controls]")).toHaveClass("absolute", "right-1");
@@ -7411,6 +7433,8 @@ describe("sidebar_grouping_ui release flag", () => {
 
     showSharedTab();
     expect(screen.getByRole("button", { name: "Projects" })).toBeInTheDocument();
+    const projects = screen.getByRole("button", { name: "Projects" }).closest("section")!;
+    expect(within(projects).getByTestId("projects-session-filter")).toBeInTheDocument();
     const shared = screen.getByRole("button", { name: "Shared with me" }).closest("section")!;
     expect(within(shared).getByTestId("session-filter")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Alpha" })).toBeNull();

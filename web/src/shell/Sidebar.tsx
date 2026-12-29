@@ -3286,6 +3286,7 @@ function ConversationList({
   // keeps its default layout and ignores any stored choice.
   const groupingUi = isFeatureEnabled(serverInfo, "sidebar_grouping_ui");
   const [filterMenuState, setFilterMenuState] = useState(FILTER_MENU_CLOSED);
+  const [projectsFilterMenuState, setProjectsFilterMenuState] = useState(FILTER_MENU_CLOSED);
   const {
     view,
     updateView: saveView,
@@ -3709,6 +3710,9 @@ function ConversationList({
 
     // The remainder — not pinned, not filed — splits into Shared (other owners')
     // and Sessions (the viewer's own).
+    const familiesWithPersonSessions = new Set(
+      tabScoped.flatMap((c) => (c.family && !isStartedByAgent(c) ? [c.family.id] : [])),
+    );
     const allOrdered = sortConversations(
       tabScoped.filter(
         (c) =>
@@ -3716,12 +3720,13 @@ function ConversationList({
           !filedIds.has(c.id) &&
           // Agent threads live in the Agents section, but stay findable once archived.
           !(activeTab !== "archived" && c.project_id && agentProjectIds.has(c.project_id)) &&
-          // Sessions agents started stay reachable from their parent, ticket and search,
-          // and list while open.
+          // Sessions agents started stay reachable from their ticket and search, list
+          // while open, and keep their place in a family a person's session leads to.
           (showAgentSessions ||
             c.id === activeId ||
             c.id === activeRootSessionId ||
-            !isStartedByAgent(c)),
+            !isStartedByAgent(c) ||
+            (c.family != null && familiesWithPersonSessions.has(c.family.id))),
       ),
       activeOverride,
       frozenKeys,
@@ -3845,7 +3850,7 @@ function ConversationList({
   );
   const displayPagination = useSidebarDisplayPagination(
     listRows,
-    JSON.stringify([activeTab, searchQuery, view.grouping, sortBy]),
+    JSON.stringify([activeTab, searchQuery, view.grouping, sortBy, showAgentSessions]),
     activeTab === "shared"
       ? (config.sharedDisplayPageSize ?? config.displayPageSize)
       : config.displayPageSize,
@@ -4846,18 +4851,31 @@ function ConversationList({
   // A unified selection puts "Select sessions" on the Projects header instead.
   const sessionsHeaderActions =
     !selectionMode && selectEntry.sessionsHeaderButton ? selectSessionsButton : undefined;
+  const filterMenuToggles = viewChoices.show.filter(
+    (toggle) => toggle.field === "archived" || toggle.field === "agent-sessions",
+  );
   const sessionsFilterMenu = (
     <SessionFilterMenu
       owners={viewChoices.display}
-      toggles={viewChoices.show.filter(
-        (toggle) => toggle.field === "archived" || toggle.field === "agent-sessions",
-      )}
+      toggles={filterMenuToggles}
       view={groupingUi ? view : null}
       onViewChange={updateView}
       openState={filterMenuState}
       onOpenStateChange={setFilterMenuState}
     />
   );
+  // Owner, grouping and Archived reshape the folders too, so Projects offers the same menu.
+  const projectsFilterMenu = groupingUi ? (
+    <SessionFilterMenu
+      owners={viewChoices.display}
+      toggles={filterMenuToggles}
+      view={view}
+      onViewChange={updateView}
+      openState={projectsFilterMenuState}
+      onOpenStateChange={setProjectsFilterMenuState}
+      testId="projects-session-filter"
+    />
+  ) : undefined;
   const sessionsPersistentActions = (
     <>
       {sessionsNewSession}
@@ -5088,6 +5106,7 @@ function ConversationList({
                       title="Projects"
                       collapsed={effectiveCollapsedSections.includes("Projects")}
                       onToggleCollapsed={() => effectiveToggleSectionCollapsed("Projects")}
+                      persistentHeaderAction={projectsFilterMenu}
                       afterHeader={
                         projectsSelecting ? (
                           <BulkActionBar
@@ -5841,6 +5860,7 @@ const SessionFilterMenu = memo(function SessionFilterMenu({
   onViewChange,
   openState,
   onOpenStateChange,
+  testId = "session-filter",
 }: {
   owners: SidebarViewChoices["display"];
   /** Archived, then sessions agents started. */
@@ -5850,6 +5870,7 @@ const SessionFilterMenu = memo(function SessionFilterMenu({
   onViewChange: (patch: Partial<SidebarViewPreferences>) => void;
   openState: FilterMenuOpenState;
   onOpenStateChange: Dispatch<SetStateAction<FilterMenuOpenState>>;
+  testId?: string;
 }) {
   const triggerLabel = view === null ? "Filter sessions" : "Group, sort, and filter sessions";
   const isMobile = useIsMobileViewport();
@@ -5938,7 +5959,7 @@ const SessionFilterMenu = memo(function SessionFilterMenu({
                 variant="ghost"
                 size="icon-xs"
                 aria-label={triggerLabel}
-                data-testid="session-filter"
+                data-testid={testId}
                 className="text-muted-foreground mobile-touch-target"
                 onClick={(event) => event.stopPropagation()}
               >

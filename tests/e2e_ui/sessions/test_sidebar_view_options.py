@@ -277,6 +277,8 @@ def test_agent_started_sessions_stay_hidden_until_shown(
     sessions = page.locator("section").filter(has=_section_header(page, "Sessions"))
     projects = page.locator("section").filter(has=_section_header(page, "Projects"))
     expect(_section_header(page, "Projects")).to_be_visible(timeout=30_000)
+    # Both headers open the same menu; Projects' copy has its own test id.
+    expect(projects.get_by_test_id("projects-session-filter")).to_be_visible()
     expect(projects.get_by_test_id("session-filter")).to_have_count(0)
     expect(sessions.get_by_test_id("session-filter")).to_be_visible()
     people = _titles("Running session", "Awaiting session", "Idle session")
