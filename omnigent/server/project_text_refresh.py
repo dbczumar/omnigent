@@ -4,7 +4,8 @@ The edit routes call :func:`refresh_after_project_text_edit` once their write co
 With the ``factory`` flag off for the project owner it does nothing. Otherwise it runs in
 the background, and each affected native session on a runner of this server is then:
 
-sent its current instructions through the refresh-only runner route, when the runner
+sent its current instructions, and an Omni Agent's current skills, through the
+refresh-only runner route, when the runner
 carries project-text updates and this process has initialized the session.
 
 Anything else is left exactly as it is and gets the current text at its next launch, as
@@ -143,9 +144,13 @@ async def _push_text(
     text = init.get("session_instructions") if isinstance(init, dict) else None
     if not isinstance(text, str):
         return None
+    body: dict[str, Any] = {"session_instructions": text}
+    # An Omni Agent's skills ride along; runners without skill support ignore the field.
+    if isinstance(init, dict) and isinstance(init.get("agent_skills"), list):
+        body["agent_skills"] = init["agent_skills"]
     return await runner_client.post(
         f"/v1/sessions/{quote(conversation.id, safe='')}/instructions",
-        json={"session_instructions": text},
+        json=body,
         timeout=timeout,
         extensions={"runner_tunnel_generation": generation},
     )

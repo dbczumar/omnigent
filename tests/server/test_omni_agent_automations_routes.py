@@ -256,3 +256,68 @@ async def test_runs_report_the_agent_outcome_and_filed_ticket(
     assert outcome_label_keys(run_id)[0] in conversations.get_labels(
         conversation.id, outcome_label_keys(run_id)
     )
+
+
+CAROL = "carol@example.com"
+AS_CAROL = {"X-Forwarded-Email": CAROL}
+
+
+@pytest.mark.asyncio
+async def test_agent_managers_see_and_manage_every_automation_aimed_at_it(
+    app: FastAPI, client: httpx.AsyncClient, db_uri: str
+) -> None:
+    SqlAlchemyPermissionStore(db_uri).ensure_user(CAROL, is_admin=False)
+    agent_id = _agent(db_uri)
+    _share(db_uri, agent_id, LEVEL_MANAGE)
+    project = SqlAlchemyProjectStore(db_uri).get(agent_id, user_id=ALICE)
+    assert project is not None
+    SqlProjectShareProvider(db_uri).grant(project, CAROL, LEVEL_EDIT, actor=ALICE)
+    created = await _create_for_agent(client, db_uri, agent_id, AS_BOB)
+    assert created.status_code == 200, created.text
+    task_id = created.json()["id"]
+
+    # Alice owns the agent, not Bob's automation, and sees and opens it.
+    listed = await client.get(
+        "/v1/scheduled-tasks/shared", params={"project_id": agent_id}, headers=AS_ALICE
+    )
+    assert listed.status_code == 200, listed.text
+    rows = listed.json()["scheduled_tasks"]
+    assert [row["id"] for row in rows] == [task_id]
+    assert rows[0]["omni_agent"]["can_manage"] is True
+    opened = await client.get(f"/v1/scheduled-tasks/{task_id}", headers=AS_ALICE)
+    assert opened.status_code == 200, opened.text
+    runs = await client.get(f"/v1/scheduled-tasks/{task_id}/runs", headers=AS_ALICE)
+    assert runs.status_code == 200, runs.text
+
+    # She can pause and rename it, but what it runs stays Bob's to change.
+    paused = await client.patch(
+        f"/v1/scheduled-tasks/{task_id}",
+        json={"state": "paused", "name": "triage, paused"},
+        headers=AS_ALICE,
+    )
+    assert paused.status_code == 200, paused.text
+    assert paused.json()["state"] == "paused"
+    assert paused.json()["name"] == "triage, paused"
+    reprompted = await client.patch(
+        f"/v1/scheduled-tasks/{task_id}", json={"prompt": "Do something else."}, headers=AS_ALICE
+    )
+    assert reprompted.status_code == 403, reprompted.text
+    assert "Only the automation's owner" in reprompted.text
+
+    # An Editor of the agent sees none of it and can't touch it.
+    hidden = await client.get(
+        "/v1/scheduled-tasks/shared", params={"project_id": agent_id}, headers=AS_CAROL
+    )
+    assert hidden.status_code == 200, hidden.text
+    assert hidden.json()["scheduled_tasks"] == []
+    refused = await client.patch(
+        f"/v1/scheduled-tasks/{task_id}", json={"state": "active"}, headers=AS_CAROL
+    )
+    assert refused.status_code == 404, refused.text
+    carol_read = await client.get(f"/v1/scheduled-tasks/{task_id}", headers=AS_CAROL)
+    assert carol_read.status_code == 404
+
+    deleted = await client.delete(f"/v1/scheduled-tasks/{task_id}", headers=AS_ALICE)
+    assert deleted.status_code == 200, deleted.text
+    gone = await client.get(f"/v1/scheduled-tasks/{task_id}", headers=AS_BOB)
+    assert gone.status_code == 404

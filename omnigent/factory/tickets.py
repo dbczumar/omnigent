@@ -763,6 +763,7 @@ def _reads(
     removed: Collection[str] = (),
     *,
     session: Session | None = None,
+    ticket_id: str | None = None,
 ) -> _Reads:
     keys = {label["key"] for label in labels} | set(removed)
     members: Mapping[str, int] = {}
@@ -777,6 +778,14 @@ def _reads(
             caller.project.id,
             session=session,
             lock=session is not None and APPROVED_LABEL in keys,
+        )
+    if acting_as is None and ticket_id is not None and caller.source_session_id is not None:
+        from omnigent.factory.ticket_workers import ticket_reviewer_role
+
+        # On an agent's board a reviewer reviews from the ticket's own review session,
+        # which acts as its role on that ticket only.
+        acting_as = ticket_reviewer_role(
+            factory, caller.project, ticket_id, caller.source_session_id
         )
     if acting_as is None:
         return _Reads(members, role_names)
@@ -802,6 +811,8 @@ def _approval_context(
     session: Session,
     labels: Sequence[Mapping[str, Any]],
     removed: Collection[str] = (),
+    *,
+    ticket_id: str | None = None,
 ) -> tuple[FactoryCaller, _Reads]:
     """Recheck approval authority under the project's lock, retaining the turn cap."""
     if not factory.project_active(project):
@@ -823,7 +834,7 @@ def _approval_context(
             level = min(level, caller.level_cap)
         current = replace(caller, project=project, level=level)
     require_level(current, LEVEL_EDIT)
-    return current, _reads(factory, current, labels, removed, session=session)
+    return current, _reads(factory, current, labels, removed, session=session, ticket_id=ticket_id)
 
 
 @dataclass(frozen=True)
@@ -1230,14 +1241,14 @@ def update_ticket(
     requested = (new_title, new_description, stage_id, related, posted, new_priority)
     if all(value is None for value in requested) and not (added or removed or linked or options):
         return get_ticket(factory, caller, ticket_key)
-    reads = _reads(factory, caller, added, removed)
+    reads = _reads(factory, caller, added, removed, ticket_id=ticket_key)
     current, current_reads = caller, reads
     approving = any(label["key"] in SIGN_OFFS for label in added)
 
     def check_project(session: Session, project: Project) -> None:
         nonlocal current, current_reads
         current, current_reads = _approval_context(
-            factory, caller, project, session, added, removed
+            factory, caller, project, session, added, removed, ticket_id=ticket_key
         )
 
     explicit = NEEDS_HUMAN_LABEL in removed | {label["key"] for label in added}

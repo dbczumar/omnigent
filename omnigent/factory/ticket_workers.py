@@ -8,6 +8,11 @@ session is archived when the ticket reaches an end stage, and reopening the tick
 brings the same session back. Nothing queues: every assigned ticket gets its own
 session at once. Memory and the role's instructions carry what lasts between tickets.
 
+Reviewers work the same way. A ticket's first move into review starts a session from
+each of the project's reviewer roles for that ticket. Every later review of it, after
+it's sent back, goes to the same session, so earlier findings stay in context. It
+signs off as its role does, on that ticket only, and ends when the ticket does.
+
 :class:`TicketWorkers` reconciles a ticket's worker with the ticket after each write:
 it hears ticket writes on the writer's thread and does the work on the server's loop.
 """
@@ -24,10 +29,15 @@ from typing import TYPE_CHECKING, Any
 from omnigent.db.db_models import current_workspace_id
 from omnigent.factory.assignees import ASSIGNEE_LABEL, assigned_identity
 from omnigent.factory.background import background_scope
-from omnigent.factory.identity_store import LEAD_IDENTITY_UUID, identity_key, parse_id
+from omnigent.factory.identity_store import (
+    LEAD_IDENTITY_UUID,
+    identity_key,
+    parse_id,
+    reviewer_identities,
+)
 from omnigent.factory.priority import PRIORITY_NONE, priority_pace, priority_title
 from omnigent.factory.project_settings import factory_settings
-from omnigent.factory.stages import project_stages
+from omnigent.factory.stages import project_stages, review_stage
 from omnigent.stores.conversation_store import PROJECT_IDENTITY_LABEL_KEY
 
 if TYPE_CHECKING:
@@ -47,6 +57,11 @@ _LINK_PAGE = 200
 #: A worker's link involvement while it works its ticket, and once the ticket ended it.
 _WORKING = "Works this ticket: its own session from the role"
 _ENDED = "Worked this ticket; ended when it closed"
+#: A reviewer session's link involvement while the ticket is open, and once it ended.
+_REVIEWING = "Reviews this ticket: its own session from the reviewer role"
+_REVIEW_ENDED = "Reviewed this ticket; ended when it closed"
+_REVIEW_INVOLVEMENTS = frozenset({_REVIEWING, _REVIEW_ENDED})
+_ENDED_INVOLVEMENTS = {_WORKING: _ENDED, _REVIEWING: _REVIEW_ENDED}
 
 
 def ticket_workers_on(config: dict[str, Any] | None) -> bool:
@@ -86,6 +101,11 @@ def _workers(
     return workers
 
 
+def _reviews(involvement: str | None) -> bool:
+    """Whether a link is a review session's rather than a worker's."""
+    return involvement in _REVIEW_INVOLVEMENTS
+
+
 def _worker(
     factory: FactoryRuntime,
     project: Project,
@@ -93,31 +113,69 @@ def _worker(
     identity_id: str,
     *,
     include_archived: bool,
+    review: bool = False,
 ) -> Conversation | None:
-    """The newest linked session the role started for this ticket."""
-    for session, _involvement in _workers(factory, project, ticket_id):
-        if session.labels.get(PROJECT_IDENTITY_LABEL_KEY) == identity_id:
+    """The newest linked session the role started for this ticket, as its worker or,
+    with *review*, as its reviewer."""
+    for session, involvement in _workers(factory, project, ticket_id):
+        if (
+            session.labels.get(PROJECT_IDENTITY_LABEL_KEY) == identity_id
+            and _reviews(involvement) == review
+        ):
             if include_archived:
                 return session
             return factory.eligible_project_session(project, session)
     return None
 
 
-def ticket_worker_id(
-    factory: FactoryRuntime, project: Project, ticket_id: str, identity_id: str
+def ticket_reviewer_role(
+    factory: FactoryRuntime, project: Project, ticket_id: str, session_id: str
 ) -> str | None:
-    """The id of the ticket's worker from *identity_id*, archived or not."""
-    session = _worker(factory, project, ticket_id, identity_id, include_archived=True)
+    """The reviewer role *session_id* reviews this ticket for, or ``None``.
+
+    Only the open review session the server started for this ticket counts: labeled
+    with it, linked to it as reviewing it, owned by the project's owner. A worker never
+    counts, even one from a reviewer role, so no session signs off its own work.
+    """
+    if not ticket_workers_on(project.config):
+        return None
+    for session, involvement in _workers(factory, project, ticket_id):
+        if session.id == session_id:
+            if session.archived or involvement != _REVIEWING:
+                return None
+            return identity_key(session.labels.get(PROJECT_IDENTITY_LABEL_KEY))
+    return None
+
+
+def ticket_worker_id(
+    factory: FactoryRuntime,
+    project: Project,
+    ticket_id: str,
+    identity_id: str,
+    *,
+    review: bool = False,
+) -> str | None:
+    """The id of the ticket's worker, or with *review* its review session, from
+    *identity_id*, archived or not."""
+    session = _worker(
+        factory, project, ticket_id, identity_id, include_archived=True, review=review
+    )
     return session.id if session is not None else None
 
 
 def open_ticket_worker(
-    factory: FactoryRuntime, project: Project, ticket_id: str, identity_id: str | None
+    factory: FactoryRuntime,
+    project: Project,
+    ticket_id: str,
+    identity_id: str | None,
+    *,
+    review: bool = False,
 ) -> Conversation | None:
-    """The ticket's open worker from *identity_id*, which its activity goes to."""
+    """The ticket's open worker from *identity_id*, which its activity goes to, or with
+    *review* its open review session from that reviewer role."""
     if identity_id is None or not ticket_workers_on(project.config):
         return None
-    return _worker(factory, project, ticket_id, identity_id, include_archived=False)
+    return _worker(factory, project, ticket_id, identity_id, include_archived=False, review=review)
 
 
 def _assigned_role(ticket: Ticket) -> str | None:
@@ -130,6 +188,20 @@ def _assigned_role(ticket: Ticket) -> str | None:
 def _ended(project: Project, ticket: Ticket) -> bool:
     stage = project_stages(factory_settings(project.config)).get(ticket.stage_id)
     return stage is not None and stage.is_complete
+
+
+def _in_review(project: Project, ticket: Ticket) -> bool:
+    settings = factory_settings(project.config)
+    stage = review_stage(settings, project_stages(settings))
+    return stage is not None and ticket.stage_id == stage.id
+
+
+def _reviewer_roles(project: Project) -> tuple[str, ...]:
+    return tuple(
+        role
+        for role in reviewer_identities(factory_settings(project.config))
+        if identity_key(role) != LEAD_IDENTITY_UUID
+    )
 
 
 def _priority_note(priority: int, *, end: str = "\n") -> str:
@@ -147,6 +219,18 @@ def kickoff_text(number: int, title: str, priority: int = PRIORITY_NONE) -> str:
         "that fits, and post milestones on it. Comments and answers on it come to this "
         "session. It ends when the ticket reaches an end stage, so save anything later "
         "tickets need in memory."
+    )
+
+
+def review_kickoff_text(number: int, title: str, priority: int = PRIORITY_NONE) -> str:
+    """The first turn a ticket's reviewer session gets, before the review itself."""
+    return (
+        f"You're this reviewer role's session for T-{number}: {title}\n"
+        f"{_priority_note(priority)}"
+        f"Review only T-{number}. Each review of it comes to this session, including "
+        "re-reviews after it's sent back, so keep your findings in mind and check what "
+        "changed since. Sign off or send it back as the role's instructions say. It ends "
+        "when the ticket reaches an end stage, so save anything later reviews need in memory."
     )
 
 
@@ -248,41 +332,102 @@ class TicketWorkers:
         if role_id is not None and identity_key(role_id) == LEAD_IDENTITY_UUID:
             role_id = None
         ended = _ended(project, ticket)
+        # A reviewer role that's also the assignee reviews from a session of its own.
+        reviewers = list(_reviewer_roles(project))
         current: tuple[Conversation, str | None] | None = None
+        reviews: dict[str, tuple[Conversation, str | None]] = {}
         for session, involvement in await asyncio.to_thread(_workers, factory, project, ticket.id):
-            if (
+            role = session.labels.get(PROJECT_IDENTITY_LABEL_KEY)
+            if ended:
+                pass
+            elif (
                 current is None
-                and not ended
                 and role_id is not None
-                and session.labels.get(PROJECT_IDENTITY_LABEL_KEY) == role_id
+                and role == role_id
+                and not _reviews(involvement)
             ):
                 current = (session, involvement)
-            elif not session.archived:
-                # Done, unassigned or handed to another role: this worker's part is over.
-                await self._archive(project, ticket, session)
-        if ended or role_id is None:
+                continue
+            elif role in reviewers and role not in reviews and _reviews(involvement):
+                # A review session outlasts the ticket being sent back or reassigned.
+                reviews[role] = (session, involvement)
+                continue
+            if not session.archived:
+                # Done, unassigned or handed to another role: this session's part is over.
+                await self._archive(project, ticket, session, involvement)
+        if ended:
             return None
+        worker = (
+            await self._reconcile_one(project, ticket, role_id, current, review=None)
+            if role_id is not None
+            else None
+        )
+        in_review = _in_review(project, ticket)
+        for role in reviewers:
+            try:
+                await self._reconcile_one(
+                    project, ticket, role, reviews.get(role), review=in_review
+                )
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                # One reviewer's failed start leaves the worker and the other reviewers.
+                _logger.warning(
+                    "Review session for %s/%s failed", project.id, ticket.id, exc_info=True
+                )
+        return worker
+
+    async def _reconcile_one(
+        self,
+        project: Project,
+        ticket: Ticket,
+        role_id: str,
+        current: tuple[Conversation, str | None] | None,
+        *,
+        review: bool | None,
+    ) -> str | None:
+        """Start, keep or bring back one role's session on the ticket.
+
+        *review* is ``None`` for the assignee's worker; for a reviewer, whether the ticket
+        is in review now, the only time its first session starts.
+        """
+        start = review is None or review
         if current is None:
-            return await self._start(project, ticket, role_id)
+            return (
+                await self._start(project, ticket, role_id, review=review is not None)
+                if start
+                else None
+            )
         worker, involvement = current
         if worker.archived:
-            # Only a worker that ended with its ticket comes back; one a person
+            # Only a session that ended with its ticket comes back; one a person
             # archived by hand stays archived.
-            if involvement != _ENDED:
+            if involvement not in (_ENDED, _REVIEW_ENDED):
                 return None
-            await self._unarchive(project, ticket, worker)
-            await self._deliver(
-                project,
-                worker.id,
-                reopen_text(ticket.number, ticket.priority),
-                f"reopen:{ticket.next_event_position}",
-            )
+            await self._unarchive(project, ticket, worker, involvement)
+            if involvement == _ENDED:
+                await self._deliver(
+                    project,
+                    worker.id,
+                    reopen_text(ticket.number, ticket.priority),
+                    f"reopen:{ticket.next_event_position}",
+                )
+            # A reviewer hears again when the ticket next moves into review.
             return worker.id
-        if await asyncio.to_thread(factory.eligible_project_session, project, worker) is not None:
+        if (
+            await asyncio.to_thread(self._factory.eligible_project_session, project, worker)
+            is not None
+        ):
             return worker.id
-        return await self._start(project, ticket, role_id)
+        return (
+            await self._start(project, ticket, role_id, review=review is not None)
+            if start
+            else None
+        )
 
-    async def _start(self, project: Project, ticket: Ticket, role_id: str) -> str | None:
+    async def _start(
+        self, project: Project, ticket: Ticket, role_id: str, *, review: bool = False
+    ) -> str | None:
         from omnigent.factory.access import FactoryCaller
         from omnigent.factory.identity_sessions import TicketWorker, start_identity_session
         from omnigent.server.auth import LEVEL_MANAGE
@@ -294,24 +439,27 @@ class TicketWorkers:
             self._factory,
             caller,
             role_id,
-            trigger="ticket_assigned",
-            ticket=TicketWorker(ticket.id, f"T-{ticket.number}: {ticket.title}"),
+            trigger="ticket_review" if review else "ticket_assigned",
+            ticket=TicketWorker(
+                ticket.id,
+                f"{'Review of ' if review else ''}T-{ticket.number}: {ticket.title}",
+                review=review,
+            ),
         )
         session_id = started["session_id"]
+        # Before the link, which is what lets the ticket's activity, such as the review
+        # turn, find the session: the kickoff comes first. Also when this start joined
+        # one a timed-out attempt left unlinked: the stable id keeps it to one kickoff.
+        kickoff = review_kickoff_text if review else kickoff_text
+        await self._deliver(
+            project, session_id, kickoff(ticket.number, ticket.title, ticket.priority), "start"
+        )
         await asyncio.to_thread(
             self._factory.tickets.link_session,
             project.id,
             ticket.id,
             session_id,
-            involvement=_WORKING,
-        )
-        # Also when this start joined one a timed-out attempt left unlinked: the
-        # stable id keeps it to one kickoff per session.
-        await self._deliver(
-            project,
-            session_id,
-            kickoff_text(ticket.number, ticket.title, ticket.priority),
-            "start",
+            involvement=_REVIEWING if review else _WORKING,
         )
         return session_id
 
@@ -331,7 +479,9 @@ class TicketWorkers:
             ),
         )
 
-    async def _archive(self, project: Project, ticket: Ticket, worker: Conversation) -> None:
+    async def _archive(
+        self, project: Project, ticket: Ticket, worker: Conversation, involvement: str | None
+    ) -> None:
         archive = getattr(self._app.state, "session_archive", None)
         if archive is None or project.user_id is None:
             return
@@ -341,11 +491,13 @@ class TicketWorkers:
             project.id,
             ticket.id,
             worker.id,
-            involvement=_ENDED,
+            involvement=_ENDED_INVOLVEMENTS.get(involvement or "", _ENDED),
         )
         await archive(_background_request(self._app), project.user_id, worker.id)
 
-    async def _unarchive(self, project: Project, ticket: Ticket, worker: Conversation) -> None:
+    async def _unarchive(
+        self, project: Project, ticket: Ticket, worker: Conversation, involvement: str | None
+    ) -> None:
         from omnigent.server.routes.sessions import _cancel_pending_archive_stop
         from omnigent.server.scheduled import session_triggers
 
@@ -360,7 +512,7 @@ class TicketWorkers:
             project.id,
             ticket.id,
             worker.id,
-            involvement=_WORKING,
+            involvement=_REVIEWING if involvement == _REVIEW_ENDED else _WORKING,
         )
 
 

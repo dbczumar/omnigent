@@ -2936,6 +2936,23 @@ async def _fire_project(deps: FireDeps, task: ScheduledTask) -> Project | None:
             omni_agent_automations.can_manage_agent, factory, agent_project, owner
         ):
             return agent_project
+        if factory is not None:
+            # A project that still exists but can't be used now (Factory briefly off, a
+            # lost share) leaves this run unfiled without unfiling the task.
+            try:
+                exists = await asyncio.to_thread(
+                    factory.project, task.project_id, refresh_gate=False
+                )
+            except Exception:
+                _logger.exception("scheduled fire: task %s project read failed", task.id)
+                return None
+            if exists is not None:
+                _logger.warning(
+                    "scheduled fire: task %s can't use project %s now; leaving the run unfiled",
+                    task.id,
+                    task.project_id,
+                )
+                return None
     if project is None:
         _logger.warning(
             "scheduled fire: task %s project %s no longer exists; leaving the session unfiled",
@@ -5117,15 +5134,45 @@ class ClaimedRunExecutor:
                 )
                 return
             deps = self._deps
-            if original_trigger_key(lease.run.trigger_key or "").startswith("manual:"):
+            match_source = omni_agent_automations.match_source(lease.run.trigger_key)
+            match = None
+            if match_source is not None:
+                if task.state != "active":
+                    await recorder.finish(
+                        "skipped",
+                        error="The automation was paused, so this item didn't run.",
+                        error_code="agent_match_paused",
+                    )
+                    return
+                # One item a trigger check found, kept on the check's session.
+                if match_source.conversation_id == task.session_id:
+                    match = (
+                        await asyncio.to_thread(
+                            deps.conversation_store.get_labels,
+                            match_source.conversation_id,
+                            (match_source.label_key,),
+                        )
+                    ).get(match_source.label_key)
+                if match is None:
+                    await recorder.finish(
+                        "skipped",
+                        error="The item this run was to handle is no longer recorded.",
+                        error_code="agent_match_missing",
+                    )
+                    return
+            elif original_trigger_key(lease.run.trigger_key or "").startswith("manual:"):
                 deps = replace(deps, host_reconnect_grace_s=0)
-            await _run_fire_for_task(
-                deps,
-                task,
-                self._fire_dispatch,
-                recorder,
-                authorized_session_id=manual_session_id(lease.run.trigger_key),
-            )
+            match_token = omni_agent_automations.AGENT_RUN_MATCH.set(match)
+            try:
+                await _run_fire_for_task(
+                    deps,
+                    task,
+                    self._fire_dispatch,
+                    recorder,
+                    authorized_session_id=manual_session_id(lease.run.trigger_key),
+                )
+            finally:
+                omni_agent_automations.AGENT_RUN_MATCH.reset(match_token)
 
     async def _fail_revoked_fire(self, task: ScheduledTask, recorder: _FireRecorder) -> None:
         # A deleted owner's identity is revoked too; disable the task as the

@@ -3127,7 +3127,9 @@ class FactoryNotifications:
             tier = [delivery(session, MENTIONED) for session in sessions if session is not None]
             away = [[delivery(router, MENTIONED_AWAY)]] if router is not None else []
             return _Plan([tier, *away])
-        reviewer = self._role_session(project, roles.get(reviewer_identity(settings) or ""))
+        reviewer = self._ticket_reviewer(
+            project, ticket, roles.get(reviewer_identity(settings) or "")
+        )
         stage = review_stage(settings, project_stages(settings))
         in_review = stage is not None and ticket.stage_id == stage.id
         comments = self._runtime.tickets.recent_events(
@@ -3182,6 +3184,23 @@ class FactoryNotifications:
             return worker.id
         session = self._role_session(project, role)
         return session.id if session is not None else None
+
+    def _ticket_reviewer(
+        self, project: Project, ticket: Ticket, role: ProjectIdentity | None
+    ) -> Conversation | None:
+        """The session that reviews *ticket* for the reviewer *role*: on an agent's board
+        the ticket's own review session, elsewhere the role's session."""
+        from omnigent.factory.ticket_workers import open_ticket_worker, ticket_workers_on
+
+        if ticket_workers_on(project.config):
+            return open_ticket_worker(
+                self._runtime,
+                project,
+                ticket.id,
+                role.id if role is not None else None,
+                review=True,
+            )
+        return self._role_session(project, role)
 
     def _worker_tiers(
         self,
@@ -3282,13 +3301,13 @@ class FactoryNotifications:
                 identity = self._runtime.identities.get_identity(project.id, reviewer_ids[0])
             if identity is not None:
                 decision.role_names[identity.id] = identity.name
-            first = self._role_session(project, identity)
+            first = self._ticket_reviewer(project, ticket, identity)
             if first is None:
                 # The move waits for the first reviewer; the others get it in the same pass.
                 return _Plan([[]], automatic="ticket_update")
             # Once the ticket has left review, only the first reviewer gets the move.
             extras = reviewer_ids[1:] if ticket.stage_id == stage.id else []
-            others = self._reviewer_sessions(project, extras, load_roles) if extras else {}
+            others = self._reviewer_sessions(project, ticket, extras, load_roles) if extras else {}
             deliveries = [
                 _Delivery(session, review_turn(ticket, stage.name))
                 for session in (first, *others.values())
@@ -3304,10 +3323,10 @@ class FactoryNotifications:
         assert author is not None
         # A relay names its author's role, so it reads the pass's role listing.
         roles = load_roles()
-        reviewer = self._role_session(project, roles.get(reviewer_ids[0]))
+        reviewer = self._ticket_reviewer(project, ticket, roles.get(reviewer_ids[0]))
         # The other listed reviewers' comments go to the worker as the Reviewer's do, never
         # to the first reviewer.
-        also_reviewing = self._reviewer_sessions(project, reviewer_ids[1:], load_roles)
+        also_reviewing = self._reviewer_sessions(project, ticket, reviewer_ids[1:], load_roles)
         text = str(event.payload.get("text") or "")
         names = {role.id: role.name for role in roles.values()}
         decision.role_names = names
@@ -3377,7 +3396,11 @@ class FactoryNotifications:
         return _Plan(tiers, relay=True, notice=notice)
 
     def _reviewer_sessions(
-        self, project: Project, identity_ids: Sequence[str], load_roles: _HopRoles
+        self,
+        project: Project,
+        ticket: Ticket,
+        identity_ids: Sequence[str],
+        load_roles: _HopRoles,
     ) -> dict[str, Conversation]:
         """The live sessions of the listed reviewers *identity_ids*, by id and in order.
         Nothing is read when there are none, as in a project with a single reviewer."""
@@ -3385,7 +3408,8 @@ class FactoryNotifications:
             return {}
         roles = load_roles()
         sessions = [
-            self._role_session(project, roles.get(identity_id)) for identity_id in identity_ids
+            self._ticket_reviewer(project, ticket, roles.get(identity_id))
+            for identity_id in identity_ids
         ]
         return {session.id: session for session in sessions if session is not None}
 
@@ -3454,6 +3478,13 @@ class FactoryNotifications:
         reviewer_author = any(
             roles[r].active_session_id == author for r in reviewers if r in roles
         )
+        if not reviewer_author and reviewers:
+            from omnigent.factory.ticket_workers import ticket_reviewer_role
+
+            # On an agent's board a reviewer writes from the ticket's own review session.
+            reviewer_author = (
+                ticket_reviewer_role(self._runtime, project, event.ticket_id, author) in reviewers
+            )
         stages = project_stages(settings)
         review = review_stage(settings, stages)
         if review_only and (reviewer_author or not reviewers or review is None):

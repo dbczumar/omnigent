@@ -1,0 +1,334 @@
+"""Memory on an Omni Agent's board keeps the audience of what it came from.
+
+Runs through the real server app: the Factory MCP gateway the agent's sessions call,
+the memory routes and the memory-save routes. Two people share one agent: Alice owns
+it (a Manager) and Bob is an Editor.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from typing import Any
+
+import pytest
+
+from omnigent.factory.beta.agent_memory import NO_SOURCE
+from omnigent.factory.beta.memory import MemoryList, ProjectMemory
+from omnigent.factory.ticket_store import SqlAlchemyProjectTicketStore
+from omnigent.omni_agents.memory import MEMORY_SAVE_FENCE, preferences_path
+from omnigent.runner.identity import ORCHESTRATION_SOURCE_HEADER
+from omnigent.stores.conversation_store import PROJECT_IDENTITY_LABEL_KEY
+from omnigent.stores.memory_store import ACTOR_TYPE_USER, MemoryActor, create_memory_store
+from tests.server.routes.test_factory_identity_sessions import (
+    ALICE,
+    client_for,  # noqa: F401
+)
+from tests.server.routes.test_factory_routes import BOB
+from tests.server.test_factory_tools import _call
+from tests.server.test_omni_agent_scope import _session, _shared_agent, _task
+from tests.server.test_omni_agent_sessions import _register
+
+pytestmark = pytest.mark.asyncio
+
+_SAVE_BLOCK = re.compile(rf"```{MEMORY_SAVE_FENCE}\n(.+)\n```")
+
+
+def _personal(client: Any, db_uri: str) -> Any:
+    """Serve people's own memory from the test database, as a server with memory on does."""
+    store = create_memory_store("sqlalchemy", db_uri, None)
+    client._transport.app.state.factory.personal_memory = lambda person: store
+    return store
+
+
+def _mine(store: Any, person: str, path: str) -> str | None:
+    entry = store.get(MemoryActor(ACTOR_TYPE_USER, person), path)
+    return entry.content if entry is not None else None
+
+
+def _shared(client: Any, project_id: str) -> ProjectMemory:
+    return ProjectMemory(client._transport.app.state.factory.beta, project_id)
+
+
+def _worker(
+    client: Any, db_uri: str, project_id: str, task_id: str | None, name: str = "Builder"
+) -> dict[str, str]:
+    """A current role session on the agent's board, linked to *task_id* when given."""
+    factory = client._transport.app.state.factory
+    headers = _session(db_uri, project_id, ALICE)
+    session_id = headers[ORCHESTRATION_SOURCE_HEADER]
+    role = factory.identities.create_identity(project_id, actor_user_id=ALICE, name=name)
+    factory.conversation_store.set_labels(session_id, {PROJECT_IDENTITY_LABEL_KEY: role.id})
+    assert factory.identities.set_active_session(project_id, role.id, session_id, expected=None)
+    if task_id is not None:
+        SqlAlchemyProjectTicketStore(db_uri).link_session(project_id, task_id, session_id)
+    return headers
+
+
+def _save_id(output: str) -> str:
+    match = _SAVE_BLOCK.search(output)
+    assert match is not None, output
+    return str(json.loads(match.group(1))["save"])
+
+
+def _person(who: str) -> dict[str, str]:
+    """A request from *who* in person, not from one of their agent's sessions."""
+    return {"X-Forwarded-Email": who}
+
+
+async def test_a_persons_chat_saves_to_their_own_memory_only(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client = client_for("factory")
+    unregister = _register(client)
+    try:
+        project_id = await _shared_agent(client, db_uri)
+        store = _personal(client, db_uri)
+        alice = _session(db_uri, project_id, ALICE)
+        failed, text = await _call(
+            client,
+            alice,
+            "memory_write",
+            parse_json=False,
+            path="preferences",
+            text="Short bullet summaries.",
+        )
+        assert not failed, text
+        path = preferences_path(project_id)
+        assert _mine(store, ALICE, path) == "Short bullet summaries."
+        assert _mine(store, BOB, path) is None
+        listed = _shared(client, project_id).list_entries(MemoryList())
+        assert listed["entries"] == []
+        # Deleting from the chat removes it from the person's own memory.
+        failed, text = await _call(client, alice, "memory_delete", parse_json=False, path=path)
+        assert not failed and text == "Memory deleted.", text
+        assert _mine(store, ALICE, path) is None
+    finally:
+        for undo in unregister:
+            undo()
+
+
+async def test_a_chats_shared_write_waits_for_its_person(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client = client_for("factory")
+    unregister = _register(client)
+    try:
+        project_id = await _shared_agent(client, db_uri)
+        store = _personal(client, db_uri)
+        bob = _session(db_uri, project_id, BOB)
+        memory = _shared(client, project_id)
+
+        failed, text = await _call(
+            client,
+            bob,
+            "memory_write",
+            parse_json=False,
+            path="/project/decisions/ci",
+            text="CI runs on the large pool.",
+        )
+        assert not failed, text
+        save_id = _save_id(text)
+        assert memory.read("/project/decisions/ci") is None
+        url = f"/v1/projects/{project_id}/memory/saves/{save_id}"
+
+        # Only Bob, in person, sees or answers it; his agent can't answer for him.
+        assert (await client.get(url, headers=_person(ALICE))).status_code == 404
+        refused = await client.post(url, headers=_person(ALICE), json={"choice": "everyone"})
+        assert refused.status_code == 404
+        refused = await client.post(url, headers=bob, json={"choice": "everyone"})
+        assert refused.status_code == 403
+        shown = await client.get(url, headers=_person(BOB))
+        assert shown.status_code == 200 and shown.json()["text"] == "CI runs on the large pool."
+
+        saved = await client.post(url, headers=_person(BOB), json={"choice": "everyone"})
+        assert saved.status_code == 200, saved.text
+        entry = memory.read("/project/decisions/ci")
+        assert entry is not None and entry["text"] == "CI runs on the large pool."
+        assert entry["source"]["kind"] == "person"
+        assert entry["source"]["from"] == BOB and entry["source"]["date"]
+        # Answered once; the card no longer offers it.
+        again = await client.post(url, headers=_person(BOB), json={"choice": "mine"})
+        assert again.status_code == 404
+
+        # [Keep it mine] saves it to Bob's own memory instead.
+        failed, text = await _call(
+            client,
+            bob,
+            "memory_write",
+            parse_json=False,
+            path="/project/notes/style",
+            text="Bob reads the summary first.",
+        )
+        assert not failed, text
+        kept = await client.post(
+            f"/v1/projects/{project_id}/memory/saves/{_save_id(text)}",
+            headers=_person(BOB),
+            json={"choice": "mine"},
+        )
+        assert kept.status_code == 200, kept.text
+        assert memory.read("/project/notes/style") is None
+        mine = f"/agents/{project_id}/notes/style"
+        assert kept.json()["path"] == mine
+        assert _mine(store, BOB, mine) == "Bob reads the summary first."
+        assert _mine(store, ALICE, mine) is None
+    finally:
+        for undo in unregister:
+            undo()
+
+
+async def test_a_workers_cited_write_is_shared_and_an_uncited_one_is_the_requesters(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client = client_for("factory")
+    unregister = _register(client)
+    try:
+        project_id = await _shared_agent(client, db_uri)
+        store = _personal(client, db_uri)
+        bob = _session(db_uri, project_id, BOB)
+        task = await _task(client, bob, "Speed up the CI suite")
+        worker = _worker(client, db_uri, project_id, task)
+        memory = _shared(client, project_id)
+
+        failed, text = await _call(
+            client,
+            worker,
+            "memory_write",
+            parse_json=False,
+            path="/project/gotchas/ci",
+            text="The large pool halves CI time.",
+            source={"kind": "ci_run", "ref": "run 42"},
+        )
+        assert not failed and text.startswith("Memory saved for everyone"), text
+        entry = memory.read("/project/gotchas/ci")
+        assert entry is not None
+        assert entry["source"]["kind"] == "ci_run" and entry["source"]["ref"] == "run 42"
+        assert entry["source"]["from"] == BOB and entry["source"]["date"]
+
+        failed, text = await _call(
+            client,
+            worker,
+            "memory_write",
+            parse_json=False,
+            path="/project/gotchas/flaky",
+            text="Bob wants the flaky test skipped.",
+        )
+        assert not failed, text
+        assert memory.read("/project/gotchas/flaky") is None
+        assert (
+            _mine(store, BOB, f"/agents/{project_id}/gotchas/flaky")
+            == "Bob wants the flaky test skipped."
+        )
+
+        # A role on no one's task must cite a source.
+        coordinator = _worker(client, db_uri, project_id, None, name="Coordinator")
+        failed, text = await _call(
+            client,
+            coordinator,
+            "memory_write",
+            parse_json=False,
+            path="/project/gotchas/other",
+            text="Unsourced.",
+        )
+        assert failed and text == f"Refused: {NO_SOURCE}", text
+        assert memory.read("/project/gotchas/other") is None
+    finally:
+        for undo in unregister:
+            undo()
+
+
+async def test_managers_delete_any_shared_entry_and_people_their_own(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client = client_for("factory")
+    unregister = _register(client)
+    try:
+        project_id = await _shared_agent(client, db_uri)
+        memory = _shared(client, project_id)
+        base = f"/v1/projects/{project_id}/memory/entry"
+        memory.write("/project/a", "From Bob.", {"kind": "person", "ref": BOB, "from": BOB})
+        memory.write("/project/b", "From Alice.", {"kind": "person", "ref": ALICE, "from": ALICE})
+        memory.write("/project/c", "From Alice too.", {"kind": "pr", "ref": "1", "from": ALICE})
+
+        # An Editor can't write shared memory around the ask, nor delete others' entries.
+        put = await client.put(
+            base, headers=_person(BOB), json={"path": "/project/d", "text": "x"}
+        )
+        assert put.status_code == 403, put.text
+        refused = await client.delete(base, headers=_person(BOB), params={"path": "/project/b"})
+        assert refused.status_code == 403, refused.text
+        bob = _session(db_uri, project_id, BOB)
+        failed, text = await _call(
+            client, bob, "memory_delete", parse_json=False, path="/project/c"
+        )
+        assert failed and "Only a Manager" in text, text
+        assert memory.read("/project/b") is not None and memory.read("/project/c") is not None
+
+        # Bob deletes what came from him; Alice, a Manager, deletes anything.
+        own = await client.delete(base, headers=_person(BOB), params={"path": "/project/a"})
+        assert own.status_code == 200 and own.json() == {"deleted": True}
+        managed = await client.delete(base, headers=_person(ALICE), params={"path": "/project/b"})
+        assert managed.status_code == 200 and managed.json() == {"deleted": True}
+        assert memory.read("/project/a") is None and memory.read("/project/b") is None
+
+        # A Manager's own write here records them as its source.
+        put = await client.put(
+            base, headers=_person(ALICE), json={"path": "/project/d", "text": "Ship Fridays."}
+        )
+        assert put.status_code == 200, put.text
+        entry = memory.read("/project/d")
+        assert entry is not None and entry["source"]["from"] == ALICE
+    finally:
+        for undo in unregister:
+            undo()
+
+
+async def test_roles_act_with_their_requesters_rights_and_opted_out_people_keep_nothing(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client = client_for("factory")
+    unregister = _register(client)
+    try:
+        project_id = await _shared_agent(client, db_uri)
+        store = _personal(client, db_uri)
+        memory = _shared(client, project_id)
+        memory.write(
+            "/project/team", "From Alice.", {"kind": "person", "ref": ALICE, "from": ALICE}
+        )
+        bob = _session(db_uri, project_id, BOB)
+        # Alice, a Manager, owns the worker session; it works on Bob's task.
+        worker = _worker(client, db_uri, project_id, await _task(client, bob, "Tidy CI"))
+
+        for tool, args in (
+            ("memory_write", {"text": "Replaced.", "source": {"kind": "pr", "ref": "7"}}),
+            ("memory_delete", {}),
+        ):
+            failed, text = await _call(
+                client, worker, tool, parse_json=False, path="/project/team", **args
+            )
+            assert failed and "Only a Manager" in text, text
+        # Bob's chat can't offer to replace it either.
+        failed, text = await _call(
+            client, bob, "memory_write", parse_json=False, path="/project/team", text="Mine now."
+        )
+        assert failed and "Only a Manager" in text, text
+        entry = memory.read("/project/team")
+        assert entry is not None and entry["text"] == "From Alice."
+
+        # Bob turned managed memory off: nothing is kept for him.
+        client._transport.app.state.factory.personal_memory = lambda person: (
+            None if person == BOB else store
+        )
+        failed, text = await _call(
+            client, bob, "memory_write", parse_json=False, path="preferences", text="Terse."
+        )
+        assert failed and "memory is off" in text, text
+        assert _mine(store, BOB, preferences_path(project_id)) is None
+    finally:
+        for undo in unregister:
+            undo()

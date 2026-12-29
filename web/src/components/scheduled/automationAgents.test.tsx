@@ -1,0 +1,105 @@
+// The agent an automation is aimed at, on its list row, and the Manager-only lock on a
+// shared agent's automations.
+
+import { cleanup, render, screen } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { MemoryRouter } from "react-router-dom";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { TooltipProvider } from "@/components/ui/tooltip";
+import { CapabilitiesProvider } from "@/lib/CapabilitiesContext";
+import { FALLBACK_SERVER_INFO } from "@/lib/capabilities";
+import type { ScheduledTask } from "@/lib/scheduledTasksApi";
+import { automationTaskFacts } from "@/hooks/useFactoryWatcher";
+import { agentManagerLock } from "./automationAgents";
+import { automationAction, automationDetailActions } from "./automationDetailActions";
+import { ScheduledTaskRow } from "./ScheduledTaskRow";
+
+function task(overrides: Partial<ScheduledTask> = {}): ScheduledTask {
+  return {
+    id: "st_1",
+    name: "Answer help questions",
+    prompt: "Answer",
+    rrule: "FREQ=DAILY;BYHOUR=9;BYMINUTE=0",
+    ownerUserId: null,
+    agentId: "ag_1",
+    timezone: "UTC",
+    createdAt: 1,
+    updatedAt: 2,
+    modelOverride: null,
+    reasoningEffort: null,
+    permissionMode: null,
+    mcpServices: [],
+    sessionMode: "new",
+    sessionId: null,
+    workspace: null,
+    hostId: null,
+    executionTarget: "connected_host",
+    projectId: null,
+    state: "active",
+    lastRunAt: null,
+    lastRunStatus: null,
+    lastRunConversationId: null,
+    nextRunAt: null,
+    ...overrides,
+  };
+}
+
+const OMNI = { id: "proj_omni", name: "Omni", builtin: "omni", canManage: true };
+const SHARED = { id: "proj_inc", name: "Incidents", builtin: null, canManage: false };
+
+function renderRow(t: ScheduledTask) {
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <CapabilitiesProvider info={{ ...FALLBACK_SERVER_INFO, features: {} }}>
+        <MemoryRouter>
+          <TooltipProvider>
+            <ScheduledTaskRow
+              task={t}
+              now={new Date("2026-03-10T12:00:00Z")}
+              onEdit={vi.fn()}
+              onPauseToggle={vi.fn()}
+              onRunNow={vi.fn()}
+              busy={false}
+            />
+          </TooltipProvider>
+        </MemoryRouter>
+      </CapabilitiesProvider>
+    </QueryClientProvider>,
+  );
+}
+
+afterEach(cleanup);
+
+describe("an automation's row", () => {
+  it("adds the agent after the schedule", () => {
+    renderRow(task({ omniAgentId: OMNI.id, omniAgent: OMNI }));
+    expect(screen.getByTestId("task-schedule-line")).toHaveTextContent("Every day at 9:00 AM · Omni");
+    expect(screen.getByTestId("task-agent")).toHaveAttribute("data-agent-id", "proj_omni");
+  });
+
+  it("looks as today without an agent", () => {
+    renderRow(task());
+    expect(screen.queryByTestId("task-agent")).toBeNull();
+  });
+});
+
+describe("the Manager-only lock", () => {
+  it("locks nothing on your own agent or an automation without one", () => {
+    expect(agentManagerLock(task({ omniAgent: OMNI }))).toBeNull();
+    expect(agentManagerLock(task())).toBeNull();
+  });
+
+  it("disables every change for a viewer who doesn't manage the shared agent", () => {
+    const facts = automationTaskFacts(task({ omniAgent: SHARED }), {
+      busy: false,
+      canShare: true,
+    });
+    const actions = automationDetailActions(facts);
+    for (const id of ["run-now", "edit", "pause", "delete", "share"] as const) {
+      expect(automationAction(actions, id).availability).toMatchObject({
+        available: false,
+        reason: "Only the agent's Managers can change its automations.",
+      });
+    }
+  });
+});

@@ -100,6 +100,24 @@ export type ScheduledTaskManagedBy = VerifiedScheduledTaskManagedBy | { kind: "u
  * server preserves the JSON key `owner_user_id` for the owning user even though
  * the DB column is `user_id`; it's surfaced here as `ownerUserId`.
  */
+/** The agent an automation is aimed at, as the server resolves it for display. */
+export interface ScheduledTaskOmniAgent {
+  id: string;
+  name: string;
+  /** `"omni"` for the built-in agent; `null` for an agent someone created. */
+  builtin: string | null;
+  /** False for a viewer who isn't one of the agent's Managers: they can't change its automations. */
+  canManage: boolean;
+}
+
+/** The task an agent's run filed on its board. */
+export interface ScheduledTaskRunAgentTicket {
+  id: string;
+  number: number;
+  title: string;
+  projectId: string;
+}
+
 export interface ScheduledTask {
   readonly managedBy?: ScheduledTaskManagedBy | null;
   id: string;
@@ -193,10 +211,17 @@ export interface ScheduledTask {
    * one. Absent counts as shareable.
    */
   shareable?: boolean;
+  /** The agent every match goes to, instead of a host and harness; `null` for other automations. */
+  omniAgentId?: string | null;
+  omniAgent?: ScheduledTaskOmniAgent | null;
 }
 
 /** One run of a scheduled task, camelCased from `_run_to_response`. */
 export interface ScheduledTaskRun {
+  /** What an agent's run did, e.g. "Answered … in the thread. No task"; `null` otherwise. */
+  agentOutcome?: string | null;
+  /** The task the agent's run filed, when the match needed tracking. */
+  agentTicket?: ScheduledTaskRunAgentTicket | null;
   /** Current cumulative session cost; null when not reported (not a per-run delta). */
   sessionCostUsd: number | null;
   /** Current session approvals, shared by every run using that session. */
@@ -298,6 +323,8 @@ export interface CreateScheduledTaskInput {
   baseBranch?: string | null;
   /** Optional pinned host. */
   hostId?: string | null;
+  /** Gives every match to this agent, which runs where it runs: send no host with it. */
+  omniAgentId?: string | null;
   /**
    * Where firings run. Omit (or `connected_host`) for the connected-host
    * behavior; `managed_sandbox` provisions a fresh sandbox each fire and must
@@ -417,10 +444,25 @@ interface ScheduledTaskWire {
   owner_display_name?: string | null;
   // Absent on servers that predate it.
   shareable?: boolean;
+  omni_agent_id?: string | null;
+  omni_agent?: {
+    id: string;
+    name: string;
+    builtin?: string | null;
+    can_manage?: boolean;
+  } | null;
 }
 
 /** Wire shape of a run row (snake_case), matching `_run_to_response`. */
 interface ScheduledTaskRunWire {
+  agent_outcome?: string | null;
+  // A task deleted or unreadable since the run reports a null number and title.
+  agent_ticket?: {
+    id: string;
+    number: number | null;
+    title: string | null;
+    project_id: string;
+  } | null;
   session_cost_usd?: number | null;
   conversation_pending_approvals?: number;
   id: string;
@@ -525,11 +567,30 @@ function taskFromWire(wire: ScheduledTaskWire): ScheduledTask {
     viewerRole: wire.viewer_role ?? "owner",
     ownerDisplayName: wire.owner_display_name ?? null,
     shareable: wire.shareable ?? true,
+    omniAgentId: wire.omni_agent_id ?? wire.omni_agent?.id ?? null,
+    omniAgent: wire.omni_agent
+      ? {
+          id: wire.omni_agent.id,
+          name: wire.omni_agent.name,
+          builtin: wire.omni_agent.builtin ?? null,
+          canManage: wire.omni_agent.can_manage !== false,
+        }
+      : null,
   };
 }
 
 function runFromWire(wire: ScheduledTaskRunWire): ScheduledTaskRun {
   return {
+    agentOutcome: wire.agent_outcome ?? null,
+    agentTicket:
+      wire.agent_ticket && wire.agent_ticket.number !== null
+        ? {
+            id: wire.agent_ticket.id,
+            number: wire.agent_ticket.number,
+            title: wire.agent_ticket.title || `T-${wire.agent_ticket.number}`,
+            projectId: wire.agent_ticket.project_id,
+          }
+        : null,
     sessionCostUsd: wire.session_cost_usd ?? null,
     conversationPendingApprovals: wire.conversation_pending_approvals ?? 0,
     id: wire.id,
@@ -826,6 +887,7 @@ export async function createScheduledTask(input: CreateScheduledTaskInput): Prom
   if (input.baseBranch !== undefined) body.base_branch = input.baseBranch;
   if (input.workspace != null) body.workspace = input.workspace;
   if (input.hostId != null) body.host_id = input.hostId;
+  if (input.omniAgentId != null) body.omni_agent_id = input.omniAgentId;
   if (input.executionTarget !== undefined) body.execution_target = input.executionTarget;
   if (input.projectId != null) body.project_id = input.projectId;
   if (input.sourceSessionId != null) body.source_session_id = input.sourceSessionId;

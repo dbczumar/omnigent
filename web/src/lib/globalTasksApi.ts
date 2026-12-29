@@ -34,6 +34,8 @@ export interface GlobalTask {
   needs_human: string | null;
   mine: boolean;
   stuck: boolean;
+  /** On a creator's board, the name of the agent it made that is doing this task. */
+  via?: string | null;
 }
 
 export interface GlobalTaskProject {

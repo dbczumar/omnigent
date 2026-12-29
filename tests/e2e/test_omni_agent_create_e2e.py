@@ -93,6 +93,13 @@ async def test_omni_makes_a_private_agent_with_its_managers_and_hands_it_a_ticke
     assert not failed, filed
     ticket = SqlAlchemyProjectTicketStore(db_uri).get_ticket(deploys, filed["id"])
     assert ticket is not None and ticket.requested_by == ALICE
+    # Omni's Tasks panel lists the handed-over work "via Deploys".
+    panel = await client.get(
+        "/v1/factory/tasks", params={"show": "all", "project": omni_id}, headers=HEADERS
+    )
+    assert panel.status_code == 200, panel.text
+    via = {row["id"]: row["via"] for row in panel.json()["data"]}
+    assert via[filed["id"]] == "Deploys"
 
     # Its Manager passes an owner-only check on it; Omni's Editor has no access at all,
     # and an Editor of Deploys itself is still refused.

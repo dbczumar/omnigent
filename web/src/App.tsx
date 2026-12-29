@@ -117,6 +117,9 @@ const TicketLinkPage = withPageView(
     lazy(() => import("@/pages/TicketLinkPage").then((m) => ({ default: m.TicketLinkPage }))),
   ),
 );
+const AgentSettingsPage = withPaneLoading(
+  lazy(() => import("@/pages/AgentSettingsPage").then((m) => ({ default: m.AgentSettingsPage }))),
+);
 const TasksPage = withPaneLoading(
   lazy(() => import("@/pages/TasksPage").then((m) => ({ default: m.TasksPage }))),
 );
@@ -355,6 +358,7 @@ function AppRoutes({ basename }: AppProps) {
             }
           />
           <Route path={`${prefix}/projects/:projectName`} element={<ProjectHomeRoute />} />
+          <Route path={`${prefix}/agents/:agentId`} element={<AgentSettingsPage />} />
           <Route
             path={`${prefix}/projects/:projectId/:ticketRef`}
             element={

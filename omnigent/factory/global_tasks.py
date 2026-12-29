@@ -20,6 +20,7 @@ from omnigent.factory.project_settings import factory_settings
 from omnigent.factory.runtime import FactoryRuntime
 from omnigent.factory.stages import CANCELLED, Stages, project_stages
 from omnigent.factory.ticket_store import Ticket
+from omnigent.omni_agents import agent_block
 from omnigent.server.auth import LEVEL_EDIT
 from omnigent.server.routes._auth_helpers import require_user
 
@@ -113,7 +114,9 @@ def list_tasks(
     """The caller's Tasks list: one ticket read across all their projects.
 
     *project_id* narrows it to one board, such as an agent's admin board in its chat;
-    a board the caller can't see reads as empty.
+    a board the caller can't see reads as empty. An agent's board also carries the
+    tasks of the agents it made that the caller can see, each marked ``via`` that
+    agent's name: the creator handed that work over but still answers for it.
     """
     visible = factory.task_projects(user_id)
     projects = {
@@ -121,6 +124,21 @@ def list_tasks(
         for project, level in visible
         if project_id is None or project.id == project_id
     }
+    via: dict[str, str] = {}
+    if project_id is not None and project_id in projects:
+        creator = projects[project_id][0]
+        for project, level in visible:
+            block = agent_block(project.config)
+            # A created agent always shares its creator's owner; anything else claiming
+            # the creator in its config isn't one of its agents.
+            if (
+                block is not None
+                and block.get("created_by") == project_id
+                and project.id != project_id
+                and project.user_id == creator.user_id
+            ):
+                projects[project.id] = (project, level)
+                via[project.id] = project.name
     tickets = factory.tickets.list_recent_tickets_across(list(projects), limit=TASKS_READ_MAX)
     now = now_epoch()
     settings = {key: factory_settings(project.config) for key, (project, _) in projects.items()}
@@ -148,6 +166,7 @@ def list_tasks(
             user_id,
             now,
         )
+        row["via"] = via.get(ticket.project_id)
         if show == "mine" and not row["mine"]:
             continue
         if row["state"] == "done" and (done_days == 0 or ticket.updated_at < done_since):
@@ -160,6 +179,7 @@ def list_tasks(
             (
                 {"id": project.id, "name": project.name, "can_file": level >= LEVEL_EDIT}
                 for project, level in projects.values()
+                if project.id not in via
             ),
             key=lambda entry: (entry["name"].casefold(), entry["id"]),
         ),

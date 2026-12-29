@@ -60,7 +60,9 @@ concurrency:
   # by SHA so each merge to `main` gets its own run. Label events append the
   # label name so they get an isolated slot and never cancel a code-push run.
   group: e2e-${{ github.workflow }}-${{ github.event.pull_request.number || (github.event_name == 'workflow_dispatch' && github.ref) || (github.event_name == 'push' && github.ref == 'refs/heads/omni-agents' && github.ref) || github.sha }}-${{ (github.event.action == 'labeled' || github.event.action == 'unlabeled') && github.event.label.name || 'run' }}
-  cancel-in-progress: true
+  # omni-agents pushes queue instead: the newest pending run replaces older ones,
+  # so a busy branch still finishes a run on a recent head.
+  cancel-in-progress: ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/omni-agents') }}
 
 permissions:
   contents: read

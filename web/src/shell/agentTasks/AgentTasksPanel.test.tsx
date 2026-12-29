@@ -73,11 +73,11 @@ const board: GlobalTask[] = [
   }),
 ];
 
-function renderPanel() {
+function renderPanel(rows: GlobalTask[] = board) {
   fetchMock.mockImplementation(async (path, init) => {
     const url = String(path);
     if (url.startsWith("/v1/factory/tasks?")) {
-      return new Response(JSON.stringify({ data: board, projects: [], truncated: false }), {
+      return new Response(JSON.stringify({ data: rows, projects: [], truncated: false }), {
         status: 200,
       });
     }
@@ -106,6 +106,24 @@ describe("splitAgentTasks", () => {
 });
 
 describe("AgentTasksPanel", () => {
+  it("marks a task an agent it made is doing with that agent's name", async () => {
+    renderPanel([
+      task({ id: "t-own", title: "Answer the release question" }),
+      task({
+        id: "t-handed",
+        number: 7,
+        project_id: "p-deploys",
+        project_name: "Deploys",
+        title: "Deploy the spring release",
+        via: "Deploys",
+      }),
+    ]);
+    const handed = await screen.findByTestId("agent-task-t-handed");
+    expect(handed).toHaveTextContent("via Deploys");
+    expect(screen.getByTestId("agent-task-t-own")).not.toHaveTextContent("via");
+    expect(within(screen.getByTestId("agent-tasks-open")).getByText("2 open")).toBeInTheDocument();
+  });
+
   it("reads only the agent's board and lists Waiting on you above its tasks", async () => {
     renderPanel();
     const waiting = await screen.findByTestId("agent-tasks-waiting");

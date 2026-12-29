@@ -110,6 +110,7 @@ if TYPE_CHECKING:
     from omnigent.stores.comment_store import CommentStore
     from omnigent.stores.conversation_store import ConversationStore
     from omnigent.stores.file_store import FileStore
+    from omnigent.stores.memory_store import MemoryStore
     from omnigent.stores.permission_store import PermissionStore
     from omnigent.stores.scheduled_task_store import ScheduledTaskStore
 
@@ -597,6 +598,9 @@ class FactoryRuntime:
         self._lock = threading.Lock()
         self._stores: dict[str, Any] = {}
         self._tool_providers: list[FactoryToolProvider] = []
+        #: People's own long-term memory, while the server serves it; the app sets it.
+        #: Called with a person; ``None`` when memory is off for them.
+        self.personal_memory: Callable[[str], MemoryStore | None] = lambda _person: None
         self._working_state_provider: Callable[[Project, ProjectIdentity], str | None] | None = (
             None
         )

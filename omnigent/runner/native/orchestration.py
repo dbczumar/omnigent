@@ -99,6 +99,12 @@ from omnigent.native.native_dispatch import resolve_hook
 from omnigent.native.permission_modes import without_codex_permission_args
 from omnigent.pi_prompt import pi_prompt_args
 from omnigent.process_logging import process_log_reference
+from omnigent.runner.agent_skills import (
+    AGENT_SKILLS_DIRNAME,
+    has_agent_skills,
+    latest_agent_skills,
+    register_agent_skill_dir,
+)
 from omnigent.runner.identity import (
     ORCHESTRATION_SOURCE_HEADER,
     runner_mcp_disabled_servers_active_harnesses,
@@ -3039,6 +3045,19 @@ def _pi_native_session_skill_dirs(session_id: str, spec: AgentSpec | None) -> li
     ]
 
 
+def _pi_native_agent_skill_dirs(session_id: str, bridge_dir: Path) -> list[Path]:
+    """An Omni Agent's skills, written for this launch; Pi reads skills only when it starts."""
+    if not has_agent_skills(session_id):
+        return []
+    root = bridge_dir / AGENT_SKILLS_DIRNAME
+    register_agent_skill_dir(session_id, "pi-native", root)
+    return [
+        root / skill.name
+        for skill in latest_agent_skills(session_id)
+        if (root / skill.name).is_dir()
+    ]
+
+
 async def _resolve_pi_resume_session(
     *,
     session_id: str,
@@ -3454,7 +3473,10 @@ async def _auto_create_pi_terminal(
         system_prompt_mode=system_prompt_mode,
         session_dir=session_dir,
         external_session_id=resume_session_id,
-        skill_dirs=_pi_native_session_skill_dirs(session_id, pi_spec),
+        skill_dirs=[
+            *_pi_native_session_skill_dirs(session_id, pi_spec),
+            *await asyncio.to_thread(_pi_native_agent_skill_dirs, session_id, bridge_dir),
+        ],
     )
     pi_args.extend(provider_args)
     from omnigent.harnesses.pi_native.auth_command import AUTH_DIR_ENV, refresh_model_auth
@@ -6038,6 +6060,11 @@ async def _link_codex_framework_skills(
             "Could not populate codex skills for %s; native Codex will see no bundled skills",
             session_id,
             exc_info=True,
+        )
+    if has_agent_skills(session_id):
+        # After the links, so a bundle or host skill keeps its name; Codex rescans this folder.
+        await asyncio.to_thread(
+            register_agent_skill_dir, session_id, "codex-native", codex_home / "skills"
         )
 
 
@@ -11742,6 +11769,17 @@ async def _auto_create_claude_terminal(
         raise
     skill_overlay = claude_agents_skill_overlay(bridge_dir)
     trusted_added_dirs = (skill_overlay,) if str(skill_overlay) in claude_args else ()
+    if has_agent_skills(session_id):
+        # Added even with no skills yet, so one created later shows up in the running session.
+        agent_skill_dir = bridge_dir / AGENT_SKILLS_DIRNAME
+        await asyncio.to_thread(
+            register_agent_skill_dir,
+            session_id,
+            "claude-native",
+            agent_skill_dir / ".claude" / "skills",
+        )
+        claude_args = [*claude_args, "--add-dir", str(agent_skill_dir)]
+        trusted_added_dirs = (*trusted_added_dirs, agent_skill_dir)
 
     launch_args = resolve_harness_args("claude-native", tuple(claude_args), cfg=_harness_cfg)
     # Validate the binary this terminal will actually spawn: ``launch_command``
