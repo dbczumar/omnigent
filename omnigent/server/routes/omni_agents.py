@@ -26,6 +26,7 @@ from omnigent.errors import ErrorCode, OmnigentError
 from omnigent.factory import agent_spend
 from omnigent.factory.access import LEVEL_MANAGE
 from omnigent.omni_agents import budget as omni_budget
+from omnigent.omni_agents import sources as omni_sources
 from omnigent.omni_agents.activation import ensure_agent_active
 from omnigent.omni_agents.automations import agent_level
 from omnigent.omni_agents.deletion import AgentDeletion
@@ -323,6 +324,17 @@ def create_omni_agents_router(
             return view
 
         return await asyncio.to_thread(read)
+
+    @router.get("/omni-agents/{agent_id}/sources")
+    async def read_sources(request: Request, agent_id: str) -> dict[str, Any]:
+        """The work sources the agent checks for its owner, and which are connected.
+
+        They read as the owner's own accounts, so only the owner sees them.
+        """
+        user_id = require_user(request, auth_provider)
+        agent = await asyncio.to_thread(require_owned, user_id, agent_id)
+        sources = await omni_sources.owner_sources(request.app.state, agent.project.user_id)
+        return {"object": "list", "data": sources}
 
     @router.post("/omni-agents/{agent_id}/promote")
     async def promote_omni_agent(request: Request, agent_id: str) -> dict[str, Any]:

@@ -1,0 +1,202 @@
+"""An Omni Agent checks its owner's work sources, through the real server and tool call."""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+from typing import Any
+
+import httpx
+
+from omnigent.omni_agents import sources as omni_sources
+from omnigent.omni_agents.guidance import OMNI_GUIDANCE, SOURCES_TOOL_NAME
+from omnigent.omni_agents.unprompted import FRONT_LEAD_UNPROMPTED_CLAUDE_TOOLS
+from omnigent.server import provider_reads
+from omnigent.server.mcp_registry import McpRegistry, McpRegistryConfig, McpService
+from tests.server.routes.test_factory_identity_sessions import (
+    ALICE,
+    HEADERS,
+    client_for,  # noqa: F401
+)
+from tests.server.test_factory_tools import _call
+from tests.server.test_omni_agent_create import BOB, _omni_with_team
+from tests.server.test_omni_agent_scope import _session
+from tests.server.test_omni_agent_sessions import _register
+
+_PULL = {
+    "title": "Add retries to the exporter",
+    "html_url": "https://github.com/acme/api/pull/12",
+    "repository_url": "https://api.github.com/repos/acme/api",
+    "user": {"login": "sam"},
+    "updated_at": "2026-12-29T08:00:00Z",
+}
+
+
+class _GithubStore:
+    """Alice's stored GitHub connection, as the server's GitHub integration keeps it."""
+
+    def get(self, user_id: str, *, with_tokens: bool = False) -> Any:
+        if user_id != ALICE:
+            return None
+        return SimpleNamespace(
+            access_token="gho_test" if with_tokens else None,
+            token_expires_at=None,
+            github_user_id=42,
+        )
+
+
+def _registry() -> McpRegistry:
+    # A Slack service needing no account, and a calendar one needing an account Alice lacks.
+    return McpRegistry(
+        McpRegistryConfig(
+            services=[
+                McpService(
+                    id="slack",
+                    title="Slack",
+                    url="https://mcp.example/slack",
+                    auth="none",
+                    tools=["search"],
+                ),
+                McpService(
+                    id="gcal",
+                    title="Google Calendar",
+                    url="https://mcp.example/cal",
+                    auth="databricks",
+                    tools=["events"],
+                ),
+            ]
+        ),
+        None,
+    )
+
+
+async def test_without_connections_each_source_is_named_with_how_to_connect(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    """Guards the plain "not connected": a server with no GitHub integration or MCP
+    services still answers, naming every source and how to connect it."""
+    client = client_for("factory")
+    unregister = _register(client)
+    try:
+        omni_id = await _omni_with_team(client, db_uri)
+        failed, checked = await _call(client, _session(db_uri, omni_id, ALICE), SOURCES_TOOL_NAME)
+        assert not failed, checked
+        assert checked["summary"] == "Not connected: GitHub, Slack, Calendar."
+        by_id = {source["id"]: source for source in checked["sources"]}
+        assert set(by_id) == {"github", "slack", "calendar"}
+        assert all(not source["connected"] for source in by_id.values())
+        assert "gh auth login" in by_id["github"]["how_to_connect"]
+        assert "no Slack connector" in by_id["slack"]["how_to_connect"]
+
+        listed = await client.get(f"/v1/omni-agents/{omni_id}/sources", headers=HEADERS)
+        assert listed.status_code == 200, listed.text
+        assert [source["id"] for source in listed.json()["data"]] == [
+            "github",
+            "slack",
+            "calendar",
+        ]
+    finally:
+        for undo in unregister:
+            undo()
+
+
+async def test_connected_sources_list_waiting_pull_requests_and_the_mcp_service_to_read(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    monkeypatch: Any,
+) -> None:
+    """Guards the brief's inputs: GitHub's review requests read as the owner's own
+    connection, Slack named by its MCP service, and an MCP service the owner hasn't
+    connected pointed at Settings."""
+    client = client_for("factory")
+    app = client._transport.app
+    monkeypatch.setattr(app.state, "github_store", _GithubStore(), raising=False)
+    monkeypatch.setattr(app.state, "mcp_registry", _registry(), raising=False)
+    seen: list[httpx.Request] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json={"total_count": 1, "items": [_PULL, {"title": "x"}]})
+
+    real_client = provider_reads.client
+    monkeypatch.setattr(
+        provider_reads,
+        "client",
+        lambda base, *, transport=None: real_client(base, transport=httpx.MockTransport(answer)),
+    )
+    unregister = _register(client)
+    try:
+        omni_id = await _omni_with_team(client, db_uri)
+        failed, checked = await _call(client, _session(db_uri, omni_id, ALICE), SOURCES_TOOL_NAME)
+        assert not failed, checked
+        assert checked["summary"] == "Connected: GitHub, Slack. Not connected: Calendar."
+        by_id = {source["id"]: source for source in checked["sources"]}
+        assert by_id["github"]["items"] == [
+            {
+                "title": "Add retries to the exporter",
+                "url": "https://github.com/acme/api/pull/12",
+                "repository": "acme/api",
+                "author": "sam",
+                "updated_at": "2026-12-29T08:00:00Z",
+            }
+        ]
+        assert by_id["github"]["error"] is None
+        (request,) = seen
+        assert request.headers["Authorization"] == "Bearer gho_test"
+        assert "review-requested:@me" in request.url.params["q"]
+        assert by_id["slack"]["via"] == "the Slack MCP service (slack)"
+        assert by_id["calendar"]["how_to_connect"] == "Connect Google Calendar in Settings › MCP."
+
+        # Settings reads the same sources without reading what's waiting.
+        listed = await client.get(f"/v1/omni-agents/{omni_id}/sources", headers=HEADERS)
+        assert listed.status_code == 200, listed.text
+        assert "items" not in listed.json()["data"][0]
+        assert len(seen) == 1
+    finally:
+        for undo in unregister:
+            undo()
+
+
+async def test_only_the_owner_reads_their_sources(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    """Guards that the owner's accounts stay theirs: a Manager's chat and route get none."""
+    client = client_for("factory")
+    unregister = _register(client)
+    try:
+        omni_id = await _omni_with_team(client, db_uri)
+        failed, text = await _call(
+            client, _session(db_uri, omni_id, BOB), SOURCES_TOOL_NAME, parse_json=False
+        )
+        assert failed and "Only the agent's owner" in text
+        listed = await client.get(
+            f"/v1/omni-agents/{omni_id}/sources", headers={"X-Forwarded-Email": BOB}
+        )
+        assert listed.status_code == 404, listed.text
+    finally:
+        for undo in unregister:
+            undo()
+
+
+async def test_a_github_refusal_is_reported_not_raised(monkeypatch: Any) -> None:
+    """Guards the brief going on when GitHub refuses: the source says why, with no items."""
+
+    def refuse(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(401, json={"message": "Bad credentials"})
+
+    state = SimpleNamespace(github_store=_GithubStore(), mcp_registry=None)
+    sources = await omni_sources.owner_sources(
+        state, ALICE, read_items=True, transport=httpx.MockTransport(refuse)
+    )
+    github = sources[0]
+    assert github["connected"] and github["items"] == []
+    assert github["error"] == "GitHub refused the read (401)"
+
+
+def test_the_chat_checks_sources_without_a_prompt_and_is_told_to() -> None:
+    """Guards "anything on my plate?" reaching the sources and never stopping on a prompt."""
+    tool = f"mcp__omnigent___omnigent_factory__{SOURCES_TOOL_NAME}"
+    assert tool in FRONT_LEAD_UNPROMPTED_CLAUDE_TOOLS
+    assert f"`{SOURCES_TOOL_NAME}`" in OMNI_GUIDANCE
+    assert "stays a draft" in OMNI_GUIDANCE
