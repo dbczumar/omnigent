@@ -456,7 +456,13 @@ interface ScheduledTaskWire {
 /** Wire shape of a run row (snake_case), matching `_run_to_response`. */
 interface ScheduledTaskRunWire {
   agent_outcome?: string | null;
-  agent_ticket?: { id: string; number: number; title: string; project_id: string } | null;
+  // A task deleted or unreadable since the run reports a null number and title.
+  agent_ticket?: {
+    id: string;
+    number: number | null;
+    title: string | null;
+    project_id: string;
+  } | null;
   session_cost_usd?: number | null;
   conversation_pending_approvals?: number;
   id: string;
@@ -576,14 +582,15 @@ function taskFromWire(wire: ScheduledTaskWire): ScheduledTask {
 function runFromWire(wire: ScheduledTaskRunWire): ScheduledTaskRun {
   return {
     agentOutcome: wire.agent_outcome ?? null,
-    agentTicket: wire.agent_ticket
-      ? {
-          id: wire.agent_ticket.id,
-          number: wire.agent_ticket.number,
-          title: wire.agent_ticket.title,
-          projectId: wire.agent_ticket.project_id,
-        }
-      : null,
+    agentTicket:
+      wire.agent_ticket && wire.agent_ticket.number !== null
+        ? {
+            id: wire.agent_ticket.id,
+            number: wire.agent_ticket.number,
+            title: wire.agent_ticket.title || `T-${wire.agent_ticket.number}`,
+            projectId: wire.agent_ticket.project_id,
+          }
+        : null,
     sessionCostUsd: wire.session_cost_usd ?? null,
     conversationPendingApprovals: wire.conversation_pending_approvals ?? 0,
     id: wire.id,

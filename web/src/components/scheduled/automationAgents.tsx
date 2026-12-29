@@ -22,8 +22,11 @@ export function useAutomationAgents(enabled: boolean) {
   return useQuery({
     queryKey: OMNI_AGENTS_QUERY_KEY,
     queryFn: ({ signal }) => listOmniAgents(signal),
+    // Only an agent's owner and Managers can aim automations at it.
     select: (agents): AutomationAgent[] =>
-      agents.map((agent) => ({ id: agent.id, name: agent.name, builtin: agent.builtin })),
+      agents
+        .filter((agent) => agent.access !== "editor")
+        .map((agent) => ({ id: agent.id, name: agent.name, builtin: agent.builtin })),
     enabled,
     staleTime: 30_000,
     retry: false,

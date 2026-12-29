@@ -10123,4 +10123,64 @@ describe("aimed at an agent", () => {
     render(<CreateScheduledTaskDialog open onOpenChange={vi.fn()} editingTask={scheduledTask()} />);
     expect(screen.queryByTestId("task-omni-agent-trigger")).toBeNull();
   });
+
+  function renderWithProjects(ui: React.ReactElement) {
+    render(
+      <CapabilitiesProvider
+        info={{ ...SERVER_INFO_OFFLINE_FALLBACK, scheduled_task_projects: true }}
+      >
+        {ui}
+      </CapabilitiesProvider>,
+    );
+  }
+
+  it("files a new agent automation on the agent, not the default project", async () => {
+    automationAgents.current = [OMNI];
+    renderWithProjects(<CreateScheduledTaskDialog open onOpenChange={vi.fn()} />);
+    expect(screen.queryByTestId("task-project-field")).toBeNull();
+    fireEvent.change(screen.getByTestId("task-name-input"), { target: { value: "Nightly" } });
+    fireEvent.change(screen.getByTestId("task-prompt-input"), { target: { value: "Do it" } });
+    const submit = screen.getByTestId("create-scheduled-task-submit");
+    await waitFor(() => expect(submit).toBeEnabled());
+    fireEvent.click(submit);
+    await waitFor(() => expect(mutateAsync).toHaveBeenCalledTimes(1));
+    const arg = mutateAsync.mock.calls[0][0];
+    expect(arg).toMatchObject({ omniAgentId: "proj_omni" });
+    expect(arg).not.toHaveProperty("projectId");
+    expect(arg).not.toHaveProperty("executionTarget");
+    expect(createProject).not.toHaveBeenCalled();
+  });
+
+  it("keeps an agent automation on its agent when it is edited", async () => {
+    renderWithProjects(
+      <CreateScheduledTaskDialog
+        open
+        onOpenChange={vi.fn()}
+        editingTask={scheduledTask({
+          projectId: "proj_omni",
+          omniAgentId: "proj_omni",
+          omniAgent: { ...OMNI, canManage: true },
+        })}
+      />,
+    );
+    expect(screen.getByTestId("task-omni-agent-trigger")).toHaveTextContent("Omni");
+    expect(screen.getByTestId("task-omni-agent-trigger")).toBeDisabled();
+    expect(screen.queryByTestId("task-host-trigger")).toBeNull();
+    expect(screen.queryByTestId("task-project-field")).toBeNull();
+    fireEvent.change(screen.getByTestId("task-name-input"), { target: { value: "Renamed" } });
+    fireEvent.click(screen.getByTestId("create-scheduled-task-submit"));
+    await waitFor(() => expect(updateMutateAsync).toHaveBeenCalledTimes(1));
+    const { input } = updateMutateAsync.mock.calls[0][0];
+    expect(input).toMatchObject({ name: "Renamed" });
+    expect(input).not.toHaveProperty("projectId");
+    expect(input).not.toHaveProperty("hostId");
+    expect(input).not.toHaveProperty("permissionMode");
+  });
+
+  it("keeps today's pickers for a Factory preset", () => {
+    automationAgents.current = [OMNI];
+    render(<CreateScheduledTaskDialog open onOpenChange={vi.fn()} factoryIntakePreset />);
+    expect(screen.queryByTestId("task-omni-agent-trigger")).toBeNull();
+    expect(screen.getByTestId("task-host-trigger")).toBeInTheDocument();
+  });
 });
