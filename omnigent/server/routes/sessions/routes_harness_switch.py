@@ -108,6 +108,44 @@ def harness_display_name(agent_name: str | None) -> str | None:
     return agent_name or None
 
 
+def _agent_harness_display_name(agent: Agent | None) -> str | None:
+    """
+    Return the product name of the harness *agent* runs, for the switch divider.
+
+    A custom bundle's name (e.g. ``"omni_thread"``) is an id, not a product
+    name, so a non-native agent is named by its spec's harness instead.
+
+    :param agent: The bound agent, or ``None``.
+    :returns: e.g. ``"Claude Code"`` or ``"Claude SDK"``; the agent name when
+        its harness has no known name; ``None`` without an agent.
+    """
+    if agent is None:
+        return None
+    if native_coding_agent_for_agent_name(agent.name) is not None:
+        return harness_display_name(agent.name)
+    from omnigent.harness_aliases import canonicalize_harness
+    from omnigent.harness_plugins import harness_labels
+    from omnigent.native.native_coding_agents import native_coding_agent_for_harness
+    from omnigent.runtime import get_agent_cache
+
+    try:
+        spec = (
+            get_agent_cache()
+            .load(agent.id, agent.bundle_location, expand_env=agent.operator_authored)
+            .spec
+        )
+        harness = canonicalize_harness(spec.executor.harness_kind) or ""
+    except Exception:  # an unreadable bundle keeps its name
+        _logger.debug("harness switch: no spec for agent=%s", agent.id, exc_info=True)
+        return agent.name or None
+    native = native_coding_agent_for_harness(harness)
+    if native is not None:
+        return _PRODUCT_NAMES.get(native.harness, native.display_name)
+    labels = harness_labels()
+    # Executor types spell ids with underscores (``claude_sdk``); the catalog uses dashes.
+    return labels.get(harness) or labels.get(harness.replace("_", "-")) or agent.name or None
+
+
 def _old_harness_label_keys(conv: Conversation, previous: Agent | None) -> frozenset[str]:
     """Labels that only mean something to the harness being left."""
     from omnigent.mcp_selection import MCP_SELECTION_PREFIX
@@ -339,8 +377,10 @@ def register_harness_switch_routes(
             _invalidate_runner_init(request, session_id)
             await _reset_runner(session_id, conv)
 
-            previous_label = harness_display_name(previous.name if previous else None)
-            target_label = harness_display_name(target.name) or target.name
+            previous_label = await asyncio.to_thread(_agent_harness_display_name, previous)
+            target_label = (
+                await asyncio.to_thread(_agent_harness_display_name, target) or target.name
+            )
             facade.session_stream.publish(
                 session_id,
                 SessionAgentChangedEvent(
