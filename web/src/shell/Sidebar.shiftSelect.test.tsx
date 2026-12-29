@@ -8,7 +8,7 @@ vi.mock("@/hooks/useScopeCache", () => import("@/test/mockScopeCache"));
 
 import { cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import type { Conversation } from "@/hooks/useConversations";
-import { writeSidebarOwnerFilter } from "@/lib/sessionFilterPreferences";
+import { writeSidebarOwnerFilter, writeSidebarAgentSessions } from "@/lib/sessionFilterPreferences";
 import type * as IdentityModule from "@/lib/identity";
 import { ARIA_MOD_KEY } from "@/components/KeyboardShortcut";
 import { FALLBACK_SERVER_INFO } from "@/lib/capabilities";
@@ -473,6 +473,8 @@ describe("Sidebar shift-click selection", () => {
   it.each([false, true])(
     "gates mixed-role bulk filing on Factory availability=%s",
     (factoryAvailable) => {
+      // Agent-started sessions only list with the menu's switch on.
+      writeSidebarAgentSessions(true);
       mockConversations([
         conv("role", { labels: { "omnigent.project_identity_id": "reviewer-role" } }),
         conv("ordinary"),
