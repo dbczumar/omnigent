@@ -17,8 +17,8 @@ from fastapi import APIRouter, Request
 from pydantic import BaseModel, Field
 
 from omnigent.errors import ErrorCode, OmnigentError
+from omnigent.factory import agent_spend
 from omnigent.factory.access import LEVEL_MANAGE
-from omnigent.omni_agents import spend as agent_spend
 from omnigent.omni_agents.activation import ensure_agent_active
 from omnigent.omni_agents.automations import agent_level
 from omnigent.omni_agents.deletion import AgentDeletion
