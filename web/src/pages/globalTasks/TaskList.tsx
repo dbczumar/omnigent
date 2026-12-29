@@ -149,7 +149,8 @@ export function TaskList({
           >
             <CircleCheckIcon className="size-4 text-violet-600" />
             {doneHeading(doneDays)}
-            <span>{groups.done.length}</span>
+            {/* Canceled tasks fold in here but weren't done, so the count leaves them out. */}
+            <span>{groups.done.filter((task) => !task.canceled).length}</span>
             {doneOpen ? (
               <ChevronDownIcon className="size-3.5" />
             ) : (
