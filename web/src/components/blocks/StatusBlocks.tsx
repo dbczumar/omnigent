@@ -169,6 +169,8 @@ const RETRYABLE_ERROR_CODES = new Set([
   "rate_limit_exceeded",
   "transient_upstream_error",
   "connection_error",
+  // The server moves a session off a model out of budget, so a retry runs on the new one.
+  "budget_exhausted",
 ]);
 
 // Failed turns the runner itself survived: the session is healthy, so retry
@@ -179,6 +181,7 @@ export const CONTINUE_TURN_ERROR_CODES = new Set([
   "rate_limit_exceeded",
   "transient_upstream_error",
   "connection_error",
+  "budget_exhausted",
 ]);
 
 interface ParsedErrorMessage {
@@ -426,15 +429,18 @@ export function ErrorBanner({
   const dismissButtonRef = useRef<HTMLButtonElement>(null);
   const messageId = useId();
   const diagnosticsId = useId();
-  const actionableError = [
+  const retryableErrors = [
     { itemId, message, source, code, level, title, cause, remediation },
     ...relatedErrors,
-  ].find(
+  ].filter(
     (error) =>
       RETRYABLE_ERROR_CODES.has(error.code) &&
       // The chat's own "Waiting for sandbox" notice is a hold the queue resends, not a failure.
       !(error.code === "sandbox_starting" && error.level === "info"),
   );
+  // A lost runner beside a spent budget needs its resume first; the message then runs.
+  const actionableError =
+    retryableErrors.find((error) => error.code !== "budget_exhausted") ?? retryableErrors[0];
   const retryable = !workspaceMissing && onRetry !== undefined && actionableError !== undefined;
   const retryLabel =
     actionableError && CONTINUE_TURN_ERROR_CODES.has(actionableError.code)

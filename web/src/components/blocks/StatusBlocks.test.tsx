@@ -159,6 +159,40 @@ describe("ErrorBanner", () => {
     expect(screen.getByRole("button", { name: "Resume session" })).toBeInTheDocument();
   });
 
+  it("offers Retry on a turn whose model ran out of budget", () => {
+    render(
+      <ErrorBanner
+        message="Budget has reached its limit."
+        source="execution"
+        code="budget_exhausted"
+        onRetry={vi.fn()}
+      />,
+    );
+    expect(screen.getByRole("button", { name: "Retry" })).toBeInTheDocument();
+  });
+
+  it("resumes a lost runner grouped with a spent budget before retrying the turn", () => {
+    const onRetry = vi.fn().mockResolvedValue(undefined);
+    render(
+      <ErrorBanner
+        message="Budget has reached its limit."
+        source="execution"
+        code="budget_exhausted"
+        relatedErrors={[
+          {
+            itemId: "related-disconnect",
+            message: "Runner disconnected.",
+            source: "execution",
+            code: "runner_disconnected",
+          },
+        ]}
+        onRetry={onRetry}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Resume session" }));
+    expect(onRetry).toHaveBeenCalledWith(expect.objectContaining({ code: "runner_disconnected" }));
+  });
+
   it("offers Retry for a send refused while the sandbox started, but not on the chat's hold notice", () => {
     const { unmount } = render(
       <ErrorBanner

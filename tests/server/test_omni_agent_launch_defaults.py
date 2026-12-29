@@ -31,11 +31,14 @@ from omnigent.host.frames import (
     decode_host_frame,
 )
 from omnigent.omni_agents.launch_defaults import (
+    BUDGET_MOVED_FROM_LABEL_KEY,
+    BUDGET_MOVED_MODEL_LABEL_KEY,
     DEFAULT_AGENT_EFFORT,
     DEFAULTS_APPLIED,
     DEFAULTS_APPLIED_LABEL_KEY,
     apply_agent_launch_defaults,
     move_legacy_auto_pick,
+    move_sessions_off_budget_exhausted_models,
     pick_default_model,
     register_project_reader,
     strongest_model,
@@ -165,6 +168,9 @@ class _Store:
         self.updates.append(fields)
         self.conv.__dict__.update(fields)
         self.conv.labels.update(label_updates or {})
+
+    def set_labels(self, conversation_id: str, updates: dict[str, str]) -> None:
+        self.conv.labels.update(updates)
 
 
 class _Project:
@@ -336,6 +342,73 @@ class TestMoveLegacyAutoPick:
 
         assert await _move(store, slow) is None
         assert store.conv.model_override == "gw.claude-sonnet-5-6"
+
+
+async def _sweep(
+    stores: list[_Store], exhausted: set[str], rows: Any = _managed_rows
+) -> tuple[int, bool]:
+    by_id = {}
+    for i, store in enumerate(stores):
+        store.conv.id = f"conv{i}"
+        by_id[store.conv.id] = store
+
+    class _Many:
+        def get_conversation(self, conversation_id: str) -> _Conv:
+            return by_id[conversation_id].conv
+
+        def update_conversation_with_changes(self, conversation_id: str, **fields: Any) -> None:
+            by_id[conversation_id].update_conversation_with_changes(conversation_id, **fields)
+
+        def set_labels(self, conversation_id: str, updates: dict[str, str]) -> None:
+            by_id[conversation_id].set_labels(conversation_id, updates)
+
+    return await move_sessions_off_budget_exhausted_models(
+        [store.conv for store in stores],  # type: ignore[misc]
+        exhausted,
+        _Many(),  # type: ignore[arg-type]
+        lambda _conv: "claude-native",
+        rows,
+    )
+
+
+class TestMoveSessionsOffBudgetExhaustedModels:
+    async def test_every_session_on_a_spent_model_moves_and_its_pane_is_told(self) -> None:
+        spent = [_Store(_Conv(model_override=NEWER_OPUS)) for _ in range(2)]
+        kept = [_Store(_Conv(model_override=m)) for m in ("gw.claude-sonnet-5-6", None)]
+        assert await _sweep([*spent, *kept], {NEWER_OPUS.upper()}) == (2, True)
+        for store in spent:
+            assert store.conv.model_override == DEFAULT_OPUS
+            assert store.conv.labels == {
+                BUDGET_MOVED_MODEL_LABEL_KEY: DEFAULT_OPUS,
+                BUDGET_MOVED_FROM_LABEL_KEY: NEWER_OPUS,
+            }
+        assert [store.conv.model_override for store in kept] == ["gw.claude-sonnet-5-6", None]
+        assert all(not store.conv.labels for store in kept)
+
+    async def test_the_host_is_asked_for_its_models_once(self) -> None:
+        asked: list[str] = []
+
+        async def rows(harness: str) -> list[dict[str, Any]]:
+            asked.append(harness)
+            return MANAGED_ROWS
+
+        stores = [_Store(_Conv(model_override=NEWER_OPUS)) for _ in range(3)]
+        assert await _sweep(stores, {NEWER_OPUS}, rows) == (3, True)
+        assert asked == ["claude-native"]
+
+    async def test_a_default_that_is_spent_too_moves_nothing(self) -> None:
+        store = _Store(_Conv(model_override=NEWER_OPUS))
+        assert await _sweep([store], {NEWER_OPUS, DEFAULT_OPUS}) == (0, True)
+        assert store.conv.model_override == NEWER_OPUS
+
+    async def test_a_host_that_cant_list_models_moves_nothing(self) -> None:
+        async def cold(_harness: str) -> list[dict[str, Any]]:
+            raise TimeoutError
+
+        store = _Store(_Conv(model_override=NEWER_OPUS))
+        # The host is swept again once it lists its models.
+        assert await _sweep([store], {NEWER_OPUS}, cold) == (0, False)
+        assert store.conv.model_override == NEWER_OPUS
 
 
 @contextlib.asynccontextmanager
@@ -623,3 +696,132 @@ async def test_an_agent_on_a_managed_picker_starts_on_its_default_and_old_pins_m
             for session_id in (sent, picked)
         }
         assert models == {sent: DEFAULT_OPUS, picked: "gw.claude-sonnet-5-6"}
+
+
+_BUDGET_ERROR = {
+    "omnigent.last_task_error_code": "native_turn_error",
+    "omnigent.last_task_error_message": "API Error: 403 Budget has reached its limit.",
+}
+
+
+async def test_every_session_on_a_model_out_of_budget_moves_when_its_host_connects(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    tmp_path: Path,
+) -> None:
+    from omnigent.server.routes._sessions.helpers import (
+        budget_moved_model,
+        clear_budget_moved_model,
+        move_host_sessions_off_budget_exhausted_models,
+        repin_budget_exhausted_session,
+    )
+
+    client = client_for("factory")
+    app, project_id, _role_id, _turns = await _board(client, db_uri, agent=True)
+    workspace = tmp_path / "work"
+    workspace.mkdir()
+    store = SqlAlchemyConversationStore(db_uri)
+    other_host = uuid.uuid4().hex
+    HostStore(db_uri).upsert_on_connect(other_host, "other-host", ALICE)
+
+    def session(host_id: str, model: str, labels: dict[str, str] | None = None) -> str:
+        conv = store.create_conversation(
+            title="Chat",
+            agent_id=NATIVE_AGENT_ID,
+            host_id=host_id,
+            workspace=str(workspace),
+            project_id=project_id,
+        )
+        store.update_conversation_with_changes(
+            conv.id, model_override=model, label_updates=labels or None
+        )
+        return conv.id
+
+    async with _claude_host(app, db_uri, rows=MANAGED_ROWS) as (host_id, _launched):
+        failed = session(host_id, NEWER_OPUS, _BUDGET_ERROR)
+        idle = session(host_id, NEWER_OPUS)
+        # A failure on the owner's other host marks Sonnet 5.6 spent here too.
+        session(other_host, "gw.claude-sonnet-5-6", _BUDGET_ERROR)
+        sonnet = session(host_id, "gw.claude-sonnet-5-6")
+        kept = session(host_id, "gw.claude-sonnet-5-5")
+        sweep = (host_id, ALICE, store, HostStore(db_uri), app.state.host_registry)
+
+        assert await move_host_sessions_off_budget_exhausted_models(*sweep) == 3
+        assert await move_host_sessions_off_budget_exhausted_models(*sweep) == 0
+        models = {
+            session_id: getattr(store.get_conversation(session_id), "model_override", None)
+            for session_id in (failed, idle, sonnet, kept)
+        }
+        assert models == {
+            failed: DEFAULT_OPUS,
+            idle: DEFAULT_OPUS,
+            sonnet: DEFAULT_OPUS,
+            kept: "gw.claude-sonnet-5-5",
+        }
+
+        # The failed session's next message hands its pane the new model, and
+        # the error still shown from the model it left neither moves it again
+        # nor marks the new model spent.
+        conv = store.get_conversation(failed)
+        assert conv is not None
+        assert conv.labels[BUDGET_MOVED_FROM_LABEL_KEY] == NEWER_OPUS
+        assert budget_moved_model(conv) == DEFAULT_OPUS
+        assert await repin_budget_exhausted_session(conv, store, app.state.host_registry) is None
+        await clear_budget_moved_model(failed, store)
+        conv = store.get_conversation(failed)
+        assert conv is not None
+        assert budget_moved_model(conv) is None
+
+        # The owner's other host connects later: its session on the spent model
+        # still moves, to the default the first sweep moved sessions to.
+        async with _claude_host(app, db_uri, rows=MANAGED_ROWS) as (late_host, _late):
+            late = session(late_host, NEWER_OPUS)
+            assert (
+                await move_host_sessions_off_budget_exhausted_models(
+                    late_host, ALICE, store, HostStore(db_uri), app.state.host_registry
+                )
+                == 1
+            )
+            assert getattr(store.get_conversation(late), "model_override", None) == DEFAULT_OPUS
+
+        # A model picked after the sweep wins over the pending switch.
+        store.update_conversation_with_changes(idle, model_override="gw.claude-sonnet-5-5")
+        conv = store.get_conversation(idle)
+        assert conv is not None
+        assert budget_moved_model(conv) is None
+
+
+async def test_a_session_whose_turn_ran_out_of_budget_moves_before_its_next_message(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    tmp_path: Path,
+) -> None:
+    from omnigent.server.routes._sessions.helpers import repin_budget_exhausted_session
+
+    client = client_for("factory")
+    app, project_id, _role_id, _turns = await _board(client, db_uri, agent=True)
+    workspace = tmp_path / "work"
+    workspace.mkdir()
+    store = SqlAlchemyConversationStore(db_uri)
+    async with _claude_host(app, db_uri, rows=MANAGED_ROWS) as (host_id, _launched):
+        conv = store.create_conversation(
+            title="Chat",
+            agent_id=NATIVE_AGENT_ID,
+            host_id=host_id,
+            workspace=str(workspace),
+            project_id=project_id,
+        )
+        store.update_conversation_with_changes(
+            conv.id, model_override=NEWER_OPUS, label_updates=_BUDGET_ERROR
+        )
+        fresh = store.get_conversation(conv.id)
+        assert fresh is not None
+        assert (
+            await repin_budget_exhausted_session(fresh, store, app.state.host_registry)
+            == DEFAULT_OPUS
+        )
+        moved = store.get_conversation(conv.id)
+        assert moved is not None
+        assert moved.model_override == DEFAULT_OPUS
+        # This message carries the switch itself, so nothing is left pending.
+        assert BUDGET_MOVED_MODEL_LABEL_KEY not in moved.labels
