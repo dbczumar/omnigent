@@ -7320,3 +7320,42 @@ def test_an_asking_automation_refuses_a_genie_session_that_runs_with_full_access
         assert problem is not None and problem[1] == "permission_mode_not_allowed"
     else:
         assert problem is None
+
+
+class _FactoryOffWithProject:
+    """Factory briefly off for the owner while the project still exists."""
+
+    def enabled_for(self, user_id: Any) -> bool:
+        return False
+
+    def may_be_enabled(self) -> bool:
+        return False
+
+    def project(self, project_id: str, *, refresh_gate: bool = True) -> Any:
+        return SimpleNamespace(id=project_id, user_id="someone-else", config={})
+
+
+@pytest.mark.asyncio
+async def test_fire_keeps_a_project_it_cannot_use_right_now() -> None:
+    conv_store = FakeConversationStore()
+    store = FakeScheduledTaskStore(rows={"task_1": _task(project_id="proj_1")})
+
+    async def _launch(conv: Any, task: Any) -> None:
+        return None
+
+    on_fire = build_on_fire(
+        _deps(
+            store,
+            conversation_store=conv_store,
+            project_store=FakeProjectStore(set()),
+            app_state=SimpleNamespace(factory=_FactoryOffWithProject()),
+        ),
+        launch_dispatch=_launch,
+    )
+    await on_fire(0, "task_1")
+    await _drain()
+
+    # The run goes unfiled, but the task keeps its project for when it's usable again.
+    assert conv_store.created[0]["project_id"] is None
+    assert store.clear_calls == []
+    assert store._rows["task_1"].project_id == "proj_1"

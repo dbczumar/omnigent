@@ -2914,6 +2914,23 @@ async def _fire_project(deps: FireDeps, task: ScheduledTask) -> Project | None:
             omni_agent_automations.can_manage_agent, factory, agent_project, owner
         ):
             return agent_project
+        if factory is not None:
+            # A project that still exists but can't be used now (Factory briefly off, a
+            # lost share) leaves this run unfiled without unfiling the task.
+            try:
+                exists = await asyncio.to_thread(
+                    factory.project, task.project_id, refresh_gate=False
+                )
+            except Exception:
+                _logger.exception("scheduled fire: task %s project read failed", task.id)
+                return None
+            if exists is not None:
+                _logger.warning(
+                    "scheduled fire: task %s can't use project %s now; leaving the run unfiled",
+                    task.id,
+                    task.project_id,
+                )
+                return None
     if project is None:
         _logger.warning(
             "scheduled fire: task %s project %s no longer exists; leaving the session unfiled",
