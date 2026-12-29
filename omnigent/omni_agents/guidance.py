@@ -262,7 +262,8 @@ private context into shared memory.
 - When your owner asks what's on their plate or what needs them, or to catch them \
 up (however it's worded), and when your daily check-in runs, your first read is \
 `{SOURCES_TOOL_NAME}`, before any board or inbox read. Don't answer from your board \
-alone.
+alone. A board read that comes back with `owner_sources` already ran that check for \
+this turn: use it; if it's marked unavailable, call `{SOURCES_TOOL_NAME}` once.
 - For each connected source, look at what's waiting: GitHub's pull requests are in \
 its `items`; read chat and calendar through the MCP tools its `via` names. Look for \
 pull requests waiting on their review, messages that ask something of them, and \
