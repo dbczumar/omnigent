@@ -27,6 +27,7 @@ from omnigent.omni_agents.hand_offs import (
     ASKED_BY_LABEL,
     HAND_OFF_CHAT_LABEL,
     HAND_OFF_THREAD_LABEL,
+    STUCK_VIA_LABEL,
     hand_off_acknowledgement,
     open_hand_offs,
 )
@@ -267,8 +268,9 @@ def _post_outcome(factory: FactoryRuntime, project: Project, event: TicketEvent)
         outcome_item_id(ticket.id, key),
         outcome=outcome,
     )
-    if part_of is None and outcome != "stuck":
-        _post_to_asker(factory, project, ticket, chat_id, outcome, reason)
+    if part_of is None:
+        # Once per task it answers: a reopened one that closes again adds no second line.
+        _post_to_asker(factory, project, ticket, chat_id, outcome, reason, f"asked:{ticket.id}")
 
 
 def _post_to_asker(
@@ -278,6 +280,7 @@ def _post_to_asker(
     thread_id: str,
     outcome: Outcome,
     reason: str,
+    key: str,
 ) -> None:
     """Also tell the chat that handed this task over, under its own task's number, once.
 
@@ -304,8 +307,7 @@ def _post_to_asker(
         asker.id,
         handed,
         outcome_line(f"T-{handed.number}", outcome, reason),
-        # Once per task it answers: a reopened one that closes again adds no second line.
-        outcome_item_id(handed.id, f"asked:{ticket.id}"),
+        outcome_item_id(handed.id, key),
         outcome=outcome,
     )
 
@@ -470,6 +472,10 @@ def post_stuck(factory: FactoryRuntime, project: Project, ticket_id: str) -> Non
 
 def _post_stuck(factory: FactoryRuntime, project: Project, ticket: Ticket) -> None:
     stuck = _label(ticket, STUCK_LABEL)
+    via = _label(ticket, STUCK_VIA_LABEL)
+    if via is not None and via.startswith(f"{project.id}:"):
+        # A sub-task on the same board flagged it: that one's line already told this chat.
+        return
     chat = _chat_for(factory, project, ticket, direct_only=False) if stuck else None
     if stuck is None or chat is None:
         return
@@ -484,6 +490,11 @@ def _post_stuck(factory: FactoryRuntime, project: Project, ticket: Ticket) -> No
         outcome_item_id(ticket.id, f"stuck:{stuck}"),
         outcome="stuck",
     )
+    if part_of is None:
+        # The chat that handed it over would otherwise only hear "filed it" and wait.
+        _post_to_asker(
+            factory, project, ticket, chat_id, "stuck", stuck, f"asked-stuck:{ticket.id}:{stuck}"
+        )
 
 
 def post_undelivered_report(factory: FactoryRuntime, source: Any, chat_id: str) -> None:

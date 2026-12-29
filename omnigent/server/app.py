@@ -6627,6 +6627,7 @@ def create_app(
             tags=["projects"],
         )
         # Omni Agents live on hidden projects.
+        from omnigent.omni_agents.slack_app import SlackApps
         from omnigent.server.omni_agents import OmniAgentService
         from omnigent.server.routes.omni_agents import create_omni_agents_router
 
@@ -6636,6 +6637,7 @@ def create_app(
                 auth_provider=auth_provider,
                 conversation_store=conversation_store,
                 permission_store=permission_store,
+                slack_apps=SlackApps.from_env(project_store.storage_location),
             ),
             prefix="/v1",
             tags=["omni-agents"],

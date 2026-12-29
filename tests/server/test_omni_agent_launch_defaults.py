@@ -32,8 +32,11 @@ from omnigent.host.frames import (
 )
 from omnigent.omni_agents.launch_defaults import (
     DEFAULT_AGENT_EFFORT,
+    DEFAULTS_APPLIED,
     DEFAULTS_APPLIED_LABEL_KEY,
     apply_agent_launch_defaults,
+    move_legacy_auto_pick,
+    pick_default_model,
     register_project_reader,
     strongest_model,
 )
@@ -55,6 +58,35 @@ CLAUDE_ROWS = [
     {"id": "sonnet", "model": "claude-sonnet-4-6", "displayName": "Sonnet 4.6"},
     {"id": "opus", "model": "claude-opus-5-5", "displayName": "Opus 5.5"},
 ]
+
+# What a host lists when the organization's managed picker names its models
+# outright: its default Opus, and a newer Opus it hasn't made a default.
+MANAGED_ROWS = [
+    {"id": "gw.claude-opus-5-5", "model": "gw.claude-opus-5-5", "isDefault": True},
+    {"id": "gw.claude-sonnet-5-5", "model": "gw.claude-sonnet-5-5"},
+    {"id": "gw.claude-opus-5-6", "model": "gw.claude-opus-5-6"},
+    {"id": "gw.claude-sonnet-5-6", "model": "gw.claude-sonnet-5-6"},
+]
+NEWER_OPUS, DEFAULT_OPUS = "gw.claude-opus-5-6", "gw.claude-opus-5-5"
+
+
+class TestPickDefaultModel:
+    def test_claude_takes_the_default_it_names_over_a_newer_listed_model(self) -> None:
+        assert pick_default_model("claude-native", MANAGED_ROWS) == DEFAULT_OPUS
+
+    def test_claude_takes_the_strongest_family_alias(self) -> None:
+        newer = {"id": "claude-opus-5-6", "model": "claude-opus-5-6"}
+        assert pick_default_model("claude-native", [*CLAUDE_ROWS, newer]) == "opus"
+
+    def test_claude_with_nothing_named_a_default_stays_on_its_own_default(self) -> None:
+        assert pick_default_model("claude-native", MANAGED_ROWS[1:]) is None
+
+    def test_other_harnesses_still_take_the_newest(self) -> None:
+        rows = [
+            {"id": "gpt-5.4", "model": "gpt-5.4", "isDefault": True},
+            {"id": "gpt-5.5", "model": "gpt-5.5"},
+        ]
+        assert pick_default_model("codex-native", rows) == "gpt-5.5"
 
 
 class TestStrongestModel:
@@ -222,6 +254,11 @@ class TestApplyDefaults:
         await _apply(store, bad)
         assert store.conv.model_override == "opus"
 
+    async def test_marks_the_session_under_the_current_rule(self) -> None:
+        store = _Store(_Conv())
+        await _apply(store)
+        assert store.conv.labels[DEFAULTS_APPLIED_LABEL_KEY] == DEFAULTS_APPLIED
+
     async def test_a_failing_store_never_fails_the_launch(self) -> None:
         store = _Store(_Conv())
 
@@ -232,9 +269,78 @@ class TestApplyDefaults:
         await _apply(store)
 
 
+async def _managed_rows(_harness: str) -> list[dict[str, Any]]:
+    return MANAGED_ROWS
+
+
+def _legacy(**fields: Any) -> _Conv:
+    return _Conv(labels={DEFAULTS_APPLIED_LABEL_KEY: "1"}, **fields)
+
+
+async def _move(store: _Store, rows: Any = _managed_rows) -> str | None:
+    return await move_legacy_auto_pick(store.conv, store, "claude-native", rows)  # type: ignore[arg-type]
+
+
+@pytest.mark.usefixtures("agent_projects")
+class TestMoveLegacyAutoPick:
+    async def test_the_newest_model_the_earlier_rule_pinned_moves_to_the_default(self) -> None:
+        store = _Store(_legacy(model_override=NEWER_OPUS, reasoning_effort="medium"))
+        assert await _move(store) == DEFAULT_OPUS
+        assert (store.conv.model_override, store.conv.reasoning_effort) == (
+            DEFAULT_OPUS,
+            "medium",
+        )
+        assert store.conv.labels[DEFAULTS_APPLIED_LABEL_KEY] == DEFAULTS_APPLIED
+
+    async def test_a_relaunch_moves_it_too(self) -> None:
+        store = _Store(_legacy(model_override=NEWER_OPUS, reasoning_effort="medium"))
+        await _apply(store, _managed_rows)
+        assert store.conv.model_override == DEFAULT_OPUS
+
+    async def test_any_other_model_or_default_stays(self) -> None:
+        for kept in ("gw.claude-sonnet-5-5", DEFAULT_OPUS, None):
+            store = _Store(_legacy(model_override=kept))
+            assert await _move(store) is None
+            assert store.conv.model_override == kept
+            assert store.conv.labels[DEFAULTS_APPLIED_LABEL_KEY] == DEFAULTS_APPLIED
+
+    async def test_runs_once(self) -> None:
+        asked: list[str] = []
+
+        async def rows(harness: str) -> list[dict[str, Any]]:
+            asked.append(harness)
+            return MANAGED_ROWS
+
+        store = _Store(_legacy(model_override="gw.claude-sonnet-5-5"))
+        await _move(store, rows)
+        store.conv.model_override = NEWER_OPUS  # A person's later pick.
+        assert await _move(store, rows) is None
+        await _apply(store, rows)
+        assert (asked, store.conv.model_override) == (["claude-native"], NEWER_OPUS)
+
+    async def test_a_host_that_cant_list_models_yet_is_asked_again(self) -> None:
+        async def cold(_harness: str) -> list[dict[str, Any]]:
+            raise TimeoutError
+
+        store = _Store(_legacy(model_override=NEWER_OPUS))
+        assert await _move(store, cold) is None
+        assert store.conv.labels[DEFAULTS_APPLIED_LABEL_KEY] == "1"
+        assert await _move(store) == DEFAULT_OPUS
+
+    async def test_a_pick_made_while_the_host_listed_models_wins(self) -> None:
+        store = _Store(_legacy(model_override=NEWER_OPUS))
+
+        async def slow(_harness: str) -> list[dict[str, Any]]:
+            store.conv.model_override = "gw.claude-sonnet-5-6"
+            return MANAGED_ROWS
+
+        assert await _move(store, slow) is None
+        assert store.conv.model_override == "gw.claude-sonnet-5-6"
+
+
 @contextlib.asynccontextmanager
 async def _claude_host(
-    app: Any, db_uri: str, owner: str = ALICE
+    app: Any, db_uri: str, owner: str = ALICE, rows: list[dict[str, Any]] | None = None
 ) -> AsyncIterator[tuple[str, list[str]]]:
     """A connected host of *owner*'s that lists Claude Code's models and launches runners."""
     host_id = uuid.uuid4().hex
@@ -262,7 +368,8 @@ async def _claude_host(
                 reply = {"status": "failed", "error": "not a git repository"}
             elif isinstance(frame, HostModelOptionsFrame):
                 pending = conn.pending_model_options
-                reply = {"status": "ok", "models": CLAUDE_ROWS, "routable_models": []}
+                models = CLAUDE_ROWS if rows is None else rows
+                reply = {"status": "ok", "models": models, "routable_models": []}
             elif isinstance(frame, HostLaunchRunnerFrame):
                 launched.append(frame.session_id or "")
                 pending, reply = conn.pending_launches, {"status": "launched", "error": None}
@@ -442,3 +549,77 @@ async def test_a_plain_chat_reads_the_strongest_model_at_medium_on_its_own_host(
         assert shown.json() == {"model": "opus", "effort": "medium"}
         refused = await client.get(url, headers={"X-Forwarded-Email": MALLORY})
         assert refused.status_code == 403
+
+
+async def test_an_agent_on_a_managed_picker_starts_on_its_default_and_old_pins_move(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    tmp_path: Path,
+) -> None:
+    from omnigent.server.routes._sessions.helpers import move_agent_legacy_auto_pick
+
+    client = client_for("factory")
+    app, project_id, _role_id, _turns = await _board(client, db_uri, agent=True)
+    workspace = tmp_path / "work"
+    workspace.mkdir()
+    store = SqlAlchemyConversationStore(db_uri)
+    async with _claude_host(app, db_uri, rows=MANAGED_ROWS) as (host_id, _launched):
+        alice = {"X-Forwarded-Email": ALICE}
+        for url, params in (
+            (
+                f"/v1/hosts/{host_id}/harnesses/claude-native/agent-defaults",
+                {"project_id": project_id},
+            ),
+            (f"/v1/hosts/{host_id}/harnesses/claude-native/chat-defaults", {}),
+        ):
+            shown = (await client.get(url, params=params, headers=alice)).json()
+            assert shown == {"model": DEFAULT_OPUS, "effort": "medium"}
+
+        def chat(model: str | None) -> str:
+            conv = store.create_conversation(
+                title="Chat",
+                agent_id=NATIVE_AGENT_ID,
+                host_id=host_id,
+                workspace=str(workspace),
+                project_id=project_id,
+            )
+            store.update_conversation_with_changes(
+                conv.id,
+                model_override=model,
+                reasoning_effort="medium",
+                label_updates={DEFAULTS_APPLIED_LABEL_KEY: "1"},
+            )
+            return conv.id
+
+        started = await _launch(
+            app,
+            db_uri,
+            store.create_conversation(
+                title="New",
+                agent_id=NATIVE_AGENT_ID,
+                host_id=host_id,
+                workspace=str(workspace),
+                project_id=project_id,
+            ).id,
+            host_id,
+        )
+        assert (started.model_override, started.reasoning_effort) == (DEFAULT_OPUS, "medium")
+
+        # Sessions the earlier rule pinned to the newer Opus move on their next
+        # message, or their next launch; a model a person picked stays.
+        sent, relaunched, picked = chat(NEWER_OPUS), chat(NEWER_OPUS), chat("gw.claude-sonnet-5-6")
+        for session_id in (sent, picked):
+            conv = store.get_conversation(session_id)
+            assert conv is not None
+            await move_agent_legacy_auto_pick(conv, store, app.state.host_registry)
+        # A host that can't list its models delays a session's messages once.
+        from omnigent.server.routes._sessions import helpers
+
+        assert {sent, picked} <= helpers._LEGACY_AUTO_PICK_TRIED
+        moved = await _launch(app, db_uri, relaunched, host_id)
+        assert moved.model_override == DEFAULT_OPUS
+        models = {
+            session_id: getattr(store.get_conversation(session_id), "model_override", None)
+            for session_id in (sent, picked)
+        }
+        assert models == {sent: DEFAULT_OPUS, picked: "gw.claude-sonnet-5-6"}

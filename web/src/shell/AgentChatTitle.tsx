@@ -1,6 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { BotIcon } from "lucide-react";
-import starfishIcon from "@/assets/omnigent-starfish-icon.png";
+import { AgentAvatar } from "@/components/omniAgents/AgentAvatar";
 import { cn } from "@/lib/utils";
 import { listOmniAgents, OMNI_AGENTS_QUERY_KEY, type OmniAgent } from "@/lib/omniAgentsApi";
 
@@ -41,11 +40,10 @@ export function AgentChatTitle({
       className="flex min-w-0 items-center gap-1.5 text-ui"
       title={[agent.name, description, agentScopeLabel(agent)].filter(Boolean).join(" · ")}
     >
-      {agent.icon === "starfish" ? (
-        <img src={starfishIcon} alt="" className="size-4 shrink-0" />
-      ) : (
-        <BotIcon aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
-      )}
+      {/* Wide windows show the agent in the orb on the header's edge instead. */}
+      <span data-testid="agent-chat-title-icon" className={cn("shrink-0", !compact && "md:hidden")}>
+        <AgentAvatar icon={agent.icon} builtin={agent.builtin} size={16} className="size-4" />
+      </span>
       <span
         className={cn("font-semibold text-foreground", compact ? "min-w-0 truncate" : "shrink-0")}
       >

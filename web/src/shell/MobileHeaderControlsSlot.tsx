@@ -35,6 +35,12 @@ const MobileHeaderTitleContext = createContext<{
   setTarget: (target: HTMLDivElement | null) => void;
 } | null>(null);
 
+/** Where a page with no session, such as an agent's empty chat, puts its header actions on a phone. */
+const MobileHeaderActionsContext = createContext<{
+  target: HTMLDivElement | null;
+  setTarget: (target: HTMLDivElement | null) => void;
+} | null>(null);
+
 export function MobileHeaderControlsProvider({ children }: { children: ReactNode }) {
   const [target, setTarget] = useState<HeaderControlsTarget>(null);
   const value = useMemo(() => ({ target, setTarget }), [target]);
@@ -42,6 +48,11 @@ export function MobileHeaderControlsProvider({ children }: { children: ReactNode
   const titleValue = useMemo(
     () => ({ target: titleTarget, setTarget: setTitleTarget }),
     [titleTarget],
+  );
+  const [actionsTarget, setActionsTarget] = useState<HTMLDivElement | null>(null);
+  const actionsValue = useMemo(
+    () => ({ target: actionsTarget, setTarget: setActionsTarget }),
+    [actionsTarget],
   );
   const [slotTarget, setSlotTarget] = useState<SessionControlSlots>(null);
   const setSlot = useCallback(
@@ -63,7 +74,9 @@ export function MobileHeaderControlsProvider({ children }: { children: ReactNode
     <MobileHeaderControlsContext.Provider value={value}>
       <SessionControlSlotsContext.Provider value={slotValue}>
         <MobileHeaderTitleContext.Provider value={titleValue}>
-          {children}
+          <MobileHeaderActionsContext.Provider value={actionsValue}>
+            {children}
+          </MobileHeaderActionsContext.Provider>
         </MobileHeaderTitleContext.Provider>
       </SessionControlSlotsContext.Provider>
     </MobileHeaderControlsContext.Provider>
@@ -101,6 +114,24 @@ export function MobileHeaderTitleSlot() {
 /** Renders a page's title in the phone header; nothing elsewhere. */
 export function MobileHeaderTitlePortal({ children }: { children: ReactNode }) {
   const target = useContext(MobileHeaderTitleContext)?.target ?? null;
+  const isMobile = useIsMobileViewport();
+  return isMobile && target ? createPortal(children, target) : null;
+}
+
+export function MobileHeaderActionsSlot() {
+  const setTarget = useContext(MobileHeaderActionsContext)?.setTarget;
+  return (
+    <div
+      ref={setTarget}
+      data-testid="mobile-header-actions-slot"
+      className="pointer-events-auto flex items-center empty:hidden"
+    />
+  );
+}
+
+/** Renders a page's actions in the phone header; nothing elsewhere. */
+export function MobileHeaderActionsPortal({ children }: { children: ReactNode }) {
+  const target = useContext(MobileHeaderActionsContext)?.target ?? null;
   const isMobile = useIsMobileViewport();
   return isMobile && target ? createPortal(children, target) : null;
 }
