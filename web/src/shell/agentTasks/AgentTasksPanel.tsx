@@ -6,6 +6,14 @@ import { useNavigate } from "@/lib/routing";
 import { cn } from "@/lib/utils";
 import { AnswerInPlace } from "@/pages/globalTasks/AnswerInPlace";
 import { compareTasks } from "@/pages/globalTasks/taskGrouping";
+import {
+  hideTaskDetail,
+  openTask as focusTask,
+  showTaskDetail,
+  useFocusedTask,
+  useTaskDetailShown,
+} from "@/store/taskFocus";
+import { TaskDetail } from "./TaskDetail";
 
 const DAY_SECONDS = 24 * 3600;
 
@@ -55,14 +63,59 @@ function stuckDays(task: GlobalTask): number {
 
 /**
  * The Tasks tab in an agent's chat: questions waiting on you at the top, answered in
- * place, then the agent's tasks with their state and latest update.
+ * place, then the agent's tasks with their state and latest update. Opening a task shows
+ * its detail here and focuses the chat on it.
  */
-export function AgentTasksPanel({ projectId }: { projectId: string }) {
+export function AgentTasksPanel({
+  projectId,
+  conversationId,
+}: {
+  projectId: string;
+  /** The chat this panel sits beside; without one, a task opens on its board. */
+  conversationId: string | null;
+}) {
+  const focused = useFocusedTask(conversationId);
+  const detailShown = useTaskDetailShown(conversationId);
+  if (conversationId && focused && detailShown) {
+    return (
+      <div
+        className="flex h-full min-h-0 flex-col overflow-y-auto"
+        data-testid="agent-task-detail-panel"
+      >
+        <TaskDetail
+          key={`${focused.projectId}:${focused.ticketId}`}
+          projectId={focused.projectId}
+          ticketId={focused.ticketId}
+          onBack={() => hideTaskDetail(conversationId)}
+        />
+      </div>
+    );
+  }
+  return <AgentTaskList projectId={projectId} conversationId={conversationId} />;
+}
+
+function AgentTaskList({
+  projectId,
+  conversationId,
+}: {
+  projectId: string;
+  conversationId: string | null;
+}) {
   const navigate = useNavigate();
   const { data, error, isLoading } = useAgentTasks(projectId);
   const { waiting, open, done } = useMemo(() => splitAgentTasks(data ?? []), [data]);
   const openTask = (task: GlobalTask) => {
-    if (task.number != null) navigate(`/projects/${task.project_id}/T-${task.number}`);
+    if (conversationId) {
+      focusTask(conversationId, {
+        projectId: task.project_id,
+        ticketId: task.id,
+        number: task.number ?? null,
+        title: task.title,
+      });
+      showTaskDetail(conversationId);
+    } else if (task.number != null) {
+      navigate(`/projects/${task.project_id}/T-${task.number}`);
+    }
   };
 
   if (isLoading) {
@@ -77,7 +130,10 @@ export function AgentTasksPanel({ projectId }: { projectId: string }) {
   }
 
   return (
-    <div className="flex h-full min-h-0 flex-col overflow-y-auto px-4 py-3" data-testid="agent-tasks-panel">
+    <div
+      className="flex h-full min-h-0 flex-col overflow-y-auto px-4 py-3"
+      data-testid="agent-tasks-panel"
+    >
       {waiting.length > 0 && (
         <section data-testid="agent-tasks-waiting" className="mb-4">
           <SectionHeading title="Waiting on you" count={String(waiting.length)} />
@@ -133,7 +189,9 @@ function WaitingCard({ task, onOpen }: { task: GlobalTask; onOpen: (task: Global
         if (event.key === "Enter") onOpen(task);
       }}
     >
-      <div className="text-sm font-semibold">{task.ask?.question ?? task.needs_human ?? task.title}</div>
+      <div className="text-sm font-semibold">
+        {task.ask?.question ?? task.needs_human ?? task.title}
+      </div>
       <div className="mt-0.5 truncate text-xs text-muted-foreground">
         {[task.title, task.via ? `via ${task.via}` : null, target ? `due ${target}` : null]
           .filter(Boolean)
@@ -176,7 +234,10 @@ function StateChip({ task }: { task: GlobalTask }) {
     : task.state === "done"
       ? [task.canceled ? "Canceled" : "Done", "bg-muted text-muted-foreground"]
       : task.stuck
-        ? [`Stuck ${stuckDays(task)}d`, "bg-red-50 text-red-700 dark:bg-red-950/40 dark:text-red-300"]
+        ? [
+            `Stuck ${stuckDays(task)}d`,
+            "bg-red-50 text-red-700 dark:bg-red-950/40 dark:text-red-300",
+          ]
         : [task.stage.name, "bg-muted text-muted-foreground"];
   return <span className={cn("rounded px-1.5 py-0.5 font-medium", tone)}>{label}</span>;
 }

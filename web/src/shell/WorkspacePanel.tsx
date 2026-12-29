@@ -3158,7 +3158,7 @@ function WorkspacePanelImpl({
               </RenderErrorBoundary>
             ) : scopeView === "tasks" && agentBoardId !== null ? (
               <RenderErrorBoundary name="agent tasks" resetKey={agentBoardId}>
-                <AgentTasksPanel projectId={agentBoardId} />
+                <AgentTasksPanel projectId={agentBoardId} conversationId={conversationId || null} />
               </RenderErrorBoundary>
             ) : scopeView === "tasks" && conversationId ? (
               <RenderErrorBoundary name="tasks" resetKey={conversationId}>
