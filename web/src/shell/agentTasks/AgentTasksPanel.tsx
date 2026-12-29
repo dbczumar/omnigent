@@ -190,7 +190,7 @@ function AgentTaskList({
   const activity = showActivity ? (agent.activity ?? null) : null;
   const results =
     activity != null && (activity.merged_prs || activity.tasks_done)
-      ? activity.summary
+      ? inThisMonth(activity.summary)
       : "No results yet";
   const showSpend = spend?.tracked === true;
   const filterBar =
@@ -262,7 +262,7 @@ function AgentTaskList({
               data-testid="agent-spend"
               title="Approximate: every session on this agent's board, at known model prices."
             >
-              {spendSummary(spend)}
+              {inThisMonth(spendSummary(spend))}
             </p>
           )}
           {spend && !showSpend && (
@@ -322,6 +322,11 @@ function AgentTaskList({
       )}
     </div>
   );
+}
+
+/** A line under the "This month" heading, which already says when. */
+function inThisMonth(line: string): string {
+  return line.replace(/ this month$/, "");
 }
 
 function SectionHeading({ title, count }: { title: string; count: string }) {

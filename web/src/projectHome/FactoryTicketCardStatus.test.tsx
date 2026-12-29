@@ -860,7 +860,8 @@ describe("ticket card stall note", () => {
   it("shows the stall note and sends one Wake comment to the Lead", async () => {
     const comments = stubNetwork();
     renderCard(cardWith({ idle_since: nowSeconds() - 2 * 3600, after_s: 1800 }));
-    expect(screen.getByText("Stalled · no one on this for 2h")).toBeInTheDocument();
+    // It wraps in a narrow lane instead of cutting off how long it's been stalled.
+    expect(screen.getByText("Stalled · no one on this for 2h")).not.toHaveClass("truncate");
     const card = screen.getByRole("link", { name: "Inbox filter by project" });
     expect(card).toHaveAccessibleDescription(/Stalled · no one on this for 2h/);
     expect(card).not.toHaveAccessibleDescription(/Wake|Retry/);

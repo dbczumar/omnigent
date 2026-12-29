@@ -2830,11 +2830,9 @@ function LanePageLoader({
   );
 }
 
-/** A neutral empty line that keeps the configured stage's name. */
+/** A short empty line; the lane's own header already names its stage. */
 export function emptyLaneLabel(stage: FactoryStage, initialStageId: string): string {
-  return stage.id === initialStageId
-    ? "Nothing new right now."
-    : `Nothing in ${stage.name} right now.`;
+  return stage.id === initialStageId ? "Nothing new right now." : "No tickets";
 }
 
 function LaneShell({

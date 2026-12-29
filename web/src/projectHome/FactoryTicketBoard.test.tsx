@@ -1641,9 +1641,7 @@ describe("Factory project home gate", () => {
     renderHome(true);
     expect(await screen.findByTestId("factory-ticket-board")).toBeInTheDocument();
     expect(screen.queryByTestId("sessions-board")).toBeNull();
-    expect(await screen.findByRole("region", { name: "Done" })).toHaveTextContent(
-      "Nothing in Done right now.",
-    );
+    expect(await screen.findByRole("region", { name: "Done" })).toHaveTextContent("No tickets");
   });
 
   it("switches between Board and the shared task list, remembering the choice per project", async () => {
@@ -13291,7 +13289,7 @@ describe("Factory board controls", () => {
         .map((tab) => tab.textContent),
     ).toEqual(["Open1", "Done"]);
     fireEvent.mouseDown(screen.getByRole("tab", { name: /Done/ }));
-    expect(await screen.findByText("Nothing in Done right now.")).toBeInTheDocument();
+    expect(await screen.findByText("No tickets")).toBeInTheDocument();
     expect(screen.queryByRole("link", { name: /Fix the login redirect/ })).toBeNull();
     cleanup();
     serve({
