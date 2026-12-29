@@ -18,7 +18,7 @@ derived from the user's id, so two concurrent first visits converge on one agent
 from __future__ import annotations
 
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from omnigent.entities import Conversation, Project
@@ -76,6 +76,21 @@ class OmniAgent:
     builtin: str | None
     identity: str | None
     worker_harness: str | None = None
+    #: The agent that made this one, when an agent did.
+    created_by: str | None = None
+    #: Moved to the top level of the Agents nav; it no longer nests under its creator.
+    promoted: bool = False
+    #: Its owner has opened it, so it's no longer marked new.
+    opened: bool = False
+
+    @property
+    def parent_id(self) -> str | None:
+        """The agent it nests under in the nav, or ``None`` at the top level."""
+        return None if self.promoted else self.created_by
+
+    @property
+    def is_new(self) -> bool:
+        return self.created_by is not None and not self.opened
 
     @property
     def id(self) -> str:
@@ -91,6 +106,7 @@ class OmniAgent:
         builtin = block.get("builtin")
         identity = block.get("identity")
         worker_harness = block.get("worker_harness")
+        created_by = block.get("created_by")
         return cls(
             project=project,
             description=description if isinstance(description, str) else "",
@@ -98,6 +114,9 @@ class OmniAgent:
             builtin=builtin if isinstance(builtin, str) else None,
             identity=identity if isinstance(identity, str) else project.user_id,
             worker_harness=worker_harness if isinstance(worker_harness, str) else None,
+            created_by=created_by if isinstance(created_by, str) and created_by else None,
+            promoted=block.get("promoted") is True,
+            opened=block.get("opened") is True,
         )
 
     def to_response(self) -> dict[str, Any]:
@@ -112,11 +131,23 @@ class OmniAgent:
             "owner": self.project.user_id,
             "identity": self.identity,
             "worker_harness": self.worker_harness,
+            "created_by": self.created_by,
+            "promoted": self.promoted,
+            "parent_id": self.parent_id,
+            "is_new": self.is_new,
             "access": "owner",
             "icon": "starfish" if self.builtin == OMNI_BUILTIN else None,
             "created_at": self.project.created_at,
             "updated_at": self.project.updated_at,
         }
+
+
+def creation_announcement(agent: OmniAgent, creator: OmniAgent) -> str:
+    """The one line a creating agent posts in its chat when it makes *agent*."""
+    return (
+        f"I made a new agent, {agent.project.name}, to handle this kind of work. "
+        f"You'll find it under {creator.project.name} in your Agents list."
+    )
 
 
 def _clean(value: str | None, *, field: str, max_chars: int, required: bool = False) -> str:
@@ -211,7 +242,14 @@ class OmniAgentService:
         name: str,
         description: str | None = None,
         instructions: str | None = None,
+        created_by: str | None = None,
     ) -> OmniAgent:
+        """Create an agent; *created_by* names the caller's agent that made it, if one did."""
+        creator = None
+        if created_by is not None:
+            creator = self.get(user_id, created_by)
+            if creator is None:
+                raise OmnigentError("The creating agent wasn't found", code=ErrorCode.NOT_FOUND)
         clean_name = _clean(name, field="name", max_chars=NAME_MAX_CHARS, required=True)
         config = {
             OMNI_AGENT_CONFIG_KEY: _block(
@@ -225,6 +263,10 @@ class OmniAgentService:
                 identity=user_id,
             )
         }
+        if creator is not None:
+            config[OMNI_AGENT_CONFIG_KEY].update(
+                {"created_by": creator.id, "promoted": False, "opened": False}
+            )
         project = self._projects.create(uuid.uuid4().hex, clean_name, user_id, config)
         created = OmniAgent.from_project(project)
         assert created is not None
@@ -237,14 +279,51 @@ class OmniAgentService:
         return OmniAgent.from_project(project) if project is not None else None
 
     def list(self, user_id: str | None) -> list[OmniAgent]:
-        """The caller's agents: Omni first, then the rest by creation."""
+        """The caller's agents: Omni first, then the rest by creation.
+
+        An agent whose creator is gone shows at the top level.
+        """
         omni = self.ensure_omni(user_id)
         agents = [
             agent
             for project in self._projects.list(user_id=user_id)
             if (agent := OmniAgent.from_project(project)) is not None and agent.id != omni.id
         ]
-        return [omni, *agents]
+        listed = {omni.id, *(agent.id for agent in agents)}
+        return [
+            omni,
+            *(
+                agent
+                if agent.created_by is None or agent.created_by in listed
+                else replace(agent, created_by=None)
+                for agent in agents
+            ),
+        ]
+
+    def _set_flags(self, user_id: str | None, agent: OmniAgent, **flags: Any) -> OmniAgent:
+        # Reread so writes since *agent* was loaded (e.g. turning its board on) survive.
+        current = self._projects.get(agent.id, user_id=user_id) or agent.project
+        block = {**(agent_block(current) or {}), **flags}
+        project = self._projects.update(
+            agent.id,
+            user_id=user_id,
+            config={**current.config, OMNI_AGENT_CONFIG_KEY: block},
+        )
+        updated = OmniAgent.from_project(project) if project is not None else None
+        return updated or agent
+
+    def promote(self, user_id: str | None, agent_id: str) -> OmniAgent | None:
+        """Move an agent another agent made to the top level of the nav; nothing else changes."""
+        agent = self.get(user_id, agent_id)
+        if agent is None or agent.promoted or agent.created_by is None:
+            return agent
+        return self._set_flags(user_id, agent, promoted=True)
+
+    def mark_opened(self, user_id: str | None, agent: OmniAgent) -> OmniAgent:
+        """Clear the "new" mark the first time the owner opens an agent another agent made."""
+        if not agent.is_new or agent.project.user_id != user_id:
+            return agent
+        return self._set_flags(user_id, agent, opened=True)
 
     def update(
         self,
