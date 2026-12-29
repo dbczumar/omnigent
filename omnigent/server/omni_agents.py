@@ -167,7 +167,7 @@ class OmniAgent:
         )
 
     def to_response(self) -> dict[str, Any]:
-        return {
+        response = {
             "object": "omni_agent",
             "id": self.id,
             "project_id": self.project.id,
@@ -191,6 +191,10 @@ class OmniAgent:
             "created_at": self.project.created_at,
             "updated_at": self.project.updated_at,
         }
+        # Spend and its limit are the owner's to manage, so only they and Managers see them.
+        if self.access not in ("owner", SHARED_ACCESS[LEVEL_MANAGE]):
+            del response["monthly_limit_micros"]
+        return response
 
 
 def creation_announcement(agent: OmniAgent, creator: OmniAgent) -> str:
