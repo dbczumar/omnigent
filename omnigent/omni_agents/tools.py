@@ -370,17 +370,30 @@ def hand_off_line(
     *,
     via: str | None = None,
     failure: str | None = None,
+    paused: bool = False,
 ) -> str:
     """The chat's whole reply once a task is recorded: its number, its title, who has it.
 
     *via* names the agent doing it, when it isn't this one; *failure* is why the request
-    never reached that agent. The routing reason is never part of it.
+    never reached that agent. *paused* says the doing agent's spend limit holds it; the
+    paused line just after the reply names the limit and how to go on. The routing reason
+    is never part of it.
     """
     title = title.rstrip(".")
     if via is None:
+        if paused:
+            return (
+                f"I've recorded {reference}: {title}. It's paused for budget, "
+                "so no work starts yet."
+            )
         return f"I've started on {reference}: {title}. Follow along in the tray."
     if failure is not None:
         return f"I couldn't hand {reference} ({title}) to {via}: {failure}. It's marked Stuck."
+    if paused:
+        return (
+            f"I've handed {reference} ({title}) to {via}, but it's paused for budget, "
+            "so no work starts yet."
+        )
     return f"I've handed {reference} ({title}) to {via}. I'll pass on what it says here."
 
 
@@ -631,6 +644,16 @@ class OmniTaskTools:
                 )
                 if flagged.get("isError"):
                     _logger.warning("Couldn't flag hand-off ticket %s Stuck", ticket["id"])
+        if receipt.get("delivered", True) and isinstance(receipt["id"], str):
+            # Said at once, rather than "started" until the failure watch notices the limit.
+            doer = project if handed is None else handed["id"]
+            if await self._paused_at_kickoff(project, receipt["id"], doer):
+                receipt["reply"] = hand_off_line(
+                    reference,
+                    recorded_title,
+                    via=handed["name"] if handed else None,
+                    paused=True,
+                )
         # The first task a person records tells them the agent's Managers can see it.
         notice = await to_thread_joined(
             record_first_task_notice, self._factory, conversation, receipt["id"]
@@ -638,6 +661,41 @@ class OmniTaskTools:
         if notice is not None:
             receipt["notice"] = notice
         return {"result": {"output": json.dumps(receipt)}, "isError": False}
+
+    async def _paused_at_kickoff(
+        self, project: Project, ticket_id: str, doer: Project | str
+    ) -> bool:
+        """Whether *doer*'s spend limit already holds the task just recorded on *project*.
+
+        When it does, the chat that recorded it gets the paused line now. The failure watch
+        writes that same line under the same id later, so the chat sees it once.
+        """
+        from omnigent.omni_agents.task_outcomes import post_paused
+
+        try:
+            agent = (
+                doer
+                if not isinstance(doer, str)
+                else await to_thread_joined(self._factory.project, doer, refresh_gate=False)
+            )
+            if agent is None:
+                return False
+            budget = await to_thread_joined(
+                omni_budget.read_budget, self._factory, agent, fresh=True
+            )
+            if budget is None or not budget.at_limit:
+                return False
+            stored = await to_thread_joined(
+                self._factory.tickets.get_ticket, project.id, ticket_id
+            )
+            if stored is not None:
+                await to_thread_joined(
+                    post_paused, self._factory, project, stored, agent=agent, budget=budget
+                )
+            return True
+        except Exception:
+            _logger.warning("Couldn't check a new task's agent against its limit", exc_info=True)
+            return False
 
     async def _deliver_hand_off(
         self,
