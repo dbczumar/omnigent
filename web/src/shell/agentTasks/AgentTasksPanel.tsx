@@ -40,6 +40,7 @@ import { TaskDetail } from "./TaskDetail";
 import { useBoardAgent } from "./useBoardAgent";
 import { listedTaskState, type TaskState } from "./taskState";
 import { retryTransientErrors } from "@/lib/queryRetry";
+import { currentBriefWording } from "./taskBriefWording";
 
 const DAY_SECONDS = 24 * 3600;
 
@@ -459,7 +460,9 @@ function TaskItem({
       </div>
       {task.latest_update && (
         <div className="truncate text-xs text-muted-foreground">
-          {questionForViewer(task.latest_update, viewerId, { address: task.ask != null })}
+          {questionForViewer(currentBriefWording(task.latest_update), viewerId, {
+            address: task.ask != null,
+          })}
         </div>
       )}
       <div className="mt-1 flex items-center gap-2 text-xs">
