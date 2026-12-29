@@ -549,6 +549,9 @@ def create_omni_agents_router(
             announce_projects_changed(agent.project.user_id)
         return agent.to_response()
 
+    # Agents a purge is deleting, which neither restore nor a second purge may touch.
+    purging: set[str] = set()
+
     @router.post("/omni-agents/{agent_id}/purge")
     async def purge_omni_agent(request: Request, agent_id: str) -> dict[str, Any]:
         """Delete the agent for good, with everything archiving it covers; no undo.
@@ -558,8 +561,8 @@ def create_omni_agents_router(
         """
         user_id = require_user(request, auth_provider)
         deleting = deletion(request)
-        delete_session = getattr(request.app.state, "session_delete", None)
-        if delete_session is None:
+        remove_session = getattr(request.app.state, "session_delete", None)
+        if remove_session is None:
             raise OmnigentError(
                 "Deleting agents isn't available on this server", code=ErrorCode.INVALID_INPUT
             )
@@ -567,34 +570,46 @@ def create_omni_agents_router(
         def archive() -> list[OmniAgent]:
             agent = managed_agent(request, user_id, agent_id, include_deleted=True)
             if agent.project.user_id != user_id:
-                raise OmnigentError(
-                    "Only its owner can delete an agent", code=ErrorCode.FORBIDDEN
-                )
+                raise OmnigentError("Only its owner can delete an agent", code=ErrorCode.FORBIDDEN)
             if agent.deleted is None:
                 agent = deleting.delete(user_id, agent, now=int(time.time()))
             return deleting.purge_targets(agent)
 
-        targets = await asyncio.to_thread(archive)
-        await stop_archived_sessions(request, deleting.archived_session_ids)
-        for target in targets:
-            for session_id in await asyncio.to_thread(deleting.all_session_ids, target):
-                try:
-                    await delete_session(request, session_id)
-                except OmnigentError as exc:
-                    if exc.code != ErrorCode.NOT_FOUND:
-                        raise
-                    # Gone with its parent session, or someone else's thread with a shared
-                    # agent: archiving stopped its runner, so only the record is left.
-                    await conversation_store.delete_conversation(session_id)
-            await asyncio.to_thread(deleting.delete_automations, target)
-            await asyncio.to_thread(deleting.delete_tickets, target)
-            await delete_project_and_factory_data(request, service.projects, target.id, user_id)
+        if agent_id in purging:
+            raise OmnigentError("This agent is already being deleted", code=ErrorCode.CONFLICT)
+        purging.add(agent_id)
+        try:
+            targets = await asyncio.to_thread(archive)
+            await stop_archived_sessions(request, deleting.archived_session_ids)
+            for target in targets:
+                for session_id in await asyncio.to_thread(deleting.all_session_ids, target):
+                    conv = await asyncio.to_thread(conversation_store.get_conversation, session_id)
+                    if conv is None:
+                        continue
+                    # Other people's sessions in the agent's project go too, so this
+                    # skips each session's own owner check; the agent's is above.
+                    try:
+                        await remove_session(request, conv, user_id=user_id)
+                    except OmnigentError as exc:
+                        # Gone with its parent session's subtree.
+                        if exc.code != ErrorCode.NOT_FOUND:
+                            raise
+                await asyncio.to_thread(deleting.delete_automations, target)
+                await asyncio.to_thread(deleting.delete_tickets, target)
+                await delete_project_and_factory_data(
+                    request, service.projects, target.id, user_id
+                )
+        finally:
+            purging.discard(agent_id)
         return {"id": agent_id, "object": "omni_agent.deleted", "deleted": True}
 
     @router.post("/omni-agents/{agent_id}/restore")
     async def restore_omni_agent(request: Request, agent_id: str) -> dict[str, Any]:
         """Bring back a deleted agent with its sessions, automations and board."""
         user_id = require_user(request, auth_provider)
+
+        if agent_id in purging:
+            raise OmnigentError("This agent is being deleted", code=ErrorCode.CONFLICT)
 
         def restore() -> OmniAgent:
             agent = managed_agent(request, user_id, agent_id, include_deleted=True)

@@ -268,6 +268,13 @@ export function AgentsSection({ onNavigate }: { onNavigate?: () => void } = {}) 
           agent={deleting}
           open
           onOpenChange={(next) => !next && setDeleting(null)}
+          onDeleted={() => {
+            // Its page, or a private agent's it made, is gone with it.
+            const active = agents.find((agent) => agent.id === activeAgentId);
+            if (active && (active.id === deleting.id || active.created_by === deleting.id)) {
+              navigate("/");
+            }
+          }}
         />
       )}
     </section>

@@ -106,6 +106,7 @@ import {
   ARCHIVED_RETENTION_OPTIONS,
   ARCHIVED_AGENTS_ENTRY,
   ARCHIVED_SESSIONS_ENTRY,
+  ARCHIVED_VIEW_ENTRY,
 } from "@/pages/settings/search/catalog/archived";
 import {
   SETTINGS_NO_TOOLTIP,
@@ -3769,33 +3770,40 @@ function useLocationCheckpoint(): () => () => boolean {
 function ArchivedPage() {
   const [params, setParams] = useSearchParams();
   const tab = params.get("tab") === "agents" ? "agents" : "sessions";
-  const tabs = (ownerProps: ReturnType<typeof settingsControlProps>) => (
-    <Tabs
-      value={tab}
-      onValueChange={(value) =>
-        setParams(value === "agents" ? { tab: "agents" } : {}, { replace: true })
-      }
-      className="mb-4"
-    >
-      <TabsList {...ownerProps}>
-        <TabsTrigger value="sessions" data-testid="archived-tab-sessions">
-          Sessions
-        </TabsTrigger>
-        <TabsTrigger value="agents" data-testid="archived-tab-agents">
-          Agents
-        </TabsTrigger>
-      </TabsList>
-    </Tabs>
-  );
-  if (tab === "sessions")
-    return <ArchivedSection tabs={tabs(settingsControlProps(ARCHIVED_SESSIONS_ENTRY, "view"))} />;
-  return (
-    <SettingsItem entry={ARCHIVED_AGENTS_ENTRY}>
-      <Section title={ARCHIVED_AGENTS_ENTRY.label} description={ARCHIVED_AGENTS_ENTRY.description}>
-        {tabs(settingsControlProps(ARCHIVED_AGENTS_ENTRY, "view"))}
-        <ArchivedAgentsList />
-      </Section>
+  const tabs = (
+    <SettingsItem entry={ARCHIVED_VIEW_ENTRY}>
+      <span id={settingsLabelId(ARCHIVED_VIEW_ENTRY)} className="sr-only">
+        {ARCHIVED_VIEW_ENTRY.label}
+      </span>
+      <span id={settingsDescriptionId(ARCHIVED_VIEW_ENTRY)} className="sr-only">
+        {ARCHIVED_VIEW_ENTRY.description}
+      </span>
+      <Tabs
+        value={tab}
+        onValueChange={(value) =>
+          setParams(value === "agents" ? { tab: "agents" } : {}, { replace: true })
+        }
+        className="mb-4"
+      >
+        <TabsList {...settingsControlProps(ARCHIVED_VIEW_ENTRY)}>
+          <TabsTrigger value="sessions" data-testid="archived-tab-sessions">
+            Sessions
+          </TabsTrigger>
+          <TabsTrigger value="agents" data-testid="archived-tab-agents">
+            Agents
+          </TabsTrigger>
+        </TabsList>
+      </Tabs>
     </SettingsItem>
+  );
+  if (tab === "sessions") return <ArchivedSection tabs={tabs} />;
+  return (
+    <Section title={ARCHIVED_AGENTS_ENTRY.label} description={ARCHIVED_AGENTS_ENTRY.description}>
+      {tabs}
+      <SettingsItem entry={ARCHIVED_AGENTS_ENTRY}>
+        <ArchivedAgentsList />
+      </SettingsItem>
+    </Section>
   );
 }
 

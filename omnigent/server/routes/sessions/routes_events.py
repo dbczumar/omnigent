@@ -1460,8 +1460,9 @@ def register_events_routes(
         claude-sdk ``/clear`` unsupported.
     :param register_role_session_stop: Receives the ordinary owner Stop lifecycle
         for in-process Factory role replacement.
-    :param register_session_delete: Receives the owner delete, called as
-        ``delete(request, session_id)``, for deleting an agent's sessions with it.
+    :param register_session_delete: Receives the session teardown, without its access
+        check, called as ``remove(request, conversation, user_id=...)``, for deleting an
+        agent's sessions with it once the agent's owner is checked.
     """
 
     event_router = APIRouter(route_class=_SessionEventBodyLimitRoute)
@@ -6121,6 +6122,28 @@ def register_events_routes(
             await asyncio.to_thread(
                 request.app.state.agent_session_scope.require_subtree, request, session_id
             )
+        return await remove_session(
+            request,
+            conv,
+            user_id=user_id,
+            delete_branch=delete_branch,
+            capture_logs=capture_logs,
+        )
+
+    async def remove_session(
+        request: Request,
+        conv: Conversation,
+        *,
+        user_id: str | None,
+        delete_branch: bool = False,
+        capture_logs: bool = False,
+    ) -> ConversationDeleted:
+        """Tear down a session the caller already may delete, as ``delete_session`` does.
+
+        :param conv: The session, already read.
+        :param user_id: Who's deleting it, for telemetry.
+        """
+        session_id = conv.id
         # Capture relay IDs before subtree deletion removes parent links.
         descendant_ids = await _best_effort_stop(session_id, conversation_store, runner_router)
         # Runner-side resource cleanup is best-effort: if the bound
@@ -6267,7 +6290,7 @@ def register_events_routes(
         return ConversationDeleted(id=session_id)
 
     if register_session_delete is not None:
-        register_session_delete(delete_session)
+        register_session_delete(remove_session)
 
 
 #: The failure source a claude-native forwarder reports for a turn whose model

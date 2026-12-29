@@ -411,9 +411,11 @@ async def test_purge_deletes_the_agent_and_what_archiving_covers_for_good(
     child = await _agent(client, "Hotfixes", created_by=agent["id"])
     session_id = _session(db_uri, agent["id"])
     SqlAlchemyPermissionStore(db_uri).grant(ALICE, session_id, LEVEL_OWNER)
-    # Another person's thread with the agent, which the owner can't delete as a session.
+    # Another person's thread with the agent, which the owner can't delete as a session,
+    # even with an edit grant on it.
     bobs_session = _session(db_uri, agent["id"])
     SqlAlchemyPermissionStore(db_uri).grant(BOB, bobs_session, LEVEL_OWNER)
+    SqlAlchemyPermissionStore(db_uri).grant(ALICE, bobs_session, LEVEL_EDIT)
     child_session = _session(db_uri, child["id"])
     task_id = await _automation(client, db_uri, agent["id"])
     ticket = await client.post(

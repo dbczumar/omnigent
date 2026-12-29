@@ -321,6 +321,25 @@ it("deletes for good only after confirming, with no Undo", async () => {
   expect(screen.queryByRole("button", { name: "Undo" })).toBeNull();
 });
 
+it("leaves the page of an agent deleted for good", async () => {
+  const authoring = agent("authoring");
+  api.listOmniAgents.mockResolvedValueOnce([omni, authoring]).mockResolvedValue([omni]);
+  api.purgeOmniAgent.mockResolvedValue(undefined);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(
+    <QueryClientProvider client={client}>
+      <MemoryRouter initialEntries={["/?project=Authoring"]}>
+        <AgentsSection />
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+
+  await openMenu("authoring");
+  fireEvent.click(await screen.findByTestId("sidebar-agent-authoring-delete"));
+  fireEvent.click(await screen.findByTestId("delete-agent-confirm"));
+  await waitFor(() => expect(navigate).toHaveBeenCalledWith("/"));
+});
+
 it("shows the delete error and keeps the dialog open", async () => {
   api.listOmniAgents.mockResolvedValue([omni, agent("authoring")]);
   api.purgeOmniAgent.mockRejectedValue(new Error("Only its owner can delete an agent"));
