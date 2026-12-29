@@ -391,7 +391,11 @@ import {
   type NativeModelPickerKind,
 } from "@/lib/composerCapabilities";
 
-import { isClaudeNativeSession } from "@/lib/claudePermissionMode";
+import {
+  CLAUDE_AUTO_UNAVAILABLE_NOTICE,
+  claudeAutoUnavailable,
+  isClaudeNativeSession,
+} from "@/lib/claudePermissionMode";
 import { isCodexNativeSession } from "@/lib/codexPlanMode";
 import {
   isPermissionModeCycleKey,
@@ -3139,6 +3143,8 @@ function ComposerImpl(
     label: permissionLabel,
     value: selectedPermissionMode,
   } = permissionChip(permissionKind, claudePermissionMode, codexApprovalMode);
+  const autoUnavailable =
+    showClaudePermissionMode && claudeAutoUnavailable(composerSession, claudePermissionMode);
   const permissionControlInteractive =
     (showClaudePermissionMode || showCodexApprovalMode) &&
     !isReadOnly &&
@@ -5559,6 +5565,7 @@ function ComposerImpl(
           hasMentions ||
           attachmentError !== null ||
           commandError !== null ||
+          autoUnavailable ||
           Boolean(btwSidechat)
         }
         keyboard={{ submitWithModEnter, preventsKeyboardSubmit }}
@@ -5816,6 +5823,11 @@ function ComposerImpl(
                   Escape, so page-wide Escape shortcuts leave it the key. */}
               {commandError !== null && (
                 <ComposerFeedbackRow data-escape-owner="">{commandError}</ComposerFeedbackRow>
+              )}
+              {autoUnavailable && (
+                <ComposerFeedbackRow data-testid="composer-auto-unavailable">
+                  {CLAUDE_AUTO_UNAVAILABLE_NOTICE}
+                </ComposerFeedbackRow>
               )}
             </>
           ),

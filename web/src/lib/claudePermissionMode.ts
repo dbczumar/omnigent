@@ -104,3 +104,23 @@ export function claudePermissionModeFromSession(
   if (flagIndex >= 0 && flagIndex + 1 < args.length) return args[flagIndex + 1];
   return null;
 }
+
+/** Shown while Claude Code runs a chat that asked for Auto in Manual. */
+export const CLAUDE_AUTO_UNAVAILABLE_NOTICE =
+  "Auto isn't available on this model, so this chat asks before edits and commands. " +
+  "Pick Sonnet or Opus to run in Auto.";
+
+/**
+ * Whether Claude Code refused the Auto a chat launched with, as it does on a model
+ * without Auto. The stored launch mode stays Auto, so a relaunch on another model
+ * asks for it again.
+ */
+export function claudeAutoUnavailable(
+  session: { terminalLaunchArgs?: string[] | null } | null | undefined,
+  runningMode: string,
+): boolean {
+  if (runningMode !== CLAUDE_NATIVE_DEFAULT_PERMISSION_MODE) return false;
+  return (
+    claudePermissionModeFromSession({ terminalLaunchArgs: session?.terminalLaunchArgs }) === "auto"
+  );
+}

@@ -3542,6 +3542,16 @@ async def _persist_external_permission_mode_change(
         mode,
         add_if_missing=not initial_observation,
     )
+    # Claude Code starts a launch that asked for auto in default when auto is unavailable,
+    # e.g. on a model without it. Nobody chose that, and a relaunch on a model that has
+    # auto should get it back, so a startup report keeps the stored auto.
+    if (
+        body.data.get("initial_observation") is True
+        and mode == "default"
+        and not role_requires_approval(conv.labels)
+        and _claude_native_args_pin_mode(conv.terminal_launch_args) == "auto"
+    ):
+        merged_args = conv.terminal_launch_args
     identity_role = (
         PROJECT_IDENTITY_LABEL_KEY in conv.labels and conv.parent_conversation_id is None
     )
