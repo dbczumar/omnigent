@@ -32,7 +32,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { RadioGroupSegment, RadioGroupSegmented } from "@/components/ui/radio-group";
 import { Textarea } from "@/components/ui/textarea";
-import { useNavigate, useParams } from "@/lib/routing";
+import { useLocation, useNavigate, useParams, useRebasePath } from "@/lib/routing";
 import { useOmniAgentThreadId } from "@/hooks/useIsOmniAgentThread";
 import { cn } from "@/lib/utils";
 import {
@@ -115,7 +115,18 @@ export function AgentsSection() {
     staleTime: 30_000,
   });
   const { conversationId: activeConversationId } = useParams<{ conversationId: string }>();
-  const activeAgentId = useOmniAgentThreadId(activeConversationId ?? null);
+  const threadAgentId = useOmniAgentThreadId(activeConversationId ?? null);
+  // Before its thread exists an agent's page is the new chat in its project (see
+  // agentDestination), and that is its page too.
+  const location = useLocation();
+  const home = useRebasePath()("/");
+  const landingProject =
+    !activeConversationId && (location.pathname === home || `${location.pathname}/` === home)
+      ? new URLSearchParams(location.search).get("project")
+      : null;
+  const activeAgentId =
+    threadAgentId ??
+    (landingProject ? (agents.find((agent) => agent.name === landingProject)?.id ?? null) : null);
 
   const open = async (agent: OmniAgent) => {
     let conversationId: string | null = null;

@@ -14,17 +14,12 @@ import {
   commentOnTicket,
   factoryKeys,
   getFactorySettings,
-  type FactoryStage,
   getTicket,
   type ProjectIdentity,
   type Ticket,
 } from "@/lib/factoryApi";
 import { factoryIdentitiesOptions } from "@/lib/factoryIdentityQueries";
-import {
-  getTaskMilestones,
-  type TaskMilestones as TaskMilestonesData,
-  taskMilestoneKeys,
-} from "@/lib/globalTasksApi";
+import { getTaskMilestones, taskMilestoneKeys } from "@/lib/globalTasksApi";
 import { factoryTicketPath } from "@/lib/factoryTicketReferences";
 import { FactoryAvatar } from "@/projectHome/FactoryAvatar";
 import { FactoryTicketActivity } from "@/projectHome/FactoryTicketActivity";
@@ -41,34 +36,12 @@ import {
 
 import { formatTargetDate } from "./taskDates";
 import { TaskMilestones } from "./TaskMilestones";
+import { taskState } from "./taskState";
 
 export { formatTargetDate };
+export { type TaskState, taskState } from "./taskState";
 
 const COMMENT_MAX_CHARS = 2000;
-
-/** What a requester sees a task as: never a board stage, which is the agents' own workflow. */
-export type TaskState = "In progress" | "Done" | "Canceled" | "Waiting on you" | "Stuck";
-
-/**
- * A task's state. A task with milestones also reads from them: a question on one that's
- * the viewer's to answer is waiting on them, and a stalled one makes it stuck.
- */
-export function taskState(
-  ticket: Pick<Ticket, "ask" | "completed_at">,
-  stage: FactoryStage | undefined,
-  viewerId: string | null,
-  milestones?: TaskMilestonesData,
-): TaskState {
-  if (viewerId !== null && ticket.ask != null && (ticket.ask.responders ?? []).includes(viewerId))
-    return "Waiting on you";
-  if (stage?.outcome === "cancelled") return "Canceled";
-  if (stage?.is_complete || stage?.outcome === "done") return "Done";
-  // Before the board's stages load, a recorded finish still reads as Done.
-  if (!stage && ticket.completed_at) return "Done";
-  if (milestones?.data.some((milestone) => milestone.needs_you)) return "Waiting on you";
-  if (milestones?.progress?.state === "stuck") return "Stuck";
-  return "In progress";
-}
 
 /** The role a ticket's assignee label names, or its raw value when no role matches. */
 function assigneeName(ticket: Ticket, roles: readonly ProjectIdentity[]) {

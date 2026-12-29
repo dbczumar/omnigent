@@ -10,7 +10,11 @@ import { PROJECT_KANBAN_BOARD_STORAGE_KEY } from "@/lib/projectKanbanPreferences
 vi.mock("@/hooks/useScopeCache", () => import("@/test/mockScopeCache"));
 vi.mock("@/hooks/useConversations", async () => {
   const { conversationHooksMock } = await import("@/test/sidebarMockHelpers");
-  return { ...conversationHooksMock(), useProjects: () => ({ data: [] }) };
+  return {
+    ...conversationHooksMock(),
+    // The Projects section, and its New project button, show once there is a project.
+    useProjects: () => ({ data: [{ id: "p_sprint", name: "Sprint 42" }] }),
+  };
 });
 vi.mock("@/components/PermissionsModal", () => ({ PermissionsModal: () => null }));
 // The dialog's own flow has its tests; this stands in for a finished creation.

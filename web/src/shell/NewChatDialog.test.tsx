@@ -16527,6 +16527,7 @@ describe("NewChatLandingScreen agent landing", () => {
     const cards = screen.getAllByTestId("agent-starter");
     expect(cards).toHaveLength(4);
     expect(cards[0]).toHaveTextContent("Find work for me");
+    expect(screen.queryByTestId("new-chat-landing-permission-chip")).toBeNull();
 
     await waitFor(() => expect(cards[0]).toBeEnabled());
     fireEvent.click(cards[0]);
@@ -16536,6 +16537,29 @@ describe("NewChatLandingScreen agent landing", () => {
     expect(JSON.stringify(setPendingInitialPromptMock.mock.calls[0]![1])).toContain(
       "Set this up as an automation, then run it once now.",
     );
+  });
+
+  it("shows the agent's Tasks beside the greeting before its thread exists", async () => {
+    const landingFetch = authenticatedFetchMock.getMockImplementation();
+    authenticatedFetchMock.mockImplementation(((input: RequestInfo | URL, init?: RequestInit) =>
+      String(input).startsWith("/v1/factory/tasks?")
+        ? Promise.resolve(
+            new Response(JSON.stringify({ data: [], projects: [], truncated: false }), {
+              status: 200,
+            }),
+          )
+        : landingFetch!(input, init)) as typeof authenticatedFetch);
+    renderLanding({}, "/?project=Omni");
+    const tasks = await screen.findByTestId("agent-landing-tasks");
+    // The panel is lazy-loaded, and a cold worker can take past the default second to import it.
+    expect(
+      await within(tasks).findByTestId("agent-tasks-empty", {}, { timeout: 10_000 }),
+    ).toHaveTextContent("Ask Omni for something and it shows up here.");
+    expect(
+      authenticatedFetchMock.mock.calls.some(([path]) =>
+        String(path).startsWith("/v1/factory/tasks?show=all&done_days=7&project=omni_proj"),
+      ),
+    ).toBe(true);
   });
 
   it("shows the connect steps instead when no host is online", async () => {
@@ -16555,6 +16579,7 @@ describe("NewChatLandingScreen agent landing", () => {
     renderLanding({}, "/?project=Alpha");
     await screen.findByTestId("new-chat-landing-submit");
     expect(screen.queryByTestId("agent-landing")).toBeNull();
+    expect(screen.queryByTestId("agent-landing-tasks")).toBeNull();
   });
 
   it("starts a chat on an agent shared with the viewer in its owner's project", async () => {

@@ -50,6 +50,31 @@
   min-height: 0;
 }
 
+/* The featured starter spans the row, outlined, with a soft wash of the brand pink. */
+.agent-starter-featured {
+  min-height: 0;
+  border-color: var(--home-card-border);
+  background:
+    radial-gradient(
+      ellipse at 50% 120%,
+      color-mix(in srgb, var(--brand-accent) 10%, transparent),
+      color-mix(in srgb, var(--brand-accent) 4%, transparent) 45%,
+      transparent 80%
+    ),
+    var(--background);
+}
+
+.agent-starter-featured:hover:not(:disabled) {
+  background:
+    radial-gradient(
+      ellipse at 50% 120%,
+      color-mix(in srgb, var(--brand-accent) 14%, transparent),
+      color-mix(in srgb, var(--brand-accent) 6%, transparent) 45%,
+      transparent 80%
+    ),
+    var(--background);
+}
+
 .agent-starter-icon {
   margin-bottom: 10px;
   color: var(--muted-foreground);

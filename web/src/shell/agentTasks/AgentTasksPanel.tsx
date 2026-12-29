@@ -1,4 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
+import { ListChecksIcon } from "lucide-react";
 import { useMemo } from "react";
 
 import { UrgentMark } from "@/components/TicketPriority";
@@ -14,6 +15,8 @@ import {
   type PaidByAgent,
   paidByLine,
   getOmniAgentSpend,
+  listOmniAgents,
+  OMNI_AGENTS_QUERY_KEY,
   omniAgentSpendQueryKey,
   spendSummary,
 } from "@/lib/omniAgentsApi";
@@ -29,6 +32,7 @@ import {
   useTaskDetailShown,
 } from "@/store/taskFocus";
 import { TaskDetail } from "./TaskDetail";
+import { type TaskState, taskState } from "./taskState";
 
 const DAY_SECONDS = 24 * 3600;
 
@@ -58,6 +62,18 @@ export function useAgentSpend(agentId: string | null) {
     retry: false,
     refetchInterval: AGENT_TASKS_REFETCH_MS,
   });
+}
+
+/** The agent's name, from the agents list the nav already loads; null until it arrives. */
+function useAgentName(projectId: string): string | null {
+  const { data } = useQuery({
+    queryKey: OMNI_AGENTS_QUERY_KEY,
+    queryFn: ({ signal }) => listOmniAgents(signal),
+    select: (agents) =>
+      agents.find((agent) => agent.project_id === projectId || agent.id === projectId)?.name ??
+      null,
+  });
+  return data ?? null;
 }
 
 /** How many questions on the agent's board are waiting on the viewer, for the tab's count. */
@@ -134,6 +150,7 @@ function AgentTaskList({
   const navigate = useNavigate();
   const { data, error, isLoading } = useAgentTasks(projectId);
   const spend = useAgentSpend(projectId).data;
+  const agentName = useAgentName(projectId);
   const { waiting, open, done } = useMemo(() => splitAgentTasks(data ?? []), [data]);
   // Only the agent's own tasks have a cost here; a task from another agent's board is its own,
   // and a ticket working on a task has its cost counted in that task's.
@@ -196,25 +213,33 @@ function AgentTaskList({
           </div>
         </section>
       )}
-      <section data-testid="agent-tasks-open">
-        <SectionHeading title="Tasks" count={`${open.length} open`} />
-        {open.length === 0 && done.length === 0 && (
-          <p className="py-6 text-center text-sm text-muted-foreground">
-            No tasks yet. Ask in the chat, and bigger jobs show up here.
+      {waiting.length === 0 && open.length === 0 && done.length === 0 ? (
+        <div
+          data-testid="agent-tasks-empty"
+          className="flex flex-col items-center gap-1.5 px-6 pt-48 text-center"
+        >
+          <ListChecksIcon aria-hidden className="mb-1.5 size-6 text-muted-foreground" />
+          <p className="text-ui font-medium">No tasks yet</p>
+          <p className="max-w-64 text-sm text-muted-foreground">
+            Ask {agentName ?? "the agent"} for something and it shows up here.
           </p>
-        )}
-        {open.map((task) => (
-          <TaskItem key={task.id} task={task} cost={costOf(task)} onOpen={openTask} />
-        ))}
-        {done.length > 0 && (
-          <>
-            <SectionHeading title="Done this week" count={String(done.length)} />
-            {done.map((task) => (
-              <TaskItem key={task.id} task={task} cost={costOf(task)} onOpen={openTask} />
-            ))}
-          </>
-        )}
-      </section>
+        </div>
+      ) : (
+        <section data-testid="agent-tasks-open">
+          <SectionHeading title="Tasks" count={`${open.length} open`} />
+          {open.map((task) => (
+            <TaskItem key={task.id} task={task} cost={costOf(task)} onOpen={openTask} />
+          ))}
+          {done.length > 0 && (
+            <>
+              <SectionHeading title="Done this week" count={String(done.length)} />
+              {done.map((task) => (
+                <TaskItem key={task.id} task={task} cost={costOf(task)} onOpen={openTask} />
+              ))}
+            </>
+          )}
+        </section>
+      )}
     </div>
   );
 }
@@ -324,19 +349,28 @@ function TaskItem({
   );
 }
 
+/** The task's state in the requester's words, as its detail shows it; Stuck is a flag beside it. */
 function StateChip({ task }: { task: GlobalTask }) {
-  const [label, tone] = task.needs_you
-    ? ["Waiting on you", "bg-amber-100 text-amber-800 dark:bg-amber-950/40 dark:text-amber-300"]
-    : task.state === "done"
-      ? [task.canceled ? "Canceled" : "Done", "bg-muted text-muted-foreground"]
-      : task.paused === "budget"
-        ? [PAUSED_BUDGET_LABEL, "bg-sky-50 text-sky-800 dark:bg-sky-950/40 dark:text-sky-300"]
-        : task.stuck
-          ? [
-              `Stuck ${stuckDays(task)}d`,
-              "bg-red-50 text-red-700 dark:bg-red-950/40 dark:text-red-300",
-            ]
-          : // A task with milestones reads as in progress, never as one board's stage.
-            [task.progress ? "In progress" : task.stage.name, "bg-muted text-muted-foreground"];
-  return <span className={cn("rounded px-1.5 py-0.5 font-medium", tone)}>{label}</span>;
+  // The board already answered "is the viewer asked?", so only the stage is left to read.
+  const state: TaskState | typeof PAUSED_BUDGET_LABEL = task.needs_you
+    ? "Waiting on you"
+    : task.state !== "done" && task.paused === "budget"
+      ? PAUSED_BUDGET_LABEL
+      : taskState({ ask: null, completed_at: null }, task.stage, null);
+  const tone =
+    state === "Waiting on you"
+      ? "bg-amber-100 text-amber-800 dark:bg-amber-950/40 dark:text-amber-300"
+      : state === PAUSED_BUDGET_LABEL
+        ? "bg-sky-50 text-sky-800 dark:bg-sky-950/40 dark:text-sky-300"
+        : "bg-muted text-muted-foreground";
+  return (
+    <>
+      <span className={cn("rounded px-1.5 py-0.5 font-medium", tone)}>{state}</span>
+      {task.stuck && state === "In progress" && (
+        <span className="rounded bg-red-50 px-1.5 py-0.5 font-medium text-red-700 dark:bg-red-950/40 dark:text-red-300">
+          Stuck {stuckDays(task)}d
+        </span>
+      )}
+    </>
+  );
 }

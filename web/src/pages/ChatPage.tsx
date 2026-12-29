@@ -102,6 +102,7 @@ import {
   useSurfaceFrontmost,
 } from "@/hooks/useNativeServerSwitcher";
 import { isIOSShell, onNativeSidebarDrag, setNativeServerSwitcherHidden } from "@/lib/nativeBridge";
+import { OMNI_AGENT_THREAD_LABEL } from "@/lib/omniAgentsApi";
 import { type Agent, useSessionAgent, useAgents } from "@/hooks/useAgents";
 import { useSessionFileMentions } from "@/hooks/useSessionFileMentions";
 import { useCanStartSideChat } from "@/hooks/usePermissions";
@@ -6426,6 +6427,14 @@ export function shouldShowCodexPlanModeControl(
   return isCodexNativeSession(conv);
 }
 
+// An agent's thread is a chat with the agent, not a coding session, so its composer has
+// no permission or approval mode.
+function isOmniAgentThreadConv(
+  conv: { labels?: Record<string, string | null> | null } | null | undefined,
+): boolean {
+  return Boolean(conv?.labels?.[OMNI_AGENT_THREAD_LABEL]);
+}
+
 /**
  * True when the claude-native permission-mode picker should be visible.
  *
@@ -6439,6 +6448,7 @@ export function shouldShowCodexPlanModeControl(
 export function shouldShowPermissionModeControl(
   conv: { labels?: Record<string, string | null> | null } | null | undefined,
 ): boolean {
+  if (isOmniAgentThreadConv(conv)) return false;
   // Devin cycles its own rungs with Shift+Tab, which the runner drives, so it
   // gets the same control — with its own vocabulary (see `permissionOptions`).
   return isClaudeNativeSession(conv) || modelPickerKindForConv(conv) === "devin";
@@ -6457,7 +6467,7 @@ export function shouldShowPermissionModeControl(
 export function shouldShowCodexApprovalModeControl(
   conv: { labels?: Record<string, string | null> | null } | null | undefined,
 ): boolean {
-  return isCodexNativeSession(conv);
+  return !isOmniAgentThreadConv(conv) && isCodexNativeSession(conv);
 }
 
 /**
