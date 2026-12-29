@@ -4771,43 +4771,43 @@ function ConversationList({
     ),
     [onEnterSelectionMode],
   );
-  // A unified selection puts "Select sessions" on the Projects header instead.
-  const sessionsHeaderActions = useMemo(
+  // Sessions' "+" always shows, like Agents' (not only on hover).
+  const sessionsNewSession = useMemo(
     () =>
       !selectionMode ? (
-        <div className="flex items-center gap-0.5">
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <Button
-                asChild
-                variant="ghost"
-                size="icon-xs"
-                aria-label="New session"
-                data-testid="sessions-new-session"
-                className="text-muted-foreground mobile-touch-target"
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <Button
+              asChild
+              variant="ghost"
+              size="icon-xs"
+              aria-label="New session"
+              data-testid="sessions-new-session"
+              className="text-muted-foreground mobile-touch-target"
+            >
+              <Link
+                to="/"
+                componentId="sidebar.sessions_new_chat"
+                onClick={(event) => {
+                  event.stopPropagation();
+                  onShowMine();
+                  onRowClick(event);
+                }}
               >
-                <Link
-                  to="/"
-                  componentId="sidebar.sessions_new_chat"
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    onShowMine();
-                    onRowClick(event);
-                  }}
-                >
-                  <MessageCirclePlusIcon className="size-3.5" />
-                </Link>
-              </Button>
-            </TooltipTrigger>
-            <TooltipContent side="bottom" shortcut={newSessionShortcutKeys()}>
-              New session
-            </TooltipContent>
-          </Tooltip>
-          {selectEntry.sessionsHeaderButton && selectSessionsButton}
-        </div>
+                <PlusIcon className="size-3.5" />
+              </Link>
+            </Button>
+          </TooltipTrigger>
+          <TooltipContent side="bottom" shortcut={newSessionShortcutKeys()}>
+            New session
+          </TooltipContent>
+        </Tooltip>
       ) : undefined,
-    [selectionMode, onShowMine, onRowClick, selectEntry.sessionsHeaderButton, selectSessionsButton],
+    [selectionMode, onShowMine, onRowClick],
   );
+  // A unified selection puts "Select sessions" on the Projects header instead.
+  const sessionsHeaderActions =
+    !selectionMode && selectEntry.sessionsHeaderButton ? selectSessionsButton : undefined;
   const sessionsFilterMenu = (
     <SessionFilterMenu
       owners={viewChoices.display}
@@ -4817,6 +4817,13 @@ function ConversationList({
       onViewChange={updateView}
     />
   );
+  const sessionsPersistentActions = (withFilter: boolean) =>
+    sessionsNewSession || withFilter ? (
+      <>
+        {sessionsNewSession}
+        {withFilter && sessionsFilterMenu}
+      </>
+    ) : undefined;
 
   // Archived sessions are surfaced on the Settings page, not here, so they
   // don't count toward the sidebar's empty-state threshold. Each project
@@ -5227,8 +5234,8 @@ function ConversationList({
                       afterHeader={sharedListOnly ? sessionsBulkBar : undefined}
                       headerAction={sharedListOnly ? sessionsHeaderActions : undefined}
                       persistentHeaderAction={
-                        sharedListOnly && !(groupingUi && !grouped && hasProjects)
-                          ? sessionsFilterMenu
+                        sharedListOnly
+                          ? sessionsPersistentActions(!(groupingUi && !grouped && hasProjects))
                           : undefined
                       }
                       headerStatus={sharedListOnly ? importStatus : undefined}
@@ -5277,7 +5284,9 @@ function ConversationList({
                               afterHeader={index === 0 ? sessionsBulkBar : undefined}
                               headerAction={index === 0 ? sessionsHeaderActions : undefined}
                               headerStatus={index === 0 ? importStatus : undefined}
-                              persistentHeaderAction={index === 0 ? sessionsFilterMenu : undefined}
+                              persistentHeaderAction={
+                                index === 0 ? sessionsPersistentActions(true) : undefined
+                              }
                               reorderGroup={reorderable ? group.title : undefined}
                               {...sessionRowProps}
                             />
@@ -5295,9 +5304,9 @@ function ConversationList({
                           afterHeader={sessionsBulkBar}
                           headerAction={sessionsHeaderActions}
                           headerStatus={importStatus}
-                          persistentHeaderAction={
-                            groupingUi && !grouped && hasProjects ? undefined : sessionsFilterMenu
-                          }
+                          persistentHeaderAction={sessionsPersistentActions(
+                            !(groupingUi && !grouped && hasProjects),
+                          )}
                           reorderGroup={reorderable ? "Sessions" : undefined}
                           {...sessionRowProps}
                         />

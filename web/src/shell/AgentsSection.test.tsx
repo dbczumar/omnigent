@@ -1,10 +1,10 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { MemoryRouter, Route, Routes, useNavigate as useRouterNavigate } from "react-router-dom";
 import { toast } from "sonner";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type * as RoutingModule from "@/lib/routing";
-import type { OmniAgent } from "@/lib/omniAgentsApi";
+import { OMNI_AGENTS_QUERY_KEY, type OmniAgent } from "@/lib/omniAgentsApi";
 import { Toaster } from "@/components/ui/sonner";
 import { AgentsSection, nestAgents } from "./AgentsSection";
 
@@ -191,6 +191,59 @@ it("highlights an agent on its page before its thread exists", async () => {
   const row = await screen.findByTestId("sidebar-agent-omni");
   await waitFor(() => expect(row.getAttribute("aria-current")).toBe("page"));
   expect(screen.getByTestId("sidebar-agent-authoring").getAttribute("aria-current")).toBeNull();
+});
+
+it("highlights a just-created agent's row from the moment its page opens", async () => {
+  const deploys = agent("deploys");
+  api.listOmniAgents.mockResolvedValueOnce([omni]).mockResolvedValue([omni, deploys]);
+  api.createOmniAgent.mockResolvedValue(deploys);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  let listedWhenPageOpened: OmniAgent[] | undefined;
+  // Follow the section's navigate in a real router, so the row sees the new URL.
+  function FollowNavigate() {
+    const routerNavigate = useRouterNavigate();
+    navigate.mockImplementation((to: string) => {
+      listedWhenPageOpened = client.getQueryData<OmniAgent[]>(OMNI_AGENTS_QUERY_KEY);
+      routerNavigate(to);
+    });
+    return null;
+  }
+  render(
+    <QueryClientProvider client={client}>
+      <MemoryRouter>
+        <FollowNavigate />
+        <AgentsSection />
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+
+  fireEvent.click(await screen.findByTestId("sidebar-agents-new"));
+  fireEvent.change(await screen.findByLabelText("Name"), { target: { value: "Deploys" } });
+  fireEvent.click(screen.getByRole("button", { name: "Create" }));
+  await waitFor(() => expect(navigate).toHaveBeenCalledWith("/?project=Deploys"));
+  // The list is refetched before the page opens, so the row is there to mark on its first render.
+  expect(listedWhenPageOpened?.map((listed) => listed.id)).toContain("deploys");
+  await waitFor(() =>
+    expect(screen.getByTestId("sidebar-agent-deploys").getAttribute("aria-current")).toBe("page"),
+  );
+  expect(screen.getByTestId("sidebar-agent-omni").getAttribute("aria-current")).toBeNull();
+});
+
+it("highlights a shared agent on its page by id, not a same-named agent of the viewer's", async () => {
+  const mine = agent("desk-mine", { name: "Desk" });
+  const shared = agent("desk-shared", { name: "Desk", owner: "alice@example.com", shared: true });
+  api.listOmniAgents.mockResolvedValue([omni, mine, shared]);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(
+    <QueryClientProvider client={client}>
+      <MemoryRouter initialEntries={["/?project=Desk&agent=desk-shared"]}>
+        <AgentsSection />
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+  const row = await screen.findByTestId("sidebar-agent-desk-shared");
+  await waitFor(() => expect(row.getAttribute("aria-current")).toBe("page"));
+  expect(screen.getByTestId("sidebar-agent-desk-mine").getAttribute("aria-current")).toBeNull();
 });
 
 it("asks for the new agent's owner, which is you until service principals are supported", async () => {
