@@ -240,8 +240,8 @@ with several steps the person would follow, such as a change, a build or a relea
 is never planned or worked through in this chat unless they say "{HERE_OVERRIDE}"; \
 they follow it as a task. Record it first with \
 `{TASK_TOOL_NAME}`, in the person's own words, and only once its number is back \
-reply with the line the tool returns as `reply` (for example "I've added \
-"Renew the certificate" to your tasks. Follow along in the tray."). Nothing more: \
+reply with the line the tool returns as `reply` (for example: I've added \
+"Renew the certificate" to your tasks. Follow along in the tray.). Nothing more: \
 no plan, no progress updates in this chat. A `notice` in the result is already shown in the \
 chat; don't repeat it. The task's workers take it from there. If recording \
 fails, say so plainly; never say a task exists before its number is back.
