@@ -97,6 +97,9 @@ from omnigent.host.launch_audit import request_client_audit_attributes
 from omnigent.inner._subprocess_lifecycle import to_thread_joined
 from omnigent.omni_agents.guidance import OmniGuidanceProvider
 from omnigent.omni_agents.routes import create_omni_activation_router
+from omnigent.omni_agents.skill_delivery import AgentSkillsProvider, push_agent_skill_changes
+from omnigent.omni_agents.skill_routes import create_omni_skill_router
+from omnigent.omni_agents.skill_tools import OmniSkillsInstructionsProvider, OmniSkillTools
 from omnigent.omni_agents.tools import OmniTaskTools
 from omnigent.planes.home_spaces import HomeSpaceReads
 from omnigent.planes.routes import iter_effective_routes
@@ -3812,6 +3815,26 @@ def create_app(
             if app.state.factory is not None
             else None
         )
+        # Every session on an agent's project lists the agent's skills.
+        unregister_omni_skills_instructions = (
+            register_session_instructions_provider(
+                OmniSkillsInstructionsProvider(app.state.factory)
+            )
+            if app.state.factory is not None
+            else None
+        )
+        # Every session on an Omni Agent's project, roles included, gets the agent's skills.
+        unregister_agent_skills = (
+            register_session_instructions_provider(AgentSkillsProvider(app.state.factory))
+            if app.state.factory is not None
+            else None
+        )
+        # Each skill change reaches the agent's running sessions, like a mandate edit.
+        stop_agent_skill_pushes = (
+            push_agent_skill_changes(app, asyncio.get_running_loop())
+            if app.state.factory is not None
+            else None
+        )
         # Gated per project inside the provider; it reads nothing with the flag off.
         unregister_factory_instructions = (
             register_session_instructions_provider(
@@ -3830,6 +3853,11 @@ def create_app(
         )
         unregister_omni_tools = (
             app.state.factory.register_tool_provider(OmniTaskTools(app.state.factory))
+            if app.state.factory is not None
+            else None
+        )
+        unregister_omni_skill_tools = (
+            app.state.factory.register_tool_provider(OmniSkillTools(app.state.factory))
             if app.state.factory is not None
             else None
         )
@@ -3911,10 +3939,18 @@ def create_app(
             unregister_fork_environment_instructions()
             if unregister_factory_tools is not None:
                 unregister_factory_tools()
+            if unregister_omni_skill_tools is not None:
+                unregister_omni_skill_tools()
             if unregister_omni_tools is not None:
                 unregister_omni_tools()
+            if unregister_omni_skills_instructions is not None:
+                unregister_omni_skills_instructions()
             if unregister_omni_guidance is not None:
                 unregister_omni_guidance()
+            if stop_agent_skill_pushes is not None:
+                stop_agent_skill_pushes()
+            if unregister_agent_skills is not None:
+                unregister_agent_skills()
             install_background_title_coordinator(None)
             session_pull_requests.install_refresher(None)
             # Record the events the trigger worker still holds, briefly; then another app
@@ -6476,6 +6512,7 @@ def create_app(
     app.include_router(
         create_omni_activation_router(auth_provider), prefix="/v1", tags=["omni-agents"]
     )
+    app.include_router(create_omni_skill_router(auth_provider), prefix="/v1", tags=["omni-agents"])
     # Beta retention (the purge and the deleted-project sweep) has no caller to scope a
     # flag read to, so it asks this zero-argument gate instead. It defaults to the
     # deployment-wide factory setting; deployments can replace it.
