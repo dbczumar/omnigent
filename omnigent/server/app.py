@@ -95,8 +95,12 @@ from omnigent.harness_plugins import (
 )
 from omnigent.host.launch_audit import request_client_audit_attributes
 from omnigent.inner._subprocess_lifecycle import to_thread_joined
+from omnigent.omni_agents import automations as omni_agent_automations
 from omnigent.omni_agents.guidance import OmniGuidanceProvider
 from omnigent.omni_agents.routes import create_omni_activation_router
+from omnigent.omni_agents.skill_delivery import AgentSkillsProvider, push_agent_skill_changes
+from omnigent.omni_agents.skill_routes import create_omni_skill_router
+from omnigent.omni_agents.skill_tools import OmniSkillsInstructionsProvider, OmniSkillTools
 from omnigent.omni_agents.tools import OmniTaskTools
 from omnigent.planes.home_spaces import HomeSpaceReads
 from omnigent.planes.routes import iter_effective_routes
@@ -291,7 +295,7 @@ from omnigent.util.uuid import nonsecret_uuid4_hex
 
 if TYPE_CHECKING:
     from omnigent.db.utils import SchemaOptions
-    from omnigent.entities import Agent, Conversation
+    from omnigent.entities import Agent, Conversation, ScheduledTask
     from omnigent.inner.native_attachments import FilesystemAttachmentPolicy
     from omnigent.onboarding.acp_auth import AcpAgentEntry
     from omnigent.planes.api import (
@@ -685,6 +689,31 @@ def _resolve_extension_assets(
     except Exception as exc:
         _logger.warning("could not build extension asset index (%s)", exc, exc_info=True)
         return {}, {"registry": str(exc)}
+
+
+def _match_run_requester(
+    store: ScheduledTaskDispatchStore, wake: Callable[[], None]
+) -> omni_agent_automations.MatchRunRequester:
+    """Record a pending run for one item a trigger check found, as Run now does; blocking."""
+
+    def request(task: "ScheduledTask", trigger_key: str) -> None:
+        from omnigent.db.db_models import workspace_scope
+        from omnigent.server.scheduled.schedule import occurrence_host_id
+
+        with workspace_scope(task.workspace_id):
+            current = store.get(task.id)
+            if current is None or current.state != "active":
+                # A paused automation's remaining items don't run, as its polls don't.
+                return
+            store.request_manual_run(
+                current,
+                now=int(time.time()),
+                trigger_key=trigger_key,
+                host_id=occurrence_host_id(current, trigger_key),
+            )
+        wake()
+
+    return request
 
 
 def _server_version() -> str:
@@ -3722,6 +3751,9 @@ def create_app(
                 session_triggers.install_scheduler_wake(
                     scheduled_task_scheduler.wake, groups_events=dispatch_hooks.groups_events
                 )
+                omni_agent_automations.install_match_run_requester(
+                    _match_run_requester(scheduled_task_store, scheduled_task_scheduler.wake)
+                )
             app_inst.state.scheduled_task_scheduler = None
 
             async def start_scheduled_tasks() -> None:
@@ -3812,6 +3844,26 @@ def create_app(
             if app.state.factory is not None
             else None
         )
+        # Every session on an agent's project lists the agent's skills.
+        unregister_omni_skills_instructions = (
+            register_session_instructions_provider(
+                OmniSkillsInstructionsProvider(app.state.factory)
+            )
+            if app.state.factory is not None
+            else None
+        )
+        # Every session on an Omni Agent's project, roles included, gets the agent's skills.
+        unregister_agent_skills = (
+            register_session_instructions_provider(AgentSkillsProvider(app.state.factory))
+            if app.state.factory is not None
+            else None
+        )
+        # Each skill change reaches the agent's running sessions, like a mandate edit.
+        stop_agent_skill_pushes = (
+            push_agent_skill_changes(app, asyncio.get_running_loop())
+            if app.state.factory is not None
+            else None
+        )
         # Gated per project inside the provider; it reads nothing with the flag off.
         unregister_factory_instructions = (
             register_session_instructions_provider(
@@ -3830,6 +3882,11 @@ def create_app(
         )
         unregister_omni_tools = (
             app.state.factory.register_tool_provider(OmniTaskTools(app.state.factory))
+            if app.state.factory is not None
+            else None
+        )
+        unregister_omni_skill_tools = (
+            app.state.factory.register_tool_provider(OmniSkillTools(app.state.factory))
             if app.state.factory is not None
             else None
         )
@@ -3911,10 +3968,18 @@ def create_app(
             unregister_fork_environment_instructions()
             if unregister_factory_tools is not None:
                 unregister_factory_tools()
+            if unregister_omni_skill_tools is not None:
+                unregister_omni_skill_tools()
             if unregister_omni_tools is not None:
                 unregister_omni_tools()
+            if unregister_omni_skills_instructions is not None:
+                unregister_omni_skills_instructions()
             if unregister_omni_guidance is not None:
                 unregister_omni_guidance()
+            if stop_agent_skill_pushes is not None:
+                stop_agent_skill_pushes()
+            if unregister_agent_skills is not None:
+                unregister_agent_skills()
             install_background_title_coordinator(None)
             session_pull_requests.install_refresher(None)
             # Record the events the trigger worker still holds, briefly; then another app
@@ -3923,6 +3988,7 @@ def create_app(
             session_triggers.configure(None)
             await pull_request_refresher.aclose()
             await stop_factory_retention()
+            omni_agent_automations.install_match_run_requester(None)
             if outcome_sweep is not None:
                 outcome_sweep.cancel()
             await runner_session_initializer.shutdown()
@@ -4375,6 +4441,20 @@ def create_app(
     app.state.memory_available = lambda: (
         memory_store is not None and app.state.feature_flags.enabled(Feature.MEMORY)
     )
+    if app.state.factory is not None:
+
+        def personal_memory(person: str) -> MemoryStore | None:
+            # An Omni Agent saves what a person's chat learns to that person's own
+            # memory, unless they turned managed memory off.
+            if not app.state.memory_available():
+                return None
+            if user_settings_store is not None and not (
+                user_settings_store.get_managed_memory_enabled(user_id=person)
+            ):
+                return None
+            return memory_store
+
+        app.state.factory.personal_memory = personal_memory
     app.state.memory_search_available = lambda: (
         app.state.memory_available() and memory_store is not None and memory_store.supports_search
     )
@@ -6476,6 +6556,7 @@ def create_app(
     app.include_router(
         create_omni_activation_router(auth_provider), prefix="/v1", tags=["omni-agents"]
     )
+    app.include_router(create_omni_skill_router(auth_provider), prefix="/v1", tags=["omni-agents"])
     # Beta retention (the purge and the deleted-project sweep) has no caller to scope a
     # flag read to, so it asks this zero-argument gate instead. It defaults to the
     # deployment-wide factory setting; deployments can replace it.

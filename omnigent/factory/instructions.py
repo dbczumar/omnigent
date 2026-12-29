@@ -482,6 +482,7 @@ class FactoryInstructionsProvider:
         connections_on = identity is not None and self._runtime.beta_open(project.id)
         # Sessions with Factory tools also receive guidance when they have no role.
         from omnigent.factory.identities import router_identity
+        from omnigent.omni_agents import agent_block
 
         router_id = (
             router_identity(self._runtime, project)
@@ -505,6 +506,7 @@ class FactoryInstructionsProvider:
                 settings=settings,
                 spaces_on=spaces_on,
                 connections_on=connections_on,
+                agent_board=agent_block(project.config) is not None,
             )
         )
         return "\n\n".join((UNTRUSTED_INPUT_NOTICE, *blocks)), window, False

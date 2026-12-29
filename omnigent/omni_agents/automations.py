@@ -26,7 +26,11 @@ from typing import TYPE_CHECKING, Any
 
 from omnigent.errors import ErrorCode, OmnigentError
 from omnigent.omni_agents import agent_block
-from omnigent.server.scheduled.schedule import trigger_service_name
+from omnigent.server.scheduled.schedule import (
+    is_trigger_automation,
+    original_trigger_key,
+    trigger_service_name,
+)
 
 if TYPE_CHECKING:
     from omnigent.entities import ScheduledTask, ScheduledTaskRun
@@ -45,6 +49,14 @@ TICKET_LABEL_PREFIX = "omni_agent.ticket:"
 # file the task twice.
 RESOLVING_LABEL_PREFIX = "omni_agent.resolving:"
 SOURCE_TICKET_LABEL_KEY = "source"
+# A trigger check that found several items keeps each on its session, one label per item,
+# and records a run, keyed by MATCH_TRIGGER_PREFIX, for the first. Each item's recorded
+# outcome records the next one's run: the runs share the check's session, and one sent
+# while another is still working would share its turn.
+MATCH_LABEL_PREFIX = "omni_agent.match:"
+MATCH_TRIGGER_PREFIX = "manual:omni_agent_match:"
+# Like the per-minute cap on a task's ungrouped event runs.
+MAX_MATCH_RUNS = 10
 
 _LABEL_VALUE_MAX_CHARS = 256
 _TITLE_MAX_CHARS = 160
@@ -62,13 +74,26 @@ _SWEEP_RUNS_PER_TASK = 20
 # brief, which ``run_prompt_text`` appends. A list, so contexts copied from the fire's
 # share the brief filled in after they were copied.
 AGENT_RUN_BRIEF: ContextVar[list[str] | None] = ContextVar("omni_agent_run_brief", default=None)
+# The one item a match run handles, set by its fire.
+AGENT_RUN_MATCH: ContextVar[str | None] = ContextVar("omni_agent_run_match", default=None)
+
+# Records one pending run of a task under a trigger key; installed by the server once its
+# scheduler claims pending runs. Called on a worker thread.
+MatchRunRequester = Callable[["ScheduledTask", str], None]
+_match_run_requester: MatchRunRequester | None = None
+
+
+def install_match_run_requester(requester: MatchRunRequester | None) -> None:
+    """Let a trigger check's items each run on their own; ``None`` turns that off."""
+    global _match_run_requester
+    _match_run_requester = requester
 
 
 def note_agent_run(project: Project | None, task: ScheduledTask) -> None:
     """Have this fire's prompt carry the agent brief when *project* is an agent's."""
     slot = AGENT_RUN_BRIEF.get()
     if slot is not None and not slot and is_agent_project(project):
-        slot.append(agent_run_brief(task))
+        slot.append(agent_run_brief(task, match=AGENT_RUN_MATCH.get()))
 
 
 def current_agent_brief() -> str | None:
@@ -78,6 +103,57 @@ def current_agent_brief() -> str | None:
 
 _OUTCOME_LINE = re.compile(r"^\s*OUTCOME:\s*(?P<text>.+?)\s*$", re.IGNORECASE)
 _TASK_LINE = re.compile(r"^\s*TASK:\s*(?P<text>.+?)\s*$", re.IGNORECASE)
+_MATCH_LINE = re.compile(r"^\s*MATCH:\s*(?P<text>.+?)\s*$", re.IGNORECASE)
+
+
+def match_trigger_key(conversation_id: str, run_id: str, index: int) -> str:
+    """The trigger key of the run that handles item *index* of check run *run_id*."""
+    return f"{MATCH_TRIGGER_PREFIX}{conversation_id}:{run_id}:{index}"
+
+
+def match_label_key(run_id: str, index: int) -> str:
+    return f"{MATCH_LABEL_PREFIX}{run_id}:{index}"
+
+
+@dataclass(frozen=True)
+class MatchSource:
+    """Where a match run's item is kept: the check's session, its run and the item's index."""
+
+    conversation_id: str
+    check_run_id: str
+    index: int
+
+    @property
+    def label_key(self) -> str:
+        return match_label_key(self.check_run_id, self.index)
+
+
+def match_source(trigger_key: str | None) -> MatchSource | None:
+    """Where a match run's item is kept, or ``None`` for any other run.
+
+    A retry's key names the item of the run it retries.
+    """
+    if trigger_key is None:
+        return None
+    key = original_trigger_key(trigger_key)
+    if not key.startswith(MATCH_TRIGGER_PREFIX):
+        return None
+    parts = key[len(MATCH_TRIGGER_PREFIX) :].split(":")
+    if len(parts) != 3 or not all(parts) or not parts[2].isdigit():
+        return None
+    return MatchSource(parts[0], parts[1], int(parts[2]))
+
+
+def parse_matches(text: str | None) -> list[str]:
+    """The distinct items a check's reply lists on ``MATCH:`` lines, in order."""
+    matches: list[str] = []
+    for line in (text or "").splitlines():
+        found = _MATCH_LINE.match(line)
+        if found is not None:
+            item = found.group("text")[:_LABEL_VALUE_MAX_CHARS]
+            if item not in matches:
+                matches.append(item)
+    return matches
 
 
 def is_agent_project(project: Project | None) -> bool:
@@ -155,13 +231,33 @@ def source_label(task: ScheduledTask) -> str:
     return f"via {service} · {task.name}"[:_LABEL_VALUE_MAX_CHARS]
 
 
-def agent_run_brief(task: ScheduledTask) -> str:
-    """How an agent run reports what it did, appended to the automation's prompt."""
+def agent_run_brief(task: ScheduledTask, *, match: str | None = None) -> str:
+    """How an agent run reports what it did, appended to the automation's prompt.
+
+    A trigger check may instead list the items it found, so each runs on its own; the
+    run for one of them, *match*, is told to handle only it.
+    """
+    if match is not None:
+        scope = (
+            "An earlier check of this automation found several items; this run handles "
+            f"only this one:\n  {match}\n"
+            "Don't check for other items, and don't list items with MATCH lines.\n"
+        )
+    elif is_trigger_automation(task):
+        scope = (
+            "If this check finds more than one separate item, don't handle them here: "
+            "list each on its own line,\n"
+            "  MATCH: <the item's id or link and a short summary>\n"
+            "and end there. Each item then runs on its own. Otherwise:\n"
+        )
+    else:
+        scope = ""
     return (
         "<omni-agent-automation>\n"
         f"You are handling this automation ({task.name!r}) as yourself, the agent. "
         "Handle what it found. Do not post into anyone's chat with you.\n"
-        "Finish your final reply with exactly one of these:\n"
+        + scope
+        + "Finish your final reply with exactly one of these:\n"
         "- If it was quick and nothing needs tracking (a question answered, an alert "
         "that resolved itself, a change approved as is), one line:\n"
         "  OUTCOME: <what you did, in one short sentence>\n"
@@ -206,9 +302,10 @@ def parse_outcome(text: str | None) -> AgentOutcome:
 
 
 def has_outcome_line(text: str | None) -> bool:
-    """Whether *text* carries the ``OUTCOME:`` or ``TASK:`` line the brief asks for."""
+    """Whether *text* carries an ``OUTCOME:``, ``TASK:`` or ``MATCH:`` line the brief asks for."""
     return any(
-        _TASK_LINE.match(line) or _OUTCOME_LINE.match(line) for line in (text or "").splitlines()
+        _TASK_LINE.match(line) or _OUTCOME_LINE.match(line) or _MATCH_LINE.match(line)
+        for line in (text or "").splitlines()
     )
 
 
@@ -300,6 +397,23 @@ def resolve_run_outcome(
         if require_reply and reply is None:
             conversation_store.delete_label(conversation_id, resolving_key)
             return False
+        source = match_source(run.trigger_key)
+        matches = parse_matches(reply) if is_trigger_automation(task) and source is None else []
+        requester = _match_run_requester
+        if matches and requester is not None:
+            _start_match_runs(task, run, conversation_store, matches, requester, outcome_key)
+            return True
+        if matches:
+            _logger.warning(
+                "omni agent: run %s listed %d items, but this server can't run them on their own",
+                run.id,
+                len(matches),
+            )
+            conversation_store.set_labels(
+                conversation_id,
+                {outcome_key: f"Found {len(matches)} items; they couldn't run on their own."},
+            )
+            return True
         outcome = parse_outcome(reply)
         labels = {outcome_key: outcome.line}
         if outcome.task_title is not None:
@@ -310,11 +424,63 @@ def resolve_run_outcome(
             else:
                 labels[ticket_key] = _file_task(factory, project, task, outcome, conversation_id)
         conversation_store.set_labels(conversation_id, labels)
+        if source is not None and requester is not None:
+            _request_next_match(task, source, conversation_store, requester)
         return True
     except Exception:
         _logger.exception("omni agent: could not record run %s's outcome", run.id)
         conversation_store.delete_label(conversation_id, resolving_key)
         return False
+
+
+def _start_match_runs(
+    task: ScheduledTask,
+    run: ScheduledTaskRun,
+    conversation_store: ConversationStore,
+    matches: list[str],
+    requester: MatchRunRequester,
+    outcome_key: str,
+) -> None:
+    """Keep each item the check found and record the run that handles the first.
+
+    The labels go first: a restart before the run is recorded drops the items' runs
+    instead of recording them twice.
+    """
+    assert run.conversation_id is not None
+    kept = matches[:MAX_MATCH_RUNS]
+    count = f"{len(matches)} items" if len(matches) > 1 else "1 item"
+    line = f"Found {count}; each runs on its own."
+    if len(matches) > len(kept):
+        line = f"Found {count}; the first {len(kept)} run on their own."
+    labels = {outcome_key: line}
+    labels.update({match_label_key(run.id, index): item for index, item in enumerate(kept)})
+    conversation_store.set_labels(run.conversation_id, labels)
+    _request_match(task, MatchSource(run.conversation_id, run.id, 0), requester)
+
+
+def _request_next_match(
+    task: ScheduledTask,
+    finished: MatchSource,
+    conversation_store: ConversationStore,
+    requester: MatchRunRequester,
+) -> None:
+    """Record the run for the item after *finished*, if the check found one."""
+    following = MatchSource(finished.conversation_id, finished.check_run_id, finished.index + 1)
+    if conversation_store.get_labels(following.conversation_id, (following.label_key,)):
+        _request_match(task, following, requester)
+
+
+def _request_match(task: ScheduledTask, source: MatchSource, requester: MatchRunRequester) -> None:
+    try:
+        requester(
+            task, match_trigger_key(source.conversation_id, source.check_run_id, source.index)
+        )
+    except Exception:
+        _logger.exception(
+            "omni agent: could not start item %d of run %s on its own",
+            source.index,
+            source.check_run_id,
+        )
 
 
 def _claim(conversation_store: ConversationStore, conversation_id: str, key: str) -> bool:

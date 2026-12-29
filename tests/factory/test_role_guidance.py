@@ -23,11 +23,13 @@ from omnigent.factory.instructions import (
 )
 from omnigent.factory.role_guidance import (
     COORDINATION_SECTION,
+    COORDINATOR_CONFLICTS_SECTION,
     LEAD_SKILL,
     PROMPT_ANSWER_POLICY,
     ROUTER_GUIDANCE,
     ROUTING_SECTION,
     TICKET_WORK_INSTRUCTIONS,
+    WORKER_CONFLICTS_SECTION,
     for_session,
     helper_limit_section,
     home_space_section,
@@ -379,6 +381,52 @@ def test_each_session_gets_the_guidance_for_its_role(db_uri: str, runtime: Facto
                 assert guidance == TICKET_WORK_INSTRUCTIONS
             elif not routes:
                 assert guidance == _guided(TICKET_WORK_INSTRUCTIONS)
+
+
+@pytest.mark.parametrize("agent_board", [True, False])
+def test_on_an_agent_board_workers_resolve_conflicts_and_coordinators_dont_plan_files(
+    db_uri: str, runtime: FactoryRuntime, agent_board: bool
+) -> None:
+    project_id = _project(db_uri, runtime)
+    if agent_board:
+        projects = SqlAlchemyProjectStore(db_uri)
+        project = projects.get(project_id, user_id=None)
+        assert project is not None
+        projects.update(
+            project_id,
+            config={**project.config, "omni_agent": {"v": 1, "instructions": "Help"}},
+            user_id=None,
+        )
+        updated = projects.get(project_id, user_id=None)
+        runtime.refresh_project_gate(project_id, updated)
+    identities = runtime.identities
+    triage = identities.create_identity(project_id, actor_user_id=None, name="Triage")
+    builder = identities.create_identity(project_id, actor_user_id=None, name="Builder")
+    runtime.settings.update(project_id, actor_user_id=None, changes={"router_identity": triage.id})
+    provider = FactoryInstructionsProvider(runtime)
+
+    def text(identity_id: str) -> str:
+        found = provider.current_instructions(_session(project_id, identity_id))
+        assert found is not None
+        return found
+
+    lead, router, worker = text(LEAD_IDENTITY_UUID), text(triage.id), text(builder.id)
+    # The Lead coordinates, the router routes and works its own tickets, the builder works.
+    assert (COORDINATOR_CONFLICTS_SECTION in lead) is agent_board
+    assert (COORDINATOR_CONFLICTS_SECTION in router) is agent_board
+    assert COORDINATOR_CONFLICTS_SECTION not in worker
+    assert WORKER_CONFLICTS_SECTION not in lead
+    assert (WORKER_CONFLICTS_SECTION in router) is agent_board
+    assert (WORKER_CONFLICTS_SECTION in worker) is agent_board
+    if agent_board:
+        flat = _flat(worker)
+        assert "its own git worktree, on a branch made for that ticket" in flat
+        assert "you're in a shared folder: don't commit" in flat
+        assert "rebase onto the current base branch" in flat
+        assert "re-run your tests" in flat
+        flat = _flat(lead)
+        assert "Don't plan around which tickets touch which files" in flat
+        assert 'don\'t add "waiting on" links' in flat
 
 
 @pytest.mark.parametrize("gate", ["flag-off", "not-opted-in"])

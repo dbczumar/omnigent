@@ -14,7 +14,7 @@ they work for:
   the requester.
 
 Milestones are the tickets that relate to a task (a task's child tickets record it in
-their related tickets until tickets have parents). A ticket is in a person's scope when
+their related tickets until scope follows parent links too). A ticket is in a person's scope when
 it is:
 
 - a task that person requested; or
@@ -38,6 +38,7 @@ from typing import TYPE_CHECKING, Any
 
 from omnigent.errors import OmnigentError
 from omnigent.omni_agents import agent_block
+from omnigent.server.auth import LEVEL_EDIT, LEVEL_READ
 from omnigent.stores.conversation_store import PROJECT_IDENTITY_LABEL_KEY
 
 if TYPE_CHECKING:
@@ -283,6 +284,10 @@ def refusal(
         file_id = arguments.get(key)
         if isinstance(file_id, str) and file_id and not file_in_scope(factory, scope, file_id):
             return OUT_OF_SCOPE_FILE
+    if tool in CHILD_WRITES:
+        refused = _child_refusal(factory, scope, tool, arguments)
+        if refused is not None:
+            return refused
     session_id = arguments.get("session_id")
     if (
         tool in {"ticket_link_session", "ticket_unlink_session"}
@@ -292,6 +297,67 @@ def refusal(
     ):
         return LINK_OTHER_SESSION
     return None
+
+
+#: Tools that change a ticket's children; the child is checked as well as the parent.
+CHILD_WRITES = frozenset({"ticket_child_place", "ticket_child_remove"})
+#: Tools whose result carries a ticket's ``parent`` and ``children`` links.
+FAMILY_RESULTS = frozenset({"ticket_get", "ticket_children", *CHILD_WRITES})
+
+
+def _person_level(factory: FactoryRuntime, scope: PersonScope, project_id: str) -> int:
+    project = factory.project(project_id, refresh_gate=False)
+    if project is None or scope.person is None:
+        return 0
+    return factory.project_level(project, scope.person) or 0
+
+
+def _child_refusal(
+    factory: FactoryRuntime, scope: PersonScope, tool: str, arguments: Mapping[str, Any]
+) -> str | None:
+    """A child on the agent's project must be in scope; one on another project needs
+    the person's own Editor access there to be added."""
+    from omnigent.factory.ticket_store import parse_id
+
+    child_id = parse_id(arguments.get("child_ticket_id"))
+    if child_id is None:
+        return OUT_OF_SCOPE
+    given = arguments.get("child_project_id")
+    project_id = scope.project_id if given is None else parse_id(given)
+    if project_id is None:
+        return OUT_OF_SCOPE
+    if project_id == parse_id(scope.project_id):
+        return None if ticket_id_in_scope(factory, scope, child_id) else OUT_OF_SCOPE
+    if tool == "ticket_child_place" and _person_level(factory, scope, project_id) < LEVEL_EDIT:
+        return OUT_OF_SCOPE
+    return None
+
+
+def _scoped_family(factory: FactoryRuntime, scope: PersonScope, payload: dict[str, Any]) -> Any:
+    """*payload* with each link's ticket hidden unless the person may read it: in scope on
+    the agent's project, or on a project the person can read themselves."""
+    from omnigent.factory.ticket_store import parse_id
+
+    readable: dict[str, bool] = {}
+
+    def shown(link: Any) -> Any:
+        if not isinstance(link, dict) or link.get("ticket") is None:
+            return link
+        project_id = link.get("project_id")
+        if project_id == parse_id(scope.project_id):
+            visible = ticket_id_in_scope(factory, scope, str(link.get("ticket_id")))
+        else:
+            if project_id not in readable:
+                readable[project_id] = _person_level(factory, scope, str(project_id)) >= LEVEL_READ
+            visible = readable[project_id]
+        return link if visible else {**link, "ticket": None}
+
+    children = payload.get("children")
+    return {
+        **payload,
+        "parent": shown(payload.get("parent")),
+        "children": [shown(link) for link in children] if isinstance(children, list) else children,
+    }
 
 
 #: Tools whose result lists tickets under ``data``; a front lead sees only its own.
@@ -304,6 +370,8 @@ def filter_result(factory: FactoryRuntime, scope: PersonScope, tool: str, payloa
     The cursor is kept, so paging still walks the whole board; a page can come back
     with few or no tickets, as filtered pages already can.
     """
+    if tool in FAMILY_RESULTS and isinstance(payload, dict):
+        return _scoped_family(factory, scope, payload)
     if tool not in FILTERED_LISTINGS or not isinstance(payload, dict):
         return payload
     data = payload.get("data")
@@ -312,6 +380,40 @@ def filter_result(factory: FactoryRuntime, scope: PersonScope, tool: str, payloa
     related = _read_related(factory, scope.project_id, data)
     kept = [item for item in data if ticket_in_scope(factory, scope, item, related)]
     return {**payload, "data": kept}
+
+
+def task_requester(
+    factory: FactoryRuntime, project_id: str, conversation: Conversation
+) -> str | None:
+    """The one person whose tasks the session (or its root) is linked to, else ``None``."""
+    root = _root(factory, conversation)
+    candidates = sorted({conversation.id} | ({root.id} if root is not None else set()))
+    people: set[str] = set()
+    after: str | None = None
+    for _page in range(LINKED_READ_MAX // LINKED_READ_PAGE):
+        linked = factory.tickets.tickets_linked_to_sessions(
+            project_id, candidates, after=after, limit=LINKED_READ_PAGE
+        )
+        tickets = factory.tickets.get_tickets(project_id, linked) if linked else {}
+        related = _read_related(factory, project_id, tickets.values())
+        for ticket in tickets.values():
+            tasks = (
+                [ticket]
+                if is_task(ticket)
+                else [related[i] for i in _related_ids(ticket) if i in related]
+            )
+            people.update(
+                person
+                for task in tasks
+                if is_task(task) and isinstance(person := _field(task, "requested_by"), str)
+            )
+        if len(linked) < LINKED_READ_PAGE:
+            break
+        after = linked[-1]
+    else:
+        # Too many links to read them all: another person's task may be among the rest.
+        return None
+    return next(iter(people)) if len(people) == 1 else None
 
 
 def message_refusal(

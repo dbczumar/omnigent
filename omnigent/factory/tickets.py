@@ -45,7 +45,13 @@ from omnigent.db.envelope_rows import record_unreadable_row
 from omnigent.entities import Project
 from omnigent.errors import ErrorCode, OmnigentError
 from omnigent.factory import redaction
-from omnigent.factory.access import LEVEL_NAMES, FactoryCaller
+from omnigent.factory.access import (
+    LEVEL_NAMES,
+    FactoryCaller,
+    agent_caller,
+    gated_project,
+    project_access,
+)
 from omnigent.factory.asks import (
     ASK_EVENT,
     ASK_MEMBERS_MAX,
@@ -81,7 +87,7 @@ from omnigent.factory.mentions import (
     person_mention_resolver,
     resolved_person_mentions,
 )
-from omnigent.factory.project_settings import factory_settings
+from omnigent.factory.project_settings import factory_enabled, factory_settings
 from omnigent.factory.runtime import FactoryRuntime
 from omnigent.factory.signoffs import (
     APPROVED_LABEL,
@@ -121,11 +127,13 @@ from omnigent.factory.ticket_store import (
     TicketChange,
     TicketEvent,
     TicketEventCapError,
+    TicketFamily,
     TicketFilter,
     TicketNumberConflictError,
     TicketNumberCorruptionError,
     TicketNumberExhaustedError,
     TicketProjectNotFoundError,
+    TicketRef,
     TicketSession,
     TicketStoreError,
     parse_id,
@@ -696,8 +704,8 @@ def _with_ask(
     *,
     previous_stage_id: str | None = None,
 ) -> dict[str, Any]:
-    """*ticket* with its open ask, why, who it's routed to and its question, and when it
-    finished (see :func:`completed_at`).
+    """*ticket* with its open ask, why, who it's routed to and its question, when it
+    finished (see :func:`completed_at`), and its parent and ordered children.
 
     Reads the latest ``ask`` event, by index, only while ``needs-human`` is set, and its
     stage moves only while it's in an end stage.
@@ -714,11 +722,15 @@ def _with_ask(
             owner=caller.project.user_id,
             settings=factory_settings(caller.project.config),
         )
-    return {
-        **_shown(factory, caller.project, ticket),
-        "ask": ask.view(owner=caller.project.user_id) if ask is not None else None,
-        "completed_at": completed_at(factory, ticket, _stages(caller.project)),
-    }
+    return _with_family(
+        factory,
+        caller,
+        {
+            **_shown(factory, caller.project, ticket),
+            "ask": ask.view(owner=caller.project.user_id) if ask is not None else None,
+            "completed_at": completed_at(factory, ticket, _stages(caller.project)),
+        },
+    )
 
 
 # ── Sign-offs and asks ──────────────────────────────────────────────────────
@@ -742,6 +754,7 @@ def _reads(
     removed: Collection[str] = (),
     *,
     session: Session | None = None,
+    ticket_id: str | None = None,
 ) -> _Reads:
     keys = {label["key"] for label in labels} | set(removed)
     members: Mapping[str, int] = {}
@@ -756,6 +769,14 @@ def _reads(
             caller.project.id,
             session=session,
             lock=session is not None and APPROVED_LABEL in keys,
+        )
+    if acting_as is None and ticket_id is not None and caller.source_session_id is not None:
+        from omnigent.factory.ticket_workers import ticket_reviewer_role
+
+        # On an agent's board a reviewer reviews from the ticket's own review session,
+        # which acts as its role on that ticket only.
+        acting_as = ticket_reviewer_role(
+            factory, caller.project, ticket_id, caller.source_session_id
         )
     if acting_as is None:
         return _Reads(members, role_names)
@@ -781,6 +802,8 @@ def _approval_context(
     session: Session,
     labels: Sequence[Mapping[str, Any]],
     removed: Collection[str] = (),
+    *,
+    ticket_id: str | None = None,
 ) -> tuple[FactoryCaller, _Reads]:
     """Recheck approval authority under the project's lock, retaining the turn cap."""
     if not factory.project_active(project):
@@ -802,7 +825,7 @@ def _approval_context(
             level = min(level, caller.level_cap)
         current = replace(caller, project=project, level=level)
     require_level(current, LEVEL_EDIT)
-    return current, _reads(factory, current, labels, removed, session=session)
+    return current, _reads(factory, current, labels, removed, session=session, ticket_id=ticket_id)
 
 
 @dataclass(frozen=True)
@@ -1199,14 +1222,14 @@ def update_ticket(
     requested = (new_title, new_description, stage_id, related, posted)
     if all(value is None for value in requested) and not (added or removed or linked or options):
         return get_ticket(factory, caller, ticket_key)
-    reads = _reads(factory, caller, added, removed)
+    reads = _reads(factory, caller, added, removed, ticket_id=ticket_key)
     current, current_reads = caller, reads
     approving = any(label["key"] in SIGN_OFFS for label in added)
 
     def check_project(session: Session, project: Project) -> None:
         nonlocal current, current_reads
         current, current_reads = _approval_context(
-            factory, caller, project, session, added, removed
+            factory, caller, project, session, added, removed, ticket_id=ticket_key
         )
 
     explicit = NEEDS_HUMAN_LABEL in removed | {label["key"] for label in added}
@@ -1777,11 +1800,24 @@ def get_ticket(factory: FactoryRuntime, caller: FactoryCaller, ticket_id: str) -
         if needs_human(ticket.labels) is not None
         else None
     )
-    return {
-        **ticket_view(ticket, _view_roles(caller.project, names, [ticket.labels])),
-        "ask": ask.view(owner=caller.project.user_id) if ask is not None else None,
-        "completed_at": completed_at(factory, ticket, _stages(caller.project)),
-    }
+    return _with_family(
+        factory,
+        caller,
+        {
+            **ticket_view(ticket, _view_roles(caller.project, names, [ticket.labels])),
+            "ask": ask.view(owner=caller.project.user_id) if ask is not None else None,
+            "completed_at": completed_at(factory, ticket, _stages(caller.project)),
+        },
+    )
+
+
+def _with_family(
+    factory: FactoryRuntime, caller: FactoryCaller, view: dict[str, Any]
+) -> dict[str, Any]:
+    family = factory.tickets.get_family(caller.project.id, view["id"])
+    if family is None:
+        return {**view, "parent": None, "children": []}
+    return {**view, **family_view(factory, caller, family)}
 
 
 _TICKET_NUMBER_REFERENCE = re.compile(r"T-([1-9][0-9]{0,14})", re.IGNORECASE)
@@ -2379,6 +2415,212 @@ def related_tickets(
         "data": [ticket_view(item, roles) for item in related],
         "next_cursor": page_ids[-1] if len(candidates) > limit else None,
     }
+
+
+# ── Parent and child tickets ────────────────────────────────────────────────
+
+
+def caller_on(
+    factory: FactoryRuntime, caller: FactoryCaller, project_id: str, *, writing: bool = False
+) -> FactoryCaller:
+    """The same caller's authority on another project, for a link that crosses projects.
+
+    A person needs their own access there. An agent session works from its home project
+    (the one it's filed in): reading needs that project among the target's board
+    readers, and writing needs what filing there needs, the home project's live Lead.
+
+    :raises OmnigentError: ``NOT_FOUND`` when the caller can't reach that project, or
+        ``FORBIDDEN`` when an agent session other than the live Lead writes there.
+    """
+    if project_id == caller.project.id:
+        return caller
+    project, _active = gated_project(factory, project_id)
+    if not factory_enabled(project.config):
+        raise OmnigentError("Project not found", code=ErrorCode.NOT_FOUND)
+    if caller.source_session_id is None:
+        return project_access(factory, project.id, caller.user_id, project=project)
+    from omnigent.factory import board_reads
+
+    source = factory.session_conversation(caller.source_session_id)
+    if source is None or source.project_id is None:
+        raise OmnigentError("Project not found", code=ErrorCode.NOT_FOUND)
+    if source.project_id != project.id:
+        if writing:
+            actor = {} if caller.level_cap is None else {"level_cap": str(caller.level_cap)}
+            board_reads.authorize_lead(factory, source, actor, project.id, reading=False)
+        else:
+            home = factory.project(source.project_id, refresh_gate=False)
+            if home is None:
+                raise OmnigentError("Project not found", code=ErrorCode.NOT_FOUND)
+            board_reads.require_reader(home, project)
+    return agent_caller(
+        factory,
+        project,
+        caller.source_session_id,
+        caller.user_id,
+        caller.level_cap,
+        credential_owner=caller.principal_id,
+    )
+
+
+def _link_target(project_id: str | None, ticket_id: str, home: str) -> TicketRef:
+    parsed_ticket = parse_id(ticket_id)
+    parsed_project = home if project_id is None else parse_id(project_id)
+    if parsed_ticket is None or parsed_project is None:
+        raise _invalid("A child ticket needs a ticket id and, on another project, its project id")
+    return TicketRef(parsed_project, parsed_ticket)
+
+
+#: What an agent sees of a linked ticket on another project: its state, never its text,
+#: which it reads, framed as untrusted, with project_board_read.
+_FOREIGN_LINK_FIELDS = ("id", "project_id", "number", "stage_id", "is_complete", "outcome")
+
+
+def _linked_view(ticket: Ticket, stages: Stages, *, foreign: bool = False) -> dict[str, Any]:
+    stage = stages.get(ticket.stage_id)
+    view = {
+        "id": ticket.id,
+        "project_id": ticket.project_id,
+        "number": ticket.number,
+        "title": ticket.title,
+        "stage_id": ticket.stage_id,
+        "stage_name": stage.name if stage is not None else None,
+        "is_complete": bool(stage and stage.is_complete),
+        "outcome": stage.outcome if stage is not None else None,
+        "latest_update": ticket.latest_update,
+        "requested_by": ticket.requested_by,
+        "updated_at": ticket.updated_at,
+    }
+    return {key: view[key] for key in _FOREIGN_LINK_FIELDS} if foreign else view
+
+
+def _resolve_links(
+    factory: FactoryRuntime, caller: FactoryCaller, refs: Sequence[TicketRef]
+) -> dict[TicketRef, dict[str, Any]]:
+    """Each linked ticket the caller may read, by reference; the rest are left out.
+
+    Each project is checked once and its tickets read in one query.
+    """
+    by_project: dict[str, list[str]] = {}
+    for ref in refs:
+        by_project.setdefault(ref.project_id, []).append(ref.ticket_id)
+    found: dict[TicketRef, dict[str, Any]] = {}
+    for project_id, ticket_ids in by_project.items():
+        try:
+            there = caller_on(factory, caller, project_id)
+            require_level(there, LEVEL_READ)
+        except OmnigentError:
+            continue
+        stages = _stages(there.project)
+        foreign = caller.source_session_id is not None and project_id != caller.project.id
+        for ticket in factory.tickets.get_tickets(project_id, ticket_ids).values():
+            found[TicketRef(ticket.project_id, ticket.id)] = _linked_view(
+                ticket, stages, foreign=foreign
+            )
+    return found
+
+
+def family_view(
+    factory: FactoryRuntime, caller: FactoryCaller, family: TicketFamily
+) -> dict[str, Any]:
+    """A ticket's parent and ordered children as plain data.
+
+    Each link names its project and ticket. Its ``ticket`` is a summary, or null when
+    the caller can't read that project or the ticket is gone, so the order and count
+    stay whole without revealing what's there. An agent sees only the state of a
+    ticket on another project.
+    """
+    refs = [*([family.parent] if family.parent else []), *family.children]
+    found = _resolve_links(factory, caller, refs)
+
+    def link(ref: TicketRef) -> dict[str, Any]:
+        return {**ref.view(), "ticket": found.get(ref)}
+
+    return {
+        "parent": link(family.parent) if family.parent is not None else None,
+        "children": [link(ref) for ref in family.children],
+    }
+
+
+def ticket_family(
+    factory: FactoryRuntime, caller: FactoryCaller, ticket_id: str
+) -> dict[str, Any]:
+    """A ticket's parent and its children, in the parent's order."""
+    require_level(caller, LEVEL_READ)
+    family = factory.tickets.get_family(caller.project.id, ticket_id)
+    if family is None:
+        raise _ticket_not_found()
+    return {"ticket_id": parse_id(ticket_id), **family_view(factory, caller, family)}
+
+
+def place_child(
+    factory: FactoryRuntime,
+    caller: FactoryCaller,
+    ticket_id: str,
+    child_ticket_id: str,
+    *,
+    child_project_id: str | None = None,
+    position: int | None = None,
+) -> dict[str, Any]:
+    """Add a child ticket, from any project, at *position*, or move an existing one there.
+
+    Needs Editor on this project and on the child's. *position* counts from 0; left out,
+    a new child goes last and a moved one moves last.
+    """
+    require_level(caller, LEVEL_EDIT)
+    parent = factory.tickets.get_ticket(caller.project.id, ticket_id)
+    if parent is None:
+        raise _ticket_not_found()
+    child = _link_target(child_project_id, child_ticket_id, caller.project.id)
+    there = caller_on(factory, caller, child.project_id, writing=True)
+    if there.level < LEVEL_EDIT:
+        raise OmnigentError(
+            "Adding a child needs Editor access to the child's project",
+            code=ErrorCode.FORBIDDEN,
+        )
+    with _store_errors():
+        written = factory.tickets.place_child(
+            TicketRef(parent.project_id, parent.id), child, position=position, actor=caller.actor
+        )
+    if written is None:
+        raise _ticket_not_found()
+    _announce_family_write(factory, written)
+    return {"ticket_id": parent.id, **family_view(factory, caller, written.family)}
+
+
+def remove_child(
+    factory: FactoryRuntime,
+    caller: FactoryCaller,
+    ticket_id: str,
+    child_ticket_id: str,
+    *,
+    child_project_id: str | None = None,
+) -> dict[str, Any]:
+    """Take a child out of a ticket's children and clear its link back (Editor).
+
+    The parent's list is its own, so this needs Editor only here: a child whose project
+    the caller can no longer reach can still be removed.
+    """
+    require_level(caller, LEVEL_EDIT)
+    parent = parse_id(ticket_id)
+    if parent is None:
+        raise _ticket_not_found()
+    child = _link_target(child_project_id, child_ticket_id, caller.project.id)
+    with _store_errors():
+        written = factory.tickets.remove_child(
+            TicketRef(caller.project.id, parent), child, actor=caller.actor
+        )
+    if written is None:
+        raise _ticket_not_found()
+    _announce_family_write(factory, written)
+    return {"ticket_id": parent, **family_view(factory, caller, written.family)}
+
+
+def _announce_family_write(factory: FactoryRuntime, written: Any) -> None:
+    if written.parent_events:
+        factory.ticket_events_written(written.parent, written.parent_events)
+    if written.child is not None and written.child_events:
+        factory.ticket_events_written(written.child, written.child_events)
 
 
 def ticket_summary(

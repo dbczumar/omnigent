@@ -181,6 +181,56 @@ class TicketWorker:
 
     ticket_id: str
     title: str
+    #: The ticket's review session from a reviewer role, apart from that role's worker.
+    review: bool = False
+    #: The branch of the worker's own worktree, made when its host folder is a git repo.
+    branch_name: str | None = None
+
+
+#: How long a worker's start waits to learn whether its host folder is a git repo.
+_WORKTREE_PROBE_TIMEOUT_S = 15.0
+
+
+async def _ticket_worktree_branch(
+    request: Request, project: Project, fields: Mapping[str, Any], ticket: TicketWorker
+) -> str | None:
+    """*ticket*'s branch when its worker can get a worktree: a host folder in a git repo.
+
+    A sandbox already gives each worker its own clone. A folder the host reports isn't a
+    git repo can't have a worktree, so its worker starts there as before. A host that's
+    unreachable or slow to answer keeps the branch: the start then makes the worktree or
+    fails as any start on that host would, never falling back to the shared folder.
+    """
+    if ticket.branch_name is None or fields.get("host_type") == "managed":
+        return None
+    host_id = fields.get("host_id") or project.config.get("host_id")
+    workspace = fields.get("workspace") or project.config.get("workspace")
+    if not isinstance(host_id, str) or not isinstance(workspace, str) or not workspace:
+        return None
+    registry = getattr(request.app.state, "host_registry", None)
+    conn = registry.get(host_id) if registry is not None else None
+    if conn is None:
+        return ticket.branch_name
+    from omnigent.server.routes._host_worktree import (
+        WorktreeHostUnavailableError,
+        WorktreeProxyError,
+        list_worktrees_on_host,
+    )
+
+    try:
+        async with asyncio.timeout(_WORKTREE_PROBE_TIMEOUT_S):
+            await list_worktrees_on_host(
+                host_registry=registry, host_conn=conn, repo_path=workspace
+            )
+    except (WorktreeHostUnavailableError, TimeoutError):
+        # Slow or gone, not a plain folder: the start goes on to the host with the branch.
+        _logger.info("Could not check %s for a worktree; making one", workspace)
+    except WorktreeProxyError:
+        _logger.info(
+            "The worker for ticket %s starts in %s: not a git repo", ticket.ticket_id, workspace
+        )
+        return None
+    return ticket.branch_name
 
 
 async def wait_for_local_role_starts(project_id: str, identity_id: str) -> None:
@@ -1001,7 +1051,9 @@ async def _start_identity_session(
             return identity.active_session_id
         from omnigent.factory.ticket_workers import ticket_worker_id
 
-        return ticket_worker_id(factory, project, ticket.ticket_id, identity.id)
+        return ticket_worker_id(
+            factory, project, ticket.ticket_id, identity.id, review=ticket.review
+        )
 
     async def require_starter_access() -> None:
         if router_check is not None and not await asyncio.to_thread(router_check):
@@ -1277,6 +1329,11 @@ async def _start_identity_session(
             "The role's host changed while its agent was being copied; retry",
             code=ErrorCode.CONFLICT,
         )
+    worktree_branch = (
+        await _ticket_worktree_branch(request, project, validated.start.fields, ticket)
+        if validated is not None and ticket is not None
+        else None
+    )
     client_surface = resolve_session_surface(request.headers)
     browser_labels = (
         browser_agent_tools_creation_labels(request.headers) if started_by is None else {}
@@ -1317,6 +1374,23 @@ async def _start_identity_session(
         for field in ("agent_id", *placement):
             if field not in fields and field in project.config:
                 fields[field] = project.config[field]
+        # A ticket's worker gets its own branch, made fresh for each start, as the
+        # role's own worktree setting makes one.
+        generated_worktree = "git" in fields and (
+            with_project_defaults(identity.session_overrides, project.config).get("use_worktree")
+            is True
+        )
+        if worktree_branch is not None and not managed:
+            role_git = fields.get("git")
+            base = (
+                role_git.get("base_branch") if isinstance(role_git, dict) else None
+            ) or with_project_defaults(identity.session_overrides, project.config).get(
+                "base_branch"
+            )
+            fields["git"] = {"branch_name": worktree_branch}
+            if base:
+                fields["git"]["base_branch"] = base
+            generated_worktree = True
         if not fields.get("agent_id"):
             raise OmnigentError(
                 f"Connect a host to start the {identity.name}",
@@ -1336,13 +1410,13 @@ async def _start_identity_session(
                 {
                     **fields,
                     "agent_revision": (agent.bundle_location, agent.version) if agent else None,
-                    **({"ticket_worker": ticket.ticket_id} if ticket is not None else {}),
+                    **(
+                        {"ticket_worker": ticket.ticket_id, "ticket_review": ticket.review}
+                        if ticket is not None
+                        else {}
+                    ),
                 },
-                generated_worktree="git" in fields
-                and with_project_defaults(identity.session_overrides, project.config).get(
-                    "use_worktree"
-                )
-                is True,
+                generated_worktree=generated_worktree,
             ),
             user_id=caller.principal_id,
             title=identity.name if ticket is None else f"{identity.name} · {ticket.title}",

@@ -25,6 +25,7 @@ from omnigent.factory.runtime import TicketActivityChange, collect_ticket_writes
 from omnigent.factory.ticket_card_status import enrich_ticket_page, name_linked_sessions
 from omnigent.factory.ticket_outputs import OUTPUT_URL_MAX_CHARS, OUTPUTS_MAX
 from omnigent.factory.ticket_store import (
+    CHILDREN_MAX,
     DELETE_BATCH,
     EVENT_PAGE_MAX,
     FILTER_COUNT_LANES_MAX,
@@ -222,6 +223,26 @@ class SessionLink(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     involvement: str | None = Field(default=None, max_length=tickets.INVOLVEMENT_MAX_CHARS)
+
+
+class ChildPlacement(BaseModel):
+    """Where a child ticket goes in its parent's ordered children."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    child_ticket_id: Id
+    child_project_id: Id | None = Field(
+        default=None, description="The child's project; left out, this project."
+    )
+    position: int | None = Field(
+        default=None,
+        ge=0,
+        le=CHILDREN_MAX,
+        description=(
+            "Where the child goes, counting from 0 and clamped to the list. Left out, a new "
+            "child goes last and an existing one moves last."
+        ),
+    )
 
 
 TicketId = Annotated[str, Path(max_length=_ID_MAX_CHARS)]
@@ -806,6 +827,55 @@ def create_ticket_router(access: FactoryAccess) -> APIRouter:
             request, caller, tickets.related_tickets, ticket_id, after=after, limit=limit
         )
         return _listing(page)
+
+    @router.get(ticket_path + "/children")
+    async def ticket_children(
+        request: Request, ticket_id: TicketId, caller: reader
+    ) -> dict[str, Any]:
+        """A ticket's parent and its children, in the parent's order. A link to a ticket
+        the caller can't read has a null ``ticket``."""
+        return await run(request, caller, tickets.ticket_family, ticket_id)
+
+    @router.put(ticket_path + "/children")
+    async def place_child(
+        request: Request,
+        background: BackgroundTasks,
+        ticket_id: TicketId,
+        body: ChildPlacement,
+        caller: editor,
+    ) -> dict[str, Any]:
+        """Add a child ticket from any project at a position, or move one (Editor here and
+        on the child's project)."""
+        return await run_write(
+            background,
+            request,
+            caller,
+            tickets.place_child,
+            ticket_id,
+            body.child_ticket_id,
+            child_project_id=body.child_project_id,
+            position=body.position,
+        )
+
+    @router.delete(ticket_path + "/children/{child_ticket_id}")
+    async def remove_child(
+        request: Request,
+        background: BackgroundTasks,
+        ticket_id: TicketId,
+        child_ticket_id: TicketId,
+        caller: editor,
+        child_project_id: Annotated[str | None, Query(max_length=_ID_MAX_CHARS)] = None,
+    ) -> dict[str, Any]:
+        """Take a child out of a ticket's children (Editor)."""
+        return await run_write(
+            background,
+            request,
+            caller,
+            tickets.remove_child,
+            ticket_id,
+            child_ticket_id,
+            child_project_id=child_project_id,
+        )
 
     @router.post(ticket_path + "/seen")
     async def mark_seen(

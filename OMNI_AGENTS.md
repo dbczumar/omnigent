@@ -25,9 +25,10 @@ built on top of `omnigent-ai/omnigent` `main` and is not an upstream release.
 Pull requests into `omni-agents` merge after their own local tests and one
 review pass; GitHub CI does not run on them. CI, Lint, E2E Tests, E2E UI Tests,
 Integration Tests, web Tests and UI Snapshot run on every push to
-`omni-agents` instead. Each workflow keeps one run per branch, so a newer
-merge cancels the run still going for an older one. Failures are fixed after
-merge in small follow-up pull requests.
+`omni-agents` instead. A running push run is never cancelled; each workflow
+keeps at most one pending run, for the newest merge, so a busy branch still
+finishes a run on a recent head. Failures are fixed after merge in small
+follow-up pull requests.
 
 ## Upstream sync
 

@@ -135,6 +135,10 @@ class SessionInstructionsProvider(Protocol):
     Omnigent's own skills to offer the session, e.g. ``{"setup-project"}``, read on the
     same worker thread as its text.
 
+    It may also define ``current_agent_skills(conversation) -> list[dict] | None``: an Omni
+    Agent's own skills, ``[{"name": ..., "files": {path: text}}]``, which the runner writes
+    into the harness's skill folders; ``None`` when the session has none to offer.
+
     An optional ``on_read_failure(conversation)`` reserves and returns a notice writer.
     Successful initialization runs that writer and broadcasts the saved items.
 
@@ -246,12 +250,15 @@ class _ProviderTexts(NamedTuple):
 
     :param failed: Whether any provider failed.
     :param skills: Their skills, or ``None`` when one couldn't list them.
+    :param agent_skills: An Omni Agent's skills, or ``None`` when no provider offered any or
+        one couldn't read them.
     """
 
     text: str | None
     sdk_text: str | None
     failed: bool
     skills: frozenset[str] | None
+    agent_skills: list[dict[str, object]] | None = None
 
 
 def _read_providers(
@@ -269,12 +276,34 @@ def _read_providers(
     texts: list[str] = []
     sdk_texts: list[str] = []
     skills: set[str] | None = set()
+    agent_skills: list[dict[str, object]] | None = None
+    agent_skills_failed = False
     failed = False
     deadline = _clock() + 5.0
     cancelled = cancelled or threading.Event()
     for provider in providers:
         if cancelled.is_set():
             return _ProviderTexts(None, None, True, None)
+        agent_offer = getattr(provider, "current_agent_skills", None)
+        if agent_offer is not None and not agent_skills_failed:
+            try:
+                offered_skills = (
+                    _read_provider(agent_offer, conversation, deadline, cancelled)
+                    if retry_transient
+                    else agent_offer(conversation)
+                )
+            except Exception:
+                _logger.warning(
+                    "Session instructions provider %s couldn't read its agent skills; "
+                    "the session keeps the ones it has",
+                    type(provider).__name__,
+                    exc_info=True,
+                    extra={"session_id": conversation.id},
+                )
+                agent_skills, agent_skills_failed = None, True
+            else:
+                if isinstance(offered_skills, list):
+                    agent_skills = [*(agent_skills or []), *offered_skills]
         try:
             text = (
                 _read_provider(provider.current_instructions, conversation, deadline, cancelled)
@@ -323,6 +352,7 @@ def _read_providers(
         "\n\n".join(sdk_texts) or None,
         failed,
         None if skills is None else frozenset(skills),
+        agent_skills,
     )
 
 
@@ -402,7 +432,8 @@ async def with_session_instructions(
         Factory session launches with. Not touched when no provider applies.
     :returns: *payload*, or a copy whose envelope carries ``session_instructions`` and
         ``session_skills``, the providers' offered skills, kept and cleared alike. It also
-        carries ``sdk_session_instructions`` when providers for SDK harnesses have text.
+        carries ``sdk_session_instructions`` when providers for SDK harnesses have text, and
+        ``agent_skills`` when a provider offers the session an Omni Agent's skills.
     """
     envelope = payload.get(SESSION_INIT_PAYLOAD_KEY)
     if not _providers or not isinstance(envelope, dict):
@@ -414,12 +445,13 @@ async def with_session_instructions(
     text: str | None = None
     sdk_text: str | None = None
     skills: frozenset[str] | None = frozenset()
+    agent_skills: list[dict[str, object]] | None = None
     if applying:
         async with store_slots or nullcontext():
             cancelled = threading.Event()
             token = _init_launch.set(launch)
             try:
-                text, sdk_text, failed, skills = await asyncio.to_thread(
+                text, sdk_text, failed, skills, agent_skills = await asyncio.to_thread(
                     _read_providers,
                     conversation,
                     applying,
@@ -439,6 +471,8 @@ async def with_session_instructions(
     # A failed skills read leaves only that field out, so the runner keeps its skills.
     offered = {} if skills is None else {"session_skills": sorted(skills)}
     updated = {**envelope, "session_instructions": instructions, **offered}
+    if agent_skills is not None:
+        updated["agent_skills"] = agent_skills
     # Left out when empty, so an init with no such text is what it was before the field.
     updated.pop("sdk_session_instructions", None)
     if sdk_text:

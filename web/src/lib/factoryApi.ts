@@ -362,6 +362,29 @@ export interface Ticket {
   card_status?: TicketCardStatus | null;
   /** Single-ticket reads and writes: when it entered its end stages, or null if unrecorded. */
   completed_at?: number | null;
+  /** Single-ticket reads: the ticket this one is a child of, on any project. */
+  parent?: TicketLink | null;
+  /** Single-ticket reads: its child tickets, on any project, in its chosen order. */
+  children?: TicketLink[];
+}
+
+/** A parent or child link; `ticket` is null where the caller can't read it. */
+export interface TicketLink {
+  project_id: string;
+  ticket_id: string;
+  ticket: {
+    id: string;
+    project_id: string;
+    number: number | null;
+    title: string;
+    stage_id: string;
+    stage_name: string | null;
+    is_complete: boolean;
+    outcome: string | null;
+    latest_update: string;
+    requested_by: string | null;
+    updated_at: number;
+  } | null;
 }
 
 /** Where the search matched, with server-truncated context for description hits. */

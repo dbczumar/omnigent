@@ -44,6 +44,8 @@ _QUICK_REPLY = (
 )
 _TRACKED_REPLY = "Needs a fix.\nTASK: Fix the flaky deploy\nThe deploy fails one run in five."
 _BRIEF_MARKER = "<omni-agent-automation>"
+_CHECK_REPLY = "Two new items.\nMATCH: INC-1 login question\nMATCH: INC-2 flaky deploy"
+_ITEM_MARKER = "this run handles only this one"
 
 
 def _write_agent(tmp_path: Path) -> Path:
@@ -146,6 +148,13 @@ def test_a_run_that_continues_its_session_reports_its_outcome_too(
     _with_server_and_host(tmp_path, mock_llm_server_url, _continue_as_agent)
 
 
+@pytest.mark.timeout(900)
+def test_each_item_a_trigger_check_finds_runs_as_the_agent_on_its_own(
+    tmp_path: Path, mock_llm_server_url: str
+) -> None:
+    _with_server_and_host(tmp_path, mock_llm_server_url, _check_finds_two_items)
+
+
 def _with_server_and_host(
     tmp_path: Path,
     mock_llm_server_url: str,
@@ -222,6 +231,75 @@ def _continue_as_agent(
     row = second_row()
     assert row["agent_outcome"] == "Made a task: Fix the flaky deploy", row
     assert row["agent_ticket"] is not None and row["agent_ticket"]["project_id"] == omni_agent_id
+
+
+def _check_finds_two_items(
+    http_client: httpx.Client, host_id: str, tmp_path: Path, mock_llm_url: str
+) -> None:
+    """A trigger check that lists two items gets one more run per item, one after another.
+
+    Each item's run goes into the check's session with a brief naming only its item, and
+    records its own outcome: the first a quick line, the second a task on the board.
+    """
+    agent_id, workspace, omni_agent_id, suffix = _agent_setup(
+        http_client, host_id, tmp_path, mock_llm_url
+    )
+    marker = f"trigger-{uuid.uuid4().hex[:10]}"
+    task_id = _create_automation(
+        http_client,
+        name=f"Incident watch {suffix}",
+        prompt=(
+            "This automation watches PagerDuty and starts one Omnigent session per new "
+            f"item.\nautomation run {marker}: handle new incidents."
+        ),
+        agent_id=agent_id,
+        host_id=host_id,
+        workspace=workspace,
+        omni_agent_id=omni_agent_id,
+        session_mode="continue",
+    )
+    configure_mock_llm(
+        mock_llm_url,
+        [{"text": _CHECK_REPLY}, {"text": _QUICK_REPLY}, {"text": _TRACKED_REPLY}],
+        match=marker,
+    )
+
+    _run_now(http_client, task_id)
+    expected = {
+        "Found 2 items; each runs on its own.",
+        "Answered the question in the thread. No task",
+        "Made a task: Fix the flaky deploy",
+    }
+    runs: list[dict[str, Any]] = []
+
+    def all_recorded() -> bool:
+        runs[:] = _runs(http_client, task_id)
+        return expected <= {run.get("agent_outcome") for run in runs}
+
+    poll_until(all_recorded, timeout_s=600, interval_s=2.0)
+    by_outcome = {run["agent_outcome"]: run for run in runs if run.get("agent_outcome")}
+    check = by_outcome["Found 2 items; each runs on its own."]
+    first = by_outcome["Answered the question in the thread. No task"]
+    second = by_outcome["Made a task: Fix the flaky deploy"]
+    assert len({check["id"], first["id"], second["id"]}) == 3, runs
+    assert {first["conversation_id"], second["conversation_id"]} == {check["conversation_id"]}
+    assert check["agent_ticket"] is None and first["agent_ticket"] is None, runs
+    assert second["agent_ticket"] is not None, second
+    assert second["agent_ticket"]["project_id"] == omni_agent_id, second
+
+    # Each item's prompt names only its own item.
+    item_prompts = [
+        json.dumps(item)
+        for item in _items_mentioning(http_client, check["conversation_id"], _ITEM_MARKER)
+        if item.get("type") == "message"
+        and item.get("role", item.get("data", {}).get("role")) == "user"
+    ]
+    assert len(item_prompts) == 2, item_prompts
+    assert "INC-1 login question" in item_prompts[0], item_prompts[0]
+    assert "INC-2" not in item_prompts[0], item_prompts[0]
+    assert "INC-2 flaky deploy" in item_prompts[1], item_prompts[1]
+    tickets = _ok(http_client.get(f"/v1/projects/{omni_agent_id}/tickets", params={"limit": 50}))
+    assert [ticket["title"] for ticket in tickets["data"]] == ["Fix the flaky deploy"], tickets
 
 
 def _agent_setup(

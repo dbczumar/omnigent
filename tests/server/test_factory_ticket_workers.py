@@ -2,8 +2,10 @@
 
 Assigning two tickets to one role starts two sessions from it, each labeled with and
 linked to its ticket and neither bound as the role's own session. A person's comment
-goes to that ticket's session, Done archives it, and reopening brings it back. A
-board that isn't an agent's keeps the role's one session.
+goes to that ticket's session, Done archives it, and reopening brings it back. Reviews
+work the same way: each ticket in review gets its own session from the reviewer role,
+which signs off on that ticket only and resumes for a re-review. A board that isn't an
+agent's keeps the roles' one session.
 """
 
 from __future__ import annotations
@@ -13,6 +15,7 @@ from typing import Any
 
 import pytest
 
+from omnigent.errors import OmnigentError
 from omnigent.factory import tickets
 from omnigent.factory.access import FactoryCaller
 from omnigent.factory.identity_store import SqlAlchemyProjectIdentityStore
@@ -21,6 +24,7 @@ from omnigent.factory.ticket_workers import (
     TICKET_WORKER_LABEL_KEY,
     TicketWorkers,
     open_ticket_worker,
+    review_kickoff_text,
 )
 from omnigent.server.auth import LEVEL_MANAGE
 from omnigent.stores.conversation_store import PROJECT_IDENTITY_LABEL_KEY
@@ -262,5 +266,285 @@ async def test_other_boards_keep_the_roles_one_session(
         )
         assert turns.sent == []
         assert factory.tickets.ticket_sessions(project_id, ticket["id"]).items == []
+    finally:
+        await workers.stop()
+
+
+async def _reviewer_board(
+    client: Any, db_uri: str, *, agent: bool
+) -> tuple[Any, str, str, str, _Turns]:
+    """A board whose first role builds and a second, Checker, is its reviewer."""
+    from omnigent.factory.project_settings import SqlAlchemyFactorySettingsStore
+
+    app, project_id, role_id, turns = await _board(client, db_uri, agent=agent)
+    reviewer_id = (
+        SqlAlchemyProjectIdentityStore(db_uri)
+        .create_identity(
+            project_id,
+            actor_user_id=ALICE,
+            name="Checker",
+            agent_id=IDENTITY_AGENT_ID,
+            session_overrides={"workspace": "/work/checker"},
+        )
+        .id
+    )
+    SqlAlchemyFactorySettingsStore(db_uri).update(
+        project_id, actor_user_id=ALICE, changes={"reviewer_identity": reviewer_id}
+    )
+    return app, project_id, role_id, reviewer_id, turns
+
+
+def _recording_notifications(factory: Any) -> tuple[FactoryNotifications, list[tuple[str, str]]]:
+    sent: list[tuple[str, str]] = []
+
+    async def deliver(session: Any, text: str, **_options: Any) -> bool:
+        sent.append((session.id, text))
+        return True
+
+    notifications = FactoryNotifications(
+        factory, deliver, elect_scanner=lambda: False, batch_writes_enabled=lambda: True
+    )
+    return notifications, sent
+
+
+async def test_each_review_is_the_tickets_own_session_and_a_rereview_resumes_it(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client = client_for("factory")
+    app, project_id, role_id, reviewer_id, turns = await _reviewer_board(
+        client, db_uri, agent=True
+    )
+    factory = app.state.factory
+    workers = TicketWorkers(app, factory)
+    workers.start()
+    conversations = SqlAlchemyConversationStore(db_uri)
+    notifications, sent = _recording_notifications(factory)
+    try:
+        assigned = [{"key": "assignee", "value": role_id}]
+        first, second = (
+            tickets.create_ticket(factory, _caller(app, project_id), title=title, labels=assigned)
+            for title in ("Renew the cert", "Book the room")
+        )
+        await _settled(workers)
+        project = factory.project(project_id)
+        # Building starts no review session.
+        for ticket in (first, second):
+            assert (
+                open_ticket_worker(factory, project, ticket["id"], reviewer_id, review=True)
+                is None
+            )
+
+        for ticket in (first, second):
+            tickets.update_ticket(
+                factory, _caller(app, project_id), ticket["id"], stage_id="review"
+            )
+        await _settled(workers)
+        reviews = {}
+        for ticket in (first, second):
+            review = open_ticket_worker(factory, project, ticket["id"], reviewer_id, review=True)
+            assert review is not None, ticket
+            assert review.labels[TICKET_WORKER_LABEL_KEY] == ticket["id"]
+            assert review.labels[PROJECT_IDENTITY_LABEL_KEY] == reviewer_id
+            reviews[ticket["id"]] = review.id
+            # The builder's worker keeps going beside it.
+            worker = open_ticket_worker(factory, project, ticket["id"], role_id)
+            assert worker is not None and worker.id != review.id
+        # Two reviews at once, in parallel, and not bound as the role's own session.
+        assert len(set(reviews.values())) == 2
+        identity = SqlAlchemyProjectIdentityStore(db_uri).get_identity(project_id, reviewer_id)
+        assert identity is not None and identity.active_session_id is None
+        for ticket in (first, second):
+            kickoff = [text for session, text in turns.sent if session == reviews[ticket["id"]]]
+            assert len(kickoff) == 1 and f"T-{ticket['number']}" in kickoff[0]
+
+        # Each move into review goes to that ticket's own review session.
+        await notifications.run_pass()
+        for ticket in (first, second):
+            assert [
+                session
+                for session, text in sent
+                if "entered the review stage" in text and ticket["id"] in text
+            ] == [reviews[ticket["id"]]], sent
+
+        # Its sign-off counts for its own ticket, as the reviewer role's does, and for no other.
+        review_caller = FactoryCaller(
+            ALICE, project, LEVEL_MANAGE, source_session_id=reviews[first["id"]]
+        )
+        approval = [{"key": "approved", "value": "a" * 40}]
+        with pytest.raises(OmnigentError, match="reviewer"):
+            tickets.update_ticket(factory, review_caller, second["id"], add_labels=approval)
+        approved = tickets.update_ticket(factory, review_caller, first["id"], add_labels=approval)
+        assert {"key": "approved", "value": "a" * 40} in [
+            {"key": label["key"], "value": label["value"]} for label in approved["labels"]
+        ]
+
+        # Sent back to build, the review session waits; back in review, the same one resumes.
+        tickets.update_ticket(
+            factory, _caller(app, project_id), second["id"], stage_id="in_progress"
+        )
+        await _settled(workers)
+        waiting = conversations.get_conversation(reviews[second["id"]])
+        assert waiting is not None and not waiting.archived
+        sent.clear()
+        tickets.update_ticket(factory, _caller(app, project_id), second["id"], stage_id="review")
+        await _settled(workers)
+        await notifications.run_pass()
+        again = open_ticket_worker(factory, project, second["id"], reviewer_id, review=True)
+        assert again is not None and again.id == reviews[second["id"]]
+        assert [session for session, text in sent if "entered the review stage" in text] == [
+            reviews[second["id"]]
+        ], sent
+
+        # Done ends the ticket's review session with its worker.
+        tickets.update_ticket(
+            factory,
+            _caller(app, project_id),
+            first["id"],
+            stage_id="done",
+            comment=(
+                "Renewed the cert for another year, so the site keeps serving without "
+                "warnings. Nothing else changes for you. The new expiry date is on the "
+                "ticket, and the renewal log is attached as evidence."
+            ),
+            final=True,
+        )
+        await _settled(workers)
+        ended = conversations.get_conversation(reviews[first["id"]])
+        assert ended is not None and ended.archived
+        # An ended review session signs off nothing.
+        with pytest.raises(OmnigentError):
+            tickets.update_ticket(
+                factory,
+                review_caller,
+                first["id"],
+                add_labels=[{"key": "approved", "value": "b" * 40}],
+            )
+    finally:
+        await workers.stop()
+
+
+async def test_other_boards_keep_the_reviewer_roles_one_session(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client = client_for("factory")
+    app, project_id, role_id, reviewer_id, turns = await _reviewer_board(
+        client, db_uri, agent=False
+    )
+    factory = app.state.factory
+    workers = TicketWorkers(app, factory)
+    workers.start()
+    try:
+        ticket = tickets.create_ticket(
+            factory,
+            _caller(app, project_id),
+            title="Renew the cert",
+            labels=[{"key": "assignee", "value": role_id}],
+        )
+        tickets.update_ticket(factory, _caller(app, project_id), ticket["id"], stage_id="review")
+        await _settled(workers)
+        project = factory.project(project_id)
+        assert open_ticket_worker(factory, project, ticket["id"], reviewer_id, review=True) is None
+        assert turns.sent == []
+        assert factory.tickets.ticket_sessions(project_id, ticket["id"]).items == []
+    finally:
+        await workers.stop()
+
+
+def test_the_ticket_worker_label_is_server_owned() -> None:
+    from omnigent.server.routes._sessions.helpers import _reject_server_reserved_label_seed
+
+    for at_creation in (False, True):
+        with pytest.raises(OmnigentError, match="server-owned"):
+            _reject_server_reserved_label_seed(
+                {TICKET_WORKER_LABEL_KEY: "a" * 32}, at_creation=at_creation
+            )
+
+
+async def test_a_reviewer_role_that_builds_reviews_from_a_session_of_its_own(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client = client_for("factory")
+    app, project_id, role_id, reviewer_id, turns = await _reviewer_board(
+        client, db_uri, agent=True
+    )
+    factory = app.state.factory
+    workers = TicketWorkers(app, factory)
+    workers.start()
+    conversations = SqlAlchemyConversationStore(db_uri)
+    notifications, sent = _recording_notifications(factory)
+    try:
+        ticket = tickets.create_ticket(
+            factory,
+            _caller(app, project_id),
+            title="Renew the cert",
+            labels=[{"key": "assignee", "value": reviewer_id}],
+        )
+        await _settled(workers)
+        project = factory.project(project_id)
+        builder = open_ticket_worker(factory, project, ticket["id"], reviewer_id)
+        assert builder is not None
+        # The builder moves its own work into review.
+        tickets.update_ticket(
+            factory,
+            FactoryCaller(ALICE, project, LEVEL_MANAGE, source_session_id=builder.id),
+            ticket["id"],
+            stage_id="review",
+        )
+        await _settled(workers)
+        review = open_ticket_worker(factory, project, ticket["id"], reviewer_id, review=True)
+        assert review is not None and review.id != builder.id
+        await notifications.run_pass()
+        assert [s for s, text in sent if "entered the review stage" in text] == [review.id]
+
+        approval = [{"key": "approved", "value": "a" * 40}]
+        # The builder can't sign off its own work, though its role reviews.
+        with pytest.raises(OmnigentError, match="reviewer"):
+            tickets.update_ticket(
+                factory,
+                FactoryCaller(ALICE, project, LEVEL_MANAGE, source_session_id=builder.id),
+                ticket["id"],
+                add_labels=approval,
+            )
+        tickets.update_ticket(
+            factory,
+            FactoryCaller(ALICE, project, LEVEL_MANAGE, source_session_id=review.id),
+            ticket["id"],
+            add_labels=approval,
+        )
+
+        # Handed to the other role, the builder's part ends and the review keeps going.
+        tickets.update_ticket(
+            factory,
+            _caller(app, project_id),
+            ticket["id"],
+            add_labels=[{"key": "assignee", "value": role_id}],
+        )
+        await _settled(workers)
+        ended = conversations.get_conversation(builder.id)
+        assert ended is not None and ended.archived
+        kept = open_ticket_worker(factory, project, ticket["id"], reviewer_id, review=True)
+        assert kept is not None and kept.id == review.id
+        worker = open_ticket_worker(factory, project, ticket["id"], role_id)
+        assert worker is not None and worker.id not in (builder.id, review.id)
+
+        # Handed back, the reviewer role's own worker resumes, never its review session.
+        tickets.update_ticket(
+            factory,
+            _caller(app, project_id),
+            ticket["id"],
+            add_labels=[{"key": "assignee", "value": reviewer_id}],
+        )
+        await _settled(workers)
+        rebuilt = open_ticket_worker(factory, project, ticket["id"], reviewer_id)
+        assert rebuilt is not None and rebuilt.id == builder.id
+        again = open_ticket_worker(factory, project, ticket["id"], reviewer_id, review=True)
+        assert again is not None and again.id == review.id
+        # The review session got only its kickoff: no worker's turn reached it.
+        assert [text for session, text in turns.sent if session == review.id] == [
+            review_kickoff_text(ticket["number"], "Renew the cert")
+        ]
     finally:
         await workers.stop()

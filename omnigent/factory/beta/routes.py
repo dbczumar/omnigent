@@ -26,12 +26,22 @@ from omnigent.db.envelope import EnvelopeCipherUnavailableError
 from omnigent.entities import Project
 from omnigent.entities.project import is_project_owner
 from omnigent.errors import ErrorCode, OmnigentError
+from omnigent.factory.beta.agent_memory import (
+    SAVE_NOT_FOUND,
+    MemorySaveChoice,
+    decide_save,
+    delete_shared,
+    person_source,
+    read_save,
+)
 from omnigent.factory.beta.memory import (
     MemoryList,
     MemorySearch,
     MemorySizeError,
     MemoryWrite,
     ProjectMemory,
+    in_prefix,
+    validate_path,
 )
 from omnigent.factory.beta.store import (
     BetaCapError,
@@ -44,6 +54,7 @@ from omnigent.factory.beta.store import (
     cipher_unavailable,
 )
 from omnigent.factory.beta.usage import TelemetryOptions, telemetry
+from omnigent.omni_agents import agent_block
 from omnigent.server.auth import LEVEL_EDIT, LEVEL_MANAGE, LEVEL_READ, AuthProvider
 from omnigent.server.routes._auth_helpers import require_user
 from omnigent.server.routes.scheduled_task_permissions import request_from_agent
@@ -202,7 +213,13 @@ class BetaRoute(APIRoute):
 
 
 def memory_routes(router: APIRouter, gate: BetaGate) -> None:
-    """Project memory: readers browse it, and editors write and delete entries."""
+    """Project memory: readers browse it, and editors write and delete entries.
+
+    On an Omni Agent's board, shared entries are a Manager's to write here, recorded as
+    theirs, and a Manager's or their source person's to delete. A shared write from a
+    person's chat waits under ``saves/{save_id}`` until that person, in person, picks
+    [Save for everyone] or [Keep it mine]; to anyone else it doesn't exist.
+    """
     base = "/v1/projects/{project_id}/memory"
     reader = Annotated[BetaCaller, Depends(gate.project())]
     editor = Annotated[BetaCaller, Depends(gate.project(min_level=LEVEL_EDIT))]
@@ -212,16 +229,24 @@ def memory_routes(router: APIRouter, gate: BetaGate) -> None:
         request: Request,
         body: MemoryWrite,
         caller: editor,
-    ) -> dict[str, str]:
+    ) -> dict[str, Any]:
         memory = ProjectMemory(request.app.state.factory.beta, caller.project.id)
+        source = None
+        if agent_block(caller.project.config) is not None and in_prefix(body.path, "/project"):
+            if caller.level < LEVEL_MANAGE or caller.user_id is None:
+                raise OmnigentError(
+                    "Only a Manager writes an agent's shared memory here",
+                    code=ErrorCode.FORBIDDEN,
+                )
+            source = person_source(caller.user_id)
         try:
-            return await asyncio.to_thread(memory.write, body.path, body.text)
+            return await asyncio.to_thread(memory.write, body.path, body.text, source)
         except MemorySizeError as exc:
             # The router's message for a cap is about document counts, so report the size limit.
             raise OmnigentError(str(exc), code=ErrorCode.CONFLICT) from exc
 
     @router.get(f"{base}/entry")
-    async def memory_read(request: Request, path: str, caller: reader) -> dict[str, str]:
+    async def memory_read(request: Request, path: str, caller: reader) -> dict[str, Any]:
         memory = ProjectMemory(request.app.state.factory.beta, caller.project.id)
         entry = await asyncio.to_thread(memory.read, path)
         if entry is None:
@@ -235,7 +260,39 @@ def memory_routes(router: APIRouter, gate: BetaGate) -> None:
         caller: editor,
     ) -> dict[str, bool]:
         memory = ProjectMemory(request.app.state.factory.beta, caller.project.id)
+        if agent_block(caller.project.config) is not None and in_prefix(path, "/project"):
+            validate_path(path)
+            deleted = await asyncio.to_thread(
+                delete_shared, memory, path, caller.level, caller.user_id
+            )
+            return {"deleted": deleted}
         return {"deleted": await asyncio.to_thread(memory.delete, path)}
+
+    def _person(request: Request, caller: BetaCaller) -> str:
+        if request_from_agent(request):
+            # The agent asked; only the person's own click answers.
+            raise OmnigentError(
+                "Only the person can answer a memory save", code=ErrorCode.FORBIDDEN
+            )
+        if caller.user_id is None or agent_block(caller.project.config) is None:
+            raise OmnigentError(SAVE_NOT_FOUND, code=ErrorCode.NOT_FOUND)
+        return caller.user_id
+
+    @router.get(f"{base}/saves/{{save_id}}")
+    async def memory_save_read(request: Request, save_id: str, caller: reader) -> dict[str, Any]:
+        person = _person(request, caller)
+        factory = request.app.state.factory
+        return await asyncio.to_thread(read_save, factory, caller.project, save_id, person)
+
+    @router.post(f"{base}/saves/{{save_id}}")
+    async def memory_save_answer(
+        request: Request, save_id: str, body: MemorySaveChoice, caller: reader
+    ) -> dict[str, Any]:
+        person = _person(request, caller)
+        factory = request.app.state.factory
+        return await asyncio.to_thread(
+            decide_save, factory, caller.project, save_id, person, body.choice
+        )
 
     @router.get(f"{base}/entries")
     async def memory_list(

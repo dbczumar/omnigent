@@ -43,9 +43,22 @@ export interface QuestionFence {
   suggestion?: string;
 }
 
+/**
+ * The info string of a block an Omni Agent's chat ends on when a shared-memory write waits for
+ * the person's choice (server: `MEMORY_SAVE_FENCE` in omnigent/omni_agents/memory.py).
+ */
+export const MEMORY_SAVE_FENCE = "omni-memory-save";
+
+/** A pending memory save by agent and id; the card loads its text from the server. */
+export interface MemorySaveFence {
+  kind: "memory-save";
+  agentId: string;
+  saveId: string;
+}
+
 /** Every card a fenced block can ask for. */
 export type FactoryFence =
-  MandateProposalFence | WorkRulesProposalFence | TeamFence | QuestionFence;
+  MandateProposalFence | WorkRulesProposalFence | TeamFence | QuestionFence | MemorySaveFence;
 
 // Proposal and role ids are 32 lowercase hex digits, as the server mints them.
 const PROPOSAL_ID = /^[0-9a-f]{32}$/;
@@ -61,6 +74,7 @@ const ROLE_ID = PROPOSAL_ID;
  */
 export function parseFactoryFence(language: string, body: string): FactoryFence | null {
   if (language === QUESTION_FENCE) return questionFence(body);
+  if (language === MEMORY_SAVE_FENCE) return memorySaveFence(body);
   if (
     language !== MANDATE_PROPOSAL_FENCE &&
     language !== WORK_RULES_PROPOSAL_FENCE &&
@@ -76,6 +90,16 @@ export function parseFactoryFence(language: string, body: string): FactoryFence 
     kind: language === WORK_RULES_PROPOSAL_FENCE ? "work-rules-proposal" : "mandate-proposal",
     proposalId: id,
   };
+}
+
+/** `{"agent": "<agent id>", "save": "<save id>"}`, both 32 lowercase hex digits. */
+function memorySaveFence(body: string): MemorySaveFence | null {
+  const value = jsonObject(body);
+  if (value === null) return null;
+  const { agent, save } = value;
+  if (typeof agent !== "string" || !PROPOSAL_ID.test(agent)) return null;
+  if (typeof save !== "string" || !PROPOSAL_ID.test(save)) return null;
+  return { kind: "memory-save", agentId: agent, saveId: save };
 }
 
 function jsonObject(body: string): Record<string, unknown> | null {

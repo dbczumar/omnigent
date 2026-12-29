@@ -220,6 +220,9 @@ CONNECTION_RULE_MAX_BYTES = 4 * 1024
 #: Largest JSON one delivery receipt or watcher checkpoint may hold, enforced on read
 #: and write. Provider ids and cursors are far smaller.
 DELIVERY_RECORD_MAX_BYTES = 16 * 1024
+#: Largest JSON one agent skill may hold, its whole folder included, enforced on read
+#: and write. It compresses into the document's 16 KB stored limit for typical text.
+AGENT_SKILL_MAX_BYTES = 64 * 1024
 #: Largest JSON a destination's delivery backlog may hold: room for about 1,500 rules.
 DELIVERY_BACKLOG_MAX_BYTES = 256 * 1024
 
@@ -346,6 +349,8 @@ DOC_KINDS: dict[str, DocKind] = {
     ),
     # Keyed by the sha256 of the memory's path; the path is in the payload.
     "memory": DocKind(code=110, cap=1_000, key=key_format(HASH)),
+    # An Omni Agent's shared-memory write waiting for the person it came from to OK it.
+    "memory_save": DocKind(code=140, cap=500, key=key_format(ID), ttl_days=30),
     # Day, then root session. Each holds that session tree's integer micro-dollar
     # total for the day, which ``omnigent.factory.beta.cost`` adds to in place.
     "cost_day": DocKind(code=111, cap=20_000, key=key_format(DAY, SESSION_ID), ttl_days=400),
@@ -405,6 +410,16 @@ DOC_KINDS: dict[str, DocKind] = {
     ),
     "merged_prs_cursor": DocKind(
         code=120, cap=2_000, key=key_format(HASH), writes_per_second=10, burst=50, ttl_days=1
+    ),
+    # An Omni Agent's skills: one whole folder per skill, keyed by the sha256 of its
+    # name, which is in the payload. Only the latest version is kept. Codes 150 and up
+    # stay clear of kinds other branches are adding.
+    "agent_skill": DocKind(
+        code=150, cap=100, key=key_format(HASH), max_decoded_bytes=AGENT_SKILL_MAX_BYTES
+    ),
+    # A skill write from a person's private chat, waiting for that person's OK.
+    "agent_skill_save": DocKind(
+        code=151, cap=200, key=key_format(ID), ttl_days=7, max_decoded_bytes=AGENT_SKILL_MAX_BYTES
     ),
     "merged_prs_staging": DocKind(
         code=119,

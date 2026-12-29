@@ -6,6 +6,7 @@ import { PinnedCardStub, usePinnedFence } from "./FactoryCardPins";
 import { FactoryQuestionCard } from "./FactoryQuestionCard";
 import { FactoryTeamCard } from "./FactoryTeamCard";
 import { MandateProposalCard } from "./MandateProposalCard";
+import { MemorySaveCard } from "./MemorySaveCard";
 import { WorkRulesProposalCard } from "./WorkRulesProposalCard";
 
 /**
@@ -35,5 +36,7 @@ function FactoryFenceCard({ fence, fallback }: { fence: FactoryFence; fallback: 
       return <FactoryTeamCard fence={fence} fallback={fallback} />;
     case "question":
       return <FactoryQuestionCard fence={fence} fallback={fallback} />;
+    case "memory-save":
+      return <MemorySaveCard fence={fence} />;
   }
 }
