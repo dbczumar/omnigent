@@ -71,7 +71,7 @@ import { activeUiFeatureOverrides } from "@/lib/uiFeatureOverrides";
 import { openFeatureFlagsPicker } from "@/store/featureFlagsPicker";
 import { cn } from "@/lib/utils";
 import { MOBILE_GLASS_SURFACE } from "./mobileGlass";
-import { TAB_BADGE_BASE } from "./railTabs";
+import { PLAN_TAB_LABEL, TAB_BADGE_BASE } from "./railTabs";
 import { TerminalSplitControls } from "./TerminalSplitControls";
 import { ViewModeMenuItems, ViewModeToggle } from "./ViewModeToggle";
 import { useChatPaneViewToggleHost } from "./chatPaneToolbarHost";
@@ -541,7 +541,7 @@ export function ChatHeader({
             data-testid="mobile-tasks-action"
           >
             <ListChecksIcon className="size-4" />
-            Tasks
+            {PLAN_TAB_LABEL}
           </DropdownMenuItem>
         )}
         {mobileMenu.showSideChats && (

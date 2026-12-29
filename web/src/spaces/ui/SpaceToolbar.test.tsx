@@ -465,7 +465,7 @@ describe("Create automation", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: "Create" }));
     await waitFor(() =>
       expect(screen.getByRole("status", { name: "location", hidden: true })).toHaveTextContent(
-        /^\/tasks/,
+        /^\/automations/,
       ),
     );
   });

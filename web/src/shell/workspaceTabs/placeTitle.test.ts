@@ -100,7 +100,7 @@ describe("placeTitle", () => {
     ],
     [{ kind: "terminal", key: "k" }, { connecting: true }, { label: "Shell", connecting: true }],
     [{ kind: "agents" }, {}, { label: "Agents" }],
-    [{ kind: "tasks" }, {}, { label: "Tasks", icon: "tasks" }],
+    [{ kind: "tasks" }, {}, { label: "Plan", icon: "tasks" }],
     [{ kind: "agent", id: "a" }, { agentName: "Reviewer" }, { label: "Reviewer", icon: "agent" }],
     [{ kind: "agent", id: "a" }, { agentName: "  " }, { label: "Sub-agent" }],
     [{ kind: "chat" }, {}, { label: "New side chat", icon: "chat" }],

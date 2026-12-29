@@ -117,12 +117,12 @@ def test_tasks_tab_runs_a_saved_workflow(
             page.goto(f"{live_server}/c/{host_session}")
             if phone:
                 page.get_by_role("button", name="Conversation actions").click()
-                page.get_by_role("menuitem", name="Tasks", exact=True).click()
+                page.get_by_role("menuitem", name="Plan", exact=True).click()
                 panel = page.get_by_test_id("tasks-panel-drawer")
                 expect(panel).to_have_attribute("data-state", "open")
             else:
                 panel = page.get_by_role("complementary", name="Workspace")
-                panel.get_by_role("tab", name=re.compile("^Tasks")).click()
+                panel.get_by_role("tab", name=re.compile("^Plan")).click()
             expect(panel.get_by_text("No tasks yet", exact=True)).to_be_visible()
             # The link shows once skill discovery gives the composer the workflow skill.
             link = panel.get_by_role("button", name="run a workflow", exact=True)

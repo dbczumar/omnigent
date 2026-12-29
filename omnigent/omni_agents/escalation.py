@@ -6,6 +6,10 @@ ticket escalates to when something needs a review or must be done by hand, store
 the ``escalates-to`` label and defaulting to the project's owner. Each change of either
 is an ordinary label edit, so the ticket's history records who made it.
 
+A step only the ticket's requester can do, such as approving a pull request or signing
+off as them, never runs on their identity: the worker hands it back to the requester
+(``requested_by``) on the same ticket, so each ticket's view names them as ``hand_back_to``.
+
 When the person a ticket escalates to loses access to the agent, the ticket keeps
 naming them, so the board can say so, but escalations go to the owner until the owner,
 a Manager or the Lead picks someone new. Ordinary Factory projects keep their own rules.
@@ -153,6 +157,33 @@ def has_access(factory: FactoryRuntime, project: Project, person: str) -> bool:
     return level is not None and level >= LEVEL_READ
 
 
+def _reaches(
+    factory: FactoryRuntime, project: Project, person: str, known: dict[str, bool]
+) -> bool:
+    if person not in known:
+        known[person] = _same_person(person, project.user_id) or has_access(
+            factory, project, person
+        )
+    return known[person]
+
+
+def requester_step_target(
+    factory: FactoryRuntime,
+    project: Project,
+    requested_by: object,
+    known: dict[str, bool] | None = None,
+) -> str | None:
+    """Who a step only the requester can do goes back to: the ticket's requester, when
+    that's a person who can still see the board, else ``None`` and nobody can do it as
+    them. Never their Omni, and never the person the ticket escalates to instead."""
+    if not isinstance(requested_by, str) or assigned_person(requested_by.strip()) is None:
+        return None
+    person = requested_by.strip()
+    return (
+        person if _reaches(factory, project, person, known if known is not None else {}) else None
+    )
+
+
 def escalation_view(
     factory: FactoryRuntime,
     project: Project,
@@ -166,10 +197,7 @@ def escalation_view(
     named = _value(labels, ESCALATES_TO_LABEL) or None
     if named is None:
         return {"person": None, "has_access": True, "escalates_to": owner}
-    cache = known if known is not None else {}
-    if named not in cache:
-        cache[named] = _same_person(named, owner) or has_access(factory, project, named)
-    access = cache[named]
+    access = _reaches(factory, project, named, known if known is not None else {})
     return {"person": named, "has_access": access, "escalates_to": named if access else owner}
 
 
@@ -186,9 +214,13 @@ def labels_for_new_ticket(
 def with_escalations(
     factory: FactoryRuntime, project: Project, views: Sequence[dict[str, Any]]
 ) -> None:
-    """Add each ticket view's ``escalation`` in place, on an agent's board only."""
+    """Add each ticket view's ``escalation`` and ``hand_back_to`` in place, on an agent's
+    board only."""
     if not applies(project):
         return
     known: dict[str, bool] = {}
     for view in views:
         view["escalation"] = escalation_view(factory, project, view.get("labels", ()), known)
+        view["hand_back_to"] = requester_step_target(
+            factory, project, view.get("requested_by"), known
+        )

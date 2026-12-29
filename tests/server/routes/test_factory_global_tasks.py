@@ -6,7 +6,7 @@ from typing import Any
 
 import pytest
 
-from omnigent.server.auth import LEVEL_EDIT
+from omnigent.server.auth import LEVEL_EDIT, LEVEL_MANAGE
 from tests._helpers.statements import recorded_statements
 from tests.server.routes.test_factory_routes import (  # noqa: F401 -- shared fixture
     AS_ALICE,
@@ -148,3 +148,73 @@ async def test_tasks_list_carries_each_tickets_priority(server: Any, db_uri: str
     rows = {row["id"]: row for row in listed.json()["data"]}
     assert rows[urgent.json()["id"]]["priority"] == "urgent"
     assert rows[plain]["priority"] == "none"
+
+
+async def _agent_tasks(client: Any, board: str, task_filter: str, headers: dict[str, str]) -> Any:
+    return await client.get(
+        "/v1/factory/tasks", params={"project": board, "filter": task_filter}, headers=headers
+    )
+
+
+async def _place(client: Any, task_board: str, task: str, board: str, child: str) -> None:
+    placed = await client.put(
+        f"/v1/projects/{task_board}/tickets/{task}/children",
+        headers=AS_ALICE,
+        json={"child_ticket_id": child, "child_project_id": board},
+    )
+    assert placed.status_code == 200, placed.text
+
+
+@pytest.mark.asyncio
+async def test_agent_task_filters_scope_rows_to_the_caller(server: Any, db_uri: str) -> None:  # noqa: F811
+    """Mine is what the caller requested, From my projects is milestones of tasks on
+    boards they're on, and All is every task, for Managers only."""
+    client, _provider, _app = await server("factory")
+    board = await _project(client, db_uri)
+    shared_project = await _project(client, db_uri)
+    private_project = await _project(client, db_uri)
+    _share(db_uri, board, LEVEL_EDIT)
+    _share(db_uri, shared_project, LEVEL_EDIT)
+    alices = await _file(client, board, "Alice's request", AS_ALICE)
+    bobs = await _file(client, board, "Bob's request", AS_BOB)
+    # A milestone of a task on a project Bob is on, and one on a project he isn't.
+    shared_task = await _file(client, shared_project, "Launch", AS_ALICE)
+    shared_step = await _file(client, board, "Launch step", AS_ALICE)
+    await _place(client, shared_project, shared_task, board, shared_step)
+    private_task = await _file(client, private_project, "Secret", AS_ALICE)
+    private_step = await _file(client, board, "Secret step", AS_ALICE)
+    await _place(client, private_project, private_task, board, private_step)
+
+    async def ids(task_filter: str, headers: dict[str, str]) -> set[str]:
+        listed = await _agent_tasks(client, board, task_filter, headers)
+        assert listed.status_code == 200, listed.text
+        return {row["id"] for row in listed.json()["data"]}
+
+    assert await ids("mine", AS_BOB) == {bobs}
+    # The owner's Mine is still only what they requested, not the whole board.
+    assert await ids("mine", AS_ALICE) == {alices, shared_step, private_step}
+    assert await ids("projects", AS_BOB) == {shared_step}
+    assert await ids("projects", AS_ALICE) == {shared_step, private_step}
+
+    # A question waiting on the caller shows under any filter.
+    raised = await client.patch(
+        f"/v1/projects/{board}/tickets/{bobs}",
+        json={"add_labels": [{"key": "needs-human", "value": "Which branch?"}]},
+        headers=AS_ALICE,
+    )
+    assert raised.status_code == 200, raised.text
+    assert await ids("projects", AS_BOB) == {shared_step, bobs}
+
+    # All is the Managers': an Editor is refused, and others' requests stay hidden.
+    refused = await _agent_tasks(client, board, "all", AS_BOB)
+    assert refused.status_code == 403, refused.text
+    _share(db_uri, board, LEVEL_MANAGE)
+    everything = await _agent_tasks(client, board, "all", AS_BOB)
+    assert everything.status_code == 200, everything.text
+    rows = {row["id"]: row for row in everything.json()["data"]}
+    assert set(rows) == {alices, bobs, shared_step, private_step}
+    assert (rows[alices]["requested_by"], rows[bobs]["requested_by"]) == (ALICE, BOB)
+
+    # A filter is for one board.
+    unscoped = await client.get("/v1/factory/tasks", params={"filter": "mine"}, headers=AS_BOB)
+    assert unscoped.status_code == 400, unscoped.text

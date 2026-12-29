@@ -22,7 +22,14 @@ from typing import TYPE_CHECKING, Any
 
 from omnigent.db.db_models import current_workspace_id
 from omnigent.factory.background import background_scope
-from omnigent.factory.milestones import Milestone, TaskProgress, brief, done_stage, task_progress
+from omnigent.factory.milestones import (
+    Milestone,
+    TaskProgress,
+    brief,
+    done_brief,
+    done_stage,
+    task_progress,
+)
 from omnigent.factory.project_settings import factory_settings
 from omnigent.factory.stages import DONE, Stages, project_stages
 from omnigent.factory.system_actors import TASK_PROGRESS_AGENT_ID
@@ -52,8 +59,9 @@ _QUIET_KINDS = frozenset({"execution", "output"})
 
 def _last_brief(
     factory: FactoryRuntime, task: Ticket, *, pages: int = 1
-) -> tuple[dict[str, Any] | None, int]:
-    """The marker of the task's newest brief or close, and its position, if it's recent."""
+) -> tuple[dict[str, Any] | None, int, frozenset[str]]:
+    """The marker of the task's newest brief or close, its position and what it may have
+    said, if it's recent."""
     cursor: str | None = None
     for _ in range(pages):
         page = factory.tickets.list_events(
@@ -63,11 +71,23 @@ def _last_brief(
             payload = event.payload if isinstance(event.payload, dict) else {}
             marker = payload.get(MARKER_KEY)
             if isinstance(marker, dict):
-                return marker, event.position
+                return marker, event.position, _said(payload, marker)
         cursor = page.next_cursor
         if cursor is None:
             break
-    return None, -1
+    return None, -1, frozenset()
+
+
+def _said(payload: dict[str, Any], marker: dict[str, Any]) -> frozenset[str]:
+    """What the brief *marker* belongs to set the task's update to."""
+    text = payload.get("text")
+    if isinstance(text, str):
+        return frozenset({text})
+    done, total = marker.get("done"), marker.get("total")
+    if marker.get("closed") and isinstance(done, int) and isinstance(total, int):
+        # A close keeps only its counts; closes before the counts read right said "all".
+        return frozenset({done_brief(done, total), f"Done: all {total} milestones finished."})
+    return frozenset()
 
 
 def _counted(milestones: list[Milestone]) -> list[str]:
@@ -222,12 +242,24 @@ class TaskBriefs:
             # task, leaves it as it is.
             if current.outcome != DONE:
                 return None
-            last, _position = _last_brief(factory, task, pages=_CLOSED_LOOKBACK_PAGES)
-            if last is None or not _milestone_added(last, derived, milestones):
+            last, _position, said_texts = _last_brief(factory, task, pages=_CLOSED_LOOKBACK_PAGES)
+            if last is None:
                 return None
-            reopened = self._reopen(project, stages, task, derived, last, text, counted, actor)
-            return "reopened" if reopened else None
-        last, position = _last_brief(factory, task)
+            if _milestone_added(last, derived, milestones):
+                reopened = self._reopen(project, stages, task, derived, last, text, counted, actor)
+                return "reopened" if reopened else None
+            # Its brief follows its milestones while the brief is still this watcher's; a
+            # final update someone wrote since stands.
+            if task.latest_update not in said_texts or task.latest_update == text:
+                return None
+            return (
+                "brief"
+                if self._rebrief_closed(
+                    project, task, derived, last, said_texts, text, counted, actor
+                )
+                else None
+            )
+        last, position, _said = _last_brief(factory, task)
         if derived.closes:
             if (
                 last is not None
@@ -263,6 +295,41 @@ class TaskBriefs:
             return None
         factory.ticket_activity_hinted(project.id, (task.id,))
         return "brief"
+
+    def _rebrief_closed(
+        self,
+        project: Project,
+        task: Ticket,
+        derived: TaskProgress,
+        last: dict[str, Any],
+        said_texts: frozenset[str],
+        text: str,
+        counted: list[str],
+        actor: EventActor,
+    ) -> bool:
+        # Carried over from the close, so a reopen still returns where it closed from, a
+        # person's reopen still stands, and a milestone it closed over isn't a new one.
+        kept = {key: last[key] for key in ("closed", "from") if key in last}
+        closed_over = last.get(_COUNTED_KEY)
+        if isinstance(closed_over, list):
+            counted = sorted(set(closed_over) | set(counted))
+        payload = {
+            "text": text,
+            "system_actor": SYSTEM_ACTOR_NAME,
+            MARKER_KEY: {**derived.marker(), **kept, _COUNTED_KEY: counted},
+        }
+
+        def edit(_project: Any, locked: Ticket, _latest: Any) -> TicketChange:
+            # Under the ticket's lock: an update someone wrote since this read stands.
+            if locked.latest_update not in said_texts or locked.latest_update == text:
+                return TicketChange()
+            return TicketChange(events=(("execution", payload),), latest_update=text)
+
+        written = self._factory.tickets.edit_ticket(project.id, task.id, actor=actor, edit=edit)
+        if written is None or not written[1]:
+            return False
+        self._factory.ticket_events_written(written[0], written[1])
+        return True
 
     def _close(
         self,

@@ -5,6 +5,7 @@
 import { CHROME_BROWSER_LABEL } from "@/components/ChromeBrowserPane/useChromeBrowserTab";
 import { browserPageLabel } from "@/lib/browserPageLabel";
 import { SUBAGENT_TAB_FALLBACK_LABEL } from "@/shell/SubagentTab";
+import { PLAN_TAB_LABEL } from "@/shell/railTabs";
 
 import type { WorkspacePlace } from "./workspacePlace";
 
@@ -233,7 +234,7 @@ export function placeTitle(place: WorkspacePlace, facts: PlaceTitleFacts = {}): 
     case "agents":
       return title("Agents", "agents");
     case "tasks":
-      return title("Tasks", "tasks");
+      return title(PLAN_TAB_LABEL, "tasks");
     case "agent":
       return title(facts.agentName?.trim() || SUBAGENT_TAB_FALLBACK_LABEL, "agent");
     case "chat":

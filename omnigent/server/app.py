@@ -818,6 +818,7 @@ _WEB_UI_API_FALLBACK_PREFIXES = frozenset(
 _WEB_UI_ROUTE_PREFIXES = frozenset(
     {
         "approve",
+        "automations",
         "c",
         "canvas",
         "extensions",

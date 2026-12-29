@@ -90,8 +90,8 @@ export function automationPagePath(
   task: Pick<ScheduledTask, "id">,
 ): string {
   return isFeatureEnabled(info, "automations_v2")
-    ? `/tasks/${encodeURIComponent(task.id)}`
-    : "/tasks";
+    ? `/automations/${encodeURIComponent(task.id)}`
+    : "/automations";
 }
 
 /** Query parameter that opens the share dialog on an automation's page. */
@@ -172,10 +172,12 @@ export function useDeleteSourceAutomations(): (
         navigate("/", { replace: true });
       } else if (
         route &&
-        deleted.some((taskId) => route.pathname.endsWith(`/tasks/${encodeURIComponent(taskId)}`))
+        deleted.some((taskId) =>
+          route.pathname.endsWith(`/automations/${encodeURIComponent(taskId)}`),
+        )
       ) {
         // Leave the page of an automation deleted with its session, as deleting it there does.
-        navigate("/tasks");
+        navigate("/automations");
       }
       if (deleted.length > 0) {
         forgetScheduledTasks(queryClient, deleted);

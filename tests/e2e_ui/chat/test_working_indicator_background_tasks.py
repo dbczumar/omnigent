@@ -19,7 +19,7 @@ _MONITOR_TASK = {
 def _pill_badge(page: Page, count: int) -> Locator:
     plural = "" if count == 1 else "s"
     return page.get_by_role(
-        "button", name=f"{count} background task{plural} still running", exact=True
+        "button", name=f"{count} background command{plural} still running", exact=True
     )
 
 
@@ -62,22 +62,22 @@ def test_badge_survives_reload_and_tracks_updates_after_reconnect(
     )
     page.goto(f"{base_url}/c/{session_id}")
     expect(_pill_badge(page, 1)).to_have_text("1", timeout=15_000)
-    expect(page.locator(_CHAT_INDICATOR)).to_have_text("1 background task running")
+    expect(page.locator(_CHAT_INDICATOR)).to_have_text("1 background command running")
     _pill_badge(page, 1).click()
-    expect(page.get_by_role("dialog", name="1 background task", exact=True)).to_be_visible()
+    expect(page.get_by_role("dialog", name="1 background command", exact=True)).to_be_visible()
 
     page.reload()
     expect(_pill_badge(page, 1)).to_have_attribute("aria-expanded", "false", timeout=15_000)
     _pill_badge(page, 1).click()
-    panel = page.get_by_role("dialog", name="1 background task", exact=True)
+    panel = page.get_by_role("dialog", name="1 background command", exact=True)
     expect(panel.get_by_text(_MONITOR_TASK["description"], exact=True)).to_be_visible()
     page.keyboard.press("Escape")
 
     _publish_status(base_url, session_id, background_task_count=2)
     expect(_pill_badge(page, 2)).to_have_text("2", timeout=15_000)
-    expect(page.locator(_CHAT_INDICATOR)).to_have_text("2 background tasks running")
+    expect(page.locator(_CHAT_INDICATOR)).to_have_text("2 background commands running")
     _pill_badge(page, 2).click()
-    panel = page.get_by_role("dialog", name="2 background tasks", exact=True)
+    panel = page.get_by_role("dialog", name="2 background commands", exact=True)
     expect(panel).to_contain_text("details unavailable")
     expect(panel.get_by_role("listitem")).to_have_count(0)
 

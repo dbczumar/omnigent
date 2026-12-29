@@ -256,7 +256,7 @@ describe("WorkingIndicator", () => {
     const { rerender } = render(<WorkingIndicator />);
     expect(screen.queryByTestId("working-indicator")).toBeNull();
     const background = screen.getByTestId("background-tasks-indicator");
-    expect(background).toHaveTextContent("2 background tasks running");
+    expect(background).toHaveTextContent("2 background commands running");
     // A dev server left running must not read as the agent still answering.
     expect(screen.queryByTestId("running-dot")).toBeNull();
     expect(background.querySelector("svg.lucide-square-terminal")).not.toBeNull();

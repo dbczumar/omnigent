@@ -18,7 +18,7 @@ function setBackground(
   });
 }
 
-function badge(name: string | RegExp = /background tasks? still running/) {
+function badge(name: string | RegExp = /background commands? still running/) {
   return screen.getByRole("button", { name });
 }
 
@@ -60,7 +60,7 @@ describe("BackgroundTaskIndicator", () => {
   it("shows the count on the badge with a singular accessible name", () => {
     setBackground(1, [{ description: "Only task" }]);
     render(<BackgroundTaskIndicator />);
-    expect(badge("1 background task still running")).toHaveTextContent("1");
+    expect(badge("1 background command still running")).toHaveTextContent("1");
     expect(badge()).toHaveClass(
       "gap-1",
       "px-1",
@@ -75,13 +75,13 @@ describe("BackgroundTaskIndicator", () => {
   it("shows the count on the badge with a plural accessible name", () => {
     setBackground(2, [{ description: "One" }, { description: "Two" }]);
     render(<BackgroundTaskIndicator />);
-    expect(badge("2 background tasks still running")).toHaveTextContent("2");
+    expect(badge("2 background commands still running")).toHaveTextContent("2");
   });
 
   it("toggles the popover on click and lists tasks in reported order", () => {
     setBackground(2, [{ description: "First task" }, { description: "Second task" }]);
     render(<BackgroundTaskIndicator />);
-    const trigger = badge("2 background tasks still running");
+    const trigger = badge("2 background commands still running");
     expect(trigger).toHaveAttribute("aria-expanded", "false");
     expect(screen.queryByRole("list")).toBeNull();
 
@@ -100,7 +100,7 @@ describe("BackgroundTaskIndicator", () => {
   it("closes on Escape and restores focus to the trigger", async () => {
     setBackground(1, [{ description: "One" }]);
     render(<BackgroundTaskIndicator />);
-    const trigger = badge("1 background task still running");
+    const trigger = badge("1 background command still running");
     fireEvent.click(trigger);
     expect(screen.getByRole("list")).toBeInTheDocument();
 
@@ -148,7 +148,7 @@ describe("BackgroundTaskIndicator", () => {
   it("closes on outside pointer interaction", async () => {
     setBackground(1, [{ description: "One" }]);
     render(<BackgroundTaskIndicator />);
-    fireEvent.click(badge("1 background task still running"));
+    fireEvent.click(badge("1 background command still running"));
     expect(screen.getByRole("list")).toBeInTheDocument();
 
     await flushRadix(); // Radix attaches the outside-press listener a tick late
@@ -160,12 +160,12 @@ describe("BackgroundTaskIndicator", () => {
   it("closes without stealing focus when the count drops to zero while open", async () => {
     setBackground(1, [{ description: "One" }]);
     render(<BackgroundTaskIndicator />);
-    fireEvent.click(badge("1 background task still running"));
+    fireEvent.click(badge("1 background command still running"));
     expect(screen.getByRole("list")).toBeInTheDocument();
 
     act(() => setBackground(0, []));
     expect(screen.queryByRole("list")).toBeNull();
-    expect(screen.queryByRole("button", { name: /background task/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /background command/ })).toBeNull();
     // Nothing may force focus anywhere — the composer keeps what it had.
     await flushRadix();
     expect(document.activeElement).toBe(document.body);
@@ -174,12 +174,12 @@ describe("BackgroundTaskIndicator", () => {
   it("resets the open state when the conversation changes", () => {
     setBackground(2, [{ description: "One" }, { description: "Two" }], "conv-1");
     render(<BackgroundTaskIndicator />);
-    fireEvent.click(badge("2 background tasks still running"));
+    fireEvent.click(badge("2 background commands still running"));
     expect(screen.getByRole("list")).toBeInTheDocument();
 
     act(() => setBackground(2, [{ description: "One" }, { description: "Two" }], "conv-2"));
     expect(screen.queryByRole("list")).toBeNull();
-    expect(badge("2 background tasks still running")).toBeInTheDocument();
+    expect(badge("2 background commands still running")).toBeInTheDocument();
   });
 
   it("does not send focus to the new session's trigger when a switch closes the panel", async () => {
@@ -188,7 +188,7 @@ describe("BackgroundTaskIndicator", () => {
     // yank it to the NEW session's trigger (Sol P1). Focus must drop neutrally.
     setBackground(2, [{ description: "One" }, { description: "Two" }], "conv-old");
     render(<BackgroundTaskIndicator />);
-    fireEvent.click(badge("2 background tasks still running"));
+    fireEvent.click(badge("2 background commands still running"));
     const dialog = screen.getByRole("dialog");
     expect(dialog.contains(document.activeElement)).toBe(true);
 
@@ -196,7 +196,7 @@ describe("BackgroundTaskIndicator", () => {
     await flushRadix();
 
     expect(screen.queryByRole("dialog")).toBeNull();
-    expect(badge("1 background task still running")).not.toHaveFocus();
+    expect(badge("1 background command still running")).not.toHaveFocus();
     expect(document.activeElement).toBe(document.body);
   });
 
@@ -210,7 +210,7 @@ describe("BackgroundTaskIndicator", () => {
         <textarea data-testid="composer" />
       </>,
     );
-    fireEvent.click(badge("2 background tasks still running"));
+    fireEvent.click(badge("2 background commands still running"));
     expect(screen.getByRole("dialog")).toBeInTheDocument();
 
     screen.getByTestId("composer").focus();
@@ -219,7 +219,7 @@ describe("BackgroundTaskIndicator", () => {
 
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(screen.getByTestId("composer")).toHaveFocus();
-    expect(badge("1 background task still running")).not.toHaveFocus();
+    expect(badge("1 background command still running")).not.toHaveFocus();
   });
 
   it("restores focus normally after a session-switch close (no stale guard)", async () => {
@@ -228,11 +228,11 @@ describe("BackgroundTaskIndicator", () => {
     // trigger.
     setBackground(2, [{ description: "One" }, { description: "Two" }], "conv-old");
     render(<BackgroundTaskIndicator />);
-    fireEvent.click(badge("2 background tasks still running"));
+    fireEvent.click(badge("2 background commands still running"));
     act(() => setBackground(1, [{ description: "New" }], "conv-new"));
     await flushRadix();
 
-    const newTrigger = badge("1 background task still running");
+    const newTrigger = badge("1 background command still running");
     fireEvent.click(newTrigger);
     expect(screen.getByRole("dialog")).toBeInTheDocument();
     const user = userEvent.setup();
@@ -250,7 +250,7 @@ describe("BackgroundTaskIndicator", () => {
       {},
     ]);
     render(<BackgroundTaskIndicator />);
-    fireEvent.click(badge("4 background tasks still running"));
+    fireEvent.click(badge("4 background commands still running"));
 
     expect(screen.getByText("Wait for CI")).toBeInTheDocument();
     expect(screen.getByText("gh run watch")).toBeInTheDocument();
@@ -265,7 +265,7 @@ describe("BackgroundTaskIndicator", () => {
   it("keeps the count authoritative when detail rows are partial", () => {
     setBackground(3, [{ description: "Only known task" }]);
     render(<BackgroundTaskIndicator />);
-    fireEvent.click(badge("3 background tasks still running"));
+    fireEvent.click(badge("3 background commands still running"));
 
     expect(screen.getAllByRole("listitem")).toHaveLength(1);
     expect(screen.getByText(/2 more/)).toBeInTheDocument();
@@ -277,7 +277,7 @@ describe("BackgroundTaskIndicator", () => {
     // list longer than the count must not render extra rows.
     setBackground(2, [{ description: "A" }, { description: "B" }, { description: "C" }]);
     render(<BackgroundTaskIndicator />);
-    fireEvent.click(badge("2 background tasks still running"));
+    fireEvent.click(badge("2 background commands still running"));
 
     expect(screen.getAllByRole("listitem")).toHaveLength(2);
     expect(screen.getByText("A")).toBeInTheDocument();
@@ -289,10 +289,10 @@ describe("BackgroundTaskIndicator", () => {
   it("opens a simple unavailable-details panel for count-only data", () => {
     setBackground(2, []);
     render(<BackgroundTaskIndicator />);
-    fireEvent.click(badge("2 background tasks still running"));
+    fireEvent.click(badge("2 background commands still running"));
 
     // The count stays visible in the panel, not just on the badge.
-    expect(screen.getByText(/2 background tasks still running/)).toBeInTheDocument();
+    expect(screen.getByText(/2 background commands still running/)).toBeInTheDocument();
     expect(screen.getByText(/details unavailable/i)).toBeInTheDocument();
     expect(screen.queryByRole("list")).toBeNull();
   });
@@ -301,7 +301,7 @@ describe("BackgroundTaskIndicator", () => {
     // WHY: only a DISTINCT command earns the muted second line.
     setBackground(1, [{ description: "npm run build", command: "npm run build" }]);
     render(<BackgroundTaskIndicator />);
-    fireEvent.click(badge("1 background task still running"));
+    fireEvent.click(badge("1 background command still running"));
     expect(screen.getAllByText("npm run build")).toHaveLength(1);
   });
 
@@ -309,9 +309,9 @@ describe("BackgroundTaskIndicator", () => {
     // WHY: rows are informational, not actions — no menu roles.
     setBackground(2, [{ description: "One" }, { description: "Two" }]);
     render(<BackgroundTaskIndicator />);
-    fireEvent.click(badge("2 background tasks still running"));
+    fireEvent.click(badge("2 background commands still running"));
 
-    const dialog = screen.getByRole("dialog", { name: "2 background tasks" });
+    const dialog = screen.getByRole("dialog", { name: "2 background commands" });
     expect(dialog).not.toHaveAttribute("aria-modal", "true");
     expect(screen.getByRole("list")).toBeInTheDocument();
     expect(screen.queryByRole("menu")).toBeNull();
@@ -335,14 +335,14 @@ describe("BackgroundTaskIndicator", () => {
         <BackgroundTaskIndicator />
       </form>,
     );
-    const trigger = badge("2 background tasks still running");
+    const trigger = badge("2 background commands still running");
 
     await user.tab();
     expect(trigger).toHaveFocus();
 
     await user.keyboard("{Enter}");
     expect(trigger).toHaveAttribute("aria-expanded", "true");
-    const dialog = screen.getByRole("dialog", { name: "2 background tasks" });
+    const dialog = screen.getByRole("dialog", { name: "2 background commands" });
     // Radix moves focus into the panel on open; keyboard close returns it.
     expect(dialog.contains(document.activeElement)).toBe(true);
     expect(onSubmit).not.toHaveBeenCalled();
@@ -357,7 +357,7 @@ describe("BackgroundTaskIndicator", () => {
     expect(trigger).toHaveAttribute("aria-expanded", "true");
     expect(screen.getByRole("list")).toBeInTheDocument();
     expect(
-      screen.getByRole("dialog", { name: "2 background tasks" }).contains(document.activeElement),
+      screen.getByRole("dialog", { name: "2 background commands" }).contains(document.activeElement),
     ).toBe(true);
     expect(onSubmit).not.toHaveBeenCalled();
   });
@@ -374,7 +374,7 @@ describe("BackgroundTaskIndicator", () => {
         "no polite live region found: count changes are not announced to screen readers",
       );
     }
-    expect(region).toHaveTextContent("2 background tasks still running");
+    expect(region).toHaveTextContent("2 background commands still running");
     expect(region).not.toHaveTextContent("Wait for CI");
 
     act(() =>
@@ -384,7 +384,7 @@ describe("BackgroundTaskIndicator", () => {
         { description: "Deploy" },
       ]),
     );
-    expect(region).toHaveTextContent("3 background tasks still running");
+    expect(region).toHaveTextContent("3 background commands still running");
     expect(region).not.toHaveTextContent("Deploy");
 
     act(() => setBackground(0, []));
@@ -396,7 +396,7 @@ describe("BackgroundTaskIndicator", () => {
     const longCommand = `echo ${"y".repeat(300)}`;
     setBackground(1, [{ description: longDescription, command: longCommand }]);
     render(<BackgroundTaskIndicator />);
-    fireEvent.click(badge("1 background task still running"));
+    fireEvent.click(badge("1 background command still running"));
 
     const label = screen.getByText(longDescription);
     expect(label).toHaveClass("[overflow-wrap:anywhere]");
@@ -419,7 +419,7 @@ describe("BackgroundTaskIndicator", () => {
         <BackgroundTaskIndicator />
       </form>,
     );
-    const trigger = badge("1 background task still running");
+    const trigger = badge("1 background command still running");
     expect(trigger).toHaveAttribute("type", "button");
     fireEvent.click(trigger);
     expect(onSubmit).not.toHaveBeenCalled();
@@ -429,19 +429,19 @@ describe("BackgroundTaskIndicator", () => {
     setBackground(1, [{ description: "Only task" }]);
     setAgentTurn({ sessionStatus: "running" });
     render(<BackgroundTaskIndicator />);
-    const trigger = badge("Agent working — 1 background task still running");
+    const trigger = badge("Agent working — 1 background command still running");
     expect(trigger).toHaveTextContent("1");
     expect(screen.getByTestId("background-task-working")).toBeInTheDocument();
     // The working state renames the button only; the live region keeps the
     // bare count so the transcript shimmer stays the sole working announcer.
-    expect(screen.getByRole("status")).toHaveTextContent(/^1 background task still running$/);
+    expect(screen.getByRole("status")).toHaveTextContent(/^1 background command still running$/);
   });
 
   it("carries the working state while a local send is in flight", () => {
     setBackground(2, [{ description: "One" }, { description: "Two" }]);
     setAgentTurn({ localSending: true });
     render(<BackgroundTaskIndicator />);
-    badge("Agent working — 2 background tasks still running");
+    badge("Agent working — 2 background commands still running");
     expect(screen.getByTestId("background-task-working")).toBeInTheDocument();
   });
 
@@ -449,12 +449,12 @@ describe("BackgroundTaskIndicator", () => {
     setBackground(1, [{ description: "Only task" }]);
     setAgentTurn({ sessionStatus: "running" });
     render(<BackgroundTaskIndicator />);
-    badge("Agent working — 1 background task still running");
+    badge("Agent working — 1 background command still running");
 
     act(() => setAgentTurn({}));
-    badge("1 background task still running");
+    badge("1 background command still running");
     expect(screen.queryByTestId("background-task-working")).toBeNull();
-    expect(screen.getByRole("status")).toHaveTextContent("1 background task still running");
+    expect(screen.getByRole("status")).toHaveTextContent("1 background command still running");
   });
 
   it("renders nothing while the turn runs when no background task is left", () => {
@@ -470,7 +470,7 @@ describe("BackgroundTaskIndicator", () => {
     setBackground(1, [{ description: "Only task" }]);
     setAgentTurn({ sessionStatus: "running" });
     const { container } = render(<BackgroundTaskIndicator />);
-    badge("Agent working — 1 background task still running");
+    badge("Agent working — 1 background command still running");
 
     act(() => setBackground(0, [], "conv-1"));
     expect(container).toBeEmptyDOMElement();
@@ -480,11 +480,11 @@ describe("BackgroundTaskIndicator", () => {
     setBackground(1, [{ description: "One" }]);
     setAgentTurn({ sessionStatus: "running" });
     render(<BackgroundTaskIndicator />);
-    badge("Agent working — 1 background task still running");
+    badge("Agent working — 1 background command still running");
 
     act(() => setBackground(2, [{ description: "One" }, { description: "Two" }]));
-    badge("Agent working — 2 background tasks still running");
-    expect(screen.getByRole("status")).toHaveTextContent(/^2 background tasks still running$/);
+    badge("Agent working — 2 background commands still running");
+    expect(screen.getByRole("status")).toHaveTextContent(/^2 background commands still running$/);
   });
 
   it("keeps the working badge the same size and style as the idle one", () => {
@@ -495,12 +495,12 @@ describe("BackgroundTaskIndicator", () => {
     // async store work, which would make this "idle" render already working.
     setAgentTurn({});
     render(<BackgroundTaskIndicator />);
-    const idle = badge("1 background task still running");
+    const idle = badge("1 background command still running");
     const idleClass = idle.className;
     const idleIconClass = idle.querySelector("svg")?.getAttribute("class");
 
     act(() => setAgentTurn({ sessionStatus: "running" }));
-    const working = badge("Agent working — 1 background task still running");
+    const working = badge("Agent working — 1 background command still running");
     expect(working.className).toBe(idleClass);
     expect(working.querySelector("svg")?.getAttribute("class")).toContain("size-3.5");
     expect(idleIconClass).toContain("size-3.5");
@@ -522,7 +522,7 @@ describe("BackgroundTaskIndicator", () => {
     setBackground(1, [{ description: "Only task" }]);
     setAgentTurn({ sessionStatus: "running" });
     render(<BackgroundTaskIndicator className="h-11 rounded-full bg-transparent" />);
-    const trigger = badge("Agent working — 1 background task still running");
+    const trigger = badge("Agent working — 1 background command still running");
     expect(trigger).toHaveClass("h-11", "rounded-full", "bg-transparent", "shrink-0");
     expect(screen.getByTestId("background-task-working")).toBeInTheDocument();
   });

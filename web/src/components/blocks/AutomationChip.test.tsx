@@ -81,7 +81,10 @@ describe("automation chip in a reply", () => {
     const chip = screen.getByTestId("automation-chip");
     expect(chip).toHaveTextContent("Automation");
     expect(chip).toHaveTextContent("Find work for me");
-    expect(screen.getByRole("link", { name: "Edit" })).toHaveAttribute("href", "/tasks/task_1");
+    expect(screen.getByRole("link", { name: "Edit" })).toHaveAttribute(
+      "href",
+      "/automations/task_1",
+    );
   });
 
   it("leaves a failed create as an ordinary tool row", () => {

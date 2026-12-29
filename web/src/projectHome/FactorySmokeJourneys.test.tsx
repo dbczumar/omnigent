@@ -3826,7 +3826,7 @@ it("parses Slack links and completes the channel lifecycle", async () => {
   fireEvent.click(within(slack).getByText("Connection details", { exact: true }));
   expect(within(slack).getByRole("link", { name: "Open watcher" })).toHaveAttribute(
     "href",
-    "/tasks/watcher-task",
+    "/automations/watcher-task",
   );
   fireEvent.click(within(slack).getByRole("button", { name: "Pause #project-updates" }));
   await within(slack).findByText("Paused");
@@ -4066,7 +4066,7 @@ it("repairs failed provisioning without losing Pause", async () => {
   expect(server.links[0].desired_state).toBe("paused");
   expect(screen.getByRole("link", { name: "Open watcher" })).toHaveAttribute(
     "href",
-    "/tasks/repaired-watcher",
+    "/automations/repaired-watcher",
   );
   expect(server.calls.filter((request) => /^(PATCH|DELETE)$/.test(request.method))).toEqual([]);
 });

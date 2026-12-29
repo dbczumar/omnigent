@@ -6,6 +6,19 @@
 import { authenticatedFetch } from "./identity";
 import { apiErrorFromResponse } from "./apiError";
 
+/** An agent's results since the start of the month; a count with `_more` set is a floor. */
+export interface OmniAgentActivity {
+  /** Null when merged PRs can't be counted, such as without a GitHub sign-in. */
+  merged_prs: number | null;
+  merged_prs_more: boolean;
+  tasks_done: number;
+  tasks_done_more: boolean;
+  /** The month's start, in epoch seconds. */
+  since: number;
+  /** The counts in words, such as "7 PRs merged · 12 tasks done". */
+  summary: string;
+}
+
 export interface OmniAgent {
   object: "omni_agent";
   id: string;
@@ -35,6 +48,8 @@ export interface OmniAgent {
   is_new?: boolean;
   /** The monthly spend limit in micro-dollars, or null for no limit. */
   monthly_limit_micros?: number | null;
+  /** What the agent got done this month, or null when its board can't be read. */
+  activity?: OmniAgentActivity | null;
   /** When the agent was deleted, for one in the recently deleted list. */
   deleted_at?: number | null;
   /** Last moment a deleted agent can be restored. */

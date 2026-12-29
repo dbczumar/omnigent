@@ -289,7 +289,7 @@ MCP independent creation.
   `created_by_session_id` to its own session ID.
 - On Automations, pick a _Jira tickets_, _Slack messages_, or _GitHub issues_
   card from suggestions on **Your automations** or the **Templates** tab at
-  `/tasks?view=templates`. Suggestions appear below saved automations or the
+  `/automations?view=templates`. Suggestions appear below saved automations or the
   empty-state message with All selected and search cleared. The old
   `/tasks/templates` URL redirects to the Templates tab.
   Pick a template, fill in the trigger builder, and save: the polling automation's kept session starts one worker per new match

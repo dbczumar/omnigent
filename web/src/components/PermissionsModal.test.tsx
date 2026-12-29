@@ -3089,7 +3089,7 @@ describe("PermissionsModal", () => {
       expect(screen.getByRole("button", { name: /revoke/i })).toBeEnabled();
 
       const link = within(notice).getByRole("link", { name: "Nightly triage" });
-      expect(link).toHaveAttribute("href", "/tasks/st_1?share=1");
+      expect(link).toHaveAttribute("href", "/automations/st_1?share=1");
       fireEvent.click(link);
       expect(onOpenChange).toHaveBeenCalledWith(false);
     });
@@ -3102,7 +3102,7 @@ describe("PermissionsModal", () => {
       const notice = await screen.findByTestId("share-managed-by-automation");
       expect(within(notice).getByRole("link", { name: "Nightly triage" })).toHaveAttribute(
         "href",
-        "/tasks",
+        "/automations",
       );
     });
 

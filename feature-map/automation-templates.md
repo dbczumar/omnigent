@@ -241,7 +241,7 @@ to customize.
   settings reveal their controls. Escape closes the active selector or folder browser
   without discarding the automation draft. The footer stays visible while the form scrolls.
   Gallery cards use two columns on desktop and one on narrow screens.
-- `prefilled-link`: `/tasks?new=1&name=…&prompt=…&schedule=<RRULE>` opens New
+- `prefilled-link`: `/automations?new=1&name=…&prompt=…&schedule=<RRULE>` opens New
   automation filled in for review; nothing is saved until the user saves, and New
   afterwards starts empty. Spaces don't use it: their **Make it an automation**
   (`navigation.newAutomation`) and the space menu's **Create automation** open the
@@ -250,7 +250,7 @@ to customize.
 ## How to get to it (user POV)
 
 - **Standalone web:** open Automations from the sidebar, then Templates, or
-  follow `/tasks?view=templates`. Old `/tasks/templates` links redirect here.
+  follow `/automations?view=templates`. Old `/tasks/templates` and `/tasks` links redirect here.
 - **Your automations:** select a suggestion beneath the saved automations or
   empty-state message, with All selected and the search cleared.
 - **Creation modal:** click New automation on either tab. Schedule is selected
@@ -456,7 +456,7 @@ Minute-schedule checks use the server’s advertised sub-hour capability and `au
   standalone evidence does not verify host styling or navigation integration.
 - `prefilled-link`: no browser test drives it. `web/src/pages/TasksPage.test.tsx`
   ("opens it filled in once, and New afterwards starts empty") opens
-  `/tasks?new=1&name=…&prompt=…&schedule=…` and checks the form and a later New.
+  `/automations?new=1&name=…&prompt=…&schedule=…` and checks the form and a later New.
   By hand: open such a link, check the filled-in form, cancel, and press New.
 
 ## Gotchas

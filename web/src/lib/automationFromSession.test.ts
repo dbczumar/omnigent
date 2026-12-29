@@ -91,13 +91,13 @@ describe("automationPagePath", () => {
 
   it("opens the new automation's page when detail pages exist", () => {
     expect(automationPagePath({ ...INFO, features: { automations_v2: true } }, task)).toBe(
-      "/tasks/st_1",
+      "/automations/st_1",
     );
   });
 
   it("falls back to the automation list", () => {
-    expect(automationPagePath(INFO, task)).toBe("/tasks");
-    expect(automationPagePath("loading", task)).toBe("/tasks");
+    expect(automationPagePath(INFO, task)).toBe("/automations");
+    expect(automationPagePath("loading", task)).toBe("/automations");
   });
 });
 
@@ -140,7 +140,7 @@ describe("useDeleteSourceAutomations", () => {
     expect(queryClient.getQueryData(SCHEDULED_TASKS_KEY)).toEqual([{ id: "st_3" }]);
   });
 
-  it.each(["/c/conv_1", "/tasks/st_1"])(
+  it.each(["/c/conv_1", "/automations/st_1"])(
     "checks caller lifetime after deletion completes on %s without skipping cache updates",
     async (path) => {
       let finish = () => {};
@@ -191,13 +191,13 @@ describe("useDeleteSourceAutomations", () => {
   });
 
   it.each<[string, string | null, string]>([
-    ["/tasks/st_1", null, "/tasks"],
-    ["/tasks/st_3", null, "/tasks/st_3"],
+    ["/automations/st_1", null, "/automations"],
+    ["/automations/st_3", null, "/automations/st_3"],
     ["/c/conv_1", null, "/"],
     ["/c/conv_2", null, "/c/conv_2"],
     // The page the user is on once the delete finishes decides.
-    ["/tasks/st_1", "/c/conv_2", "/c/conv_2"],
-    ["/c/conv_2", "/tasks/st_1", "/tasks"],
+    ["/automations/st_1", "/c/conv_2", "/c/conv_2"],
+    ["/c/conv_2", "/automations/st_1", "/automations"],
     ["/c/conv_1", "/c/conv_2", "/c/conv_2"],
     ["/c/conv_2", "/c/conv_1", "/"],
   ])(

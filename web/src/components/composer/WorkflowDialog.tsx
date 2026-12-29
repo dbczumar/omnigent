@@ -104,7 +104,7 @@ export function WorkflowDialog({
             >
               {savedWorkflow
                 ? savedWorkflow.description
-                : "The agent turns your description into a plan and works through it step by step. Follow along in the Tasks tab."}
+                : "The agent turns your description into a plan and works through it step by step. Follow along in the Plan tab."}
             </DialogDescription>
           </DialogHeader>
 

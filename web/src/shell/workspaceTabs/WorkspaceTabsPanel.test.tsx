@@ -621,15 +621,15 @@ describe("All tabs' place in the strip", () => {
   });
 });
 
-describe("the Tasks tab's offer", () => {
+describe("the Plan tab's offer", () => {
   it.each([
-    [true, "lists Open the Tasks panel among the workspace's commands"],
+    [true, "lists Open the Plan panel among the workspace's commands"],
     [false, "leaves it out when the session has no workflows"],
   ])("%s: %s", async (showTasksTab) => {
     renderPanels([{ conversationId: "s-tasks", showTasksTab }]);
     await waitFor(() => expect(sessionsWithWorkspaceRows()).not.toEqual([]));
     const labels = listedPaletteCommands().map((command) => command.label);
-    expect(labels.includes("Open the Tasks panel")).toBe(showTasksTab);
+    expect(labels.includes("Open the Plan panel")).toBe(showTasksTab);
   });
 });
 

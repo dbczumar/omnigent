@@ -121,7 +121,7 @@ function cachedSharedTask(queryClient: QueryClient, id: string): ScheduledTask |
 }
 
 /**
- * One task's detail (the `/tasks/:taskId` page). Seeds initial data from the
+ * One task's detail (the `/automations/:taskId` page). Seeds initial data from the
  * already-cached list so navigating from the list paints instantly, then
  * refetches to pick up any fields the list row didn't carry / staleness. The
  * seed is `placeholderData` (not `initialData`) so the query is still

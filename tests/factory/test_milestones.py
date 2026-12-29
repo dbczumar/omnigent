@@ -86,3 +86,24 @@ def test_task_state_grid(
 def test_a_ticket_without_counted_milestones_is_not_a_task() -> None:
     assert progress(_STAGES.get("open"), None, []) is None
     assert progress(_STAGES.get("open"), None, [_milestone(0, "dropped")]) is None
+
+
+@pytest.mark.parametrize(
+    ("statuses", "task_done", "expected"),
+    [
+        (["done"], False, "Done: 1 milestone finished."),
+        (["done", "done", "dropped"], False, "Done: all 2 milestones finished."),
+        # Closed with milestones open, it says how many finished, as its progress does.
+        (["done", "active", "open", "open"], True, "Done with 1 of 4 milestones finished."),
+        (["active"], True, "Done with 0 of 1 milestone finished."),
+        (["done", "active"], False, "1 of 2 milestones done. Next: “Step 1”."),
+        (["active"], False, "0 of 1 milestone done. Next: “Step 0”."),
+    ],
+)
+def test_a_brief_counts_as_its_progress_does(
+    statuses: list[str], task_done: bool, expected: str
+) -> None:
+    milestones = [_milestone(index, status) for index, status in enumerate(statuses)]
+    derived = progress(_STAGES.get("done" if task_done else "in_progress"), None, milestones)
+    assert derived is not None
+    assert brief(derived) == expected

@@ -69,7 +69,7 @@ from omnigent.omni_agents.scope import (
     is_team_session,
     message_refusal,
 )
-from omnigent.server.auth import LEVEL_MANAGE, LEVEL_OWNER
+from omnigent.server.auth import LEVEL_EDIT, LEVEL_MANAGE, LEVEL_OWNER, level_satisfies
 
 if TYPE_CHECKING:
     from fastapi import Request
@@ -206,8 +206,9 @@ class AgentList(BaseModel):
 _LIST_SCHEMA = {
     "name": AGENT_LIST_TOOL_NAME,
     "description": (
-        "The person's other Omni Agents: id, name, description, `intake` (what it takes "
-        "on and how to ask) and `session_id`, the person's own thread with it, or null "
+        "The person's other Omni Agents, and those shared with them as Editor or Manager: "
+        "id, name, description, `intake` (what it takes on and how to ask), `access` "
+        "(owner, editor or manager) and `session_id`, the person's own thread with it, or null "
         "until they have one. Pass agent_id to get that agent's thread, made on first "
         f"use. Reach the agent by sending its session_id a message with "
         f"{SESSION_MESSAGE_TOOL_NAME}. Only works in a person's chat with an agent."
@@ -685,7 +686,11 @@ class OmniTaskTools:
         permissions: PermissionStore | None,
         hosts: Any,
     ) -> dict[str, Any]:
-        from omnigent.server.omni_agents import OmniAgentThreads
+        from omnigent.server.omni_agents import (
+            OmniAgentThreads,
+            shared_agent,
+            shared_agent_projects,
+        )
 
         factory = self._factory
         person = self._person(conversation)
@@ -695,12 +700,21 @@ class OmniTaskTools:
                 "Session storage is unavailable", code=ErrorCode.RUNNER_UNAVAILABLE
             )
         threads = OmniAgentThreads(conversations, permissions if factory.authenticated else None)
-        # Only the person's own agents: a chat can't be filed on an agent shared with them.
         agents = [
             agent
             for agent in self._agent_service().list(person)
             if agent.id != conversation.project_id
         ]
+        # Shared agents the person may give work to: an Editor or Manager has a thread to
+        # ask in, a Viewer only reads.
+        mine = {agent.id for agent in agents} | {conversation.project_id}
+        agents.extend(
+            agent
+            for project, level in shared_agent_projects(factory, person)
+            if level_satisfies(level, LEVEL_EDIT)
+            and (agent := shared_agent(project, level)) is not None
+            and agent.id not in mine
+        )
         if agent_id is not None:
             agents = [agent for agent in agents if agent.id == agent_id]
             if not agents:
@@ -718,6 +732,7 @@ class OmniTaskTools:
                     "name": agent.project.name,
                     "description": agent.description,
                     "intake": _intake(agent),
+                    "access": agent.access,
                     "session_id": self._reachable(conversation, thread),
                 }
             )
@@ -743,8 +758,8 @@ class OmniTaskTools:
     ) -> str:
         """Start *person*'s thread with *agent*, placed like the agent's or this chat.
 
-        The agent's board is turned on first, as opening it from the Agents list does,
-        and an existing thread that wins the claim is kept.
+        The person's own agent has its board turned on first, as opening it from the Agents
+        list does. An existing thread that wins the claim is kept.
         """
         from omnigent.omni_agents.activation import ensure_agent_active
         from omnigent.server.project_session_cleanup import project_fence_options
@@ -752,8 +767,14 @@ class OmniTaskTools:
         factory = self._factory
         conversations = factory.conversation_store
         assert conversations is not None
-        project = ensure_agent_active(factory, agent.id, agent.project.user_id, host_store=hosts)
-        config = project.config or {}
+        if agent.project.user_id == person:
+            project = ensure_agent_active(factory, agent.id, person, host_store=hosts)
+            config = project.config or {}
+        else:
+            # A shared agent's board is already on, and the owner's saved launch defaults
+            # name their own hosts and folders, so the person's thread takes this chat's.
+            project = agent.project
+            config = {}
         saved_host = config.get("host_id")
         placed = isinstance(saved_host, str) and bool(saved_host)
         saved_agent = config.get("agent_id")

@@ -1468,7 +1468,7 @@ describe("automation failures", () => {
       expect(screen.getByText("Host · The host was offline.")).toBeInTheDocument();
       expect(screen.getByRole("link", { name: /Open automation/ })).toHaveAttribute(
         "href",
-        taskDetailsEnabled ? "/tasks/task" : "/tasks",
+        taskDetailsEnabled ? "/automations/task" : "/automations",
       );
       fireEvent.click(screen.getByRole("button", { name: "Mark as read" }));
       expect(markRead).toHaveBeenCalledWith("run");
