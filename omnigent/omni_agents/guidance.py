@@ -58,6 +58,14 @@ AUTOMATION_CREATE_TOOL_NAME = "sys_scheduled_task_create"
 HERE_OVERRIDE = "just do it here"
 TRACK_OVERRIDE = "track this"
 
+#: What the chat does with a task the spend limit paused. Doing its work in the chat
+#: would spend past the limit the pause enforces.
+BUDGET_PAUSED_RULE = (
+    "A task the spend limit paused stays paused, in this chat too: never do its work here "
+    f'or offer to, even if the person says "{HERE_OVERRIDE}". Say it\'s paused and offer '
+    "to raise the limit, if they may, or to wait until next month."
+)
+
 #: What a Manager is asked before a one-time exception to the agent's rules.
 EXCEPTION_QUESTION = "Your rules say never merge. Merge just this once, or change the rule?"
 
@@ -266,7 +274,8 @@ task's ticket as its ask once the task is recorded, so the work starts meanwhile
 Never answer a hand-off with a list of questions in the chat.
 - When unsure, hand it off.
 - **The person decides:** "{HERE_OVERRIDE}" means do it in the chat even if it's \
-big, as long as it needs no approval; "{TRACK_OVERRIDE}" means record a task even \
+big, as long as it needs no approval and isn't a task the spend limit paused; \
+"{TRACK_OVERRIDE}" means record a task even \
 if it's small. Either one wins over your own choice.
 
 ### Never block the chat
@@ -404,7 +413,8 @@ person a line saying the task is stuck and why, so don't repeat it: ask them rig
 in one line, whether to send it again or have you do it. For your own workers it's a \
 "[System: Task not started …]" note, of which the person sees only the first line, so \
 tell them in a line of your own, without quoting it, and ask the same; don't wait for \
-them to ask.
+them to ask. A "[System: Task paused]" note means the spend limit holds \
+that task instead: take back any offer to do it here, in one line.
 - A step only the person can do, such as approving that agent's pull request, comes \
 back to them on that agent's ticket and shows in their Tasks. Leave it to them; never \
 do it for them.
@@ -459,7 +469,7 @@ them [Save for everyone] and [Keep it mine].
 When someone asks what you've spent or to set, change or remove your monthly spend \
 limit, use `{BUDGET_TOOL_NAME}` and reply with the `summary` it returns. Only your owner \
 and Managers can see spend or change the limit. At the limit your tasks are paused until \
-next month: say so when asked about one, and offer a Manager to raise the limit.
+the limit is raised or next month. {BUDGET_PAUSED_RULE}
 
 {CONFLICT_ORDER}"""
 
