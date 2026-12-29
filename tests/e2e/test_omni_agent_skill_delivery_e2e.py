@@ -1,16 +1,23 @@
-"""E2E: an Omni Agent's skills reach running Claude Code and Codex sessions without a restart.
+"""E2E: an Omni Agent's skills reach running Claude Code and Codex sessions as real files.
 
 A real server and runner, Claude Code and Codex in tmux, and the mock LLM behind them. Skills
 are written and deleted through the agent's skill routes, so each change goes through the
 store and its change listener as a person's edit does. Each step checks the files
-in the folders the harnesses watch and what each running CLI does with them: Claude Code
-loads the skill through its Skill tool, and Codex names it in the skill list it sends the
-model (Codex lists names only and reads SKILL.md when it uses one):
+in the folders the harnesses watch, and what the CLI does with them: Claude Code loads
+the skill through its Skill tool at every step, and a new Codex session names it in the
+skill list it sends the model (Codex reads SKILL.md only when it uses a skill):
 
-- a skill created while both sessions run reaches both, with the same terminals;
+- a skill created while both sessions run reaches both folders, with the same terminals,
+  and the running Claude Code loads it;
 - an edit reaches both;
-- a session started after the edit starts with the edited skill;
-- a deleted skill is gone from both.
+- a Claude Code or Codex session started after the edit starts with the edited skill;
+- a deleted skill is gone from both, and the running Claude Code no longer loads it.
+
+Some Codex releases build a thread's skill list once, when the thread starts, and never
+send it again, so a running Codex thread may not list a skill added after it started even
+though the file is in its folder. Only a new Codex session is held to listing it, and for
+the same reason a deleted skill is checked in Codex's folders only, since a list built at
+the thread's start may still name it.
 
 Run::
 
@@ -103,9 +110,17 @@ class _Stack:
         )
         return session_id
 
-    @property
-    def codex_homes(self) -> Path:
-        return self.stack.runner_home / ".omnigent" / "codex-native"
+    def codex_state(self, session_id: str) -> dict[str, str]:
+        """The Codex bridge state of *session_id*, once its launch has written it."""
+        root = self.stack.runner_home / ".omnigent" / "codex-native"
+        for state_file in root.glob("*/state.json"):
+            try:
+                state = json.loads(state_file.read_text())
+            except (OSError, ValueError):
+                continue
+            if state.get("session_id") == session_id:
+                return state
+        raise AssertionError(f"no Codex state for {session_id}")
 
     def labels(self, session_id: str) -> dict[str, str]:
         response = self.client.get(f"/v1/sessions/{session_id}", params={"include_items": "false"})
@@ -120,14 +135,12 @@ class _Stack:
     def skill_folder(self, harness: str, session_id: str) -> Path:
         if harness == "claude":
             return self.claude_bridge(session_id) / AGENT_SKILLS_DIRNAME / ".claude" / "skills"
-        [manifest] = self.codex_homes.rglob(".skills.omnigent-agent-skills.json")
-        return manifest.parent / "skills"
+        return Path(self.codex_state(session_id)["codex_home"]) / "skills"
 
     def launch_identity(self, harness: str, session_id: str) -> str:
         """What changes if the CLI is relaunched: Claude's tmux pane pid, Codex's thread."""
         if harness == "codex":
-            [state_file] = self.codex_homes.glob("*/state.json")
-            state = json.loads(state_file.read_text())
+            state = self.codex_state(session_id)
             return f"{state['socket_path']} {state['thread_id']}"
         pane = json.loads((self.claude_bridge(session_id) / "tmux.json").read_text())
         return subprocess.run(
@@ -229,15 +242,15 @@ def _claude_loads(stack: _Stack, session_id: str, description: str, *, present: 
     _retry(stack, check, f"Claude {'loads' if present else 'still loads'} {description}")
 
 
-def _codex_lists(stack: _Stack, session_id: str, *, present: bool) -> None:
-    """The running Codex's newest skill list names the skill (or stops naming it)."""
+def _codex_lists(stack: _Stack, session_id: str) -> None:
+    """The Codex session's newest skill list names the skill; some releases omit descriptions."""
 
     def check() -> bool:
         request = stack.model_request_with(session_id, _token())
         newest = request.rsplit("<skills_instructions>", 1)[-1].split("</skills_instructions>")[0]
-        return (f"- {_SKILL}:" in newest) == present
+        return f"- {_SKILL}:" in newest
 
-    _retry(stack, check, f"Codex {'lists' if present else 'still lists'} {_SKILL}")
+    _retry(stack, check, f"Codex lists {_SKILL}")
 
 
 @pytest.fixture
@@ -321,13 +334,20 @@ def test_agent_skills_reach_running_sessions_and_new_ones_start_current(stack: _
     for harness, session_id in sessions.items():
         # The first exchange proves the CLI is up before any skill exists.
         stack.model_request_with(session_id, _token())
-        _until(lambda h=harness, s=session_id: stack.skill_folder(h, s).is_dir(), harness, stack)
+        # The manifest beside the folder shows agent-skill delivery registered it.
+        _until(
+            lambda h=harness, s=session_id: (
+                stack.skill_folder(h, s).parent / ".skills.omnigent-agent-skills.json"
+            ).is_file(),
+            harness,
+            stack,
+        )
         assert not (stack.skill_folder(harness, session_id) / _SKILL).exists()
     panes = {h: stack.launch_identity(h, s) for h, s in sessions.items()}
 
-    claude, codex = sessions["claude"], sessions["codex"]
+    claude = sessions["claude"]
 
-    # Created while both run: both folders get real files, and both CLIs pick it up.
+    # Created while both run: both folders get real files; the running Claude Code uses it.
     stack.write_skill("SKILL_DESCRIPTION_V1")
     for harness, session_id in sessions.items():
         skill_md = stack.skill_folder(harness, session_id) / _SKILL / "SKILL.md"
@@ -339,7 +359,6 @@ def test_agent_skills_reach_running_sessions_and_new_ones_start_current(stack: _
         "Claude lists the new skill",
     )
     _claude_loads(stack, claude, "SKILL_DESCRIPTION_V1", present=True)
-    _codex_lists(stack, codex, present=True)
 
     # Edited: both folders are rewritten; Claude Code loads the new text. Codex lists
     # names only and reads SKILL.md from its folder when it uses the skill.
@@ -350,21 +369,25 @@ def test_agent_skills_reach_running_sessions_and_new_ones_start_current(stack: _
         assert "V1" not in skill_md.read_text()
     _claude_loads(stack, claude, "SKILL_DESCRIPTION_V2", present=True)
 
-    # A session started after the edit starts with it.
+    # A session started after the edit starts with it, in either harness.
     worker = stack.session("claude")
     worker_md = stack.skill_folder("claude", worker) / _SKILL / "SKILL.md"
     _until(lambda: worker_md.is_file(), "new session folder", stack)
     assert "V2" in worker_md.read_text()
     first = stack.model_request_with(worker, _token())
     assert "SKILL_DESCRIPTION_V2" in first and "SKILL_DESCRIPTION_V1" not in first
+    codex_worker = stack.session("codex")
+    _codex_lists(stack, codex_worker)
+    codex_worker_md = stack.skill_folder("codex", codex_worker) / _SKILL / "SKILL.md"
+    assert "V2" in codex_worker_md.read_text() and not codex_worker_md.parent.is_symlink()
 
-    # Deleted: gone from both folders; Claude Code no longer loads it, Codex stops listing it.
+    # Deleted: gone from every folder; the running Claude Code no longer loads it.
     stack.write_skill(None)
-    for harness, session_id in sessions.items():
-        folder = stack.skill_folder(harness, session_id)
-        _until(lambda f=folder: not (f / _SKILL).exists(), f"{harness} delete", stack)
+    folders = [stack.skill_folder(h, s) for h, s in sessions.items()]
+    folders.append(stack.skill_folder("codex", codex_worker))
+    for folder in folders:
+        _until(lambda f=folder: not (f / _SKILL).exists(), f"{folder} delete", stack)
     _claude_loads(stack, claude, "SKILL_DESCRIPTION_V2", present=False)
-    _codex_lists(stack, codex, present=False)
 
     # Same terminals throughout: nothing was relaunched to deliver a change.
     assert {h: stack.launch_identity(h, s) for h, s in sessions.items()} == panes
