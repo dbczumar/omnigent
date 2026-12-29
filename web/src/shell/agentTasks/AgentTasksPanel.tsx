@@ -17,8 +17,6 @@ import {
   type PaidByAgent,
   paidByLine,
   getOmniAgentSpend,
-  listOmniAgents,
-  OMNI_AGENTS_QUERY_KEY,
   type OmniAgent,
   omniAgentSpendQueryKey,
   spendSummary,
@@ -38,6 +36,7 @@ import {
   useTaskDetailShown,
 } from "@/store/taskFocus";
 import { TaskDetail } from "./TaskDetail";
+import { useBoardAgent } from "./useBoardAgent";
 import { listedTaskState, type TaskState } from "./taskState";
 import { retryTransientErrors } from "@/lib/queryRetry";
 
@@ -72,17 +71,6 @@ export function useAgentSpend(agentId: string | null) {
     retry: retryTransientErrors,
     refetchInterval: AGENT_TASKS_REFETCH_MS,
   });
-}
-
-/** The agent, from the agents list the nav already loads; null until it arrives. */
-function useAgent(projectId: string): OmniAgent | null {
-  const { data } = useQuery({
-    queryKey: OMNI_AGENTS_QUERY_KEY,
-    queryFn: ({ signal }) => listOmniAgents(signal),
-    select: (agents) =>
-      agents.find((agent) => agent.project_id === projectId || agent.id === projectId) ?? null,
-  });
-  return data ?? null;
 }
 
 const FILTER_LABELS: Record<AgentTaskFilter, string> = {
@@ -151,7 +139,7 @@ export function AgentTasksPanel({
   if (conversationId && focused && detailShown) {
     return (
       <div
-        className="flex h-full min-h-0 flex-col overflow-y-auto"
+        className="flex h-full min-h-0 flex-col overflow-hidden"
         data-testid="agent-task-detail-panel"
       >
         <TaskDetail
@@ -159,6 +147,7 @@ export function AgentTasksPanel({
           projectId={focused.projectId}
           ticketId={focused.ticketId}
           onBack={() => hideTaskDetail(conversationId)}
+          onOpenTask={(task) => focusTask(conversationId, task)}
         />
       </div>
     );
@@ -185,7 +174,7 @@ function AgentTaskList({
   onPick: (filter: AgentTaskFilter) => void;
 }) {
   const navigate = useNavigate();
-  const agent = useAgent(projectId);
+  const agent = useBoardAgent(projectId) ?? null;
   const filters = agentTaskFilters(agent);
   // Omni's board and the agents it made are its owner's alone, so it lists all of them. A
   // filter the viewer lost, such as All after being moved down to Editor, falls back to Mine.
