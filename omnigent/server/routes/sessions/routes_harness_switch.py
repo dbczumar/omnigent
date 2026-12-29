@@ -28,7 +28,7 @@ from omnigent.entities.conversation import NewConversationItem, parse_item_data
 from omnigent.errors import ErrorCode, OmnigentError
 from omnigent.native.native_coding_agents import native_coding_agent_for_agent_name
 from omnigent.native.permission_modes import PERMISSION_LAUNCH_ARGS
-from omnigent.server.auth import LEVEL_OWNER, AuthProvider
+from omnigent.server.auth import LEVEL_MANAGE, LEVEL_OWNER, AuthProvider
 from omnigent.server.routes._auth_helpers import get_user_id as _get_user_id
 from omnigent.server.routes._auth_helpers import (
     require_access_and_level as _require_access_and_level,
@@ -176,6 +176,37 @@ def _old_harness_label_keys(conv: Conversation, previous: Agent | None) -> froze
         prefixes.append(f"omnigent.{native.harness.replace('-', '_')}.")
     keys.update(key for key in conv.labels if key.startswith(tuple(prefixes)))
     return frozenset(keys)
+
+
+def _require_agent_manager_for_switch(
+    request: Request, conversation_store: ConversationStore, session_id: str, user_id: str
+) -> None:
+    """Refuse an Editor's switch in a shared agent's thread; only its Managers may.
+
+    The harness decides which of the host's credentials the agent runs with, so
+    in an agent's thread it's the Managers' call. A thread outside an agent is
+    the owner's alone, as before. A failed read of the agent refuses the switch.
+
+    :raises OmnigentError: ``FORBIDDEN`` for anyone below Manager on the agent.
+    """
+    from omnigent.omni_agents.automations import agent_level, is_agent_project
+
+    conv = conversation_store.get_conversation(session_id)
+    if conv is None or not conv.project_id:
+        return
+    factory = getattr(request.app.state, "factory", None)
+    if factory is None:
+        return
+    # Not gated on the caller's own Factory opt-in: a shared agent's Editor needn't have it.
+    project = factory.project(conv.project_id, refresh_gate=False)
+    if not is_agent_project(project):
+        return
+    level = agent_level(factory, project, user_id)
+    if level is None or level < LEVEL_MANAGE:
+        raise OmnigentError(
+            "Only this agent's Managers can change the harness in its threads.",
+            code=ErrorCode.FORBIDDEN,
+        )
 
 
 def _harness_settings_label_key(agent: Agent) -> str:
@@ -399,7 +430,8 @@ def register_harness_switch_routes(
         harness, records the switch on the thread and starts the new harness
         on the next turn with the thread carried over.
 
-        :raises OmnigentError: 403 unless the caller owns the session; 404 for
+        :raises OmnigentError: 403 unless the caller owns the session and, in an
+            agent's thread, is one of the agent's Managers; 404 for
             an unknown session or a target that isn't a built-in agent; 400 for
             a sub-agent, side chat, Factory role or provider-configured session,
             or a target it already runs; 409 if the turn doesn't end in time.
@@ -411,6 +443,9 @@ def register_harness_switch_routes(
         user_id = _get_user_id(request, auth_provider)
         await _require_access_and_level(
             user_id, session_id, LEVEL_OWNER, permission_store, conversation_store
+        )
+        await asyncio.to_thread(
+            _require_agent_manager_for_switch, request, conversation_store, session_id, user_id
         )
         # A second switch waits here, then sees the first one's agent and is refused.
         async with switch_locks.setdefault(session_id, asyncio.Lock()):

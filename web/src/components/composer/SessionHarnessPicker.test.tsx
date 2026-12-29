@@ -22,6 +22,8 @@ import { switchSessionHarness } from "@/lib/harnessSwitch";
 import type * as AvailableAgentsModule from "@/hooks/useAvailableAgents";
 import type * as HarnessSwitchModule from "@/lib/harnessSwitch";
 import type { Host } from "@/hooks/useHosts";
+import { listOmniAgents, type OmniAgent } from "@/lib/omniAgentsApi";
+import type * as OmniAgentsApiModule from "@/lib/omniAgentsApi";
 
 // The Harness submenu reads the built-in catalog and posts the switch; both are the network edge.
 vi.mock("@/hooks/useAvailableAgents", async (importOriginal) => ({
@@ -31,6 +33,11 @@ vi.mock("@/hooks/useAvailableAgents", async (importOriginal) => ({
 vi.mock("@/lib/harnessSwitch", async (importOriginal) => ({
   ...(await importOriginal<typeof HarnessSwitchModule>()),
   switchSessionHarness: vi.fn(),
+}));
+// The agents list says whether the chat is a shared agent's, and the viewer's access to it.
+vi.mock("@/lib/omniAgentsApi", async (importOriginal) => ({
+  ...(await importOriginal<typeof OmniAgentsApiModule>()),
+  listOmniAgents: vi.fn(),
 }));
 
 // A phone's menu opens pages in place of flyouts; the viewport is the browser's to report.
@@ -246,14 +253,24 @@ function renderDesktopPicker({
   harnessLabel = "Claude Code",
   modelPickerKind = "claude",
   options = OPTIONS,
+  agentAccess,
 }: {
   hostId?: string | null;
   hosts?: Host[];
   harnessLabel?: string;
   modelPickerKind?: "claude" | "codex" | "cursor" | null;
   options?: typeof OPTIONS;
+  /** Makes the active chat a thread of a shared agent the viewer holds this access to. */
+  agentAccess?: OmniAgent["access"];
 } = {}) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  vi.mocked(listOmniAgents).mockResolvedValue(
+    agentAccess === undefined
+      ? []
+      : [{ id: "agent_ops", project_id: "proj_ops", access: agentAccess } as OmniAgent],
+  );
+  if (agentAccess !== undefined)
+    client.setQueryData(["session", "active"], { projectId: "proj_ops" });
   // The shared host list every useHosts consumer reads.
   if (hosts) client.setQueryData(["hosts", { includeSandbox: true }], hosts);
   return render(
@@ -454,6 +471,44 @@ it("the Harness row lists Claude Code, Codex, Pi and Other…, checking the curr
   expect(
     Array.from(other.querySelectorAll('[role="menuitemcheckbox"]')).map((row) => row.textContent),
   ).toEqual(["Goose"]);
+});
+
+it.each([false, true])(
+  "in a shared agent's thread, an Editor's Harness row is locked with the reason (phone: %s)",
+  async (mobile) => {
+    viewport.mobile = mobile;
+    vi.mocked(fetchAgentCatalog).mockResolvedValue(BUILTIN_CATALOG);
+    useChatStore.setState({
+      conversationId: "active",
+      sessionHarness: "claude-native",
+      llmModel: "opus",
+    });
+    renderDesktopPicker({ agentAccess: "editor" });
+    fireEvent.keyDown(screen.getByTestId("composer-config-gear"), { key: "ArrowDown" });
+    const reason = await screen.findByTestId("composer-harness-locked-reason");
+    expect(reason).toHaveTextContent("Only Managers can change the harness");
+    const row = screen.getByTestId("composer-harness-row");
+    expect(row).toHaveAttribute("data-disabled");
+    expect(row).toHaveTextContent("Claude Code");
+    fireEvent.click(row);
+    fireEvent.keyDown(row, { key: "ArrowRight" });
+    expect(screen.queryByTestId("composer-harness-menu")).toBeNull();
+    expect(switchSessionHarness).not.toHaveBeenCalled();
+  },
+);
+
+it("in a shared agent's thread, a Manager still switches the harness", async () => {
+  vi.mocked(fetchAgentCatalog).mockResolvedValue(BUILTIN_CATALOG);
+  useChatStore.setState({
+    conversationId: "active",
+    sessionHarness: "claude-native",
+    llmModel: "opus",
+  });
+  renderDesktopPicker({ agentAccess: "manager" });
+  await waitFor(() => expect(listOmniAgents).toHaveBeenCalled());
+  const harnesses = await openHarnessMenu();
+  expect(harnesses).toHaveTextContent("Codex");
+  expect(screen.queryByTestId("composer-harness-locked-reason")).toBeNull();
 });
 
 it("on a phone, a Harness row under the session row opens the host's harnesses", async () => {
