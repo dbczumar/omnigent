@@ -1257,9 +1257,21 @@ html:not(.dark) .conversations-sidebar:not(.is-peek) {
   }
 }
 
-[data-chat-surface] .chat-conversation-content {
+/* Clears the overlaid phone composer. A child box rather than padding: the
+ * stick-to-bottom observer measures the content box only, so a padding change
+ * (the composer shrinking after a send) reads as the reader scrolling up and
+ * drops the follow on the streaming reply. The negative margin cancels the
+ * content's flex gap. */
+.chat-composer-clearance {
+  display: none;
+}
+
+[data-chat-surface] .chat-composer-clearance {
   @variant max-md {
-    padding-bottom: calc(var(--session-composer-height, 0px) + 1.5rem);
+    display: block;
+    flex-shrink: 0;
+    height: var(--session-composer-height, 0px);
+    margin-top: -1rem;
   }
 }
 
