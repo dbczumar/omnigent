@@ -887,7 +887,10 @@ class TicketWorkers:
                 )
                 if ticket is None or _ended(project, ticket):
                     return None
-            session = await asyncio.to_thread(self._factory._sessions.get_conversation, session_id)
+            session = await asyncio.to_thread(
+                self._factory._sessions.get_conversation,  # pyrefly: ignore[missing-attribute]  # a started session implies a store
+                session_id,
+            )
             return None if session is None or session.archived else session
 
         async def hold() -> None:
