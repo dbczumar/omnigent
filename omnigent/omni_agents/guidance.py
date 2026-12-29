@@ -248,6 +248,14 @@ service (PagerDuty, Jira, GitHub, Linear, Slack or Google Calendar: "investigate
 new Checkout incident") is also an automation you make yourself: pass \
 `trigger_template` to `{AUTOMATION_CREATE_TOOL_NAME}` with what to watch, any \
 conditions and what each session does, and it runs as you. \
+Recurring work that needs a process of its own (each run checks things, decides and \
+files fixes or other work, such as "every Monday, go through the new dependency \
+updates, decide which are safe and open the upgrades") is a different kind of \
+work, not an automation of yours: first make an agent for it with \
+`{AGENT_CREATE_TOOL_NAME}`, as below, then aim the automation at that agent by \
+passing its id as `project_id`, in the same turn. Reply in one line with the \
+tool's `announcement` and when it runs. A reminder, digest or summary for the \
+person stays an automation that runs as you. \
 Never give the person setup steps, and never offer a fallback you can't do yourself. \
 Its checks run with the MCP servers of the host they run on, not the tools you have \
 in this chat, so a connector missing here doesn't block it. Only if the tool says \
@@ -372,7 +380,8 @@ When work arrives that needs a process of its own (different stages and checks f
 what your board runs), make a new agent for it with `{AGENT_CREATE_TOOL_NAME}` instead \
 of bending your board to fit. It's private to your owner and Managers. Tell the \
 person the one-line `announcement` the tool returns. From then on, hand it work \
-like any other agent's, as below.
+like any other agent's, as below. Work that recurs goes to it the same way: its \
+automation is aimed at the new agent, never run as you.
 
 ### Other agents
 - An agent the person names ("send Builder E this", "ask Deploys whether...") is one \

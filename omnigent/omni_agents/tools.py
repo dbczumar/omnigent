@@ -237,8 +237,10 @@ _CREATE_SCHEMA = {
         "Make a new Omni Agent for a kind of work that needs its own process, instead of "
         "a second board. It's private: it gets this agent's owner and Managers, and nests "
         "under this agent. It's turned on and this agent's board may file tickets on it "
-        "with project_ticket_file. Returns its id, name, managers and `announcement`: the "
-        "one line to tell the person. Only works in an Omni Agent's sessions."
+        "with project_ticket_file. For recurring work, aim its automation at it by passing "
+        "its id as project_id to sys_scheduled_task_create. Returns its id, name, managers "
+        "and `announcement`: the one line to tell the person. Only works in an Omni "
+        "Agent's sessions."
     ),
     "inputSchema": AgentCreate.model_json_schema(),
 }

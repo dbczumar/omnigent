@@ -432,8 +432,10 @@ class SysScheduledTaskCreateTool(Tool):
                             "type": ["string", "null"],
                             "description": (
                                 "Optional existing project id to file every fired session "
-                                "into. Do not set project_name with it. Send JSON null only "
-                                "when the user wants the runs in no project."
+                                "into. An Omni Agent's id, such as one omni_agent_create "
+                                "just returned, aims every run at that agent. Do not set "
+                                "project_name with it. Send JSON null only when the user "
+                                "wants the runs in no project."
                             ),
                         },
                     },
