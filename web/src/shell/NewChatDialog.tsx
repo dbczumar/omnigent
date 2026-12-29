@@ -532,6 +532,9 @@ import {
 const SERVER_BUILD_HOST_WAIT_MS = 2 * 60_000;
 const SERVER_BUILD_HOST_REFETCH_MS = 5_000;
 
+/** Start's reason while the draft is empty, which needs no note below the composer. */
+const EMPTY_DRAFT_REASON = "Enter a message to get started";
+
 // The panel's task detail reaches back into this module, so it loads on demand.
 const AgentTasksPanel = lazy(() =>
   import("./agentTasks/AgentTasksPanel").then((m) => ({ default: m.AgentTasksPanel })),
@@ -6199,7 +6202,12 @@ function NewChatLandingContent({
   // Existing git worktrees of the picked directory's repo, for the
   // worktree picker. Skipped for sandbox sessions (server-managed) and
   // when no directory is picked. A non-git path resolves to [].
-  const worktreesEnabled = !sandboxSelected && selectedHostId !== null && workspaceTrimmed !== "";
+  // An agent's home-relative folder isn't a path the host can look up yet; the server makes it.
+  const worktreesEnabled =
+    !sandboxSelected &&
+    selectedHostId !== null &&
+    workspaceTrimmed !== "" &&
+    !isAgentFolder(workspaceTrimmed);
   const {
     data: hostWorktrees,
     isLoading: hostWorktreesLoading,
@@ -7003,7 +7011,7 @@ function NewChatLandingContent({
       };
     }
     if (message.trim().length === 0 && files.length === 0) {
-      return { field: "other", message: "Enter a message to get started" };
+      return { field: "other", message: EMPTY_DRAFT_REASON };
     }
     if (homeProjectDraft !== null) {
       if (files.length > 0) {
@@ -7047,6 +7055,27 @@ function NewChatLandingContent({
   })();
   const canSubmit = submitBlocker === null;
   const submitDisabledReason = submitBlocker?.message ?? null;
+  // Start's reason in words below the composer, not only in its tooltip. Skipped for an empty
+  // draft, a load that clears on its own, a repository issue its picker shows, and a reason
+  // another notice there already shows.
+  const reasonsShownNearby = [
+    sandboxProfileHarnessError,
+    sandboxCatalogError,
+    pickerSelectionError,
+    launchProfileError !== projectProfileIssue ? launchProfileError : null,
+    homeProjectDraft === null
+      ? null
+      : (homeProject.error?.message ?? projectProfileIssue ?? projectLeadIssue),
+  ];
+  const submitReasonNotice =
+    submitDisabledReason !== null &&
+    !creating &&
+    submitBlocker?.field !== "sandboxRepo" &&
+    submitDisabledReason !== EMPTY_DRAFT_REASON &&
+    !submitDisabledReason.endsWith("…") &&
+    !reasonsShownNearby.includes(submitDisabledReason)
+      ? submitDisabledReason
+      : null;
   useLayoutEffect(() => {
     if (submitDisabledReason !== null) return;
     setSubmitTooltipState("closed");
@@ -7248,11 +7277,19 @@ function NewChatLandingContent({
     if (hostId === selectedHostId) return;
     setSandboxSelected(false);
     setSelectedHostId(hostId);
+    seededHostRef.current = null;
+    // An agent's own folder is home-relative, so it stays put on any host.
+    if (
+      !sandboxSelected &&
+      isAgentFolder(workspaceTrimmed) &&
+      workspaceTrimmed === storedProjectConfig?.workspace
+    ) {
+      return;
+    }
     // Returning to the source host restores its checkout, not an unrelated recent path.
     setWorkspace(hostId === siblingSource?.hostId ? (siblingSource.workspace ?? "") : "");
     if (siblingSourceId) setBranchName("");
     workspaceFromConfigRef.current = false;
-    seededHostRef.current = null;
   }
 
   function selectSandbox(provider: string | null = null) {
@@ -10031,6 +10068,15 @@ function NewChatLandingContent({
             {pickerSelectionError && (
               <p className="mt-3 text-sm text-destructive" role="alert">
                 {pickerSelectionError}
+              </p>
+            )}
+            {submitReasonNotice !== null && (
+              <p
+                className="pl-2 text-xs text-muted-foreground"
+                role="status"
+                data-testid="new-chat-landing-submit-reason"
+              >
+                {submitReasonNotice}
               </p>
             )}
             {createError && (
