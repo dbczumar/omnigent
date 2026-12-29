@@ -121,13 +121,26 @@ export function AgentsSection() {
   // agentDestination), and that is its page too.
   const location = useLocation();
   const home = useRebasePath()("/");
-  const landingProject =
+  const landing =
     !activeConversationId && (location.pathname === home || `${location.pathname}/` === home)
-      ? new URLSearchParams(location.search).get("project")
+      ? new URLSearchParams(location.search)
       : null;
+  // A shared agent's page names it by id, since its name may match one of the viewer's;
+  // the page honors the id only for a shared agent they can chat with (NewChatDialog).
+  const landingAgentId = landing?.get("agent") ?? null;
+  const landingProject = landing?.get("project") ?? null;
+  const landingSharedAgent = landingAgentId
+    ? agents.find(
+        (agent) => agent.shared && agent.id === landingAgentId && canChatWithOmniAgent(agent),
+      )
+    : undefined;
   const activeAgentId =
     threadAgentId ??
-    (landingProject ? (agents.find((agent) => agent.name === landingProject)?.id ?? null) : null);
+    (landingSharedAgent
+      ? landingSharedAgent.id
+      : landingProject
+        ? (agents.find((agent) => !agent.shared && agent.name === landingProject)?.id ?? null)
+        : null);
 
   const open = async (agent: OmniAgent) => {
     let conversationId: string | null = null;

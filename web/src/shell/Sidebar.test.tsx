@@ -1885,7 +1885,7 @@ describe("Sidebar session list", () => {
     },
   );
 
-  it("keeps filtering visible while session selection remains hover-revealed", () => {
+  it("keeps New session and filtering visible while session selection remains hover-revealed", () => {
     mockConversations(THREE_TYPE_CONVERSATIONS);
     renderSidebar();
 
@@ -1908,11 +1908,14 @@ describe("Sidebar session list", () => {
     expect(selectSessions).toHaveAttribute("data-size", "icon-xs");
     expect(selectSessions).toHaveClass("text-muted-foreground", "hover:text-foreground");
     expect(selectSessions).not.toHaveTextContent("Select sessions");
+    // Select comes first and fades in on hover; New session sits by the filter and
+    // always shows, like the Agents header's "+".
     expect(
-      newSession.compareDocumentPosition(selectSessions) & Node.DOCUMENT_POSITION_FOLLOWING,
+      selectSessions.compareDocumentPosition(newSession) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
-    expect(selectSessions.parentElement).toHaveClass("flex", "gap-0.5");
-    expect(selectSessions.parentElement?.parentElement).toHaveClass(
+    expect(newSession.closest(".md\\:opacity-0")).toBeNull();
+    expect(newSession.closest(".pointer-events-auto")).not.toBeNull();
+    expect(selectSessions.parentElement).toHaveClass(
       "md:opacity-0",
       "md:group-hover/header:opacity-100",
       "md:group-has-[[data-header-controls]:focus-within]/header:opacity-100",
