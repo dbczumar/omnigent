@@ -1,5 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import {
+  AlertTriangleIcon,
   ChevronDownIcon,
   ChevronRightIcon,
   CircleAlertIcon,
@@ -13,7 +14,8 @@ import {
   SlidersHorizontalIcon,
   XIcon,
 } from "lucide-react";
-import { type ReactNode, useMemo, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { toast } from "sonner";
 
 import { PageScroll } from "@/components/PageScroll";
 import { UrgentMark } from "@/components/TicketPriority";
@@ -44,7 +46,7 @@ import { useNavigate } from "@/lib/routing";
 import { cn } from "@/lib/utils";
 import { AgentMark } from "@/pages/globalTasks/AgentMark";
 import { AnswerInPlace } from "@/pages/globalTasks/AnswerInPlace";
-import { NewTaskDialog } from "@/pages/globalTasks/NewTaskDialog";
+import { type CreatedTask, NewTaskDialog } from "@/pages/globalTasks/NewTaskDialog";
 import { openGlobalTask } from "@/pages/globalTasks/openGlobalTask";
 import { listedTaskState } from "@/shell/agentTasks/taskState";
 import {
@@ -58,6 +60,7 @@ import {
   NO_PROJECT,
   NOT_STARTED_GROUP,
   type TaskFilters,
+  type TaskGroups,
 } from "@/pages/globalTasks/taskGrouping";
 import { currentBriefWording } from "@/shell/agentTasks/taskBriefWording";
 
@@ -107,6 +110,11 @@ export function GlobalTasksPage() {
   const [filters, setFilters] = useState<TaskFilters>(EMPTY_TASK_FILTERS);
   const [doneOpen, setDoneOpen] = useState(false);
   const [newOpen, setNewOpen] = useState(false);
+  // The task just filed here: it leads its group, and is scrolled to and lit up once listed.
+  const [fresh, setFresh] = useState<CreatedTask | null>(null);
+  const [lit, setLit] = useState<string | null>(null);
+  // Only a Retry the person asked for swaps the error for loading; a background poll doesn't.
+  const [retrying, setRetrying] = useState(false);
 
   const tasks = useQuery({
     queryKey: globalTaskKeys.list(show, doneDays),
@@ -116,7 +124,29 @@ export function GlobalTasksPage() {
   const rows = useMemo(() => tasks.data?.data ?? [], [tasks.data]);
   const options = useMemo(() => filterOptions(rows), [rows]);
   const filtered = useMemo(() => applyTaskFilters(rows, filters), [rows, filters]);
-  const groups = useMemo(() => groupTasks(filtered, groupBy), [filtered, groupBy]);
+  const groups = useMemo(
+    () => leadWith(groupTasks(filtered, groupBy), fresh?.ticket.id),
+    [filtered, groupBy, fresh],
+  );
+  const rowsRef = useRef(rows);
+  rowsRef.current = rows;
+  // Scrolled to once, when it first lists; a later reload or filter change leaves the page be.
+  const scrolledTo = useRef<string | null>(null);
+  const freshListed = fresh !== null && filtered.some((task) => task.id === fresh.ticket.id);
+  useEffect(() => {
+    if (!fresh || !freshListed || scrolledTo.current === fresh.ticket.id) return;
+    const id = fresh.ticket.id;
+    scrolledTo.current = id;
+    document
+      .querySelector(`[data-testid="global-task-${CSS.escape(id)}"]`)
+      ?.scrollIntoView?.({ block: "center", behavior: "smooth" });
+    setLit(id);
+    const timer = window.setTimeout(
+      () => setLit((current) => (current === id ? null : current)),
+      4000,
+    );
+    return () => window.clearTimeout(timer);
+  }, [fresh, freshListed]);
 
   const toggle = (key: FilterKey, value: string) =>
     setFilters((current) => {
@@ -128,6 +158,30 @@ export function GlobalTasksPage() {
     });
 
   const open = (task: GlobalTask) => void openGlobalTask(task, navigate);
+
+  const created = (task: CreatedTask) => {
+    setFresh(task);
+    toast.success(`Task sent to ${task.assigneeName}`, {
+      action: {
+        label: "Open",
+        onClick: () => {
+          const row = rowsRef.current.find((item) => item.id === task.ticket.id);
+          // Not listed (yet, or filtered out): an agent's task still opens in its thread.
+          void openGlobalTask(
+            row ??
+              ({
+                id: task.ticket.id,
+                number: task.ticket.number ?? null,
+                project_id: task.projectId,
+                title: task.ticket.title,
+                agent_id: task.agentId ?? null,
+              } as GlobalTask),
+            navigate,
+          );
+        },
+      },
+    });
+  };
 
   return (
     <PageScroll maxWidthClassName="max-w-5xl" contentClassName="px-4 md:px-8">
@@ -155,7 +209,15 @@ export function GlobalTasksPage() {
               data-testid="global-tasks-show"
             >
               <span className="text-muted-foreground">Show</span>
-              {show === "mine" ? "Mine" : "Everything I can see"}
+              {show === "mine" ? (
+                "Mine"
+              ) : (
+                <>
+                  {/* A phone's toolbar keeps one row, so the long name shortens there. */}
+                  <span className="max-md:hidden">Everything I can see</span>
+                  <span className="md:hidden">All</span>
+                </>
+              )}
               <ChevronDownIcon className="size-3.5" />
             </Button>
           </DropdownMenuTrigger>
@@ -286,12 +348,34 @@ export function GlobalTasksPage() {
         </div>
       </div>
 
-      {tasks.isError && (
-        <p role="alert" className="py-6 text-sm text-destructive">
-          Couldn&apos;t load tasks. {tasks.error instanceof Error ? tasks.error.message : ""}
-        </p>
+      {tasks.isError && !retrying && (
+        <div
+          role="alert"
+          data-testid="global-tasks-load-error"
+          title={tasks.error instanceof Error ? tasks.error.message : undefined}
+          className="my-4 flex items-center gap-2 rounded-lg border border-destructive/30 bg-destructive/5 px-3 py-2 text-ui"
+        >
+          <AlertTriangleIcon className="size-4 shrink-0 text-destructive" />
+          <span className="flex-1">
+            Couldn&apos;t load your tasks. Check your connection and try again.
+          </span>
+          <Button
+            variant="outline"
+            size="sm"
+            className={PHONE_TAP_HEIGHT}
+            componentId="global-tasks.retry"
+            onClick={() => {
+              setRetrying(true);
+              void tasks.refetch().finally(() => setRetrying(false));
+            }}
+          >
+            Retry
+          </Button>
+        </div>
       )}
-      {tasks.isPending && <p className="py-6 text-sm text-muted-foreground">Loading tasks…</p>}
+      {(tasks.isPending || retrying) && (
+        <p className="py-6 text-sm text-muted-foreground">Loading tasks…</p>
+      )}
       {tasks.isSuccess && filtered.length === 0 && (
         <p className="py-6 text-sm text-muted-foreground" data-testid="global-tasks-empty">
           No tasks here yet. Use New task to hand one off.
@@ -312,6 +396,7 @@ export function GlobalTasksPage() {
             icon={<CircleAlertIcon className="size-4 text-pink-600" />}
             title="Needs you"
             tasks={groups.needsYou}
+            lit={lit}
             onOpen={open}
           />
         )}
@@ -331,6 +416,7 @@ export function GlobalTasksPage() {
             }
             title={group.title}
             tasks={group.tasks}
+            lit={lit}
             onOpen={open}
           />
         ))}
@@ -362,10 +448,25 @@ export function GlobalTasksPage() {
           onOpenChange={setNewOpen}
           projects={tasks.data?.projects ?? []}
           agents={tasks.data?.agents ?? []}
+          onCreated={created}
         />
       )}
     </PageScroll>
   );
+}
+
+/** Put the just-filed task first in whichever group holds it, so it isn't below the fold. */
+function leadWith(groups: TaskGroups, id: string | undefined): TaskGroups {
+  if (!id) return groups;
+  const lead = (tasks: GlobalTask[]) => {
+    const index = tasks.findIndex((task) => task.id === id);
+    return index <= 0 ? tasks : [tasks[index], ...tasks.slice(0, index), ...tasks.slice(index + 1)];
+  };
+  return {
+    needsYou: lead(groups.needsYou),
+    active: groups.active.map((group) => ({ ...group, tasks: lead(group.tasks) })),
+    done: groups.done,
+  };
 }
 
 function TaskGroup({
@@ -374,6 +475,7 @@ function TaskGroup({
   icon,
   title,
   tasks,
+  lit,
   onOpen,
 }: {
   id: string;
@@ -381,6 +483,8 @@ function TaskGroup({
   icon: ReactNode;
   title: string;
   tasks: GlobalTask[];
+  /** The row to light up, as a just-filed task. */
+  lit?: string | null;
   onOpen: (task: GlobalTask) => void;
 }) {
   return (
@@ -398,7 +502,13 @@ function TaskGroup({
         <span className="font-normal text-muted-foreground">{tasks.length}</span>
       </h2>
       {tasks.map((task) => (
-        <TaskRow key={task.id} task={task} groupTitle={title} onOpen={onOpen} />
+        <TaskRow
+          key={task.id}
+          task={task}
+          groupTitle={title}
+          lit={task.id === lit}
+          onOpen={onOpen}
+        />
       ))}
     </section>
   );
@@ -422,11 +532,13 @@ function StateIcon({ task }: { task: GlobalTask }) {
 function TaskRow({
   task,
   groupTitle,
+  lit = false,
   onOpen,
 }: {
   task: GlobalTask;
   /** The heading the row sits under; a state it already names isn't repeated on the row. */
   groupTitle?: string;
+  lit?: boolean;
   onOpen: (task: GlobalTask) => void;
 }) {
   const subtitle = task.needs_you
@@ -450,7 +562,11 @@ function TaskRow({
       role="button"
       tabIndex={0}
       data-testid={`global-task-${task.id}`}
-      className="flex cursor-pointer flex-wrap items-start gap-x-3 gap-y-2 border-b border-border px-3 py-2.5 hover:bg-muted/50 md:items-center"
+      data-lit={lit || undefined}
+      className={cn(
+        "flex cursor-pointer flex-wrap items-start gap-x-3 gap-y-2 border-b border-border px-3 py-2.5 transition-colors duration-700 hover:bg-muted/50 md:items-center",
+        lit && "bg-amber-100/70 dark:bg-amber-900/30",
+      )}
       onClick={() => onOpen(task)}
       onKeyDown={(event) => {
         if (event.key === "Enter") onOpen(task);
