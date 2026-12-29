@@ -65,6 +65,7 @@ import {
   ErrorBanner,
   HarnessSwitchMarker,
   RoutingDecisionCard,
+  TaskNotice,
 } from "@/components/blocks/StatusBlocks";
 import { SystemMessageView } from "@/components/blocks/SystemMessage";
 import { ActivityNotice } from "@/components/blocks/TaskActivityMessage";
@@ -769,6 +770,7 @@ export function bubbleKey(bubble: Bubble): string {
   if (bubble.kind === "compaction_loading") return `compaction_loading:${bubble.itemId}`;
   if (bubble.kind === "compaction") return `compaction:${bubble.itemId}`;
   if (bubble.kind === "harness_switch") return `harness_switch:${bubble.itemId}`;
+  if (bubble.kind === "task_notice") return `task_notice:${bubble.itemId}`;
   if (bubble.kind === "routing_decision") return `routing_decision:${bubble.itemId}`;
   if (bubble.kind === "subagent_activity") return `subagent_activity:${bubble.itemId}`;
   return `assistant:${bubble.stableId}`;
@@ -1144,6 +1146,7 @@ export const BubbleView = memo(
     if (bubble.kind === "harness_switch") {
       return <HarnessSwitchMarker from={bubble.from} to={bubble.to} carried={bubble.carried} />;
     }
+    if (bubble.kind === "task_notice") return <TaskNotice text={bubble.text} />;
     if (bubble.kind === "subagent_activity") {
       return <ActivityNotice data={bubble.data} />;
     }

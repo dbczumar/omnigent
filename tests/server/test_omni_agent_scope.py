@@ -14,6 +14,10 @@ import pytest
 
 from omnigent.factory.share_provider import SqlProjectShareProvider
 from omnigent.factory.ticket_store import EventActor, SqlAlchemyProjectTicketStore
+from omnigent.omni_agents.notice import (
+    TASK_VISIBILITY_NOTICE_EVENT_TYPE,
+    TASK_VISIBILITY_NOTICE_TEXT,
+)
 from omnigent.omni_agents.scope import (
     LINK_OTHER_SESSION,
     NOT_YOUR_THREAD,
@@ -310,3 +314,85 @@ async def test_linked_tickets_page_in_id_order_and_read_in_bulk(db_uri: str) -> 
     assert pages == sorted(created)
     found = tickets.get_tickets(project_id, [*created, uuid.uuid4().hex])
     assert sorted(found) == sorted(created)
+
+
+def _notices(db_uri: str, thread: dict[str, str]) -> list[Any]:
+    items = SqlAlchemyConversationStore(db_uri).list_items(
+        thread[ORCHESTRATION_SOURCE_HEADER], type="resource_event"
+    )
+    return [
+        item
+        for item in items.data
+        if getattr(item.data, "event_type", None) == TASK_VISIBILITY_NOTICE_EVENT_TYPE
+    ]
+
+
+async def test_a_persons_first_task_says_the_agents_managers_can_see_it(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client = client_for("factory")
+    unregister = _register(client)
+    try:
+        project_id = await _shared_agent(client, db_uri)
+        alice = _session(db_uri, project_id, ALICE)
+        bob = _session(db_uri, project_id, BOB)
+
+        failed, first = await _call(client, alice, "omni_task_record", title="Book the venue")
+        assert not failed and first["notice"] == TASK_VISIBILITY_NOTICE_TEXT
+        [notice] = _notices(db_uri, alice)
+        assert notice.data.resource == {"text": TASK_VISIBILITY_NOTICE_TEXT}
+        assert notice.data.resource_id == first["id"]
+
+        # It shows once: a second task, even from a helper of the same chat, says nothing.
+        helper = _session(db_uri, project_id, ALICE, parent=alice[ORCHESTRATION_SOURCE_HEADER])
+        for thread in (alice, helper):
+            failed, later = await _call(client, thread, "omni_task_record", title="Order lunch")
+            assert not failed and "notice" not in later
+        assert len(_notices(db_uri, alice)) == 1
+        assert _notices(db_uri, helper) == []
+
+        # Bob's first task tells Bob, in his own thread.
+        failed, bobs = await _call(client, bob, "omni_task_record", title="Print badges")
+        assert not failed and bobs["notice"] == TASK_VISIBILITY_NOTICE_TEXT
+        assert len(_notices(db_uri, bob)) == 1
+
+        # The agent's team doesn't talk to people, so it gets no notice.
+        worker = _session(db_uri, project_id, ALICE, role=True)
+        failed, filed = await _call(client, worker, "omni_task_record", title="Follow up")
+        assert not failed and "notice" not in filed
+        assert _notices(db_uri, worker) == []
+    finally:
+        for stop in unregister:
+            stop()
+
+
+async def test_a_notice_that_fails_to_save_shows_on_the_next_task(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = client_for("factory")
+    unregister = _register(client)
+    try:
+        project_id = await _shared_agent(client, db_uri)
+        alice = _session(db_uri, project_id, ALICE)
+        # A real store failure is hard to cause on demand, so fail only the notice's append.
+        append = SqlAlchemyConversationStore.append
+
+        def failing_append(self: Any, conversation_id: str, items: Any, **kwargs: Any) -> Any:
+            if any(item.type == "resource_event" for item in items):
+                raise RuntimeError("store down")
+            return append(self, conversation_id, items, **kwargs)
+
+        monkeypatch.setattr(SqlAlchemyConversationStore, "append", failing_append)
+        failed, first = await _call(client, alice, "omni_task_record", title="Book the venue")
+        assert not failed and "notice" not in first
+        monkeypatch.setattr(SqlAlchemyConversationStore, "append", append)
+
+        failed, second = await _call(client, alice, "omni_task_record", title="Order lunch")
+        assert not failed and second["notice"] == TASK_VISIBILITY_NOTICE_TEXT
+        assert len(_notices(db_uri, alice)) == 1
+    finally:
+        for stop in unregister:
+            stop()

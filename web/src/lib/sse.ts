@@ -11,6 +11,7 @@ import { parseNativePermissionDelivery } from "./nativePermissionDelivery";
 
 import { assistantMessagePhase, terminalCommandSubmission } from "./conversationItems";
 import { readHarnessSwitch } from "./harnessSwitch";
+import { readTaskNotice } from "./taskNotice";
 import type { JournalEntry } from "./sessionJournal";
 import { readSubagentActivity } from "./subagentActivity";
 import { readTaskActivity } from "./taskActivity";
@@ -24,6 +25,7 @@ import type {
   ElicitationResolved,
   ErrorEvent,
   HarnessSwitched,
+  TaskNoticeEvent,
   MessageDone,
   ReasoningDone,
   NativeToolCall,
@@ -1426,6 +1428,16 @@ function parseOutputItem(data: Record<string, unknown>): StreamEvent | null {
       itemId,
       responseId,
     } satisfies HarnessSwitched;
+  }
+
+  const taskNotice = readTaskNotice(rec);
+  if (taskNotice) {
+    return {
+      type: "task_notice",
+      text: taskNotice.text,
+      itemId,
+      responseId,
+    } satisfies TaskNoticeEvent;
   }
 
   // Task markers place and fold like sub-agent markers, so they share the notice kind.
