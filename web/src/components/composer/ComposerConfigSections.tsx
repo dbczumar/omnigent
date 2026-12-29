@@ -83,10 +83,13 @@ function ChoiceWithSubmenu({ choice }: { choice: ComposerConfigChoice }) {
         {...choice.data}
       >
         <span className="min-w-0 flex-1 truncate">{choice.label}</span>
-        {choice.hint != null && (
+        {choice.hint != null ? (
+          // The hint (the active model's effort) marks the row, so a check would only
+          // take the room its name needs.
           <span className="shrink-0 text-xs text-muted-foreground">{choice.hint}</span>
+        ) : (
+          <CheckIcon className={cn("size-4", !choice.checked && "invisible")} aria-hidden="true" />
         )}
-        <CheckIcon className={cn("size-4", !choice.checked && "invisible")} aria-hidden="true" />
       </DropdownMenuSubTrigger>
       {choice.submenu}
     </DropdownMenuSub>

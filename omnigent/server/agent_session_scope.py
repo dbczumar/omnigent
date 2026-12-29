@@ -402,9 +402,10 @@ class AgentSessionScope:
         """Whether a person's own chat with an Omni Agent creates one that runs as it.
 
         Each run starts a new session on the agent's project, as the agent, so the run
-        stays where the agent's own sessions already are. The create route still
-        requires the caller to manage the agent. Helpers, role sessions and capped
-        chats don't count, as for :meth:`_between_agent_chats`.
+        stays where the agent's own sessions already are; a continued one names no
+        session, so only its first run starts one, there, and later runs continue it. The
+        create route still requires the caller to manage the agent. Helpers, role
+        sessions and capped chats don't count, as for :meth:`_between_agent_chats`.
         """
         from omnigent.omni_agents import agent_block
 
@@ -412,7 +413,7 @@ class AgentSessionScope:
         if (
             self._projects is None
             or source is None
-            or session_mode != "new"
+            or session_mode not in ("new", "continue")
             or session_id is not None
             or source_session_id is not None
             or not project_id

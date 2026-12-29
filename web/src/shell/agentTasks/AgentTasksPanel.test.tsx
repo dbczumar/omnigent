@@ -1006,7 +1006,7 @@ describe("AgentTasksPanel", () => {
     });
     const section = await screen.findByTestId("agent-activity");
     expect(await within(section).findByTestId("agent-spend")).toHaveTextContent(
-      "Spend shows once this agent's board is on.",
+      "Spend shows after this agent's first chat or task.",
     );
     expect(within(section).queryByTestId("agent-spend-coordination")).not.toBeInTheDocument();
   });

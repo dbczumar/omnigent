@@ -23,6 +23,7 @@ import logging
 import os
 import re
 import secrets
+import threading
 from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import urlencode, urlsplit
@@ -53,6 +54,13 @@ SLACK_APP_KEY = "slack_app"
 SECRET_PROVIDER = "slack-agent-app"
 #: The app belongs to the agent, not a person, so it outlives a change of owner.
 SECRET_HOLDER = "omni-agent"
+#: The agent's Slack-filed tasks whose questions and result go back to their threads.
+FOLLOWS_PROVIDER = "slack-agent-app-follows"
+#: How many tasks one agent's threads follow at once, the oldest dropped past it.
+FOLLOWS_MAX = 100
+#: The most JSON a follows row holds, so it stays within a MySQL TEXT column once
+#: encrypted and encoded; the oldest follows are dropped past it.
+FOLLOWS_MAX_BYTES = 32_000
 BOT_SCOPES = (
     "app_mentions:read",
     "channels:history",
@@ -155,7 +163,13 @@ class AppCredentials:
 
 
 class SlackApiError(OmnigentError):
-    """Slack answered ``ok: false``, or couldn't be reached."""
+    """Slack answered ``ok: false``, or couldn't be reached.
+
+    :ivar slack_error: Slack's error code, such as ``channel_not_found``; ``None``
+        when Slack couldn't be reached or didn't say.
+    """
+
+    slack_error: str | None = None
 
 
 class SlackApps:
@@ -179,6 +193,7 @@ class SlackApps:
         self._config_token = config_token or None
         self._redirect_url = redirect_url or None
         self._transport = transport
+        self._follows_lock = threading.Lock()
 
     @classmethod
     def from_env(cls, storage_location: str) -> SlackApps:
@@ -230,10 +245,12 @@ class SlackApps:
         if not isinstance(body, dict) or not body.get("ok"):
             error = body.get("error") if isinstance(body, dict) else None
             # Slack's error codes are short identifiers, never secrets.
-            raise SlackApiError(
+            refused = SlackApiError(
                 f"Slack refused {method}: {error or 'unknown error'}",
                 code=ErrorCode.CONFLICT,
             )
+            refused.slack_error = error if isinstance(error, str) else None
+            raise refused
         return body
 
     async def create(self, agent_id: str, name: str, base_url: str) -> dict[str, Any]:
@@ -405,6 +422,83 @@ class SlackApps:
         """Drop the agent's app credentials, so it can be added again."""
         if self._secrets is not None:
             self._secrets.delete(SECRET_HOLDER, SECRET_PROVIDER, account_id=agent_id)
+            with self._follows_lock:
+                self._secrets.delete(SECRET_HOLDER, FOLLOWS_PROVIDER, account_id=agent_id)
+
+    # -- Threads waiting on their task's questions and result ----------------------
+    #
+    # Kept encrypted, like the tokens: they name who asked and where. One row per
+    # agent, rewritten whole under a lock. The lock is per process, so with several
+    # replicas a follow added on one while another rewrites the row can be lost.
+
+    def follows(self, agent_id: str) -> list[dict[str, Any]]:
+        """The agent's followed tasks, oldest first."""
+        if self._secrets is None:
+            return []
+        row = self._secrets.get(
+            SECRET_HOLDER, FOLLOWS_PROVIDER, account_id=agent_id, with_secret=True
+        )
+        found = (row.secret or {}).get("follows") if row is not None else None
+        return [f for f in found if isinstance(f, dict)] if isinstance(found, list) else []
+
+    def _write_follows(self, agent_id: str, follows: list[dict[str, Any]]) -> None:
+        assert self._secrets is not None
+        if not follows:
+            self._secrets.delete(SECRET_HOLDER, FOLLOWS_PROVIDER, account_id=agent_id)
+            return
+        kept = follows[-FOLLOWS_MAX:]
+        while len(kept) > 1 and len(json.dumps(kept).encode()) > FOLLOWS_MAX_BYTES:
+            kept = kept[1:]
+        self._secrets.upsert(
+            SECRET_HOLDER,
+            FOLLOWS_PROVIDER,
+            account_id=agent_id,
+            secret={"follows": kept},
+            metadata={},
+        )
+
+    def add_follow(self, agent_id: str, follow: dict[str, Any]) -> None:
+        """Follow a task filed from a thread, so its questions and result go back there."""
+        if self._secrets is None:
+            return
+        with self._follows_lock:
+            kept = [f for f in self.follows(agent_id) if f.get("ticket_id") != follow["ticket_id"]]
+            self._write_follows(agent_id, [*kept, follow])
+
+    def update_follow(self, agent_id: str, ticket_id: str, **changes: Any) -> None:
+        if self._secrets is None:
+            return
+        with self._follows_lock:
+            follows = self.follows(agent_id)
+            for follow in follows:
+                if follow.get("ticket_id") == ticket_id:
+                    follow.update(changes)
+            self._write_follows(agent_id, follows)
+
+    def drop_follows(self, agent_id: str, ticket_ids: set[str] | None = None) -> None:
+        """Stop following *ticket_ids*, or every task of the agent's when ``None``."""
+        if self._secrets is None:
+            return
+        with self._follows_lock:
+            kept = (
+                []
+                if ticket_ids is None
+                else [f for f in self.follows(agent_id) if f.get("ticket_id") not in ticket_ids]
+            )
+            self._write_follows(agent_id, kept)
+
+    def followed_agents(self) -> list[str]:
+        """The agents in the current workspace with tasks followed."""
+        if self._secrets is None:
+            return []
+        rows = self._secrets.list_all(provider=FOLLOWS_PROVIDER)
+        return [row.account_id for row in rows if row.user_id == SECRET_HOLDER]
+
+    def follow_workspaces(self) -> list[int]:
+        """The workspaces with any agent's tasks followed."""
+        if self._secrets is None:
+            return []
+        return self._secrets.workspaces_with(FOLLOWS_PROVIDER)
 
 
 __all__ = [
@@ -413,6 +507,9 @@ __all__ = [
     "CALLBACK_PATH",
     "CONFIG_TOKEN_ENV",
     "EVENTS_PATH",
+    "FOLLOWS_MAX",
+    "FOLLOWS_MAX_BYTES",
+    "FOLLOWS_PROVIDER",
     "REDIRECT_URL_ENV",
     "SECRET_HOLDER",
     "SECRET_PROVIDER",

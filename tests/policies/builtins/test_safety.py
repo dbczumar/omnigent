@@ -1374,8 +1374,9 @@ def test_a_create_that_watches_a_service_asks_with_what_it_watches() -> None:
     assert result["result"] == "ASK", result
     reason = str(result["reason"])
     assert (
-        "When: checks PagerDuty every few minutes for new 'triggered' items on anything whose "
-        "name contains 'Omnigent' where urgency is high, and starts a session for each one"
+        "When: checks PagerDuty every few minutes and starts a session for each new item. "
+        'Watches: new PagerDuty incidents on services whose name contains "Omnigent" that '
+        'have urgency "high"'
     ) in reason
     assert reason.endswith(
         "Instructions:\nThe server writes the prompt from the PagerDuty template. Each "
@@ -1395,6 +1396,77 @@ def test_a_watch_that_posts_nothing_back_says_so() -> None:
         }
     )
     assert "Link back: posts nothing in PagerDuty" in str(result["reason"])
+
+
+@pytest.mark.parametrize(
+    ("template", "shown"),
+    [
+        (
+            {"source": "github", "event": "review", "scope": "org/repo", "target": "alice"},
+            "Watches: review requests for alice on GitHub pull requests",
+        ),
+        ({"source": "jira", "event": "assigned", "scope": "OPS"}, "Jira tickets assigned to you"),
+    ],
+    ids=["github-reviewer", "jira-assignee-defaults-to-me"],
+)
+def test_a_watch_card_says_whose_items_it_watches(template: dict[str, object], shown: str) -> None:
+    result = _ask_to_create(
+        {
+            "name": "Reviews",
+            "permission_mode": None,
+            "trigger_template": {**template, "instructions": "Review it."},
+        }
+    )
+    assert result["result"] == "ASK", result
+    assert shown in str(result["reason"])
+
+
+@pytest.mark.parametrize("link_back", [True, False])
+def test_a_slack_watch_card_says_it_replies_in_the_thread(link_back: bool) -> None:
+    result = _ask_to_create(
+        {
+            "name": "Questions",
+            "permission_mode": None,
+            "trigger_template": {
+                "source": "slack",
+                "event": "posted",
+                "scope": "#eng",
+                "instructions": "Answer the question.",
+                "link_back": link_back,
+            },
+        }
+    )
+    reason = str(result["reason"])
+    assert "posts nothing in Slack" not in reason
+    assert "each session's results in the message's thread, as you" in reason
+    assert ("its session's link" in reason) is link_back
+
+
+@pytest.mark.parametrize(
+    ("template", "field"),
+    [
+        ({"source": "github", "event": "review", "target": "me", "scope": "o/r"}, "assignee"),
+        ({"source": "jira", "event": "assigned", "scope": "OPS"}, "assignee"),
+        ({"source": "slack", "event": "dm", "scope": "@alice"}, "author"),
+    ],
+    ids=["github-review", "jira-assigned", "slack-dm"],
+)
+def test_a_watch_filtering_on_a_field_its_event_hides_is_refused(
+    template: dict[str, object], field: str
+) -> None:
+    result = _ask_to_create(
+        {
+            "name": "Watch",
+            "permission_mode": None,
+            "trigger_template": {
+                **template,
+                "conditions": [{"field": field, "operator": "is", "value": "bob"}],
+                "instructions": "Look.",
+            },
+        }
+    )
+    assert result["result"] == "DENY", result
+    assert f"doesn't filter on {field}" in str(result["reason"])
 
 
 def test_a_watch_asks_where_a_continue_task_with_no_target_would() -> None:
@@ -1452,8 +1524,8 @@ def test_a_watch_asks_where_a_continue_task_with_no_target_would() -> None:
             "event must be one of: triggered",
         ),
         (
-            {"trigger_template": {**_PAGERDUTY_TEMPLATE, "source": "jira"}},
-            "only pagerduty",
+            {"trigger_template": {**_PAGERDUTY_TEMPLATE, "source": "trello"}},
+            "source must be one of",
         ),
         (
             {

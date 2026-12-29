@@ -63,6 +63,7 @@ from omnigent.factory.ticket_workers import (
 from omnigent.mcp_selection import FACTORY_MCP_SERVICE
 from omnigent.omni_agents import agent_block
 from omnigent.omni_agents import budget as omni_budget
+from omnigent.omni_agents.guidance import BUDGET_PAUSED_RULE
 from omnigent.omni_agents.hand_off_delivery import delivery_state, note_delivery
 from omnigent.omni_agents.hand_offs import (
     HAND_OFF_CHAT_LABEL,
@@ -652,6 +653,7 @@ class FailureWatch:
         )
         if held is not None:
             await self._budget_paused(
+                workspace,
                 project,
                 ticket,
                 agent=held[0],
@@ -877,15 +879,13 @@ class FailureWatch:
         ):
             # No worker may start, so starting one again or flagging it would only mislead.
             await self._budget_paused(
+                workspace,
                 project,
                 ticket,
                 agent=project,
                 budget=budget,
-                flag_prefix=(
-                    OWN_WORK_NO_HOST_REASON
-                    if stuck is not None and stuck.startswith(OWN_WORK_NO_HOST_REASON)
-                    else unstarted_prefix
-                ),
+                # A stop at the limit is the limit holding its turns, not a stall.
+                flag_prefix=(unstarted_prefix, quiet_prefix, OWN_WORK_NO_HOST_REASON),
                 applies=lambda locked: locked.stage_id in open_stages and _own_work(locked),
             )
             return
@@ -1057,6 +1057,7 @@ class FailureWatch:
 
     async def _budget_paused(
         self,
+        workspace: int,
         project: Project,
         ticket: Ticket,
         *,
@@ -1097,6 +1098,20 @@ class FailureWatch:
         await asyncio.to_thread(
             post_paused, self._factory, project, ticket, agent=agent, budget=budget
         )
+        if written is not None and written[1]:
+            # The stall note asked the chat to offer doing the task itself, which would
+            # spend past the limit, so it hears that the pause replaced the stall.
+            await self._notify_chat(
+                workspace,
+                project,
+                ticket,
+                f"{watch_notice_header('Task paused')}\n"
+                f"{_reference(ticket)} is no longer stuck: the spend limit paused it. "
+                "The chat already shows the person a line saying so."
+                f"\n\n{{details}}\n\n{BUDGET_PAUSED_RULE} If you offered to do it here, "
+                "take that back in one line; don't repeat the paused line.",
+                f"omni-budget-paused:{ticket.id}:{written[1][-1].position}",
+            )
         if len(self._paused_told) >= _PAUSED_TOLD_MAX:
             self._paused_told.clear()
         self._paused_told.add(told)
@@ -1168,9 +1183,22 @@ class FailureWatch:
         from omnigent.omni_agents.task_outcomes import post_stuck
 
         await asyncio.to_thread(post_stuck, self._factory, project, ticket.id)
+        await self._notify_chat(
+            workspace, project, ticket, notice, f"{seed}:{ticket.id}:{written[1][-1].position}"
+        )
+
+    async def _notify_chat(
+        self, workspace: int, project: Project, ticket: Ticket, notice: str, stable: str
+    ) -> None:
+        """Send *notice* to the chat that recorded *ticket*, with its title at ``{details}``.
+
+        *stable* names this one notice, so a retried pass delivers it once.
+        """
+        chat = label_value(ticket, HAND_OFF_CHAT_LABEL)
+        if chat is None:
+            return
         title = defuse_tags(ticket.title or "Untitled", WRAPPER_TAGS)
         text = notice.replace("{details}", fenced_data("HANDED_OFF_TASK", "Task title", title))
-        stable = f"{seed}:{ticket.id}:{written[1][-1].position}"
         try:
             await self._delivery.deliver(
                 chat,

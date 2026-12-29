@@ -16266,6 +16266,20 @@ async def _agent_chat_away_from_host_home(
         raise OmnigentError(str(exc), code=ErrorCode.INVALID_INPUT) from exc
 
 
+def _keep_agent_chat_timezone(labels: dict[str, str], request: Request) -> None:
+    """Keep the browser's time zone on a new chat with an agent, for its first message's date.
+
+    Opening a thread keeps it too, but a new chat's first message goes out before that.
+    """
+    from omnigent.omni_agents.person_time import PERSON_TIMEZONE_LABEL_KEY
+    from omnigent.server.omni_agents import THREAD_LABEL_KEY
+    from omnigent.server.proactive_agent import TIMEZONE_HEADER, request_timezone
+
+    zone = request.headers.get(TIMEZONE_HEADER)
+    if labels.get(THREAD_LABEL_KEY) and zone and request_timezone(zone) == zone:
+        labels[PERSON_TIMEZONE_LABEL_KEY] = zone
+
+
 async def _create_session_from_existing_agent(
     conversation_store: ConversationStore,
     agent_store: AgentStore,
@@ -17415,6 +17429,7 @@ async def _create_session_from_existing_agent(
     # Server-set after the reserved-label check: the HTTP resolution's and a role's launch window.
     initial_labels.update(project_resolution.launch_labels)
     initial_labels.update(getattr(request.state, "role_launch_labels", None) or {})
+    _keep_agent_chat_timezone(initial_labels, request)
     from omnigent.factory.role_launch import (
         ROLE_PERMISSION_CONFIG_LABEL_KEY,
         ROLE_PERMISSION_MODE_LABEL_KEY,

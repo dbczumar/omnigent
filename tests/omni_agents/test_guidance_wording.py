@@ -7,11 +7,13 @@ import re
 import pytest
 
 from omnigent.omni_agents.guidance import (
+    BUDGET_PAUSED_RULE,
     CHECK_BEFORE_CLOSING_GUIDANCE,
     CONFLICT_ORDER,
     CRAFT_FEEDBACK_PREFIX,
     DEFAULT_AGENT_PURPOSE,
     DELIVERABLES_GUIDANCE,
+    HERE_OVERRIDE,
     KEEP_GOING_GUIDANCE,
     OMNI_GUIDANCE,
     PERSON_FACING_UPDATES_GUIDANCE,
@@ -291,3 +293,16 @@ def test_an_agent_takes_its_purpose_from_its_description_not_the_tools_it_can_re
         "the tools, skills, plugins or files you happen to have on this machine"
     ) in text
     assert "shared with other agents" in text
+
+
+def test_a_task_the_spend_limit_paused_is_never_worked_in_the_chat() -> None:
+    # Doing a paused task's work in the chat would spend past the limit.
+    text = " ".join(OMNI_GUIDANCE.split())
+    assert BUDGET_PAUSED_RULE in text
+    assert "never do its work here or offer to" in BUDGET_PAUSED_RULE
+    assert f'even if the person says "{HERE_OVERRIDE}"' in BUDGET_PAUSED_RULE
+    assert "offer to raise the limit" in BUDGET_PAUSED_RULE
+    # "Just do it here" doesn't reach a paused task, and the pause note takes back the
+    # stall note's offer to do it here.
+    assert "isn't a task the spend limit paused" in text
+    assert '"[System: Task paused]" note' in text

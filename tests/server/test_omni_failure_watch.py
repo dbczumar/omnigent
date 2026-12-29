@@ -44,12 +44,14 @@ from omnigent.omni_agents.failure_watch import (
     lasting_failure,
     read_cycle,
 )
+from omnigent.omni_agents.guidance import BUDGET_PAUSED_RULE
 from omnigent.omni_agents.hand_offs import (
     HAND_OFF_CHAT_LABEL,
     HAND_OFF_STALL_SECONDS,
     HAND_OFF_THREAD_LABEL,
     _their_number,
     hand_off_item_id,
+    own_work_quiet_reason,
 )
 from omnigent.omni_agents.scope import TASK_LABEL_KEY
 from omnigent.omni_agents.task_outcomes import TASK_OUTCOME_EVENT_TYPE, post_outcome
@@ -1249,8 +1251,11 @@ async def test_own_work_held_by_the_spend_limit_is_paused_not_stuck(
     await watch.check_once()
 
     # No worker may start, so none is started again, nothing says "not started", and the
-    # earlier flag comes off.
-    assert started == [] and delivery.sent == []
+    # earlier flag comes off. The chat that flag prompted hears once that it's paused.
+    assert started == []
+    assert [request.text.split("\n", 1)[0] for _, request in delivery.sent] == [
+        "[System: Task paused]"
+    ]
     stored = tickets.get_ticket(project_id, ticket.id)
     assert stored is not None
     assert STUCK_LABEL not in [label["key"] for label in stored.labels]
@@ -1268,6 +1273,59 @@ async def test_own_work_held_by_the_spend_limit_is_paused_not_stuck(
         if entry["id"] == ticket.id
     )
     assert listed["paused"] == "budget" and listed["stuck_reason"] is None
+
+
+@pytest.mark.asyncio
+async def test_work_that_stopped_at_the_spend_limit_is_paused_not_stuck(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The limit holds a running task's turns, so its work goes quiet: that's the pause.
+    client = client_for("factory")
+    factory = client._transport.app.state.factory
+    project_id = _agent_project(db_uri, name="Auto J")
+    activated = await client.post(f"/v1/omni-agents/{project_id}/activate", headers=HEADERS)
+    assert activated.status_code == 200, activated.text
+    conversations = SqlAlchemyConversationStore(db_uri)
+    chat = conversations.create_conversation(
+        title="Auto J", agent_id=IDENTITY_AGENT_ID, project_id=project_id
+    )
+    tickets = SqlAlchemyProjectTicketStore(db_uri)
+    ticket = tickets.create_ticket(
+        project_id,
+        title="Write a two-line poem",
+        description="",
+        actor=EventActor(user_id=ALICE),
+        requested_by=ALICE,
+        stage_id=_first_stage(db_uri, project_id),
+        labels=[
+            {"key": TASK_LABEL_KEY, "value": ""},
+            {"key": "assignee", "value": identity_assignee(BACK_OFFICE_IDENTITY_UUID)},
+            {"key": HAND_OFF_CHAT_LABEL, "value": chat.id},
+            {"key": STUCK_LABEL, "value": own_work_quiet_reason(900)},
+        ],
+    )
+    await _at_limit(client, project_id, monkeypatch)
+
+    async def reconcile(project_id: str, ticket_id: str) -> None:
+        return None
+
+    clock = float(ticket.created_at + HAND_OFF_STALL_SECONDS + 240)
+    delivery = _RecordingDelivery()
+    watch = FailureWatch(
+        factory, conversations, delivery, reconcile=reconcile, clock=lambda: clock
+    )
+    await watch.check_once()
+    await watch.check_once()
+
+    stored = tickets.get_ticket(project_id, ticket.id)
+    assert stored is not None
+    assert STUCK_LABEL not in [label["key"] for label in stored.labels]
+    assert len(delivery.sent) == 1
+    session, request = delivery.sent[0]
+    assert session == chat.id and request.text.startswith("[System: Task paused]\n")
+    assert BUDGET_PAUSED_RULE in request.text
 
 
 @pytest.mark.asyncio
@@ -1338,6 +1396,17 @@ async def test_a_stuck_line_then_the_limit_leaves_both_lines_naming_the_task(
         "Raise the limit, or it waits until next month."
     )
     assert lines[0].resource_type == lines[1].resource_type == "ticket"
+    # The stall note asked the agent to offer doing the task in the chat; the pause note
+    # that follows takes that back, so the chat never spends past the limit on it.
+    notes = [(session, request.text) for session, request in delivery.sent]
+    assert [session for session, _ in notes] == [chat.id, chat.id]
+    assert notes[0][1].startswith("[System: Task not started")
+    assert "have you do it here" in notes[0][1]
+    paused_note = notes[1][1]
+    assert paused_note.startswith("[System: Task paused]\n")
+    assert f"T-{ticket.number} is no longer stuck" in paused_note
+    assert BUDGET_PAUSED_RULE in paused_note and "take that back" in paused_note
+    assert "Write a two-line poem" in paused_note
 
 
 @pytest.mark.asyncio
