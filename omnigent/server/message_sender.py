@@ -14,9 +14,10 @@ from omnigent.runtime.prompt import names_sender, sender_context_enabled, sender
 logger = logging.getLogger(__name__)
 
 # Harnesses whose executors read framework notices: OpenAI Agents as system
-# context, the Claude SDK and Claude Code through their prompt-hook context.
-# Others would drop the block or reject it, so they get the message as typed.
-_NOTICE_HARNESSES = frozenset({"openai-agents", "claude-sdk", "claude-native"})
+# context, the Claude SDK and Claude Code through their prompt-hook context, and
+# Codex through a developer item injected before the turn. Others would drop the
+# block or reject it, so they get the message as typed.
+_NOTICE_HARNESSES = frozenset({"openai-agents", "claude-sdk", "claude-native", "codex-native"})
 
 
 def _notice_harness(harness: str | None) -> str | None:

@@ -8259,11 +8259,13 @@ async def move_agent_legacy_auto_pick(
     from omnigent.omni_agents.launch_defaults import (
         DEFAULTS_APPLIED,
         DEFAULTS_APPLIED_LABEL_KEY,
+        DEFAULTS_DEFAULT_PICKED,
         move_legacy_auto_pick,
     )
 
     if (
-        conv.labels.get(DEFAULTS_APPLIED_LABEL_KEY) in (None, DEFAULTS_APPLIED)
+        conv.labels.get(DEFAULTS_APPLIED_LABEL_KEY)
+        in (None, DEFAULTS_APPLIED, DEFAULTS_DEFAULT_PICKED)
         or conv.id in _LEGACY_AUTO_PICK_TRIED
     ):
         return None
@@ -8396,6 +8398,36 @@ async def repin_budget_exhausted_session(
         return None
     return await repin_off_budget_exhausted_model(
         conv, conversation_store, harness, _agent_model_options(host_registry, host_conn)
+    )
+
+
+async def repin_retired_agent_pick(
+    conv: Conversation,
+    conversation_store: ConversationStore,
+    host_registry: HostRegistry | None,
+    retired: str,
+) -> str | None:
+    """See :func:`omnigent.omni_agents.launch_defaults.repin_retired_pick`."""
+    from omnigent.omni_agents.launch_defaults import repin_retired_pick
+
+    host_conn = (
+        host_registry.get(conv.host_id)
+        if host_registry is not None and conv.host_id is not None
+        else None
+    )
+    if host_registry is None or host_conn is None:
+        return None
+    try:
+        harness = await asyncio.to_thread(_resolve_harness, conv)
+    except Exception:  # noqa: BLE001
+        _logger.warning("Couldn't read session %s's harness", conv.id, exc_info=True)
+        return None
+    return await repin_retired_pick(
+        conv,
+        conversation_store,
+        harness,
+        _agent_model_options(host_registry, host_conn),
+        retired,
     )
 
 

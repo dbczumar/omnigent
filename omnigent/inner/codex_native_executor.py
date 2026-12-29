@@ -106,6 +106,7 @@ from omnigent.native.input_diagnostics import (
     with_input_attributes,
 )
 from omnigent.process_logging import log_once
+from omnigent.runtime.prompt import is_sender_notice
 from omnigent.util.reasoning_effort import (
     CODEX_NATIVE_EFFORTS,
     effort_for_model_switch,
@@ -132,6 +133,14 @@ _DELIVERY_RPC_TIMEOUT_SECONDS = 30.0
 _GOAL_RPC_TIMEOUT_SECONDS = 30.0
 _DELIVERY_RECEIPT_TIMEOUT_SECONDS = 2.0
 _MAX_CODEX_TEXT_INPUT_CHARS = 1 << 20
+# Injected developer items persist in the thread, so a notice would outlive its
+# message. The marker names the thread holding an unsuperseded notice.
+_SENDER_NOTICE_THREAD_FILE = "sender_notice_thread.txt"
+_SUPERSEDED_SENDER_NOTICE = (
+    "Framework context for addressing people only. The sender notices earlier in this "
+    "thread apply to those earlier messages only. The message that follows names no "
+    "sender, so do not take its sender or role from them."
+)
 _CODEX_COMPACTING_FAILURE = CodexStartupFailure(
     message="Codex is still compacting, so this message was not delivered.",
     code="codex_compacting",
@@ -1236,7 +1245,7 @@ class CodexNativeExecutor(Executor):
                         client, bridge_dir=self._bridge_dir, state=state, command=shell_command
                     )
                 else:
-                    await _inject_framework_context(client, state, content)
+                    await _inject_framework_context(client, state, content, self._bridge_dir)
                     await _inject_codex_turn(
                         client,
                         bridge_dir=self._bridge_dir,
@@ -1574,7 +1583,9 @@ class CodexNativeExecutor(Executor):
                             # The fork must happen on the forwarder's connection —
                             # it owns the fork's event stream, while this client
                             # closes as soon as the turn is submitted — so hand the
-                            # question over and leave the main thread untouched.
+                            # question over. The fork copies the thread's history, so an
+                            # earlier sender notice is superseded in the main thread first.
+                            await _supersede_sender_notice(client, state, self._bridge_dir)
                             side_chat.request_side_chat(self._bridge_dir, side_question)
                         else:
                             if goal_objective is not None:
@@ -1582,7 +1593,7 @@ class CodexNativeExecutor(Executor):
                                     client, thread_id=state.thread_id, objective=goal_objective
                                 )
                             framework_context_injected = await _inject_framework_context(
-                                client, state, latest_user_content
+                                client, state, latest_user_content, self._bridge_dir
                             )
                             native_acceptance = await _inject_codex_turn(
                                 client,
@@ -1796,9 +1807,15 @@ def _latest_user_content(messages: list[Message]) -> object:
 
 
 async def _inject_framework_context(
-    client: CodexAppServerClient, state: CodexNativeBridgeState, content: object
+    client: CodexAppServerClient, state: CodexNativeBridgeState, content: object, bridge_dir: Path
 ) -> bool:
-    """Keep server-written context out of the native user's prompt and transcript echo."""
+    """Keep server-written context out of the native user's prompt and transcript echo.
+
+    A message without a notice still supersedes an earlier notice in the thread, so
+    the earlier sender is not read as the sender of this message.
+
+    :returns: ``True`` when this message's notice was injected.
+    """
     notices = (
         framework_notices(
             [block for block in content if isinstance(block, dict) and "context" in block]
@@ -1806,8 +1823,45 @@ async def _inject_framework_context(
         if isinstance(content, list)
         else []
     )
+    sender_notices = [notice for notice in notices if is_sender_notice(notice)]
+    if not sender_notices:
+        await _supersede_sender_notice(client, state, bridge_dir)
     if not notices:
         return False
+    if not await _inject_developer_item(client, state, "\n\n".join(notices)):
+        return False
+    if sender_notices:
+        (bridge_dir / _SENDER_NOTICE_THREAD_FILE).write_text(state.thread_id, encoding="utf-8")
+    return True
+
+
+async def _supersede_sender_notice(
+    client: CodexAppServerClient, state: CodexNativeBridgeState, bridge_dir: Path
+) -> None:
+    """Inject the superseding item once for the thread still holding an earlier notice.
+
+    The marker is cleared only after Codex accepts the item, so a refused or
+    undelivered item is retried before the next message that reaches the model.
+    """
+    marker = bridge_dir / _SENDER_NOTICE_THREAD_FILE
+    try:
+        pending_thread = marker.read_text(encoding="utf-8").strip()
+    except FileNotFoundError:
+        return
+    if pending_thread != state.thread_id:
+        return
+    if await _inject_developer_item(client, state, _SUPERSEDED_SENDER_NOTICE):
+        marker.unlink(missing_ok=True)
+
+
+async def _inject_developer_item(
+    client: CodexAppServerClient, state: CodexNativeBridgeState, text: str
+) -> bool:
+    """Inject *text* as a developer item in the thread.
+
+    :returns: ``False`` when Codex refuses the item and the message continues without it.
+    :raises _CodexNativeInputUndelivered: When delivery is not confirmed.
+    """
     try:
         async with asyncio.timeout(_DELIVERY_RPC_TIMEOUT_SECONDS):
             await client.request(
@@ -1818,7 +1872,7 @@ async def _inject_framework_context(
                         {
                             "type": "message",
                             "role": "developer",
-                            "content": [{"type": "input_text", "text": "\n\n".join(notices)}],
+                            "content": [{"type": "input_text", "text": text}],
                         }
                     ],
                 },

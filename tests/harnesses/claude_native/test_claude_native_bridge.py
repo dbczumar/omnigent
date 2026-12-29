@@ -10319,6 +10319,49 @@ def test_read_transcript_items_from_offset_returns_latest_model(
     assert result.latest_model == "claude-opus-4-7"
 
 
+def _assistant_record(uuid: str, model: str, *, sidechain: bool = False) -> str:
+    record: dict[str, object] = {
+        "type": "assistant",
+        "uuid": uuid,
+        "message": {
+            "role": "assistant",
+            "model": model,
+            "content": [{"type": "text", "text": uuid}],
+        },
+    }
+    if sidechain:
+        record["isSidechain"] = True
+    return json.dumps(record)
+
+
+def test_transcript_readers_keep_the_chat_model_over_a_sub_agent_model(
+    tmp_path: Path,
+) -> None:
+    """A sub-agent running a smaller model must not become the chat's model."""
+    transcript_path = tmp_path / "session.jsonl"
+    transcript_path.write_text(
+        _assistant_record("main", "claude-opus-4-7")
+        + "\n"
+        + _assistant_record("explore", "claude-haiku-4-5", sidechain=True)
+        + "\n",
+        encoding="utf-8",
+    )
+
+    parent = read_transcript_items_from_offset(
+        transcript_path, 0, start_line=0, agent_name="claude-native-ui"
+    )
+    by_line = claude_native_bridge.read_transcript_items_since_with_position(
+        transcript_path, 0, agent_name="claude-native-ui"
+    )
+    sub_agent_file = read_transcript_items_from_offset(
+        transcript_path, 0, start_line=0, agent_name="claude-native-ui", include_sidechains=True
+    )
+
+    assert parent.latest_model == "claude-opus-4-7"
+    assert by_line.latest_model == "claude-opus-4-7"
+    assert sub_agent_file.latest_model == "claude-haiku-4-5"
+
+
 @pytest.mark.parametrize("initial_model", [None, "gateway-claude-model"])
 def test_transcript_synthetic_error_preserves_model(
     tmp_path: Path, initial_model: str | None

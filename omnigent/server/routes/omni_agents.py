@@ -177,8 +177,7 @@ def create_omni_agents_router(
     async def list_omni_agents(request: Request) -> dict[str, Any]:
         """The caller's agents, Omni first; then those shared with them, by name.
 
-        Each entry adds its ``managers`` and this month's board ``activity``. Creates
-        Omni on first use.
+        Each entry adds its ``managers``. Creates Omni on first use.
         """
         user_id = require_user(request, auth_provider)
         factory = getattr(request.app.state, "factory", None)
@@ -189,6 +188,33 @@ def create_omni_agents_router(
             return [{**agent.to_response(), **details[agent.id]} for agent in agents]
 
         return {"object": "list", "data": await asyncio.to_thread(read)}
+
+    @router.get("/omni-agents/working")
+    async def list_working_omni_agents(request: Request) -> dict[str, Any]:
+        """The caller's agents with a turn running, and the tasks their workers run.
+
+        Polled every few seconds for the spinners on agent rows and task rows.
+        """
+        from omnigent.omni_agents.working import working
+
+        user_id = require_user(request, auth_provider)
+        factory = getattr(request.app.state, "factory", None)
+
+        def read() -> dict[str, Any]:
+            shared = [
+                agent
+                for project, level in shared_agent_projects(factory, user_id)
+                if (agent := shared_agent(project, level)) is not None
+            ]
+            return working(
+                store=conversation_store,
+                factory=factory,
+                agents=[*service.active(user_id), *shared],
+                user_id=user_id,
+                now=int(time.time()),
+            )
+
+        return {"object": "omni_agents.working", **await asyncio.to_thread(read)}
 
     @router.get("/omni-agents/deleted")
     async def list_deleted_omni_agents(request: Request) -> dict[str, Any]:

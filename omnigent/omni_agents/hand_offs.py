@@ -93,18 +93,31 @@ def _agent_wrote(item: Any) -> bool:
     return item.type != "message" or getattr(item.data, "role", None) == "assistant"
 
 
+def hand_off_echo(store: ConversationStore, ticket_id: str, thread_id: str) -> Any | None:
+    """The transcript item that took a hand-off's request in place of its saved one.
+
+    A native thread's transcript replaces the saved request under another id; the
+    store records which. A request cancelled or dropped before that has no such item.
+    """
+    echo_id = store.factory_delivery_echo(thread_id, hand_off_item_id(ticket_id, thread_id))
+    return store.get_item(thread_id, echo_id) if echo_id is not None else None
+
+
 def hand_off_started(store: ConversationStore, ticket_id: str, thread_id: str) -> bool | None:
     """Whether the receiving agent has taken a turn on the hand-off's request.
 
     :returns: ``False`` while the request isn't in the thread, as for a delivery that
         failed; ``None`` when the thread can't be read.
     """
+    request_id = hand_off_item_id(ticket_id, thread_id)
     try:
-        after = store.list_items(
-            thread_id, limit=_ITEMS_READ, after=hand_off_item_id(ticket_id, thread_id)
-        )
-    except StaleCursorError:
-        return False
+        try:
+            after = store.list_items(thread_id, limit=_ITEMS_READ, after=request_id)
+        except StaleCursorError:
+            echo = hand_off_echo(store, ticket_id, thread_id)
+            if echo is None:
+                return False
+            after = store.list_items(thread_id, limit=_ITEMS_READ, after=echo.id)
     except Exception:
         _logger.warning("Couldn't read hand-off thread %s", thread_id, exc_info=True)
         return None
@@ -350,7 +363,10 @@ def hand_off_view(
 def _hand_off_delivered(factory: Any, ticket_id: str, thread_id: str) -> bool:
     store = factory.conversation_store
     item_id = hand_off_item_id(ticket_id, thread_id)
-    return store is not None and store.get_item(thread_id, item_id) is not None
+    return store is not None and (
+        store.get_item(thread_id, item_id) is not None
+        or hand_off_echo(store, ticket_id, thread_id) is not None
+    )
 
 
 #: Pages of the requesting board's open tickets read to find a hand-off; each holds 100.

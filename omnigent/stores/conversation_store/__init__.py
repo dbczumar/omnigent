@@ -1714,6 +1714,11 @@ class ConversationStore(ABC):
         del conversation_id, item_id, candidate
         return False
 
+    def factory_delivery_echo(self, conversation_id: str, item_id: str) -> str | None:
+        """The id of the transcript item that replaced a saved Factory input, if any."""
+        del conversation_id, item_id
+        return None
+
     def transcript_boundary_after_item(self, conversation_id: str, item_id: str) -> int | None:
         """The exclusive transcript position after an observed item, or None if absent."""
         del conversation_id, item_id
@@ -2923,6 +2928,20 @@ class ConversationStore(ABC):
         :returns: Session ids, e.g. ``["conv_abc"]``, in no particular order.
         """
         del project_id, limit
+        return []
+
+    def list_running_session_ids(self, project_ids: Sequence[str], limit: int = 200) -> list[str]:
+        """
+        Return sessions of the projects whose stored turn status is running.
+
+        The status is stored by whichever replica runs the turn, so any replica can
+        say which of a person's agents are working. A store without it has none.
+
+        :param project_ids: The projects' ids, e.g. ``["proj_abc123"]``.
+        :param limit: Most ids to return.
+        :returns: Session ids, e.g. ``["conv_abc"]``, in no particular order.
+        """
+        del project_ids, limit
         return []
 
     @abstractmethod

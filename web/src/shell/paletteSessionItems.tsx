@@ -26,12 +26,14 @@ export interface SessionSearchGroupPaging {
 
 /**
  * One session's row. `labelQuery` marks the name, `snippetQuery` the message excerpt the
- * server returned; the sidebar's own name matches bring their ranges with them.
+ * server returned; the sidebar's own name matches bring their ranges with them. Without
+ * `showAgent` the name gets the agent's room.
  */
 export function paletteSessionItem(
   session: PaletteSession,
   group: string,
   { labelQuery, snippetQuery }: { labelQuery: string; snippetQuery: string },
+  { showAgent = true }: { showAgent?: boolean } = {},
 ): QuickPickItem<SessionRowTarget> {
   return {
     id: session.id,
@@ -51,7 +53,7 @@ export function paletteSessionItem(
             Archived
           </Badge>
         )}
-        <span className="text-sm text-muted-foreground">{session.agent}</span>
+        {showAgent && <span className="text-sm text-muted-foreground">{session.agent}</span>}
       </>
     ),
     // Sessions list by their own activity; the history holds commands only.
@@ -110,7 +112,10 @@ export function sessionSearchItems(
   search: SessionSearchRows,
   groups: { names: string; messages: string },
   highlight: { labelQuery: string; snippetQuery: string },
-  { keepPagingWithoutRows = false }: { keepPagingWithoutRows?: boolean } = {},
+  {
+    keepPagingWithoutRows = false,
+    showAgent = true,
+  }: { keepPagingWithoutRows?: boolean; showAgent?: boolean } = {},
 ): {
   names: QuickPickItem<SessionRowTarget | MoreRowTarget>[];
   messages: QuickPickItem<SessionRowTarget | MoreRowTarget>[];
@@ -120,7 +125,7 @@ export function sessionSearchItems(
   return {
     names: [
       ...search.visibleSessions.map((session) =>
-        paletteSessionItem(session, groups.names, highlight),
+        paletteSessionItem(session, groups.names, highlight, { showAgent }),
       ),
       ...(paging
         ? paletteShowMoreItems(
@@ -134,7 +139,7 @@ export function sessionSearchItems(
     ],
     messages: [
       ...search.contentSessions.map((session) =>
-        paletteSessionItem(session, groups.messages, highlight),
+        paletteSessionItem(session, groups.messages, highlight, { showAgent }),
       ),
       ...(paging
         ? paletteShowMoreItems(

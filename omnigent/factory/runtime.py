@@ -617,9 +617,9 @@ class FactoryRuntime:
         #: People's own long-term memory, while the server serves it; the app sets it.
         #: Called with a person; ``None`` when memory is off for them.
         self.personal_memory: Callable[[str], MemoryStore | None] = lambda _person: None
-        self._working_state_provider: Callable[[Project, ProjectIdentity], str | None] | None = (
-            None
-        )
+        self._working_state_provider: (
+            Callable[[Project, ProjectIdentity, str | None], str | None] | None
+        ) = None
         self._cost_callbacks: list[_SessionCallback[SessionCostDelta]] = []
         self._turn_callbacks: list[_SessionCallback[SessionTurnEnd]] = []
         self._ticket_listeners: list[Callable[[TicketActivityChange], None]] = []
@@ -814,7 +814,7 @@ class FactoryRuntime:
         return self._sessions
 
     def register_working_state_guidance(
-        self, provider: Callable[[Project, ProjectIdentity], str | None]
+        self, provider: Callable[[Project, ProjectIdentity, str | None], str | None]
     ) -> Callable[[], None]:
         """Register beta's role-memory reader without importing it at the call site."""
         with self._lock:
@@ -827,8 +827,13 @@ class FactoryRuntime:
 
         return stop
 
-    def working_state_guidance(self, project: Project, identity: ProjectIdentity) -> str | None:
-        """Read a verified role's state after its caller checked the project gate."""
+    def working_state_guidance(
+        self, project: Project, identity: ProjectIdentity, ticket_id: str | None = None
+    ) -> str | None:
+        """Read a verified role's state after its caller checked the project gate.
+
+        :param ticket_id: The ticket whose worker reads it, or ``None`` for the role's own.
+        """
         with self._lock:
             provider = self._working_state_provider
         if (
@@ -839,7 +844,7 @@ class FactoryRuntime:
         ):
             return None
         try:
-            return provider(project, identity)
+            return provider(project, identity, ticket_id)
         except Exception as error:  # noqa: BLE001 - Optional state must not suppress startup text.
             _logger.warning(
                 "Couldn't read Factory working state for role %s in project %s (%s)",

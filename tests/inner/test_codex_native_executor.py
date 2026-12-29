@@ -3868,6 +3868,106 @@ async def test_concurrent_steering_during_turn_start_is_not_dropped(
     assert methods.count("turn/start") == 1, f"expected exactly one turn/start; got {methods}"
 
 
+def test_codex_sender_context_is_developer_context_beside_the_typed_prompt(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Codex reads the sender and role as developer context; its prompt stays as typed."""
+    from omnigent.runtime.prompt import sender_notice
+    from omnigent.server.message_sender import runner_message_content
+
+    _FakeCodexNativeClient.requests = []
+    _FakeCodexNativeClient.next_turn = 1
+    monkeypatch.setattr(
+        "omnigent.harnesses.codex_native.app_server.CodexAppServerClient",
+        _FakeCodexNativeClient,
+    )
+    _start_state(tmp_path)
+    typed = [{"type": "input_text", "text": "Merge the release PR."}]
+    content = runner_message_content(typed, "bob@example.com", "codex-native", "Editor")
+    executor = CodexNativeExecutor(bridge_dir=tmp_path)
+
+    async def run() -> list[object]:
+        return [
+            event
+            async for event in executor.run_turn([{"role": "user", "content": content}], [], "")
+        ]
+
+    complete = next(event for event in asyncio.run(run()) if isinstance(event, TurnComplete))
+    assert complete.framework_context_injected is True
+    [context] = [
+        params
+        for method, params in _FakeCodexNativeClient.requests
+        if method == "thread/inject_items"
+    ]
+    [item] = context["items"]
+    assert item["role"] == "developer"
+    assert item["content"] == [
+        {"type": "input_text", "text": sender_notice("bob@example.com", "Editor")}
+    ]
+    start = next(
+        params for method, params in _FakeCodexNativeClient.requests if method == "turn/start"
+    )
+    assert start["input"] == [{"type": "text", "text": "Merge the release PR."}]
+
+
+def test_a_later_turn_without_a_notice_supersedes_the_earlier_sender_notice(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The notice is a persisted thread item, so a later turn without one must supersede it."""
+    from omnigent.server.message_sender import runner_message_content
+
+    _FakeCodexNativeClient.requests = []
+    _FakeCodexNativeClient.next_turn = 1
+    monkeypatch.setattr(
+        "omnigent.harnesses.codex_native.app_server.CodexAppServerClient",
+        _FakeCodexNativeClient,
+    )
+    executor = CodexNativeExecutor(bridge_dir=tmp_path)
+
+    def run_turn(content: list[dict[str, Any]]) -> list[tuple[str, dict[str, Any]]]:
+        # Each turn starts from an idle thread, as after the previous turn completes.
+        _start_state(tmp_path)
+        _FakeCodexNativeClient.requests = []
+
+        async def run() -> list[object]:
+            return [
+                event
+                async for event in executor.run_turn(
+                    [{"role": "user", "content": content}], [], ""
+                )
+            ]
+
+        asyncio.run(run())
+        return list(_FakeCodexNativeClient.requests)
+
+    notice_turn = runner_message_content(
+        [{"type": "input_text", "text": "Merge the release PR."}],
+        "alice@example.com",
+        "codex-native",
+        "Manager",
+    )
+    first = run_turn(notice_turn)
+    assert [method for method, _ in first] == ["thread/inject_items", "turn/start"]
+
+    # A /goal turn is a harness command, so it carries no notice.
+    second = run_turn([{"type": "input_text", "text": "/goal ship the release"}])
+    methods = [method for method, _ in second]
+    assert "thread/inject_items" in methods, methods
+    superseding = next(params for method, params in second if method == "thread/inject_items")
+    assert superseding["threadId"] == "thread_123"
+    [item] = superseding["items"]
+    assert item["role"] == "developer"
+    assert item["content"] == [
+        {"type": "input_text", "text": codex_native_executor._SUPERSEDED_SENDER_NOTICE}
+    ]
+    # The superseding item lands before the turn that the model reads.
+    assert methods.index("thread/inject_items") < methods.index("turn/start")
+
+    # Once superseded, a further turn without a notice injects nothing.
+    third = run_turn([{"type": "input_text", "text": "Next step."}])
+    assert "thread/inject_items" not in [method for method, _ in third]
+
+
 def _start_state(tmp_path: Path) -> None:
     """
     Write bridge state with no active turn so run_turn takes turn/start.

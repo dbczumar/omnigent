@@ -12346,8 +12346,12 @@ async def _auto_create_claude_terminal(
         publication=claim_instructions_publication(),
     )
     timings.mark("tmux_launch")
-    if reset_pick_after_launch:
-        await _clear_session_model_override(session_id, server_client)
+    if reset_pick_after_launch and session_model_override:
+        # A plain Default write can be stored as some other model, or undo a pick
+        # made while this pane launched; retire only the pick this launch refused.
+        await _clear_session_model_override(
+            session_id, server_client, expected_model_override=session_model_override
+        )
     # Surface the terminal on the live SSE stream so an already-connected
     # web UI enables the Terminal toggle immediately. The required-terminal
     # launch helper registers the resource and starts the activity watcher but
