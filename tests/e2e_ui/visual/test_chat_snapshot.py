@@ -178,6 +178,7 @@ def test_chat_conversation_matches_baseline(
     snapshot_page: Page,
     live_server: str,
     fulfill_json,
+    expand_sidebar_sessions,
     settle_for_snapshot,
     assert_snapshot,
 ) -> None:
@@ -189,6 +190,8 @@ def test_chat_conversation_matches_baseline(
         built SPA. Every data call the chat bind makes is stubbed below, so no
         real session / LLM is involved.
     :param fulfill_json: 200-JSON route helper (suite ``conftest.py``).
+    :param expand_sidebar_sessions: opens the sidebar's Sessions list (suite
+        ``conftest.py``).
     :param settle_for_snapshot: fonts + caret settle, run before capture.
     :param assert_snapshot: ``pytest-playwright-visual-snapshot`` fixture; writes
         the baseline under ``--update-snapshots`` and otherwise compares against
@@ -211,6 +214,7 @@ def test_chat_conversation_matches_baseline(
     )
 
     page.clock.set_fixed_time(_NOW)
+    expand_sidebar_sessions(page)
     page.goto(f"{live_server}/c/{_SESSION_ID}")
 
     # Bubbles paint only after the bind hydrates (the "Loading conversation…"

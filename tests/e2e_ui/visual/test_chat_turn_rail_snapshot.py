@@ -159,6 +159,7 @@ def test_chat_turn_rail_matches_baseline(
     snapshot_page: Page,
     live_server: str,
     fulfill_json,
+    expand_sidebar_sessions,
     settle_for_snapshot,
     assert_snapshot,
 ) -> None:
@@ -195,6 +196,7 @@ def test_chat_turn_rail_matches_baseline(
     )
 
     page.clock.set_fixed_time(_NOW)
+    expand_sidebar_sessions(page)
     page.goto(f"{live_server}/c/{_SESSION_ID}")
 
     # Every user + assistant bubble must paint before the capture.
