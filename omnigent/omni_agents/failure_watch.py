@@ -113,6 +113,9 @@ STUCK_LABEL = "stuck"
 MAX_RESTARTS = 3
 #: Urgent work gets one restart before a person is asked, not the full set.
 URGENT_MAX_RESTARTS = 1
+#: Marks the ask an Urgent ticket gets on its first failure. Unlike a Stuck flag, it keeps
+#: the ticket watched, so the ask clears by itself when the restart brings the worker back.
+URGENT_ASK_LABEL = "stuck-urgent"
 RESTART_COOLDOWN_S = 5 * 60
 #: A worker counts as stalled after this many stall thresholds without progress.
 STALL_FACTOR = 2
@@ -500,8 +503,13 @@ class FailureWatch:
                         not role
                         or role in roles.retired
                         or role not in roles.names
-                        or has_label(ticket, STUCK_LABEL)
-                        or has_label(ticket, NEEDS_HUMAN_LABEL)
+                        or (
+                            (
+                                has_label(ticket, STUCK_LABEL)
+                                or has_label(ticket, NEEDS_HUMAN_LABEL)
+                            )
+                            and not has_label(ticket, URGENT_ASK_LABEL)
+                        )
                         or has_label(ticket, WAITING_LABEL)
                     ):
                         continue
@@ -1275,6 +1283,8 @@ class FailureWatch:
                 and progress is not None
                 and progress.position > cycle.last_try_position
             ):
+                if has_label(ticket, URGENT_ASK_LABEL):
+                    await self._withdraw_urgent_ask(project, ticket, actor)
                 await self._record(
                     ticket,
                     cycle,
@@ -1317,6 +1327,22 @@ class FailureWatch:
             return
         urgent = is_urgent_ticket(ticket.labels, ticket.priority)
         limit = _restart_limit(ticket)
+        if urgent and not cycle.tries and not has_label(ticket, STUCK_LABEL):
+            # Urgent work doesn't wait out a restart: a person is asked now, and the ask
+            # is withdrawn if the restart below brings the worker back.
+            reference = _reference(ticket)
+            await self._flag_stuck(
+                project,
+                ticket,
+                actor,
+                reason=f"urgent, and {found.reason}",
+                question=(
+                    f"Urgent work on {reference} failed: {found.reason}. It's being "
+                    "restarted now; this clears by itself if the worker comes back."
+                ),
+                marker={"kind": "urgent_asked", "cycle": cycle.key},
+                extra_labels=[{"key": URGENT_ASK_LABEL, "value": cycle.key}],
+            )
         if cycle.tries >= limit:
             reason = f"{_tries(cycle.tries)} didn't help: {found.reason}"
             if urgent:
@@ -1340,11 +1366,7 @@ class FailureWatch:
             cycle,
             f"restart:{attempt}",
             f"Restarting the worker because {found.reason}. Try {attempt} of {limit}."
-            + (
-                " It's Urgent, so a person is asked if this doesn't bring it back."
-                if urgent
-                else ""
-            ),
+            + (" It's Urgent, so a person has been asked too." if urgent else ""),
             actor,
             session_id=worker.id if worker is not None else None,
         ):
@@ -1434,6 +1456,33 @@ class FailureWatch:
             return None
         return session.id
 
+    async def _withdraw_urgent_ask(
+        self, project: Project, ticket: Ticket, actor: EventActor
+    ) -> None:
+        """Take back the ask an Urgent ticket got on its first failure, once it's back up."""
+
+        def edit(_project: Any, locked: Ticket, _latest: Any) -> TicketChange:
+            if not has_label(locked, URGENT_ASK_LABEL):
+                return TicketChange()
+            return TicketChange(
+                labels=[
+                    label
+                    for label in locked.labels
+                    if label.get("key") not in (STUCK_LABEL, NEEDS_HUMAN_LABEL, URGENT_ASK_LABEL)
+                ],
+                payload={
+                    "text": "Not stuck: the worker is back up, so the question is withdrawn.",
+                    "system_actor": SYSTEM_ACTOR_NAME,
+                    MARKER_KEY: {"kind": "urgent_ask_withdrawn"},
+                },
+            )
+
+        written = await asyncio.to_thread(
+            self._factory.tickets.edit_ticket, project.id, ticket.id, actor=actor, edit=edit
+        )
+        if written is not None and written[1]:
+            self._factory.ticket_events_written(written[0], written[1])
+
     async def _flag_stuck(
         self,
         project: Project,
@@ -1443,15 +1492,28 @@ class FailureWatch:
         reason: str,
         question: str,
         marker: dict[str, Any],
+        extra_labels: Sequence[dict[str, str]] = (),
     ) -> None:
         def edit(_project: Any, locked: Ticket, _latest: Any) -> TicketChange:
-            # Under the ticket's lock, so concurrent passes flag it once.
-            if has_label(locked, STUCK_LABEL) or has_label(locked, NEEDS_HUMAN_LABEL):
+            # Under the ticket's lock, so concurrent passes flag it once. An Urgent ticket's
+            # early ask gives way to the flag that follows it, which says what happened since.
+            urgent_ask = has_label(locked, URGENT_ASK_LABEL)
+            if not urgent_ask and (
+                has_label(locked, STUCK_LABEL) or has_label(locked, NEEDS_HUMAN_LABEL)
+            ):
                 return TicketChange()
-            labels = [*locked.labels]
+            if urgent_ask and extra_labels:
+                return TicketChange()
+            labels = [
+                label
+                for label in locked.labels
+                if not urgent_ask
+                or label.get("key") not in (STUCK_LABEL, NEEDS_HUMAN_LABEL, URGENT_ASK_LABEL)
+            ]
             labels += [
                 {"key": STUCK_LABEL, "value": reason[:200]},
                 {"key": NEEDS_HUMAN_LABEL, "value": question[:200]},
+                *extra_labels,
             ]
             return TicketChange(
                 labels=labels,
