@@ -69,8 +69,16 @@ export const HOLD_NOTIFICATIONS_FOR_BACKGROUND_WORK_ENTRY = settingsEntry({
   section: "general",
   label: "Wait for background work before notifying",
   description:
-    "Don't notify about a finished turn, or mark the session unread, while its background tasks, sub-agents or MCP tasks are still running. Approvals and questions still notify.",
-  keywords: ["notifications", "unread", "badge", "background tasks", "sub-agents", "mcp", "quiet"],
+    "Don't notify about a finished turn, or mark the session unread, while its background commands, sub-agents or MCP tasks are still running. Approvals and questions still notify.",
+  keywords: [
+    "notifications",
+    "unread",
+    "badge",
+    "background commands",
+    "sub-agents",
+    "mcp",
+    "quiet",
+  ],
 });
 
 export const TERMINAL_CLIPBOARD_ENTRY = settingsEntry({

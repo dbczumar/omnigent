@@ -1,6 +1,6 @@
 /**
  * Labels, icons and trigger presentation for the Workspace rail's fixed panel
- * tabs (Files, Changes, Pull Requests, Agents, Tasks, Content search). `WorkspacePanel`
+ * tabs (Files, Changes, Pull Requests, Agents, Plan, Content search). `WorkspacePanel`
  * draws every trigger from these descriptors with one tab-agnostic renderer.
  */
 
@@ -15,7 +15,7 @@ import {
 } from "lucide-react";
 import { ARIA_MOD_KEY, MOD_KEY, SHIFT_KEY } from "@/components/KeyboardShortcut";
 import { cn } from "@/lib/utils";
-import { type RightRailTab, TAB_BADGE_BASE } from "./railTabs";
+import { PLAN_TAB_LABEL, type RightRailTab, TAB_BADGE_BASE } from "./railTabs";
 
 /** The rail's fixed panel tabs: everything but the dynamic browser and side-chat modes. */
 export type WorkspacePanelTab = Exclude<
@@ -28,8 +28,13 @@ export interface WorkspacePanelTabContext {
   pending: boolean;
   showFilesPanel: boolean;
   showGithubTab: boolean;
-  /** Whether the session has a Tasks tab. */
+  /** Whether the session has a Plan tab, or an agent chat its Tasks tab. */
   showTasksTab: boolean;
+  /**
+   * An agent chat, whose "tasks" tab is the agent's task list rather than the
+   * session's plan, so it keeps the name Tasks.
+   */
+  agentChat?: boolean;
   /** Questions on an agent chat's board waiting on the viewer, counted on its Tasks tab. */
   tasksWaiting?: number;
   showContentSearch: boolean;
@@ -50,6 +55,8 @@ export interface WorkspacePanelTabBadge {
 
 export interface WorkspacePanelTabDescriptor {
   label: string;
+  /** Overrides `label` for the trigger in this context. */
+  contextLabel?: (context: Pick<WorkspacePanelTabContext, "agentChat">) => string;
   icon: LucideIcon;
   /** Whether the tab strip draws this tab's trigger. */
   shown: (context: WorkspacePanelTabContext) => boolean;
@@ -91,11 +98,14 @@ export const WORKSPACE_PANEL_TABS: Record<WorkspacePanelTab, WorkspacePanelTabDe
     shown: ({ pending, showGithubTab }) => pending || showGithubTab,
   },
   tasks: {
-    label: "Tasks",
+    label: PLAN_TAB_LABEL,
+    contextLabel: ({ agentChat }) => (agentChat ? "Tasks" : PLAN_TAB_LABEL),
     icon: ListChecksIcon,
     shown: ({ showTasksTab }) => showTasksTab,
-    ariaLabel: ({ tasksWaiting = 0 }) =>
-      tasksWaiting > 0 ? `Tasks ${tasksWaiting} waiting on you` : "Tasks",
+    ariaLabel: ({ agentChat, tasksWaiting = 0 }) => {
+      const label = agentChat ? "Tasks" : PLAN_TAB_LABEL;
+      return tasksWaiting > 0 ? `${label} ${tasksWaiting} waiting on you` : label;
+    },
     badge: ({ tasksWaiting = 0 }) =>
       tasksWaiting > 0
         ? {
@@ -132,15 +142,24 @@ export interface WorkspacePanelTabPresentation {
 }
 
 /** Resolve a descriptor against the current context; `null` when it isn't drawn. */
+/** A tab's name in this context: the agent chat's task list keeps "Tasks". */
+export function workspacePanelTabLabel(
+  descriptor: WorkspacePanelTabDescriptor,
+  context: Pick<WorkspacePanelTabContext, "agentChat">,
+): string {
+  return descriptor.contextLabel ? descriptor.contextLabel(context) : descriptor.label;
+}
+
 export function workspacePanelTabPresentation(
   descriptor: WorkspacePanelTabDescriptor,
   context: WorkspacePanelTabContext,
 ): WorkspacePanelTabPresentation | null {
   if (!descriptor.shown(context)) return null;
+  const label = workspacePanelTabLabel(descriptor, context);
   return {
-    label: descriptor.label,
+    label,
     icon: descriptor.icon,
-    ariaLabel: descriptor.ariaLabel ? descriptor.ariaLabel(context) : descriptor.label,
+    ariaLabel: descriptor.ariaLabel ? descriptor.ariaLabel(context) : label,
     tooltipShortcut: descriptor.tooltipShortcut
       ? descriptor.tooltipShortcut(context)
       : context.digit,

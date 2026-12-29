@@ -777,10 +777,10 @@ interface SidebarProps {
  * `to="/inbox"` → `${basename}/inbox` behind its back), so `useMatch` /
  * `NavLink` can't be used without knowing the mount path. Instead compare path
  * segments from the end:
- *   - `/tasks` (leaf === "tasks")
- *   - `/tasks/:taskId` (second-to-last segment === "tasks") — the detail route.
+ *   - `/automations` (leaf === "automations")
+ *   - `/automations/:taskId` (second-to-last segment === "automations") — the detail route.
  * Conversation ids are `conv_…`-prefixed, so a chat route's leaf can never
- * collide with "inbox" or "tasks".
+ * collide with "inbox" or "automations".
  */
 function useActiveNavItem(): {
   isNewChatPage: boolean;
@@ -808,9 +808,10 @@ function useActiveNavItem(): {
   const isInboxPage = !isExtensionRoute && leaf === "inbox";
   const isCanvasPage =
     !isExtensionRoute && isCanvasPathname(location.pathname, rebasePath("/canvas"));
-  // True for both /tasks (list) and /tasks/:taskId (detail). Basename-agnostic:
-  // match the "tasks" segment by position from the end, not an absolute path.
-  const isTasksPage = !isExtensionRoute && (leaf === "tasks" || segments.at(-2) === "tasks");
+  // True for both /automations (list) and /automations/:taskId (detail). Basename-agnostic:
+  // match the "automations" segment by position from the end, not an absolute path.
+  const isTasksPage =
+    !isExtensionRoute && (leaf === "automations" || segments.at(-2) === "automations");
   // Likewise /workflows (list) and /workflows/:workflowId (a workflow's page).
   const isWorkflowsPage =
     !isExtensionRoute && (leaf === "workflows" || segments.at(-2) === "workflows");
@@ -1434,7 +1435,7 @@ function SidebarImpl({
       badge: inboxBadge(),
     },
     ...(automationsEnabled
-      ? [{ id: "automations", label: "Automations", icon: ClockIcon, to: "/tasks" }]
+      ? [{ id: "automations", label: "Automations", icon: ClockIcon, to: "/automations" }]
       : []),
     {
       id: "new-session",
@@ -2095,7 +2096,7 @@ function SidebarImpl({
                 )}
                 {/* Automations stays a top-level row, right under Tasks. */}
                 {automationsEnabled && isNavItemShown("automations") && (
-                  <PromotedNavItemMenu id="automations" to="/tasks">
+                  <PromotedNavItemMenu id="automations" to="/automations">
                     <Button
                       asChild
                       className={cn(
@@ -2110,7 +2111,7 @@ function SidebarImpl({
                       variant="ghost"
                       data-testid="scheduled-tasks-nav"
                     >
-                      <Link to="/tasks" onClick={onNavClick} componentId="sidebar.tasks">
+                      <Link to="/automations" onClick={onNavClick} componentId="sidebar.tasks">
                         <ClockIcon
                           className={cn(
                             "ui-icon",

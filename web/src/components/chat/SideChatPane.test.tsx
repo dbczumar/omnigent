@@ -507,9 +507,9 @@ describe("side-chat working indicator", () => {
     );
 
     expect(screen.getByTestId("background-tasks-indicator")).toHaveTextContent(
-      "2 background tasks running",
+      "2 background commands running",
     );
-    expect(screen.getByRole("status")).toHaveTextContent("2 background tasks running");
+    expect(screen.getByRole("status")).toHaveTextContent("2 background commands running");
 
     act(() => conversationRegistry.acquire(childId).setState({ backgroundTaskCount: 0 }));
     expect(screen.queryByTestId("background-tasks-indicator")).toBeNull();

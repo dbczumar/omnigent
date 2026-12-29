@@ -187,7 +187,7 @@ def test_mobile_kebab_lists_file_surfaces_and_omits_absent_ones(
     expect(page.get_by_role("menuitem", name="Shells")).to_have_count(0)
     info = httpx.get(f"{base_url}/v1/info", timeout=10.0)
     info.raise_for_status()
-    tasks = page.get_by_role("menuitem", name="Tasks", exact=True)
+    tasks = page.get_by_role("menuitem", name="Plan", exact=True)
     if info.json().get("session_journal") is True:
         expect(tasks).to_be_visible()
     else:

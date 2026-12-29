@@ -288,7 +288,7 @@ describe("card-body navigation", () => {
     const t = task({ id: "st_42" });
     renderRow(t, {}, { detailPage: true });
     fireEvent.click(screen.getByTestId("task-row-open"));
-    expect(navigate).toHaveBeenCalledWith("/tasks/st_42");
+    expect(navigate).toHaveBeenCalledWith("/automations/st_42");
   });
 
   it("keeps the card body inert while the detail page is behind its release flag", () => {
@@ -327,7 +327,7 @@ describe("last-run failure warning", () => {
     expect(screen.getByTestId("task-row-open")).toHaveAccessibleDescription("Last run failed");
     expect(screen.getByTestId("task-row-open")).toHaveAttribute("aria-describedby", warning.id);
     fireEvent.click(warning);
-    expect(navigate).toHaveBeenCalledWith("/tasks/st_1");
+    expect(navigate).toHaveBeenCalledWith("/automations/st_1");
   });
 
   it.each([null, "succeeded", "running", "skipped"] as const)(

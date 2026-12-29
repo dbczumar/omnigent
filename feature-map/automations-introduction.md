@@ -41,8 +41,8 @@ beside the Automations heading reopens it.
 ## How to get to it (user POV)
 
 - **Standalone web:** select Automations in the sidebar or Go to Automations in
-  the command palette, or open `/tasks` directly.
-- **Mobile web:** open Automations from navigation or open `/tasks` directly.
+  the command palette, or open `/automations` directly.
+- **Mobile web:** open Automations from navigation or open `/automations` directly.
 - **Managed embedded:** open Automations through the host app's navigation.
   The same page and dialog render inside the embedded app.
 - **Connection watcher:** open **Connections → Slack → Open**, expand

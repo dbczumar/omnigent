@@ -115,7 +115,7 @@ export const BackgroundTaskIndicator = memo(function BackgroundTaskIndicator({
 
   if (bgCount <= 0) return null;
 
-  const countLabel = `${bgCount} background task${bgCount === 1 ? "" : "s"}`;
+  const countLabel = `${bgCount} background command${bgCount === 1 ? "" : "s"}`;
   const statusLabel = agentWorking
     ? `Agent working — ${countLabel} still running`
     : `${countLabel} still running`;

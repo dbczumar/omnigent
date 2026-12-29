@@ -36,7 +36,7 @@ def test_quick_pick_runs_the_automation_header_actions(
         return response.json()["state"]
 
     enable_quick_pick_palette(page)
-    page.goto(f"{base_url}/tasks/{task_id}")
+    page.goto(f"{base_url}/automations/{task_id}")
     expect(page.get_by_test_id("task-detail-title")).to_have_text(task_name, timeout=30_000)
     toggle = page.get_by_test_id("task-detail-pause-toggle")
     expect(toggle).to_be_checked()

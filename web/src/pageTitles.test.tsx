@@ -30,7 +30,7 @@ vi.mock("@/lib/analytics", () => ({
 const PAGES: { path: string; route: string; Page: ComponentType; title: string }[] = [
   { path: "/inbox", route: "/inbox", Page: InboxPage, title: "Inbox" },
   { path: "/main", route: "/main", Page: MainSessionPage, title: "Main session" },
-  { path: "/tasks", route: "/tasks", Page: TasksPage, title: "Automations" },
+  { path: "/automations", route: "/automations", Page: TasksPage, title: "Automations" },
   { path: "/workflows", route: "/workflows", Page: WorkflowsPage, title: "Workflows" },
   { path: "/space", route: "/space", Page: SpaceListPage, title: "Spaces" },
   { path: "/space/new", route: "/space/new", Page: SpaceStartPage, title: "New space" },

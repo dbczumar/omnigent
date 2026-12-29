@@ -263,7 +263,7 @@ export function commandViewForPath(
   if (within("/c")) return "session";
   if (pathname === rebasePath("/")) return "new-session";
   if (within("/inbox")) return "inbox";
-  if (within("/tasks")) return "automations";
+  if (within("/automations")) return "automations";
   if (within("/settings")) return "settings";
   return "other";
 }

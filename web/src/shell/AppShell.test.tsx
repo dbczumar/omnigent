@@ -4346,7 +4346,7 @@ describe("Session overview", () => {
 
 describe("Right workspace card visibility", () => {
   it.each([true, false, undefined])(
-    "preserves a pinned Tasks tab with native to-dos on workflows=%s",
+    "preserves a pinned Plan tab with native to-dos on workflows=%s",
     (workflows) => {
       mockConversations([{ id: "conv_tasks", permission_level: null }]);
       useChatStore.setState({
@@ -4364,7 +4364,7 @@ describe("Right workspace card visibility", () => {
         }),
       );
 
-      expect(screen.getByRole("tab", { name: "Tasks" })).toHaveAttribute("aria-selected", "true");
+      expect(screen.getByRole("tab", { name: "Plan" })).toHaveAttribute("aria-selected", "true");
     },
   );
 
@@ -4423,7 +4423,7 @@ describe("Right workspace card visibility", () => {
         fireEvent.click(screen.getByRole("button", { name: "Expand right panel" }));
       }
       expect(screen.getByRole("tab", { name: "Changes" })).toHaveAttribute("aria-selected", "true");
-      expect(screen.getByRole("tab", { name: "Tasks" })).toHaveAttribute("aria-selected", "false");
+      expect(screen.getByRole("tab", { name: "Plan" })).toHaveAttribute("aria-selected", "false");
       expect(readSessionWorkspaceState("conv_tasks").rightRailTab).toBe("changes");
     },
   );
@@ -4458,7 +4458,7 @@ describe("Right workspace card visibility", () => {
   it.each([
     ["the agent's first plan", () => showTasksTabBesideChat("conv_tasks")],
     ["a click", () => openTasksTab("conv_tasks")],
-  ])("opens a collapsed rail on the Tasks tab for %s", async (_, requestTasksTab) => {
+  ])("opens a collapsed rail on the Plan tab for %s", async (_, requestTasksTab) => {
     writeWorkspacePanelDefault("collapsed");
     bindSessionWithTasks();
     renderShell("/c/conv_tasks", serverInfo());
@@ -4468,10 +4468,10 @@ describe("Right workspace card visibility", () => {
     act(requestTasksTab);
 
     expect(workspaceRail()).toBeInTheDocument();
-    expect(screen.getByRole("tab", { name: "Tasks" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("tab", { name: "Plan" })).toHaveAttribute("aria-selected", "true");
   });
 
-  it("opens a collapsed rail on the Tasks tab for a click that navigates to its session", async () => {
+  it("opens a collapsed rail on the Plan tab for a click that navigates to its session", async () => {
     writeWorkspacePanelDefault("collapsed");
     bindSessionWithTasks();
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -4486,7 +4486,7 @@ describe("Right workspace card visibility", () => {
     fireEvent.click(link);
 
     await waitFor(() => expect(workspaceRail()).toBeInTheDocument());
-    expect(screen.getByRole("tab", { name: "Tasks" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("tab", { name: "Plan" })).toHaveAttribute("aria-selected", "true");
   });
 
   it("keeps a Tasks tab request for an agent thread until the thread loads", async () => {

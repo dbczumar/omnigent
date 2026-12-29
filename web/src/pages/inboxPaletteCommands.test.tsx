@@ -174,7 +174,7 @@ describe("InboxPaletteCommands", () => {
     act(() => command("Mark failed “Daily digest” as read").run());
     expect(run.markAutomationRead).toHaveBeenCalledWith("r1");
     act(() => command("Open automation “Daily digest”").run());
-    expect(run.navigate).toHaveBeenLastCalledWith("/tasks/t1");
+    expect(run.navigate).toHaveBeenLastCalledWith("/automations/t1");
     act(() => command("Open interrupted “Migrate tables”").run());
     expect(run.navigate).toHaveBeenLastCalledWith("/c/s4");
     expect(run.dismissInterruptedRun).not.toHaveBeenCalled();

@@ -236,7 +236,7 @@ implements them separately, so a fix for one harness does not reach the others.
     own outcome decides.
   - Background work shows a static terminal icon, not the working spinner, with
     the tooltip "Working in the background", so a dev server left running doesn't
-    read as a busy turn. Chat ends with the same icon and "1 background task
+    read as a busy turn. Chat ends with the same icon and "1 background command
     running". Output from the ended turn that the viewer hasn't seen shows the
     unread dot instead until the session is opened. The composer lists running
     Claude background shells and Codex background terminals as "1 background
@@ -413,12 +413,12 @@ for `sleep 60` in a background shell and let the turn end: the row shows the
 terminal icon until the sleep exits. In a Codex session, set a goal with several
 steps, then have Codex start `python3 -m http.server 8765` in the background:
 the row stays working between turns and while the server runs, and goes idle
-once both end. While the server runs, the composer shows "1 background task"
+once both end. While the server runs, the composer shows "1 background command"
 with its command, the same list Codex shows for `/ps` in its terminal.
 In a Claude session in Chat, ask for `sleep 120` in the foreground; while the
 turn is busy, press Ctrl+B in the composer, or, with the QuickPick palette
 preview on, run ⌘K "Run in background". The turn ends and the composer lists
-"1 background task" with `sleep 120`.
+"1 background command" with `sleep 120`.
 Answer an approval in Chat and another from the Inbox: "Needs response" clears
 at once. Block the answer request in the browser's developer tools and answer
 again: the prompt comes back. Claude's own terminal prompts also get a Chat

@@ -26,3 +26,6 @@ export type RightRailTab =
  */
 export const TAB_BADGE_BASE =
   "inline-flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-[9px] leading-none tabular-nums";
+
+/** A session's workflow-steps tab. "Tasks" names an agent's own task list. */
+export const PLAN_TAB_LABEL = "Plan";

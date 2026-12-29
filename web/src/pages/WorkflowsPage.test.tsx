@@ -340,7 +340,7 @@ describe("WorkflowsPage", () => {
 
       fireEvent.click(within(dialog).getByRole("button", { name: "Create" }));
       expect(showToast).toHaveBeenCalledWith("Automation created");
-      expect(navigate).toHaveBeenCalledWith("/tasks/task-1");
+      expect(navigate).toHaveBeenCalledWith("/automations/task-1");
       rerender(
         <CapabilitiesProvider
           info={{ ...SERVER_INFO_OFFLINE_FALLBACK, automations_enabled: false }}

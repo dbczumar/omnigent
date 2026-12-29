@@ -92,7 +92,7 @@ export function useAppCommands({
         keywords: ["scheduled", "recurring", "cron", "automation", "schedule"],
         run: () => {
           onDismissTransientSidebar?.();
-          navigate("/tasks");
+          navigate("/automations");
         },
       },
       {

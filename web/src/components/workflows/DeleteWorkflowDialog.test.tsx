@@ -142,7 +142,7 @@ describe("DeleteWorkflowDialog", () => {
   it("links to each affected automation and closes the dialog when followed", async () => {
     const { onClose } = renderDialog();
     const link = await screen.findByRole("link", { name: "Weekend triage" });
-    expect(link).toHaveAttribute("href", "/tasks/weekend");
+    expect(link).toHaveAttribute("href", "/automations/weekend");
     fireEvent.click(link);
     expect(onClose).toHaveBeenCalledOnce();
     expect(deletions()).toEqual([]);

@@ -1412,8 +1412,8 @@ describe("ChatHeader — title-adjacent conversation actions", () => {
       button: 0,
     });
     const item = screen.getByTestId("mobile-tasks-action");
-    // Busy sub-agents count on the Agents item; the Tasks item is just its label.
-    expect(item.textContent?.trim()).toBe("Tasks");
+    // Busy sub-agents count on the Agents item; the Plan item is just its label.
+    expect(item.textContent?.trim()).toBe("Plan");
     fireEvent.click(item);
     expect(onOpenTasks).toHaveBeenCalled();
   });

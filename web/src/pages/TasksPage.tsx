@@ -1,5 +1,5 @@
 /**
- * Scheduled tasks page (`/tasks`) — the list of the user's recurring agent
+ * Scheduled tasks page (`/automations`) — the list of the user's recurring agent
  * tasks, a search + Active/Paused filter, a "New automation" button,
  * and tabs for existing automations and reusable templates.
  *
@@ -196,7 +196,7 @@ export function TasksPage({ templatesOnly = false }: { templatesOnly?: boolean }
     requestedView.current = view;
   }, [view]);
   useEffect(() => {
-    if (templatesOnly) navigate("/tasks?view=templates", { replace: true });
+    if (templatesOnly) navigate("/automations?view=templates", { replace: true });
   }, [templatesOnly, navigate]);
   // A trigger's manager keeps one session and starts its workers from it, so
   // the templates need "continue in the same session" and session orchestration.
@@ -354,7 +354,7 @@ export function TasksPage({ templatesOnly = false }: { templatesOnly?: boolean }
         showToast(cloneCreatedMessage(clone));
         // Without detail pages the copy stays here, on the refreshed list.
         if (isFeatureEnabled(info, "automations_v2")) {
-          navigate(`/tasks/${encodeURIComponent(clone.id)}`);
+          navigate(`/automations/${encodeURIComponent(clone.id)}`);
         }
       },
       onError: (err) => showToast(cloneFailedMessage(err)),

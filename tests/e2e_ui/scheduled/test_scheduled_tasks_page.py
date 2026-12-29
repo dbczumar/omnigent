@@ -1,4 +1,4 @@
-"""UI journey: the Scheduled Tasks page (``/tasks``).
+"""UI journey: the Scheduled Tasks page (``/automations``).
 
 Covers the Scheduled Tasks page row behavior: a task row renders the
 human-readable schedule SUMMARY derived client-side from the stored RRULE
@@ -209,7 +209,7 @@ def _row_by_name(page: Page, name: str):
 
 def _open_automations_page(page: Page, base_url: str) -> None:
     """Open Automations and dismiss the first-visit introduction."""
-    page.goto(f"{base_url}/tasks")
+    page.goto(f"{base_url}/automations")
     intro = page.get_by_role("dialog", name="Introducing Automations")
     expect(intro).to_be_visible(timeout=30_000)
     intro.get_by_role("button", name="Maybe later").click()
@@ -225,7 +225,7 @@ def test_automations_introduction_first_visit(
     """Walk through first-visit onboarding and keep it dismissed after a reload."""
     page.set_viewport_size(viewport)
     if viewport["width"] < 1181:
-        page.goto(f"{live_server}/tasks")
+        page.goto(f"{live_server}/automations")
     else:
         page.goto(live_server)
         page.get_by_test_id("scheduled-tasks-nav").click()
@@ -649,7 +649,7 @@ def _open_create_dialog(page: Page) -> None:
     this just asserts that default holds before a test reads them. Mirrors the
     setup in ``test_scheduled_task_create_edit_modal_and_time_picker``.
 
-    :param page: Playwright page already navigated to ``/tasks``.
+    :param page: Playwright page already navigated to ``/automations``.
     """
     page.get_by_test_id("new-task-button").click()
     expect(page.get_by_test_id("create-scheduled-task-dialog")).to_be_visible(timeout=30_000)
@@ -1110,7 +1110,7 @@ def test_scheduled_task_trigger_template_creates_polling_manager_task(
         original_heading = heading.bounding_box()
         assert original_heading is not None
         page.get_by_role("tab", name="Templates", exact=True).click()
-        expect(page).to_have_url(f"{live_server}/tasks?view=templates")
+        expect(page).to_have_url(f"{live_server}/automations?view=templates")
         expect(page.get_by_role("region", name="Automation templates")).to_be_visible()
         template_heading = heading.bounding_box()
         assert template_heading is not None
@@ -1136,9 +1136,9 @@ def test_scheduled_task_trigger_template_creates_polling_manager_task(
         expect(templates_tab).to_have_css("outline-style", "solid")
         page.get_by_role("tab", name="Your automations", exact=True).click()
         expect(yours_tab).to_have_css("outline-style", "none")
-        expect(page).to_have_url(f"{live_server}/tasks")
+        expect(page).to_have_url(f"{live_server}/automations")
         page.go_back()
-        expect(page).to_have_url(f"{live_server}/tasks?view=templates")
+        expect(page).to_have_url(f"{live_server}/automations?view=templates")
         page.reload()
         expect(page.get_by_role("tab", name="Templates", exact=True)).to_have_attribute(
             "aria-selected", "true"
@@ -1235,7 +1235,7 @@ def test_scheduled_task_trigger_template_creates_polling_manager_task(
     page.get_by_test_id("task-detail-edit").click()
     expect(condition).to_have_value("triage")
     page.get_by_role("button", name="Cancel", exact=True).click()
-    page.goto(f"{live_server}/tasks")
+    page.goto(f"{live_server}/automations")
     page.get_by_test_id("suggestion-trigger-slack").click()
     page.get_by_role("button", name="Advanced settings (optional)", exact=True).click()
     expect(page.get_by_test_id("task-name-input")).to_have_value("Slack messages")
