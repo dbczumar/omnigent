@@ -64,6 +64,8 @@ _COUNT_BRIEF = re.compile(
 _BOARD_SUMMARY = re.compile(
     r"^(Moved to .+|Priority: .+|Updated the ticket|Linked (a pull request|pull requests))$"
 )
+#: The note the board's own Cancel writes; the line's verb already says it was cancelled.
+_REQUESTER_CANCEL = re.compile(r"^canceled by its requester(?:\s*:\s*|\.?\s*$)", re.IGNORECASE)
 #: A leading "Done" the line's own verb already says.
 _DONE_PREFIX = re.compile(r"^done(?:\s*[:.!,-]\s*|\s*$)", re.IGNORECASE)
 
@@ -168,7 +170,7 @@ def _final_update(
     """
     text = _own_update(factory, project, ticket)
     if outcome != "done":
-        return _DONE_PREFIX.sub("", text)
+        return _DONE_PREFIX.sub("", _REQUESTER_CANCEL.sub("", text))
     if not text:
         stages = project_stages(factory_settings(project.config))
         family = factory.tickets.get_family(project.id, ticket.id)

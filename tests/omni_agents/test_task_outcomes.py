@@ -389,6 +389,35 @@ def test_a_task_cancelled_from_the_board_doesnt_give_the_move_as_its_reason(
     assert _texts(db_uri, chat_id) == [f"T-{task.number} couldn't be finished."]
 
 
+@pytest.mark.parametrize(
+    ("note", "expected"),
+    [
+        ("Canceled by its requester.", ""),
+        ("Canceled by its requester: the vendor dropped it", ": the vendor dropped it."),
+    ],
+)
+def test_a_task_cancelled_by_its_requester_gives_only_their_reason(
+    db_uri: str, monkeypatch: pytest.MonkeyPatch, note: str, expected: str
+) -> None:
+    stages = {"dropped": SimpleNamespace(is_complete=True, outcome=CANCELLED)}
+    monkeypatch.setattr(
+        task_outcomes,
+        "project_stages",
+        lambda _settings: SimpleNamespace(get=stages.get),
+    )
+    project = _omni_project(db_uri)
+    factory = _factory(db_uri)
+    chat_id = _chat(db_uri, project.id)
+    tickets = factory.tickets
+    task = _recorded_task(tickets, project.id, chat_id)
+    # The board's Cancel writes this note; the line already says the task was cancelled.
+    _move(tickets, project.id, task.id, "dropped", final=note)
+    post_outcome(factory, project, _last_event(tickets, project.id, task.id))
+
+    expected_line = f"T-{task.number} couldn't be finished{expected or '.'}"
+    assert _texts(db_uri, chat_id) == [expected_line]
+
+
 def test_a_done_task_with_no_outcome_names_what_it_was(db_uri: str) -> None:
     project = _omni_project(db_uri)
     factory = _factory(db_uri)
