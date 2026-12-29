@@ -16616,7 +16616,10 @@ describe("NewChatLandingScreen agent landing", () => {
     const cards = screen.getAllByTestId("agent-starter");
     expect(cards).toHaveLength(4);
     expect(cards[0]).toHaveTextContent("Find work for me");
-    expect(screen.queryByTestId("new-chat-landing-permission-chip")).toBeNull();
+    // The new chat says which mode it will run in before the first send.
+    expect(await screen.findByTestId("new-chat-landing-permission-chip")).toHaveTextContent(
+      "Auto",
+    );
 
     await waitFor(() => expect(cards[0]).toBeEnabled());
     fireEvent.click(cards[0]);
@@ -16646,6 +16649,20 @@ describe("NewChatLandingScreen agent landing", () => {
     expect(
       JSON.parse(localStorage.getItem("omnigent:last-mode-by-harness") ?? "{}")["claude-native"],
     ).toMatchObject({ mode: "default", modeChosen: "1" });
+  });
+
+  it("runs an agent's new chat in the mode picked on its chip", async () => {
+    renderLanding({}, "/?project=Omni");
+    const cards = await screen.findAllByTestId("agent-starter");
+    await waitFor(() =>
+      expect(screen.getByTestId("new-chat-landing-permission-chip")).toHaveTextContent("Auto"),
+    );
+    pickPermissionOption("default");
+    expect(screen.getByTestId("new-chat-landing-permission-chip")).toHaveTextContent("Manual");
+    await waitFor(() => expect(cards[0]).toBeEnabled());
+    fireEvent.click(cards[0]);
+    const { body } = await readCreateBody();
+    expect(body.terminal_launch_args).toEqual(["--permission-mode", "default"]);
   });
 
   it("shows the agent's Tasks beside the greeting before its thread exists", async () => {
