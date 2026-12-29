@@ -457,3 +457,30 @@ export async function setWorkerHarness(
     }),
   );
 }
+
+/** A work source the agent checks for its owner, e.g. GitHub, and whether it's connected. */
+export interface OmniAgentSource {
+  id: string;
+  name: string;
+  looks_for: string;
+  connected: boolean;
+  via: string | null;
+  how_to_connect: string | null;
+  /** Why the source couldn't be checked, when its connection couldn't be read. */
+  error?: string | null;
+}
+
+export function omniAgentSourcesQueryKey(agentId: string) {
+  return [...OMNI_AGENTS_QUERY_KEY, agentId, "sources"] as const;
+}
+
+/** The owner's work sources; only the agent's owner may read them. */
+export async function getOmniAgentSources(
+  agentId: string,
+  signal?: AbortSignal,
+): Promise<OmniAgentSource[]> {
+  const body = await json<{ data: OmniAgentSource[] }>(
+    await authenticatedFetch(`${BASE}/${encodeURIComponent(agentId)}/sources`, { signal }),
+  );
+  return body.data;
+}

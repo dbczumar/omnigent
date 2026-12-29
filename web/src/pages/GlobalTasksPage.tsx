@@ -56,6 +56,7 @@ import {
   groupTasks,
   isOverdue,
   NO_PROJECT,
+  NOT_STARTED_GROUP,
   type TaskFilters,
 } from "@/pages/globalTasks/taskGrouping";
 
@@ -321,6 +322,8 @@ export function GlobalTasksPage() {
             icon={
               groupBy === "project" ? (
                 <FolderIcon className="size-4 text-muted-foreground" />
+              ) : group.key === NOT_STARTED_GROUP ? (
+                <CircleIcon className="size-4 text-muted-foreground" />
               ) : (
                 <CircleDotIcon className="size-4 text-amber-500" />
               )
