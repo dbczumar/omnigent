@@ -6,6 +6,7 @@ import { ArrowLeftIcon } from "lucide-react";
 import { PageScroll } from "@/components/PageScroll";
 import { useViewerId } from "@/hooks/useViewerId";
 import { AgentAutomations } from "@/pages/AgentAutomations";
+import { AgentTransfer, showsAgentTransfer } from "@/pages/AgentTransfer";
 import { SettingsGroup } from "@/components/SettingsGroup";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -299,6 +300,16 @@ function AgentSettings({ agent }: { agent: OmniAgent }) {
             Whose credentials its work uses. Only the owner sets this.
           </span>
         </Row>
+        {!isOmni && showsAgentTransfer(agent, isOwner, viewerId) && (
+          <Row label="Transfer">
+            <AgentTransfer
+              agent={agent}
+              isOwner={isOwner}
+              viewerId={viewerId}
+              onChanged={refresh}
+            />
+          </Row>
+        )}
         <Row label="Access">
           {isOmni ? (
             <span className="text-muted-foreground">Omni is yours alone and can't be shared.</span>

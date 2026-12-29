@@ -154,6 +154,13 @@ def agent_caller(
             raise not_found()
         principal = project.user_id
     level = factory.project_level(project, principal, session=session)
+    if (
+        principal != project.user_id
+        and source.project_id == project.id
+        and factory.works_for_project(project, principal, source)
+    ):
+        # Work the agent's earlier identity started finishes with the authority it began with.
+        level = LEVEL_MANAGE
     if level is None:
         raise not_found()
     if level_cap is not None:

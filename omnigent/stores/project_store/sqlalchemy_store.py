@@ -7,6 +7,7 @@ import json
 import re
 import threading
 import time
+import uuid
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -34,6 +35,7 @@ from omnigent.db.compression import decode, encode
 from omnigent.db.db_models import (
     SqlPreference,
     SqlProject,
+    SqlProjectShare,
     SqlProjectTicketCounter,
     current_workspace_id,
 )
@@ -943,6 +945,82 @@ class SqlAlchemyProjectStore(ProjectStore):
             return project_entity(row)
 
         return run_write_transaction(self._session_immediate, "update_project", write)
+
+    def reassign_owner(
+        self,
+        project_id: str,
+        *,
+        user_id: str,
+        new_owner: str,
+        config: dict[str, Any],
+        former_owner_level: int | None,
+        precondition: Callable[[dict[str, Any]], bool] | None = None,
+    ) -> Project | None:
+        """Make *new_owner* the owner of *user_id*'s project, moving shares to match."""
+        client_config = _without_factory(config) or {}
+        encode_config(client_config)
+        updated_at = now_epoch()
+
+        def write(session: Session) -> Project | None:
+            require_active_account(session, user_id)
+            row = session.get(
+                SqlProject, (current_workspace_id(), project_id), with_for_update=True
+            )
+            if row is None or row.user_id != user_id:
+                return None
+            stored_config = decode_config(row.config)
+            if precondition is not None and not precondition(stored_config):
+                return None
+            if self._name_taken(session, user_id=new_owner, name=row.name, exclude_id=project_id):
+                raise OmnigentError(
+                    f"They already have a project named {row.name!r}",
+                    code=ErrorCode.ALREADY_EXISTS,
+                )
+            factory_part = {
+                key: stored_config[key] for key in _FACTORY_KEYS if key in stored_config
+            }
+            if APPROVAL_MEMBERSHIP in factory_part:
+                # Who may approve changed, so decisions delegated before don't carry over.
+                factory_part[APPROVAL_MEMBERSHIP] = uuid.uuid4().hex
+            row.config = encode_config({**client_config, **factory_part}, seal=False)
+            row.user_id = new_owner
+            row.updated_at = updated_at
+            if self.sql_grants_ready():
+                self._move_owner_shares(
+                    session, row.id, user_id, new_owner, former_owner_level, updated_at
+                )
+            session.flush()
+            return project_entity(row)
+
+        return run_write_transaction(self._session_immediate, "reassign_project_owner", write)
+
+    @staticmethod
+    def _move_owner_shares(
+        session: Session,
+        project_id: str,
+        former_owner: str,
+        new_owner: str,
+        former_owner_level: int | None,
+        at: int,
+    ) -> None:
+        stale = session.get(SqlProjectShare, (current_workspace_id(), project_id, new_owner))
+        if stale is not None:
+            session.delete(stale)
+        if former_owner_level is None:
+            return
+        share = session.get(SqlProjectShare, (current_workspace_id(), project_id, former_owner))
+        if share is None:
+            session.add(
+                SqlProjectShare(
+                    project_id=project_id,
+                    user_id=former_owner,
+                    level=former_owner_level,
+                    created_at=at,
+                    created_by=new_owner,
+                )
+            )
+        else:
+            share.level, share.created_by = former_owner_level, new_owner
 
     def delete(self, project_id: str, *, user_id: str | None) -> bool:
         """Delete an owned project. Idempotent; returns ``False`` if not found."""

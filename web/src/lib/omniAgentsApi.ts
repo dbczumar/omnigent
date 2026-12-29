@@ -39,8 +39,27 @@ export interface OmniAgent {
   deleted_at?: number | null;
   /** Last moment a deleted agent can be restored. */
   restore_until?: number | null;
+  /** A transfer waiting for its recipient to set the identity; it runs as the owner until then. */
+  transfer?: OmniAgentPendingTransfer | null;
+  /** Finished transfers, oldest first. */
+  transfers?: OmniAgentTransfer[];
   created_at: number;
   updated_at: number;
+}
+
+export interface OmniAgentPendingTransfer {
+  to: string;
+  by: string | null;
+  at: number | null;
+}
+
+export interface OmniAgentTransfer {
+  from: string;
+  to: string;
+  by: string | null;
+  at: number | null;
+  /** When the recipient set the identity and took the agent over. */
+  identity_set_at: number;
 }
 
 export interface OmniAgentThread {
@@ -133,6 +152,35 @@ export async function updateOmniAgent(
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(patch),
+    }),
+  );
+}
+
+/** Offer the agent to another person; only its owner can. It runs as them once they accept. */
+export async function transferOmniAgent(agentId: string, to: string): Promise<OmniAgent> {
+  return json(
+    await authenticatedFetch(`${BASE}/${encodeURIComponent(agentId)}/transfer`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ to, kind: "person" }),
+    }),
+  );
+}
+
+/** Withdraw a transfer its recipient hasn't taken up. */
+export async function cancelOmniAgentTransfer(agentId: string): Promise<OmniAgent> {
+  return json(
+    await authenticatedFetch(`${BASE}/${encodeURIComponent(agentId)}/transfer`, {
+      method: "DELETE",
+    }),
+  );
+}
+
+/** As the transfer's recipient, take the agent over: new work runs as the caller. */
+export async function setOmniAgentIdentity(agentId: string): Promise<OmniAgent> {
+  return json(
+    await authenticatedFetch(`${BASE}/${encodeURIComponent(agentId)}/identity`, {
+      method: "POST",
     }),
   );
 }

@@ -7,6 +7,8 @@ with them through the agent's project shares. Reading an agent needs a Viewer's
 level, chatting with it an Editor's, and changing it (name, description and
 instructions) a Manager's, who acts as its owner. Each person, owner or not, has
 their own thread with it, which only they and the agent's Managers can open.
+Only its owner can transfer it to another person, who takes it over by setting
+its identity.
 """
 
 from __future__ import annotations
@@ -15,7 +17,7 @@ import asyncio
 import logging
 import time
 from dataclasses import replace
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, Request
 from pydantic import BaseModel, Field
@@ -61,6 +63,13 @@ class UpdateOmniAgentRequest(BaseModel):
     instructions: str | None = Field(default=None, max_length=16_000)
     #: The monthly spend limit in micro-dollars; an explicit ``null`` removes it.
     monthly_limit_micros: int | None = Field(default=None, gt=0, le=MONTHLY_LIMIT_MAX_MICROS)
+
+
+class TransferOmniAgentRequest(BaseModel):
+    #: The person taking the agent over.
+    to: str = Field(min_length=1, max_length=128)
+    #: Who it goes to; only a person for now.
+    kind: Literal["person", "service_principal"] = "person"
 
 
 class ClaimThreadRequest(BaseModel):
@@ -198,6 +207,75 @@ def create_omni_agents_router(
         announce_projects_changed(user_id)
         if agent.project.user_id != user_id:
             announce_projects_changed(agent.project.user_id)
+        return agent.to_response()
+
+    @router.post("/omni-agents/{agent_id}/transfer")
+    async def transfer_omni_agent(
+        request: Request, agent_id: str, body: TransferOmniAgentRequest
+    ) -> dict[str, Any]:
+        """Offer the agent to another person; only its owner can.
+
+        It keeps running as the owner until the recipient sets its identity.
+        """
+        user_id = require_user(request, auth_provider)
+        if body.kind != "person":
+            raise OmnigentError(
+                "Agents can't be transferred to a service principal yet",
+                code=ErrorCode.INVALID_INPUT,
+            )
+        factory = getattr(request.app.state, "factory", None)
+
+        def write() -> OmniAgent:
+            agent = require_agent(request, user_id, agent_id)
+            if agent.project.user_id == user_id and agent.builtin != OMNI_BUILTIN:
+                # The recipient sees it through a share, which only an active board has.
+                activate(request, user_id, agent)
+            return service.transfer(factory, user_id, agent, body.to)
+
+        agent = await asyncio.to_thread(write)
+        announce_projects_changed(user_id)
+        if agent.transfer is not None:
+            announce_projects_changed(agent.transfer["to"])
+        return agent.to_response()
+
+    @router.delete("/omni-agents/{agent_id}/transfer")
+    async def cancel_omni_agent_transfer(request: Request, agent_id: str) -> dict[str, Any]:
+        """Withdraw a transfer before its recipient sets the identity."""
+        user_id = require_user(request, auth_provider)
+        factory = getattr(request.app.state, "factory", None)
+        recipients: list[str] = []
+
+        def write() -> OmniAgent:
+            agent = require_agent(request, user_id, agent_id)
+            if agent.transfer is not None:
+                recipients.append(agent.transfer["to"])
+            return service.cancel_transfer(factory, user_id, agent)
+
+        agent = await asyncio.to_thread(write)
+        announce_projects_changed(user_id)
+        for recipient in recipients:
+            announce_projects_changed(recipient)
+        return agent.to_response()
+
+    @router.post("/omni-agents/{agent_id}/identity")
+    async def set_omni_agent_identity(request: Request, agent_id: str) -> dict[str, Any]:
+        """The transfer's recipient takes the agent over, so new work runs as them."""
+        user_id = require_user(request, auth_provider)
+        factory = getattr(request.app.state, "factory", None)
+
+        def write() -> OmniAgent:
+            agent = require_agent(request, user_id, agent_id)
+            if factory is not None and not factory.enabled_for(user_id):
+                raise OmnigentError(
+                    "Omni Agents need Factory, which is off for your account",
+                    code=ErrorCode.FORBIDDEN,
+                )
+            return service.set_identity(user_id, agent)
+
+        agent = await asyncio.to_thread(write)
+        announce_projects_changed(user_id)
+        if agent.transfers:
+            announce_projects_changed(agent.transfers[-1].get("from"))
         return agent.to_response()
 
     @router.get("/omni-agents/{agent_id}/spend")
