@@ -223,6 +223,32 @@ describe("GlobalTasksPage", () => {
     expect(within(paused).queryByTestId("task-row-state-t-paused")).toBeNull();
   });
 
+  it("shows a handed-off task's agent and start, and why a stalled one is Stuck", async () => {
+    const handOff = { agent: "Builder", session_id: "s-1", since: 0, stalled: false };
+    renderPage({
+      list: {
+        ...listing,
+        data: [
+          task({ id: "t-waiting", title: "Draft notes", hand_off: { ...handOff, started: false } }),
+          task({
+            id: "t-stalled",
+            title: "Renew the certificate",
+            stuck: true,
+            stuck_reason: "Builder hasn't started it after 6 min",
+            hand_off: { ...handOff, started: false, stalled: true },
+          }),
+        ],
+      },
+    });
+    expect(await screen.findByTestId("task-row-hand-off-t-waiting")).toHaveTextContent(
+      "Handed to Builder · waiting to start",
+    );
+    expect(screen.queryByTestId("task-row-stuck-t-waiting")).toBeNull();
+    expect(screen.getByTestId("task-row-stuck-t-stalled")).toHaveTextContent(
+      "Stuck: Builder hasn't started it after 6 min",
+    );
+  });
+
   it("gives every row one phone block: title on two lines, then its agent and date", async () => {
     renderPage({
       list: {

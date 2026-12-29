@@ -34,6 +34,7 @@ import { useDocumentTitle } from "@/lib/documentTitle";
 import {
   type GlobalTask,
   globalTaskKeys,
+  handOffStatus,
   listGlobalTasks,
   PAUSED_BUDGET_LABEL,
   type TaskShow,
@@ -506,9 +507,21 @@ function TaskRow({
           {PAUSED_BUDGET_LABEL}
         </span>
       )}
+      {handOffStatus(task) && (
+        <span
+          className="shrink-0 whitespace-nowrap rounded bg-muted px-1.5 py-0.5 text-xs font-semibold text-muted-foreground"
+          data-testid={`task-row-hand-off-${task.id}`}
+        >
+          {handOffStatus(task)}
+        </span>
+      )}
       {task.stuck && (
-        <span className="shrink-0 rounded bg-red-50 px-1.5 py-0.5 text-xs font-semibold text-red-700 dark:bg-red-950/40 dark:text-red-300">
-          Stuck
+        <span
+          className="shrink-0 rounded bg-red-50 px-1.5 py-0.5 text-xs font-semibold text-red-700 dark:bg-red-950/40 dark:text-red-300"
+          title={task.stuck_reason ?? undefined}
+          data-testid={`task-row-stuck-${task.id}`}
+        >
+          {task.stuck_reason ? `Stuck: ${task.stuck_reason}` : "Stuck"}
         </span>
       )}
       {overdue && (
