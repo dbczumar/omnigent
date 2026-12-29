@@ -663,6 +663,19 @@ export function getCurrentAuthorId(): string | null {
  * redirects to the login page.
  */
 /**
+ * Waits before each keyed resend while a host's tunnel moves between replicas. A
+ * reconnect usually lands within a few seconds; past that the refusal is shown.
+ */
+const HOST_TUNNEL_SETTLE_WAITS_MS = [500, 1_500, 3_000] as const;
+
+/**
+ * A session's event post (a message, an Interrupt): its route refuses a wrong replica
+ * before it writes, so only it is resent while a host's tunnel settles. Reads and other
+ * writes keep the single resend, so an unreachable host doesn't multiply their traffic.
+ */
+const SESSION_EVENTS_PATH = /^(?:https?:\/\/[^/]+)?\/v1\/sessions\/[^/?#]+\/events(?:[?#]|$)/;
+
+/**
  * The `error` object of the server's wrong-replica signal
  * ({@link WRONG_REPLICA_CODE}), or `null` for any other response. Gated on 400
  * first so the body is only read on the rare failure; reads a CLONE so the
@@ -965,6 +978,32 @@ async function fetchWithIdentity(
     onUploadProgress?.(0, null);
     return hostFetch(url, requestInit, { ...routing, onUploadProgress });
   };
+  // Both the host's key and the default replica just refused, and the refusal still
+  // names this host: its tunnel is between replicas, as when it reconnects after an
+  // Interrupt. A refusal precedes any write, so resend keyed until it settles.
+  const resendWhileHostTunnelMoves = async (
+    refused: Response,
+    hostId: string,
+  ): Promise<Response> => {
+    const method = (init?.method ?? "GET").toUpperCase();
+    if (method !== "POST" || !SESSION_EVENTS_PATH.test(url)) return refused;
+    if ((await _wrongReplicaResendKey(refused)) !== hostId) return refused;
+    let res = refused;
+    /* oxlint-disable no-await-in-loop -- each resend waits on the previous refusal */
+    for (const waitMs of HOST_TUNNEL_SETTLE_WAITS_MS) {
+      if (!(await _isWrongReplica(res))) return res;
+      // A keyed refusal names no key; one naming another host means the session moved.
+      const named = await _wrongReplicaResendKey(res);
+      if (named !== null && named !== hostId) return res;
+      await waitUnlessAborted(waitMs, [init?.signal]);
+      init?.signal?.throwIfAborted();
+      const keyedHeaders = new Headers(headers);
+      keyedHeaders.set(SLICE_KEY_HEADER, hostId);
+      res = await retryAttempt({ ...init, headers: keyedHeaders, cache: "no-store" }, {});
+    }
+    /* oxlint-enable no-await-in-loop */
+    return res;
+  };
   // Resolve this session's host BEFORE deriving the slice key below, so a fresh
   // session sub-path request keys to the right replica on the first attempt
   // instead of guessing the modal host and self-healing via the keyless retry.
@@ -1091,6 +1130,8 @@ async function fetchWithIdentity(
     // Failed retries must preserve the host key for subsequent requests.
     if (derivedHostId && res.ok) {
       markHostKeyless(derivedHostId);
+    } else if (derivedHostId) {
+      res = await resendWhileHostTunnelMoves(res, derivedHostId);
     }
   } else if (
     retryRouting &&
