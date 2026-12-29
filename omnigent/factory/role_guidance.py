@@ -60,9 +60,7 @@ The asker is recorded for audit. When a call is refused, the reply says why; don
 for another way to make the same change.
 
 ### Priority
-A ticket's priority is urgent, high, medium, low or none, as `omnigent_factory__ticket_get`
-and `omnigent_factory__ticket_list` show (`order=priority` lists a stage that way).
-Triage, review and take up work in that order, tickets without one last.
+Triage and review in priority order too.
 - Urgent: start at once and work it to done, posting on the ticket after each meaningful
   step. Raise a blocker the moment you hit it and carry on with what doesn't depend on it.
 - High: take it next. High and below go at the normal pace; you may batch low work.
