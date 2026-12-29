@@ -25,7 +25,6 @@ import pytest_asyncio
 
 from omnigent.factory.ticket_store import SqlAlchemyProjectTicketStore
 from omnigent.omni_agents.scope import (
-    NOT_YOUR_THREAD,
     OUT_OF_SCOPE,
     WORKER_NOT_REQUESTER,
     WORKER_OTHER_TICKET,
@@ -147,12 +146,12 @@ async def test_two_people_on_one_agent_see_and_message_only_their_own(
     failed, got = await _call(client, alice, "ticket_get", ticket_id=alice_task)
     assert not failed and got["id"] == alice_task
 
-    # Bob can't message Alice's thread, even once she has shared it with him: as an
-    # Editor he can't reach it, and as a Manager, who can, his chat is refused.
+    # Bob can't message Alice's thread, even once she has shared it with him: neither
+    # an Editor nor a Manager of the agent reaches another person's thread.
     _share(db_uri, BOB, alice)
     assert (await _message(client, bob, alice)).status_code == 404
     _make_manager(db_uri, BOB, project_id)
-    assert _refused_with(await _message(client, bob, alice), NOT_YOUR_THREAD)
+    assert (await _message(client, bob, alice)).status_code == 404
 
     # A worker on Alice's task reports to Alice, never to Bob.
     worker = _session(db_uri, project_id, ALICE, role=True)

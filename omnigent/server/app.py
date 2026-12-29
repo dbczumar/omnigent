@@ -4270,7 +4270,9 @@ def create_app(
     if project_access_provider is None:
         # Only consulted under the Factory gate, which also needs a project store.
         project_access_provider = (
-            SqlProjectShareProvider(project_store.storage_location)
+            SqlProjectShareProvider(
+                project_store.storage_location, conversations=conversation_store
+            )
             if project_store is not None
             else DefaultProjectAccessProvider()
         )
