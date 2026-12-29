@@ -116,7 +116,6 @@ import {
   ASSIGNEE_LABEL,
   ESCALATES_TO_LABEL,
   HANDED_TO_LABEL,
-  STUCK_LABEL,
   TARGET_DATE_LABEL,
   WAITING_LABEL,
   assigneeIsRole,
@@ -471,9 +470,6 @@ function FactoryTicketPanelBody({
     ticket,
     outcome === "done" && stage ? { ...stage, is_complete: true } : stage,
     viewerId,
-    undefined,
-    undefined,
-    ticket.labels.some((label) => label.key === STUCK_LABEL),
   );
   // The Tasks list knows more (whether it started, whether it's asked), but the ticket's own
   // stage wins once it's finished or reopened and the list hasn't caught up.

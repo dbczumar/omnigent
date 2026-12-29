@@ -1,9 +1,9 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import type { GlobalTask } from "@/lib/globalTasksApi";
+import type { GlobalTask, RecoveryAsk } from "@/lib/globalTasksApi";
 import { authenticatedFetch } from "@/lib/identity";
 import { GlobalTasksPage } from "@/pages/GlobalTasksPage";
 import { ProjectTaskList } from "@/projectHome/ProjectTaskList";
@@ -47,7 +47,7 @@ function task(overrides: Partial<GlobalTask>): GlobalTask {
   };
 }
 
-// One of each kind of row: a question, a stuck task with a sub-task count and a hand-off,
+// One of each kind of row: a question, an older server's stuck task with a sub-task count and a hand-off,
 // an overdue Urgent task realized through a project, a task nobody has picked up, and one
 // of another agent's.
 const tasks: GlobalTask[] = [
@@ -94,11 +94,37 @@ const tasks: GlobalTask[] = [
   }),
 ];
 
+// Two tasks one cause stalled: each is a Needs you row with the cause's question.
+const stalled: GlobalTask[] = [
+  task({ id: "t-r1", number: 6, title: "Index the archive" }),
+  task({ id: "t-r2", number: 7, title: "Rebuild the search page" }),
+];
+const recoveryAsks: RecoveryAsk[] = [
+  {
+    id: "r-1",
+    question: "It hasn't picked up new work in 5h. Restart it?",
+    options: [
+      { id: "restart_agent", label: "Restart" },
+      { id: "leave", label: "Leave it" },
+    ],
+    ticket_ids: ["t-r1", "t-r2"],
+    raised_at: 1,
+    cause: { kind: "receiver_down", agent: "Builder", agent_id: "p-agent" },
+  },
+];
+
 function serve() {
   fetchMock.mockImplementation(async (path) => {
     const url = String(path);
     if (url.startsWith("/v1/factory/tasks?"))
-      return new Response(JSON.stringify({ data: tasks, projects: [], truncated: false }));
+      return new Response(
+        JSON.stringify({
+          data: [...tasks, ...stalled],
+          projects: [],
+          truncated: false,
+          recovery_asks: recoveryAsks,
+        }),
+      );
     if (url === "/v1/omni-agents")
       return new Response(
         JSON.stringify({ data: [{ id: "p-agent", project_id: "p-agent", name: "Builder" }] }),
@@ -119,14 +145,21 @@ function mount(node: React.ReactNode) {
 }
 
 /** Each listed row's markup, keyed by task, with the list's grouping as headings. */
-async function listed(): Promise<{ groups: string[]; rows: Record<string, string> }> {
+async function listed(): Promise<{
+  groups: string[];
+  rows: Record<string, string>;
+  recovery: string;
+}> {
   const list = await screen.findByTestId("global-tasks-list");
   await screen.findByTestId("global-task-t-ask");
   const groups = [...list.children].map((group) => group.getAttribute("data-testid") ?? "");
   const rows = Object.fromEntries(
     tasks.map((item) => [item.id, screen.getByTestId(`global-task-${item.id}`).outerHTML]),
   );
-  return { groups, rows };
+  const recovery = stalled
+    .map((item) => screen.getByTestId(`global-task-${item.id}`).outerHTML)
+    .join("");
+  return { groups, rows, recovery };
 }
 
 afterEach(() => {
@@ -154,11 +187,24 @@ describe("one task list everywhere", () => {
 
     expect(page.groups).toEqual([
       "global-tasks-needs-you",
-      "global-tasks-group-stuck",
       "global-tasks-group-in-progress",
       "global-tasks-group-not-started",
     ]);
     expect(panel.groups).toEqual(page.groups);
+    // Each stalled task is a Needs you row in every list, with the question and its answers.
+    expect(project.recovery).toBe(page.recovery);
+    expect(panel.recovery.replaceAll("Builder · ", "")).toBe(
+      page.recovery.replaceAll("Builder · ", ""),
+    );
+    const needsYou = screen.getByTestId("global-tasks-needs-you");
+    for (const item of stalled) {
+      const row = within(needsYou).getByTestId(`global-task-${item.id}`);
+      expect(within(row).getByTestId(`task-row-subtitle-${item.id}`)).toHaveTextContent(
+        /^It hasn't picked up new work in 5h\. Restart it\?$/,
+      );
+      expect(within(row).getByRole("button", { name: "Restart" })).toBeInTheDocument();
+      expect(within(row).getByRole("button", { name: "Leave it" })).toBeInTheDocument();
+    }
     // The agent's own tab doesn't name the agent on each row; otherwise the row is the same.
     for (const item of tasks)
       expect(panel.rows[item.id]).toBe(page.rows[item.id].replaceAll("Builder · ", ""));
@@ -167,11 +213,9 @@ describe("one task list everywhere", () => {
     expect(screen.getByTestId("task-row-subtitle-t-other")).toHaveTextContent(
       "Read the first draft. · Reviewer",
     );
-    // The shared row carries every flag in both places.
-    const stuck = screen.getByTestId("task-row-stuck-t-stuck");
-    expect(stuck).toHaveTextContent(/^Stuck 1m$/);
-    expect(stuck).toHaveAttribute("title", "its thread has no machine to run on");
-    // The hand-off leads the gray line; the stuck reason stays on the pill.
+    // The shared row carries every flag in both places, and none of them is Stuck.
+    expect(screen.getByTestId("global-tasks-list")).not.toHaveTextContent(/stuck/i);
+    // The hand-off leads the gray line.
     expect(screen.getByTestId("task-row-subtitle-t-stuck")).toHaveTextContent(
       /^Handed to Tester · started · /,
     );
