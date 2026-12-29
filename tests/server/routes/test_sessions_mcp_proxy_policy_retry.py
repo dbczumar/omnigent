@@ -995,3 +995,12 @@ async def test_retry_dispatches_policy_owned_arguments(
             assert "transformed_arguments" not in json.loads(initial["result"]["requestState"])
         finally:
             _pending_policy_ask_writes.pop(eid, None)
+
+
+def test_a_rejected_call_reads_as_the_users_decision() -> None:
+    from omnigent.server.routes._sessions.helpers import USER_DECLINED_TOOL_CALL_MESSAGE
+
+    # The agent repeats this to the person, so it names their choice, never a setting.
+    assert USER_DECLINED_TOOL_CALL_MESSAGE.startswith("The user declined this tool call.")
+    assert "not a setting or a hook" in USER_DECLINED_TOOL_CALL_MESSAGE
+    assert "without retrying it or offering it again" in USER_DECLINED_TOOL_CALL_MESSAGE

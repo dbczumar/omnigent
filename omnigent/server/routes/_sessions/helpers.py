@@ -89,7 +89,6 @@ from omnigent.harness_plugins import (
     NativeCodingAgent,
 )
 from omnigent.harnesses.codex_native.side_chat import is_side_chat_child
-from omnigent.terminals.program_status import plain_blocked_reason
 from omnigent.host.frames import RUNNER_LOG_TAIL_HEADING
 from omnigent.inner._subprocess_lifecycle import to_thread_joined
 from omnigent.mcp_selection import mcp_selection_revision
@@ -441,6 +440,7 @@ from omnigent.stores.conversation_store import (
 from omnigent.stores.file_store import FileStore
 from omnigent.stores.host_store import Host, HostStore
 from omnigent.stores.permission_store import PermissionStore
+from omnigent.terminals.program_status import plain_blocked_reason
 from omnigent.tools.builtins.session_message import LAUNCH_FAILED_MESSAGE_PREFIX
 from omnigent.util.cost_plan import (
     COST_CONTROL_LABEL_NAMESPACE,
@@ -14080,6 +14080,15 @@ def _mcp_ok_response(rpc_id: int | str | None, result: dict[str, Any]) -> Respon
     """
     body = json.dumps({"jsonrpc": "2.0", "id": rpc_id, "result": result})
     return Response(content=body, media_type="application/json")
+
+
+#: What the harness reads after the person rejects a tool call's approval card. It names
+#: the person's decision, so the agent doesn't take it for a settings or hook block and
+#: ask for the same call again.
+USER_DECLINED_TOOL_CALL_MESSAGE = (
+    "The user declined this tool call. It's their decision, not a setting or a hook: "
+    "say you won't do it and move on, without retrying it or offering it again."
+)
 
 
 def _mcp_error_response(

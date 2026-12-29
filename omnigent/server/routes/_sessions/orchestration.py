@@ -345,6 +345,7 @@ from omnigent.server.routes._sessions.common import (  # noqa: F401
 # primitives) live in _sessions.helpers.
 from omnigent.server.routes._sessions.helpers import (
     _PER_PROMPT_ELICITATION_ID_RE,
+    USER_DECLINED_TOOL_CALL_MESSAGE,
     SessionLiveness,
     _antigravity_subagent_labels_from_body,
     _antigravity_subagent_title,
@@ -18775,7 +18776,7 @@ async def _handle_mcp_tools_call(
             # unexplained error makes the agent propose the same call again.
             response = input_responses.get(elicitation_id_from_state)
             if isinstance(response, dict) and response.get("action") in ("decline", "cancel"):
-                return _mcp_error_response(rpc_id, -32000, "Tool call denied by user")
+                return _mcp_error_response(rpc_id, -32000, USER_DECLINED_TOOL_CALL_MESSAGE)
             return _mcp_error_response(rpc_id, -32000, "Elicitation not found or already resolved")
         call_identity = pending.mcp_call_identity
         if not pending.from_mcp or call_identity is None:
@@ -18790,7 +18791,7 @@ async def _handle_mcp_tools_call(
             )
         approval = input_responses.get(elicitation_id_from_state) or {}
         if approval.get("action") != "accept":
-            return _mcp_error_response(rpc_id, -32000, "Tool call denied by user")
+            return _mcp_error_response(rpc_id, -32000, USER_DECLINED_TOOL_CALL_MESSAGE)
 
         # Resume the reviewed actor while preserving the retry's current caps.
         actor = dict(actor or {})

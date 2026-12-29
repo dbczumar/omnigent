@@ -76,3 +76,9 @@ def test_an_automation_request_is_set_up_in_the_chat_not_handed_off() -> None:
     )
     # It comes before the catch-all, so "when unsure, hand it off" doesn't win.
     assert modes.index("a request for an automation") < modes.index("When unsure, hand it off.")
+
+
+def test_a_reject_reads_as_the_persons_choice() -> None:
+    text = " ".join(KEEP_GOING_GUIDANCE.split())
+    assert "A person's Reject on an approval card is their own choice." in text
+    assert "Don't offer it again, and don't put it down to settings" in text

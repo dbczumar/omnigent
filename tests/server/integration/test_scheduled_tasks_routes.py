@@ -47,6 +47,7 @@ from omnigent.server.feature_flags import resolve_feature_flags
 from omnigent.server.managed_hosts import ManagedSandboxConfig, ManagedSandboxDeployment
 from omnigent.server.routes import scheduled_tasks as scheduled_tasks_routes
 from omnigent.server.routes._sessions.common import _TURN_LEVEL_CAP_LABEL
+from omnigent.server.routes._sessions.helpers import USER_DECLINED_TOOL_CALL_MESSAGE
 from omnigent.server.routes.sessions import routes_events
 from omnigent.server.scheduled import harness_settings
 from omnigent.server.scheduled.dispatch_scheduler import (
@@ -9518,7 +9519,7 @@ async def test_role_deletes_clone_automation_through_mcp_dispatch(
                     assert declined.status_code == 200, declined.text
                     assert declined.json()["error"] == {
                         "code": -32000,
-                        "message": "Tool call denied by user",
+                        "message": USER_DECLINED_TOOL_CALL_MESSAGE,
                     }
                     assert tasks.get(task.id) is not None
                 else:
@@ -13955,7 +13956,7 @@ async def test_rejecting_an_automation_card_denies_the_retry_and_creates_nothing
             "inputResponses": {elicitation_id: {"action": "decline"}},
         },
     )
-    assert retried["error"] == {"code": -32000, "message": "Tool call denied by user"}
+    assert retried["error"] == {"code": -32000, "message": USER_DECLINED_TOOL_CALL_MESSAGE}
     listed = await auth_client.get("/v1/scheduled-tasks", headers=_headers())
     assert listed.status_code == 200, listed.text
     assert listed.json()["scheduled_tasks"] == []
