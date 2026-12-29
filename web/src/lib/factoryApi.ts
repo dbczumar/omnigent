@@ -2115,11 +2115,14 @@ export function setFactoryReviewers(
 export const TICKET_LABELS_MAX = 20;
 
 /** One page of the existing tickets *ticketId* lists as related, by id. */
+/** A related ticket; one on another board the caller can read names that board and its stage. */
+export type RelatedTicket = Ticket & { project_id?: string; stage_name?: string | null };
+
 export function listRelatedTickets(
   projectId: string,
   ticketId: string,
   after: string | null = null,
-): Promise<Page<Ticket>> {
+): Promise<Page<RelatedTicket>> {
   return request(ticketPath(projectId, ticketId, `/related${query({ after, limit: PAGE })}`));
 }
 
