@@ -217,13 +217,17 @@ def _priority_note(priority: int, *, end: str = "\n") -> str:
     return f"Priority: {title}. {priority_pace(priority)}{end}" if title is not None else ""
 
 
-def ticket_branch_name(number: int) -> str:
+def ticket_branch_name(number: int | None) -> str:
     """A new branch for one worker of T-*number*, unique so a later worker gets its own."""
     return f"omni/t-{number}-{uuid.uuid4().hex[:8]}"
 
 
 def kickoff_text(
-    number: int, title: str, branch: str | None = None, *, priority: int = PRIORITY_NONE
+    number: int | None,
+    title: str,
+    branch: str | None = None,
+    *,
+    priority: int = PRIORITY_NONE,
 ) -> str:
     """The first turn a ticket's worker gets, with how its priority paces the work and its
     own *branch* when it has one."""
@@ -243,7 +247,7 @@ def kickoff_text(
     return text
 
 
-def back_office_kickoff_text(number: int, title: str, priority: int = PRIORITY_NONE) -> str:
+def back_office_kickoff_text(number: int | None, title: str, priority: int = PRIORITY_NONE) -> str:
     """The first turn the back office gets for a ticket: route it, don't work it."""
     return (
         f"You're this agent's back office for T-{number}: {title}\n"
@@ -254,7 +258,7 @@ def back_office_kickoff_text(number: int, title: str, priority: int = PRIORITY_N
     )
 
 
-def review_kickoff_text(number: int, title: str, priority: int = PRIORITY_NONE) -> str:
+def review_kickoff_text(number: int | None, title: str, priority: int = PRIORITY_NONE) -> str:
     """The first turn a ticket's reviewer session gets, before the review itself."""
     return (
         f"You're this reviewer role's session for T-{number}: {title}\n"
@@ -266,7 +270,7 @@ def review_kickoff_text(number: int, title: str, priority: int = PRIORITY_NONE) 
     )
 
 
-def reopen_text(number: int, priority: int = PRIORITY_NONE) -> str:
+def reopen_text(number: int | None, priority: int = PRIORITY_NONE) -> str:
     """The turn a worker gets when its ticket comes back from an end stage."""
     return (
         f"T-{number} was reopened. {_priority_note(priority, end=' ')}"
@@ -295,7 +299,7 @@ class TicketWorkers:
         self._app = app
         self._factory = factory
         self._loop: asyncio.AbstractEventLoop | None = None
-        self._tasks: set[asyncio.Task[None]] = set()
+        self._tasks: set[asyncio.Task[Any]] = set()
         self._locks: dict[tuple[str, str], asyncio.Lock] = {}
         self._coordinator_locks: dict[tuple[int, str], asyncio.Lock] = {}
         #: Projects whose coordinator check is in flight, and when a failed start may retry.
@@ -407,7 +411,12 @@ class TicketWorkers:
             ):
                 current = (session, involvement)
                 continue
-            elif role in reviewers and role not in reviews and _reviews(involvement):
+            elif (
+                role is not None
+                and role in reviewers
+                and role not in reviews
+                and _reviews(involvement)
+            ):
                 # A review session outlasts the ticket being sent back or reassigned.
                 reviews[role] = (session, involvement)
                 continue

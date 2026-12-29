@@ -630,7 +630,8 @@ class OmniTaskTools:
             # A half-made agent would be unreachable by its creator, and a retry
             # would make a second one.
             try:
-                factory.project_store.delete(project.id, user_id=owner)
+                if (store := factory.project_store) is not None:
+                    store.delete(project.id, user_id=owner)
             except Exception:
                 _logger.exception("Couldn't remove half-made agent %s", project.id)
             raise

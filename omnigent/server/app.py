@@ -22,7 +22,7 @@ from functools import cache, partial
 from importlib import import_module
 from itertools import batched, groupby
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, cast
 
 import httpx
 import yaml
@@ -705,7 +705,9 @@ def _match_run_requester(
         from omnigent.server.scheduled.schedule import occurrence_host_id
 
         with workspace_scope(task.workspace_id):
-            current = store.get(task.id)
+            # The store installed here is the server's ScheduledTaskStore, which also
+            # implements dispatch; see the isinstance check before installing.
+            current = cast(ScheduledTaskStore, store).get(task.id)
             if current is None or current.state != "active":
                 # A paused automation's remaining items don't run, as its polls don't.
                 return
@@ -3973,7 +3975,9 @@ def create_app(
                 owner_scope=resolved_factory_owner_scope,
                 owned_projects=factory_owned_projects,
             )
-            if stuck_tool_calls is not None and conversation_store is not None
+            if app.state.factory is not None
+            and stuck_tool_calls is not None
+            and conversation_store is not None
             else None
         )
         if failure_watch is not None:

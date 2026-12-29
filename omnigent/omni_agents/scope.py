@@ -354,9 +354,10 @@ def _scoped_family(factory: FactoryRuntime, scope: PersonScope, payload: dict[st
         if project_id == parse_id(scope.project_id):
             visible = ticket_id_in_scope(factory, scope, str(link.get("ticket_id")))
         else:
-            if project_id not in readable:
-                readable[project_id] = _person_level(factory, scope, str(project_id)) >= LEVEL_READ
-            visible = readable[project_id]
+            key = str(project_id)
+            if key not in readable:
+                readable[key] = _person_level(factory, scope, key) >= LEVEL_READ
+            visible = readable[key]
         return link if visible else {**link, "ticket": None}
 
     children = payload.get("children")
