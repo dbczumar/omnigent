@@ -52,7 +52,12 @@ import {
 import starfishIcon from "@/assets/omnigent-starfish-icon.png";
 import { copyLinkWithToast } from "./copyLinkWithToast";
 import { DeleteAgentDialog } from "./DeleteAgentDialog";
-import { SIDEBAR_ACTIVE_HIGHLIGHT, SIDEBAR_HOVER_HIGHLIGHT, SIDEBAR_ROW } from "./sidebarStyles";
+import {
+  SIDEBAR_ACTIVE_HIGHLIGHT,
+  SIDEBAR_HOVER_HIGHLIGHT,
+  SIDEBAR_PHONE_MENU,
+  SIDEBAR_ROW,
+} from "./sidebarStyles";
 
 /** Where a click on an agent goes: its thread, or a new chat in its project. */
 export function agentDestination(agent: OmniAgent, conversationId: string | null): string {
@@ -99,9 +104,15 @@ export function nestAgents(agents: OmniAgent[]): { agent: OmniAgent; children: O
 /**
  * Omni first, then the viewer's agents, then those shared with them; a click opens
  * the viewer's own thread with the agent.
+ *
+ * `onNavigate` runs after each page change it makes, so a phone's drawer can close.
  */
-export function AgentsSection() {
-  const navigate = useNavigate();
+export function AgentsSection({ onNavigate }: { onNavigate?: () => void } = {}) {
+  const routerNavigate = useNavigate();
+  const navigate = (to: string) => {
+    routerNavigate(to);
+    onNavigate?.();
+  };
   const [collapsed, setCollapsed] = useState(false);
   const [creating, setCreating] = useState(false);
   const [deleting, setDeleting] = useState<OmniAgent | null>(null);
@@ -186,14 +197,11 @@ export function AgentsSection() {
           type="button"
           aria-expanded={!collapsed}
           onClick={() => setCollapsed((c) => !c)}
-          className="group flex h-7 w-full items-center gap-1 border-0 pr-0 pl-2 text-left text-sm font-normal text-muted-foreground transition-colors hover:text-foreground max-md:pl-4"
+          className="group mobile-touch-target flex h-7 w-full items-center gap-1 border-0 pr-0 pl-2 text-left text-sm font-normal text-muted-foreground transition-colors hover:text-foreground max-md:pl-4"
         >
           <span className="min-w-0 truncate">Agents</span>
           <ChevronRightIcon
-            className={cn(
-              "size-3.5 shrink-0 transition-[transform,opacity] md:opacity-0 md:group-hover:opacity-100",
-              !collapsed && "rotate-90",
-            )}
+            className={cn("size-3.5 shrink-0 transition-transform", !collapsed && "rotate-90")}
           />
         </button>
         <Button
@@ -202,7 +210,7 @@ export function AgentsSection() {
           aria-label="New agent"
           title="New agent"
           data-testid="sidebar-agents-new"
-          className="absolute top-1/2 right-1 size-6 -translate-y-1/2"
+          className="mobile-touch-target absolute top-1/2 right-1 size-6 -translate-y-1/2"
           onClick={() => setCreating(true)}
         >
           <PlusIcon className="ui-icon" />
@@ -218,6 +226,7 @@ export function AgentsSection() {
                   agent={agent}
                   active={agent.id === activeAgentId}
                   onOpen={() => void open(agent)}
+                  onOpenSettings={() => navigate(omniAgentSettingsPath(agent.id))}
                   onDelete={canEditOmniAgent(agent) ? () => setDeleting(agent) : undefined}
                   caret={
                     children.length > 0
@@ -241,6 +250,7 @@ export function AgentsSection() {
                             setExpanded((e) => ({ ...e, [agent.id]: true }));
                             void open(child);
                           }}
+                          onOpenSettings={() => navigate(omniAgentSettingsPath(child.id))}
                           onPromote={() => void promote(child)}
                           onDelete={canEditOmniAgent(child) ? () => setDeleting(child) : undefined}
                         />
@@ -263,6 +273,7 @@ export function AgentsSection() {
                       agent={agent}
                       active={agent.id === activeAgentId}
                       onOpen={() => void open(agent)}
+                      onOpenSettings={() => navigate(omniAgentSettingsPath(agent.id))}
                       onDelete={canEditOmniAgent(agent) ? () => setDeleting(agent) : undefined}
                     />
                   </li>
@@ -301,6 +312,7 @@ function AgentRow({
   active = false,
   caret,
   onOpen,
+  onOpenSettings,
   onPromote,
   onDelete,
 }: {
@@ -310,6 +322,7 @@ function AgentRow({
   active?: boolean;
   caret?: { open: boolean; toggle: () => void };
   onOpen: () => void;
+  onOpenSettings: () => void;
   onPromote?: () => void;
   onDelete?: () => void;
 }) {
@@ -368,6 +381,7 @@ function AgentRow({
           agent={agent}
           testId={testId}
           besideCaret={Boolean(caret)}
+          onOpenSettings={onOpenSettings}
           onPromote={onPromote}
           onDelete={onDelete}
         />
@@ -381,16 +395,17 @@ function AgentRowMenu({
   agent,
   testId,
   besideCaret,
+  onOpenSettings,
   onPromote,
   onDelete,
 }: {
   agent: OmniAgent;
   testId: string;
   besideCaret: boolean;
+  onOpenSettings: () => void;
   onPromote?: () => void;
   onDelete?: () => void;
 }) {
-  const navigate = useNavigate();
   const link = () => `${window.location.origin}${agentDestination(agent, null)}`;
   return (
     <DropdownMenu>
@@ -408,7 +423,7 @@ function AgentRowMenu({
           <MoreHorizontalIcon className="ui-icon" />
         </Button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="start" className="min-w-44">
+      <DropdownMenuContent align="start" className={cn("min-w-44", SIDEBAR_PHONE_MENU)}>
         {onPromote && (
           <DropdownMenuItem data-testid={`${testId}-promote`} onSelect={onPromote}>
             <ArrowUpToLineIcon />
@@ -419,15 +434,12 @@ function AgentRowMenu({
         <DropdownMenuItem
           data-testid={`${testId}-share`}
           disabled={!canEditOmniAgent(agent)}
-          onSelect={() => navigate(omniAgentSettingsPath(agent.id))}
+          onSelect={onOpenSettings}
         >
           <UserPlusIcon />
           Share…
         </DropdownMenuItem>
-        <DropdownMenuItem
-          data-testid={`${testId}-settings`}
-          onSelect={() => navigate(omniAgentSettingsPath(agent.id))}
-        >
+        <DropdownMenuItem data-testid={`${testId}-settings`} onSelect={onOpenSettings}>
           <SlidersHorizontalIcon />
           Agent settings
         </DropdownMenuItem>

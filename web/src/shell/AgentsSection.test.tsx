@@ -53,12 +53,12 @@ function agent(id: string, extra: Partial<OmniAgent> = {}): OmniAgent {
 
 const omni = agent("omni-id", { name: "Omni", builtin: "omni", icon: "starfish" });
 
-function renderSection() {
+function renderSection(onNavigate?: () => void) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
     <QueryClientProvider client={client}>
       <MemoryRouter>
-        <AgentsSection />
+        <AgentsSection onNavigate={onNavigate} />
       </MemoryRouter>
     </QueryClientProvider>,
   );
@@ -98,6 +98,23 @@ it("shows a new agent under its creator, marked new, with a caret on the creator
   expect(caret.getAttribute("aria-expanded")).toBe("true");
   fireEvent.click(caret);
   expect(screen.queryByTestId("sidebar-agent-deploys")).toBeNull();
+});
+
+it("reports each page it opens, after navigating, so a phone's drawer can close", async () => {
+  api.listOmniAgents.mockResolvedValue([omni, agent("deploys")]);
+  const onNavigate = vi.fn(() => expect(navigate).toHaveBeenCalled());
+  renderSection(onNavigate);
+
+  fireEvent.click(await screen.findByTestId("sidebar-agent-deploys"));
+  await waitFor(() => expect(onNavigate).toHaveBeenCalledTimes(1));
+  expect(navigate).toHaveBeenLastCalledWith(expect.stringContaining("project=Deploys"));
+
+  fireEvent.pointerDown(screen.getByTestId("sidebar-agent-deploys-menu"), {
+    button: 0,
+    ctrlKey: false,
+  });
+  fireEvent.click(await screen.findByTestId("sidebar-agent-deploys-settings"));
+  expect(onNavigate).toHaveBeenCalledTimes(2);
 });
 
 it("collapses a creator by default once its agents aren't new", async () => {
