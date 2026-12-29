@@ -404,6 +404,10 @@ async def handle_ticket_writes(
         background.add_task(push.after_write, list(changes))
 
 
+# Pages of linked pull requests read to find the one a sign-off records.
+_PULL_REQUEST_PAGES_MAX = 10
+
+
 def create_ticket_router(access: FactoryAccess) -> APIRouter:
     router = APIRouter(include_in_schema=False)
     reader = Annotated[FactoryCaller, Depends(gate(access))]
@@ -780,27 +784,42 @@ def create_ticket_router(access: FactoryAccess) -> APIRouter:
     async def _current_pull_request_head(
         request: Request, caller: FactoryCaller, ticket_id: str
     ) -> str:
-        linked = await run(request, caller, tickets.pull_requests, ticket_id)
-        urls = [
-            pr["url"]
-            for pr in linked["data"]
-            if github_pr_status.is_github_pull_request(pr["url"])
-        ]
+        urls: list[str] = []
+        after: str | None = None
+        for _ in range(_PULL_REQUEST_PAGES_MAX):
+            page = await run(request, caller, tickets.pull_requests, ticket_id, after=after)
+            for pr in page["data"]:
+                url = pr["url"]
+                if github_pr_status.is_github_pull_request(url) and url not in urls:
+                    urls.append(url)
+            after = page.get("next_cursor")
+            if after is None:
+                break
+        else:
+            raise HTTPException(
+                409, "This task links too many pull requests to tell which to sign off"
+            )
         scope, token = await github_pr_status.viewer_credential(request.app.state, caller.user_id)
         statuses = await github_pr_status.pull_request_statuses(
             urls, scope=scope, token=token, checks=False
         )
-        heads = {
-            status["head_sha"]
+        # An unreadable link could be a second open pull request, so never guess past it.
+        if any(
+            status.get("state") is None
+            or (status["state"] == "OPEN" and not isinstance(status.get("head_sha"), str))
             for status in statuses
-            if status.get("state") == "OPEN" and isinstance(status.get("head_sha"), str)
-        }
+        ):
+            raise HTTPException(
+                409, "Couldn't read this task's pull requests from GitHub. Try again shortly"
+            )
+        heads = {status["head_sha"] for status in statuses if status["state"] == "OPEN"}
         if len(heads) != 1:
             raise HTTPException(
                 409,
                 "There's no open pull request to sign off on this task"
                 if not heads
-                else "This task has more than one open pull request, so it isn't clear which to sign off",
+                else "This task has more than one open pull request, so it isn't clear which "
+                "to sign off",
             )
         return heads.pop()
 

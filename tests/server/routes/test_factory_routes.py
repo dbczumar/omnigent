@@ -26,6 +26,7 @@ from omnigent.db.envelope import FACTORY_ENVELOPE_DOMAIN, set_envelope_cipher
 from omnigent.db.utils import get_or_create_engine
 from omnigent.factory import project_settings
 from omnigent.factory import runtime as runtime_module
+from omnigent.factory import tickets as tickets_module
 from omnigent.factory.helper_limit import MAX_CONCURRENT_HELPERS_CEILING
 from omnigent.factory.identity_store import LEAD_IDENTITY_UUID, SqlAlchemyProjectIdentityStore
 from omnigent.factory.project_settings import SqlAlchemyFactorySettingsStore
@@ -2204,7 +2205,9 @@ async def test_owner_signs_off_a_pull_request_at_its_current_head(
         assert kwargs["checks"] is False
         reads.append(list(urls))
         return [
-            {
+            {"url": url, "availability": "unavailable", "reason": "timeout"}
+            if url.endswith("/9")
+            else {
                 "url": url,
                 "state": "OPEN" if url in open_prs else "MERGED",
                 "head_sha": head if url.endswith("/7") else url[-1] * 40,
@@ -2213,19 +2216,21 @@ async def test_owner_signs_off_a_pull_request_at_its_current_head(
         ]
 
     monkeypatch.setattr(github_pr_status, "pull_request_statuses", statuses)
+    # Two links a page, so the open one sits past the first page.
+    monkeypatch.setattr(tickets_module, "PULL_REQUESTS_MAX", 2)
 
     async def ticket_in_review(*urls: str) -> str:
         created = await client.post(root + "/tickets", headers=AS_ALICE, json={"title": "Ship"})
         assert created.status_code == 200, created.text
         ticket = root + "/tickets/" + created.json()["id"]
-        moved = await client.patch(
-            ticket,
-            headers=AS_ALICE,
-            json={
-                "stage_id": "review",
-                "outputs": [{"type": "pull_request", "url": url} for url in urls],
-            },
-        )
+        for url in urls:
+            linked = await client.post(
+                ticket + "/comments",
+                headers=AS_ALICE,
+                json={"text": "Opened", "outputs": [{"type": "pull_request", "url": url}]},
+            )
+            assert linked.status_code == 200, linked.text
+        moved = await client.patch(ticket, headers=AS_ALICE, json={"stage_id": "review"})
         assert moved.status_code == 200, moved.text
         return ticket
 
@@ -2239,7 +2244,9 @@ async def test_owner_signs_off_a_pull_request_at_its_current_head(
         )
 
     ticket = await ticket_in_review(
-        "https://github.com/acme/app/pull/6", "https://github.com/acme/app/pull/7"
+        "https://github.com/acme/app/pull/7",
+        "https://github.com/acme/app/pull/5",
+        "https://github.com/acme/app/pull/6",
     )
     owner_view = (await client.get(ticket + "/sign-offs", headers=AS_ALICE)).json()
     row = next(row for row in owner_view["pending"] if row["id"] == "approved")
@@ -2257,6 +2264,7 @@ async def test_owner_signs_off_a_pull_request_at_its_current_head(
         {"key": label["key"], "value": label["value"]} for label in labels
     ]
     assert sorted(reads[-1]) == [
+        "https://github.com/acme/app/pull/5",
         "https://github.com/acme/app/pull/6",
         "https://github.com/acme/app/pull/7",
     ]
@@ -2265,6 +2273,11 @@ async def test_owner_signs_off_a_pull_request_at_its_current_head(
         ((), "no open pull request"),
         (("https://github.com/acme/app/pull/6",), "no open pull request"),
         (tuple(sorted(open_prs)), "more than one open pull request"),
+        # A link GitHub didn't answer for might be a second open pull request.
+        (
+            ("https://github.com/acme/app/pull/7", "https://github.com/acme/app/pull/9"),
+            "Couldn't read",
+        ),
     ):
         refused = await sign(await ticket_in_review(*urls))
         assert refused.status_code == 409 and words in refused.text, refused.text

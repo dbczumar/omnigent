@@ -328,7 +328,8 @@ function AnswerOnTicket({
             size="xs"
             className="mobile-touch-target bg-pink-600 text-white hover:bg-pink-700"
             componentId="global-tasks.approve"
-            disabled={answer.isPending}
+            // A change request being written isn't dropped by a stray sign-off.
+            disabled={answer.isPending || (isCommitSignOff && replying && text.trim() !== "")}
             onClick={() => answer.mutate(() => approveTask(task))}
           >
             {isCommitSignOff ? "Looks good, sign it off" : "Approve"}

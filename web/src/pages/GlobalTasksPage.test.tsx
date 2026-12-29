@@ -1005,6 +1005,8 @@ describe("GlobalTasksPage", () => {
     await userEvent.click(answer.getByRole("button", { name: "I have changes" }));
     expect(answer.getByLabelText("Reply to Ship the export")).toBeInTheDocument();
     expect(answer.queryByRole("button", { name: "I have changes" })).toBeNull();
+    await userEvent.type(answer.getByLabelText("Reply to Ship the export"), "Rename it");
+    expect(answer.getByRole("button", { name: "Looks good, sign it off" })).toBeDisabled();
   });
 
   it("searches the list by title", async () => {
