@@ -1071,6 +1071,33 @@ describe("HeaderConversationMenu in an agent chat", () => {
   });
 });
 
+describe("HeaderConversationMenu New conversation in an agent chat", () => {
+  it.each([false, true])(
+    "leads the menu and opens the agent's start screen (mobile=%s)",
+    (mobile) => {
+      mocks.isMobile = mobile;
+      renderMenu({
+        agentChat: true,
+        agentName: "Omni",
+        canShare: false,
+        newAgentConversationTo: "/?project=Omni",
+      });
+      openMenu();
+
+      expect(screen.getAllByRole("menuitem")[0]).toHaveTextContent("New conversation");
+      fireEvent.click(screen.getByRole("menuitem", { name: "New conversation" }));
+      expect(screen.getByTestId("location")).toHaveTextContent("/?project=Omni");
+    },
+  );
+
+  it("isn't offered in an ordinary chat", () => {
+    renderMenu({ newAgentConversationTo: "/?project=Omni" });
+    openMenu();
+
+    expect(screen.queryByRole("menuitem", { name: "New conversation" })).toBeNull();
+  });
+});
+
 describe("HeaderConversationMenu header in an agent chat", () => {
   it("names the agent on a phone, not the session's generated title", () => {
     mocks.isMobile = true;

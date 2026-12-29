@@ -51,6 +51,8 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { AgentInfoButton } from "@/components/AgentInfo";
 import { AgentChatTitle, useOmniAgent } from "./AgentChatTitle";
+import { agentDestination } from "./AgentsSection";
+import { canChatWithOmniAgent } from "@/lib/omniAgentsApi";
 import { ConversationBreadcrumb } from "./ConversationBreadcrumb";
 import { HeaderConversationMenu } from "./HeaderConversationMenu";
 import { SessionActionMenuItem } from "@/components/SessionActionMenuItem";
@@ -637,6 +639,11 @@ export function ChatHeader({
         agentChat={agentChat}
         agentName={threadAgent?.name ?? null}
         agentSettingsTo={isMobile && !isChildSession ? agentSettingsTo : null}
+        newAgentConversationTo={
+          threadAgent && canChatWithOmniAgent(threadAgent)
+            ? agentDestination(threadAgent, null)
+            : null
+        }
       />
     ) : null;
   // Slack-style "Move to…" shortcut on the breadcrumb's folder tag: click it to

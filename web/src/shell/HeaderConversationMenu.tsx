@@ -134,6 +134,8 @@ interface HeaderConversationMenuProps {
   agentName?: string | null;
   /** The agent's settings page, for a phone, whose bar has no room for its own link. */
   agentSettingsTo?: string | null;
+  /** Where a fresh conversation with the agent starts: its start screen. */
+  newAgentConversationTo?: string | null;
 }
 
 export function HeaderConversationMenu({
@@ -155,6 +157,7 @@ export function HeaderConversationMenu({
   agentChat = false,
   agentName = null,
   agentSettingsTo = null,
+  newAgentConversationTo = null,
 }: HeaderConversationMenuProps) {
   const hasFixedFactoryProject = useFactorySessionProjectFixed();
   const navigate = useNavigate();
@@ -372,6 +375,19 @@ export function HeaderConversationMenu({
 
   const mainItems = (
     <>
+      {agentChat && newAgentConversationTo && (
+        <>
+          <DropdownMenuItem
+            data-testid="header-new-agent-conversation"
+            className={itemClass}
+            onSelect={() => navigate(newAgentConversationTo)}
+          >
+            <PlusIcon className="size-3.5" />
+            New conversation
+          </DropdownMenuItem>
+          <DropdownMenuSeparator />
+        </>
+      )}
       {canAddAgent && !agentChat && (
         <>
           <DropdownMenuItem

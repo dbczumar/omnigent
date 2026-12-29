@@ -6,10 +6,10 @@ for the built-in one, ``builtin``). The agent's id is its project's id. The proj
 is hidden from the Projects list but otherwise ordinary, so its board, sessions and
 memory are the agent's.
 
-Each person has one ongoing thread per agent: a chat on the agent's project carrying
-the label ``omni_agent_thread`` = <agent id>, owned by that person. Nothing in the
-database keeps it to one, so :class:`OmniAgentThreads` keeps the oldest live one and
-archives any other.
+Each person's conversations with an agent are chats on the agent's project carrying
+the label ``omni_agent_thread`` = <agent id>, owned by that person. Their thread, where
+opening the agent lands, is the newest live one; starting a new conversation makes a
+newer one, and earlier ones stay as they were.
 
 Every user has the built-in Omni. It is created on first use with a project id
 derived from the user's id, so two concurrent first visits converge on one agent.
@@ -829,7 +829,7 @@ class OmniAgentService:
 
 
 class OmniAgentThreads:
-    """Each person's one ongoing chat with an agent, found by its label.
+    """Each person's conversations with an agent, found by their label.
 
     :param conversation_store: Where chats and their labels live.
     :param permission_store: Who owns each chat, or ``None`` when auth is off.
@@ -889,10 +889,14 @@ class OmniAgentThreads:
         )
 
     def current(self, user_id: str | None, agent: OmniAgent) -> str | None:
-        """The caller's thread with *agent*: the oldest live labeled chat.
+        """The caller's thread with *agent*: their newest live conversation with it.
 
         Read-only, so viewing the thread never archives a chat the person opened.
         """
+        live = self._live(user_id, agent)
+        return live[-1].id if live else None
+
+    def _first(self, user_id: str | None, agent: OmniAgent) -> str | None:
         live = self._live(user_id, agent)
         return live[0].id if live else None
 
@@ -909,12 +913,12 @@ class OmniAgentThreads:
             raise OmnigentError(problem, code=ErrorCode.INVALID_INPUT)
         # An existing thread always wins, even against a chat created in the same
         # second; only simultaneous first claims fall back to the (created_at, id) order.
-        existing = self.current(user_id, agent)
+        existing = self._first(user_id, agent)
         if existing is not None and existing != conversation_id:
             self._archive(agent, conversation_id)
             return existing, False
         self._conversations.set_labels(conversation_id, {THREAD_LABEL_KEY: agent.id})
-        winner = self.current(user_id, agent)
+        winner = self._first(user_id, agent)
         return (winner or conversation_id), winner in (None, conversation_id)
 
     def archive_all(self, user_id: str | None, agent: OmniAgent) -> None:

@@ -68,9 +68,13 @@ async def client(app: FastAPI) -> AsyncIterator[httpx.AsyncClient]:
         yield c
 
 
-def _chat(stores: Stores, owner: str, project_id: str | None) -> str:
+def _chat(
+    stores: Stores, owner: str, project_id: str | None, conversation_id: str | None = None
+) -> str:
     """A chat filed in *project_id* and owned by *owner*, as session create leaves it."""
-    conversation = stores.conversations.create_conversation(project_id=project_id)
+    conversation = stores.conversations.create_conversation(
+        project_id=project_id, conversation_id=conversation_id
+    )
     stores.permissions.grant(owner, conversation.id, LEVEL_OWNER)
     return conversation.id
 
@@ -172,6 +176,27 @@ async def test_thread_claim_keeps_one_per_person(
     # An archived thread no longer counts, so the next open starts a new one.
     stores.conversations.update_conversation(first, archived=True)
     assert (await client.get(url, headers=_as(ALICE))).json()["conversation_id"] is None
+
+
+async def test_a_new_conversation_becomes_the_thread_and_earlier_ones_stay(
+    stores: Stores, client: httpx.AsyncClient
+) -> None:
+    omni = (await client.get("/v1/omni-agents/omni", headers=_as(ALICE))).json()
+    url = f"/v1/omni-agents/{omni['id']}/thread"
+    # Ids that sort in creation order, so two chats made in one second keep it.
+    earlier = _chat(stores, ALICE, omni["id"], "0" * 32)
+    stores.conversations.set_labels(earlier, {THREAD_LABEL_KEY: omni["id"]})
+    assert (await client.get(url, headers=_as(ALICE))).json()["conversation_id"] == earlier
+
+    # A chat started from the agent's start screen is labeled at create, as the composer does.
+    newer = _chat(stores, ALICE, omni["id"], "f" * 32)
+    stores.conversations.set_labels(newer, {THREAD_LABEL_KEY: omni["id"]})
+    assert (await client.get(url, headers=_as(ALICE))).json()["conversation_id"] == newer
+    assert not stores.conversations.get_conversation(earlier).archived
+
+    # Archiving the newest goes back to the one before it.
+    stores.conversations.update_conversation(newer, archived=True)
+    assert (await client.get(url, headers=_as(ALICE))).json()["conversation_id"] == earlier
 
 
 async def test_reset_omni_archives_thread_and_restores_defaults(
