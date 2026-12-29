@@ -382,3 +382,9 @@ export function eventSummary(event: TicketEvent, labelsBefore?: readonly TicketL
       return `added ${event.kind}`;
   }
 }
+
+/** The progress line the server posts on a task when its sub-tasks change. */
+export function isTaskProgressPost(event: TicketEvent): boolean {
+  const marker = event.payload.task_progress;
+  return event.kind === "execution" && typeof marker === "object" && marker !== null;
+}

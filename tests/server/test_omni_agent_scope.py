@@ -129,7 +129,7 @@ async def test_a_persons_chat_reads_only_their_tasks_and_milestones(
 
         alice_task = await _task(client, alice, "Release notes for the spring launch")
         bob_task = await _task(client, bob, "Release checklist for the beta")
-        # A milestone of Alice's task, and one of Bob's.
+        # A sub-task of Alice's task, and one of Bob's.
         failed, milestone = await _call(
             client, alice, "ticket_create", title="Draft merged", related_ids=[alice_task]
         )

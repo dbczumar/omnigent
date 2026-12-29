@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import {
   CLAUDE_NATIVE_PERMISSION_MODES,
   CLAUDE_NATIVE_SWITCHABLE_PERMISSION_MODES,
+  claudeAutoUnavailable,
   claudePermissionModeFromSession,
   claudePermissionModeLabel,
   isClaudeNativeSession,
@@ -116,5 +117,22 @@ describe("claudePermissionMode", () => {
         claudePermissionModeFromSession({ terminalLaunchArgs: ["--permission-mode"] }),
       ).toBeNull();
     });
+  });
+});
+
+describe("claudeAutoUnavailable", () => {
+  it.each([
+    { args: ["--permission-mode", "auto"], running: "default", refused: true },
+    { args: ["--permission-mode=auto"], running: "default", refused: true },
+    { args: ["--permission-mode", "auto"], running: "auto", refused: false },
+    {
+      args: ["--permission-mode", "auto", "--permission-mode", "default"],
+      running: "default",
+      refused: false,
+    },
+    { args: ["--", "--permission-mode", "auto"], running: "default", refused: false },
+    { args: null, running: "default", refused: false },
+  ])("reads $args running $running", ({ args, running, refused }) => {
+    expect(claudeAutoUnavailable({ terminalLaunchArgs: args }, running)).toBe(refused);
   });
 });

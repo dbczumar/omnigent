@@ -45,6 +45,7 @@ from omnigent.factory.instructions import WRAPPER_TAGS, defuse_tags, fenced_data
 from omnigent.factory.runtime import FactoryRuntime
 from omnigent.factory.stages import project_stages
 from omnigent.factory.stall import (
+    HANDED_OFF_LABEL,
     NEEDS_HUMAN_LABEL,
     WAITING_LABEL,
     assignee_role,
@@ -55,6 +56,13 @@ from omnigent.factory.ticket_card_status import _agent_state
 from omnigent.factory.ticket_workers import open_ticket_worker, ticket_workers_on
 from omnigent.mcp_selection import FACTORY_MCP_SERVICE
 from omnigent.omni_agents import agent_block
+from omnigent.omni_agents.hand_offs import (
+    HAND_OFF_CHAT_LABEL,
+    HAND_OFF_STALL_SECONDS,
+    HAND_OFF_THREAD_LABEL,
+    hand_off_stall_reason,
+    hand_off_started,
+)
 from omnigent.planes.api import TurnDelivery, TurnDeliveryRequest
 from omnigent.planes.project_records import (
     EventActor,
@@ -189,6 +197,12 @@ def has_label(ticket: Ticket, key: str) -> bool:
     return any(label.get("key") == key for label in ticket.labels)
 
 
+def label_value(ticket: Ticket, key: str) -> str | None:
+    return next(
+        (label.get("value") or None for label in ticket.labels if label.get("key") == key), None
+    )
+
+
 def _event_id(ticket: Ticket, cycle: Cycle, what: str) -> str:
     return uuid.uuid5(
         uuid.NAMESPACE_URL, f"omnigent:failure-watch:{ticket.id}:{cycle.key}:{what}"
@@ -284,6 +298,7 @@ class FailureWatch:
         with scope:
             if not await asyncio.to_thread(self._factory.project_active, project):
                 return
+            await self._hand_offs(workspace, project)
             # An agent at its monthly limit keeps its work paused; a new month resumes it.
             if (
                 self._budget is not None
@@ -327,6 +342,125 @@ class FailureWatch:
                 after = page.next_cursor
                 if after is None:
                     break
+
+    async def _hand_offs(self, workspace: int, project: Project) -> None:
+        """Flag the tasks this agent's chat handed off that their agent hasn't started.
+
+        A late start clears the flag again. Each flag also tells the chat that handed the
+        task off, so it raises it with the person instead of waiting to be asked.
+        """
+        settings = await asyncio.to_thread(factory_settings, project.config)
+        board = project_stages(settings).stages
+        if not stall_rules(project.config, board).enabled:
+            return
+        open_stages = [stage.id for stage in board if not stage.is_complete]
+        after = None
+        for _ in range(_TICKET_PAGES_PER_PROJECT):
+            if not open_stages:
+                return
+            page = await asyncio.to_thread(
+                self._factory.tickets.scan_ticket_page, project.id, open_stages, after=after
+            )
+            for ticket in page.items:
+                if label_value(ticket, HANDED_OFF_LABEL) is None:
+                    continue
+                try:
+                    await self._hand_off(workspace, project, ticket, open_stages)
+                except Exception:
+                    _logger.warning("Failure watch skipped a hand-off", exc_info=True)
+            after = page.next_cursor
+            if after is None:
+                return
+
+    async def _hand_off(
+        self, workspace: int, project: Project, ticket: Ticket, open_stages: list[str]
+    ) -> None:
+        agent = label_value(ticket, HANDED_OFF_LABEL) or "The agent"
+        thread_id = label_value(ticket, HAND_OFF_THREAD_LABEL)
+        waited = self._clock() - ticket.created_at
+        if thread_id is None or waited < HAND_OFF_STALL_SECONDS:
+            return
+        flag_prefix = hand_off_stall_reason(agent, 0).rsplit(" after ", 1)[0]
+        stuck = label_value(ticket, STUCK_LABEL)
+        ours = stuck is not None and stuck.startswith(flag_prefix)
+        if stuck is not None and not ours:
+            return
+        started = await asyncio.to_thread(
+            hand_off_started, self._conversations, ticket.id, thread_id
+        )
+        if started is None:
+            # Unknown, such as a delivery that already failed and says so: never a false flag.
+            return
+        # Flag a hand-off that hasn't started, clear our flag once it has; else nothing changed.
+        if started != ours:
+            return
+        actor = EventActor(user_id=project.user_id, agent_id=FAILURE_WATCH_AGENT_ID)
+        reason = hand_off_stall_reason(agent, waited)
+
+        def edit(_project: Any, locked: Ticket, _latest: Any) -> TicketChange:
+            # Under the ticket's lock, so concurrent passes write it once.
+            if locked.stage_id not in open_stages or label_value(locked, HANDED_OFF_LABEL) is None:
+                return TicketChange()
+            current = label_value(locked, STUCK_LABEL)
+            if started:
+                if current is None or not current.startswith(flag_prefix):
+                    return TicketChange()
+                return TicketChange(
+                    labels=[label for label in locked.labels if label.get("key") != STUCK_LABEL],
+                    payload={
+                        "text": f"{agent} has started it.",
+                        "system_actor": SYSTEM_ACTOR_NAME,
+                        MARKER_KEY: {"kind": "hand_off_started"},
+                    },
+                )
+            if current is not None:
+                return TicketChange()
+            return TicketChange(
+                labels=[*locked.labels, {"key": STUCK_LABEL, "value": reason[:200]}],
+                payload={
+                    "text": f"Flagged Stuck: {reason}.",
+                    "system_actor": SYSTEM_ACTOR_NAME,
+                    MARKER_KEY: {"kind": "hand_off_stalled"},
+                },
+            )
+
+        written = await asyncio.to_thread(
+            self._factory.tickets.edit_ticket, project.id, ticket.id, actor=actor, edit=edit
+        )
+        if written is None or not written[1]:
+            return
+        self._factory.ticket_events_written(written[0], written[1])
+        chat = label_value(ticket, HAND_OFF_CHAT_LABEL)
+        if started or chat is None:
+            return
+        reference = _reference(ticket)
+        title = defuse_tags(ticket.title or "Untitled", WRAPPER_TAGS)
+        details = fenced_data("HANDED_OFF_TASK", "Task title", title)
+        text = (
+            f"[Hand-off not started] {agent} hasn't started {reference} "
+            f"{max(int(waited // 60), 1)} min after this chat handed it over, so it's flagged "
+            f"Stuck.\n\n{details}\n\nTell the person now, in a line or two, and ask whether "
+            f"to send it to {agent} again or have you do it instead."
+        )
+        seed = f"omni-hand-off-stalled:{ticket.id}:{written[1][-1].position}"
+        try:
+            await self._delivery.deliver(
+                chat,
+                TurnDeliveryRequest(
+                    workspace_id=workspace,
+                    project_id=project.id,
+                    user_id=project.user_id,
+                    stable_id=hashlib.sha256(seed.encode()).hexdigest()[:32],
+                    text=text,
+                    automatic="failure_watch",
+                    label_keys=(PROJECT_IDENTITY_LABEL_KEY, CLOSED_LABEL_KEY),
+                ),
+            )
+        except Exception:
+            # The flag is on the ticket and in the Tasks tab either way.
+            _logger.warning(
+                "Failure watch could not reach the chat that handed off", exc_info=True
+            )
 
     async def _worker(self, project: Project, ticket: Ticket, role: str, roles: Roles) -> Any:
         """The ticket's own worker when the server keeps one, else the role's session."""

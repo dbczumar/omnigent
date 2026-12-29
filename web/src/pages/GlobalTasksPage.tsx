@@ -5,6 +5,7 @@ import {
   CircleAlertIcon,
   CircleCheckIcon,
   CircleDotIcon,
+  CircleIcon,
   CircleXIcon,
   FilterIcon,
   FolderIcon,
@@ -34,6 +35,7 @@ import { useDocumentTitle } from "@/lib/documentTitle";
 import {
   type GlobalTask,
   globalTaskKeys,
+  handOffStatus,
   listGlobalTasks,
   PAUSED_BUDGET_LABEL,
   type TaskShow,
@@ -54,6 +56,7 @@ import {
   groupTasks,
   isOverdue,
   NO_PROJECT,
+  NOT_STARTED_GROUP,
   type TaskFilters,
 } from "@/pages/globalTasks/taskGrouping";
 
@@ -319,6 +322,8 @@ export function GlobalTasksPage() {
             icon={
               groupBy === "project" ? (
                 <FolderIcon className="size-4 text-muted-foreground" />
+              ) : group.key === NOT_STARTED_GROUP ? (
+                <CircleIcon className="size-4 text-muted-foreground" />
               ) : (
                 <CircleDotIcon className="size-4 text-amber-500" />
               )
@@ -408,6 +413,8 @@ function StateIcon({ task }: { task: GlobalTask }) {
       <CircleCheckIcon className="size-4 text-violet-600" aria-label="Done" />
     );
   }
+  if (task.started === false)
+    return <CircleIcon className="size-4 text-muted-foreground" aria-label="Not started" />;
   return <CircleDotIcon className="size-4 text-amber-500" aria-label="In progress" />;
 }
 
@@ -506,9 +513,21 @@ function TaskRow({
           {PAUSED_BUDGET_LABEL}
         </span>
       )}
+      {handOffStatus(task) && (
+        <span
+          className="shrink-0 whitespace-nowrap rounded bg-muted px-1.5 py-0.5 text-xs font-semibold text-muted-foreground"
+          data-testid={`task-row-hand-off-${task.id}`}
+        >
+          {handOffStatus(task)}
+        </span>
+      )}
       {task.stuck && (
-        <span className="shrink-0 rounded bg-red-50 px-1.5 py-0.5 text-xs font-semibold text-red-700 dark:bg-red-950/40 dark:text-red-300">
-          Stuck
+        <span
+          className="shrink-0 rounded bg-red-50 px-1.5 py-0.5 text-xs font-semibold text-red-700 dark:bg-red-950/40 dark:text-red-300"
+          title={task.stuck_reason ?? undefined}
+          data-testid={`task-row-stuck-${task.id}`}
+        >
+          {task.stuck_reason ? `Stuck: ${task.stuck_reason}` : "Stuck"}
         </span>
       )}
       {overdue && (

@@ -135,3 +135,51 @@ async def test_omni_schedules_an_automation_its_owner_asks_for_without_a_card(
     assert listed_sessions.status_code == 200, listed_sessions.text
     row = next(r for r in listed_sessions.json()["data"] if r["id"] == session_id)
     assert not row.get("pending_elicitations_count"), row
+
+
+async def _report_mode(
+    client: httpx.AsyncClient, session_id: str, mode: str, *, initial: bool
+) -> list[str] | None:
+    reported = await client.post(
+        f"/v1/sessions/{session_id}/events",
+        json={
+            "type": "external_permission_mode_change",
+            "data": {"permission_mode": mode, "initial_observation": initial},
+        },
+        headers=HEADERS,
+    )
+    assert reported.status_code == 202, reported.text
+    snapshot = await client.get(f"/v1/sessions/{session_id}", headers=HEADERS)
+    assert snapshot.status_code == 200, snapshot.text
+    assert snapshot.json()["labels"]["omnigent.claude_native.permission_mode"] == mode
+    return snapshot.json()["terminal_launch_args"]
+
+
+async def test_an_agent_chat_keeps_auto_when_its_model_refuses_auto_at_startup(
+    factory_server: tuple[httpx.AsyncClient, str],  # noqa: F811
+) -> None:
+    """A model without auto starts the pane in default; a later relaunch still asks for auto.
+
+    Only the person's own switch in the pane narrows the stored mode.
+    """
+    client, db_uri = factory_server
+    created = await client.post(
+        "/v1/omni-agents",
+        json={"name": "Builder C", "instructions": "Ship the release."},
+        headers=HEADERS,
+    )
+    assert created.status_code == 200, created.text
+    project_id = created.json()["project_id"]
+    listed = await client.get("/v1/sessions", params={"project": "Builder C"}, headers=HEADERS)
+    assert listed.status_code == 200, listed.text
+    before = {row["id"] for row in listed.json()["data"]}
+    assert await _chat(client, db_uri, project_id) == AUTO
+    listed = await client.get("/v1/sessions", params={"project": "Builder C"}, headers=HEADERS)
+    (session_id,) = {row["id"] for row in listed.json()["data"]} - before
+
+    assert await _report_mode(client, session_id, "default", initial=True) == AUTO
+    assert await _report_mode(client, session_id, "auto", initial=False) == AUTO
+    assert (
+        await _report_mode(client, session_id, "default", initial=False)
+        == (PERMISSION_LAUNCH_ARGS["claude-native"]["default"])
+    )

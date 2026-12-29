@@ -60,6 +60,26 @@ const RATE_LIMIT_ERROR = [
 describe("ErrorBanner", () => {
   beforeEach(() => vi.mocked(copyText).mockClear());
 
+  it("lets a phone read a dropped host's whole reason without expanding the pill", () => {
+    render(
+      <ErrorBanner
+        message="Runner disconnected unexpectedly."
+        source=""
+        code="runner_disconnected"
+      />,
+    );
+    const headline = screen.getByTestId("error-headline");
+    expect(headline).toHaveTextContent(
+      "The connection to the host dropped unexpectedly, so this turn stopped before it finished.",
+    );
+    // Desktop keeps one truncated line; phones wrap it instead of cutting it to a word.
+    expect(headline).toHaveClass(
+      "truncate",
+      "max-md:whitespace-normal",
+      "max-md:[text-overflow:clip]",
+    );
+  });
+
   it("renders compact by default and expands labeled message content", () => {
     render(
       <ErrorBanner message={TERMINAL_ERROR} source="execution" code="required_terminal_exited" />,

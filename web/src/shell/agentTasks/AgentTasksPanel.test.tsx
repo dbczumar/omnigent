@@ -418,6 +418,42 @@ describe("AgentTasksPanel", () => {
     expect(screen.getByTestId("agent-task-t-handed")).not.toHaveTextContent(/Stuck \d+d/);
   });
 
+  it("shows who a handed-off task went to and whether it has started", async () => {
+    const handOff = { agent: "Builder", session_id: "s-1", since: 0, stalled: false };
+    renderPanel([
+      task({
+        id: "t-waiting",
+        number: 8,
+        title: "Draft the release notes",
+        hand_off: { ...handOff, started: false },
+      }),
+      task({
+        id: "t-started",
+        number: 9,
+        title: "Fix the flaky export test",
+        hand_off: { ...handOff, started: true },
+      }),
+      task({
+        id: "t-stalled",
+        number: 10,
+        title: "Renew the certificate",
+        stuck: true,
+        stuck_reason: "Builder hasn't started it after 6 min",
+        hand_off: { ...handOff, started: false, stalled: true },
+      }),
+    ]);
+    expect(await screen.findByTestId("agent-task-hand-off-t-waiting")).toHaveTextContent(
+      "Handed to Builder · waiting to start",
+    );
+    expect(screen.getByTestId("agent-task-hand-off-t-started")).toHaveTextContent(
+      "Handed to Builder · started",
+    );
+    expect(screen.getByTestId("agent-task-stuck-t-stalled")).toHaveTextContent(
+      "Stuck: Builder hasn't started it after 6 min",
+    );
+    expect(screen.queryByTestId("agent-task-hand-off-t-work")).toBeNull();
+  });
+
   it("labels each task with its state, not its board stage", async () => {
     renderPanel([
       ...board,
@@ -434,6 +470,13 @@ describe("AgentTasksPanel", () => {
         title: "Draft the sharing note",
         stage: { id: "open", name: "To do", is_complete: false, outcome: null },
       }),
+      task({
+        id: "t-waiting",
+        number: 7,
+        title: "Nobody has picked this up",
+        stage: { id: "open", name: "To do", is_complete: false, outcome: null },
+        started: false,
+      }),
     ]);
     const work = await screen.findByTestId("agent-task-t-work");
     expect(work).toHaveTextContent("In progress");
@@ -445,10 +488,14 @@ describe("AgentTasksPanel", () => {
     const done = await screen.findByTestId("agent-task-t-done");
     expect(done).toHaveTextContent("Done");
     expect(done).not.toHaveTextContent("Released");
-    // Not started yet isn't a state: an open task in the board's first stage is in progress.
+    // An older server doesn't say whether a task has started, so it reads as in progress.
     const open = screen.getByTestId("agent-task-t-open");
     expect(open).toHaveTextContent("In progress");
     expect(open).not.toHaveTextContent("To do");
+    // A task nobody has picked up says so rather than claiming work is under way.
+    const waiting = screen.getByTestId("agent-task-t-waiting");
+    expect(waiting).toHaveTextContent("Not started");
+    expect(waiting).not.toHaveTextContent("In progress");
   });
 
   it("asks the person to give Omni its first task when its board is empty", async () => {

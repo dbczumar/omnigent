@@ -5019,6 +5019,9 @@ class SessionPermissionModeEvent(_SSEEventBase):
     :param type: Always ``"session.permission_mode"``.
     :param conversation_id: Session identifier, e.g. ``"conv_abc123"``.
     :param permission_mode: The active mode, e.g. ``"auto"`` or ``"plan"``.
+    :param auto_unavailable: Whether Claude Code started a launch that asked for auto
+        in this mode instead, as on a model without auto. The stored launch mode stays
+        auto.
 
     Category: **transient** (SSE-only). The server also writes
     ``omnigent.claude_native.permission_mode`` on the conversation labels, so
@@ -5028,6 +5031,7 @@ class SessionPermissionModeEvent(_SSEEventBase):
     type: Literal["session.permission_mode"]
     conversation_id: str
     permission_mode: str
+    auto_unavailable: bool = False
 
 
 class SessionCodexApprovalModeEvent(_SSEEventBase):

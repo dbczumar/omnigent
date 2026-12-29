@@ -7,7 +7,9 @@ from typing import Any
 import pytest
 
 from omnigent.server.auth import LEVEL_EDIT, LEVEL_MANAGE
+from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConversationStore
 from tests._helpers.statements import recorded_statements
+from tests.server.routes.test_factory_identity_sessions import IDENTITY_AGENT_ID
 from tests.server.routes.test_factory_routes import (  # noqa: F401 -- shared fixture
     AS_ALICE,
     AS_BOB,
@@ -150,6 +152,42 @@ async def test_tasks_list_carries_each_tickets_priority(server: Any, db_uri: str
     assert rows[plain]["priority"] == "none"
 
 
+@pytest.mark.asyncio
+async def test_a_task_nobody_has_picked_up_reads_as_not_started(server: Any, db_uri: str) -> None:  # noqa: F811
+    """A task waiting in the first stage hasn't started, even after an edit; moving it on or
+    a session working it starts it, and a finished one counts as started."""
+    client, _provider, app = await server("factory")
+    project = await _project(client, db_uri)
+    waiting = await _file(client, project, "Waiting to be picked up", AS_ALICE)
+    edited = await _file(client, project, "Reprioritized while waiting", AS_ALICE)
+    moved = await _file(client, project, "Picked up", AS_ALICE)
+    worked = await _file(client, project, "Worked in place", AS_ALICE)
+    finished = await _file(client, project, "Finished", AS_ALICE)
+    tickets = f"/v1/projects/{project}/tickets"
+    for ticket, change in (
+        (edited, {"priority": "high"}),
+        (moved, {"stage_id": "in_progress"}),
+        (finished, {"stage_id": "done"}),
+    ):
+        updated = await client.patch(f"{tickets}/{ticket}", json=change, headers=AS_ALICE)
+        assert updated.status_code == 200, updated.text
+    session = SqlAlchemyConversationStore(db_uri).create_conversation(
+        title="work", agent_id=IDENTITY_AGENT_ID, project_id=project
+    )
+    app.state.factory.tickets.link_session(project, worked, session.id)
+
+    listed = await client.get("/v1/factory/tasks", params={"show": "all"}, headers=AS_ALICE)
+    assert listed.status_code == 200, listed.text
+    rows = {row["id"]: row for row in listed.json()["data"]}
+    assert rows[waiting]["started"] is False
+    assert rows[waiting]["state"] == "in_progress"
+    assert rows[edited]["latest_update"]
+    assert rows[edited]["started"] is False
+    assert rows[moved]["started"] is True
+    assert rows[worked]["started"] is True
+    assert rows[finished]["started"] is True
+
+
 async def _agent_tasks(client: Any, board: str, task_filter: str, headers: dict[str, str]) -> Any:
     return await client.get(
         "/v1/factory/tasks", params={"project": board, "filter": task_filter}, headers=headers
@@ -177,7 +215,7 @@ async def test_agent_task_filters_scope_rows_to_the_caller(server: Any, db_uri: 
     _share(db_uri, shared_project, LEVEL_EDIT)
     alices = await _file(client, board, "Alice's request", AS_ALICE)
     bobs = await _file(client, board, "Bob's request", AS_BOB)
-    # A milestone of a task on a project Bob is on, and one on a project he isn't.
+    # A sub-task of a task on a project Bob is on, and one on a project he isn't.
     shared_task = await _file(client, shared_project, "Launch", AS_ALICE)
     shared_step = await _file(client, board, "Launch step", AS_ALICE)
     await _place(client, shared_project, shared_task, board, shared_step)

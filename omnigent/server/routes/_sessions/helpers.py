@@ -494,18 +494,22 @@ def _publish_collaboration_mode(session_id: str, mode: str) -> None:
     session_stream.publish(session_id, event.model_dump())
 
 
-def _publish_permission_mode(session_id: str, mode: str) -> None:
+def _publish_permission_mode(
+    session_id: str, mode: str, *, auto_unavailable: bool = False
+) -> None:
     """
     Publish the live claude-native permission mode for a session.
 
     :param session_id: Session/conversation identifier, e.g. ``"conv_abc123"``.
     :param mode: The active permission mode, e.g. ``"auto"``.
+    :param auto_unavailable: Whether Claude Code refused the auto the session launched with.
     :returns: None.
     """
     event = SessionPermissionModeEvent(
         type="session.permission_mode",
         conversation_id=session_id,
         permission_mode=mode,
+        auto_unavailable=auto_unavailable,
     )
     session_stream.publish(session_id, event.model_dump())
 
@@ -3543,6 +3547,17 @@ async def _persist_external_permission_mode_change(
         mode,
         add_if_missing=not initial_observation,
     )
+    # Claude Code starts a launch that asked for auto in default when auto is unavailable,
+    # e.g. on a model without it. Nobody chose that, and a relaunch on a model that has
+    # auto should get it back, so a startup report keeps the stored auto.
+    auto_refused = (
+        body.data.get("initial_observation") is True
+        and mode == "default"
+        and not role_requires_approval(conv.labels)
+        and _claude_native_args_pin_mode(conv.terminal_launch_args) == "auto"
+    )
+    if auto_refused:
+        merged_args = conv.terminal_launch_args
     identity_role = (
         PROJECT_IDENTITY_LABEL_KEY in conv.labels and conv.parent_conversation_id is None
     )
@@ -3588,7 +3603,9 @@ async def _persist_external_permission_mode_change(
             session_id,
             terminal_launch_args=merged_args,
         )
-    if _CLAUDE_NATIVE_PERMISSION_MODE_LABEL_KEY in labels_to_set:
+    if auto_refused:
+        _publish_permission_mode(session_id, mode, auto_unavailable=True)
+    elif _CLAUDE_NATIVE_PERMISSION_MODE_LABEL_KEY in labels_to_set:
         _publish_permission_mode(session_id, mode)
 
 

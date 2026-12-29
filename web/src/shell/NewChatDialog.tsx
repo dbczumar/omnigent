@@ -12,6 +12,7 @@ import {
 import { PROMPT_APPEND_PARAM, SPACE_START_PARAM } from "@/spaces/host/spacePages";
 import { landingDrafts } from "./landingDrafts";
 import { NewSessionFactory, NewSessionGreeting } from "./newSessionHome/NewSessionHome";
+import { AgentChatTitle } from "./AgentChatTitle";
 import { AgentGreeting, AgentNeedsHost } from "./agentLanding/AgentLanding";
 import { agentIntro, agentStarters } from "./agentLanding/agentStarters";
 import { AgentIcon } from "./agentLanding/AgentIcon";
@@ -57,7 +58,11 @@ import { MAIN_CANVAS_ID } from "@/canvas/canvasLayout";
 import { CANVAS_QUERY_PARAM, canvasLocation } from "@/canvas/canvasNavigation";
 import { projectHomePath, projectLeadHomePath } from "@/projectHome/projectHomeNavigation";
 import { identityPermissionModes } from "@/projectHome/FactoryIdentitySettings";
-import { MobileHeaderControlPortal, SessionControlPortal } from "./MobileHeaderControlsSlot";
+import {
+  MobileHeaderControlPortal,
+  MobileHeaderTitlePortal,
+  SessionControlPortal,
+} from "./MobileHeaderControlsSlot";
 import { OmniGlassSurface } from "@/components/OmniGlassSurface";
 import {
   ComposerWorkspaceBar,
@@ -402,6 +407,7 @@ import {
   withoutSandboxHosts,
   type Host,
 } from "@/hooks/useHosts";
+import { defaultOnlineHost } from "@/lib/defaultHost";
 import {
   sandboxModelOptionsKey,
   useSandboxUnsupportedAgents,
@@ -3696,10 +3702,11 @@ function NewChatLandingContent({
       ? null
       : (omniAgents?.find((agent) => agent.id === landingAgentId) ?? null);
   // With nowhere to run, the thread shows the connect-a-host steps until a host
-  // comes online; the default-host effect then picks it.
+  // comes online; the default-host effect then picks it. Only a loaded list can
+  // say no host is online: a failed or not-yet-run fetch has no data, not zero hosts.
   const landingAgentNeedsHost =
     landingAgent !== null &&
-    !hostsLoading &&
+    destinationHosts !== undefined &&
     info !== "loading" &&
     onlineHosts.length === 0 &&
     !managedSandboxesEnabled;
@@ -3923,7 +3930,8 @@ function NewChatLandingContent({
     const online = (hosts ?? []).filter((h) => h.status === "online");
     // Prefer this Mac so the panel's default matches the shell's identity.
     const firstOnline =
-      (floating ? online.find((h) => h.host_id === panelHostId) : undefined) ?? online[0];
+      (floating ? online.find((h) => h.host_id === panelHostId) : undefined) ??
+      defaultOnlineHost(online);
     if (firstOnline) setSelectedHostId(firstOnline.host_id);
   }, [
     hosts,
@@ -8020,7 +8028,10 @@ function NewChatLandingContent({
     : landingAgentNeedsHost
       ? "Connect a host to start"
       : landingAgent !== null
-        ? `Ask ${landingAgent.name} anything…`
+        ? // A phone's composer is too narrow for the agent's name; its header names the agent.
+          isMobileViewport
+          ? "Ask anything…"
+          : `Ask ${landingAgent.name} anything…`
         : homeProjectDraft?.custom
           ? "Describe what your factory should do…"
           : homeProjectDraft !== null
@@ -8696,27 +8707,42 @@ function NewChatLandingContent({
           isMobileViewport && workspaceControls
         ) : landingAgent !== null ? (
           <>
-            {landingAgentNeedsHost ? (
-              <AgentNeedsHost
-                icon={<AgentIcon agent={landingAgent} />}
-                agentName={landingAgent.name}
-                instructions={<ConnectHostInstructions serverUrl={serverUrl} />}
-              />
-            ) : (
-              <AgentGreeting
-                icon={<AgentIcon agent={landingAgent} />}
-                agentName={landingAgent.name}
-                heading="What can I take off your plate?"
-                intro={agentIntro(landingAgent, agentStarters(landingAgent.builtin).length > 0)}
-                starters={agentStarters(landingAgent.builtin)}
-                disabled={creating || starterToSend !== null}
-                onSend={(starter) => {
-                  replaceHomePrompt(starter.prompt);
-                  setStarterToSend(starter.prompt);
-                }}
-              />
-            )}
-            {isMobileViewport && workspaceControls}
+            {/* On a phone the greeting takes the space above the composer and centres in it,
+                so the composer sits at the bottom; my-auto keeps a tall greeting scrollable, and the
+                top padding clears the header. */}
+            <div
+              className="flex w-full flex-col max-md:min-h-0 max-md:flex-1 max-md:overflow-y-auto max-md:pt-12"
+              data-testid="agent-landing-area"
+            >
+              <div className="flex w-full flex-col items-center max-md:my-auto">
+                {landingAgentNeedsHost ? (
+                  <AgentNeedsHost
+                    icon={<AgentIcon agent={landingAgent} />}
+                    agentName={landingAgent.name}
+                    instructions={<ConnectHostInstructions serverUrl={serverUrl} />}
+                  />
+                ) : (
+                  <AgentGreeting
+                    icon={<AgentIcon agent={landingAgent} />}
+                    agentName={landingAgent.name}
+                    heading="What can I take off your plate?"
+                    intro={agentIntro(landingAgent, agentStarters(landingAgent.builtin).length > 0)}
+                    starters={agentStarters(landingAgent.builtin)}
+                    disabled={creating || starterToSend !== null}
+                    onSend={(starter) => {
+                      replaceHomePrompt(starter.prompt);
+                      setStarterToSend(starter.prompt);
+                    }}
+                  />
+                )}
+              </div>
+            </div>
+            {isMobileViewport && workspaceControls ? (
+              <div className="mt-4 mb-3 flex justify-center">{workspaceControls}</div>
+            ) : null}
+            <MobileHeaderTitlePortal>
+              <AgentChatTitle agent={landingAgent} compact />
+            </MobileHeaderTitlePortal>
           </>
         ) : showNewSessionHome ? (
           <NewSessionGreeting heading={heading} showGreeting={branding.heading === null} />

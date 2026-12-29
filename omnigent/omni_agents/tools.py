@@ -27,7 +27,6 @@ over the same bridge. Both refuse outside an agent's project.
 
 from __future__ import annotations
 
-import hashlib
 import json
 import logging
 from dataclasses import replace
@@ -44,6 +43,7 @@ from omnigent.factory.tools import FactoryTools
 from omnigent.inner._subprocess_lifecycle import to_thread_joined
 from omnigent.omni_agents import OMNI_AGENT_CONFIG_KEY, agent_block
 from omnigent.omni_agents import budget as omni_budget
+from omnigent.omni_agents import sources as omni_sources
 from omnigent.omni_agents.back_office import BACK_OFFICE_SETUP_FAILED, ensure_back_office
 from omnigent.omni_agents.entries import entry_details
 from omnigent.omni_agents.guidance import (
@@ -53,7 +53,13 @@ from omnigent.omni_agents.guidance import (
     MANDATE_TOOL_NAME,
     SCALE_UP_TOOL_NAME,
     SESSION_MESSAGE_TOOL_NAME,
+    SOURCES_TOOL_NAME,
     TASK_TOOL_NAME,
+)
+from omnigent.omni_agents.hand_offs import (
+    HAND_OFF_CHAT_LABEL,
+    HAND_OFF_THREAD_LABEL,
+    hand_off_item_id,
 )
 from omnigent.omni_agents.mandate_edits import (
     MANDATE_TARGET_TOKENS,
@@ -106,7 +112,10 @@ class TaskRecord(BaseModel):
     details: str = Field(
         default="",
         max_length=_DESCRIPTION_MAX_CHARS,
-        description="Anything more they said: context, constraints, answers to questions.",
+        description=(
+            "Anything more they said: context, constraints, answers to questions, and the "
+            "defaults you assumed for anything they left open."
+        ),
     )
     handed_to: str | None = Field(
         default=None,
@@ -281,13 +290,26 @@ _SCALE_UP_SCHEMA = {
     "description": (
         "Make a task on this agent's board that has grown into a project: its own page, "
         "board and lead, owned by this agent's owner, with the task's outcome as its "
-        "mandate. The task keeps its milestones and links to the project. One way only, "
+        "mandate. The task keeps its sub-tasks and links to the project. One way only, "
         "and calling it again returns the same project. Returns project_id, project_name "
         "and `announcement`: the one line to tell the person, or null when the task "
         "already was a project. Needs Manager access; only works in an Omni Agent's "
         "sessions."
     ),
     "inputSchema": TaskScaleUp.model_json_schema(),
+}
+
+_SOURCES_SCHEMA = {
+    "name": SOURCES_TOOL_NAME,
+    "description": (
+        "Check the owner's work sources: open pull requests waiting on their review, "
+        "chat messages that ask something of them, and meetings that need prep. Returns "
+        "each source with `connected`, `via` (how it's read), `how_to_connect` for one "
+        "that isn't, GitHub's waiting pull requests as `items`, and `summary`, one line "
+        "naming what's connected. Read chat and calendar through the MCP tools `via` "
+        "names. Only works in the owner's own chats and runs on an Omni Agent."
+    ),
+    "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
 }
 
 #: Pages of the creator's shares read when copying its Managers.
@@ -423,6 +445,7 @@ class OmniTaskTools:
             _SHARE_REVIEW_SCHEMA,
             _LIST_SCHEMA,
             _SCALE_UP_SCHEMA,
+            _SOURCES_SCHEMA,
         ]
 
     def _agent_service(self) -> OmniAgentService:
@@ -458,6 +481,8 @@ class OmniTaskTools:
             return await to_thread_joined(self._share_reviewed, conversation, arguments)
         if name == SCALE_UP_TOOL_NAME:
             return await self._scale_up(conversation, arguments, actor, request)
+        if name == SOURCES_TOOL_NAME:
+            return await self._sources(conversation, actor, request)
         if name != TASK_TOOL_NAME:
             return _error(f"Unknown Omni tool {name!r}")
         try:
@@ -492,6 +517,9 @@ class OmniTaskTools:
             # The wait, with the coordinator's guidance for omni-via tickets, keeps this agent's
             # own roles off it, so the work isn't done twice.
             labels.append({"key": WAITING_LABEL, "value": f"on {row['name']}, which does it"})
+            # What the Tasks list and the failure watch read to tell whether it has started.
+            labels.append({"key": HAND_OFF_THREAD_LABEL, "value": row["session_id"]})
+            labels.append({"key": HAND_OFF_CHAT_LABEL, "value": conversation.id})
         # The back office decides who does the task, unless the chat already handed it off;
         # without one it waits for the coordinator.
         back_office = handed is None and await to_thread_joined(
@@ -632,9 +660,7 @@ class OmniTaskTools:
             + "File it on your board, reply to this session with your task number, and again "
             "when it's done or waiting."
         )
-        stable_id = hashlib.sha256(
-            f"omni-hand-off:{ticket.get('id')}:{thread.id}".encode()
-        ).hexdigest()[:32]
+        stable_id = hand_off_item_id(str(ticket.get("id")), thread.id)
         try:
             delivered = await delivery.deliver(
                 thread.id,
@@ -766,6 +792,32 @@ class OmniTaskTools:
             updated = await to_thread_joined(self._factory.project, project.id, refresh_gate=False)
             if updated is not None:
                 watch.schedule_limit_changed(updated, previous)
+        return {"result": {"output": json.dumps(receipt)}, "isError": False}
+
+    async def _sources(
+        self,
+        conversation: Conversation,
+        actor: dict[str, str] | None,
+        request: Request | None,
+    ) -> dict[str, Any]:
+        if request is None:
+            return _error(f"{SOURCES_TOOL_NAME} needs the server's connections")
+        owner = getattr(request.state, "factory_credential_owner", None)
+        try:
+            caller = await to_thread_joined(self._board_tools._caller, conversation, actor, owner)
+        except OmnigentError as exc:
+            return _error(exc.message)
+        project = caller.project
+        if agent_block(project.config) is None:
+            return _error(f"{SOURCES_TOOL_NAME} only works in an Omni Agent's sessions")
+        # The sources read as the owner's own accounts, so only the owner's chats and runs
+        # see them.
+        if not caller.is_owner:
+            return _error("Only the agent's owner can check their sources")
+        sources = await omni_sources.owner_sources(
+            request.app.state, project.user_id, read_items=True
+        )
+        receipt = {"summary": omni_sources.sources_summary(sources), "sources": sources}
         return {"result": {"output": json.dumps(receipt)}, "isError": False}
 
     def _budget_blocking(

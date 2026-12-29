@@ -14,6 +14,8 @@ from typing import Any
 
 import httpx
 
+from omnigent.mcp_selection import FACTORY_MCP_SERVICE
+from omnigent.omni_agents.guidance import SOURCES_TOOL_NAME, TASK_TOOL_NAME
 from omnigent.omni_agents.unprompted import FRONT_LEAD_UNPROMPTED_CLAUDE_TOOLS
 from omnigent.runner.identity import ORCHESTRATION_SOURCE_HEADER
 from tests.e2e.test_omni_agent_person_scope_e2e import factory_server  # noqa: F401
@@ -22,7 +24,9 @@ from tests.server.test_factory_tools import _call
 from tests.server.test_omni_agent_scope import _session
 from tests.server.test_omni_agent_sessions import _agent_project
 
-(RECORD_TOOL,) = FRONT_LEAD_UNPROMPTED_CLAUDE_TOOLS
+RECORD_TOOL = f"mcp__omnigent__{FACTORY_MCP_SERVICE}__{TASK_TOOL_NAME}"
+SOURCES_TOOL = f"mcp__omnigent__{FACTORY_MCP_SERVICE}__{SOURCES_TOOL_NAME}"
+assert {RECORD_TOOL, SOURCES_TOOL} <= FRONT_LEAD_UNPROMPTED_CLAUDE_TOOLS
 
 
 def _hook(session_id: str, tool_name: str, client: httpx.AsyncClient) -> Any:
@@ -92,6 +96,10 @@ async def test_the_front_lead_records_a_hand_off_with_no_prompt_and_workers_stil
         }
     }
     assert await _pending(client, chat_id) == []
+    # So is reading the owner's sources, for "anything on my plate?".
+    checked = await asyncio.wait_for(_hook(chat_id, SOURCES_TOOL, client), timeout=30)
+    assert checked.json()["hookSpecificOutput"]["decision"] == {"behavior": "allow"}
+    assert await _pending(client, chat_id) == []
 
     # The call it lets through records the task on the board.
     failed, task = await _call(client, chat, "omni_task_record", title="Write haiku about tickets")
@@ -104,5 +112,6 @@ async def test_the_front_lead_records_a_hand_off_with_no_prompt_and_workers_stil
     await _parks_a_card(client, chat_id, "Bash")
     worker = _session(db_uri, omni_id, ALICE, role=True)
     await _parks_a_card(client, worker[ORCHESTRATION_SOURCE_HEADER], RECORD_TOOL)
+    await _parks_a_card(client, worker[ORCHESTRATION_SOURCE_HEADER], SOURCES_TOOL)
     helper = _session(db_uri, omni_id, ALICE, parent=worker[ORCHESTRATION_SOURCE_HEADER])
     await _parks_a_card(client, helper[ORCHESTRATION_SOURCE_HEADER], RECORD_TOOL)

@@ -191,6 +191,7 @@ export const SessionHarnessPicker = memo(function SessionHarnessPicker({
     modelLabelUnavailable,
     modelOptions,
     pickerSelectedModel,
+    runsHarnessDefaultModel,
   } = useResolvedComposerModel(
     sessionId,
     modelPickerKind,
@@ -202,7 +203,7 @@ export const SessionHarnessPicker = memo(function SessionHarnessPicker({
     ? "Loading model…"
     : modelLabelUnavailable
       ? "Model name unavailable"
-      : modelLabel;
+      : (modelLabel ?? (runsHarnessDefaultModel && showModels ? "Default" : null));
   const nativeAgent =
     nativeCodingAgentForHarness(sessionHarness) ??
     (modelPickerKind ? nativeCodingAgentForHarness(modelPickerKind + "-native") : undefined);
@@ -1110,5 +1111,10 @@ function useResolvedComposerModel(
     modelLabel,
     modelLabelLoading,
     modelLabelUnavailable,
+    // Claude and Codex launch their default when nothing is requested, so
+    // before the first report the chip can name it. Other vendors may run a
+    // model picked in their own UI, which the session can't see.
+    runsHarnessDefaultModel:
+      isReportedModelPicker && effectiveModel === null && !sessionModelOverride,
   };
 }
