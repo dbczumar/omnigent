@@ -1508,7 +1508,7 @@ function UserBubble({
         <div id={actionsId} className={cn("flex shrink-0 items-center gap-3", visibilityClassName)}>
           {ts && (
             <span
-              className="shrink-0 select-none whitespace-nowrap text-sm leading-4 text-foreground/56"
+              className="shrink-0 select-none whitespace-nowrap text-sm leading-4 text-muted-foreground"
               data-testid="message-timestamp"
             >
               {ts}
@@ -2242,7 +2242,7 @@ function AssistantBubble({
               </MessageActions>
               {ts && (
                 <span
-                  className="select-none text-sm leading-4 text-foreground/56"
+                  className="select-none text-sm leading-4 text-muted-foreground"
                   data-testid="message-timestamp"
                 >
                   {ts}
