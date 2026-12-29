@@ -148,10 +148,10 @@ is a deliverable. Save it under your working folder as Markdown, text, CSV, PDF 
 image. Once it's final, attach it to the person's task (the top-level ticket, not a \
 sub-task) with `sys_files_upload`, passing `factory_project_id` and `factory_ticket_id`, \
 and name it in the task's update. Only attached files show under "Files it made".
-- Attach only deliverables. Logs, drafts, intermediate output and screenshots taken only \
-to check your own work stay off, even where other instructions say to attach evidence: \
-say in the update what you checked and saw. Attach evidence only when the person or a \
-reviewer asks.
+- Everything attached shows there, so attach only deliverables. Logs, drafts, \
+intermediate output and screenshots taken only to check your own work stay off, even \
+where other instructions say to attach evidence: say in the update what you checked and \
+saw. Attach evidence only when the person or a reviewer asks.
 - With no task, as when the work runs in this chat, give the result in your reply. \
 Don't record a task just to attach a file."""
 

@@ -4818,6 +4818,9 @@ def register_core_routes(
         """
         List a project's top-level sessions that are waiting on an approval.
 
+        That includes an agent parked on a prompt only its terminal can answer,
+        so the viewer can find it and open the terminal.
+
         A paged project list would miss a waiting session past its first page, and
         its project-name filter only covers the caller's own sessions. This reads
         the outstanding prompts directly, so every waiting session the caller can
