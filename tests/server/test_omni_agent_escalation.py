@@ -203,3 +203,51 @@ async def test_an_ordinary_project_keeps_its_assignment_rules(
     to_person = await _file(client, project_id, [{"key": "assignee", "value": BOB}])
     assert to_person.status_code == 200, to_person.text
     assert _label(to_person.json(), "assignee") == {"key": "assignee", "value": BOB}
+
+
+async def test_only_a_manager_names_someone_else_when_filing(
+    client: httpx.AsyncClient,  # noqa: F811
+    db_uri: str,
+) -> None:
+    agent_id = _agent(db_uri)
+    _share(db_uri, agent_id, LEVEL_EDIT)
+    by_editor = await _file(
+        client, agent_id, [{"key": ESCALATES_TO_LABEL, "value": BOB}], headers=AS_BOB
+    )
+    assert by_editor.status_code == 403, by_editor.text
+    # An Editor may still file one that escalates to the owner, however it's spelled.
+    to_owner = await _file(
+        client, agent_id, [{"key": ESCALATES_TO_LABEL, "value": ALICE.upper()}], headers=AS_BOB
+    )
+    assert to_owner.status_code == 200, to_owner.text
+    assert to_owner.json()["escalation"]["escalates_to"] == ALICE
+    defaulted = await _file(client, agent_id, headers=AS_BOB)
+    assert defaulted.status_code == 200, defaulted.text
+    assert defaulted.json()["escalation"]["person"] == ALICE
+
+
+async def test_searches_and_filtered_lists_show_the_escalation(
+    client: httpx.AsyncClient,  # noqa: F811
+    db_uri: str,
+) -> None:
+    agent_id = _agent(db_uri)
+    await _file(client, agent_id)
+    expected = {"person": ALICE, "has_access": True, "escalates_to": ALICE}
+
+    searched = await client.get(
+        f"{_tickets(agent_id)}/search", params={"q": "Ship"}, headers=AS_ALICE
+    )
+    assert searched.status_code == 200, searched.text
+    assert [hit["escalation"] for hit in searched.json()["data"]] == [expected]
+
+    filtered = await client.get(
+        _tickets(agent_id), params={"owner": ALICE, "kind": ""}, headers=AS_ALICE
+    )
+    assert filtered.status_code == 200, filtered.text
+    assert [hit["escalation"] for hit in filtered.json()["data"]] == [expected]
+
+    finished = await client.get(
+        _tickets(agent_id), params={"completed_since": 0}, headers=AS_ALICE
+    )
+    assert finished.status_code == 200, finished.text
+    assert all(hit["escalation"] == expected for hit in finished.json()["data"])

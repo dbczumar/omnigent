@@ -716,6 +716,14 @@ def _session_view(link: TicketSession) -> dict[str, Any]:
     }
 
 
+def _escalated(
+    factory: FactoryRuntime, project: Project, views: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """*views* with who each escalates to, on an agent's board."""
+    escalation.with_escalations(factory, project, views)
+    return views
+
+
 def _shown(factory: FactoryRuntime, project: Project, ticket: Ticket) -> dict[str, Any]:
     return ticket_view(ticket, _roles_for(factory, project, [ticket.labels]))
 
@@ -1054,6 +1062,7 @@ def create_ticket(
         caller, "description", _description(description), DESCRIPTION_MAX_CHARS, found
     )
     if escalation.applies(caller.project):
+        escalation.check_filing(factory, caller, labels)
         labels = escalation.with_defaults(caller.project, labels)
     validated_labels = _labels(factory, caller.project, labels)
     stored = _scanned_labels(caller, validated_labels, found)
@@ -1237,13 +1246,13 @@ def update_ticket(
         if description is not None
         else None
     )
+    if escalation.applies(caller.project):
+        escalation.check_edit(factory, caller, add_labels, {key.strip() for key in remove_labels})
     validated_labels = _labels(factory, caller.project, add_labels)
     added = _scanned_labels(caller, validated_labels, found)
     removed = {key.strip() for key in remove_labels}
     if removed & {label["key"] for label in added}:
         raise _invalid("A label key can't be both added and removed")
-    if escalation.applies(caller.project):
-        escalation.check_edit(factory, caller, added, removed)
     related = _related(ticket_key, related_ids) if related_ids is not None else None
     new_priority = _priority(priority) if priority is not None else None
     linked = _outputs(caller, outputs)
@@ -1626,7 +1635,11 @@ def reassign_owner(
         raise _ticket_not_found()
     if result[1]:
         factory.ticket_events_written(result[0], result[1])
-    return ticket_view(result[0], _roles_for(factory, caller.project, [result[0].labels]))
+    return _escalated(
+        factory,
+        caller.project,
+        [ticket_view(result[0], _roles_for(factory, caller.project, [result[0].labels]))],
+    )[0]
 
 
 def owner_candidates(
@@ -2207,10 +2220,14 @@ def _board_listing(
         else None
     )
     return {
-        "data": [
-            {**ticket_view(ticket, roles), **({"match": hit} if mode == "search" else {})}
-            for ticket, hit in found
-        ],
+        "data": _escalated(
+            factory,
+            caller.project,
+            [
+                {**ticket_view(ticket, roles), **({"match": hit} if mode == "search" else {})}
+                for ticket, hit in found
+            ],
+        ),
         "next_cursor": next_cursor,
     }
 
@@ -2506,7 +2523,9 @@ def related_tickets(
     ]
     roles = _roles_for(factory, caller.project, [item.labels for item in related])
     return {
-        "data": [ticket_view(item, roles) for item in related],
+        "data": _escalated(
+            factory, caller.project, [ticket_view(item, roles) for item in related]
+        ),
         "next_cursor": page_ids[-1] if len(candidates) > limit else None,
     }
 
@@ -3057,10 +3076,14 @@ def _finished_since(
     )
     roles = _roles_for(factory, caller.project, [ticket.labels for ticket, _ in found])
     return {
-        "data": [
-            {**ticket_view(ticket, roles), "completed_at": finished_at}
-            for ticket, finished_at in found
-        ],
+        "data": _escalated(
+            factory,
+            caller.project,
+            [
+                {**ticket_view(ticket, roles), "completed_at": finished_at}
+                for ticket, finished_at in found
+            ],
+        ),
         "next_cursor": cursor,
     }
 
@@ -3154,6 +3177,10 @@ def search_tickets(
         )
     roles = _roles_for(factory, caller.project, [ticket.labels for ticket, _ in found])
     return {
-        "data": [{**ticket_view(ticket, roles), "match": hit} for ticket, hit in found],
+        "data": _escalated(
+            factory,
+            caller.project,
+            [{**ticket_view(ticket, roles), "match": hit} for ticket, hit in found],
+        ),
         "next_cursor": cursor,
     }

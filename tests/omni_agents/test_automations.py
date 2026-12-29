@@ -13,6 +13,7 @@ from typing import Any
 import pytest
 
 from omnigent.entities import MessageData, NewConversationItem, ScheduledTask, ScheduledTaskRun
+from omnigent.factory.identity_store import LEAD_IDENTITY_UUID
 from omnigent.omni_agents.automations import (
     RESOLVING_CLAIM_STALE_S,
     agent_run_brief,
@@ -214,6 +215,9 @@ def test_task_outcome_files_a_ticket_on_the_agent_board(
     assert ticket.requested_by == ALICE
     assert ticket.description == "Still live in staging."
     assert {"key": "source", "value": "via Schedule · Triage incidents"} in ticket.labels
+    # Like any ticket on the agent's board, it goes to the Lead and escalates to the owner.
+    assert {"key": "assignee", "value": f"identity:{LEAD_IDENTITY_UUID}"} in ticket.labels
+    assert {"key": "escalates-to", "value": agent_project.user_id} in ticket.labels
 
 
 def test_recording_an_outcome_twice_files_one_ticket(

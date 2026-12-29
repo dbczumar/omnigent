@@ -62,6 +62,31 @@ def with_defaults(project: Project, labels: Sequence[Mapping[str, Any]]) -> list
     return filled
 
 
+def _same_person(left: object, right: object) -> bool:
+    return isinstance(left, str) and isinstance(right, str) and left.casefold() == right.casefold()
+
+
+def check_filing(
+    factory: FactoryRuntime, caller: FactoryCaller, labels: Sequence[Mapping[str, Any]]
+) -> None:
+    """Refuse a new ticket that names someone other than the owner to escalate to, unless
+    the filer is the owner, a Manager or the agent's Lead.
+
+    :raises OmnigentError: ``FORBIDDEN``.
+    """
+    named = _value(labels, ESCALATES_TO_LABEL)
+    if named and not _same_person(named.strip(), caller.project.user_id):
+        _require_picker(factory, caller)
+
+
+def _require_picker(factory: FactoryRuntime, caller: FactoryCaller) -> None:
+    if not may_pick_escalation(factory, caller):
+        raise OmnigentError(
+            "Only the owner, a Manager or the agent's Lead can change who a ticket escalates to",
+            code=ErrorCode.FORBIDDEN,
+        )
+
+
 def check_stored_labels(
     factory: FactoryRuntime, project: Project, labels: Sequence[Mapping[str, Any]]
 ) -> list[dict[str, Any]]:
@@ -77,7 +102,9 @@ def check_stored_labels(
             raise OmnigentError(PERSON_ASSIGNEE_REFUSED, code=ErrorCode.INVALID_INPUT)
         if label.get("key") == ESCALATES_TO_LABEL:
             person = value.strip() if isinstance(value, str) else ""
-            if person != project.user_id:
+            if _same_person(person, project.user_id):
+                person = project.user_id or person
+            else:
                 if assigned_person(person) is None:
                     raise OmnigentError(
                         "escalates-to names a person by email", code=ErrorCode.INVALID_INPUT
@@ -108,11 +135,8 @@ def check_edit(
     changes_escalation = ESCALATES_TO_LABEL in removed or any(
         label.get("key") == ESCALATES_TO_LABEL for label in added
     )
-    if changes_escalation and not may_pick_escalation(factory, caller):
-        raise OmnigentError(
-            "Only the owner, a Manager or the agent's Lead can change who a ticket escalates to",
-            code=ErrorCode.FORBIDDEN,
-        )
+    if changes_escalation:
+        _require_picker(factory, caller)
 
 
 def may_pick_escalation(factory: FactoryRuntime, caller: FactoryCaller) -> bool:
@@ -125,7 +149,7 @@ def may_pick_escalation(factory: FactoryRuntime, caller: FactoryCaller) -> bool:
 
 def has_access(factory: FactoryRuntime, project: Project, person: str) -> bool:
     """Whether *person* can still read the agent's board."""
-    level = factory.project_level(project, person, known_active=True)
+    level = factory.project_level(project, person)
     return level is not None and level >= LEVEL_READ
 
 
@@ -144,9 +168,19 @@ def escalation_view(
         return {"person": None, "has_access": True, "escalates_to": owner}
     cache = known if known is not None else {}
     if named not in cache:
-        cache[named] = named == owner or has_access(factory, project, named)
+        cache[named] = _same_person(named, owner) or has_access(factory, project, named)
     access = cache[named]
     return {"person": named, "has_access": access, "escalates_to": named if access else owner}
+
+
+def labels_for_new_ticket(
+    project: Project, labels: Sequence[Mapping[str, Any]]
+) -> list[dict[str, Any]]:
+    """*labels* for a ticket filed outside the ticket writes, such as by an automation or
+    another board's intake: on an agent's board, with its Lead and owner filled in."""
+    return (
+        with_defaults(project, labels) if applies(project) else [dict(label) for label in labels]
+    )
 
 
 def with_escalations(
