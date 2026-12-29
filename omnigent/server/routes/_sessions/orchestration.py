@@ -177,6 +177,7 @@ from omnigent.server._elicitation_registry import (
     _harness_elicitation_registry,
     _harness_parked_elicitations,
     _harness_pre_resolved_elicitations,
+    _harness_reparking_elicitations,
     _HarnessElicitationEffects,
     _ParkedHarnessElicitation,
     _PreResolvedHarnessElicitation,
@@ -1085,6 +1086,15 @@ def _schedule_deferred_elicitation_clear(
         raise
     _deferred_elicitation_clear_tasks.add(task)
     task.add_done_callback(_deferred_elicitation_clear_tasks.discard)
+    _harness_reparking_elicitations[elicitation_id] = (session_id, task)
+
+    def forget_reparking(done: asyncio.Task[None]) -> None:
+        # A later severed wait for the same id owns the entry once it scheduled its own clear.
+        entry = _harness_reparking_elicitations.get(elicitation_id)
+        if entry is not None and entry[1] is done:
+            _harness_reparking_elicitations.pop(elicitation_id, None)
+
+    task.add_done_callback(forget_reparking)
 
 
 async def _best_effort_stop(

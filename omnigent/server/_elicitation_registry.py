@@ -149,6 +149,13 @@ _harness_parked_elicitations: WorkspaceScopedCache[str, _ParkedHarnessElicitatio
     WorkspaceScopedCache()
 )
 
+# Hook prompts whose long-poll was severed and whose card waits out the re-park grace, mapped to
+# the owning session and that grace's clear task. Nothing is parked meanwhile, but the card is
+# live, and a verdict given now is kept for the hook's retry.
+_harness_reparking_elicitations: WorkspaceScopedCache[str, tuple[str, asyncio.Task[None]]] = (
+    WorkspaceScopedCache()
+)
+
 # Maps deterministic ``elicitation_id`` values to the session that
 # resolved them before the harness hook registered its parked wait. The
 # hook consumes the tombstone at registration time, which closes the
@@ -174,7 +181,7 @@ def reset_for_tests() -> None:
     """
     Clear every elicitation registry. For test isolation only.
 
-    The four registries are module-global and keyed by
+    The registries are module-global and keyed by
     ``elicitation_id``, so entries left behind by one test (a severed
     long-poll, an unresolved prompt, a pre-resolved tombstone) are
     visible to every later test in the same worker process. Mirrors
@@ -185,6 +192,7 @@ def reset_for_tests() -> None:
     _harness_elicitation_owners.clear()
     _harness_parked_elicitations.clear()
     _harness_pre_resolved_elicitations.clear()
+    _harness_reparking_elicitations.clear()
 
 
 __all__ = [
@@ -195,4 +203,5 @@ __all__ = [
     "_harness_elicitation_registry",
     "_harness_parked_elicitations",
     "_harness_pre_resolved_elicitations",
+    "_harness_reparking_elicitations",
 ]
