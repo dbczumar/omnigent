@@ -8,10 +8,14 @@ name: Lint
 
 on:
   pull_request:
+    # omni-agents runs these on push after merge (see push below).
+    branches-ignore:
+      - omni-agents
     types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches:
       - main
+      - omni-agents
       # Release branches: release.yml's green-CI gate reads check runs off the
       # branch head, so cherry-picks and release-bump commits must run checks.
       - 'release/v[0-9]*'
