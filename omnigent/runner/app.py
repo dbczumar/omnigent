@@ -216,6 +216,7 @@ from omnigent.runner.session_instructions import (
     held_instructions,
     latest_session_instructions,
     latest_session_skills,
+    launched_instructions,
     mark_delivery_unresolved,
     remember_given_instructions,
     remember_pending_instructions,
@@ -277,6 +278,7 @@ from omnigent.runtime import (
 )
 from omnigent.runtime.harnesses.process_manager import HarnessProcessManager, NoLiveHarnessError
 from omnigent.runtime.host_restart import HostRestartNotices, runner_boot_id
+from omnigent.runtime.project_instructions_notice import INSTRUCTIONS_PREVIEW_ONLY_CODE
 from omnigent.runtime.prompt import (
     GATED_COMPOSED_INSTRUCTION_HARNESSES,
     build_instructions,
@@ -3109,6 +3111,48 @@ def create_runner_app(
         task = asyncio.create_task(
             _release(),
             name=f"required-terminal-release:{session_id}",
+        )
+        task.add_done_callback(_background_tasks.discard)
+        _background_tasks.add(task)
+
+    async def _post_instructions_preview_notice(conv_id: str) -> None:
+        try:
+            resp = await server_client.post(
+                f"/v1/sessions/{conv_id}/events",
+                json={
+                    "type": "external_conversation_item",
+                    "data": {
+                        "item_type": "error",
+                        "item_data": {
+                            "source": "harness",
+                            "level": "info",
+                            "code": INSTRUCTIONS_PREVIEW_ONLY_CODE,
+                            "title": "Claude may not see all of the updated instructions",
+                            "message": (
+                                "This session's instructions changed, and the change is too "
+                                "long to give the running Claude in full. It sees the start "
+                                "and a saved copy it has to choose to read. Start a new chat "
+                                "to give Claude the whole new instructions from the start."
+                            ),
+                        },
+                    },
+                },
+                timeout=10.0,
+            )
+            resp.raise_for_status()
+        except (httpx.HTTPError, RuntimeError):
+            _logger.warning(
+                "Failed to post the instructions preview notice for %s",
+                conv_id,
+                exc_info=True,
+                extra={"session_id": conv_id},
+            )
+
+    def _spawn_instructions_preview_notice(conv_id: str) -> None:
+        """Tell the chat, without delaying the turn, that Claude got only a preview."""
+        task = asyncio.create_task(
+            _post_instructions_preview_notice(conv_id),
+            name=f"instructions-preview-notice:{conv_id}",
         )
         task.add_done_callback(_background_tasks.discard)
         _background_tasks.add(task)
@@ -8865,12 +8909,13 @@ def create_runner_app(
                     publication = claim_instructions_publication()
                     try:
                         # Joined, so a cancelled turn keeps its slot until the write lands.
-                        await to_thread_joined(
+                        delivered_inline = await to_thread_joined(
                             deliver_in_claim_order,
                             bridge_dir,
                             given_instructions,
                             publication=publication,
                             earlier=held,
+                            launched=launched_instructions(conv_id),
                         )
                     except asyncio.CancelledError:
                         # Nothing reached the harness, so no finalizer will settle this turn.
@@ -8889,6 +8934,8 @@ def create_runner_app(
                         instructions_update = None
                     else:
                         remember_pending_instructions(conv_id, given_instructions)
+                        if delivered_inline is False:
+                            _spawn_instructions_preview_notice(conv_id)
             if not _owns_live_turn():
                 return
             _inject_mcp_schemas(event_body, _mcp_schemas)
