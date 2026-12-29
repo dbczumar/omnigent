@@ -404,6 +404,8 @@ class FireDeps:
     # ``app.state``, read per fire for the default-public-sessions policy.
     # ``None`` (tests, embedders) leaves every fired session private.
     app_state: Any | None = None
+    # The app itself, so a stalled run can be stopped through the Stop handler.
+    app: Any | None = None
     # Confirms a task's project still exists before filing the session into it.
     project_store: Any | None = None
     # Who owns a single-user task's projects and open tabs: "local" behind an
@@ -4543,8 +4545,9 @@ async def _fail_running_run(
 
 
 #: How long a run's session may stream nothing before the run fails. Only time the
-#: session isn't parked on an approval or input card counts toward it.
-FIRST_OUTPUT_TIMEOUT_S = 120.0
+#: session isn't parked on an approval or input card counts toward it. Some
+#: harnesses don't stream thinking, so this leaves room for a long first thought.
+FIRST_OUTPUT_TIMEOUT_S = 180.0
 #: How often a first-output watch looks at its session.
 FIRST_OUTPUT_CHECK_INTERVAL_S = 5.0
 _NO_FIRST_OUTPUT_ERROR_CODE = "no_first_output"
@@ -4641,7 +4644,10 @@ async def _fail_without_first_output(deps: FireDeps, run_id: str, conversation_i
     except Exception:
         _logger.warning("scheduled run %s: could not resolve its harness", run_id, exc_info=True)
         harness = None
-    error = f"{model or 'its model'} didn't respond within 2 minutes, so the run was stopped."
+    minutes = round(FIRST_OUTPUT_TIMEOUT_S / 60)
+    error = (
+        f"{model or 'its model'} didn't respond within {minutes} minutes, so the run was stopped."
+    )
     _logger.warning(
         "scheduled run %s: no output within %s seconds on session %s",
         run_id,
@@ -4649,7 +4655,7 @@ async def _fail_without_first_output(deps: FireDeps, run_id: str, conversation_i
         conversation_id,
     )
     try:
-        await asyncio.to_thread(
+        failed = await asyncio.to_thread(
             deps.scheduled_task_store.update_run,
             run_id,
             status="failed",
@@ -4659,6 +4665,10 @@ async def _fail_without_first_output(deps: FireDeps, run_id: str, conversation_i
         )
     except Exception:
         _logger.exception("scheduled run %s: could not fail the run", run_id)
+        return
+    # The run may have finished since the last check; then it isn't ours to stop.
+    if failed is None or failed.status != "failed":
+        return
     await _interrupt_stuck_turn(deps, conv)
     try:
         await _persist_session_status_error_labels(
@@ -4675,17 +4685,33 @@ async def _fail_without_first_output(deps: FireDeps, run_id: str, conversation_i
 
 
 async def _interrupt_stuck_turn(deps: FireDeps, conv: Conversation) -> None:
-    """Stop the session's turn on its runner, best-effort: the turn may already be gone."""
+    """Stop the session's turn the way Stop does, best-effort: the turn may already be gone.
+
+    The server's own interrupt handler also cancels queued inputs and tells open
+    tabs the turn stopped; posting to the runner directly would leave them spinning.
+    """
+    app = getattr(deps, "app", None)
+    handler = getattr(getattr(app, "state", None), "session_interrupt", None)
     try:
-        client = await _get_runner_client(
-            conv.id, deps.runner_router, conversation=conv, for_control=True
-        )
-        if client is None:
+        if handler is None:
+            client = await _get_runner_client(
+                conv.id, deps.runner_router, conversation=conv, for_control=True
+            )
+            if client is not None:
+                await client.post(
+                    f"/v1/sessions/{conv.id}/events", json={"type": _INTERRUPT_TYPE}, timeout=5.0
+                )
             return
-        # The same payload a user's Stop sends to the runner.
-        await client.post(
-            f"/v1/sessions/{conv.id}/events", json={"type": _INTERRUPT_TYPE}, timeout=5.0
-        )
+        owner_id = None
+        if getattr(app.state, "permission_store", None) is not None:
+            owner = await asyncio.to_thread(
+                deps.conversation_store.get_session_owner_bounded, conv.root_conversation_id
+            )
+            owner_id = owner.user_id if owner.complete else None
+        from omnigent.server.startup_inputs import InterruptContext
+
+        context = InterruptContext(app, Headers(), owner_id, "", ancestry={})
+        await handler(context, conv.id, require_confirmed_stop=True, interrupt_target=conv)
     except Exception:
         _logger.warning("could not interrupt session %s", conv.id, exc_info=True)
 

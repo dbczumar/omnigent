@@ -54,6 +54,7 @@ from omnigent.db.workspace_cache import WorkspaceScopedCache
 from omnigent.runtime import pending_elicitations
 from omnigent.stores.conversation_store import (
     SCHEDULED_TASK_ACTIVITY_LABEL_KEY,
+    SCHEDULED_TASK_INITIAL_RUN_LABEL_KEY,
     SCHEDULED_TASK_RUN_LABEL_KEY,
 )
 
@@ -549,10 +550,20 @@ def _latch_scheduled_run_activity(session_id: str) -> None:
     store = _store
     if store is None:
         return
-    conversation = store.get_conversation(session_id)
+    conversation = store.get_conversation(
+        session_id,
+        label_keys=(
+            SCHEDULED_TASK_INITIAL_RUN_LABEL_KEY,
+            SCHEDULED_TASK_RUN_LABEL_KEY,
+            SCHEDULED_TASK_ACTIVITY_LABEL_KEY,
+        ),
+    )
     if conversation is None:
         return
-    run_id = conversation.labels.get(SCHEDULED_TASK_RUN_LABEL_KEY)
+    # Matches the store's latch: the session-creating run, independent of continuations.
+    run_id = conversation.labels.get(
+        SCHEDULED_TASK_INITIAL_RUN_LABEL_KEY
+    ) or conversation.labels.get(SCHEDULED_TASK_RUN_LABEL_KEY)
     if not run_id or conversation.labels.get(SCHEDULED_TASK_ACTIVITY_LABEL_KEY) == run_id:
         return
     store.set_labels(session_id, {SCHEDULED_TASK_ACTIVITY_LABEL_KEY: run_id})

@@ -42,6 +42,7 @@ class _Conversations:
     def __init__(self, **fields: Any) -> None:
         self.conv = SimpleNamespace(
             id=CONV_ID,
+            root_conversation_id=CONV_ID,
             labels={SCHEDULED_TASK_RUN_LABEL_KEY: RUN_ID},
             pending_elicitation_count=None,
             blocked_on=None,
@@ -52,7 +53,7 @@ class _Conversations:
             **fields,
         )
 
-    def get_conversation(self, conversation_id: str) -> Any:
+    def get_conversation(self, conversation_id: str, label_keys: Any = None) -> Any:
         return self.conv if conversation_id == CONV_ID else None
 
     def set_labels(self, conversation_id: str, labels: dict[str, str]) -> None:
@@ -121,12 +122,13 @@ def _forget_skips() -> Any:
     launch_defaults._unresponsive.clear()
 
 
-def _deps(conversations: _Conversations, runs: _ScheduledRuns) -> Any:
+def _deps(conversations: _Conversations, runs: _ScheduledRuns, app: Any = None) -> Any:
     return SimpleNamespace(
         conversation_store=conversations,
         scheduled_task_store=runs,
         agent_store=None,
         runner_router=None,
+        app=app,
     )
 
 
@@ -150,7 +152,7 @@ async def test_a_silent_run_fails_with_no_first_output_and_its_model_is_skipped(
     assert runs.status == "failed"
     assert runs.error_code == "no_first_output"
     assert runs.error is not None
-    assert OPUS in runs.error and "2 minutes" in runs.error
+    assert runs.error.startswith(f"{OPUS} didn't respond within ")
     # The session shows the same failure, and its turn is stopped on the runner.
     assert conversations.conv.labels[_LAST_TASK_ERROR_CODE_LABEL_KEY] == "no_first_output"
     assert OPUS in conversations.conv.labels[_LAST_TASK_ERROR_MESSAGE_LABEL_KEY]
@@ -158,6 +160,48 @@ async def test_a_silent_run_fails_with_no_first_output_and_its_model_is_skipped(
     # The next launch on that host picks another model; another host keeps this one.
     assert await _default_model_for(HOST) == "sonnet"
     assert await _default_model_for("host-b") == "opus"
+
+
+async def test_a_run_that_finishes_as_the_watch_fires_is_left_alone(
+    runner: _RunnerClient,
+) -> None:
+    class _FinishesFirst(_ScheduledRuns):
+        def update_run(self, run_id: str, **_fields: Any) -> Any:
+            self.status = "succeeded"
+            return None
+
+    conversations, runs = _Conversations(), _FinishesFirst()
+
+    await fire._watch_first_output(_deps(conversations, runs), 0, RUN_ID, CONV_ID)
+
+    assert runs.status == "succeeded"
+    assert runner.posts == []
+    assert _LAST_TASK_ERROR_CODE_LABEL_KEY not in conversations.conv.labels
+    assert launch_defaults._unresponsive == {}
+
+
+async def test_a_silent_run_is_stopped_through_the_servers_stop_handler(
+    runner: _RunnerClient,
+) -> None:
+    stops: list[tuple[str, dict[str, Any]]] = []
+
+    async def session_interrupt(context: Any, session_id: str, **kwargs: Any) -> Any:
+        stops.append((session_id, kwargs))
+        return {}
+
+    app = SimpleNamespace(
+        state=SimpleNamespace(session_interrupt=session_interrupt, permission_store=None)
+    )
+    conversations, runs = _Conversations(), _ScheduledRuns()
+
+    await fire._watch_first_output(_deps(conversations, runs, app), 0, RUN_ID, CONV_ID)
+
+    assert runs.status == "failed"
+    # The handler also clears open tabs' spinners, so the runner isn't posted to directly.
+    assert runner.posts == []
+    assert stops == [
+        (CONV_ID, {"require_confirmed_stop": True, "interrupt_target": conversations.conv})
+    ]
 
 
 async def test_a_run_on_a_session_with_no_model_names_its_model_generically(
