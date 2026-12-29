@@ -99,9 +99,9 @@ def workspace(monkeypatch: pytest.MonkeyPatch) -> FakeWorkspace:
     return slack
 
 
-def _multi_user(client_for: Any) -> Any:
+def _multi_user(make_client: Any) -> Any:
     """A server whose accounts are its proxy's emails; the suite's default is single-user."""
-    return client_for(
+    return make_client(
         "factory", auth_provider=UnifiedAuthProvider("header", local_single_user=False)
     )
 

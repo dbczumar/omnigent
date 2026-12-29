@@ -387,11 +387,16 @@ async def _move_legacy_pick(
         moved = (
             target if target is not None and fresh.model_override == conv.model_override else None
         )
-        conversation_store.update_conversation_with_changes(
-            conv.id,
-            **({"model_override": moved} if moved is not None else {}),
-            label_updates={DEFAULTS_APPLIED_LABEL_KEY: DEFAULTS_APPLIED},
-        )
+        if moved is None:
+            conversation_store.update_conversation_with_changes(
+                conv.id, label_updates={DEFAULTS_APPLIED_LABEL_KEY: DEFAULTS_APPLIED}
+            )
+        else:
+            conversation_store.update_conversation_with_changes(
+                conv.id,
+                model_override=moved,
+                label_updates={DEFAULTS_APPLIED_LABEL_KEY: DEFAULTS_APPLIED},
+            )
         return moved
 
     moved = await asyncio.to_thread(write)

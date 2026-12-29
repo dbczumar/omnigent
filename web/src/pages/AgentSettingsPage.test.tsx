@@ -90,7 +90,7 @@ function agent(overrides: Partial<OmniAgent> = {}): OmniAgent {
     owner: "me@example.com",
     identity: "me@example.com",
     access: "owner",
-    icon: null,
+    icon: "",
     worker_harness: null,
     created_at: 0,
     updated_at: 0,

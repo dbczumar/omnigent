@@ -550,6 +550,7 @@ export async function removeOmniAgentFromSlack(agentId: string): Promise<OmniAge
   return json(
     await authenticatedFetch(`${BASE}/${encodeURIComponent(agentId)}/slack/app`, {
       method: "DELETE",
+      retryRateLimited: true,
     }),
   );
 }
