@@ -113,7 +113,9 @@ async def test_a_tiny_limit_asks_once_pauses_the_team_and_resumes_when_raised(
     rows = await _tasks_when(client, agent_id, lambda rows: len(_questions(rows)) == 1)
     (question,) = _questions(rows)
     assert question["needs_you"] is True
-    assert "$0.85 of its $1 monthly limit" in question["ask"]["question"]
+    # The board is shared more widely than spend, so the question names no amounts.
+    assert "near its monthly spend limit" in question["ask"]["question"]
+    assert "$" not in question["ask"]["question"]
     assert rows[running]["paused"] is None
     # Another turn this month at this limit doesn't ask again.
     await _report_cost(client, worker, 0.9)
