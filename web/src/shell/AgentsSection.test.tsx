@@ -106,6 +106,35 @@ it("shows a new agent under its creator, marked new, with a caret on the creator
   expect(screen.queryByTestId("sidebar-agent-deploys")).toBeNull();
 });
 
+it("marks a collapsed creator new while it hides a new agent", async () => {
+  api.listOmniAgents.mockResolvedValue([
+    omni,
+    agent("deploys", { created_by: omni.id, parent_id: omni.id, is_new: true }),
+  ]);
+  renderSection();
+
+  const caret = await screen.findByTestId("sidebar-agent-omni-caret");
+  expect(screen.queryByTestId("sidebar-agent-omni-new")).toBeNull();
+  fireEvent.click(caret);
+  expect(screen.queryByTestId("sidebar-agent-deploys")).toBeNull();
+  expect(screen.getByTestId("sidebar-agent-omni-new").textContent).toBe("new");
+  fireEvent.click(caret);
+  expect(screen.getByTestId("sidebar-agent-deploys-new").textContent).toBe("new");
+  expect(screen.queryByTestId("sidebar-agent-omni-new")).toBeNull();
+});
+
+it("leaves a collapsed creator unmarked once its agents have been opened", async () => {
+  api.listOmniAgents.mockResolvedValue([
+    omni,
+    agent("deploys", { created_by: omni.id, parent_id: omni.id }),
+  ]);
+  renderSection();
+
+  const caret = await screen.findByTestId("sidebar-agent-omni-caret");
+  expect(caret.getAttribute("aria-expanded")).toBe("false");
+  expect(screen.queryByTestId("sidebar-agent-omni-new")).toBeNull();
+});
+
 it("reports each page it opens, after navigating, so a phone's drawer can close", async () => {
   api.listOmniAgents.mockResolvedValue([omni, agent("deploys")]);
   const onNavigate = vi.fn(() => expect(navigate).toHaveBeenCalled());
