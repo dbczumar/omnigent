@@ -47,7 +47,7 @@ from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-from omnigent.factory.agent_spend import format_usd, month_spend, month_window, unflushed_spend
+from omnigent.factory.agent_spend import month_spend, month_window, unflushed_spend
 from omnigent.factory.asks import ASK_RESPONDERS_MAX
 from omnigent.factory.background import background_scope
 from omnigent.factory.priority import priority_rank
@@ -305,11 +305,12 @@ def _done_stage(project: Project) -> str | None:
 
 
 def _question(budget: Budget) -> str:
+    # Everyone the board is shared with reads its tickets, and spend is only for the owner
+    # and Managers, so the amounts stay on the Settings page.
     assert budget.limit_micros is not None
     return (
-        f"This agent has spent {format_usd(budget.spent_micros)} of its "
-        f"{format_usd(budget.limit_micros)} monthly limit. Raise the limit, or let new "
-        "work wait until next month?"
+        "This agent is near its monthly spend limit; its Settings page shows how much is "
+        "left. Raise the limit, or let new work wait until next month?"
     )
 
 

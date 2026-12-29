@@ -421,13 +421,14 @@ describe("AgentSettingsPage", () => {
     expect(screen.queryByTestId("agent-settings-limit-remove")).not.toBeInTheDocument();
   });
 
-  it("shows an Editor the limit but not the spend, and no way to change it", async () => {
-    api.getOmniAgent.mockResolvedValue(
-      agent({ access: "editor", monthly_limit_micros: 500_000_000 }),
-    );
+  it("shows an Editor neither the limit nor the spend, and no way to change it", async () => {
+    // The server leaves the limit out for anyone below Manager.
+    api.getOmniAgent.mockResolvedValue(agent({ access: "editor" }));
     renderPage();
 
-    expect(await screen.findByTestId("agent-settings-limit")).toHaveTextContent("$500");
+    expect(await screen.findByTestId("agent-settings-limit")).toHaveTextContent(
+      "Only the owner and Managers see the limit.",
+    );
     expect(screen.queryByLabelText("Monthly limit in dollars")).not.toBeInTheDocument();
     expect(screen.queryByTestId("agent-settings-spend")).not.toBeInTheDocument();
     expect(api.getOmniAgentSpend).not.toHaveBeenCalled();

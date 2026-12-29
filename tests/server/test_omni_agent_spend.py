@@ -10,8 +10,10 @@ import pytest
 
 from omnigent.factory import agent_spend
 from omnigent.factory.beta import attribution_snapshot
+from omnigent.factory.share_provider import SqlProjectShareProvider
 from omnigent.omni_agents.guidance import BUDGET_TOOL_NAME
 from omnigent.omni_agents.scope import TASK_LABEL_KEY
+from omnigent.server.auth import LEVEL_EDIT, LEVEL_MANAGE
 from omnigent.server.omni_agents import OmniAgentService
 from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConversationStore
 from omnigent.stores.project_store.sqlalchemy_store import SqlAlchemyProjectStore
@@ -22,7 +24,7 @@ from tests.server.routes.test_factory_identity_sessions import (
     client_for,  # noqa: F401
 )
 from tests.server.test_factory_tools import _call
-from tests.server.test_omni_agent_create import CAROL, _omni_with_team
+from tests.server.test_omni_agent_create import BOB, CAROL, _omni_with_team
 from tests.server.test_omni_agent_scope import _session
 from tests.server.test_omni_agent_sessions import _register
 
@@ -243,6 +245,48 @@ async def test_the_chat_shows_spend_and_sets_the_limit_for_managers_only(
     finally:
         for undo in unregister:
             undo()
+
+
+async def test_spend_and_its_limit_are_for_the_owner_and_managers_only(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Guards that a Manager reads the agent's spend and limit, and an Editor, who still
+    reads the agent, gets neither."""
+    monkeypatch.setattr(agent_spend, "refresh_if_stale", lambda *_args, **_kwargs: False)
+    client = client_for("factory")
+    client._transport.app.state.factory.start_beta_hooks()
+    agent_id = await _active_agent(client, db_uri, "Shared desk")
+    project = SqlAlchemyProjectStore(db_uri).get(agent_id, user_id=ALICE)
+    assert project is not None
+    shares = SqlProjectShareProvider(db_uri)
+    shares.grant(project, BOB, LEVEL_MANAGE, actor=ALICE)
+    shares.grant(project, CAROL, LEVEL_EDIT, actor=ALICE)
+    limited = await client.patch(
+        f"/v1/omni-agents/{agent_id}", json={"monthly_limit_micros": 500_000_000}, headers=HEADERS
+    )
+    assert limited.status_code == 200, limited.text
+
+    as_bob = {"X-Forwarded-Email": BOB}
+    managed = await client.get(f"/v1/omni-agents/{agent_id}", headers=as_bob)
+    assert managed.status_code == 200, managed.text
+    assert managed.json()["monthly_limit_micros"] == 500_000_000
+    bobs_spend = await client.get(f"/v1/omni-agents/{agent_id}/spend", headers=as_bob)
+    assert bobs_spend.status_code == 200, bobs_spend.text
+    assert bobs_spend.json()["limit_micros"] == 500_000_000
+
+    as_carol = {"X-Forwarded-Email": CAROL}
+    edited = await client.get(f"/v1/omni-agents/{agent_id}", headers=as_carol)
+    assert edited.status_code == 200, edited.text
+    assert edited.json()["access"] == "editor"
+    assert "monthly_limit_micros" not in edited.json()
+    listed = await client.get("/v1/omni-agents", headers=as_carol)
+    assert listed.status_code == 200, listed.text
+    shown = [agent for agent in listed.json()["data"] if agent["id"] == agent_id]
+    assert shown and all("monthly_limit_micros" not in agent for agent in shown)
+    carols_spend = await client.get(f"/v1/omni-agents/{agent_id}/spend", headers=as_carol)
+    assert carols_spend.status_code == 403, carols_spend.text
 
 
 async def test_spend_is_untracked_where_factory_is_off(

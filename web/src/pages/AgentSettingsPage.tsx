@@ -23,7 +23,6 @@ import { Link, useNavigate, useParams } from "@/lib/routing";
 import {
   OMNI_AGENTS_QUERY_KEY,
   canEditOmniAgent,
-  formatUsd,
   getOmniAgent,
   getOmniAgentSpend,
   getOmniAgentThread,
@@ -518,8 +517,8 @@ function BudgetSettings({
       </Row>
       <Row label="Monthly limit">
         {!canEdit ? (
-          <span data-testid="agent-settings-limit">
-            {limit == null ? "No limit" : formatUsd(limit)}
+          <span className="text-muted-foreground" data-testid="agent-settings-limit">
+            Only the owner and Managers see the limit.
           </span>
         ) : (
           <form
