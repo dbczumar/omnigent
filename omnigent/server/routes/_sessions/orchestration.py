@@ -154,6 +154,7 @@ from omnigent.runtime import (
     inflight_text,
     pending_elicitations,
     pending_inputs,
+    session_stream_tail,
 )
 from omnigent.runtime.agent_cache import AgentCache
 from omnigent.runtime.conversation_events import ConversationEventAccumulator
@@ -5078,6 +5079,10 @@ async def _persist_external_conversation_item_unlocked(
             conversation=conv,
             event=SessionEventInput(type=item.type, data=item.data.model_dump()),
             enabled=enabled and (drained is None or drained.background_titles_enabled),
+        )
+        # Its receipts are published after further awaits and may name a queued entry.
+        session_stream_tail.expect_local_publish(
+            session_id, [entry.stable_id for entry in batch if entry.stable_id is not None]
         )
         persisted_items = await asyncio.to_thread(conversation_store.append, session_id, batch)
     except Exception:
