@@ -919,6 +919,38 @@ describe("MessageResponse code-block copy", () => {
     });
     expect(screen.getByRole("button", { name: "Download file" })).toBeInTheDocument();
   });
+
+  // The header shows these left to right, with download in Streamdown's rightmost slot.
+  it.each([
+    { shell: false, order: ["Toggle word wrap", "Copy Code", "Download file"] },
+    {
+      shell: true,
+      order: ["Toggle word wrap", "Run in a new shell", "Copy Code", "Download file"],
+    },
+  ])(
+    "tabs through the header controls in visual order (shell: $shell)",
+    async ({ shell, order }) => {
+      const markdown = "```bash\necho hello\n```";
+      const { container } = render(
+        shell ? (
+          <ShellCommandContext.Provider value={{ open: () => {}, disabled: false }}>
+            <MessageResponse allowShellCommands>{markdown}</MessageResponse>
+          </ShellCommandContext.Provider>
+        ) : (
+          <MessageResponse>{markdown}</MessageResponse>
+        ),
+      );
+      await screen.findByRole("button", { name: "Download file" }, { timeout: 10_000 });
+
+      // With no positive tabindex, Tab follows document order.
+      const block = within(container.querySelector<HTMLElement>(".chat-code-block")!);
+      const controls = block.getAllByRole("button");
+      expect(controls.every((control) => control.tabIndex <= 0)).toBe(true);
+      const positions = order.map((name) => controls.indexOf(block.getByRole("button", { name })));
+      expect(positions).toEqual([...positions].sort((a, b) => a - b));
+    },
+    15_000,
+  );
 });
 
 describe("MessageResponse vega-lite charts", () => {
