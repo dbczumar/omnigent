@@ -1,5 +1,5 @@
-// Share… for a created agent: who it's for and who owns it. Sharing gives people Editor
-// access and moves nothing; Promote is a separate action that never shares.
+// Share… for a created agent: who it's for, and whose access its work runs with. Sharing
+// gives people Editor access and moves nothing; Promote is a separate action that never shares.
 
 import { type FormEvent, useId, useMemo, useState } from "react";
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -36,7 +36,6 @@ export function AgentShareDialog({ agent, onClose }: { agent: OmniAgent; onClose
   const queryClient = useQueryClient();
   const fieldId = useId();
   const audienceId = useId();
-  const ownerId = useId();
   const [person, setPerson] = useState("");
   const [sharedWith, setSharedWith] = useState<string[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -174,31 +173,18 @@ export function AgentShareDialog({ agent, onClose }: { agent: OmniAgent; onClose
               <span className="text-sm text-muted-foreground">They get Editor access.</span>
             )}
           </div>
-          <div className="flex flex-col gap-1.5">
-            <span id={ownerId} className="text-sm font-medium">
-              Owner
+          {ownedByViewer ? (
+            // Informs without blocking, so it isn't announced as an alert.
+            <Alert role="note" data-testid="agent-share-acts-as-you">
+              <AlertDescription>
+                {ACTS_AS_YOU_WARNING} Its work runs with your access.
+              </AlertDescription>
+            </Alert>
+          ) : (
+            <span className="text-sm text-muted-foreground" data-testid="agent-share-owner">
+              {agent.owner ?? "Its owner"} owns it, and its work runs with their access.
             </span>
-            {ownedByViewer ? (
-              <>
-                {/* A team's service principal can own it once teams exist. */}
-                <RadioGroupSegmented aria-labelledby={ownerId} value="me">
-                  <RadioGroupSegment value="me" data-testid="agent-share-owner-me">
-                    You
-                  </RadioGroupSegment>
-                </RadioGroupSegmented>
-                {/* Informs without blocking, so it isn't announced as an alert. */}
-                <Alert role="note" data-testid="agent-share-acts-as-you">
-                  <AlertDescription>
-                    {ACTS_AS_YOU_WARNING} Its work runs with your access.
-                  </AlertDescription>
-                </Alert>
-              </>
-            ) : (
-              <span className="text-sm text-muted-foreground" data-testid="agent-share-owner">
-                {agent.owner ?? "Its owner"} owns it, and its work runs with their access.
-              </span>
-            )}
-          </div>
+          )}
           {error && (
             <p role="alert" data-testid="agent-share-error" className="text-sm text-destructive">
               {error}

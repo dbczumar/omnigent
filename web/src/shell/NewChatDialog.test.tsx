@@ -3294,7 +3294,6 @@ describe("NewChatLandingScreen cached picker preview", () => {
     renderLanding();
     pickPermissionOption("plan");
     fireEvent.pointerDown(screen.getByTestId("new-chat-landing-agent-select"), { button: 0 });
-    fireEvent.click(screen.getByTestId("new-chat-landing-custom-agents"));
     fireEvent.click(screen.getByTestId("new-chat-landing-create-agent"));
     await waitFor(() => expect(screen.getByTestId("create-agent-dialog")).toBeVisible());
     fireEvent.change(screen.getByTestId("create-agent-name"), { target: { value: "my-agent" } });
@@ -11852,15 +11851,41 @@ describe("NewChatLandingScreen custom-agent sandbox gating", () => {
         screen.getByTestId("new-chat-landing-host-chip").getAttribute("aria-label"),
       ).not.toContain("Sandbox"),
     );
-    // Open the create dialog through the custom-agents submenu.
+    // "Create custom agent" is a top-level row.
     fireEvent.pointerDown(screen.getByTestId("new-chat-landing-agent-select"), { button: 0 });
-    fireEvent.click(screen.getByTestId("new-chat-landing-custom-agents"));
     const createItem = screen.getByTestId("new-chat-landing-create-agent");
     fireEvent.click(createItem);
     await waitFor(() => expect(screen.getByTestId("create-agent-dialog")).toBeVisible());
     for (const field of ["name", "description", "harness", "model", "instructions", "add-mcp"]) {
       expect(screen.getByTestId(`create-agent-${field}`)).toBeVisible();
     }
+  });
+
+  it("shows 'Create custom agent' as a top-level row and no Other... when there are no custom agents", () => {
+    renderLanding();
+    fireEvent.pointerDown(screen.getByTestId("new-chat-landing-agent-select"), { button: 0 });
+    expect(screen.getByTestId("new-chat-landing-create-agent")).toBeVisible();
+    expect(screen.queryByTestId("new-chat-landing-custom-agents")).toBeNull();
+  });
+
+  it("keeps 'Create custom agent' top-level beside Other... when custom agents exist", async () => {
+    mockAgents([
+      ...DEFAULT_LANDING_AGENTS,
+      testAgent("ag_orion", "orion", { display_name: "Orion", builtin: false, mine: true }),
+    ]);
+    renderLanding();
+    fireEvent.pointerDown(screen.getByTestId("new-chat-landing-agent-select"), { button: 0 });
+    const menu = screen.getByRole("menu");
+    const other = await screen.findByTestId("new-chat-landing-custom-agents");
+    const create = screen.getByTestId("new-chat-landing-create-agent");
+    expect(other.closest('[role="menu"]')).toBe(menu);
+    expect(create.closest('[role="menu"]')).toBe(menu);
+    fireEvent.click(other);
+    const flyout = (await screen.findByTestId("new-chat-landing-agent-ag_orion")).closest(
+      '[role="menu"]',
+    );
+    expect(flyout).not.toBe(menu);
+    expect(within(flyout as HTMLElement).queryByTestId("new-chat-landing-create-agent")).toBeNull();
   });
 
   it("lists your own agent on a native harness under Other..., not among the harnesses", async () => {
@@ -11886,7 +11911,6 @@ describe("NewChatLandingScreen custom-agent sandbox gating", () => {
     const agentPicker = screen.getByTestId("new-chat-landing-agent-select");
     expect(agentPicker).toHaveAccessibleName(/Claude Code/);
     fireEvent.pointerDown(agentPicker, { button: 0 });
-    fireEvent.click(screen.getByTestId("new-chat-landing-custom-agents"));
     fireEvent.click(screen.getByTestId("new-chat-landing-create-agent"));
 
     const dialog = await screen.findByTestId("create-agent-dialog");
@@ -11904,7 +11928,6 @@ describe("NewChatLandingScreen custom-agent sandbox gating", () => {
   it("hides Import bundle on a server without agent install", async () => {
     renderLanding();
     fireEvent.pointerDown(screen.getByTestId("new-chat-landing-agent-select"), { button: 0 });
-    fireEvent.click(screen.getByTestId("new-chat-landing-custom-agents"));
     fireEvent.click(screen.getByTestId("new-chat-landing-create-agent"));
     await screen.findByTestId("create-agent-dialog");
     expect(screen.queryByTestId("create-agent-import")).toBeNull();
@@ -11928,7 +11951,6 @@ describe("NewChatLandingScreen custom-agent sandbox gating", () => {
 
     const agentPicker = screen.getByTestId("new-chat-landing-agent-select");
     fireEvent.pointerDown(agentPicker, { button: 0 });
-    fireEvent.click(screen.getByTestId("new-chat-landing-custom-agents"));
     fireEvent.click(screen.getByTestId("new-chat-landing-create-agent"));
     await screen.findByTestId("create-agent-dialog");
     fireEvent.change(screen.getByTestId("create-agent-import-input"), {
@@ -11951,7 +11973,6 @@ describe("NewChatLandingScreen custom-agent sandbox gating", () => {
     renderLanding({ agent_install: true });
 
     fireEvent.pointerDown(screen.getByTestId("new-chat-landing-agent-select"), { button: 0 });
-    fireEvent.click(screen.getByTestId("new-chat-landing-custom-agents"));
     fireEvent.click(screen.getByTestId("new-chat-landing-create-agent"));
     await screen.findByTestId("create-agent-dialog");
     fireEvent.change(screen.getByTestId("create-agent-import-input"), {
@@ -11980,7 +12001,6 @@ describe("NewChatLandingScreen custom-agent sandbox gating", () => {
       ).not.toContain("Sandbox"),
     );
     fireEvent.pointerDown(screen.getByTestId("new-chat-landing-agent-select"), { button: 0 });
-    fireEvent.click(screen.getByTestId("new-chat-landing-custom-agents"));
     fireEvent.click(screen.getByTestId("new-chat-landing-create-agent"));
     await waitFor(() => expect(screen.getByTestId("create-agent-dialog")).toBeTruthy());
     fireEvent.change(screen.getByTestId("create-agent-name"), { target: { value: "my-agent" } });
@@ -12292,6 +12312,13 @@ describe("NewChatLandingScreen agent picker (mobile drill-in)", () => {
   function openPicker(): void {
     fireEvent.pointerDown(screen.getByTestId("new-chat-landing-agent-select"), { button: 0 });
   }
+
+  it("shows 'Create custom agent' on the main page and no Other... with no custom agents", () => {
+    renderLanding();
+    openPicker();
+    expect(screen.getByTestId("new-chat-landing-create-agent")).toBeVisible();
+    expect(screen.queryByTestId("new-chat-landing-custom-agents")).toBeNull();
+  });
 
   it("keeps the phone composer docked with glass and safe-area padding", async () => {
     renderLanding(FACTORY_IDEAS_INFO);

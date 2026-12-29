@@ -361,8 +361,9 @@ describe("a curated New Chat picker", () => {
     await openPicker();
 
     expect(screen.getByText("Harnesses")).toBeVisible();
-    // Creating stays reachable, in the submenu that groups custom agents.
-    expect(screen.getByTestId("new-chat-landing-custom-agents")).toBeVisible();
+    // Creating is a top-level row; with no custom agents there is no Other... group.
+    expect(screen.getByTestId("new-chat-landing-create-agent")).toBeVisible();
+    expect(screen.queryByTestId("new-chat-landing-custom-agents")).toBeNull();
   });
 
   describe("with unconfigured harnesses hidden", () => {
