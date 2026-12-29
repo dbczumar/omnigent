@@ -651,17 +651,26 @@ it("preserves ordinary code fences in reasoning", () => {
 });
 
 describe("MessageResponse table frame", () => {
-  it("draws one frame around a table on the phone layout, and keeps the card on desktop", async () => {
-    render(
-      <MessageResponse>{"| Time | Plan |\n| --- | --- |\n| 9:00 | Kickoff |"}</MessageResponse>,
-    );
+  const markdown = "| Time | Plan |\n| --- | --- |\n| 9:00 | Kickoff |";
+  it.each([
+    { name: "a reply", content: <MessageResponse>{markdown}</MessageResponse> },
+    {
+      name: "reasoning",
+      content: (
+        <Reasoning isStreaming>
+          <ReasoningContent>{markdown}</ReasoningContent>
+        </Reasoning>
+      ),
+    },
+  ])("draws one frame around a table in $name on the phone layout only", async ({ content }) => {
+    render(content);
     const frame = (await screen.findByRole("table")).parentElement!;
     const card = frame.parentElement!;
     expect(card).toHaveAttribute("data-streamdown", "table-wrapper");
     // The actions stay, above the table.
     expect(within(card).getByTitle("View fullscreen")).toBeInTheDocument();
 
-    const css = await compiledUtilityCss([...card.classList, ...frame.classList]);
+    const css = await compiledTableCss([...card.classList, ...frame.classList]);
     const box = (element: Element, layout: "phone" | "desktop") => {
       const style = matchedStyle(css, element, layout);
       return {
@@ -740,16 +749,20 @@ function compiledCodeBlockCss(): Promise<Root> {
   return compiledCss((node) => node.type === "rule" && node.selector.startsWith(".chat-code-"));
 }
 
-/** The rules Tailwind makes for these utility classes, with the app's phone variant. */
-function compiledUtilityCss(classes: string[]): Promise<Root> {
+/** These utility classes, then index.css's table card rule: unlayered in the app, so it wins there too. */
+function compiledTableCss(classes: string[]): Promise<Root> {
   const theme =
     "@theme { --spacing: 4px; --radius-lg: 8px; --radius-md: 6px; --color-border: gray; --color-sidebar: silver; --color-background: white; }";
-  return compiledCss(() => false, `${theme}\n@tailwind utilities;`, classes);
+  return compiledCss(
+    (node) => node.type === "rule" && node.selector === '[data-streamdown="table-wrapper"]',
+    `${theme}\n@tailwind utilities;`,
+    classes,
+  );
 }
 
 async function compiledCss(
   pick: (node: ChildNode) => boolean,
-  extra = "",
+  before = "",
   classes: string[] = [],
 ): Promise<Root> {
   const picked = parse(readFileSync("src/index.css", "utf8")).nodes.filter(
@@ -757,7 +770,7 @@ async function compiledCss(
       (node.type === "atrule" && node.name === "custom-variant" && /^max-md\b/.test(node.params)) ||
       pick(node),
   );
-  const { build } = await compile([...picked.map(String), extra].join("\n"));
+  const { build } = await compile([before, ...picked.map(String)].join("\n"));
   // Flattens the nesting, so each selector can be matched on its own.
   const flat = transform({
     filename: "index.css",

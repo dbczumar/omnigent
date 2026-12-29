@@ -564,8 +564,7 @@ function ChatTable({ children, className, node: _node, ...props }: ChatTableProp
 
   return (
     <div
-      // The phone layout drops this card, so the table's own border is its only frame.
-      className="my-4 flex flex-col gap-2 rounded-lg border border-border bg-sidebar p-2 max-md:gap-1 max-md:rounded-none max-md:border-0 max-md:bg-transparent max-md:p-0"
+      className="my-4 flex flex-col gap-2 rounded-lg border border-border bg-sidebar p-2"
       data-streamdown="table-wrapper"
     >
       {showControls && (
