@@ -2152,24 +2152,25 @@ function AssistantBubble({
             onContinue={recoveryDisabled ? undefined : () => continueTurn()}
           />
         )}
-        {conversationOnly && isLastAssistant && !bubble.continued && !stoppedEarly && (
-          <TurnQuietNotice
-            items={mainItems}
-            lifecycle={bubble.lifecycle}
-            endedAt={scopedConversationId ? null : rootTurnEndedAt}
-            // A turn parked on the person's answer isn't stuck, so it gets no quiet line.
-            live={
-              !hasPendingElicitation &&
-              isTurnPossiblyLive({
+        {/* A turn parked on the person's answer is neither stuck nor over, so it gets no line. */}
+        {conversationOnly &&
+          isLastAssistant &&
+          !bubble.continued &&
+          !stoppedEarly &&
+          !hasPendingElicitation && (
+            <TurnQuietNotice
+              items={mainItems}
+              lifecycle={bubble.lifecycle}
+              endedAt={scopedConversationId ? null : rootTurnEndedAt}
+              live={isTurnPossiblyLive({
                 sessionStatus,
                 turnLifecycle: bubble.lifecycle,
                 isLastAssistant,
                 hasPendingElicitation,
                 showsWorking,
-              })
-            }
-          />
-        )}
+              })}
+            />
+          )}
         {bubble.lifecycle === "cancelled" && (
           <p
             className="mt-1 flex items-center gap-1 text-sm text-muted-foreground"
