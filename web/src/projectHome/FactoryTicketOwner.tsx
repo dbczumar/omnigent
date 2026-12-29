@@ -16,7 +16,7 @@ import {
   type Ticket,
   type TicketOwnerChange,
 } from "@/lib/factoryApi";
-import { FactoryAvatar } from "./FactoryAvatar";
+import { FactoryAvatar, PHONE_AVATAR_CLASS } from "./FactoryAvatar";
 import { personName } from "./factoryTicketLabels";
 
 function ownerDisplay(user: string, viewerId: string | null): string {
@@ -70,7 +70,9 @@ export function FactoryTicketOwner({
         {!canManage || !supported ? (
           supported ? (
             <span className="inline-flex min-w-0 items-center gap-1" title={owner || undefined}>
-              {owner && <FactoryAvatar name={ownerName} colorKey={owner} />}
+              {owner && (
+                <FactoryAvatar name={ownerName} colorKey={owner} className={PHONE_AVATAR_CLASS} />
+              )}
               <span className="truncate">{ownerLabel}</span>
             </span>
           ) : (
@@ -97,7 +99,11 @@ export function FactoryTicketOwner({
                 title={owner || undefined}
                 className="max-w-full"
               >
-                <FactoryAvatar name={ownerName} colorKey={owner || undefined} />
+                <FactoryAvatar
+                  name={ownerName}
+                  colorKey={owner || undefined}
+                  className={PHONE_AVATAR_CLASS}
+                />
                 <span className="truncate">{ownerLabel}</span>
               </Button>
             </PopoverTrigger>
