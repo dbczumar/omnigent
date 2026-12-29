@@ -419,6 +419,9 @@ def trigger_template_error(config: dict[str, Any]) -> str | None:
     problem = trigger_config_error(config, TRIGGER_TEMPLATE_INSTRUCTIONS_MAX_CHARS)
     if problem is not None:
         return problem
+    problem = _placeholder_scope_error(config)
+    if problem is not None:
+        return problem
     event = _event(config["source"], config["event"])
     hidden = event.get("hidden_fields", ())
     for index, condition in enumerate(config["conditions"]):
@@ -429,6 +432,59 @@ def trigger_template_error(config: dict[str, Any]) -> str | None:
                 + ("; name whose items to watch in target" if event.get("target") else "")
             )
     return None
+
+
+# Scope an agent writes to mean "everything", which a watch matches as a name and so
+# never fires: a wildcard anywhere (including a GitHub "org/*"), and "all <label>s".
+_WILDCARD_SCOPE = re.compile(r"[*%]|.*/\*")
+_EVERYTHING_WORDS = r"(?:all|any|every|everything)"
+
+
+def _placeholder_scope_error(config: dict[str, Any]) -> str | None:
+    """Refuse a scope entry like "*" or "all services", which no real name matches.
+
+    A bare word such as "all" is refused only for PagerDuty, whose service names are free
+    text: elsewhere it can be a real Jira key, channel or team, and "contains" matches it
+    as part of a name. The server can't list the service's names, so the refusal tells the
+    agent to.
+    """
+    source = config["source"]
+    template = TRIGGER_TEMPLATES[source]
+    event = _event(source, config["event"])
+    prefix = _scope_prefix(event)
+    label = "person" if prefix == "@" else event.get("scope_label", template["scope_label"])
+    plural = "people" if label == "person" else f"{label}s"
+    words_refused = config.get("scopeOperator") != "contains"
+    bare_word = "?" if source == "pagerduty" else ""
+    everything = re.compile(
+        rf"{_EVERYTHING_WORDS}(?:\s+(?:{re.escape(label)}|{re.escape(plural)})){bare_word}",
+        re.IGNORECASE,
+    )
+
+    def placeholder(entry: str) -> bool:
+        name = entry.strip("\"'").removeprefix(prefix)
+        return bool(_WILDCARD_SCOPE.fullmatch(name)) or (
+            words_refused and everything.fullmatch(name) is not None
+        )
+
+    refused = next(
+        (entry for entry in _scope_entries(prefix, config["scope"]) if placeholder(entry)), None
+    )
+    if refused is None:
+        return None
+    service = _SERVICE_NAMES[source]
+    contains = (
+        f'. To watch every {label} whose name contains a shared part such as "Omnigent", pass '
+        'that part with scope_operator "contains"'
+        if "contains" in _scope_operators(source)
+        else ""
+    )
+    return (
+        f"scope {refused!r} isn't a {label} name. A watch only sees the {plural} its scope "
+        f"names, so this one would never start a session. Use your {service} tools to list the "
+        f"{plural} and tell the user which ones match, then name them in scope, separated by "
+        f'commas, with scope_operator "in"{contains}.'
+    )
 
 
 def trigger_watch_text(config: dict[str, Any]) -> str:

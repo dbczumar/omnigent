@@ -15,6 +15,8 @@ from omnigent.server.scheduled.trigger_templates import (
     encode_trigger_prompt,
     trigger_config_error,
     trigger_fingerprint,
+    trigger_template_config,
+    trigger_template_error,
 )
 
 FIXTURE = Path(__file__).resolve().parents[2] / "fixtures" / "trigger_prompts.json"
@@ -254,3 +256,77 @@ def test_saved_worker_settings_are_checked() -> None:
     config["worker"] = copy.deepcopy(config["worker"])
     config["worker"]["placement"] = "elsewhere"
     assert trigger_config_error(config, INSTRUCTIONS_MAX) is not None
+
+
+def _scope_error(source: str, event: str, scope: str, operator: str | None = None) -> str | None:
+    template: dict[str, Any] = {
+        "source": source,
+        "event": event,
+        "scope": scope,
+        "instructions": "Investigate it.",
+    }
+    if operator is not None:
+        template["scope_operator"] = operator
+    return trigger_template_error(trigger_template_config(template))
+
+
+@pytest.mark.parametrize(
+    ("scope", "operator"),
+    [
+        ("all", "is"),
+        ("All services", "is"),
+        ('"every service"', "in"),
+        ("*", "contains"),
+        ("Checkout API, any", "in"),
+    ],
+)
+def test_an_agents_watch_of_every_service_is_refused_with_how_to_name_them(
+    scope: str, operator: str
+) -> None:
+    """A scope meaning "everything" matches no service by name, so the watch would never fire."""
+    problem = _scope_error("pagerduty", "triggered", scope, operator)
+    assert problem is not None
+    assert "isn't a service name" in problem
+    assert "Use your PagerDuty tools to list the services" in problem
+    assert 'scope_operator "contains"' in problem
+
+
+@pytest.mark.parametrize(
+    ("source", "event", "scope", "noun"),
+    [
+        ("jira", "created", "all projects", "project"),
+        ("slack", "posted", "#*", "channel"),
+        ("slack", "dm", "@all people", "person"),
+        ("slack", "group_dm", "*, @bob", "person"),
+        ("github", "pr", "myorg/*", "repo"),
+        ("google_calendar", "invited", "*", "calendar"),
+    ],
+)
+def test_every_source_refuses_a_wildcard_or_all_of_its_kind(
+    source: str, event: str, scope: str, noun: str
+) -> None:
+    problem = _scope_error(source, event, scope)
+    assert problem is not None
+    assert f"isn't a {noun} name" in problem
+    assert "contains" not in problem
+
+
+@pytest.mark.parametrize(
+    ("source", "event", "scope", "operator"),
+    [
+        ("pagerduty", "triggered", "Omnigent", "contains"),
+        # "contains" matches it inside a name, such as "Install API".
+        ("pagerduty", "triggered", "all", "contains"),
+        ("pagerduty", "triggered", "Allstar", "is"),
+        ("pagerduty", "triggered", "Checkout API, All Hands", "in"),
+        # Real names elsewhere: a Jira key, a channel, a team.
+        ("jira", "created", "ALL", None),
+        ("slack", "posted", "#all", None),
+        ("linear", "created", "Any", None),
+        ("github", "pr", "myorg/app", None),
+    ],
+)
+def test_a_real_name_that_reads_like_all_is_still_watched(
+    source: str, event: str, scope: str, operator: str | None
+) -> None:
+    assert _scope_error(source, event, scope, operator) is None
