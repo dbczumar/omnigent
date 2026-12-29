@@ -40,6 +40,7 @@ from omnigent.omni_agents.automations import agent_level
 from omnigent.omni_agents.deletion import AgentDeletion
 from omnigent.omni_agents.entries import entry_details
 from omnigent.omni_agents.person_time import remember_timezone
+from omnigent.omni_agents.slack_app_follows import new_follow
 from omnigent.planes.project_records import factory_enabled, validate_mandate
 from omnigent.server.auth import LEVEL_EDIT, LEVEL_READ, AuthProvider
 from omnigent.server.omni_agents import (
@@ -963,6 +964,18 @@ def create_omni_agents_router(
         user_id = await slack_apps.member_email(token, message.user, team_id)
         if user_id is None:
             return slack_app_events.NO_ACCOUNT
+        if not message.in_channel and message.thread_ts != message.ts:
+            # In a DM every message reaches the bot, so a reply under a task's
+            # question is an answer meant for the task, not a new task.
+            followed = [
+                follow
+                for follow in await asyncio.to_thread(slack_apps.follows, agent_id)
+                if follow.get("channel") == message.channel
+                and follow.get("thread_ts") == message.thread_ts
+                and follow.get("user_id") == user_id
+            ]
+            if followed:
+                return slack_app_events.answer_in_task_text(str(followed[-1].get("task_url")))
         allowed = await asyncio.to_thread(
             slack_tags.tag_access, factory, service, user_id, agent_id, owner_name
         )
@@ -983,6 +996,12 @@ def create_omni_agents_router(
             return slack_app_events.escape(str(filed.get("message") or ""))
         task = filed["task"]
         url = str(request.base_url).rstrip("/") + task["path"]
+        follow = new_follow(task["id"], user_id, message.channel, message.thread_ts, url)
+        try:
+            await asyncio.to_thread(slack_apps.add_follow, agent_id, follow)
+        except Exception:
+            # The task is filed; its thread just won't hear its questions and result.
+            _logger.exception("Couldn't follow agent %s's Slack-filed task", agent_id)
         return slack_app_events.filed_text(task["title"], url)
 
     return router
