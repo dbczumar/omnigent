@@ -2,7 +2,7 @@
 // access and moves nothing; Promote is a separate action that never shares.
 
 import { type FormEvent, useId, useMemo, useState } from "react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { UserSuggestionCombobox } from "@/components/PermissionsModal";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -20,6 +20,7 @@ import { ApiError } from "@/lib/apiError";
 import {
   factoryKeys,
   factorySharesKey,
+  listFactoryShares,
   shareFactoryProject,
   writeErrorMessage,
 } from "@/lib/factoryApi";
@@ -49,6 +50,17 @@ export function AgentShareDialog({ agent, onClose }: { agent: OmniAgent; onClose
     queryFn: () => readFactorySettings(agent.project_id),
     retry: retryTransientErrors,
   });
+  // The deployment's sharing policy may not allow Editor; the shares list says which levels it does.
+  const shares = useInfiniteQuery({
+    queryKey: factorySharesKey(agent.project_id),
+    queryFn: ({ pageParam }) => listFactoryShares(agent.project_id, pageParam),
+    initialPageParam: null as string | null,
+    getNextPageParam: (page) => page.next_cursor,
+    enabled: board.data?.enabled === true,
+    retry: false,
+  });
+  const grantable = shares.data?.pages[0]?.grantable_levels;
+  const editorNotAllowed = grantable !== undefined && !grantable.includes("editor");
   const notStarted =
     (board.isSuccess && board.data.enabled !== true) ||
     (board.error instanceof ApiError && board.error.status === 404);
@@ -136,7 +148,13 @@ export function AgentShareDialog({ agent, onClose }: { agent: OmniAgent; onClose
                 type="submit"
                 size="sm"
                 loading={share.isPending}
-                disabled={share.isPending || board.isPending || notStarted || person.trim() === ""}
+                disabled={
+                  share.isPending ||
+                  board.isPending ||
+                  notStarted ||
+                  editorNotAllowed ||
+                  person.trim() === ""
+                }
                 data-testid="agent-share-submit"
               >
                 Share
@@ -147,6 +165,10 @@ export function AgentShareDialog({ agent, onClose }: { agent: OmniAgent; onClose
                 {ownedByViewer
                   ? `Open a chat with ${agent.name} first. You can share it once it has started.`
                   : `Its owner needs to open a chat with ${agent.name} before it can be shared.`}
+              </span>
+            ) : editorNotAllowed ? (
+              <span className="text-sm text-muted-foreground" data-testid="agent-share-no-editor">
+                This app doesn't allow sharing at Editor, so this agent can't be shared here.
               </span>
             ) : (
               <span className="text-sm text-muted-foreground">They get Editor access.</span>

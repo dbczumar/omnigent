@@ -5,11 +5,16 @@ import { ApiError } from "@/lib/apiError";
 import type * as FactoryApi from "@/lib/factoryApi";
 import type { OmniAgent } from "@/lib/omniAgentsApi";
 
-const api = vi.hoisted(() => ({ shareFactoryProject: vi.fn(), readFactorySettings: vi.fn() }));
+const api = vi.hoisted(() => ({
+  shareFactoryProject: vi.fn(),
+  listFactoryShares: vi.fn(),
+  readFactorySettings: vi.fn(),
+}));
 
 vi.mock("@/lib/factoryApi", async (importOriginal) => ({
   ...(await importOriginal<typeof FactoryApi>()),
   shareFactoryProject: api.shareFactoryProject,
+  listFactoryShares: api.listFactoryShares,
 }));
 // The agent's board status, which the server reads from the project.
 vi.mock("@/projectHome/useFactoryProject", async (importOriginal) => ({
@@ -70,6 +75,12 @@ describe("AgentShareDialog", () => {
     api.shareFactoryProject.mockReset();
     api.readFactorySettings.mockReset();
     api.readFactorySettings.mockResolvedValue({ enabled: true });
+    api.listFactoryShares.mockReset();
+    api.listFactoryShares.mockResolvedValue({
+      data: [],
+      next_cursor: null,
+      grantable_levels: ["viewer", "editor", "manager"],
+    });
   });
   afterEach(cleanup);
 
@@ -182,6 +193,19 @@ describe("AgentShareDialog", () => {
     expect(await screen.findByTestId("agent-share-error")).toHaveTextContent(
       "This server can't share agents yet.",
     );
+  });
+
+  it("doesn't offer Share when the app's sharing policy leaves Editor out", async () => {
+    api.listFactoryShares.mockResolvedValue({
+      data: [],
+      next_cursor: null,
+      grantable_levels: ["viewer"],
+    });
+    renderDialog(agent());
+
+    expect(await screen.findByTestId("agent-share-no-editor")).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Person"), { target: { value: "sam@example.com" } });
+    expect(screen.getByTestId("agent-share-submit")).toBeDisabled();
   });
 
   it("closes from Done", () => {
