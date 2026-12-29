@@ -4539,9 +4539,18 @@ describe("Right workspace card visibility", () => {
     writeWorkspacePanelDefault("collapsed");
     bindSessionWithTasks();
     bindConversationForTest(null);
-    mockConversations([]);
     const task = { projectId: "p-agent", ticketId: "t-7", number: 7, title: "Ship the export" };
     focusNextAgentThread("p-agent", task);
+    const createdAt = Date.now() / 1000;
+    mockConversations([
+      {
+        id: "conv_new",
+        permission_level: 4,
+        project_id: "p-agent",
+        labels: { [OMNI_AGENT_THREAD_LABEL]: "p-agent" },
+        created_at: createdAt,
+      },
+    ]);
     useSessionMock.mockReturnValue({
       session: sessionSnapshot({
         id: "conv_new",
@@ -4558,7 +4567,39 @@ describe("Right workspace card visibility", () => {
     expect(getFocusedTask("conv_new")).toEqual(task);
     expect(renderHook(() => useTaskDetailShown("conv_new")).result.current).toBe(true);
     // Only once: the next thread with the agent opens unfocused.
-    expect(takeNextAgentThreadFocus("p-agent")).toBeNull();
+    expect(takeNextAgentThreadFocus("p-agent", createdAt * 1000)).toBeNull();
+  });
+
+  it("leaves a pending task focus for the new thread when an older one with the agent opens", async () => {
+    writeWorkspacePanelDefault("collapsed");
+    bindSessionWithTasks();
+    bindConversationForTest(null);
+    const task = { projectId: "p-agent", ticketId: "t-7", number: 7, title: "Ship the export" };
+    focusNextAgentThread("p-agent", task);
+    const lastWeek = Date.now() / 1000 - 7 * 24 * 3600;
+    mockConversations([
+      {
+        id: "conv_old",
+        permission_level: 4,
+        project_id: "p-agent",
+        labels: { [OMNI_AGENT_THREAD_LABEL]: "p-agent" },
+        created_at: lastWeek,
+      },
+    ]);
+    useSessionMock.mockReturnValue({
+      session: sessionSnapshot({
+        id: "conv_old",
+        projectId: "p-agent",
+        labels: { [OMNI_AGENT_THREAD_LABEL]: "p-agent" },
+      }),
+      isLoading: false,
+      error: null,
+    });
+    renderShell("/c/conv_old", serverInfo({ session_journal: false }));
+
+    await waitFor(() => expect(workspaceRail()).toBeInTheDocument());
+    expect(getFocusedTask("conv_old")).toBeNull();
+    expect(takeNextAgentThreadFocus("p-agent", Date.now())).toEqual(task);
   });
 
   it.each([

@@ -33,9 +33,11 @@ describe("openGlobalTask", () => {
     const navigate = vi.fn();
     await openGlobalTask(TASK, navigate);
     expect(navigate).toHaveBeenCalledWith("/?project=Agent%20board&agent=agent-1");
-    expect(takeNextAgentThreadFocus("agent-1")).toEqual(FOCUSED);
+    // A thread from before the click isn't the new one, so the focus stays for that one.
+    expect(takeNextAgentThreadFocus("agent-1", Date.now() - 3600 * 1000)).toBeNull();
+    expect(takeNextAgentThreadFocus("agent-1", Date.now())).toEqual(FOCUSED);
     // It's taken once, so a later thread with the agent opens unfocused.
-    expect(takeNextAgentThreadFocus("agent-1")).toBeNull();
+    expect(takeNextAgentThreadFocus("agent-1", Date.now())).toBeNull();
   });
 
   it("focuses the existing thread directly", async () => {
@@ -44,6 +46,6 @@ describe("openGlobalTask", () => {
     await openGlobalTask(TASK, navigate);
     expect(navigate).toHaveBeenCalledWith("/c/conv_1");
     expect(getFocusedTask("conv_1")).toEqual(FOCUSED);
-    expect(takeNextAgentThreadFocus("agent-1")).toBeNull();
+    expect(takeNextAgentThreadFocus("agent-1", Date.now())).toBeNull();
   });
 });

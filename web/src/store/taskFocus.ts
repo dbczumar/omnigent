@@ -16,6 +16,7 @@ const listeners = new Set<() => void>();
 // click on the agent's task starts a new chat when there's none yet. In memory, and only
 // briefly, so a chat started much later, or after a reload, opens unfocused.
 const PENDING_AGENT_FOCUS_MS = 10 * 60 * 1000;
+const CLOCK_SKEW_ALLOWANCE_MS = 60 * 1000;
 const pendingAgentFocus = new Map<string, { task: FocusedTaskRef; at: number }>();
 
 function storage(): Storage | null {
@@ -155,10 +156,22 @@ export function focusNextAgentThread(agentId: string, task: FocusedTaskRef): voi
   pendingAgentFocus.set(agentId, { task: { ...task }, at: Date.now() });
 }
 
-/** The task a new thread with *agentId* should open focused on, at most once. */
-export function takeNextAgentThreadFocus(agentId: string): FocusedTaskRef | null {
+/**
+ * The task a new thread with *agentId* should open focused on, at most once. A thread created
+ * before the click isn't the one it started, so it leaves the focus for that one. The
+ * allowance covers the server's clock running behind this one.
+ */
+export function takeNextAgentThreadFocus(
+  agentId: string,
+  threadCreatedAtMs: number,
+): FocusedTaskRef | null {
   const pending = pendingAgentFocus.get(agentId);
+  if (!pending) return null;
+  if (Date.now() - pending.at > PENDING_AGENT_FOCUS_MS) {
+    pendingAgentFocus.delete(agentId);
+    return null;
+  }
+  if (threadCreatedAtMs < pending.at - CLOCK_SKEW_ALLOWANCE_MS) return null;
   pendingAgentFocus.delete(agentId);
-  if (!pending || Date.now() - pending.at > PENDING_AGENT_FOCUS_MS) return null;
   return pending.task;
 }

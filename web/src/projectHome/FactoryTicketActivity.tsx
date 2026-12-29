@@ -100,7 +100,9 @@ function useEntryActor(
   const harness = useCachedFactoryHarness(!event.system && !role ? event.session_id : null);
   if (event.system) {
     // A move the board made itself, such as a task closing when its milestones finish.
-    const moved = event.kind === "updated" && typeof event.payload.stage === "object";
+    const moved =
+      event.kind === "updated" &&
+      typeof (event.payload.stage as { name?: unknown } | null)?.name === "string";
     return { name: moved ? "Automatically" : "System", avatar: neutralAvatar };
   }
   if (event.session_id) {

@@ -1185,14 +1185,15 @@ function AppShellImpl() {
     setRightPanelOpenImmediately(true);
   }, [conversationId, agentBoardId, setRightPanelOpenImmediately]);
   // A Tasks page click on the agent's task, made before this thread existed, focuses it here.
+  const threadCreatedAt = activeConv?.created_at;
   useEffect(() => {
-    if (!serverConversationId || !agentThreadLabel) return;
-    const task = takeNextAgentThreadFocus(agentThreadLabel);
+    if (!serverConversationId || !agentThreadLabel || threadCreatedAt == null) return;
+    const task = takeNextAgentThreadFocus(agentThreadLabel, threadCreatedAt * 1000);
     if (!task) return;
     focusTask(serverConversationId, task);
     showTaskDetail(serverConversationId);
     openTasksTab(serverConversationId);
-  }, [serverConversationId, agentThreadLabel]);
+  }, [serverConversationId, agentThreadLabel, threadCreatedAt]);
   const structurallyReadOnly = readOnlyReasonForSessionLabels(activeSession, activeConv) !== null;
   // Structurally read-only sessions show their panes read-only, whatever the viewer's level.
   const contentPermissionLevel = structurallyReadOnly ? LEVEL_READ : permissionLevel;
