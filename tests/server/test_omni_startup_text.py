@@ -2,7 +2,8 @@
 
 Runs in the real server app with the instruction providers registered as startup
 registers them, and fills every part to its usual largest: a mandate at its target,
-a full working-state checkpoint and a page of shared memory entries.
+a full working-state checkpoint, a page of shared memory entries, a few skills and a
+person's preferences.
 """
 
 from __future__ import annotations
@@ -15,6 +16,8 @@ from omnigent.factory.beta.memory import WORKING_STATE_GUIDANCE_BYTES, ProjectMe
 from omnigent.factory.beta.store import SqlAlchemyBetaFactoryStore
 from omnigent.factory.identity_store import LEAD_IDENTITY_UUID, api_identity_id
 from omnigent.omni_agents.mandate_edits import MANDATE_TARGET_BYTES
+from omnigent.omni_agents.preferences import set_preference_source
+from omnigent.omni_agents.skills import SkillChange, write_skill
 from omnigent.omni_agents.startup_text import STARTUP_TEXT_BUDGET_TOKENS, startup_text_size
 from omnigent.runner.identity import ORCHESTRATION_SOURCE_HEADER
 from omnigent.server.session_instructions import current_session_instructions
@@ -30,6 +33,11 @@ from tests.server.routes.test_factory_identity_sessions import (
 from tests.server.test_omni_agent_sessions import _agent_project, _register
 
 pytestmark = pytest.mark.asyncio
+
+
+SKILL_COUNT = 5
+#: A person's preferences at a generous size; the store that keeps them comes later.
+_PREFERENCES = "\n".join(f"- Preference {n}: short summaries, links last." for n in range(30))
 
 
 def _mandate_at_target() -> str:
@@ -70,6 +78,17 @@ async def test_front_lead_and_lead_startup_text_is_measured(
             clock.now += 1
             memory.write(f"/project/decisions/2026-12-{number:02d}", f"Decision {number}.")
 
+        for number in range(SKILL_COUNT):
+            change = SkillChange.parse(
+                {
+                    "name": f"skill-{number}",
+                    "description": "Procedure step. " * 12,
+                    "instructions": "1. Do it.",
+                }
+            )
+            write_skill(factory, project_id, change, by=ALICE)
+        unregister.append(set_preference_source(lambda *_: _PREFERENCES))
+
         conversations = SqlAlchemyConversationStore(db_uri)
         front_id = _agent_in(db_uri, project_id)[ORCHESTRATION_SOURCE_HEADER]
         front = conversations.get_conversation(front_id)
@@ -91,19 +110,25 @@ async def test_front_lead_and_lead_startup_text_is_measured(
             print(f"\n{name} startup text\n{size.summary()}")
 
         front_size, lead_size = reports["front lead"], reports["Lead"]
+        # The order in which the layers win when they conflict: the agent's rules, then
+        # its skills, then the person's own preferences, which only their chat gets.
         assert list(front_size.parts) == [
             "omni_guidance",
             "factory_notice",
             "mandate",
             "board_guidance",
+            "skills",
+            "preferences",
         ]
         assert list(lead_size.parts) == [
+            "omni_guidance",
             "factory_notice",
             "mandate",
             "role_instructions",
             "working_state",
             "memory_index",
             "board_guidance",
+            "skills",
         ]
         mandate_bytes = front_size.parts["mandate"][0]
         assert MANDATE_TARGET_BYTES < mandate_bytes < MANDATE_TARGET_BYTES + 1_000

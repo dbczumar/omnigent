@@ -46,7 +46,9 @@ from sqlalchemy.orm import Session, defer, undefer
 from sqlalchemy.orm.attributes import set_committed_value
 
 from omnigent.db.db_models import (
+    PROJECT_TICKET_CHILDREN_MAX,
     PROJECT_TICKET_EVENT_PAYLOAD_MAX_STORED_BYTES,
+    PROJECT_TICKET_REF_BYTES,
     SqlProject,
     SqlProjectIdentity,
     SqlProjectTicket,
@@ -84,6 +86,7 @@ from omnigent.db.utils import (
     run_write_transaction,
 )
 from omnigent.entities import Project
+from omnigent.factory.priority import priority_rank
 from omnigent.factory.session_ids import UUID_SESSION_IDS, SessionIdCodec, public_session_id
 from omnigent.factory.stages import STAGES_MAX
 from omnigent.factory.ticket_kinds import is_kind_id, project_kinds
@@ -173,6 +176,10 @@ TICKET_EVENT_CAP = 2000
 STAGE_MOVE_RESERVE = 100
 #: Most related ticket ids one ticket records.
 RELATED_IDS_MAX = 32
+#: Most child tickets one parent orders.
+CHILDREN_MAX = PROJECT_TICKET_CHILDREN_MAX
+#: Most parents a child-placement check walks up, so a cycle is refused.
+FAMILY_DEPTH_MAX = 16
 
 #: Most tickets one bulk read takes: every ticket a full page relates to.
 TICKET_READ_MAX = TICKET_PAGE_MAX * RELATED_IDS_MAX
@@ -363,6 +370,41 @@ class Ticket:
     updated_at: int
     owner_id: str | None = None
     number: int | None = None
+    #: The stored level; see :mod:`omnigent.factory.priority`.
+    priority: int = 0
+
+
+@dataclass(frozen=True, order=True)
+class TicketRef:
+    """A ticket on any project: a parent or child link."""
+
+    project_id: str
+    ticket_id: str
+
+    def view(self) -> dict[str, str]:
+        return {"project_id": self.project_id, "ticket_id": self.ticket_id}
+
+
+@dataclass(frozen=True)
+class TicketFamily:
+    """A ticket's parent, if any, and its children in the parent's chosen order."""
+
+    parent: TicketRef | None
+    children: list[TicketRef]
+
+
+@dataclass(frozen=True)
+class FamilyWrite:
+    """What one child placement or removal wrote: both tickets and their events.
+
+    *child* is ``None`` when a removed child no longer exists.
+    """
+
+    family: TicketFamily
+    parent: Ticket
+    parent_events: list[TicketEvent]
+    child: Ticket | None
+    child_events: list[TicketEvent]
 
 
 @dataclass(frozen=True)
@@ -541,6 +583,7 @@ class TicketChange:
     stage_id: str | None = None
     labels: list[dict[str, str]] | None = None
     related_ids: Sequence[str] | None = None
+    priority: int | None = None
     latest_update: str | None = None
     payload: dict[str, Any] = field(default_factory=dict)
     comment: dict[str, Any] | None = None
@@ -667,6 +710,28 @@ def _pack_related(related_ids: Sequence[str]) -> bytes | None:
     return b"".join(bytes.fromhex(value) for value in ids) or None
 
 
+def _pack_refs(refs: Sequence[TicketRef]) -> bytes | None:
+    return (
+        b"".join(bytes.fromhex(ref.project_id) + bytes.fromhex(ref.ticket_id) for ref in refs)
+        or None
+    )
+
+
+def _unpack_refs(stored: bytes | None) -> list[TicketRef]:
+    if not stored:
+        return []
+    size = PROJECT_TICKET_REF_BYTES
+    return [
+        TicketRef(stored[index : index + 16].hex(), stored[index + 16 : index + size].hex())
+        for index in range(0, len(stored), size)
+    ]
+
+
+def _unpack_ref(stored: bytes | None) -> TicketRef | None:
+    refs = _unpack_refs(stored)
+    return refs[0] if refs else None
+
+
 def _unpack_related(stored: bytes | None) -> list[str]:
     if not stored:
         return []
@@ -684,7 +749,9 @@ def _labels(labels: Iterable[dict[str, str]]) -> list[dict[str, str]]:
 
 
 def _ticket(row: SqlProjectTicket) -> Ticket:
-    number = None if "number" in inspect(row).unloaded else row.number
+    unloaded = inspect(row).unloaded
+    number = None if "number" in unloaded else row.number
+    priority = 0 if "priority" in unloaded else row.priority
     return Ticket(
         project_id=row.project_id,
         id=row.id,
@@ -701,12 +768,13 @@ def _ticket(row: SqlProjectTicket) -> Ticket:
         created_at=row.created_at,
         updated_at=row.updated_at,
         number=number,
+        priority=priority or 0,
     )
 
 
 def _ticket_select(*, include_number: bool) -> Any:
-    """Select tickets with their rollout-safe optional number explicitly loaded."""
-    statement = select(SqlProjectTicket)
+    """Select tickets with their priority and rollout-safe optional number loaded."""
+    statement = select(SqlProjectTicket).options(undefer(SqlProjectTicket.priority))
     return statement.options(undefer(SqlProjectTicket.number)) if include_number else statement
 
 
@@ -726,6 +794,69 @@ def _ticket_row(
         statement = statement.with_for_update()
     rows = select_envelope_rows(session, statement, SqlProjectTicket)
     return rows[0] if rows else None
+
+
+def _family_row(
+    session: Session, ref: TicketRef, *, include_number: bool, lock: bool
+) -> SqlProjectTicket | None:
+    """A ticket's row with its parent and child links loaded, optionally locked."""
+    statement = (
+        _ticket_select(include_number=include_number)
+        .options(undefer(SqlProjectTicket.child_refs), undefer(SqlProjectTicket.parent_ref))
+        .where(
+            SqlProjectTicket.workspace_id == current_workspace_id(),
+            SqlProjectTicket.project_id == ref.project_id,
+            SqlProjectTicket.id == ref.ticket_id,
+        )
+    )
+    if lock:
+        statement = statement.with_for_update()
+    rows = select_envelope_rows(session, statement, SqlProjectTicket)
+    return rows[0] if rows else None
+
+
+def _link_column(session: Session, ref: TicketRef, column: Any, *, lock: bool) -> Any:
+    """One link column of *ref*'s row, read without decoding the ticket's content."""
+    statement = select(column).where(
+        SqlProjectTicket.workspace_id == current_workspace_id(),
+        SqlProjectTicket.project_id == ref.project_id,
+        SqlProjectTicket.id == ref.ticket_id,
+    )
+    if lock:
+        statement = statement.with_for_update()
+    return session.execute(statement).scalar_one_or_none()
+
+
+def _parent_of(session: Session, ref: TicketRef) -> TicketRef | None:
+    """*ref*'s parent link, locked so a concurrent placement can't close a cycle past it."""
+    return _unpack_ref(_link_column(session, ref, SqlProjectTicket.parent_ref, lock=True))
+
+
+def _claims_child(session: Session, parent: TicketRef, child: TicketRef) -> bool:
+    """Whether *parent* still exists and lists *child*; a back-link without that is stale."""
+    stored = _link_column(session, parent, SqlProjectTicket.child_refs, lock=False)
+    return child in _unpack_refs(stored)
+
+
+def _note_link(
+    session: Session,
+    row: SqlProjectTicket,
+    payload: dict[str, Any],
+    actor: EventActor,
+    *,
+    session_ids: SessionIdCodec,
+) -> list[SqlProjectTicketEvent]:
+    """Record a link change on *row* if its activity has room.
+
+    A full activity log mustn't strand a link, so the link still changes without it.
+    """
+    if not _has_room(row, stage_move=False):
+        return []
+    return [_append(session, row, "updated", payload, actor, session_ids=session_ids)]
+
+
+def _family(row: SqlProjectTicket) -> TicketFamily:
+    return TicketFamily(_unpack_ref(row.parent_ref), _unpack_refs(row.child_refs))
 
 
 def _lock_ticket_counter(session: Session, project_id: str) -> SqlProjectTicketCounter:
@@ -997,6 +1128,7 @@ class SqlAlchemyProjectTicketStore:
         | None = None,
         payload: dict[str, Any] | None = None,
         events: Sequence[tuple[str, dict[str, Any]]] = (),
+        priority: int = 0,
     ) -> tuple[Ticket, list[TicketEvent]]:
         """Create a ticket with its ``created`` event at position 0, in one transaction.
 
@@ -1061,6 +1193,7 @@ class SqlAlchemyProjectTicketStore:
                 next_event_position=1,
                 created_at=now,
                 updated_at=now,
+                priority=priority,
             )
             _keep_filter_columns(session, row)
             if numbers_ready:
@@ -1426,6 +1559,7 @@ class SqlAlchemyProjectTicketStore:
         stage_ids: Sequence[str] = (),
         after: str | None = None,
         limit: int = 50,
+        by_priority: bool = False,
     ) -> Page[Ticket]:
         """A bounded ticket page, optionally in one stage and with an indexed value (see
         :meth:`_list_tickets`), without the role names a user-facing view needs."""
@@ -1437,6 +1571,7 @@ class SqlAlchemyProjectTicketStore:
             stage_ids=stage_ids,
             after=after,
             limit=limit,
+            by_priority=by_priority,
         )[0]
 
     def scan_project_keys(self, after: tuple[int, str] | None) -> list[tuple[int, str]]:
@@ -1681,6 +1816,7 @@ class SqlAlchemyProjectTicketStore:
         stage_ids: Sequence[str] = (),
         after: str | None = None,
         limit: int = 50,
+        by_priority: bool = False,
     ) -> tuple[Page[Ticket], dict[str, str | EnvelopeDecodeError]]:
         """Open a board page and role names through one cipher batch."""
         return self._list_tickets(
@@ -1692,6 +1828,7 @@ class SqlAlchemyProjectTicketStore:
             after=after,
             limit=limit,
             include_roles=True,
+            by_priority=by_priority,
         )
 
     def _list_tickets(
@@ -1705,8 +1842,13 @@ class SqlAlchemyProjectTicketStore:
         after: str | None = None,
         limit: int = 50,
         include_roles: bool = False,
+        by_priority: bool = False,
     ) -> tuple[Page[Ticket], dict[str, str | EnvelopeDecodeError]]:
         """A project's tickets newest first, optionally in one stage and one indexed lane.
+
+        With *by_priority*, one stage's tickets in work order instead: Urgent to Low, then
+        those without a priority, each level newest first, one range of
+        ``ix_project_tickets_stage_priority`` per level. It takes a *stage_id* and no lane.
 
         Unfiltered, served by ``ix_project_tickets_stage`` or ``ix_project_tickets_created``.
         With *owner* or *kind* (see :func:`ticket_filter`), each stage is one range of
@@ -1721,6 +1863,12 @@ class SqlAlchemyProjectTicketStore:
         project_id = _require_id(project_id, "project")
         limit = _page_limit(limit, TICKET_PAGE_MAX)
         lane = ticket_filter(owner=owner, kind=kind)
+        if by_priority:
+            if stage_id is None or lane is not None:
+                raise TicketStoreError("a priority listing reads one stage without a filter")
+            return self._list_by_priority(
+                project_id, stage_id, after, limit, include_roles=include_roles
+            )
         cursor = None
         if after is not None:
             created_at, last_id = _split_cursor(after, 2)
@@ -1771,6 +1919,77 @@ class SqlAlchemyProjectTicketStore:
         tickets = [_ticket(row) for row in rows[:limit]]
         next_cursor = ticket_cursor(tickets[-1]) if len(rows) > limit and tickets else None
         return Page(tickets, next_cursor), names
+
+    def _list_by_priority(
+        self,
+        project_id: str,
+        stage_id: str,
+        after: str | None,
+        limit: int,
+        *,
+        include_roles: bool,
+    ) -> tuple[Page[Ticket], dict[str, str | EnvelopeDecodeError]]:
+        # The order work is taken in: Urgent (1) to Low (4), then no priority (0), each
+        # newest first. Each level is one backward range of the stage-priority index, so a
+        # page reads at most limit + 1 keys from each and the chosen rows by primary key.
+        none_rank = priority_rank(0)
+        start_rank, resume = 1, None
+        if after is not None:
+            level, created_at, last_id = _split_cursor(after, 3)
+            start_rank = _cursor_int(level, bits=16)
+            if not 1 <= start_rank <= none_rank:
+                raise TicketStoreError("malformed cursor")
+            resume = (_cursor_int(created_at), _require_id(last_id, "cursor"))
+        ranges = []
+        for rank in range(start_rank, none_rank + 1):
+            keys = select(
+                SqlProjectTicket.priority, SqlProjectTicket.created_at, SqlProjectTicket.id
+            ).where(
+                *_project_scope(project_id),
+                SqlProjectTicket.stage_id == stage_id,
+                SqlProjectTicket.priority == (0 if rank == none_rank else rank),
+            )
+            if resume is not None and rank == start_rank:
+                keys = keys.where(
+                    keyset_after(
+                        self._dialect,
+                        (SqlProjectTicket.created_at, SqlProjectTicket.id),
+                        resume,
+                        descending=True,
+                    )
+                )
+            newest = keys.order_by(SqlProjectTicket.created_at.desc(), SqlProjectTicket.id.desc())
+            ranges.append(select(newest.limit(limit + 1).subquery()))
+        statement = union_all(*ranges) if len(ranges) > 1 else ranges[0]
+        rows: list[SqlProjectTicket] = []
+        names: dict[str, str | EnvelopeDecodeError] = {}
+        with self._session("list_tickets_by_priority") as session:
+            found_keys = sorted(
+                session.execute(statement).all(), key=lambda key: (key[1], key[2]), reverse=True
+            )
+            found_keys.sort(key=lambda key: priority_rank(key[0]))
+            ordered = found_keys[: limit + 1]
+            chosen = [ticket_id for _level, _created_at, ticket_id in ordered[:limit]]
+            if chosen:
+                # A row may change after its key was read; only rows still in the stage
+                # are returned.
+                by_id = _hinted(
+                    _ticket_select(include_number=self._ticket_numbers_ready()).where(
+                        *_project_scope(project_id),
+                        SqlProjectTicket.id.in_(chosen),
+                        SqlProjectTicket.stage_id == stage_id,
+                    ),
+                    "PRIMARY",
+                )
+                rows, names = self._open_page(
+                    session, by_id, project_id, include_roles=include_roles
+                )
+        found = {row.id: _ticket(row) for row in rows}
+        tickets = [found[ticket_id] for ticket_id in chosen if ticket_id in found]
+        if len(ordered) <= limit:
+            return Page(tickets), names
+        level, created_at, last_id = ordered[limit - 1]
+        return Page(tickets, f"{priority_rank(level)}:{created_at}:{last_id}"), names
 
     def _open_page(
         self, session: Session, stmt: Any, project_id: str, *, include_roles: bool
@@ -2024,6 +2243,208 @@ class SqlAlchemyProjectTicketStore:
 
         return _sized(
             lambda: run_write_transaction(self._session_immediate, "update_ticket", write)
+        )
+
+    # ── Parent and child links ──────────────────────────────────────────────
+
+    def _ref(self, project_id: str, ticket_id: str) -> TicketRef | None:
+        key = self._ticket_key(project_id, ticket_id)
+        return TicketRef(key[1], key[2]) if key is not None else None
+
+    def get_family(self, project_id: str, ticket_id: str) -> TicketFamily | None:
+        """A ticket's parent and ordered children; ``None`` when the ticket is missing."""
+        ref = self._ref(project_id, ticket_id)
+        if ref is None:
+            return None
+        with self._session("select_ticket_family") as session:
+            row = session.execute(
+                select(SqlProjectTicket.parent_ref, SqlProjectTicket.child_refs).where(
+                    SqlProjectTicket.workspace_id == current_workspace_id(),
+                    SqlProjectTicket.project_id == ref.project_id,
+                    SqlProjectTicket.id == ref.ticket_id,
+                )
+            ).one_or_none()
+        if row is None:
+            return None
+        return TicketFamily(_unpack_ref(row[0]), _unpack_refs(row[1]))
+
+    def place_child(
+        self,
+        parent: TicketRef,
+        child: TicketRef,
+        *,
+        position: int | None,
+        actor: EventActor,
+    ) -> FamilyWrite | None:
+        """Insert *child* into *parent*'s ordered children at *position*, or move it there.
+
+        *position* counts from 0 and is clamped to the list; ``None`` puts the child
+        last. Both tickets are locked, in a fixed order, so concurrent placements
+        can't interleave. A child has one parent: one placed elsewhere must be removed
+        there first, though a back-link its parent no longer backs is overwritten. A
+        placement that would make a ticket its own ancestor is refused; the depth limit
+        counts only the parent's ancestors, so it bounds lookups rather than total depth.
+        The child's side of the link is recorded in its activity only while that has
+        room, so a full log can't strand it.
+
+        :returns: What was written, or ``None`` when either ticket is missing. Moving a
+            child to where it already is writes nothing and records no events.
+        :raises TicketStoreError: For a refused placement.
+        """
+        parent = self._ref(parent.project_id, parent.ticket_id)
+        child = self._ref(child.project_id, child.ticket_id)
+        if parent is None or child is None:
+            return None
+        if parent == child:
+            raise TicketStoreError("A ticket can't be its own child")
+        if position is not None and position < 0:
+            raise TicketStoreError("position must be 0 or more")
+        _check_actor(actor, self._session_ids)
+        numbers_ready = self._ticket_numbers_ready()
+
+        def write(session: Session) -> FamilyWrite | None:
+            rows: dict[TicketRef, SqlProjectTicket] = {}
+            for ref in sorted((parent, child)):
+                row = _family_row(session, ref, include_number=numbers_ready, lock=True)
+                if row is None:
+                    return None
+                rows[ref] = row
+            parent_row, child_row = rows[parent], rows[child]
+            current = _unpack_ref(child_row.parent_ref)
+            if (
+                current is not None
+                and current != parent
+                and _claims_child(session, current, child)
+            ):
+                raise TicketStoreError(
+                    "That ticket already has a parent; remove it from that parent first"
+                )
+            ancestor = _unpack_ref(parent_row.parent_ref)
+            for _depth in range(FAMILY_DEPTH_MAX):
+                if ancestor is None:
+                    break
+                if ancestor == child:
+                    raise TicketStoreError("A ticket can't be a child of its own descendant")
+                ancestor = _parent_of(session, ancestor)
+            else:
+                if ancestor is not None:
+                    raise TicketStoreError(f"Tickets nest at most {FAMILY_DEPTH_MAX} levels deep")
+            children = _unpack_refs(parent_row.child_refs)
+            existing = child in children
+            if not existing and len(children) >= CHILDREN_MAX:
+                raise TicketStoreError(f"A ticket can have at most {CHILDREN_MAX} children")
+            before = children.index(child) if existing else None
+            if existing:
+                children.remove(child)
+            index = len(children) if position is None else min(position, len(children))
+            children.insert(index, child)
+            if before == index:
+                return FamilyWrite(
+                    _family(parent_row), _ticket(parent_row), [], _ticket(child_row), []
+                )
+            parent_row.child_refs = _pack_refs(children)
+            parent_events = [
+                _append(
+                    session,
+                    parent_row,
+                    "updated",
+                    {
+                        "changes": {
+                            "children": {
+                                "action": "moved" if existing else "added",
+                                **child.view(),
+                                "position": index,
+                            }
+                        }
+                    },
+                    actor,
+                    session_ids=self._session_ids,
+                )
+            ]
+            child_events = []
+            if not existing:
+                child_row.parent_ref = _pack_refs([parent])
+                child_events = _note_link(
+                    session,
+                    child_row,
+                    {"changes": {"parent": parent.view()}},
+                    actor,
+                    session_ids=self._session_ids,
+                )
+            flush_envelope_rows(session)
+            return FamilyWrite(
+                _family(parent_row),
+                _ticket(parent_row),
+                [_event(event, self._session_ids) for event in parent_events],
+                _ticket(child_row),
+                [_event(event, self._session_ids) for event in child_events],
+            )
+
+        return _sized(lambda: run_write_transaction(self._session_immediate, "place_child", write))
+
+    def remove_child(
+        self, parent: TicketRef, child: TicketRef, *, actor: EventActor
+    ) -> FamilyWrite | None:
+        """Take *child* out of *parent*'s children and clear its back-link.
+
+        A child that no longer exists is still taken out of the list, and removal works
+        on tickets whose activity is full; it's recorded where there's room.
+
+        :returns: What was written, or ``None`` when the parent is missing.
+        :raises TicketStoreError: When *child* isn't one of *parent*'s children.
+        """
+        parent = self._ref(parent.project_id, parent.ticket_id)
+        child = self._ref(child.project_id, child.ticket_id)
+        if parent is None or child is None:
+            return None
+        _check_actor(actor, self._session_ids)
+        numbers_ready = self._ticket_numbers_ready()
+
+        def write(session: Session) -> FamilyWrite | None:
+            rows: dict[TicketRef, SqlProjectTicket | None] = {}
+            for ref in sorted({parent, child}):
+                rows[ref] = _family_row(session, ref, include_number=numbers_ready, lock=True)
+            parent_row, child_row = rows[parent], rows[child]
+            if parent_row is None:
+                return None
+            children = _unpack_refs(parent_row.child_refs)
+            if child not in children:
+                raise TicketStoreError("That ticket isn't one of this ticket's children")
+            index = children.index(child)
+            children.remove(child)
+            parent_row.child_refs = _pack_refs(children)
+            parent_events = _note_link(
+                session,
+                parent_row,
+                {
+                    "changes": {
+                        "children": {"action": "removed", **child.view(), "position": index}
+                    }
+                },
+                actor,
+                session_ids=self._session_ids,
+            )
+            child_events = []
+            if child_row is not None and _unpack_ref(child_row.parent_ref) == parent:
+                child_row.parent_ref = None
+                child_events = _note_link(
+                    session,
+                    child_row,
+                    {"changes": {"parent": None}},
+                    actor,
+                    session_ids=self._session_ids,
+                )
+            flush_envelope_rows(session)
+            return FamilyWrite(
+                _family(parent_row),
+                _ticket(parent_row),
+                [_event(event, self._session_ids) for event in parent_events],
+                _ticket(child_row) if child_row is not None else None,
+                [_event(event, self._session_ids) for event in child_events],
+            )
+
+        return _sized(
+            lambda: run_write_transaction(self._session_immediate, "remove_child", write)
         )
 
     def edit_ticket(
@@ -4019,7 +4440,7 @@ def _label_edit_routine(
 def _changed_fields(row: SqlProjectTicket, change: TicketChange) -> dict[str, Any]:
     """The columns *change* sets to a new value, in their stored form."""
     changed: dict[str, Any] = {}
-    for name in ("title", "description", "stage_id", "owner_id"):
+    for name in ("title", "description", "stage_id", "owner_id", "priority"):
         value = getattr(change, name)
         if value is not None and value != getattr(row, name):
             changed[name] = value

@@ -21,6 +21,7 @@ like the owner does; Omni is never shared.
 
 from __future__ import annotations
 
+import builtins
 import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
@@ -58,6 +59,8 @@ INSTRUCTIONS_MAX_CHARS = 16_000
 SHARED_AGENT_PAGES = 5
 #: The caller's access to an agent shared with them, by their level on its project.
 SHARED_ACCESS = {LEVEL_MANAGE: "manager", LEVEL_EDIT: "editor", LEVEL_READ: "viewer"}
+#: How long a deleted agent can be restored.
+RESTORE_WINDOW_S = 30 * 24 * 3600
 
 # Fixed namespace for Omni's per-user project id; never change it, or every user's
 # Omni would be created again under a new id.
@@ -102,6 +105,25 @@ class OmniAgent:
     def shared(self) -> bool:
         return self.access != "owner"
 
+    #: What deleting it archived, while it's deleted; see :mod:`omnigent.omni_agents.deletion`.
+    deleted: dict[str, Any] | None = None
+
+    @property
+    def deleted_at(self) -> int | None:
+        at = (self.deleted or {}).get("at")
+        return at if isinstance(at, int) else None
+
+    @property
+    def deleted_with(self) -> str | None:
+        """The agent whose deletion archived this one, when it went with its creator."""
+        parent = (self.deleted or {}).get("with")
+        return parent if isinstance(parent, str) else None
+
+    @property
+    def restore_until(self) -> int | None:
+        at = self.deleted_at
+        return None if at is None else at + RESTORE_WINDOW_S
+
     @property
     def parent_id(self) -> str | None:
         """The agent it nests under in the nav, or ``None`` at the top level."""
@@ -136,6 +158,7 @@ class OmniAgent:
             created_by=created_by if isinstance(created_by, str) and created_by else None,
             promoted=block.get("promoted") is True,
             opened=block.get("opened") is True,
+            deleted=deleted if isinstance(deleted := block.get("deleted"), dict) else None,
         )
 
     def to_response(self) -> dict[str, Any]:
@@ -156,6 +179,8 @@ class OmniAgent:
             "is_new": self.is_new,
             "access": self.access,
             "shared": self.shared,
+            "deleted_at": self.deleted_at,
+            "restore_until": self.restore_until,
             "icon": "starfish" if self.builtin == OMNI_BUILTIN else None,
             "created_at": self.project.created_at,
             "updated_at": self.project.updated_at,
@@ -210,7 +235,7 @@ def shared_agent(project: Project, level: int) -> OmniAgent | None:
     """
     agent = OmniAgent.from_project(project)
     access = SHARED_ACCESS.get(level)
-    if agent is None or access is None:
+    if agent is None or access is None or agent.deleted is not None:
         return None
     return replace(agent, access=access, created_by=None, promoted=False)
 
@@ -337,11 +362,43 @@ class OmniAgentService:
         assert created is not None
         return created
 
-    def get(self, user_id: str | None, agent_id: str) -> OmniAgent | None:
+    def get(
+        self, user_id: str | None, agent_id: str, *, include_deleted: bool = False
+    ) -> OmniAgent | None:
+        """The agent, or ``None``; a deleted one only with *include_deleted*."""
         if agent_id == OMNI_BUILTIN:
             return self.ensure_omni(user_id)
         project = self._projects.get(agent_id, user_id=user_id)
-        return OmniAgent.from_project(project) if project is not None else None
+        agent = OmniAgent.from_project(project) if project is not None else None
+        if agent is not None and agent.deleted is not None and not include_deleted:
+            return None
+        return agent
+
+    def owned(self, user_id: str | None) -> builtins.list[OmniAgent]:
+        """Every agent *user_id* owns, deleted ones included, Omni excepted."""
+        return [
+            agent
+            for project in self._projects.list(user_id=user_id)
+            if (agent := OmniAgent.from_project(project)) is not None
+            and agent.builtin != OMNI_BUILTIN
+        ]
+
+    def list_deleted(self, user_id: str | None, *, now: int) -> builtins.list[OmniAgent]:
+        """Deleted agents that can still be restored; those deleted with their creator
+        come back with it, so they aren't listed."""
+        return [
+            agent
+            for agent in self.owned(user_id)
+            if agent.deleted is not None
+            and agent.deleted_with is None
+            and (agent.restore_until or 0) > now
+        ]
+
+    def set_deleted(
+        self, owner_id: str | None, agent: OmniAgent, record: dict[str, Any] | None
+    ) -> OmniAgent:
+        """Record *agent* as deleted with *record*, or restored with ``None``."""
+        return self._set_flags(owner_id, agent, deleted=record)
 
     def list(self, user_id: str | None) -> list[OmniAgent]:
         """The caller's agents: Omni first, then the rest by creation.
@@ -352,7 +409,9 @@ class OmniAgentService:
         agents = [
             agent
             for project in self._projects.list(user_id=user_id)
-            if (agent := OmniAgent.from_project(project)) is not None and agent.id != omni.id
+            if (agent := OmniAgent.from_project(project)) is not None
+            and agent.id != omni.id
+            and agent.deleted is None
         ]
         listed = {omni.id, *(agent.id for agent in agents)}
         return [
@@ -369,6 +428,9 @@ class OmniAgentService:
         # Reread so writes since *agent* was loaded (e.g. turning its board on) survive.
         current = self._projects.get(agent.id, user_id=user_id) or agent.project
         block = {**(agent_block(current) or {}), **flags}
+        for key, value in flags.items():
+            if value is None:
+                del block[key]
         project = self._projects.update(
             agent.id,
             user_id=user_id,

@@ -25,6 +25,7 @@ import { projectHomePath } from "@/projectHome/projectHomeNavigation";
 import { readFactorySettings } from "@/projectHome/useFactoryProject";
 import { agentDestination } from "@/shell/AgentsSection";
 import { AgentIcon } from "@/shell/agentLanding/AgentIcon";
+import { DeleteAgentDialog } from "@/shell/DeleteAgentDialog";
 
 function errorStatus(error: unknown): number | null {
   const status = (error as { status?: unknown } | null)?.status;
@@ -102,6 +103,7 @@ function AgentSettings({ agent }: { agent: OmniAgent }) {
   const [error, setError] = useState<string | null>(null);
   const [dialog, setDialog] = useState<"mandate" | "share" | null>(null);
   const [confirmReset, setConfirmReset] = useState(false);
+  const [deleting, setDeleting] = useState(false);
 
   // Once the agent's board is on, its instructions are the board's mandate, which the
   // agent's own sessions also write; edit it through the mandate editor and its history.
@@ -383,8 +385,26 @@ function AgentSettings({ agent }: { agent: OmniAgent }) {
                   Reset…
                 </Button>
               ))}
+            {!isOmni && (
+              <Button
+                size="sm"
+                variant="destructive"
+                data-testid="agent-settings-delete"
+                onClick={() => setDeleting(true)}
+              >
+                Delete agent…
+              </Button>
+            )}
           </div>
         </SettingsGroup>
+      )}
+      {deleting && (
+        <DeleteAgentDialog
+          agent={agent}
+          open
+          onOpenChange={setDeleting}
+          onDeleted={() => navigate("/")}
+        />
       )}
 
       {dialog === "mandate" && (

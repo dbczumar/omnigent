@@ -90,12 +90,22 @@ function DetailRow({ label, children }: { label: string; children: ReactNode }) 
   );
 }
 
-function Person({ userId, viewerId }: { userId: string; viewerId: string | null }) {
+function Person({
+  userId,
+  viewerId,
+  suffix,
+}: {
+  userId: string;
+  viewerId: string | null;
+  /** Follows the name with no gap, e.g. ", Dec 29". */
+  suffix?: ReactNode;
+}) {
   return (
     <>
       <FactoryAvatar name={personName(userId)} colorKey={userId} />
-      <span className="truncate" title={userId}>
-        {personLabel(userId, viewerId)}
+      <span className="truncate">
+        <span title={userId}>{personLabel(userId, viewerId)}</span>
+        {suffix}
       </span>
     </>
   );
@@ -196,12 +206,17 @@ export function TaskDetail({
         )}
         {ticket.requested_by && (
           <DetailRow label="Requested by">
-            <Person userId={ticket.requested_by} viewerId={viewerId} />
-            {requestedOn && (
-              <span data-testid="task-detail-requested-on" className="text-muted-foreground">
-                , {requestedOn}
-              </span>
-            )}
+            <Person
+              userId={ticket.requested_by}
+              viewerId={viewerId}
+              suffix={
+                requestedOn && (
+                  <span data-testid="task-detail-requested-on" className="text-muted-foreground">
+                    , {requestedOn}
+                  </span>
+                )
+              }
+            />
           </DetailRow>
         )}
         {target && (

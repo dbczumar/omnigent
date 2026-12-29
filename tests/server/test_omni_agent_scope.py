@@ -406,3 +406,67 @@ async def test_a_notice_that_fails_to_save_shows_on_the_next_task(
     finally:
         for stop in unregister:
             stop()
+
+
+async def test_a_persons_chat_sees_and_moves_only_children_in_their_scope(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client = client_for("factory")
+    unregister = _register(client)
+    try:
+        project_id = await _shared_agent(client, db_uri)
+        alice = _session(db_uri, project_id, ALICE)
+        bob = _session(db_uri, project_id, BOB)
+        alice_task = await _task(client, alice, "Spring launch")
+        bob_task = await _task(client, bob, "Beta checklist")
+        failed, mine = await _call(
+            client, alice, "ticket_create", title="Draft merged", related_ids=[alice_task]
+        )
+        assert not failed, mine
+        failed, theirs = await _call(
+            client, bob, "ticket_create", title="Checklist reviewed", related_ids=[bob_task]
+        )
+        assert not failed, theirs
+        # The agent's team orders children across everyone's work.
+        worker = _session(db_uri, project_id, ALICE, role=True)
+        for child in (mine["id"], theirs["id"]):
+            failed, output = await _call(
+                client, worker, "ticket_child_place", ticket_id=alice_task, child_ticket_id=child
+            )
+            assert not failed, output
+
+        # Alice's chat sees the whole order but only her own child's ticket.
+        failed, family = await _call(client, alice, "ticket_children", ticket_id=alice_task)
+        assert not failed, family
+        assert [link["ticket_id"] for link in family["children"]] == [mine["id"], theirs["id"]]
+        assert [bool(link["ticket"]) for link in family["children"]] == [True, False]
+        failed, got = await _call(client, alice, "ticket_get", ticket_id=alice_task)
+        assert not failed and [bool(link["ticket"]) for link in got["children"]] == [True, False]
+
+        # Neither chat can move a ticket outside its scope, as parent or as child.
+        for thread, arguments in [
+            (alice, {"ticket_id": alice_task, "child_ticket_id": theirs["id"], "position": 0}),
+            (alice, {"ticket_id": bob_task, "child_ticket_id": mine["id"]}),
+            (bob, {"ticket_id": alice_task, "child_ticket_id": theirs["id"]}),
+            # Another spelling of the same ids doesn't get around the scope.
+            (
+                alice,
+                {
+                    "ticket_id": alice_task,
+                    "child_ticket_id": theirs["id"].upper(),
+                    "child_project_id": str(uuid.UUID(project_id)),
+                },
+            ),
+        ]:
+            failed, text = await _call(
+                client, thread, "ticket_child_place", parse_json=False, **arguments
+            )
+            assert failed and text == OUT_OF_SCOPE, (arguments, text)
+        failed, text = await _call(
+            client, bob, "ticket_children", parse_json=False, ticket_id=alice_task
+        )
+        assert failed and text == OUT_OF_SCOPE
+    finally:
+        for stop in unregister:
+            stop()

@@ -32,8 +32,7 @@ from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Any
 
 from omnigent.errors import ErrorCode, OmnigentError
-from omnigent.factory.beta.kinds import AGENT_SKILL_MAX_BYTES
-from omnigent.factory.beta.store import BetaRevisionConflictError, BetaStoreError
+from omnigent.factory.skill_docs import is_revision_conflict, is_store_error, skill_max_bytes
 from omnigent.omni_agents import agent_block
 
 if TYPE_CHECKING:
@@ -216,9 +215,9 @@ class SkillChange:
 
 def _require_fits(payload: Mapping[str, Any]) -> None:
     size = len(json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8"))
-    if size > AGENT_SKILL_MAX_BYTES:
+    if size > (limit := skill_max_bytes()):
         raise _invalid(
-            f"A skill holds at most {AGENT_SKILL_MAX_BYTES // 1024} KiB of text; "
+            f"A skill holds at most {limit // 1024} KiB of text; "
             "move long reference material out or split the skill"
         )
 
@@ -286,7 +285,7 @@ def agent_project_active(factory: FactoryRuntime, project_id: str) -> bool:
     )
 
 
-def _store_error(error: BetaStoreError) -> OmnigentError:
+def _store_error(error: ValueError) -> OmnigentError:
     _logger.info("Skill write refused by the store: %s", type(error).__name__)
     return _invalid(f"Couldn't save the skill: {error}")
 
@@ -361,15 +360,17 @@ def write_skill(
                     insert_only=True,
                     conflict_message="The skill was created meanwhile",
                 )
-            except BetaRevisionConflictError:
+            except ValueError as error:
+                if not is_revision_conflict(error):
+                    raise
                 continue  # Created meanwhile: apply the change to it instead.
             created = True
             break
         else:
             raise OmnigentError("The skill is changing; try again", code=ErrorCode.CONFLICT)
-    except BetaStoreError as error:
-        raise _store_error(error) from error
     except ValueError as error:
+        if is_store_error(error):
+            raise _store_error(error) from error
         # The column refuses a payload that won't compress into its stored limit.
         raise _invalid(
             "The skill is too large to store; move long reference material out or split it"
@@ -444,9 +445,9 @@ def ask_person(
     _require_fits(payload)
     try:
         factory.beta.put_doc(project_id, SAVE_KIND, save_id, payload)
-    except BetaStoreError as error:
-        raise _store_error(error) from error
     except ValueError as error:
+        if is_store_error(error):
+            raise _store_error(error) from error
         raise _invalid(
             "The skill is too large to store; move long reference material out or split it"
         ) from error
@@ -515,7 +516,12 @@ def decide_save(
 SKILL_INDEX_MAX_BYTES = 2048
 INDEX_DESCRIPTION_MAX_CHARS = 200
 
-SKILLS_GUIDANCE = """## Skills
+#: The skills section's heading: shared procedures, ranked below the agent's rules.
+SKILLS_HEADING = "## This agent's skills (shared procedures, below its rules)\n"
+
+SKILLS_GUIDANCE = (
+    SKILLS_HEADING
+    + """\
 Skills are this agent's reusable procedures and reference material, shared with \
 everyone who uses it. Each is a folder: SKILL.md (what it's for, then the steps) plus \
 any scripts or reference files.
@@ -530,6 +536,7 @@ read it in full with `omni_skill_read` and follow it.
 - In a person's private chat, a new or changed skill waits for their OK, since \
 everyone will use it. Tell them so in one line.
 - A person's own procedures that aren't for everyone stay as their saved workflows."""
+)
 
 
 def skills_index(skills: list[AgentSkill]) -> str:

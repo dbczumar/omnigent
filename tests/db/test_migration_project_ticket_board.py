@@ -67,6 +67,8 @@ _COLUMNS: dict[str, list[tuple[str, str, bool]]] = {
         ("kind", "VARCHAR(64)", True),
         ("number", "BIGINT", True),
         ("priority", "SMALLINT", False),
+        ("child_refs", "VARBINARY(2048)", True),
+        ("parent_ref", "VARBINARY(32)", True),
     ],
     "project_ticket_events": [
         ("workspace_id", "BIGINT", False),

@@ -4,9 +4,13 @@ import { useEffect, useMemo, useState } from "react";
 import { ListTodoIcon, XIcon } from "lucide-react";
 import { ComposerTray } from "@/components/composer/ComposerTray";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
+import { isDesktopLayout } from "@/hooks/useIsMobileViewport";
+import { useIsOmniAgentThread } from "@/hooks/useIsOmniAgentThread";
 import { getTicket } from "@/lib/factoryApi";
 import { useSearchParams } from "@/lib/routing";
-import { clearTaskFocus, openTask, useFocusedTask } from "@/store/taskFocus";
+import { openTasksTab } from "@/store/sessionTasksActions";
+import { clearTaskFocus, openTask, showTaskDetail, useFocusedTask } from "@/store/taskFocus";
+import { useTabsSidebar } from "../useTabsSidebar";
 import { TaskDetail } from "./TaskDetail";
 
 /** Query parameter that focuses the chat it opens on a task: `<project id>:<ticket id>`. */
@@ -14,8 +18,20 @@ export const TASK_FOCUS_PARAM = "task";
 
 export function TaskComposerTray({ conversationId }: { conversationId: string | null }) {
   const task = useFocusedTask(conversationId);
+  const agentThread = useIsOmniAgentThread(conversationId);
+  const tabsSidebar = useTabsSidebar();
   const [detailOpen, setDetailOpen] = useState(false);
   if (!conversationId || !task) return null;
+  const openDetail = () => {
+    // Only the desktop rail's agent Tasks tab hosts the detail; the phone drawer and the
+    // tabs sidebar show the session's own tasks there.
+    if (agentThread && !tabsSidebar && isDesktopLayout()) {
+      showTaskDetail(conversationId);
+      openTasksTab(conversationId);
+    } else {
+      setDetailOpen(true);
+    }
+  };
   return (
     <>
       <ComposerTray
@@ -37,12 +53,12 @@ export function TaskComposerTray({ conversationId }: { conversationId: string | 
           type="button"
           data-testid="composer-task-tray-open"
           className="font-semibold hover:underline"
-          onClick={() => setDetailOpen(true)}
+          onClick={openDetail}
         >
           {task.title}
         </button>
       </ComposerTray>
-      {/* Until the agent Tasks tab hosts it, the detail opens over the chat. */}
+      {/* Where no agent Tasks tab can host it, the detail opens over the chat. */}
       <Dialog open={detailOpen} onOpenChange={setDetailOpen}>
         <DialogContent
           className="max-h-[85dvh] overflow-y-auto p-0 sm:max-w-xl"

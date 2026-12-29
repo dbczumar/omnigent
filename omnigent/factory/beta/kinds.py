@@ -349,6 +349,8 @@ DOC_KINDS: dict[str, DocKind] = {
     ),
     # Keyed by the sha256 of the memory's path; the path is in the payload.
     "memory": DocKind(code=110, cap=1_000, key=key_format(HASH)),
+    # An Omni Agent's shared-memory write waiting for the person it came from to OK it.
+    "memory_save": DocKind(code=140, cap=500, key=key_format(ID), ttl_days=30),
     # Day, then root session. Each holds that session tree's integer micro-dollar
     # total for the day, which ``omnigent.factory.beta.cost`` adds to in place.
     "cost_day": DocKind(code=111, cap=20_000, key=key_format(DAY, SESSION_ID), ttl_days=400),

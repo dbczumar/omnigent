@@ -16,6 +16,10 @@ const api = vi.hoisted(() => ({
   getOmniAgentThread: vi.fn(),
   promoteOmniAgent: vi.fn(),
   createOmniAgent: vi.fn(),
+  listDeletedOmniAgents: vi.fn(),
+  getOmniAgentDeletion: vi.fn(),
+  deleteOmniAgent: vi.fn(),
+  restoreOmniAgent: vi.fn(),
 }));
 vi.mock("@/lib/omniAgentsApi", async (importOriginal) => ({
   ...(await importOriginal<object>()),
@@ -59,6 +63,7 @@ beforeEach(() => {
   navigate.mockReset();
   for (const fn of Object.values(api)) fn.mockReset();
   api.getOmniAgentThread.mockResolvedValue({ agent_id: "x", conversation_id: null });
+  api.listDeletedOmniAgents.mockResolvedValue([]);
 });
 
 afterEach(cleanup);
@@ -122,10 +127,92 @@ it("offers the agent row actions and Promote moves the agent to the top level", 
   fireEvent.click(screen.getByTestId("sidebar-agent-deploys-promote"));
   await waitFor(() => expect(api.promoteOmniAgent).toHaveBeenCalledWith("deploys"));
   await waitFor(() => expect(screen.queryByTestId("sidebar-agent-omni-caret")).toBeNull());
-  // Now a top-level row with no "…" menu, after Omni.
+  // Now a top-level row after Omni, whose menu no longer offers Promote.
   const rows = screen.getAllByTestId(/^sidebar-agent-(omni|deploys)$/).map((r) => r.dataset.testid);
   expect(rows).toEqual(["sidebar-agent-omni", "sidebar-agent-deploys"]);
-  expect(screen.queryByTestId("sidebar-agent-deploys-menu")).toBeNull();
+  fireEvent.pointerDown(await screen.findByTestId("sidebar-agent-deploys-menu"), {
+    button: 0,
+    ctrlKey: false,
+  });
+  await waitFor(() => expect(screen.queryByTestId("sidebar-agent-deploys-promote")).toBeNull());
+});
+
+it("gives Omni no menu, since it can only be reset", async () => {
+  api.listOmniAgents.mockResolvedValue([omni, agent("authoring")]);
+  renderSection();
+  expect(await screen.findByTestId("sidebar-agent-authoring-menu")).toBeTruthy();
+  expect(screen.queryByTestId("sidebar-agent-omni-menu")).toBeNull();
+});
+
+it("confirms what a delete archives, deletes, and offers Undo", async () => {
+  const authoring = agent("authoring");
+  api.listOmniAgents.mockResolvedValueOnce([omni, authoring]).mockResolvedValue([omni]);
+  api.getOmniAgentDeletion.mockResolvedValue({
+    object: "omni_agent.deletion",
+    sessions: 3,
+    automations: 1,
+    agents: [{ id: "hotfix", name: "Hotfix" }],
+  });
+  api.deleteOmniAgent.mockResolvedValue(authoring);
+  renderSection();
+
+  fireEvent.pointerDown(await screen.findByTestId("sidebar-agent-authoring-menu"), {
+    button: 0,
+    ctrlKey: false,
+  });
+  fireEvent.click(await screen.findByTestId("sidebar-agent-authoring-delete"));
+  const summary = await screen.findByTestId("delete-agent-summary");
+  await waitFor(() =>
+    expect(summary.textContent).toContain(
+      "3 sessions, 1 automation, its memory and the agent it made, Hotfix",
+    ),
+  );
+  expect(summary.textContent).toContain("restore it from Recently deleted for 30 days");
+  fireEvent.click(screen.getByTestId("delete-agent-confirm"));
+  await waitFor(() => expect(api.deleteOmniAgent).toHaveBeenCalledWith("authoring"));
+  await waitFor(() => expect(screen.queryByTestId("delete-agent-dialog")).toBeNull());
+  await waitFor(() => expect(screen.queryByTestId("sidebar-agent-authoring")).toBeNull());
+});
+
+it("shows the delete error and keeps the dialog open", async () => {
+  api.listOmniAgents.mockResolvedValue([omni, agent("authoring")]);
+  api.getOmniAgentDeletion.mockResolvedValue({
+    object: "omni_agent.deletion",
+    sessions: 0,
+    automations: 0,
+    agents: [],
+  });
+  api.deleteOmniAgent.mockRejectedValue(
+    new Error("Only the agent's owner and Managers can delete or restore it"),
+  );
+  renderSection();
+
+  fireEvent.pointerDown(await screen.findByTestId("sidebar-agent-authoring-menu"), {
+    button: 0,
+    ctrlKey: false,
+  });
+  fireEvent.click(await screen.findByTestId("sidebar-agent-authoring-delete"));
+  await waitFor(() =>
+    expect(screen.getByTestId("delete-agent-confirm").hasAttribute("disabled")).toBe(false),
+  );
+  fireEvent.click(screen.getByTestId("delete-agent-confirm"));
+  expect(await screen.findByText(/owner and Managers can delete/)).toBeTruthy();
+  expect(screen.getByTestId("delete-agent-dialog")).toBeTruthy();
+});
+
+it("lists recently deleted agents and restores one", async () => {
+  const gone = agent("drafts", { deleted_at: 100, restore_until: 2_000_000_000 });
+  api.listOmniAgents.mockResolvedValueOnce([omni]).mockResolvedValue([omni, agent("drafts")]);
+  api.listDeletedOmniAgents.mockResolvedValueOnce([gone]).mockResolvedValue([]);
+  api.restoreOmniAgent.mockResolvedValue(agent("drafts"));
+  renderSection();
+
+  const section = await screen.findByTestId("sidebar-agents-deleted");
+  fireEvent.click(section.querySelector("button")!);
+  fireEvent.click(await screen.findByTestId("sidebar-agent-drafts-restore"));
+  await waitFor(() => expect(api.restoreOmniAgent).toHaveBeenCalledWith("drafts"));
+  expect(await screen.findByTestId("sidebar-agent-drafts")).toBeTruthy();
+  await waitFor(() => expect(screen.queryByTestId("sidebar-agents-deleted")).toBeNull());
 });
 
 it("lists agents shared with the viewer under their own heading, with no row menu", async () => {

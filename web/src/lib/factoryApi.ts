@@ -362,6 +362,29 @@ export interface Ticket {
   card_status?: TicketCardStatus | null;
   /** Single-ticket reads and writes: when it entered its end stages, or null if unrecorded. */
   completed_at?: number | null;
+  /** Single-ticket reads: the ticket this one is a child of, on any project. */
+  parent?: TicketLink | null;
+  /** Single-ticket reads: its child tickets, on any project, in its chosen order. */
+  children?: TicketLink[];
+}
+
+/** A parent or child link; `ticket` is null where the caller can't read it. */
+export interface TicketLink {
+  project_id: string;
+  ticket_id: string;
+  ticket: {
+    id: string;
+    project_id: string;
+    number: number | null;
+    title: string;
+    stage_id: string;
+    stage_name: string | null;
+    is_complete: boolean;
+    outcome: string | null;
+    latest_update: string;
+    requested_by: string | null;
+    updated_at: number;
+  } | null;
 }
 
 /** Where the search matched, with server-truncated context for description hits. */
@@ -443,6 +466,8 @@ export interface StageCount extends TicketCount {
 export interface TicketActions {
   needs?: "you" | "input";
   owner?: string | readonly string[];
+  /** Stage lists only; kind counts use group=kind and value instead. */
+  kind?: string;
   onUnsupportedOwnerFilter?: () => void;
 }
 
@@ -535,6 +560,7 @@ export const factoryKeys = {
   spend: (projectId: string, days: number) => ["factory", projectId, "spend", days] as const,
   mandateProposals: (projectId: string) => ["factory", projectId, "mandate-proposals"] as const,
   mandateHistory: (projectId: string) => ["factory", projectId, "mandate-history"] as const,
+  roleHistory: (projectId: string) => ["factory", projectId, "role-history"] as const,
   mandateProposalState: (projectId: string, proposalId: string) =>
     ["factory", projectId, "mandate-proposal-state", proposalId] as const,
   board: (projectId: string) => ["factory", projectId, "board"] as const,
@@ -558,6 +584,7 @@ export const factoryKeys = {
       viewer,
       actions.needs ?? null,
       actions.owner ?? null,
+      ...(actions.kind === undefined ? [] : ["kind", actions.kind]),
     ] as const,
   boardReadState: (projectId: string, viewer: string | null) =>
     [
@@ -1194,6 +1221,15 @@ async function ticketPage(
   };
 }
 
+function kindFiltered<T>(page: T, kind: string | undefined): T {
+  if (kind !== undefined) {
+    const applied = page as { group?: unknown; value?: unknown };
+    if (applied.group !== "kind" || applied.value !== kind)
+      throw new ApiError("This server can't filter tickets by Kind.", 409, null);
+  }
+  return page;
+}
+
 /** One page of a stage's tickets, newest first. */
 export function listTickets(
   projectId: string,
@@ -1205,11 +1241,11 @@ export function listTickets(
   return ticketPage(
     projectPath(
       projectId,
-      `/tickets${query({ stage_id: stageId, after, limit: PAGE, ...actionParams(actions) })}`,
+      `/tickets${query({ stage_id: stageId, after, limit: PAGE, ...actionParams(actions), kind: actions.kind })}`,
     ),
     signal,
     actions,
-  );
+  ).then((page) => kindFiltered(page, actions.kind));
 }
 
 /** One page of the project's tickets, newest first, in one stage or, without `stageId`, all of them. */
@@ -1257,12 +1293,7 @@ export async function listCellTickets(
     ...actions,
     owner: params.owner,
   });
-  if (filter.group === "kind") {
-    const applied = page as Page<Ticket> & { group?: unknown; value?: unknown };
-    if (applied.group !== "kind" || applied.value !== filter.value)
-      throw new ApiError("This server does not support grouping by Kind.", 409, null);
-  }
-  return page;
+  return kindFiltered(page, filter.group === "kind" ? filter.value : undefined);
 }
 
 /** One page of the lanes the board splits into when grouped by *group*. */
@@ -1811,6 +1842,34 @@ export function restoreMandateRevision(
   revisionId: string,
 ): Promise<{ restored: boolean; revision_id: string | null }> {
   return send(projectPath(projectId, "/factory/mandate-history/restore"), "POST", {
+    revision_id: revisionId,
+  });
+}
+
+/** A role as one change left it; `text` is its instructions. A role absent (`present`
+ * false) before the agent added it, or after a Manager undid the add, is retired. */
+export interface RoleRevision extends MandateRevision {
+  identity_id: string;
+  name: string | null;
+  present: boolean;
+}
+
+/** Every role's changes, newest first, and whether this project keeps them at all. */
+export interface RoleHistory {
+  kept: boolean;
+  items: RoleRevision[];
+}
+
+export function listRoleHistory(projectId: string): Promise<RoleHistory> {
+  return request(projectPath(projectId, "/factory/role-history"));
+}
+
+/** Put a role back as a revision left it (Manager or owner, in person). */
+export function restoreRoleRevision(
+  projectId: string,
+  revisionId: string,
+): Promise<{ restored: boolean; revision_id: string | null }> {
+  return send(projectPath(projectId, "/factory/role-history/restore"), "POST", {
     revision_id: revisionId,
   });
 }

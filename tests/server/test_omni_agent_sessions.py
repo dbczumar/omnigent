@@ -17,7 +17,14 @@ from omnigent.factory.instructions import UNTRUSTED_INPUT_NOTICE, FactoryInstruc
 from omnigent.factory.project_settings import SqlAlchemyFactorySettingsStore, factory_settings
 from omnigent.factory.ticket_store import SqlAlchemyProjectTicketStore
 from omnigent.factory.tools import FactoryTools
-from omnigent.omni_agents.guidance import OMNI_GUIDANCE, OmniGuidanceProvider
+from omnigent.omni_agents.guidance import (
+    CONFLICT_ORDER,
+    OMNI_GUIDANCE,
+    ROLE_OMNI_GUIDANCE,
+    OmniGuidanceProvider,
+)
+from omnigent.omni_agents.preferences import OmniPreferencesInstructionsProvider
+from omnigent.omni_agents.skill_tools import OmniSkillsInstructionsProvider
 from omnigent.omni_agents.tools import TASK_LABEL_KEY, OmniTaskTools
 from omnigent.runner.identity import ORCHESTRATION_SOURCE_HEADER
 from omnigent.server.session_instructions import (
@@ -58,6 +65,8 @@ def _register(client: Any) -> list[Any]:
     return [
         register_session_instructions_provider(OmniGuidanceProvider(factory)),
         register_session_instructions_provider(FactoryInstructionsProvider(factory)),
+        register_session_instructions_provider(OmniSkillsInstructionsProvider(factory)),
+        register_session_instructions_provider(OmniPreferencesInstructionsProvider(factory)),
         factory.register_tool_provider(FactoryTools(factory)),
         factory.register_tool_provider(OmniTaskTools(factory)),
     ]
@@ -118,11 +127,14 @@ async def test_track_message_records_a_task_on_the_agents_board(
         assert ticket.description == "It expires Friday."
         assert {label["key"] for label in ticket.labels} >= {TASK_LABEL_KEY}
 
-        # Role sessions on the agent's board get Factory's text, without Omni's.
+        # Role sessions on the agent's board get only the order that settles conflicts,
+        # then Factory's text, without the front desk's guidance.
         conversations.set_labels(conv.id, {PROJECT_IDENTITY_LABEL_KEY: "0" * 32})
         role = conversations.get_conversation(conv.id)
         assert role is not None
-        assert not (current_session_instructions(role) or "").startswith("## Omni Agent")
+        role_text = current_session_instructions(role) or ""
+        assert role_text.startswith(ROLE_OMNI_GUIDANCE.format(name="Omni"))
+        assert guidance not in role_text and CONFLICT_ORDER in role_text
     finally:
         for stop in unregister:
             stop()

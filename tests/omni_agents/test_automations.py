@@ -84,6 +84,25 @@ def test_task_line_with_description_files_a_task() -> None:
     assert outcome.task_description == "It is still live in staging.\nOwner TBD"
 
 
+@pytest.mark.parametrize(
+    ("reply", "priority", "description"),
+    [
+        ("TASK: Fix prod\nPRIORITY: Urgent\nIt is down", 1, "It is down"),
+        ("TASK: Fix prod\npriority: low.\nIt is slow", 4, "It is slow"),
+        ("TASK: Fix prod\nPRIORITY: soon\nIt is down", 0, "PRIORITY: soon\nIt is down"),
+        ("TASK: Fix prod\nIt is down\nPRIORITY: high", 0, "It is down\nPRIORITY: high"),
+    ],
+)
+def test_a_priority_line_right_after_the_task_sets_its_priority(
+    reply: str, priority: int, description: str
+) -> None:
+    """Only a known level, on the line after TASK, is read as the task's priority."""
+    outcome = parse_outcome(reply)
+    assert outcome.task_title == "Fix prod"
+    assert outcome.task_priority == priority
+    assert outcome.task_description == description
+
+
 def test_last_marker_wins() -> None:
     quick_last = parse_outcome("TASK: First guess\nDetails\nOUTCOME: Actually fine")
     assert quick_last.line == "Actually fine. No task"
