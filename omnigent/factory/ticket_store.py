@@ -3523,6 +3523,36 @@ class SqlAlchemyProjectTicketStore:
                 )
             )
 
+    def tickets_linked_to_sessions(
+        self, project_id: str, session_ids: Sequence[str], *, limit: int = 200
+    ) -> list[str]:
+        """Up to *limit* ids of the project's tickets linked to any of *session_ids*.
+
+        There's no session-first index, so this walks the project's primary-key prefix;
+        it serves bounded, per-message checks, not listings.
+        """
+        project = parse_id(project_id)
+        stored = [
+            normalized
+            for value in session_ids
+            if (normalized := self._session_ids.to_stored(value)) is not None
+        ]
+        if project is None or not stored or limit <= 0:
+            return []
+        link = SqlProjectTicketSession
+        stmt = (
+            select(link.ticket_id)
+            .where(
+                link.workspace_id == current_workspace_id(),
+                link.project_id == project,
+                link.session_id.in_(stored),
+            )
+            .distinct()
+            .limit(limit)
+        )
+        with self._session("select_tickets_linked_to_sessions") as session:
+            return [str(found) for found in session.scalars(stmt)]
+
     def scan_linked_tickets(self, project_id: str, ticket_ids: Sequence[str]) -> set[str]:
         """Return which of up to a hundred tickets have at least one linked session."""
         if len(ticket_ids) > 100:
