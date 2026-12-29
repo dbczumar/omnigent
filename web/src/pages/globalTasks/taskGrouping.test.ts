@@ -77,6 +77,7 @@ describe("taskGrouping", () => {
       task("waiting", { started: false }),
       task("older-server"),
       task("finished", { state: "done", started: true }),
+      task("dropped", { state: "done", canceled: true }),
     ];
     const groups = groupTasks(tasks, "state");
     expect(groups.active.map((g) => [g.title, g.tasks.map((t) => t.id)])).toEqual([
@@ -85,10 +86,15 @@ describe("taskGrouping", () => {
     ]);
     const options = filterOptions(tasks).state;
     expect(options.map((option) => [option.label, option.count])).toEqual([
+      ["Canceled", 1],
       ["Done", 1],
       ["In progress", 2],
       ["Not started", 1],
     ]);
+    // Done leaves canceled tasks out, as the Done heading's count does.
+    const done = options.find((option) => option.label === "Done")!.value;
+    const finished = applyTaskFilters(tasks, { ...EMPTY_TASK_FILTERS, state: [done] });
+    expect(finished.map((t) => t.id)).toEqual(["finished"]);
     const notStarted = options.find((option) => option.label === "Not started")!.value;
     const filtered = applyTaskFilters(tasks, { ...EMPTY_TASK_FILTERS, state: [notStarted] });
     expect(filtered.map((t) => t.id)).toEqual(["waiting"]);
