@@ -8,7 +8,7 @@ import { useChatStore } from "@/store/chatStore";
 import { BubbleView } from "./chatBubbleParts";
 import { splitTurnSettings } from "./turnSettings";
 
-const LONG_MODEL = "databricks-claude-haiku-4-5-20251001-with-a-very-long-deployment-suffix";
+const LONG_MODEL = "example-provider-claude-haiku-4-5-20251001-with-a-long-deployment-suffix";
 const initialStoreState = useChatStore.getState();
 
 function command(name: string, args: string, output: string | null = null): RenderItem {
@@ -104,6 +104,31 @@ describe("reply model and effort", () => {
     await user.click(screen.getByRole("button", { name: "Message info" }));
     expect((await screen.findByTestId("message-info-model")).textContent).toBe(LONG_MODEL);
   });
+
+  it("keeps the info on a reply that has only an error and no action row", async () => {
+    const user = userEvent.setup();
+    const error: RenderItem = {
+      kind: "error",
+      itemId: "err",
+      message: "The model is unavailable",
+      source: "execution",
+      code: "server_error",
+    };
+    renderReply({ ...reply([command("model", LONG_MODEL), error]), lifecycle: "failed" });
+
+    expect(screen.queryByTestId("slash-command-card")).toBeNull();
+    expect(screen.queryByTestId("copy-message-link")).toBeNull();
+    expect(screen.getByTestId("message-info-row")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Message info" }));
+    expect((await screen.findByTestId("message-info-model")).textContent).toBe(LONG_MODEL);
+  });
+
+  it("keeps a model command that didn't apply visible in the body", () => {
+    renderReply(reply([command("model", "bogus", "Model 'bogus' not found"), answer]));
+
+    expect(screen.getByTestId("slash-command-card").textContent).toContain("Command model bogus");
+    expect(screen.queryByRole("button", { name: "Message info" })).toBeNull();
+  });
 });
 
 describe("splitTurnSettings", () => {
@@ -114,10 +139,19 @@ describe("splitTurnSettings", () => {
     expect(split.settings).toBeNull();
   });
 
-  it("reads the acknowledgement when the command had no arguments and keeps the last value", () => {
+  it("prefers the acknowledgement over the typed argument", () => {
+    const split = splitTurnSettings([
+      command("model", "opus", "Set model to Opus 5.5 and saved as your default for new sessions"),
+      answer,
+    ]);
+    expect(split.items).toEqual([answer]);
+    expect(split.settings).toEqual({ model: "Opus 5.5" });
+  });
+
+  it("reads the acknowledgement without arguments and keeps the last applied value", () => {
     const split = splitTurnSettings([
       command("model", "sonnet"),
-      command("model", "", "Set model to Opus 5.5 and saved as your default for new sessions"),
+      command("model", "", "Set model to Opus 5.5"),
       command("effort", "", "Set effort level to max"),
       answer,
     ]);
@@ -125,8 +159,30 @@ describe("splitTurnSettings", () => {
     expect(split.settings).toEqual({ model: "Opus 5.5", effort: "max" });
   });
 
+  it("keeps receipts that set nothing it can name, without overriding an earlier value", () => {
+    const failed = command("model", "bogus", "Model 'bogus' not found");
+    const pending = command("effort", "");
+    const split = splitTurnSettings([command("model", "sonnet"), failed, pending, answer]);
+    expect(split.items).toEqual([failed, pending, answer]);
+    expect(split.settings).toEqual({ model: "sonnet" });
+  });
+
+  it("reads a command under a native agent's namespace", () => {
+    const split = splitTurnSettings([command("claude-native-ui:model", LONG_MODEL)]);
+    expect(split.items).toEqual([]);
+    expect(split.settings).toEqual({ model: LONG_MODEL });
+  });
+
   it("leaves skills named like a setting command alone", () => {
-    const skill: RenderItem = { ...command("model", "x"), slashKind: "skill" } as RenderItem;
-    expect(splitTurnSettings([skill]).items).toEqual([skill]);
+    const skill: RenderItem = {
+      kind: "slash_command",
+      itemId: "skill_model",
+      slashKind: "skill",
+      name: "model",
+      arguments: "x",
+      output: null,
+    };
+    const items = [skill];
+    expect(splitTurnSettings(items).items).toBe(items);
   });
 });

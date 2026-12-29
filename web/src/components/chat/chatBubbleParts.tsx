@@ -37,7 +37,7 @@ import {
 import type { LucideIcon } from "lucide-react";
 import { LOOP_TIMER_ORIGIN } from "@/lib/sessionTimersApi";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { userColor, userColorTint, userInitials } from "@/lib/userBadge";
 import {
   Message,
@@ -1803,19 +1803,28 @@ function UserBubble({
 function TurnSettingsInfo({ settings }: { settings: TurnSettings }) {
   return (
     <Popover>
-      <PopoverTrigger asChild>
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon-xxs"
-          aria-label="Message info"
-          title="Message info"
-          data-testid="message-info"
-          className="mobile-touch-target mobile-app:min-w-8! mobile-app:[&_svg]:size-4! text-muted-foreground hover:text-foreground"
-        >
-          <InfoIcon size={14} />
-        </Button>
-      </PopoverTrigger>
+      {/* Same hover tooltip as the sibling message actions. */}
+      <TooltipProvider>
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <PopoverTrigger asChild>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-xxs"
+                aria-label="Message info"
+                data-testid="message-info"
+                className="mobile-touch-target mobile-app:min-w-8! mobile-app:[&_svg]:size-4! text-muted-foreground hover:text-foreground"
+              >
+                <InfoIcon size={14} />
+              </Button>
+            </PopoverTrigger>
+          </TooltipTrigger>
+          <TooltipContent>
+            <p>Message info</p>
+          </TooltipContent>
+        </Tooltip>
+      </TooltipProvider>
       <PopoverContent
         align="start"
         className="w-auto max-w-[min(32rem,calc(100vw-2rem))] p-3 text-sm"
@@ -2028,16 +2037,17 @@ function AssistantBubble({
           spansFullColumn ? "max-w-full" : "max-w-[var(--chat-prose-width)]",
         )}
       >
-        {/* Fold-only rows and notices fill the prose width so their hairlines stay visible. */}
-        <MessageContent
-          className={cn(
-            // The final code card has its own margin inside the custom pre wrapper.
-            "mobile-app:[&_.message-markdown>.chat-code-block:last-child>[data-streamdown=code-block]]:mb-0",
-            (spansFullColumn || foldOnly || hasSubagentNotice || hasToolRows) && "w-full",
-            flashing && "animate-message-highlight rounded-lg",
-          )}
-        >
-          {mainItems.length > 0 && (
+        {/* Fold-only rows and notices fill the prose width so their hairlines stay visible.
+            A turn that only switched model or effort has no body left; its info sits in the actions. */}
+        {mainItems.length > 0 && (
+          <MessageContent
+            className={cn(
+              // The final code card has its own margin inside the custom pre wrapper.
+              "mobile-app:[&_.message-markdown>.chat-code-block:last-child>[data-streamdown=code-block]]:mb-0",
+              (spansFullColumn || foldOnly || hasSubagentNotice || hasToolRows) && "w-full",
+              flashing && "animate-message-highlight rounded-lg",
+            )}
+          >
             <BlockRenderer
               items={mainItems}
               sessionStatus={sessionStatus}
@@ -2053,8 +2063,8 @@ function AssistantBubble({
               conversationOnly={conversationOnly}
               onRetryError={recoveryDisabled ? undefined : handleRetryError}
             />
-          )}
-        </MessageContent>
+          </MessageContent>
+        )}
         {bubble.lifecycle === "cancelled" && (
           <p
             className="mt-1 flex items-center gap-1 text-sm text-muted-foreground"
@@ -2145,6 +2155,13 @@ function AssistantBubble({
             </div>
             <SideChatAnchorLink links={sideChatLinks} />
           </>
+        )}
+        {/* Fold-only and error-only bubbles have no action row; their model and
+            effort still need a home once the receipts leave the body. */}
+        {(foldOnly || errorOnly) && turnSettings && (
+          <div className="flex items-center" data-testid="message-info-row">
+            <TurnSettingsInfo settings={turnSettings} />
+          </div>
         )}
         {trailingNotices.map((notice, index) =>
           notice.kind === "subagent_activity" ? (

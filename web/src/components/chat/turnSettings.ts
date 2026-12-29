@@ -12,11 +12,11 @@ export interface TurnSettings {
   effort?: string;
 }
 
-const SETTING_COMMANDS = { model: "model", effort: "effort" } as const;
-type SettingKey = keyof typeof SETTING_COMMANDS;
+type SettingKey = keyof TurnSettings;
+type SlashCommandItem = Extract<RenderItem, { kind: "slash_command" }>;
 
-// Acknowledgements Claude Code writes when the command carries no argument
-// text, e.g. "Set model to Opus 5.5 (claude-opus-5-5)".
+// Acknowledgements Claude Code writes once a change applies, e.g.
+// "Set model to Opus 5.5 and saved as your default for new sessions".
 const ACKNOWLEDGEMENTS: Record<SettingKey, RegExp> = {
   model: /^Set model to\s+(.+?)(?:\s+and saved\b.*)?$/is,
   effort: /^Set effort level to\s+(.+?)(?:\s*[(:].*)?$/is,
@@ -25,44 +25,44 @@ const ACKNOWLEDGEMENTS: Record<SettingKey, RegExp> = {
 function settingKey(item: RenderItem): SettingKey | null {
   if (item.kind !== "slash_command" || item.slashKind !== "command") return null;
   const name = slashCommandDisplayName(item.name).toLowerCase();
-  return name === SETTING_COMMANDS.model || name === SETTING_COMMANDS.effort ? name : null;
+  return name === "model" || name === "effort" ? name : null;
 }
 
-function settingValue(
-  key: SettingKey,
-  item: Extract<RenderItem, { kind: "slash_command" }>,
-): string | null {
-  const args = item.arguments.trim();
-  if (args) return args;
+/**
+ * The value a receipt set, or null when it set none we can name. The
+ * acknowledgement names what actually applied, so it wins over the typed
+ * argument; output that isn't an acknowledgement (an error, a picker
+ * message) means nothing applied. With no output yet, the argument stands.
+ */
+function settingValue(key: SettingKey, item: SlashCommandItem): string | null {
   const output = item.output?.trim();
-  if (!output) return null;
-  return output.match(ACKNOWLEDGEMENTS[key])?.[1]?.trim() || null;
+  if (output) return output.match(ACKNOWLEDGEMENTS[key])?.[1]?.trim() || null;
+  return item.arguments.trim() || null;
 }
 
 /**
  * Split a turn's items into what the reply body shows and the settings it
- * changed. Every `/model` and `/effort` receipt leaves the body; the last value
- * of each wins. Returns the input array unchanged when there is nothing to drop,
- * so memoized consumers keep their identity.
+ * changed. A `/model` or `/effort` receipt leaves the body only when its value
+ * resolves; one that failed or names nothing stays visible as before. The
+ * last resolved value of each wins. Returns the input array unchanged when
+ * nothing moves, so memoized consumers keep their identity.
  */
 export function splitTurnSettings(items: RenderItem[]): {
   items: RenderItem[];
   settings: TurnSettings | null;
 } {
-  if (!items.some((item) => settingKey(item) !== null)) return { items, settings: null };
-  const kept: RenderItem[] = [];
+  let kept: RenderItem[] | null = null;
   const settings: TurnSettings = {};
-  for (const item of items) {
+  items.forEach((item, index) => {
     const key = settingKey(item);
-    if (key === null) {
-      kept.push(item);
-      continue;
+    const value = key ? settingValue(key, item as SlashCommandItem) : null;
+    if (key && value) {
+      settings[key] = value;
+      kept ??= items.slice(0, index);
+    } else {
+      kept?.push(item);
     }
-    const value = settingValue(key, item as Extract<RenderItem, { kind: "slash_command" }>);
-    if (value) settings[key] = value;
-  }
-  return {
-    items: kept,
-    settings: settings.model || settings.effort ? settings : null,
-  };
+  });
+  if (kept === null) return { items, settings: null };
+  return { items: kept, settings };
 }
