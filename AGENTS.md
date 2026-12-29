@@ -295,6 +295,12 @@ the caller's intent rather than repeat SQL syntax; use a nested
 subqueries. Because the named session covers implicit flush and commit, don't
 add an explicit `flush()` only to make a query name observable.
 
+## Agent prompts, tool descriptions and skills
+
+Changes to Omni Agent prompt text (guidance, default mandate, tool descriptions,
+skills) must follow `omnigent/omni_agents/CLAUDE.md`: where a fix goes, the size
+budgets and how to prove it. Reviewers check prompt changes against it.
+
 ## Framework-owned instructions
 
 Keep runtime lifecycle and metadata instructions separate from portable agent

@@ -1,3 +1,4 @@
+# Before editing, read CLAUDE.md in this directory.
 """The fixed guidance an Omni Agent's chat and runs start with.
 
 :class:`OmniGuidanceProvider` is a session-instructions provider (see
