@@ -24,6 +24,7 @@ other board is changed by asking the agent.
 from __future__ import annotations
 
 import datetime as dt
+import logging
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Any, Literal
@@ -56,8 +57,12 @@ TARGET_DATE_LABEL = "target-date"
 #: The label a milestone a person dropped carries, naming them, so the agent never adds
 #: it back without asking.
 DROPPED_BY_LABEL = "dropped-by"
+#: On a sub-task cancelled because its task was, naming that task. Its chat line is the task's.
+CANCELLED_WITH_LABEL = "cancelled-with"
 STUCK_LABEL = "stuck"
 DROP_REASON_MAX = 500
+
+_logger = logging.getLogger(__name__)
 
 TaskState = Literal["in_progress", "waiting", "stuck", "done"]
 MilestoneStatus = Literal["not_started", "in_progress", "waiting", "stuck", "done", "dropped"]
@@ -673,6 +678,112 @@ def drop_milestone(
     )
     _note(factory, caller, task, {"action": "dropped", **child.view(), "reason": reason})
     return task_milestones(factory, caller, task.id)
+
+
+def cancel_open_milestones(factory: FactoryRuntime, caller: FactoryCaller, task: Ticket) -> None:
+    """Cancel the unfinished sub-tasks of *task*, just cancelled by *caller*, with it.
+
+    Done sub-tasks stay done. Each cancelled one ends its worker as any end stage does,
+    and is labeled with the task so its chat hears of it only through the task's line
+    and reopening the task brings it back. One timeline line on the task names them.
+    Only the agent's own boards are written; a failure on one sub-task is logged and
+    leaves the rest to go on.
+    """
+    from omnigent.factory.tickets import LABELS_MAX
+
+    family = factory.tickets.get_family(caller.project.id, task.id)
+    if family is None or not family.children:
+        return
+    cancelled: list[str] = []
+    for milestone in read_milestones(factory, caller.project, {task.id: family})[task.id]:
+        child = milestone.ticket
+        if (
+            child is None
+            or milestone.project is None
+            or not milestone.editable
+            or milestone.status in ("done", "dropped")
+        ):
+            continue
+        stages = project_stages(factory_settings(milestone.project.config))
+        stage = dropped_stage(stages)
+        # Read again: a worker may have finished it since the milestones were read.
+        current = factory.tickets.get_ticket(milestone.project.id, child.id)
+        if stage is None or current is None or _is_complete(stages, current):
+            continue
+        # A sub-task with no room for the label is still cancelled, and keeps its own line.
+        room = sum(1 for label in current.labels if label.get("key") != CANCELLED_WITH_LABEL)
+        labels = [{"key": CANCELLED_WITH_LABEL, "value": task.id}] if room < LABELS_MAX else []
+        acting = _cascade_caller(factory, caller, milestone.project)
+        if acting is None:
+            continue
+        try:
+            tickets.update_ticket(factory, acting, child.id, stage_id=stage.id, add_labels=labels)
+        except Exception:
+            _logger.warning("Couldn't cancel sub-task %s with its task", child.id, exc_info=True)
+            continue
+        if child.number is not None:
+            cancelled.append(f"T-{child.number}")
+    if cancelled:
+        _note(factory, caller, task, {"action": "cancelled", "references": cancelled})
+
+
+def restore_cancelled_milestones(
+    factory: FactoryRuntime, caller: FactoryCaller, task: Ticket
+) -> None:
+    """Bring back the sub-tasks cancelled with *task*, which *caller* just reopened.
+
+    Each goes back to its board's first stage without the label, so the reopened task
+    doesn't read as finished and a later cancel of it alone is told as usual.
+    """
+    family = factory.tickets.get_family(caller.project.id, task.id)
+    if family is None or not family.children:
+        return
+    for milestone in read_milestones(factory, caller.project, {task.id: family})[task.id]:
+        child = milestone.ticket
+        if child is None or milestone.project is None or not milestone.editable:
+            continue
+        if not any(
+            label.get("key") == CANCELLED_WITH_LABEL and label.get("value") == task.id
+            for label in child.labels
+        ):
+            continue
+        stages = project_stages(factory_settings(milestone.project.config))
+        acting = _cascade_caller(factory, caller, milestone.project)
+        if acting is None:
+            continue
+        try:
+            tickets.update_ticket(
+                factory,
+                acting,
+                child.id,
+                stage_id=stages.initial.id if milestone.status == "dropped" else None,
+                remove_labels=[CANCELLED_WITH_LABEL],
+            )
+        except Exception:
+            _logger.warning("Couldn't reopen sub-task %s with its task", child.id, exc_info=True)
+
+
+def _cascade_caller(
+    factory: FactoryRuntime, caller: FactoryCaller, project: Project
+) -> FactoryCaller | None:
+    """Who edits a sub-task on *project* for a task *caller* moved, or ``None`` to skip it.
+
+    A person edits the agent's own boards as they edit its milestones; an agent session
+    only with its own Editor access there.
+    """
+    if caller.source_session_id is None:
+        return replace(caller, project=project, level=LEVEL_EDIT)
+    try:
+        acting = tickets.caller_on(factory, caller, project.id, writing=True)
+        require_level(acting, LEVEL_EDIT)
+    except OmnigentError:
+        return None
+    return acting
+
+
+def _is_complete(stages: Stages, ticket: Ticket) -> bool:
+    stage = stages.get(ticket.stage_id) if ticket.stage_id else None
+    return stage is not None and stage.is_complete
 
 
 def move_milestone(

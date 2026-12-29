@@ -1470,6 +1470,22 @@ def update_ticket(
         raise _ticket_not_found()
     ticket, events = written
     asked = next((event for event in events if event.kind == ASK_EVENT), None)
+    cascade = _agent_task_cancel_change(caller, events)
+    if cascade is not None:
+        from omnigent.factory.milestones import (
+            cancel_open_milestones,
+            restore_cancelled_milestones,
+        )
+
+        # Before the task's own events go out, so its chat line counts these. The task's
+        # move is already written, so a failure here mustn't stop its events.
+        try:
+            if cascade == "cancelled":
+                cancel_open_milestones(factory, caller, ticket)
+            else:
+                restore_cancelled_milestones(factory, caller, ticket)
+        except Exception:
+            logger.warning("Couldn't update the sub-tasks of %s", ticket.id, exc_info=True)
     factory.ticket_events_written(ticket, events)
     if any(event.kind == "updated" for event in events):
         changes = {
@@ -1517,6 +1533,25 @@ def update_ticket(
         None,
     )
     return _with_ask(factory, current, ticket, asked, previous_stage_id=previous_stage_id)
+
+
+def _agent_task_cancel_change(
+    caller: FactoryCaller, events: Sequence[TicketEvent]
+) -> Literal["cancelled", "reopened"] | None:
+    """Whether *events* moved a ticket on an agent's board into its cancelled stage or out."""
+    if not escalation.applies(caller.project):
+        return None
+    for event in events:
+        if event.kind != "updated" or "previous_stage" not in event.payload:
+            continue
+        now = event.payload.get("stage", {}).get("outcome") == CANCELLED
+        before = event.payload["previous_stage"].get("outcome") == CANCELLED
+        if now and not before:
+            return "cancelled"
+        # Only back to an open stage: a task moved on to Done keeps its sub-tasks closed.
+        if before and event.payload.get("stage", {}).get("outcome") is None:
+            return "reopened"
+    return None
 
 
 def comment_on_ticket(

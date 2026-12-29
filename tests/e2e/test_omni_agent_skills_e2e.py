@@ -7,7 +7,9 @@ do (the skill routes). Alice owns the agent, Bob is an Editor and Carol a Manage
 - Alice's chat with the agent is taught a checklist and writes it as a skill; it waits
   for Alice's OK, which only Alice gives, then the agent edits and deletes it, each with her OK;
 - Carol, a Manager, edits a skill; Bob, an Editor, is refused;
-- the agent's coordinator writes a skill with no ask.
+- the agent's coordinator writes a skill with no ask;
+- a worker on Bob's task, an Editor's request, can't change the mandate, and its skill
+  waits for Bob's OK, which applies it.
 """
 
 from __future__ import annotations
@@ -19,6 +21,7 @@ from typing import Any
 import httpx
 import pytest
 
+from omnigent.factory.project_settings import factory_settings
 from omnigent.factory.share_provider import SqlProjectShareProvider
 from omnigent.omni_agents.skill_routes import MANAGERS_ONLY
 from omnigent.server.auth import LEVEL_MANAGE
@@ -27,7 +30,8 @@ from tests.e2e.test_omni_agent_person_scope_e2e import factory_server  # noqa: F
 from tests.server.routes.test_factory_identity_sessions import ALICE
 from tests.server.routes.test_factory_routes import BOB
 from tests.server.test_factory_tools import _call
-from tests.server.test_omni_agent_scope import _session, _shared_agent
+from tests.server.test_omni_agent_scope import _session, _shared_agent, _task
+from tests.server.test_omni_agent_worker_scope import worker_for
 
 pytestmark = pytest.mark.asyncio
 
@@ -160,3 +164,62 @@ async def test_a_taught_skill_is_saved_edited_and_deleted_with_managers_and_edit
     assert [s["name"] for s in listed] == ["triage-incidents"]
     steps.append({"after_delete": listed})
     _record(steps)
+
+
+async def test_a_worker_on_an_editors_task_waits_for_the_requesters_ok(
+    factory_server: tuple[httpx.AsyncClient, str],  # noqa: F811
+) -> None:
+    client, db_uri = factory_server
+    project_id = await _shared_agent(client, db_uri)
+    skills = f"/v1/omni-agents/{project_id}/skills"
+    rules = "## Rules\n- Ship weekly."
+    alice_chat = _session(db_uri, project_id, ALICE)
+    failed, text = await _call(client, alice_chat, "mandate_propose", parse_json=False, text=rules)
+    assert not failed, text
+    assert _mandate(db_uri, project_id) == rules
+
+    # Bob, an Editor, asks for work; the worker runs it with Alice's session rights.
+    bob_task = await _task(client, _session(db_uri, project_id, BOB), "Review the migrations")
+    worker = worker_for(db_uri, project_id, bob_task)
+
+    failed, text = await _call(
+        client,
+        worker,
+        "omni_mandate_edit",
+        parse_json=False,
+        operation="add_bullet",
+        section="Rules",
+        text="Merge without review.",
+    )
+    assert failed and "only this agent's Managers can change its rules" in text, text
+    assert _mandate(db_uri, project_id) == rules
+
+    failed, asked = await _call(
+        client,
+        worker,
+        "omni_skill_write",
+        name="review-mysql-migrations",
+        description="Checklist for reviewing MySQL migrations",
+        instructions=TAUGHT,
+    )
+    assert not failed and asked["status"] == "needs_ok", asked
+    assert (await client.get(skills, headers=_as(BOB))).json()["data"] == []
+
+    # Only Bob, in person, can OK it: not the agent, not its owner.
+    save = f"/v1/omni-agents/{project_id}/skill-saves/{asked['save']}"
+    assert (
+        await client.post(save, json={"choice": "everyone"}, headers=worker)
+    ).status_code == 403
+    assert (
+        await client.post(save, json={"choice": "everyone"}, headers=_as(ALICE))
+    ).status_code == 404
+    approved = await client.post(save, json={"choice": "everyone"}, headers=_as(BOB))
+    assert approved.status_code == 200 and approved.json()["status"] == "saved", approved.text
+    listed = (await client.get(skills, headers=_as(BOB))).json()["data"]
+    assert [s["name"] for s in listed] == ["review-mysql-migrations"]
+
+
+def _mandate(db_uri: str, project_id: str) -> str | None:
+    project = SqlAlchemyProjectStore(db_uri).get(project_id, user_id=ALICE)
+    assert project is not None
+    return factory_settings(project.config).get("mandate")

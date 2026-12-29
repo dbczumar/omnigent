@@ -90,7 +90,8 @@ _OVERLAP_MODE_PROPERTY: dict[str, Any] = {
         "session busy or waiting on an approval): 'allow' (default) starts it anyway, "
         "'skip' records it as skipped, 'queue' starts it once the previous run finishes, "
         "keeping at most one queued (later runs are skipped meanwhile). Run now always "
-        "starts."
+        "starts. Leave it out unless the person asks for one: 'skip' and 'queue' work only "
+        "where the server turns them on, and elsewhere the call is refused."
     ),
 }
 _RRULE_DESC = (
@@ -431,8 +432,10 @@ class SysScheduledTaskCreateTool(Tool):
                             "type": ["string", "null"],
                             "description": (
                                 "Optional existing project id to file every fired session "
-                                "into. Do not set project_name with it. Send JSON null only "
-                                "when the user wants the runs in no project."
+                                "into. An Omni Agent's id, such as one omni_agent_create "
+                                "just returned, aims every run at that agent. Do not set "
+                                "project_name with it. Send JSON null only when the user "
+                                "wants the runs in no project."
                             ),
                         },
                     },

@@ -426,6 +426,9 @@ DOC_KINDS: dict[str, DocKind] = {
     "agent_skill_save": DocKind(
         code=151, cap=200, key=key_format(ID), ttl_days=7, max_decoded_bytes=AGENT_SKILL_MAX_BYTES
     ),
+    # A person's "don't ask again" on an Omni Agent: the person's hash, then the rule's,
+    # so one person's rules are one key range and the same rule saved twice is one row.
+    "standing_approval": DocKind(code=160, cap=5_000, key=key_format(HASH, HASH)),
     "merged_prs_staging": DocKind(
         code=119,
         cap=2_000,

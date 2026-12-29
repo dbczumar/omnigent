@@ -405,3 +405,131 @@ async def _drop_a_step(client: Any, board: str) -> dict[str, Any]:
     )
     assert dropped.status_code == 200, dropped.text
     return await _ticket_view(client, board, step)
+
+
+async def _child(client: Any, board: str, task: str, title: str) -> str:
+    child = await _ticket(client, board, title)
+    placed = await client.put(
+        f"/v1/projects/{board}/tickets/{task}/children",
+        headers=AS_ALICE,
+        json={"child_ticket_id": child, "child_project_id": board},
+    )
+    assert placed.status_code == 200, placed.text
+    return child
+
+
+async def test_cancelling_a_task_cancels_its_open_sub_tasks_with_it(
+    server: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    """Guards that a cancelled task leaves no open sub-tasks: unstarted and running ones
+    end Canceled, labeled with the task, a done one stays done, and one line names them."""
+    client, _provider, _app = await server("factory")
+    board = await _project(client, db_uri)
+    _agent_board(db_uri, board)
+    task = await _ticket(client, board, "Pick a demo color")
+    unstarted = await _child(client, board, task, "Step one")
+    running = await _child(client, board, task, "Step two")
+    finished = await _child(client, board, task, "Step zero")
+    await _patch(client, board, running, {"stage_id": "in_progress"})
+    await _patch(client, board, finished, {"stage_id": "done"})
+
+    await _patch(client, board, task, {"stage_id": "canceled"})
+
+    for child in (unstarted, running):
+        view = await _ticket_view(client, board, child)
+        assert view["stage_id"] == "canceled"
+        assert {"key": "cancelled-with", "value": task} in [
+            {"key": label["key"], "value": label["value"]} for label in view["labels"]
+        ]
+    assert (await _ticket_view(client, board, finished))["stage_id"] == "done"
+    events = (
+        await client.get(f"/v1/projects/{board}/tickets/{task}/events", headers=AS_ALICE)
+    ).json()["data"]
+    notes = [
+        event["payload"]["changes"]["milestone"]
+        for event in events
+        if event["kind"] == "updated" and "milestone" in event["payload"].get("changes", {})
+    ]
+    numbers = [
+        f"T-{(await _ticket_view(client, board, child))['number']}"
+        for child in (unstarted, running)
+    ]
+    assert notes == [{"action": "cancelled", "references": numbers}]
+
+
+async def test_cancelling_a_ticket_on_an_ordinary_board_leaves_its_children(
+    server: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    """Only an agent's tasks cascade; a team board's child tickets are its own to move."""
+    client, _provider, _app = await server("factory")
+    board = await _project(client, db_uri)
+    task = await _ticket(client, board, "Tidy the wiki")
+    child = await _child(client, board, task, "Archive old pages")
+
+    await _patch(client, board, task, {"stage_id": "canceled"})
+
+    assert (await _ticket_view(client, board, child))["stage_id"] != "canceled"
+
+
+async def test_reopening_a_cancelled_task_brings_back_the_sub_tasks_cancelled_with_it(
+    server: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    """With only its done sub-task left open, a reopened task would read as finished."""
+    client, _provider, _app = await server("factory")
+    board = await _project(client, db_uri)
+    _agent_board(db_uri, board)
+    task = await _ticket(client, board, "Pick a demo color")
+    unstarted = await _child(client, board, task, "Step one")
+    finished = await _child(client, board, task, "Step zero")
+    await _patch(client, board, finished, {"stage_id": "done"})
+    await _patch(client, board, task, {"stage_id": "canceled"})
+
+    await _patch(client, board, task, {"stage_id": "in_progress"})
+
+    restored = await _ticket_view(client, board, unstarted)
+    assert restored["stage_id"] == "open"
+    assert "cancelled-with" not in [label["key"] for label in restored["labels"]]
+    assert (await _ticket_view(client, board, finished))["stage_id"] == "done"
+    assert (await _ticket_view(client, board, task))["stage_id"] == "in_progress"
+
+
+async def test_a_task_is_cancelled_even_when_its_sub_tasks_cant_be(
+    server: Any,  # noqa: F811
+    db_uri: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from omnigent.factory import milestones
+
+    def fail(*_args: object) -> None:
+        raise RuntimeError("board unavailable")
+
+    monkeypatch.setattr(milestones, "cancel_open_milestones", fail)
+    client, _provider, _app = await server("factory")
+    board = await _project(client, db_uri)
+    _agent_board(db_uri, board)
+    task = await _ticket(client, board, "Pick a demo color")
+    await _child(client, board, task, "Step one")
+
+    await _patch(client, board, task, {"stage_id": "canceled"})
+
+    assert (await _ticket_view(client, board, task))["stage_id"] == "canceled"
+
+
+async def test_a_cancelled_task_moved_on_to_done_keeps_its_sub_tasks_closed(
+    server: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    """Only reopening brings sub-tasks back: a finished task mustn't start them again."""
+    client, _provider, _app = await server("factory")
+    board = await _project(client, db_uri)
+    _agent_board(db_uri, board)
+    task = await _ticket(client, board, "Pick a demo color")
+    step = await _child(client, board, task, "Step one")
+    await _patch(client, board, task, {"stage_id": "canceled"})
+
+    await _patch(client, board, task, {"stage_id": "done"})
+
+    assert (await _ticket_view(client, board, step))["stage_id"] == "canceled"

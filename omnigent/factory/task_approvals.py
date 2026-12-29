@@ -240,7 +240,29 @@ def _approval(session_id: str, event: dict[str, Any], *, through_agent: bool) ->
         "yes_no": plain_yes_no(event),
         "native_delivery_attempt": attempt if isinstance(attempt, str) else None,
         "native_delivery_action": pinned if pinned in ("accept", "decline") else None,
+        # What "Don't ask again" would keep allowing, when the prompt offers it.
+        "remember": _remember_label(params),
+        # Sent back with "Don't ask again", so the rule saved is the one shown.
+        "remember_fingerprint": _remember_fingerprint(params),
     }
+
+
+def _remember_fingerprint(params: Any) -> str | None:
+    fingerprint = params.get("approval_request_fingerprint") if isinstance(params, dict) else None
+    return fingerprint if isinstance(fingerprint, str) and fingerprint else None
+
+
+def _remember_label(params: Any) -> str | None:
+    from omnigent.errors import OmnigentError
+    from omnigent.omni_agents.standing_approvals import normalized_rule, offered_rule, rule_label
+
+    offered = offered_rule(params)
+    if offered is None:
+        return None
+    try:
+        return rule_label(normalized_rule(*offered))
+    except OmnigentError:
+        return None
 
 
 def _agent_workers(factory: FactoryRuntime, project: Project, ticket_id: str) -> set[str]:
@@ -293,7 +315,7 @@ def pending_approvals(
         "ticket_id": "t1", "session_id": "conv_1",
         "action": "approve git checkout", "elicitation_id": "elicit_1",
         "through_agent": False, "yes_no": True, "native_delivery_attempt": None,
-        "native_delivery_action": None}``.
+        "native_delivery_action": None, "remember": None}``.
     """
     tickets = list(tickets)
     try:

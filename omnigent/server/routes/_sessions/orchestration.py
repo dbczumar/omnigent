@@ -18854,6 +18854,19 @@ async def _handle_mcp_tools_call(
         "sys_scheduled_task_create",
         "sys_scheduled_task_update",
     )
+    if scheduled_change and request is not None and not is_retry and isinstance(arguments, dict):
+        from omnigent.server.routes.scheduled_tasks import unaccepted_overlap_mode_error
+
+        # Refuse before review: approving a task the server won't save leaves the
+        # call waiting on a person only to fail afterwards.
+        overlap_error = unaccepted_overlap_mode_error(request.app.state, arguments)
+        if overlap_error is not None:
+            return _mcp_ok_text_json_response(
+                rpc_id,
+                # The text is the runner's error shape, sent as a JSON string.
+                json.dumps(json.dumps({"error": f"{namespaced_name}: {overlap_error}"})).encode(),
+                is_error=True,
+            )
 
     from omnigent.runner.identity import (
         GUARDED_TASK_CHANGE_HEADER,

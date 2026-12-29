@@ -818,6 +818,47 @@ def queue_mode_supported(request: Request) -> bool:
     return bool(getattr(request.app.state, "automation_overlap_queue_enabled", False))
 
 
+def accepted_overlap_modes(state: Any) -> list[str]:
+    """The ``overlap_mode`` values this server saves, as ``/v1/info`` lists them.
+
+    :param state: The app's ``app.state``.
+    :returns: Modes in order, e.g. ``["allow"]``; ``allow`` is always there.
+    """
+    automations_on = bool(getattr(state, "automations_available", lambda: False)())
+    return [
+        mode
+        for mode, enabled in (
+            ("allow", True),
+            ("skip", getattr(state, "automation_overlap_mode_enabled", False)),
+            ("queue", getattr(state, "automation_overlap_queue_enabled", False)),
+        )
+        if enabled and (automations_on or mode == "allow")
+    ]
+
+
+def unaccepted_overlap_mode_error(state: Any, arguments: dict[str, Any]) -> str | None:
+    """A plain refusal for an ``overlap_mode`` this server would not save, else ``None``.
+
+    Checked before a task change is reviewed, so the call fails at once instead of
+    after a person approves a task the server then refuses.
+    """
+    if "overlap_mode" not in arguments:
+        return None
+    mode = arguments["overlap_mode"]
+    accepted = accepted_overlap_modes(state)
+    if mode in accepted:
+        return None
+    if accepted == ["allow"]:
+        return (
+            f"overlap_mode {mode!r} isn't available on this server. Leave overlap_mode "
+            "out: each scheduled run starts even if the previous one is still going."
+        )
+    return (
+        f"overlap_mode {mode!r} isn't available on this server. Use one of "
+        f"{', '.join(map(repr, accepted))}, or leave overlap_mode out."
+    )
+
+
 def _require_overlap_mode_support(request: Request, overlap_mode: str) -> None:
     if overlap_mode != "allow" and not overlap_modes_supported(request):
         raise OmnigentError(
