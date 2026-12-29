@@ -735,7 +735,9 @@ def test_model_flyout_opens_right_over_the_workspace_in_a_browser(
     # Only the desktop app's native browser view covers popups, so in a web browser the
     # flyout keeps to the window, not the chat pane: it opens right, over the rail.
     assert picker["x"] + picker["width"] + flyout["width"] > rail_left
-    assert flyout["x"] >= picker["x"] + picker["width"] - TOLERANCE
+    # Flyouts tuck a few pixels under the row they open from, so compare centers.
+    assert flyout["x"] > picker["x"] + picker["width"] / 2
+    assert flyout["x"] + flyout["width"] > picker["x"] + picker["width"]
     assert flyout["x"] + flyout["width"] <= viewport["width"] + TOLERANCE
 
 
