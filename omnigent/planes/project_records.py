@@ -24,6 +24,7 @@ from omnigent.factory.project_settings import (
     validate_mandate,
 )
 from omnigent.factory.ticket_store import (
+    FILTER_NULL,
     EventActor,
     PendingNotification,
     Ticket,
@@ -38,6 +39,7 @@ if TYPE_CHECKING:
 __all__ = [
     "BACK_OFFICE_IDENTITY_UUID",
     "BACK_OFFICE_NAME",
+    "FILTER_NULL",
     "LEAD_IDENTITY_UUID",
     "PROJECT_MANDATE_MAX_BYTES",
     "EventActor",

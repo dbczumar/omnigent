@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { authenticatedFetch } from "@/lib/identity";
 import { getOmnigentServerIdentity } from "@/lib/host";
+import { retryTransientErrors } from "@/lib/queryRetry";
 
 /** The model and effort a new chat in an agent's project starts on; nulls elsewhere. */
 export interface AgentLaunchDefaults {
@@ -40,7 +41,7 @@ export function useAgentLaunchDefaults(
       fetchAgentLaunchDefaults(hostId as string, harness as string, projectId as string),
     enabled: active,
     staleTime: 60_000,
-    retry: 2,
+    retry: retryTransientErrors,
   });
   return { data, pending: active && isPending };
 }
