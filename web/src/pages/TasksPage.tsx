@@ -86,6 +86,19 @@ const SORT_OPTIONS: { value: SortOrder; label: string }[] = [
   { value: "name", label: "Name" },
 ];
 
+// A phone splits the row into equal 44px tabs, so the longer labels shorten to fit 390px.
+const VIEW_TAB_CLASS = "h-8 flex-none px-3 max-md:h-11 max-md:flex-1";
+
+/** The tab's name, shortened on a phone; its aria-label keeps the full name. */
+function ViewTabLabel({ full, short }: { full: string; short: string }) {
+  return (
+    <>
+      <span className="max-md:hidden">{full}</span>
+      <span className="md:hidden">{short}</span>
+    </>
+  );
+}
+
 /**
  * The tasks matching the search and Active/Paused filter. Sorted by `name`, every
  * row is alphabetical regardless of state. Sorted by `next_run` (the default):
@@ -427,7 +440,7 @@ export function TasksPage({ templatesOnly = false }: { templatesOnly?: boolean }
               aria-label="About automations"
               data-testid="tasks-intro-button"
               componentId="tasks.intro.open"
-              className="text-muted-foreground"
+              className="mobile-touch-target text-muted-foreground"
               onClick={() => setIntroOpens((n) => n + 1)}
             >
               <InfoIcon className="size-4" />
@@ -437,7 +450,7 @@ export function TasksPage({ templatesOnly = false }: { templatesOnly?: boolean }
         <Button
           ref={newTaskButtonRef}
           data-testid="new-task-button"
-          className="shrink-0"
+          className="mobile-touch-target shrink-0"
           componentId="tasks.new"
           onClick={openManual}
         >
@@ -479,20 +492,20 @@ export function TasksPage({ templatesOnly = false }: { templatesOnly?: boolean }
             if (!event.currentTarget.contains(event.relatedTarget)) setPointerTabInteraction(false);
           }}
           className={cn(
-            "gap-1",
+            "gap-1 max-md:w-full",
             pointerTabInteraction &&
               "[&_[role=tab]:focus-visible]:border-transparent [&_[role=tab]:focus-visible]:ring-0 [&_[role=tab]:focus-visible]:outline-none",
           )}
         >
-          <TabsTrigger value="yours" className="h-8 flex-none px-3">
-            Your automations
+          <TabsTrigger value="yours" aria-label="Your automations" className={VIEW_TAB_CLASS}>
+            <ViewTabLabel full="Your automations" short="Yours" />
           </TabsTrigger>
           {(sharedListAvailable || view === "shared") && (
-            <TabsTrigger value="shared" className="h-8 flex-none px-3">
-              Shared with me
+            <TabsTrigger value="shared" aria-label="Shared with me" className={VIEW_TAB_CLASS}>
+              <ViewTabLabel full="Shared with me" short="Shared" />
             </TabsTrigger>
           )}
-          <TabsTrigger value="templates" className="h-8 flex-none px-3">
+          <TabsTrigger value="templates" className={VIEW_TAB_CLASS}>
             Templates
           </TabsTrigger>
         </TabsList>
@@ -700,7 +713,7 @@ function TaskListControls({
                 data-testid={`tasks-filter-${tab.value}`}
                 onClick={() => onFilterChange(tab.value)}
                 className={cn(
-                  "rounded-md px-3 py-1 text-ui font-medium transition-colors",
+                  "mobile-touch-target rounded-md px-3 py-1 text-ui font-medium transition-colors",
                   filter === tab.value
                     ? "bg-muted text-foreground"
                     : "text-muted-foreground hover:bg-muted/50 hover:text-foreground",
@@ -716,7 +729,12 @@ function TaskListControls({
             componentId="tasks.sort"
             valueHasNoPii
           >
-            <SelectTrigger size="sm" aria-label="Sort automations" data-testid="tasks-sort">
+            <SelectTrigger
+              size="sm"
+              aria-label="Sort automations"
+              data-testid="tasks-sort"
+              className="mobile-touch-target"
+            >
               <span className="text-muted-foreground">Sort:</span>
               <SelectValue />
             </SelectTrigger>

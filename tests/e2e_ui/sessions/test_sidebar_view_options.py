@@ -100,6 +100,7 @@ def _section_header(page: Page, title: str) -> Locator:
 
 
 @pytest.mark.parametrize("width", [1440, 390], ids=["desktop", "narrow"])
+@pytest.mark.usefixtures("projects_section_shown")
 def test_harness_grouping_persists_across_reload(
     page: Page, stubbed_sidebar: str, monkeypatch: pytest.MonkeyPatch, width: int
 ) -> None:

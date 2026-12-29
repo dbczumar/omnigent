@@ -17,8 +17,6 @@ import {
   type PaidByAgent,
   paidByLine,
   getOmniAgentSpend,
-  listOmniAgents,
-  OMNI_AGENTS_QUERY_KEY,
   type OmniAgent,
   omniAgentSpendQueryKey,
   spendSummary,
@@ -29,7 +27,7 @@ import { useViewerId } from "@/hooks/useViewerId";
 import { projectHomePath } from "@/projectHome/projectHomeNavigation";
 import { AnswerInPlace } from "@/pages/globalTasks/AnswerInPlace";
 import { compareTasks } from "@/pages/globalTasks/taskGrouping";
-import { personName } from "@/projectHome/factoryTicketLabels";
+import { personName, questionForViewer } from "@/projectHome/factoryTicketLabels";
 import {
   hideTaskDetail,
   openTask as focusTask,
@@ -38,6 +36,7 @@ import {
   useTaskDetailShown,
 } from "@/store/taskFocus";
 import { TaskDetail } from "./TaskDetail";
+import { useBoardAgent } from "./useBoardAgent";
 import { listedTaskState, type TaskState } from "./taskState";
 import { retryTransientErrors } from "@/lib/queryRetry";
 
@@ -72,17 +71,6 @@ export function useAgentSpend(agentId: string | null) {
     retry: retryTransientErrors,
     refetchInterval: AGENT_TASKS_REFETCH_MS,
   });
-}
-
-/** The agent, from the agents list the nav already loads; null until it arrives. */
-function useAgent(projectId: string): OmniAgent | null {
-  const { data } = useQuery({
-    queryKey: OMNI_AGENTS_QUERY_KEY,
-    queryFn: ({ signal }) => listOmniAgents(signal),
-    select: (agents) =>
-      agents.find((agent) => agent.project_id === projectId || agent.id === projectId) ?? null,
-  });
-  return data ?? null;
 }
 
 const FILTER_LABELS: Record<AgentTaskFilter, string> = {
@@ -151,7 +139,7 @@ export function AgentTasksPanel({
   if (conversationId && focused && detailShown) {
     return (
       <div
-        className="flex h-full min-h-0 flex-col overflow-y-auto"
+        className="flex h-full min-h-0 flex-col overflow-hidden"
         data-testid="agent-task-detail-panel"
       >
         <TaskDetail
@@ -159,6 +147,7 @@ export function AgentTasksPanel({
           projectId={focused.projectId}
           ticketId={focused.ticketId}
           onBack={() => hideTaskDetail(conversationId)}
+          onOpenTask={(task) => focusTask(conversationId, task)}
         />
       </div>
     );
@@ -185,7 +174,7 @@ function AgentTaskList({
   onPick: (filter: AgentTaskFilter) => void;
 }) {
   const navigate = useNavigate();
-  const agent = useAgent(projectId);
+  const agent = useBoardAgent(projectId) ?? null;
   const filters = agentTaskFilters(agent);
   // Omni's board and the agents it made are its owner's alone, so it lists all of them. A
   // filter the viewer lost, such as All after being moved down to Editor, falls back to Mine.
@@ -310,6 +299,7 @@ function AgentTaskList({
                 key={task.id}
                 task={task}
                 requester={requesterOf(task)}
+                viewerId={viewerId}
                 onOpen={openTask}
               />
             ))}
@@ -347,6 +337,7 @@ function AgentTaskList({
               task={task}
               cost={costOf(task)}
               requester={requesterOf(task)}
+              viewerId={viewerId}
               onOpen={openTask}
             />
           ))}
@@ -359,6 +350,7 @@ function AgentTaskList({
                   task={task}
                   cost={costOf(task)}
                   requester={requesterOf(task)}
+                  viewerId={viewerId}
                   onOpen={openTask}
                 />
               ))}
@@ -382,11 +374,13 @@ function SectionHeading({ title, count }: { title: string; count: string }) {
 function WaitingCard({
   task,
   requester,
+  viewerId,
   onOpen,
 }: {
   task: GlobalTask;
   /** Who asked for the task, shown under All. */
   requester: string | null;
+  viewerId: string | null;
   onOpen: (task: GlobalTask) => void;
 }) {
   const target = formatTarget(task.target_date);
@@ -406,7 +400,7 @@ function WaitingCard({
     >
       <div className="flex items-start gap-2 text-sm font-semibold">
         <span className="min-w-0 flex-1">
-          {asked.ask?.question ?? asked.needs_human ?? task.title}
+          {questionForViewer(asked.ask?.question ?? asked.needs_human ?? task.title, viewerId)}
         </span>
         <UrgentMark priority={task.priority} />
       </div>
@@ -436,12 +430,14 @@ function TaskItem({
   task,
   cost,
   requester,
+  viewerId,
   onOpen,
 }: {
   task: GlobalTask;
   cost: TaskCost | null;
   /** Who asked for the task, shown under All. */
   requester: string | null;
+  viewerId: string | null;
   onOpen: (task: GlobalTask) => void;
 }) {
   const target = formatTarget(task.target_date);
@@ -461,7 +457,9 @@ function TaskItem({
         <UrgentMark priority={task.priority} />
       </div>
       {task.latest_update && (
-        <div className="truncate text-xs text-muted-foreground">{task.latest_update}</div>
+        <div className="truncate text-xs text-muted-foreground">
+          {questionForViewer(task.latest_update, viewerId, { address: task.ask != null })}
+        </div>
       )}
       <div className="mt-1 flex items-center gap-2 text-xs">
         <StateChip task={task} />
@@ -538,10 +536,20 @@ function StateChip({ task }: { task: GlobalTask }) {
   return (
     <>
       <span className={cn("rounded px-1.5 py-0.5 font-medium", tone)}>{state}</span>
-      {task.stuck && state === "In progress" && (
-        <span className="rounded bg-red-50 px-1.5 py-0.5 font-medium text-red-700 dark:bg-red-950/40 dark:text-red-300">
-          Stuck {stuckDays(task)}d
+      {task.stuck && task.stuck_reason ? (
+        <span
+          className="rounded bg-red-50 px-1.5 py-0.5 font-medium text-red-700 dark:bg-red-950/40 dark:text-red-300"
+          data-testid={`agent-task-stuck-${task.id}`}
+        >
+          Stuck: {task.stuck_reason}
         </span>
+      ) : (
+        task.stuck &&
+        state === "In progress" && (
+          <span className="rounded bg-red-50 px-1.5 py-0.5 font-medium text-red-700 dark:bg-red-950/40 dark:text-red-300">
+            Stuck {stuckDays(task)}d
+          </span>
+        )
       )}
     </>
   );

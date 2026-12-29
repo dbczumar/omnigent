@@ -1,6 +1,13 @@
 import { useCallback, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { ArrowLeftIcon, ChevronRightIcon, Maximize2Icon, Minimize2Icon, XIcon } from "lucide-react";
+import {
+  ArrowLeftIcon,
+  ChevronLeftIcon,
+  ChevronRightIcon,
+  Maximize2Icon,
+  Minimize2Icon,
+  XIcon,
+} from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useElementWidth } from "@/hooks/useElementWidth";
 import { useIsMobileViewport } from "@/hooks/useIsMobileViewport";
@@ -19,6 +26,7 @@ export function FactoryTicketLayout({
   expanded,
   onExpandedChange,
   onClose,
+  backLabel,
   properties,
   scrollKey,
   restoreScroll = true,
@@ -37,6 +45,11 @@ export function FactoryTicketLayout({
   expanded: boolean;
   onExpandedChange: (expanded: boolean) => void;
   onClose: () => void;
+  /**
+   * Where closing goes back to, such as an agent chat's task list. It replaces the board link,
+   * expand and close, since the panel then has no board around it.
+   */
+  backLabel?: string;
   properties?: ReactNode | ((twoColumns: boolean) => ReactNode);
   /** Stable ticket identity for restoring its reading position after closing. */
   scrollKey?: string;
@@ -88,7 +101,24 @@ export function FactoryTicketLayout({
       )}
     >
       <header className="flex shrink-0 flex-wrap items-center gap-2 border-b px-4 py-3">
-        <div hidden={!phone && !expanded} className={cn((phone || expanded) && "contents")}>
+        {backLabel !== undefined && (
+          <button
+            type="button"
+            onClick={onClose}
+            data-testid="factory-ticket-back"
+            className={cn(
+              "inline-flex shrink-0 items-center gap-0.5 text-sm text-muted-foreground hover:text-foreground",
+              phone && "min-h-10",
+            )}
+          >
+            <ChevronLeftIcon className="size-4" aria-hidden="true" />
+            {backLabel}
+          </button>
+        )}
+        <div
+          hidden={backLabel !== undefined || (!phone && !expanded)}
+          className={cn(backLabel === undefined && (phone || expanded) && "contents")}
+        >
           <Link
             to={boardHref}
             replace={phone}
@@ -121,24 +151,30 @@ export function FactoryTicketLayout({
           {actions}
         </div>
         <Button
-          hidden={phone}
+          hidden={phone || backLabel !== undefined}
           type="button"
           variant="ghost"
           size="icon-sm"
           aria-label={expanded ? "Restore ticket panel" : "Expand ticket"}
           title={expanded ? "Restore ticket panel" : "Expand ticket"}
-          className={cn("shrink-0 text-muted-foreground", phone && "hidden")}
+          className={cn(
+            "shrink-0 text-muted-foreground",
+            (phone || backLabel !== undefined) && "hidden",
+          )}
           onClick={() => onExpandedChange(!expanded)}
         >
           {expanded ? <Minimize2Icon /> : <Maximize2Icon />}
         </Button>
         <Button
-          hidden={phone}
+          hidden={phone || backLabel !== undefined}
           type="button"
           variant="ghost"
           size="icon-sm"
           aria-label="Close ticket"
-          className={cn("shrink-0 text-muted-foreground", phone && "hidden")}
+          className={cn(
+            "shrink-0 text-muted-foreground",
+            (phone || backLabel !== undefined) && "hidden",
+          )}
           onClick={onClose}
         >
           <XIcon />

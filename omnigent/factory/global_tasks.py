@@ -30,6 +30,7 @@ from omnigent.factory.assignees import (
     project_roles,
 )
 from omnigent.factory.milestones import (
+    STUCK_LABEL,
     TARGET_DATE_LABEL,
     Milestone,
     TaskProgress,
@@ -112,6 +113,7 @@ def _task_row(
     )
     # A task on an agent's own board is that agent's, not a project's.
     block = agent_block(project.config)
+    stuck_reason = _label(ticket, STUCK_LABEL)
     return {
         "id": ticket.id,
         "number": ticket.number,
@@ -135,7 +137,10 @@ def _task_row(
         "needs_you": needs_you,
         "needs_human": needs_human(ticket.labels),
         "mine": mine,
-        "stuck": not done and now - ticket.updated_at >= STUCK_AFTER_SECONDS,
+        # Flagged with its reason (a hand-off that never arrived), or quiet too long.
+        "stuck": not done
+        and (stuck_reason is not None or now - ticket.updated_at >= STUCK_AFTER_SECONDS),
+        "stuck_reason": None if done else stuck_reason,
     }
 
 

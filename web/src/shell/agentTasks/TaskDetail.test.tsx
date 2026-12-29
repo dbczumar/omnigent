@@ -1,4 +1,5 @@
-// The task detail and the task tray through real hooks, with a fake server behind fetch.
+// The task detail (the ticket panel in an agent chat) and the task tray through real hooks,
+// with a fake server behind fetch.
 import type { ReactNode } from "react";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -8,7 +9,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { CapabilitiesProvider } from "@/lib/CapabilitiesContext";
 import { FALLBACK_SERVER_INFO } from "@/lib/capabilities";
-import type { FactoryStage, Ticket, TicketEvent } from "@/lib/factoryApi";
+import type { FactoryStage, Ticket, TicketEvent, TicketSession } from "@/lib/factoryApi";
 import type { Milestone, TaskMilestones } from "@/lib/globalTasksApi";
 import { LEVEL_EDIT, LEVEL_MANAGE, LEVEL_READ } from "@/lib/permissionsApi";
 import { OMNI_AGENT_THREAD_LABEL } from "@/lib/omniAgentsApi";
@@ -45,7 +46,24 @@ interface FakeServer {
   comments: string[];
   milestones: TaskMilestones;
   milestoneWrites: { method: string; path: string; body: Record<string, unknown> }[];
+  /** Whether the ticket is on Omni's own board, so Omni stands in for its roles. */
+  onAgentBoard: boolean;
+  settingsFail: boolean;
+  sessions: Partial<TicketSession>[];
 }
+
+const OMNI = {
+  object: "omni_agent",
+  id: "agent_omni",
+  project_id: PROJECT_ID,
+  name: "Omni",
+  description: "",
+  instructions: "",
+  builtin: "omni",
+  owner: VIEWER,
+  icon: "starfish",
+  worker_harness: null,
+};
 
 function milestone(id: string, title: string, overrides: Partial<Milestone> = {}): Milestone {
   return {
@@ -117,6 +135,9 @@ beforeEach(() => {
     comments: [],
     milestones: { task_id: TICKET_ID, progress: null, data: [] },
     milestoneWrites: [],
+    onAgentBoard: true,
+    settingsFail: false,
+    sessions: [{ session_id: "conv_builder" }],
   };
   vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(String(input), "http://localhost");
@@ -125,7 +146,11 @@ beforeEach(() => {
     const body = typeof init?.body === "string" ? JSON.parse(init.body) : {};
     if (path === "/v1/me") return json({ user_id: VIEWER });
     if (path === "/v1/info") return json(FALLBACK_SERVER_INFO);
+    if (path === "/v1/omni-agents") return json({ data: server.onAgentBoard ? [OMNI] : [] });
+    if (path === `${TICKET}/sessions`) return json({ data: server.sessions, next_cursor: null });
     if (path === TICKET && method === "GET") return json(server.ticket);
+    if (path === `${PROJECT}/factory` && server.settingsFail)
+      return new Response("{}", { status: 500 });
     if (path === `${PROJECT}/factory`)
       return json({
         enabled: true,
@@ -213,54 +238,69 @@ function mount(children: ReactNode, entry = "/c/conv_1", seed?: (client: QueryCl
   );
 }
 
-it("shows who has the task, its pull requests, its brief and its activity", async () => {
+it("opens the task as its ticket panel, with Omni as its assignee and the actor in its activity", async () => {
   const onBack = vi.fn();
   mount(<TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={onBack} />);
-  expect(await screen.findByText("Ship the payments retry")).toBeInTheDocument();
-  expect(screen.getByText("T-17")).toBeInTheDocument();
-  expect(await screen.findByTestId("task-detail-assignee")).toHaveTextContent("Builder");
-  expect(screen.getByTestId("task-detail-state")).toHaveTextContent("Waiting on you");
-  expect(screen.getByText("Escalates to").nextElementSibling).toHaveTextContent("you");
-  expect(screen.getByText("Requested by").nextElementSibling).toHaveTextContent(
-    `Grace, ${shortDay(new Date(FILED_AT * 1000))}`,
+  const panel = await screen.findByTestId("factory-ticket-panel");
+  // The agent's roles are its internals: Omni has the task, and did what its sessions did.
+  expect(await within(panel).findByTestId("factory-ticket-agent-assignee")).toHaveTextContent(
+    "Omni",
   );
-  // The date follows the name in the same run of text, so no row gap opens before the comma.
-  expect(screen.getByTestId("task-detail-requested-on").previousElementSibling).toHaveTextContent(
-    /^Grace$/,
+  const entry = await screen.findByText("Opened both pull requests.");
+  const row = entry.closest("[data-testid=factory-ticket-event]") as HTMLElement;
+  expect(row).toHaveTextContent(/^Omni/);
+  expect(within(row).queryByRole("img", { name: "Agent" })).toBeNull();
+  expect(panel).not.toHaveTextContent("Builder");
+  expect(panel).not.toHaveTextContent("Roles and sessions");
+  // The panel's own words: a description, never a brief or milestones.
+  expect(within(panel).getByText("retries are idempotent.", { exact: false })).toBeInTheDocument();
+  expect(panel).not.toHaveTextContent(/brief|milestone/i);
+  expect(screen.getByTestId("factory-ticket-latest-update")).toHaveTextContent(
+    "PR #42 is waiting on your approval.",
   );
-  expect(screen.getByTestId("task-detail-target").textContent).toBe(shortDay(new Date(2027, 0, 9)));
-  // One Activity heading: the timeline's own.
-  expect(screen.getAllByText("Activity", { selector: "h3" })).toHaveLength(1);
+  expect(screen.getByTestId("factory-ticket-target-date").textContent).toBe(
+    shortDay(new Date(2027, 0, 9)),
+  );
   const pullRequests = await screen.findByRole("region", { name: "Pull requests" });
   await waitFor(() => expect(within(pullRequests).getAllByRole("link")).toHaveLength(2));
-  const brief = screen.getByRole("region", { name: "Brief" });
-  expect(within(brief).getByText("retries are idempotent.", { exact: false })).toBeInTheDocument();
-  expect(screen.getByTestId("task-detail-now")).toHaveTextContent(
-    "Now: PR #42 is waiting on your approval.",
-  );
-  expect(await screen.findByText("Opened both pull requests.")).toBeInTheDocument();
-  await userEvent.click(screen.getByRole("button", { name: "Tasks" }));
+  // A chat has no board around the panel: one way back, to its tasks.
+  expect(screen.queryByRole("button", { name: "Close ticket" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Expand ticket" })).toBeNull();
+  await userEvent.click(screen.getByTestId("factory-ticket-back"));
   expect(onBack).toHaveBeenCalledOnce();
 });
 
-it.each([
-  ["in_progress", "In progress"],
-  ["shipped", "Done"],
-  ["dropped", "Canceled"],
-])("shows a task in stage %s as %s, never the stage's name", async (stageId, shown) => {
-  server.ticket = { ...server.ticket, ask: null, stage_id: stageId };
-  mount(<TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={() => undefined} />);
-  await waitFor(() => expect(screen.getByTestId("task-detail-state")).toHaveTextContent(shown));
+it("keeps the way back to the tasks while the task can't load", async () => {
+  server.settingsFail = true;
+  const onBack = vi.fn();
+  mount(<TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={onBack} />);
+  expect(await screen.findByText(/Couldn’t load this task/, {}, { timeout: 5000 })).toBeVisible();
+  await userEvent.click(screen.getByTestId("factory-ticket-back"));
+  expect(onBack).toHaveBeenCalledOnce();
 });
 
-it("reads the target date New task writes, and skips a task without one", async () => {
+it("keeps the assignee picker on a task that isn't on an agent's board", async () => {
+  server.onAgentBoard = false;
+  server.ticket = { ...server.ticket, ask: null };
+  mount(<TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={() => undefined} />);
+  const panel = await screen.findByTestId("factory-ticket-panel");
+  expect(await within(panel).findByTestId("factory-ticket-assignee")).toHaveTextContent(
+    "role_builder",
+  );
+  expect(within(panel).queryByTestId("factory-ticket-agent-assignee")).toBeNull();
+  expect(screen.queryByTestId("factory-ticket-latest-update")).toBeNull();
+  // Still in a chat, so the board's roles and sessions stay out of it.
+  expect(panel).not.toHaveTextContent("Roles and sessions");
+});
+
+it("skips the target date row for a task without one", async () => {
   server.ticket = {
     ...server.ticket,
     labels: server.ticket.labels.filter((label) => label.key !== TARGET_DATE_LABEL),
   };
   mount(<TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={() => undefined} />);
-  expect(await screen.findByTestId("task-detail-assignee")).toBeInTheDocument();
-  expect(screen.queryByTestId("task-detail-target")).toBeNull();
+  expect(await screen.findByTestId("factory-ticket-agent-assignee")).toBeInTheDocument();
+  expect(screen.queryByTestId("factory-ticket-target-date")).toBeNull();
   expect(TARGET_DATE_LABEL).toBe("target-date");
 });
 
@@ -297,9 +337,9 @@ it("formats an ISO target day as a short date and leaves other values as written
   expect(formatTargetDate("2027-13-01")).toBe("2027-13-01");
 });
 
-it("posts a comment for the assigned agent into the activity", async () => {
+it("posts a comment for the agent into the activity", async () => {
   mount(<TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={() => undefined} />);
-  const box = await screen.findByPlaceholderText("Add a comment for Builder…");
+  const box = await screen.findByPlaceholderText("Add a comment for Omni…");
   await userEvent.type(box, "Hold the first one until Monday.");
   await userEvent.click(screen.getByRole("button", { name: "Comment" }));
   expect(await screen.findByText("Hold the first one until Monday.")).toBeInTheDocument();
@@ -307,19 +347,28 @@ it("posts a comment for the assigned agent into the activity", async () => {
   await waitFor(() => expect(box).toHaveValue(""));
 });
 
-it("links the task's sessions for Managers only", async () => {
+it("links the task's sessions for Managers only, once it has one", async () => {
   const manager = mount(
     <TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={() => undefined} />,
   );
-  expect(await screen.findByTestId("task-detail-sessions")).toHaveAttribute(
+  expect(await screen.findByTestId("factory-ticket-sessions-link")).toHaveAttribute(
     "href",
     `/projects/${PROJECT_ID}/T-17`,
   );
   manager.unmount();
+  server.sessions = [];
+  const noSessions = mount(
+    <TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={() => undefined} />,
+  );
+  expect(await screen.findByText("Opened both pull requests.")).toBeInTheDocument();
+  expect(screen.queryByTestId("factory-ticket-sessions-link")).toBeNull();
+  expect(document.body).not.toHaveTextContent("(Managers)");
+  noSessions.unmount();
+  server.sessions = [{ session_id: "conv_builder" }];
   server.permissionLevel = LEVEL_EDIT;
   mount(<TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={() => undefined} />);
-  expect(await screen.findByPlaceholderText("Add a comment for Builder…")).toBeInTheDocument();
-  expect(screen.queryByTestId("task-detail-sessions")).toBeNull();
+  expect(await screen.findByPlaceholderText("Add a comment for Omni…")).toBeInTheDocument();
+  expect(screen.queryByTestId("factory-ticket-sessions-link")).toBeNull();
   // Requesters still read the activity log.
   expect(await screen.findByText("Opened both pull requests.")).toBeInTheDocument();
 });
@@ -339,8 +388,12 @@ it("shows the focused task in the tray, opens its detail, and × ends the focus"
   expect(tray).toHaveTextContent("Chatting about task Ship the payments retry");
   await userEvent.click(within(tray).getByTestId("composer-task-tray-open"));
   const dialog = await screen.findByRole("dialog");
-  expect(await within(dialog).findByTestId("task-detail-assignee")).toHaveTextContent("Builder");
-  await userEvent.click(within(dialog).getByRole("button", { name: "Tasks" }));
+  expect(await within(dialog).findByTestId("factory-ticket-agent-assignee")).toHaveTextContent(
+    "Omni",
+  );
+  // Back is the dialog's one close control, so nothing sits over the panel's header actions.
+  expect(within(dialog).queryByRole("button", { name: "Close" })).toBeNull();
+  await userEvent.click(within(dialog).getByTestId("factory-ticket-back"));
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   await userEvent.click(screen.getByRole("button", { name: "Stop chatting about this task" }));
   expect(screen.queryByTestId("composer-task-tray")).toBeNull();
@@ -408,7 +461,9 @@ it("on a phone, the tray opens an agent chat's task over the chat", async () => 
   mountAgentThreadTray();
   await userEvent.click(screen.getByTestId("composer-task-tray-open"));
   const dialog = await screen.findByRole("dialog");
-  expect(await within(dialog).findByTestId("task-detail-assignee")).toHaveTextContent("Builder");
+  expect(await within(dialog).findByTestId("factory-ticket-agent-assignee")).toHaveTextContent(
+    "Omni",
+  );
   expect(screen.getByLabelText("Detail shown")).toHaveTextContent("false");
 });
 
@@ -436,7 +491,7 @@ it("drops a link to a task the viewer can't read without focusing", async () => 
   expect(getFocusedTask("conv_1")).toBeNull();
 });
 
-it("lists the task's milestones and edits them in place through the task", async () => {
+it("lists the task's sub-tasks, adds one by title with +, and moves, drops and opens them", async () => {
   server.ticket = { ...server.ticket, ask: null };
   server.milestones = {
     task_id: TICKET_ID,
@@ -448,39 +503,42 @@ it("lists the task's milestones and edits them in place through the task", async
         needs_you: true,
         question: "Ship on Friday?",
         project_id: "agent2",
+        number: 21,
       }),
       milestone("m3", "Outcome confirmed", { target_date: "2027-01-20" }),
     ],
   };
-  mount(<TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={() => undefined} />);
-  expect(await screen.findByTestId("task-milestones-progress")).toHaveTextContent("1 of 3 done");
-  // A milestone's question for the viewer makes the task wait on them.
-  await waitFor(() =>
-    expect(screen.getByTestId("task-detail-state")).toHaveTextContent("Waiting on you"),
+  const onOpenTask = vi.fn();
+  mount(
+    <TaskDetail
+      projectId={PROJECT_ID}
+      ticketId={TICKET_ID}
+      onBack={() => undefined}
+      onOpenTask={onOpenTask}
+    />,
   );
-  expect(screen.getByTestId("task-milestone-status-m2")).toHaveTextContent("Waiting on you");
+  const subtasks = await screen.findByRole("region", { name: "Sub-tasks" });
+  expect(await within(subtasks).findByTestId("task-subtasks-progress")).toHaveTextContent(
+    "1 of 3 done",
+  );
+  expect(screen.getByTestId("task-subtask-status-m2")).toHaveTextContent("Waiting on you");
   expect(screen.getByText("Ship on Friday?")).toBeInTheDocument();
+  // A sub-task's date is set on the sub-task, so adding one asks for its title alone.
+  expect(within(subtasks).queryByRole("textbox")).toBeNull();
 
   const user = userEvent.setup();
-  await user.type(screen.getByRole("textbox", { name: "New milestone" }), "Docs updated{Enter}");
-  await user.click(screen.getByRole("button", { name: "Released" }));
-  const name = screen.getByRole("textbox", { name: "Milestone name" });
-  await user.clear(name);
-  await user.type(name, "Released to everyone{Enter}");
+  await user.click(within(subtasks).getByRole("button", { name: "Add sub-task" }));
+  expect(within(subtasks).queryByLabelText("Target date")).toBeNull();
+  await user.type(screen.getByRole("textbox", { name: "New sub-task" }), "Docs updated{Enter}");
   await user.click(screen.getByRole("button", { name: "Move “Outcome confirmed” up" }));
   await user.click(screen.getByRole("button", { name: "Drop “Released”" }));
   await user.type(screen.getByRole("textbox", { name: "Why drop it?" }), "Shipped elsewhere");
   await user.click(screen.getByRole("button", { name: "Drop" }));
 
-  await waitFor(() => expect(server.milestoneWrites).toHaveLength(4));
+  await waitFor(() => expect(server.milestoneWrites).toHaveLength(3));
   const base = `${TICKET}/milestones`;
   expect(server.milestoneWrites).toEqual([
     { method: "POST", path: base, body: { title: "Docs updated" } },
-    {
-      method: "PATCH",
-      path: base,
-      body: { child_ticket_id: "m2", child_project_id: "agent2", title: "Released to everyone" },
-    },
     {
       method: "POST",
       path: `${base}/move`,
@@ -492,9 +550,17 @@ it("lists the task's milestones and edits them in place through the task", async
       body: { child_ticket_id: "m2", child_project_id: "agent2", reason: "Shipped elsewhere" },
     },
   ]);
+  // A sub-task opens in the detail's place, so the chat focuses on it.
+  await user.click(within(subtasks).getByRole("button", { name: /^T-21\s*Released$/ }));
+  expect(onOpenTask).toHaveBeenCalledWith({
+    projectId: "agent2",
+    ticketId: "m2",
+    number: 21,
+    title: "Released",
+  });
 });
 
-it("shows milestones read-only to a viewer who can't edit the task", async () => {
+it("shows sub-tasks read-only to a viewer who can't edit the task", async () => {
   server.permissionLevel = 1;
   server.milestones = {
     task_id: TICKET_ID,
@@ -503,11 +569,11 @@ it("shows milestones read-only to a viewer who can't edit the task", async () =>
   };
   server.ticket = { ...server.ticket, ask: null };
   mount(<TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={() => undefined} />);
-  expect(await screen.findByTestId("task-milestone-m1")).toBeInTheDocument();
-  await waitFor(() => expect(screen.getByTestId("task-detail-state")).toHaveTextContent("Stuck"));
-  expect(screen.queryByRole("textbox", { name: "New milestone" })).toBeNull();
+  expect(await screen.findByTestId("task-subtask-m1")).toBeInTheDocument();
+  expect(screen.getByTestId("task-subtask-status-m1")).toHaveTextContent("Stuck");
+  expect(screen.queryByRole("button", { name: "Add sub-task" })).toBeNull();
   expect(screen.queryByRole("button", { name: "Move “Fix merged” up" })).toBeNull();
-  expect(screen.getByRole("button", { name: "Fix merged" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Fix merged" })).toBeEnabled();
 });
 
 it("sets the priority from the detail, and an Editor may only raise it to Urgent", async () => {
@@ -546,3 +612,25 @@ function cleanupAndRemount() {
   cleanup();
   mount(<TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={vi.fn()} />);
 }
+
+it("shows a question for the viewer as a sentence under the title and in the activity", async () => {
+  const question = `@${VIEWER} Which color should the demo use?`;
+  server.ticket = {
+    ...server.ticket,
+    latest_update: question,
+    ask: { reason: "question", question, responders: [VIEWER] },
+  };
+  server.events = [
+    { ...event(1, question), payload: { text: question, ask: true } },
+    { ...event(2, ""), kind: "ask", payload: { reason: "question", question } },
+  ];
+  mount(<TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={() => undefined} />);
+  await waitFor(() =>
+    expect(screen.getByTestId("factory-ticket-latest-update")).toHaveTextContent(
+      /^Which color should the demo use\?/,
+    ),
+  );
+  const asked = await screen.findAllByText("Which color should the demo use?");
+  expect(asked.length).toBeGreaterThan(0);
+  expect(screen.getByTestId("factory-ticket-latest-update")).not.toHaveTextContent(`@${VIEWER}`);
+});

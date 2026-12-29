@@ -265,7 +265,7 @@ function joined(phrases: readonly string[]): string {
  * label change, when an earlier entry recorded them; without them the change lists the
  * labels it left.
  */
-/** A person's change to one of a task's milestones, made from the task. */
+/** A person’s change to one of a task’s sub-tasks, made from the task. */
 function milestonePhrase(change: {
   action?: unknown;
   title?: unknown;
@@ -273,16 +273,16 @@ function milestonePhrase(change: {
   reason?: unknown;
 }): string {
   if (change.action === "renamed" && typeof change.title === "string")
-    return `renamed a milestone to “${change.title}”`;
+    return `renamed a sub-task to “${change.title}”`;
   if (change.action === "dated")
     return typeof change.target_date === "string"
-      ? `set a milestone’s target date to ${change.target_date}`
-      : "cleared a milestone’s target date";
+      ? `set a sub-task’s target date to ${change.target_date}`
+      : "cleared a sub-task’s target date";
   if (change.action === "dropped")
     return typeof change.reason === "string"
-      ? `dropped a milestone: ${change.reason}`
-      : "dropped a milestone";
-  return "changed a milestone";
+      ? `dropped a sub-task: ${change.reason}`
+      : "dropped a sub-task";
+  return "changed a sub-task";
 }
 
 /**

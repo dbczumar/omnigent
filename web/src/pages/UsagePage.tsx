@@ -13,12 +13,14 @@ import { cn } from "@/lib/utils";
 
 type RangeKey = "7d" | "30d" | "90d" | "all" | "custom";
 
-const RANGE_PRESETS: { key: RangeKey; label: string }[] = [
-  { key: "7d", label: "7 days" },
-  { key: "30d", label: "30 days" },
-  { key: "90d", label: "90 days" },
-  { key: "all", label: "All time" },
-  { key: "custom", label: "Custom" },
+// A phone shows the short labels so all five chips fit one row; the hidden label is
+// display:none, so each chip's accessible name is the label on screen.
+const RANGE_PRESETS: { key: RangeKey; label: string; shortLabel: string }[] = [
+  { key: "7d", label: "7 days", shortLabel: "7d" },
+  { key: "30d", label: "30 days", shortLabel: "30d" },
+  { key: "90d", label: "90 days", shortLabel: "90d" },
+  { key: "all", label: "All time", shortLabel: "All" },
+  { key: "custom", label: "Custom", shortLabel: "Custom" },
 ];
 
 function daysAgoIso(days: number): string {
@@ -106,13 +108,18 @@ export function UsagePage() {
       <div className="mx-auto w-full max-w-4xl px-4 py-8">
         <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
           <h1 className="text-lg font-semibold">Usage</h1>
-          <div className="flex items-center gap-1.5">
-            {RANGE_PRESETS.map(({ key, label }) => (
+          <div
+            role="group"
+            aria-label="Date range"
+            className="grid w-full grid-cols-5 gap-1.5 sm:flex sm:w-auto sm:items-center"
+          >
+            {RANGE_PRESETS.map(({ key, label, shortLabel }) => (
               <button
                 type="button"
                 key={key}
+                aria-pressed={rangeKey === key}
                 className={cn(
-                  "rounded-md px-2.5 py-1 text-xs font-medium transition-colors",
+                  "mobile-touch-target whitespace-nowrap rounded-md px-2.5 py-1 text-xs font-medium transition-colors",
                   rangeKey === key
                     ? "bg-primary text-primary-foreground"
                     : "bg-muted text-muted-foreground hover:bg-muted/80",
@@ -122,7 +129,8 @@ export function UsagePage() {
                   setRangeKey(key);
                 }}
               >
-                {label}
+                <span className="sm:hidden">{shortLabel}</span>
+                <span className="hidden sm:inline">{label}</span>
               </button>
             ))}
           </div>

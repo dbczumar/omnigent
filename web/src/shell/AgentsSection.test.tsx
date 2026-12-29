@@ -254,6 +254,9 @@ it("asks for the new agent's owner, which is you until service principals are su
   fireEvent.click(await screen.findByTestId("sidebar-agents-new"));
   fireEvent.change(await screen.findByLabelText("Name"), { target: { value: "Deploys" } });
   expect(screen.getByRole("radiogroup", { name: "Owner" })).toBeTruthy();
+  // A purpose and instructions are set later, in Agent settings.
+  expect(screen.queryByLabelText("Description")).toBeNull();
+  expect(screen.queryByLabelText("Instructions")).toBeNull();
   expect(screen.getByTestId("new-agent-owner-me").getAttribute("aria-checked")).toBe("true");
   const servicePrincipal = screen.getByTestId("new-agent-owner-service-principal");
   expect(servicePrincipal.hasAttribute("disabled")).toBe(true);
@@ -261,13 +264,7 @@ it("asks for the new agent's owner, which is you until service principals are su
   expect(screen.getByTestId("new-agent-owner-me").getAttribute("aria-checked")).toBe("true");
 
   fireEvent.click(screen.getByRole("button", { name: "Create" }));
-  await waitFor(() =>
-    expect(api.createOmniAgent).toHaveBeenCalledWith({
-      name: "Deploys",
-      description: "",
-      instructions: "",
-    }),
-  );
+  await waitFor(() => expect(api.createOmniAgent).toHaveBeenCalledWith({ name: "Deploys" }));
   await waitFor(() => expect(navigate).toHaveBeenCalledWith("/?project=Deploys"));
 });
 

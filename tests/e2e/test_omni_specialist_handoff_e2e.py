@@ -12,6 +12,7 @@ from typing import Any
 
 import httpx
 
+from omnigent.factory.milestones import STUCK_LABEL
 from omnigent.factory.stall import WAITING_LABEL
 from omnigent.omni_agents.tools import TASK_LABEL_KEY, VIA_LABEL_KEY
 from omnigent.runner.identity import ORCHESTRATION_SOURCE_HEADER
@@ -69,10 +70,13 @@ async def test_a_fitting_agent_gets_the_task_and_its_word_comes_back(
         why="it turns code changes into PRs",
     )
     assert not failed, task
+    # This server has no host, so the request can't start a turn there: it reads Stuck.
     assert task["reply"] == (
         f"Tracking {task['reference']}: Fix the flaky export test. Handing it to Authoring "
-        "PRs (it turns code changes into PRs); I'll pass on what it says here."
+        "PRs (it turns code changes into PRs), but it didn't get it: its thread has no "
+        "machine to run on. It's marked Stuck."
     )
+    assert task["delivered"] is False
     handed = task["handed_to"]
     assert handed["id"] == agents["Authoring PRs"] and handed["name"] == "Authoring PRs"
     ticket = await _ticket(client, omni_id, task["id"])
@@ -80,6 +84,13 @@ async def test_a_fitting_agent_gets_the_task_and_its_word_comes_back(
     keys = {label["key"] for label in ticket["labels"]}
     # Waiting on that agent, so Omni's own Lead doesn't pick it up too.
     assert {TASK_LABEL_KEY, WAITING_LABEL} <= keys
+    stuck = [label["value"] for label in ticket["labels"] if label["key"] == STUCK_LABEL]
+    assert stuck == ["its thread has no machine to run on"]
+    listed = await client.get("/v1/factory/tasks", headers=HEADERS)
+    assert listed.status_code == 200, listed.text
+    [row] = [row for row in listed.json()["data"] if row["id"] == task["id"]]
+    assert row["stuck"] is True
+    assert row["stuck_reason"] == "its thread has no machine to run on"
 
     # The request goes into Alice's thread with it, which files it and answers back.
     asked = await _send(

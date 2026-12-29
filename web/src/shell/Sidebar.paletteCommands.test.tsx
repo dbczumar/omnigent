@@ -154,7 +154,9 @@ describe("the sidebar's destinations in ⌘K", () => {
   it("offers Go to Canvas and Go to Usage exactly when the sidebar links them", async () => {
     renderSidebar({ features: { ...QUICK_PICK, canvas: true, usage_page: true } });
     expect(await screen.findByTestId("canvas-nav")).toBeInTheDocument();
-    expect(screen.getByTestId("usage-nav")).toBeInTheDocument();
+    // Usage starts under More, which still links it.
+    expect(screen.queryByTestId("usage-nav")).toBeNull();
+    expect(screen.getByTestId("sidebar-more-nav")).toBeInTheDocument();
     await waitFor(() => expect(navLabels()).toEqual(["Go to Canvas", "Go to Usage"]));
   });
 
