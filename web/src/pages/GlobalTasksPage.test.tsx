@@ -318,6 +318,50 @@ describe("GlobalTasksPage", () => {
     expect(answer.parentElement).toBe(row);
   });
 
+  it("keeps a long question's title readable beside its answer buttons", async () => {
+    const title =
+      "Decide whether the spring release ships with the new billing page or waits a week";
+    renderPage({
+      list: {
+        ...listing,
+        data: [
+          task({
+            id: "t-long",
+            title,
+            needs_you: true,
+            ask: {
+              reason: "question",
+              question: "Ship now or wait?",
+              options: ["Ship it with the new billing page", "Wait until next week"],
+              responders: [],
+            },
+          }),
+          task({ id: "t-plain", title: "Write the changelog" }),
+        ],
+      },
+    });
+    const row = await screen.findByTestId("global-task-t-long");
+    expect(within(row).getByText(title)).toBeInTheDocument();
+    expect(within(row).getByRole("button", { name: "Wait until next week" })).toBeInTheDocument();
+    // The text holds a minimum width, so the wrapping row moves the buttons below it
+    // instead of squeezing the title to an ellipsis.
+    const text = within(row).getByText(title).closest("div.flex-1");
+    expect(text).toHaveClass("min-w-56");
+    expect(text).not.toHaveClass("min-w-0");
+    expect(row).toHaveClass("flex-wrap");
+    expect(within(row).getByTestId("answer-t-long")).toHaveClass("shrink-0");
+    // The columns wrap as one unit, kept to the right under the other rows'.
+    expect(within(row).getByTestId("global-task-columns-t-long")).toHaveClass(
+      "ml-auto",
+      "shrink-0",
+    );
+    // A row with no question keeps truncating its title in place.
+    const plain = screen.getByTestId("global-task-t-plain");
+    expect(within(plain).getByText("Write the changelog").closest("div.flex-1")).toHaveClass(
+      "min-w-0",
+    );
+  });
+
   it("moves an open reply to its own line, leaving the row's text its width", async () => {
     renderPage();
     const row = await screen.findByTestId("global-task-t-asked");

@@ -411,7 +411,8 @@ function TaskRow({ task, onOpen }: { task: GlobalTask; onOpen: (task: GlobalTask
       }}
     >
       <StateIcon task={task} />
-      <div className="min-w-0 flex-1">
+      {/* Beside answer buttons the text keeps a readable width; past it they wrap below. */}
+      <div className={cn("flex-1", task.needs_you ? "min-w-56" : "min-w-0")}>
         <div className="flex items-center gap-2">
           <span className="truncate text-sm">{task.title}</span>
           <UrgentMark priority={task.priority} />
@@ -449,27 +450,34 @@ function TaskRow({ task, onOpen }: { task: GlobalTask; onOpen: (task: GlobalTask
           Overdue
         </span>
       )}
-      <span className="hidden w-56 items-center gap-1.5 truncate text-xs text-muted-foreground md:flex">
-        {/* A task on an agent's own board belongs to the agent, not a project. */}
-        {!task.agent_id && (
-          <>
-            <FolderIcon className="size-3.5 shrink-0" />
-            <span className="truncate">{task.project_name}</span>
-          </>
-        )}
-      </span>
-      <span className="hidden w-32 items-center gap-1.5 truncate text-xs md:flex">
-        {task.agent_id && <AgentMark builtin={task.agent_builtin} />}
-        <span className="truncate">{task.agent ?? ""}</span>
-      </span>
-      <span
-        className={cn(
-          "w-14 text-right text-xs",
-          overdue ? "font-medium text-red-700 dark:text-red-300" : "text-muted-foreground",
-        )}
+      {/* One unit, so when it wraps below a question's answers it stays at the right,
+          under the other rows' columns. */}
+      <div
+        className="ml-auto flex shrink-0 items-center gap-3"
+        data-testid={`global-task-columns-${task.id}`}
       >
-        {formatTarget(task.target_date) ?? ""}
-      </span>
+        <span className="hidden w-56 items-center gap-1.5 truncate text-xs text-muted-foreground md:flex">
+          {/* A task on an agent's own board belongs to the agent, not a project. */}
+          {!task.agent_id && (
+            <>
+              <FolderIcon className="size-3.5 shrink-0" />
+              <span className="truncate">{task.project_name}</span>
+            </>
+          )}
+        </span>
+        <span className="hidden w-32 items-center gap-1.5 truncate text-xs md:flex">
+          {task.agent_id && <AgentMark builtin={task.agent_builtin} />}
+          <span className="truncate">{task.agent ?? ""}</span>
+        </span>
+        <span
+          className={cn(
+            "w-14 text-right text-xs",
+            overdue ? "font-medium text-red-700 dark:text-red-300" : "text-muted-foreground",
+          )}
+        >
+          {formatTarget(task.target_date) ?? ""}
+        </span>
+      </div>
     </div>
   );
 }
