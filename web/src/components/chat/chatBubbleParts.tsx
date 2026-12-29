@@ -1818,7 +1818,7 @@ function TurnSettingsInfo({ settings }: { settings: TurnSettings }) {
       </PopoverTrigger>
       <PopoverContent
         align="start"
-        className="w-auto max-w-[min(22rem,calc(100vw-2rem))] p-3 text-sm"
+        className="w-auto max-w-[min(32rem,calc(100vw-2rem))] p-3 text-sm"
         data-testid="message-info-content"
         // The popover is portaled but React still bubbles its clicks to the
         // message, whose tap toggles the action row on phones.
@@ -1829,7 +1829,7 @@ function TurnSettingsInfo({ settings }: { settings: TurnSettings }) {
             <>
               <dt className="text-muted-foreground">Model</dt>
               <dd
-                className="break-all font-mono text-xs leading-5"
+                className="font-mono text-xs leading-5 [overflow-wrap:anywhere]"
                 data-testid="message-info-model"
               >
                 {settings.model}
@@ -1839,7 +1839,7 @@ function TurnSettingsInfo({ settings }: { settings: TurnSettings }) {
           {settings.effort && (
             <>
               <dt className="text-muted-foreground">Effort</dt>
-              <dd className="break-all" data-testid="message-info-effort">
+              <dd className="[overflow-wrap:anywhere]" data-testid="message-info-effort">
                 {settings.effort}
               </dd>
             </>

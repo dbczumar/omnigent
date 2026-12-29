@@ -84,7 +84,7 @@ describe("reply model and effort", () => {
     const model = within(info).getByTestId("message-info-model");
     expect(model.textContent).toBe(LONG_MODEL);
     // Wraps rather than truncating with an ellipsis.
-    expect(model.className).toContain("break-all");
+    expect(model.className).toContain("[overflow-wrap:anywhere]");
     expect(model.className).not.toContain("truncate");
     expect(within(info).getByTestId("message-info-effort").textContent).toBe("high");
   });
