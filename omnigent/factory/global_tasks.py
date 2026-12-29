@@ -2,7 +2,10 @@
 
 A task is a ticket. Its state is read from the board it's on: Done in an end stage
 (cancelled ones are labeled so), In progress in any active stage. An open ask the
-caller can answer puts it in "Needs you". Nothing new is stored.
+caller can answer puts it in "Needs you". A task's child tickets are its milestones
+(:mod:`omnigent.factory.milestones`): they show in it rather than as tasks, its
+progress counts them, and a question on one the caller answers is the task's.
+Nothing new is stored.
 """
 
 from __future__ import annotations
@@ -16,10 +19,26 @@ from omnigent.db.utils import now_epoch
 from omnigent.entities import Project
 from omnigent.factory.access import FactoryAccess, FactoryCaller, available_factory
 from omnigent.factory.asks import answers, needs_human, open_ask
+from omnigent.factory.assignees import (
+    ASSIGNEE_LABEL,
+    REMOVED_ROLE,
+    Roles,
+    assigned_identity,
+    names_a_role,
+    project_roles,
+)
+from omnigent.factory.milestones import (
+    TARGET_DATE_LABEL,
+    Milestone,
+    TaskProgress,
+    milestone_needs,
+    milestone_progress,
+    progress_view,
+)
 from omnigent.factory.project_settings import factory_settings
 from omnigent.factory.runtime import FactoryRuntime
 from omnigent.factory.stages import CANCELLED, Stages, project_stages
-from omnigent.factory.ticket_store import Ticket
+from omnigent.factory.ticket_store import Ticket, TicketFamily
 from omnigent.omni_agents import agent_block
 from omnigent.server.auth import LEVEL_EDIT
 from omnigent.server.routes._auth_helpers import require_user
@@ -28,9 +47,6 @@ from omnigent.server.routes._auth_helpers import require_user
 TASKS_READ_MAX = 500
 #: An in-progress task with no update for this long is flagged stuck.
 STUCK_AFTER_SECONDS = 2 * 24 * 3600
-#: The label a task's optional target date (``YYYY-MM-DD``) is kept in.
-TARGET_DATE_LABEL = "target-date"
-ASSIGNEE_LABEL = "assignee"
 DAY_SECONDS = 24 * 3600
 
 
@@ -38,6 +54,15 @@ def _label(ticket: Ticket, key: str) -> str | None:
     return next(
         (label.get("value") or None for label in ticket.labels if label.get("key") == key), None
     )
+
+
+def _shown_assignee(ticket: Ticket, roles: Roles | None) -> str | None:
+    """The assignee as people read it: a role by its current name, a person as stored."""
+    value = _label(ticket, ASSIGNEE_LABEL)
+    identity_id = assigned_identity(value)
+    if identity_id is None or roles is None:
+        return value
+    return roles.names.get(identity_id, REMOVED_ROLE)
 
 
 def _stage_view(stages: Stages, stage_id: str) -> dict[str, Any]:
@@ -61,6 +86,7 @@ def _task_row(
     ask_event: Any,
     user_id: str | None,
     now: int,
+    roles: Roles | None,
 ) -> dict[str, Any]:
     stage = _stage_view(stages, ticket.stage_id)
     done = bool(stage["is_complete"])
@@ -79,6 +105,8 @@ def _task_row(
         or (user_id is not None and user_id in (ticket.requested_by, ticket.owner_id))
         or (user_id is not None and project.user_id == user_id)
     )
+    # A task on an agent's own board is that agent's, not a project's.
+    block = agent_block(project.config)
     return {
         "id": ticket.id,
         "number": ticket.number,
@@ -91,7 +119,9 @@ def _task_row(
         "canceled": done and stage["outcome"] == CANCELLED,
         "requested_by": ticket.requested_by,
         "owner_id": ticket.owner_id,
-        "agent": _label(ticket, ASSIGNEE_LABEL),
+        "agent": project.name if block is not None else _shown_assignee(ticket, roles),
+        "agent_id": project.id if block is not None else None,
+        "agent_builtin": _builtin(block),
         "target_date": _label(ticket, TARGET_DATE_LABEL),
         "created_at": ticket.created_at,
         "updated_at": ticket.updated_at,
@@ -100,6 +130,110 @@ def _task_row(
         "needs_human": needs_human(ticket.labels),
         "mine": mine,
         "stuck": not done and now - ticket.updated_at >= STUCK_AFTER_SECONDS,
+    }
+
+
+def _task_progress(
+    factory: FactoryRuntime,
+    projects: dict[str, tuple[Project, int]],
+    tickets: list[Ticket],
+    all_families: dict[tuple[str, str], TicketFamily],
+    settings: dict[str, dict[str, Any]],
+    asks: dict[tuple[str, str], Any],
+) -> tuple[
+    dict[tuple[str, str], TaskProgress | None],
+    dict[tuple[str, str], list[Milestone]],
+    set[tuple[str, str]],
+]:
+    """Each listed task's milestone progress, and the listed tickets that are milestones
+    of a task on a board in the list."""
+    by_project: dict[str, list[Ticket]] = {}
+    for ticket in tickets:
+        by_project.setdefault(ticket.project_id, []).append(ticket)
+    progress: dict[tuple[str, str], TaskProgress | None] = {}
+    milestones: dict[tuple[str, str], list[Milestone]] = {}
+    children: set[tuple[str, str]] = set()
+    for project_id, listed in by_project.items():
+        project = projects[project_id][0]
+        families = {ticket.id: all_families[(project_id, ticket.id)] for ticket in listed}
+        for ticket_id, family in families.items():
+            if family.parent is not None and family.parent.project_id in projects:
+                children.add((project_id, ticket_id))
+        if not any(family.children for family in families.values()):
+            continue
+        task_asks = {
+            ticket.id: open_ask(
+                ticket.labels,
+                asks.get((project_id, ticket.id)),
+                requested_by=ticket.requested_by,
+                owner=project.user_id,
+                stage_id=ticket.stage_id,
+                settings=settings[project_id],
+            )
+            for ticket in listed
+            if ticket.id in families and families[ticket.id].children
+        }
+        found, rows = milestone_progress(
+            factory,
+            project,
+            [ticket for ticket in listed if ticket.id in task_asks],
+            families,
+            task_asks,
+        )
+        for ticket_id, value in found.items():
+            progress[(project_id, ticket_id)] = value
+        for ticket_id, value in rows.items():
+            milestones[(project_id, ticket_id)] = value
+    return progress, milestones, children
+
+
+def _with_progress(
+    row: dict[str, Any],
+    progress: TaskProgress | None,
+    milestones: list[Milestone],
+    user_id: str | None,
+    levels: dict[str, int],
+) -> None:
+    """Fold a task's milestones into its row: its progress, and a milestone's question
+    or stall counts as the task's."""
+    row["progress"] = progress_view(progress)
+    row["waiting_on"] = None
+    if progress is None:
+        return
+    if row["state"] != "done":
+        waiting = next(
+            (milestone for milestone in milestones if milestone_needs(milestone, user_id, levels)),
+            None,
+        )
+        if waiting is not None and waiting.ticket is not None:
+            row["needs_you"] = True
+            row["mine"] = True
+            row["waiting_on"] = {
+                **waiting.ref.view(),
+                "number": waiting.ticket.number,
+                "title": waiting.ticket.title,
+                "ask": waiting.ask.view(owner=waiting.project.user_id)
+                if waiting.ask is not None and waiting.project is not None
+                else None,
+                "needs_human": needs_human(waiting.ticket.labels),
+            }
+        if progress.state == "stuck":
+            row["stuck"] = True
+
+
+def _builtin(block: dict[str, Any] | None) -> str | None:
+    builtin = block.get("builtin") if block is not None else None
+    return builtin if isinstance(builtin, str) and builtin else None
+
+
+def _agent_entry(project: Project, level: int, block: dict[str, Any]) -> dict[str, Any]:
+    description = block.get("description")
+    return {
+        "id": project.id,
+        "name": project.name,
+        "description": description if isinstance(description, str) else "",
+        "builtin": _builtin(block),
+        "can_file": level >= LEVEL_EDIT,
     }
 
 
@@ -139,7 +273,9 @@ def list_tasks(
             ):
                 projects[project.id] = (project, level)
                 via[project.id] = project.name
-    tickets = factory.tickets.list_recent_tickets_across(list(projects), limit=TASKS_READ_MAX)
+    recent = factory.tickets.list_recent_families_across(list(projects), limit=TASKS_READ_MAX)
+    tickets = [ticket for ticket, _family in recent]
+    families = {(ticket.project_id, ticket.id): family for ticket, family in recent}
     now = now_epoch()
     settings = {key: factory_settings(project.config) for key, (project, _) in projects.items()}
     stages = {key: project_stages(value) for key, value in settings.items()}
@@ -147,12 +283,24 @@ def list_tasks(
     for ticket in tickets:
         if needs_human(ticket.labels) is not None:
             asked.setdefault(ticket.project_id, []).append(ticket.id)
+    # Only boards with a task assigned to a role read their roles, to show its name.
+    roled = {
+        ticket.project_id
+        for ticket in tickets
+        if names_a_role(ticket.labels)
+        and agent_block(projects[ticket.project_id][0].config) is None
+    }
+    roles = {key: project_roles(factory.identities, projects[key][0]) for key in roled}
     # Only boards with an open ask are read again, for the ask's routing.
     asks: dict[tuple[str, str], Any] = {}
     for project_id, ticket_ids in asked.items():
         for ticket_id, event in factory.tickets.card_asks(project_id, ticket_ids).items():
             asks[(project_id, ticket_id)] = event
-    rows = []
+    progress, milestones, children = _task_progress(
+        factory, projects, tickets, families, settings, asks
+    )
+    levels = {project.id: level for project, level in visible}
+    built: dict[tuple[str, str], dict[str, Any]] = {}
     done_since = now - max(done_days, 0) * DAY_SECONDS
     for ticket in tickets:
         project, level = projects[ticket.project_id]
@@ -165,23 +313,67 @@ def list_tasks(
             asks.get((ticket.project_id, ticket.id)),
             user_id,
             now,
+            roles.get(ticket.project_id),
         )
         row["via"] = via.get(ticket.project_id)
+        _with_progress(
+            row,
+            progress.get((ticket.project_id, ticket.id)),
+            milestones.get((ticket.project_id, ticket.id), []),
+            user_id,
+            levels,
+        )
+        built[(ticket.project_id, ticket.id)] = row
+    # A milestone that's the viewer's makes its task theirs too.
+    for key in children:
+        parent = families[key].parent
+        assert parent is not None
+        task_row = built.get((parent.project_id, parent.ticket_id))
+        if task_row is not None and built[key]["mine"]:
+            task_row["mine"] = True
+
+    def shown(ticket: Ticket) -> bool:
+        row = built[(ticket.project_id, ticket.id)]
         if show == "mine" and not row["mine"]:
+            return False
+        return not (row["state"] == "done" and (done_days == 0 or ticket.updated_at < done_since))
+
+    emitted = {
+        (ticket.project_id, ticket.id)
+        for ticket in tickets
+        if (ticket.project_id, ticket.id) not in children and shown(ticket)
+    }
+    rows = []
+    for ticket in tickets:
+        key = (ticket.project_id, ticket.id)
+        if key in children:
+            parent = families[key].parent
+            assert parent is not None
+            # A milestone shows in its task, or on its own when its task isn't listed.
+            if (parent.project_id, parent.ticket_id) in emitted or not shown(ticket):
+                continue
+        elif key not in emitted:
             continue
-        if row["state"] == "done" and (done_days == 0 or ticket.updated_at < done_since):
-            continue
-        rows.append(row)
+        rows.append(built[key])
+    listed = [(project, level) for project, level in projects.values() if project.id not in via]
     return {
         "object": "list",
         "data": rows,
         "projects": sorted(
             (
                 {"id": project.id, "name": project.name, "can_file": level >= LEVEL_EDIT}
-                for project, level in projects.values()
-                if project.id not in via
+                for project, level in listed
             ),
             key=lambda entry: (entry["name"].casefold(), entry["id"]),
+        ),
+        # Which of those boards are agents', the built-in Omni first.
+        "agents": sorted(
+            (
+                _agent_entry(project, level, block)
+                for project, level in listed
+                if (block := agent_block(project.config)) is not None
+            ),
+            key=lambda entry: (entry["builtin"] != "omni", entry["name"].casefold(), entry["id"]),
         ),
         "truncated": len(tickets) >= TASKS_READ_MAX,
     }

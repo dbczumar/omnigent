@@ -73,7 +73,9 @@ afterEach(cleanup);
 describe("an automation's row", () => {
   it("adds the agent after the schedule", () => {
     renderRow(task({ omniAgentId: OMNI.id, omniAgent: OMNI }));
-    expect(screen.getByTestId("task-schedule-line")).toHaveTextContent("Every day at 9:00 AM · Omni");
+    expect(screen.getByTestId("task-schedule-line")).toHaveTextContent(
+      "Every day at 9:00 AM · Omni",
+    );
     expect(screen.getByTestId("task-agent")).toHaveAttribute("data-agent-id", "proj_omni");
   });
 

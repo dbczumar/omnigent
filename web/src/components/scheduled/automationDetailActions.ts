@@ -21,6 +21,8 @@ export interface AutomationDetailFacts {
   watcherLock?: { message: string; runBlockedReason: string | null } | null;
   /** Why only the agent's Managers may change it, on a shared agent the viewer doesn't manage. */
   agentLock?: string | null;
+  /** Though shared, the viewer manages its agent, so may run, pause, resume and delete it. */
+  managerActs?: boolean;
   /** One of its writes is in flight; the actions wait for it. */
   busy: boolean;
   /** It runs when its trigger fires, so there's no Run now. */
@@ -46,11 +48,12 @@ export function automationOwnerAction(
   reason: string,
   blocked: string | null = null,
   run = false,
+  managerMay = false,
 ): CommandAvailability {
   const watcherReason = run ? facts.watcherLock?.runBlockedReason : facts.watcherLock?.message;
   if (watcherReason) return unavailableBecause(watcherReason);
   if (facts.agentLock) return unavailableBecause(facts.agentLock);
-  if (facts.readOnly) return unavailableBecause(reason);
+  if (facts.readOnly && !(managerMay && facts.managerActs)) return unavailableBecause(reason);
   if (facts.busy) return unavailableBecause(AUTOMATION_SAVING);
   if (blocked) return unavailableBecause(blocked);
   return AVAILABLE;
@@ -59,6 +62,8 @@ export function automationOwnerAction(
 export function automationDetailActions(facts: AutomationDetailFacts): AutomationDetailAction[] {
   const ownerAction = (reason: string, blocked: string | null = null, run = false) =>
     automationOwnerAction(facts, reason, blocked, run);
+  const managerAction = (reason: string, blocked: string | null = null, run = false) =>
+    automationOwnerAction(facts, reason, blocked, run, true);
   const listedIf = (listed: boolean, availability: CommandAvailability) =>
     listed ? availability : HIDDEN;
   return [
@@ -67,7 +72,7 @@ export function automationDetailActions(facts: AutomationDetailFacts): Automatio
       label: "Run automation now",
       availability: listedIf(
         !facts.triggerMode || facts.watcherLock != null,
-        ownerAction(OWNER_ONLY_REASONS.runNow, facts.runStarting ? RUN_IN_PROGRESS : null, true),
+        managerAction(OWNER_ONLY_REASONS.runNow, facts.runStarting ? RUN_IN_PROGRESS : null, true),
       ),
       destructive: false,
     },
@@ -87,19 +92,19 @@ export function automationDetailActions(facts: AutomationDetailFacts): Automatio
     {
       id: "pause",
       label: "Pause automation",
-      availability: listedIf(!facts.paused, ownerAction(OWNER_ONLY_REASONS.pause)),
+      availability: listedIf(!facts.paused, managerAction(OWNER_ONLY_REASONS.pause)),
       destructive: false,
     },
     {
       id: "resume",
       label: "Resume automation",
-      availability: listedIf(facts.paused, ownerAction(OWNER_ONLY_REASONS.resume)),
+      availability: listedIf(facts.paused, managerAction(OWNER_ONLY_REASONS.resume)),
       destructive: false,
     },
     {
       id: "delete",
       label: "Delete automation",
-      availability: ownerAction(OWNER_ONLY_REASONS.delete),
+      availability: managerAction(OWNER_ONLY_REASONS.delete),
       destructive: true,
     },
   ];

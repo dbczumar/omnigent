@@ -589,6 +589,10 @@ function useHeaderConversation(conversationId: string | undefined, conversations
     wrapperLabel:
       activeSession?.labels?.[WRAPPER_LABEL_KEY] ?? activeConv?.labels?.[WRAPPER_LABEL_KEY] ?? null,
     agentSettingsTo: agentThreadSettingsPath(activeSession?.labels ?? activeConv?.labels),
+    agentThreadId:
+      activeSession?.labels?.[OMNI_AGENT_THREAD_LABEL] ??
+      activeConv?.labels?.[OMNI_AGENT_THREAD_LABEL] ??
+      null,
   };
 }
 
@@ -1452,33 +1456,33 @@ function AppShellImpl() {
             subagents: false,
           } as const)
         : ({
-        files: showFilesPanel,
-        "content-search":
-          showFilesPanel && isFeatureEnabled(serverInfo, "workspace_content_search"),
-        // Changes tab shares the Files gate — same on-disk workspace, just the
-        // changed-files scope.
-        changes: showFilesPanel,
-        // Pull Requests tab: shares the Files/workspace gate. Non-git workspaces and
-        // other unavailable reasons are shown as empty states in the panel.
-        github: showFilesPanel,
-        // Existing native tasks remain available without workflow capabilities.
-        tasks:
-          hasNativeTasks ||
-          (isFeatureEnabled(serverInfo, "workflows") &&
-            serverInfo !== "loading" &&
-            serverInfo.session_journal === true),
-        // Browser soft tabs: available only when the shell hosts the embedded
-        // WebContentsView. Plain web and older desktop builds hide the "+"
-        // option entirely so they never surface a dead tab whose calls no-op.
-        browser: supportsBrowser(),
-        "chrome-browser": isFeatureEnabled(serverInfo, "chrome_browser"),
-        // Agents tab is unconditional: the panel always lists at least
-        // the main agent (its "main" row), so there's never a dead end.
-        subagents: true,
-        // Shells have no nav tab — they open as closable soft tabs in the
-        // rail's tab strip (see WorkspacePanel's TerminalTabsStrip / "+"
-        // menu). Mobile keeps a shells drawer (see ``showShellsTab`` below).
-      }) as const,
+            files: showFilesPanel,
+            "content-search":
+              showFilesPanel && isFeatureEnabled(serverInfo, "workspace_content_search"),
+            // Changes tab shares the Files gate — same on-disk workspace, just the
+            // changed-files scope.
+            changes: showFilesPanel,
+            // Pull Requests tab: shares the Files/workspace gate. Non-git workspaces and
+            // other unavailable reasons are shown as empty states in the panel.
+            github: showFilesPanel,
+            // Existing native tasks remain available without workflow capabilities.
+            tasks:
+              hasNativeTasks ||
+              (isFeatureEnabled(serverInfo, "workflows") &&
+                serverInfo !== "loading" &&
+                serverInfo.session_journal === true),
+            // Browser soft tabs: available only when the shell hosts the embedded
+            // WebContentsView. Plain web and older desktop builds hide the "+"
+            // option entirely so they never surface a dead tab whose calls no-op.
+            browser: supportsBrowser(),
+            "chrome-browser": isFeatureEnabled(serverInfo, "chrome_browser"),
+            // Agents tab is unconditional: the panel always lists at least
+            // the main agent (its "main" row), so there's never a dead end.
+            subagents: true,
+            // Shells have no nav tab — they open as closable soft tabs in the
+            // rail's tab strip (see WorkspacePanel's TerminalTabsStrip / "+"
+            // menu). Mobile keeps a shells drawer (see ``showShellsTab`` below).
+          } as const),
     [showFilesPanel, serverInfo, hasNativeTasks, agentBoardId, agentFilesOpen],
   );
   // Whether the rail has anything at all to show. When false the workspace
@@ -1495,8 +1499,8 @@ function AppShellImpl() {
     agentBoardId !== null
       ? "tasks"
       : initialWorkspaceTab !== null && railTabsAvailable[initialWorkspaceTab]
-      ? initialWorkspaceTab
-      : (readPinnedWorkspaceTabs().find((tab) => railTabsAvailable[tab]) ?? null);
+        ? initialWorkspaceTab
+        : (readPinnedWorkspaceTabs().find((tab) => railTabsAvailable[tab]) ?? null);
   // Mount the relay at the always-present shell level (not BrowserPane, which
   // only mounts while its tab is selected) so it's listening before the first
   // browser_navigate. No-op outside Electron / with no conversation.
@@ -3909,6 +3913,7 @@ function AppShellImpl() {
                     projectIcon={header.projectIcon}
                     projectLinkTo={header.projectLinkTo}
                     agentSettingsTo={header.agentSettingsTo}
+                    agentThreadId={header.agentThreadId}
                     leadPortrait={
                       header.leadName && (
                         <FactoryLeadPortrait

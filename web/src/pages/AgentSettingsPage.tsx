@@ -13,9 +13,14 @@ import { Link, useNavigate, useParams } from "@/lib/routing";
 import {
   OMNI_AGENTS_QUERY_KEY,
   canEditOmniAgent,
+  formatUsd,
   getOmniAgent,
+  getOmniAgentSpend,
   getOmniAgentThread,
+  omniAgentSpendQueryKey,
+  parseUsdInput,
   resetOmni,
+  spendSummary,
   updateOmniAgent,
   type OmniAgent,
 } from "@/lib/omniAgentsApi";
@@ -133,13 +138,18 @@ function AgentSettings({ agent }: { agent: OmniAgent }) {
     ]);
   };
 
-  const save = async (patch: { name?: string; description?: string; instructions?: string }) => {
+  const save = async (patch: Parameters<typeof updateOmniAgent>[1]) => {
     setSaving(true);
     setError(null);
     try {
       await refresh(await updateOmniAgent(agent.id, patch));
+      if ("monthly_limit_micros" in patch) {
+        await queryClient.invalidateQueries({ queryKey: omniAgentSpendQueryKey(agent.id) });
+      }
+      return true;
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
+      return false;
     } finally {
       setSaving(false);
     }
@@ -341,6 +351,13 @@ function AgentSettings({ agent }: { agent: OmniAgent }) {
         <Row label="Harness">{agent.worker_harness ?? "Default"}</Row>
       </SettingsGroup>
 
+      <BudgetSettings
+        agent={agent}
+        canEdit={canEdit}
+        saving={saving}
+        onSave={(limit) => save({ monthly_limit_micros: limit })}
+      />
+
       {error && (
         <p className="text-sm text-destructive" role="alert">
           {error}
@@ -427,5 +444,103 @@ function AgentSettings({ agent }: { agent: OmniAgent }) {
         />
       )}
     </div>
+  );
+}
+
+function BudgetSettings({
+  agent,
+  canEdit,
+  saving,
+  onSave,
+}: {
+  agent: OmniAgent;
+  canEdit: boolean;
+  saving: boolean;
+  onSave: (limitMicros: number | null) => Promise<boolean>;
+}) {
+  const limit = agent.monthly_limit_micros ?? null;
+  const spend = useQuery({
+    queryKey: omniAgentSpendQueryKey(agent.id),
+    queryFn: ({ signal }) => getOmniAgentSpend(agent.id, signal),
+    enabled: canEdit,
+  });
+  const [draft, setDraft] = useServerField(limit == null ? "" : String(limit / 1_000_000));
+  const parsed = parseUsdInput(draft);
+  const invalid = draft.trim() !== "" && parsed === null;
+
+  return (
+    <SettingsGroup title="Budget" testId="agent-settings-budget">
+      <Row label="This month">
+        {!canEdit ? (
+          <span className="text-muted-foreground">Only the owner and Managers see spend.</span>
+        ) : spend.data ? (
+          <span data-testid="agent-settings-spend">
+            {spend.data.tracked ? spendSummary(spend.data) : "Not tracked"}
+            <span className="block text-sm text-muted-foreground">
+              {spend.data.tracked
+                ? "Approximate: every session on the agent's board, at known model prices."
+                : "Spend is recorded once the agent's board is on."}
+            </span>
+          </span>
+        ) : spend.isError ? (
+          <span className="text-muted-foreground">Couldn't load spend.</span>
+        ) : (
+          <span className="text-muted-foreground">Loading…</span>
+        )}
+      </Row>
+      <Row label="Monthly limit">
+        {!canEdit ? (
+          <span data-testid="agent-settings-limit">
+            {limit == null ? "No limit" : formatUsd(limit)}
+          </span>
+        ) : (
+          <form
+            className="flex flex-col items-start gap-2"
+            onSubmit={(event) => {
+              event.preventDefault();
+              if (parsed !== null) void onSave(parsed);
+            }}
+          >
+            <div className="flex items-center gap-2">
+              <Input
+                aria-label="Monthly limit in dollars"
+                inputMode="decimal"
+                placeholder="No limit"
+                className="w-36"
+                value={draft}
+                aria-invalid={invalid}
+                onChange={(event) => setDraft(event.target.value)}
+              />
+              <Button
+                type="submit"
+                size="sm"
+                disabled={saving || parsed === null || parsed === limit}
+              >
+                Save limit
+              </Button>
+              {limit != null && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  disabled={saving}
+                  data-testid="agent-settings-limit-remove"
+                  onClick={() => {
+                    void onSave(null).then((ok) => ok && setDraft(""));
+                  }}
+                >
+                  Remove limit
+                </Button>
+              )}
+            </div>
+            <span className="text-sm text-muted-foreground">
+              {invalid
+                ? "Enter a dollar amount, like 500."
+                : "Optional. In dollars per calendar month (UTC). You can also set it in the chat."}
+            </span>
+          </form>
+        )}
+      </Row>
+    </SettingsGroup>
   );
 }

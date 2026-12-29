@@ -19,6 +19,11 @@ import {
   type Ticket,
 } from "@/lib/factoryApi";
 import { factoryIdentitiesOptions } from "@/lib/factoryIdentityQueries";
+import {
+  getTaskMilestones,
+  type TaskMilestones as TaskMilestonesData,
+  taskMilestoneKeys,
+} from "@/lib/globalTasksApi";
 import { factoryTicketPath } from "@/lib/factoryTicketReferences";
 import { FactoryAvatar } from "@/projectHome/FactoryAvatar";
 import { FactoryTicketActivity } from "@/projectHome/FactoryTicketActivity";
@@ -33,15 +38,25 @@ import {
   ticketAssignee,
 } from "@/projectHome/factoryTicketLabels";
 
+import { formatTargetDate } from "./taskDates";
+import { TaskMilestones } from "./TaskMilestones";
+
+export { formatTargetDate };
+
 const COMMENT_MAX_CHARS = 2000;
 
 /** What a requester sees a task as: never a board stage, which is the agents' own workflow. */
-export type TaskState = "In progress" | "Done" | "Canceled" | "Waiting on you";
+export type TaskState = "In progress" | "Done" | "Canceled" | "Waiting on you" | "Stuck";
 
+/**
+ * A task's state. A task with milestones also reads from them: a question on one that's
+ * the viewer's to answer is waiting on them, and a stalled one makes it stuck.
+ */
 export function taskState(
   ticket: Pick<Ticket, "ask" | "completed_at">,
   stage: FactoryStage | undefined,
   viewerId: string | null,
+  milestones?: TaskMilestonesData,
 ): TaskState {
   if (viewerId !== null && ticket.ask != null && (ticket.ask.responders ?? []).includes(viewerId))
     return "Waiting on you";
@@ -49,18 +64,9 @@ export function taskState(
   if (stage?.is_complete || stage?.outcome === "done") return "Done";
   // Before the board's stages load, a recorded finish still reads as Done.
   if (!stage && ticket.completed_at) return "Done";
+  if (milestones?.data.some((milestone) => milestone.needs_you)) return "Waiting on you";
+  if (milestones?.progress?.state === "stuck") return "Stuck";
   return "In progress";
-}
-
-/** A target date label's day like "Jan 8", or the raw value when it isn't an ISO day. */
-export function formatTargetDate(value: string): string {
-  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
-  if (!match) return value;
-  // A local date: parsing the string as UTC would show the day before west of Greenwich.
-  const day = new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
-  // Date rolls an impossible day ("2027-02-30") into the next month; show those as written.
-  if (day.getMonth() !== Number(match[2]) - 1 || day.getDate() !== Number(match[3])) return value;
-  return day.toLocaleDateString(undefined, { month: "short", day: "numeric" });
 }
 
 /** The role a ticket's assignee label names, or its raw value when no role matches. */
@@ -131,6 +137,10 @@ export function TaskDetail({
     queryFn: () => getFactorySettings(projectId),
   });
   const identities = useQuery(factoryIdentitiesOptions(projectId));
+  const milestones = useQuery({
+    queryKey: taskMilestoneKeys.task(projectId, ticketId),
+    queryFn: ({ signal }) => getTaskMilestones(projectId, ticketId, signal),
+  });
   const ticket = ticketQuery.data;
   const back = (
     <button
@@ -163,7 +173,7 @@ export function TaskDetail({
   const roles = identities.data?.data ?? [];
   const assignee = assigneeName(ticket, roles);
   const stage = settings.data?.stages.stages.find((it) => it.id === ticket.stage_id);
-  const state = taskState(ticket, stage, viewerId);
+  const state = taskState(ticket, stage, viewerId, milestones.data);
   const requestedOn = formatDay(ticket.created_at);
   const target = ticket.labels.find((label) => label.key === TARGET_DATE_LABEL)?.value?.trim();
   const reference = ticket.number ? `T-${ticket.number}` : null;
@@ -226,6 +236,7 @@ export function TaskDetail({
         )}
       </dl>
       <FactoryTicketPullRequests projectId={projectId} ticketId={ticketId} />
+      <TaskMilestones projectId={projectId} ticketId={ticketId} canEdit={canEditBoard(level)} />
       {(ticket.description.trim() || ticket.latest_update) && (
         <section aria-label="Brief" className="flex flex-col gap-1.5 text-sm">
           <h3 className="text-xs font-medium tracking-wide text-muted-foreground uppercase">

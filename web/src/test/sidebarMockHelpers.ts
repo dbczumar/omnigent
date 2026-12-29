@@ -36,6 +36,14 @@ export function conversationHooksMock() {
     useSetConversationMuted: () => ({ mutate: setConversationMutedMock }),
     setConversationPinned: vi.fn(() => Promise.resolve({})),
     PINNED_CONVERSATIONS_KEY: ["pinned-conversations"],
+    // Read by SessionUpdatesProvider, which the sidebar reaches through the
+    // workspace panel's task detail.
+    ARCHIVED_PROJECT_NAMES_KEY: ["archived-project-names"],
+    isSessionArchiving: () => false,
+    isSessionDeleting: () => false,
+    markRecentlyCreated: vi.fn(),
+    withMoveTombstone: <T>(row: T) => row,
+    withPendingTitle: <T>(row: T) => row,
     retryListFetch: () => false,
     useRenameConversation: () => ({ mutate: vi.fn() }),
     useLeaveSession: () => ({ mutate: vi.fn(), isPending: false }),

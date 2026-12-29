@@ -59,6 +59,8 @@ INSTRUCTIONS_MAX_CHARS = 16_000
 SHARED_AGENT_PAGES = 5
 #: The caller's access to an agent shared with them, by their level on its project.
 SHARED_ACCESS = {LEVEL_MANAGE: "manager", LEVEL_EDIT: "editor", LEVEL_READ: "viewer"}
+#: Highest monthly spend limit, in micro-dollars ($1,000,000).
+MONTHLY_LIMIT_MAX_MICROS = 1_000_000 * 1_000_000
 #: How long a deleted agent can be restored.
 RESTORE_WINDOW_S = 30 * 24 * 3600
 
@@ -100,13 +102,14 @@ class OmniAgent:
     opened: bool = False
     #: The caller's access: ``"owner"``, or what the agent's shares give them.
     access: str = "owner"
+    #: The optional monthly spend limit, in micro-dollars; ``None`` means no limit.
+    monthly_limit_micros: int | None = None
+    #: What deleting it archived, while it's deleted; see :mod:`omnigent.omni_agents.deletion`.
+    deleted: dict[str, Any] | None = None
 
     @property
     def shared(self) -> bool:
         return self.access != "owner"
-
-    #: What deleting it archived, while it's deleted; see :mod:`omnigent.omni_agents.deletion`.
-    deleted: dict[str, Any] | None = None
 
     @property
     def deleted_at(self) -> int | None:
@@ -148,6 +151,7 @@ class OmniAgent:
         identity = block.get("identity")
         worker_harness = block.get("worker_harness")
         created_by = block.get("created_by")
+        limit = block.get("monthly_limit_micros")
         return cls(
             project=project,
             description=description if isinstance(description, str) else "",
@@ -158,6 +162,7 @@ class OmniAgent:
             created_by=created_by if isinstance(created_by, str) and created_by else None,
             promoted=block.get("promoted") is True,
             opened=block.get("opened") is True,
+            monthly_limit_micros=limit if type(limit) is int and limit > 0 else None,
             deleted=deleted if isinstance(deleted := block.get("deleted"), dict) else None,
         )
 
@@ -179,6 +184,7 @@ class OmniAgent:
             "is_new": self.is_new,
             "access": self.access,
             "shared": self.shared,
+            "monthly_limit_micros": self.monthly_limit_micros,
             "deleted_at": self.deleted_at,
             "restore_until": self.restore_until,
             "icon": "starfish" if self.builtin == OMNI_BUILTIN else None,
@@ -488,6 +494,30 @@ class OmniAgentService:
             if name is None
             else _clean(name, field="name", max_chars=NAME_MAX_CHARS, required=True),
             config=config,
+        )
+        return OmniAgent.from_project(project) if project is not None else None
+
+    def set_monthly_limit(
+        self, user_id: str | None, agent_id: str, limit_micros: int | None
+    ) -> OmniAgent | None:
+        """Set the agent's monthly spend limit, or remove it with ``None``."""
+        agent = self.get(user_id, agent_id)
+        if agent is None:
+            return None
+        if limit_micros is not None and (
+            type(limit_micros) is not int or not 0 < limit_micros <= MONTHLY_LIMIT_MAX_MICROS
+        ):
+            raise OmnigentError(
+                "The monthly limit must be more than $0 and at most $1,000,000",
+                code=ErrorCode.INVALID_INPUT,
+            )
+        block = {**(agent_block(agent.project) or {}), "monthly_limit_micros": limit_micros}
+        if limit_micros is None:
+            block.pop("monthly_limit_micros")
+        project = self._projects.update(
+            agent.id,
+            user_id=user_id,
+            config={**agent.project.config, OMNI_AGENT_CONFIG_KEY: block},
         )
         return OmniAgent.from_project(project) if project is not None else None
 

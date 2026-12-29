@@ -50,6 +50,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { AgentInfoButton } from "@/components/AgentInfo";
+import { AgentChatTitle, useOmniAgent } from "./AgentChatTitle";
 import { ConversationBreadcrumb } from "./ConversationBreadcrumb";
 import { HeaderConversationMenu } from "./HeaderConversationMenu";
 import { SessionActionMenuItem } from "@/components/SessionActionMenuItem";
@@ -213,6 +214,8 @@ interface ChatHeaderProps {
   projectLinkTo?: string;
   /** An agent thread's link to that agent's Settings page. */
   agentSettingsTo?: string;
+  /** The agent whose thread this is, which then titles the header; null for other chats. */
+  agentThreadId?: string | null;
   leadPortrait?: ReactNode;
   /** Hide project controls for the currently gated role row. */
   projectReadOnly?: boolean;
@@ -404,6 +407,7 @@ export function ChatHeader({
   projectIcon,
   projectLinkTo,
   agentSettingsTo,
+  agentThreadId = null,
   leadPortrait,
   projectReadOnly = false,
   titleLinkTo,
@@ -666,16 +670,22 @@ export function ChatHeader({
         canAddNestedAgent={actionConversation != null && !actionConversation.archived}
       />
     ) : null;
-  const titleSlot =
-    !pending && !isMobile && actionConversation && !isChildSession ? (
-      <HeaderTitle
-        conversationId={actionConversation.id}
-        title={conversationTitle ?? UNTITLED_CONVERSATION_LABEL}
-        idle={familyMenu ?? undefined}
-      />
-    ) : (
-      familyMenu
-    );
+  const threadAgent = useOmniAgent(isChildSession || pending ? null : agentThreadId);
+  // The agent stands in for the session title; a nested-agents switcher still follows it.
+  const titleSlot = threadAgent ? (
+    <>
+      <AgentChatTitle agent={threadAgent} />
+      {familyMenu}
+    </>
+  ) : !pending && !isMobile && actionConversation && !isChildSession ? (
+    <HeaderTitle
+      conversationId={actionConversation.id}
+      title={conversationTitle ?? UNTITLED_CONVERSATION_LABEL}
+      idle={familyMenu ?? undefined}
+    />
+  ) : (
+    familyMenu
+  );
   return (
     <header
       style={
@@ -750,7 +760,7 @@ export function ChatHeader({
             right-hand action cluster. On the macOS shell with the sidebar
             collapsed, the slot's traffic-light-clearance pads it past the
             window controls + title-bar cluster (index.css). */}
-        {conversationId && (conversationTitle || titleLinkTo) && (
+        {conversationId && (conversationTitle || titleLinkTo || threadAgent) && (
           <ConversationBreadcrumb
             conversationTitle={conversationTitle ?? UNTITLED_CONVERSATION_LABEL}
             projectName={projectName}

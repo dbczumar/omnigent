@@ -1,5 +1,6 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type * as RoutingModule from "@/lib/routing";
 import type { OmniAgent } from "@/lib/omniAgentsApi";
@@ -137,6 +138,67 @@ it("offers the agent row actions and Promote moves the agent to the top level", 
   await waitFor(() => expect(screen.queryByTestId("sidebar-agent-deploys-promote")).toBeNull());
 });
 
+it("gives every top-level agent a menu whose Agent settings opens its Settings page", async () => {
+  api.listOmniAgents.mockResolvedValue([omni, agent("shared", { access: "viewer" })]);
+  renderSection();
+
+  fireEvent.pointerDown(await screen.findByTestId("sidebar-agent-shared-menu"), {
+    button: 0,
+    ctrlKey: false,
+  });
+  const items = (await screen.findAllByRole("menuitem")).map((item) => item.textContent);
+  expect(items).toEqual(["Share…", "Agent settings", "Copy link", "Delete agent"]);
+  // A viewer can't delete it.
+  expect(screen.getByTestId("sidebar-agent-shared-delete").getAttribute("aria-disabled")).toBe(
+    "true",
+  );
+  fireEvent.click(screen.getByTestId("sidebar-agent-shared-settings"));
+  expect(navigate).toHaveBeenCalledWith("/agents/shared");
+});
+
+it("highlights the agent whose thread is open", async () => {
+  api.listOmniAgents.mockResolvedValue([omni, agent("authoring")]);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  client.setQueryData(["session", "thread-1"], { labels: { omni_agent_thread: "authoring" } });
+  render(
+    <QueryClientProvider client={client}>
+      <MemoryRouter initialEntries={["/c/thread-1"]}>
+        <Routes>
+          <Route path="/c/:conversationId" element={<AgentsSection />} />
+        </Routes>
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+  const row = await screen.findByTestId("sidebar-agent-authoring");
+  expect(row.getAttribute("aria-current")).toBe("page");
+  expect(screen.getByTestId("sidebar-agent-omni").getAttribute("aria-current")).toBeNull();
+});
+
+it("asks for the new agent's owner, which is you until service principals are supported", async () => {
+  api.listOmniAgents.mockResolvedValue([omni]);
+  api.createOmniAgent.mockResolvedValue(agent("deploys"));
+  renderSection();
+
+  fireEvent.click(await screen.findByTestId("sidebar-agents-new"));
+  fireEvent.change(await screen.findByLabelText("Name"), { target: { value: "Deploys" } });
+  expect(screen.getByRole("radiogroup", { name: "Owner" })).toBeTruthy();
+  expect(screen.getByTestId("new-agent-owner-me").getAttribute("aria-checked")).toBe("true");
+  const servicePrincipal = screen.getByTestId("new-agent-owner-service-principal");
+  expect(servicePrincipal.hasAttribute("disabled")).toBe(true);
+  fireEvent.click(servicePrincipal);
+  expect(screen.getByTestId("new-agent-owner-me").getAttribute("aria-checked")).toBe("true");
+
+  fireEvent.click(screen.getByRole("button", { name: "Create" }));
+  await waitFor(() =>
+    expect(api.createOmniAgent).toHaveBeenCalledWith({
+      name: "Deploys",
+      description: "",
+      instructions: "",
+    }),
+  );
+  await waitFor(() => expect(navigate).toHaveBeenCalledWith("/?project=Deploys"));
+});
+
 it("gives Omni no menu, since it can only be reset", async () => {
   api.listOmniAgents.mockResolvedValue([omni, agent("authoring")]);
   renderSection();
@@ -215,7 +277,7 @@ it("lists recently deleted agents and restores one", async () => {
   await waitFor(() => expect(screen.queryByTestId("sidebar-agents-deleted")).toBeNull());
 });
 
-it("lists agents shared with the viewer under their own heading, with no row menu", async () => {
+it("lists agents shared with the viewer under their own heading", async () => {
   const shared = agent("desk", {
     name: "Release desk",
     owner: "alice@example.com",
@@ -230,7 +292,17 @@ it("lists agents shared with the viewer under their own heading, with no row men
   expect(group.textContent).toContain("Shared with me");
   expect(group.querySelector('[data-testid="sidebar-agent-desk"]')).toBeTruthy();
   expect(group.querySelector('[data-testid="sidebar-agent-authoring"]')).toBeNull();
-  expect(screen.queryByTestId("sidebar-agent-desk-menu")).toBeNull();
+
+  // An Editor can open its settings but can't share or delete it.
+  fireEvent.pointerDown(screen.getByTestId("sidebar-agent-desk-menu"), {
+    button: 0,
+    ctrlKey: false,
+  });
+  expect(
+    (await screen.findByTestId("sidebar-agent-desk-share")).hasAttribute("data-disabled"),
+  ).toBe(true);
+  expect(screen.getByTestId("sidebar-agent-desk-delete").hasAttribute("data-disabled")).toBe(true);
+  fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
 
   // An Editor without a thread yet starts one from the composer.
   fireEvent.click(screen.getByTestId("sidebar-agent-desk"));

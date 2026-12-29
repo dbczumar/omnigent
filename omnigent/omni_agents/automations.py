@@ -228,7 +228,7 @@ def agent_sender_role(factory: FactoryRuntime, project_id: str, user_id: str) ->
             if not is_agent_project(project):
                 return None
             level = agent_level(factory, project, user_id)
-    except Exception:  # noqa: BLE001 - the role is context; a failed read leaves it out
+    except Exception:  # The role is context; a failed read leaves it out.
         _logger.warning("Couldn't read a sender's role on an agent", exc_info=True)
         return None
     return LEVEL_NAMES.get(level) if level is not None else None
@@ -402,6 +402,7 @@ def _file_task(
     from omnigent.factory.project_settings import factory_settings
     from omnigent.factory.stages import project_stages
     from omnigent.factory.ticket_store import EventActor
+    from omnigent.omni_agents.escalation import labels_for_new_ticket
 
     assert outcome.task_title is not None
     stage_id = project_stages(factory_settings(project.config)).initial.id
@@ -411,7 +412,9 @@ def _file_task(
         description=outcome.task_description,
         actor=EventActor(session_id=conversation_id),
         stage_id=stage_id,
-        labels=[{"key": SOURCE_TICKET_LABEL_KEY, "value": source_label(task)}],
+        labels=labels_for_new_ticket(
+            project, [{"key": SOURCE_TICKET_LABEL_KEY, "value": source_label(task)}]
+        ),
         requested_by=task.user_id,
         priority=outcome.task_priority,
         payload={"priority": priority_name(outcome.task_priority)}

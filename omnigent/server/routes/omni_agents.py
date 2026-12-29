@@ -22,11 +22,13 @@ from pydantic import BaseModel, Field
 
 from omnigent.errors import ErrorCode, OmnigentError
 from omnigent.factory.access import LEVEL_MANAGE
+from omnigent.omni_agents import spend as agent_spend
 from omnigent.omni_agents.activation import ensure_agent_active
 from omnigent.omni_agents.automations import agent_level
 from omnigent.omni_agents.deletion import AgentDeletion
 from omnigent.server.auth import LEVEL_EDIT, LEVEL_READ, AuthProvider
 from omnigent.server.omni_agents import (
+    MONTHLY_LIMIT_MAX_MICROS,
     OMNI_BUILTIN,
     SHARED_ACCESS,
     OmniAgent,
@@ -56,6 +58,8 @@ class UpdateOmniAgentRequest(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=120)
     description: str | None = Field(default=None, max_length=500)
     instructions: str | None = Field(default=None, max_length=16_000)
+    #: The monthly spend limit in micro-dollars; an explicit ``null`` removes it.
+    monthly_limit_micros: int | None = Field(default=None, gt=0, le=MONTHLY_LIMIT_MAX_MICROS)
 
 
 class ClaimThreadRequest(BaseModel):
@@ -166,25 +170,49 @@ def create_omni_agents_router(
     ) -> dict[str, Any]:
         user_id = require_user(request, auth_provider)
 
-        def update() -> OmniAgent | None:
+        def write() -> OmniAgent | None:
             # A Manager changes a shared agent the way its owner would.
             current = require_agent(request, user_id, agent_id, min_level=LEVEL_MANAGE)
-            updated = service.update(
-                current.project.user_id,
+            owner = current.project.user_id
+            agent = service.update(
+                owner,
                 current.id,
                 name=body.name,
                 description=body.description,
                 instructions=body.instructions,
             )
-            return replace(updated, access=current.access) if updated is not None else None
+            if agent is not None and "monthly_limit_micros" in body.model_fields_set:
+                agent = service.set_monthly_limit(owner, current.id, body.monthly_limit_micros)
+            return replace(agent, access=current.access) if agent is not None else None
 
-        agent = await asyncio.to_thread(update)
+        agent = await asyncio.to_thread(write)
         if agent is None:
             raise _not_found()
         announce_projects_changed(user_id)
         if agent.project.user_id != user_id:
             announce_projects_changed(agent.project.user_id)
         return agent.to_response()
+
+    @router.get("/omni-agents/{agent_id}/spend")
+    async def read_spend(request: Request, agent_id: str) -> dict[str, Any]:
+        """This month's spend against the agent's limit, and each of its tasks' cost.
+
+        Reading it also starts rebuilding a stale task-cost snapshot in the background.
+        """
+        user_id = require_user(request, auth_provider)
+        factory = getattr(request.app.state, "factory", None)
+
+        def read() -> dict[str, Any]:
+            # Spend is the owner's to manage, so its Managers see it too.
+            agent = require_agent(request, user_id, agent_id, min_level=LEVEL_MANAGE)
+            view = agent_spend.agent_spend(factory, agent)
+            if factory is not None:
+                view["tasks"]["refreshing"] = agent_spend.refresh_if_stale(
+                    factory, agent.id, now=time.time()
+                )
+            return view
+
+        return await asyncio.to_thread(read)
 
     @router.post("/omni-agents/{agent_id}/promote")
     async def promote_omni_agent(request: Request, agent_id: str) -> dict[str, Any]:

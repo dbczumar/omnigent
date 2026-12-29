@@ -31,8 +31,10 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { RadioGroupSegment, RadioGroupSegmented } from "@/components/ui/radio-group";
 import { Textarea } from "@/components/ui/textarea";
-import { useNavigate } from "@/lib/routing";
+import { useNavigate, useParams } from "@/lib/routing";
+import { useOmniAgentThreadId } from "@/hooks/useIsOmniAgentThread";
 import { cn } from "@/lib/utils";
 import {
   DELETED_OMNI_AGENTS_QUERY_KEY,
@@ -50,7 +52,7 @@ import {
 } from "@/lib/omniAgentsApi";
 import starfishIcon from "@/assets/omnigent-starfish-icon.png";
 import { DeleteAgentDialog } from "./DeleteAgentDialog";
-import { SIDEBAR_HOVER_HIGHLIGHT, SIDEBAR_ROW } from "./sidebarStyles";
+import { SIDEBAR_ACTIVE_HIGHLIGHT, SIDEBAR_HOVER_HIGHLIGHT, SIDEBAR_ROW } from "./sidebarStyles";
 
 /** Where a click on an agent goes: its thread, or a new chat in its project. */
 export function agentDestination(agent: OmniAgent, conversationId: string | null): string {
@@ -112,6 +114,8 @@ export function AgentsSection() {
     queryFn: ({ signal }) => listOmniAgents(signal),
     staleTime: 30_000,
   });
+  const { conversationId: activeConversationId } = useParams<{ conversationId: string }>();
+  const activeAgentId = useOmniAgentThreadId(activeConversationId ?? null);
 
   const open = async (agent: OmniAgent) => {
     let conversationId: string | null = null;
@@ -188,6 +192,7 @@ export function AgentsSection() {
               <li key={agent.id}>
                 <AgentRow
                   agent={agent}
+                  active={agent.id === activeAgentId}
                   onOpen={() => void open(agent)}
                   onDelete={canEditOmniAgent(agent) ? () => setDeleting(agent) : undefined}
                   caret={
@@ -206,6 +211,7 @@ export function AgentsSection() {
                         <AgentRow
                           agent={child}
                           nested
+                          active={child.id === activeAgentId}
                           onOpen={() => {
                             // Keep the row the viewer just opened in view.
                             setExpanded((e) => ({ ...e, [agent.id]: true }));
@@ -229,7 +235,12 @@ export function AgentsSection() {
               <ul className="flex flex-col">
                 {shared.map((agent) => (
                   <li key={agent.id}>
-                    <AgentRow agent={agent} onOpen={() => void open(agent)} />
+                    <AgentRow
+                      agent={agent}
+                      active={agent.id === activeAgentId}
+                      onOpen={() => void open(agent)}
+                      onDelete={canEditOmniAgent(agent) ? () => setDeleting(agent) : undefined}
+                    />
                   </li>
                 ))}
               </ul>
@@ -263,6 +274,7 @@ export function AgentsSection() {
 function AgentRow({
   agent,
   nested = false,
+  active = false,
   caret,
   onOpen,
   onPromote,
@@ -270,24 +282,28 @@ function AgentRow({
 }: {
   agent: OmniAgent;
   nested?: boolean;
+  /** Whether the open chat is this agent's thread. */
+  active?: boolean;
   caret?: { open: boolean; toggle: () => void };
   onOpen: () => void;
   onPromote?: () => void;
   onDelete?: () => void;
 }) {
   const testId = `sidebar-agent-${agent.builtin ?? agent.id}`;
-  // Omni can't be deleted, only reset, so its row has no menu.
-  const menu = agent.builtin !== "omni" && (onPromote || onDelete);
+  // Omni can't be deleted, only reset from its Settings page, so its row has no menu.
+  const menu = agent.builtin !== "omni";
   return (
     <div className="group/agent relative flex items-center">
       <button
         type="button"
         data-testid={testId}
         title={agent.description || agent.name}
+        aria-current={active ? "page" : undefined}
         onClick={onOpen}
         className={cn(
           SIDEBAR_ROW,
           SIDEBAR_HOVER_HIGHLIGHT,
+          active && SIDEBAR_ACTIVE_HIGHLIGHT,
           "flex w-full items-center border-0 text-left text-foreground transition-colors",
           nested && "pl-7",
           (caret || menu) && "pr-8",
@@ -349,6 +365,7 @@ function AgentRowMenu({
   onPromote?: () => void;
   onDelete?: () => void;
 }) {
+  const navigate = useNavigate();
   const link = () => `${window.location.origin}${agentDestination(agent, null)}`;
   return (
     <DropdownMenu>
@@ -373,12 +390,19 @@ function AgentRowMenu({
             Promote
           </DropdownMenuItem>
         )}
-        {/* Sharing and settings land separately. */}
-        <DropdownMenuItem disabled>
+        {/* Its settings page's Access row holds the share list. */}
+        <DropdownMenuItem
+          data-testid={`${testId}-share`}
+          disabled={!canEditOmniAgent(agent)}
+          onSelect={() => navigate(omniAgentSettingsPath(agent.id))}
+        >
           <UserPlusIcon />
           Share…
         </DropdownMenuItem>
-        <DropdownMenuItem disabled>
+        <DropdownMenuItem
+          data-testid={`${testId}-settings`}
+          onSelect={() => navigate(omniAgentSettingsPath(agent.id))}
+        >
           <SlidersHorizontalIcon />
           Agent settings
         </DropdownMenuItem>
@@ -525,6 +549,27 @@ function NewAgentDialog({
             onChange={(event) => setName(event.target.value)}
             autoFocus
           />
+          <div className="flex flex-col gap-1.5">
+            <span id="new-agent-owner" className="text-sm font-medium">
+              Owner
+            </span>
+            {/* Service principal owners need their credentials connected first. */}
+            <RadioGroupSegmented aria-labelledby="new-agent-owner" value="me">
+              <RadioGroupSegment value="me" data-testid="new-agent-owner-me">
+                You
+              </RadioGroupSegment>
+              <RadioGroupSegment
+                value="service_principal"
+                disabled
+                data-testid="new-agent-owner-service-principal"
+              >
+                A service principal
+              </RadioGroupSegment>
+            </RadioGroupSegmented>
+            <span className="text-sm text-muted-foreground">
+              It works with your credentials. Service principal owners are coming.
+            </span>
+          </div>
           <Input
             aria-label="Description"
             placeholder="What it's for (optional)"

@@ -97,19 +97,19 @@ function ConfigChoices({ choices }: { choices: readonly ComposerConfigChoice[] }
         choice.submenu ? (
           <ChoiceWithSubmenu key={choice.key} choice={choice} />
         ) : (
-        <DropdownMenuCheckboxItem
-          key={choice.key}
-          checked={choice.checked}
-          disabled={choice.disabled}
-          onSelect={(event) => event.preventDefault()}
-          onCheckedChange={choice.onSelect ? () => choice.onSelect?.() : undefined}
-          data-testid={choice.testId}
-          title={choice.title}
-          className={cn("mobile-touch-target", choice.className)}
-          {...choice.data}
-        >
-          {choice.label}
-        </DropdownMenuCheckboxItem>
+          <DropdownMenuCheckboxItem
+            key={choice.key}
+            checked={choice.checked}
+            disabled={choice.disabled}
+            onSelect={(event) => event.preventDefault()}
+            onCheckedChange={choice.onSelect ? () => choice.onSelect?.() : undefined}
+            data-testid={choice.testId}
+            title={choice.title}
+            className={cn("mobile-touch-target", choice.className)}
+            {...choice.data}
+          >
+            {choice.label}
+          </DropdownMenuCheckboxItem>
         ),
       )}
     </>
