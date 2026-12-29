@@ -58,6 +58,12 @@ describe("groupTicketEvents", () => {
       system_actor: "board-stall-scanner",
     });
     expect(groupTicketEvents([wake, plain, stallScan])).toEqual([[wake], plain, stallScan]);
+    const answer = event(4, "comment", {
+      text: "Go ahead",
+      audience: "agents",
+      cleared_needs_human: true,
+    });
+    expect(groupTicketEvents([answer])).toEqual([answer]);
   });
 
   it("folds edits at their newest entry and merges adjacent notes without crossing unread", () => {
