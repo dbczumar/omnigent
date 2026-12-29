@@ -129,15 +129,30 @@ export function personLabel(userId: string, viewerId: string | null): string {
 /**
  * An ask's question as the viewer reads it: a leading @mention addressing them is dropped and
  * any other mention of them reads "you", so "@ada@example.com Which color?" is "Which color?".
+ * Pass ``address: false`` for text that may not address anyone, such as a status line, so a
+ * leading mention stays its subject ("you approved the plan"). Code is left as written.
  */
-export function questionForViewer(question: string, viewerId: string | null): string {
+export function questionForViewer(
+  question: string,
+  viewerId: string | null,
+  { address = true }: { address?: boolean } = {},
+): string {
   if (!viewerId) return question;
   const escaped = viewerId.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  // The address ends where the email does; a sentence's closing period isn't part of it.
+  // The mention ends where the email does; a sentence's closing period isn't part of it.
   const mention = `@${escaped}(?![\\w-]|\\.\\w)`;
-  const leading = new RegExp(`^\\s*${mention}[,:]?\\s*`, "i");
-  const addressed = leading.test(question);
-  let text = question.replace(leading, "").replace(new RegExp(mention, "gi"), "you");
-  if (addressed) text = text.charAt(0).toUpperCase() + text.slice(1);
-  return text || question;
+  // Not an address when more people follow, as in "@ada and @bob, which color?".
+  const leading = new RegExp(`^\\s*${mention}(?!\\s*,?\\s*(?:(?:and|or)\\b|&|@))[,:]?\\s*`, "i");
+  const startsWithViewer = new RegExp(`^\\s*${mention}`, "i");
+  const anywhere = new RegExp(mention, "gi");
+  const parts = question.split(/(```[\s\S]*?```|`[^`\n]*`)/);
+  const first = parts[0]!;
+  const addressed = address && leading.test(first);
+  const capitalize = startsWithViewer.test(first);
+  if (addressed) parts[0] = first.replace(leading, "");
+  const text = parts
+    .map((part, index) => (index % 2 ? part : part.replace(anywhere, "you")))
+    .join("");
+  if (!text.trim()) return question;
+  return capitalize ? text.replace(/^\s*/, "").replace(/^./, (c) => c.toUpperCase()) : text;
 }

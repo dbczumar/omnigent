@@ -25,4 +25,19 @@ describe("questionForViewer", () => {
     );
     expect(questionForViewer("@ada.l@example.com Which?", null)).toBe("@ada.l@example.com Which?");
   });
+
+  it("keeps a leading mention that isn't an address as the sentence's subject", () => {
+    expect(questionForViewer("@ada.l@example.com and @bob@example.com, which color?", me)).toBe(
+      "You and @bob@example.com, which color?",
+    );
+    expect(questionForViewer("@ada.l@example.com approved the plan.", me, { address: false })).toBe(
+      "You approved the plan.",
+    );
+  });
+
+  it("leaves code as written", () => {
+    expect(questionForViewer("Run `git log --author=@ada.l@example.com`?", me)).toBe(
+      "Run `git log --author=@ada.l@example.com`?",
+    );
+  });
 });

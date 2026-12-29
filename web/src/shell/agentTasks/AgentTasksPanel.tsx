@@ -469,7 +469,7 @@ function TaskItem({
       </div>
       {task.latest_update && (
         <div className="truncate text-xs text-muted-foreground">
-          {questionForViewer(task.latest_update, viewerId)}
+          {questionForViewer(task.latest_update, viewerId, { address: task.ask != null })}
         </div>
       )}
       <div className="mt-1 flex items-center gap-2 text-xs">
