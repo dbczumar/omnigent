@@ -1,3 +1,4 @@
+import type { AnyBlock } from "./blocks";
 import type { RenderItem } from "./renderItems";
 
 /** Why a turn ended before the agent replied. */
@@ -66,4 +67,28 @@ export function turnStopCause({
   }
   if (errorCode && TURN_CUT_OFF_ERROR_CODES.has(errorCode)) return "host_offline";
   return "no_reply";
+}
+
+/** Blocks a turn can record after its reply without changing that it answered. */
+const AFTER_REPLY_BLOCK_TYPES: ReadonlySet<AnyBlock["type"]> = new Set([
+  "reasoning_start",
+  "reasoning_chunk",
+  "reasoning_block",
+]);
+
+/**
+ * Whether the latest turn finished on a reply, leaving the next move to the
+ * user, rather than being stopped, failing or ending on unfinished work.
+ */
+export function turnEndedWithReply(blocks: readonly AnyBlock[]): boolean {
+  for (let i = blocks.length - 1; i >= 0; i -= 1) {
+    const block = blocks[i]!;
+    if (block.type === "response_end") {
+      if (block.status !== "completed") return false;
+      continue;
+    }
+    if (AFTER_REPLY_BLOCK_TYPES.has(block.type)) continue;
+    return block.type === "text_done" && !block.interrupted && block.phase !== "commentary";
+  }
+  return false;
 }
