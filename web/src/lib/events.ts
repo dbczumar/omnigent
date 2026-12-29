@@ -698,6 +698,8 @@ export interface SessionPermissionModeEvent {
   type: "session_permission_mode";
   conversationId: string;
   permissionMode: string;
+  /** Claude Code refused the Auto the session launched with, e.g. on a model without it. */
+  autoUnavailable?: boolean;
 }
 
 /**

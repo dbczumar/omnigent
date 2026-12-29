@@ -391,11 +391,7 @@ import {
   type NativeModelPickerKind,
 } from "@/lib/composerCapabilities";
 
-import {
-  CLAUDE_AUTO_UNAVAILABLE_NOTICE,
-  claudeAutoUnavailable,
-  isClaudeNativeSession,
-} from "@/lib/claudePermissionMode";
+import { CLAUDE_AUTO_UNAVAILABLE_NOTICE, isClaudeNativeSession } from "@/lib/claudePermissionMode";
 import { isCodexNativeSession } from "@/lib/codexPlanMode";
 import {
   isPermissionModeCycleKey,
@@ -3143,8 +3139,7 @@ function ComposerImpl(
     label: permissionLabel,
     value: selectedPermissionMode,
   } = permissionChip(permissionKind, claudePermissionMode, codexApprovalMode);
-  const autoUnavailable =
-    showClaudePermissionMode && claudeAutoUnavailable(composerSession, claudePermissionMode);
+  const autoUnavailable = useChatStore((s) => s.claudeAutoUnavailable) && showClaudePermissionMode;
   const permissionControlInteractive =
     (showClaudePermissionMode || showCodexApprovalMode) &&
     !isReadOnly &&

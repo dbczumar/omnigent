@@ -13741,34 +13741,19 @@ describe("Composer reply quotes in the CodeMirror editor", () => {
 });
 
 describe("Composer when Claude Code refuses Auto", () => {
-  const snapshot = composerSessionSnapshot as typeof composerSessionSnapshot & {
-    terminalLaunchArgs?: string[] | null;
-  };
+  afterEach(cleanup);
 
-  afterEach(() => {
-    cleanup();
-    delete snapshot.terminalLaunchArgs;
+  it.each([true, false])("shows the notice only while the store flags it (%s)", (flagged) => {
+    useChatStore.setState({
+      conversationId: "conv_auto",
+      sessionHarness: "claude-native",
+      claudePermissionMode: "default",
+      claudeAutoUnavailable: flagged,
+      blocks: [],
+    });
+    renderWithTooltips(<Composer {...composerProps({ showClaudePermissionMode: true })} />);
+    const notice = screen.queryByTestId("composer-auto-unavailable");
+    if (flagged) expect(notice).toHaveTextContent("didn't start Auto in this chat");
+    else expect(notice).toBeNull();
   });
-
-  it.each([
-    { stored: ["--permission-mode", "auto"], running: "default", shown: true },
-    { stored: ["--permission-mode", "auto"], running: "auto", shown: false },
-    { stored: ["--permission-mode", "default"], running: "default", shown: false },
-    { stored: null, running: "default", shown: false },
-  ])(
-    "says so when a chat stored in Auto runs in Manual ($running)",
-    ({ stored, running, shown }) => {
-      snapshot.terminalLaunchArgs = stored;
-      useChatStore.setState({
-        conversationId: "conv_auto",
-        sessionHarness: "claude-native",
-        claudePermissionMode: running,
-        blocks: [],
-      });
-      renderWithTooltips(<Composer {...composerProps({ showClaudePermissionMode: true })} />);
-      const notice = screen.queryByTestId("composer-auto-unavailable");
-      if (shown) expect(notice).toHaveTextContent("Auto isn't available on this model");
-      else expect(notice).toBeNull();
-    },
-  );
 });
