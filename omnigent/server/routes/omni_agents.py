@@ -107,6 +107,14 @@ class SlackTagRequest(BaseModel):
         return value
 
 
+class AnswerTaskPromptRequest(BaseModel):
+    #: The prompt the person saw, so an answer never reaches a newer one.
+    elicitation_id: str = Field(min_length=1, max_length=128)
+    action: Literal["accept", "decline"]
+    #: A native harness's delivery attempt the person saw, as the chat's card sends it.
+    native_delivery_attempt: str | None = Field(default=None, max_length=128)
+
+
 def _not_found() -> OmnigentError:
     return OmnigentError("Agent not found", code=ErrorCode.NOT_FOUND)
 
@@ -691,6 +699,73 @@ def create_omni_agents_router(
             return slack_tags.tag_status(factory, allowed, user_id, ticket_id)
 
         return await asyncio.to_thread(read)
+
+    @router.post("/omni-agents/{agent_id}/tasks/{ticket_id}/prompt")
+    async def answer_task_prompt(
+        request: Request, agent_id: str, ticket_id: str, body: AnswerTaskPromptRequest
+    ) -> dict[str, bool]:
+        """Approve or deny the permission prompt a task's worker is stopped on.
+
+        The worker runs as the agent, so the person needn't be able to open its
+        session: the task's requester and the agent's Managers may answer, and nobody
+        else. The answer is delivered as the session's own approval card delivers it.
+        """
+        from omnigent.factory.global_tasks import prompts_go_to
+        from omnigent.factory.task_approvals import plain_yes_no, task_prompt
+        from omnigent.server.routes.sessions.routes_elicitations import answer_elicitation
+        from omnigent.server.schemas import ElicitationResult
+
+        user_id = require_user(request, auth_provider)
+        factory = require_factory(request)
+
+        def check() -> tuple[str, Any]:
+            agent = require_agent(request, user_id, agent_id, min_level=LEVEL_EDIT)
+            level = agent_level(factory, agent.project, user_id) or 0
+            ticket = factory.tickets.get_ticket(agent.project.id, ticket_id)
+            if ticket is None:
+                raise OmnigentError("Task not found", code=ErrorCode.NOT_FOUND)
+            if not prompts_go_to(agent.project, level, ticket, user_id):
+                raise OmnigentError(
+                    "Only the person who asked for this task, or the agent's Managers, "
+                    "can answer its prompts",
+                    code=ErrorCode.FORBIDDEN,
+                )
+            # Only the agent's own workers on this task: a session linked to it from
+            # elsewhere has prompts that aren't the agent's to answer.
+            found = task_prompt(factory, agent.project, ticket, body.elicitation_id)
+            if found is None:
+                raise OmnigentError(
+                    "This prompt was already answered or replaced", code=ErrorCode.CONFLICT
+                )
+            _working, asking, event = found
+            session = conversation_store.get_conversation(asking)
+            if session is None:
+                raise OmnigentError(
+                    "This prompt was already answered or replaced", code=ErrorCode.CONFLICT
+                )
+            if not plain_yes_no(event):
+                raise OmnigentError(
+                    "This prompt needs more than approve or deny", code=ErrorCode.INVALID_INPUT
+                )
+            return asking, session
+
+        session_id, session = await asyncio.to_thread(check)
+        meta = (
+            {"native_delivery_attempt": body.native_delivery_attempt}
+            if body.native_delivery_attempt
+            else None
+        )
+        return await answer_elicitation(
+            session_id,
+            body.elicitation_id,
+            ElicitationResult.model_validate({"action": body.action, "_meta": meta}),
+            session,
+            user_id=user_id,
+            runner_router=getattr(request.app.state, "runner_router", None),
+            conversation_store=conversation_store,
+            agent_store=request.app.state.agent_store,
+            permission_store=permission_store,
+        )
 
     def slack_app_response(agent: OmniAgent) -> dict[str, Any]:
         manager = agent.access in ("owner", SHARED_ACCESS[LEVEL_MANAGE])

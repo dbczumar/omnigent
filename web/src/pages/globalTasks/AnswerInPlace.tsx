@@ -18,6 +18,7 @@ import type { Session } from "@/lib/types";
 import { useNavigate } from "@/lib/routing";
 import { cn } from "@/lib/utils";
 import {
+  answerTaskPrompt,
   approveTask,
   type GlobalTask,
   globalTaskKeys,
@@ -178,8 +179,81 @@ function AnswerApproval({
   );
 }
 
+/**
+ * Approve and Deny for a prompt the person answers through the agent: the worker runs as
+ * the agent, so its session isn't theirs to open, and the row is the only place to answer.
+ */
+function AnswerThroughAgent({
+  task,
+  approval,
+  inline,
+}: {
+  task: GlobalTask;
+  approval: TaskApproval;
+  inline: boolean;
+}) {
+  const queryClient = useQueryClient();
+  const answer = useMutation({
+    mutationFn: (action: "accept" | "decline") => answerTaskPrompt(approval, action),
+    // Answered or not, the list says where the prompt stands now.
+    onSettled: () => queryClient.invalidateQueries({ queryKey: globalTaskKeys.all }),
+  });
+  const stop = (event: { stopPropagation: () => void }) => event.stopPropagation();
+  // A resend after an unconfirmed delivery must repeat the answer already sent.
+  const pinned = approval.native_delivery_action ?? null;
+  return (
+    <div
+      className={cn(
+        "flex flex-wrap items-center gap-2",
+        inline ? "shrink-0 justify-end" : "mt-1.5",
+      )}
+      data-testid={`answer-${task.id}`}
+      onClick={stop}
+      onKeyDown={stop}
+    >
+      {answer.isError && !answer.isPending && (
+        <span className="text-xs text-destructive" data-testid={`answer-failure-${task.id}`}>
+          Not sent.
+        </span>
+      )}
+      {!approval.yes_no ? (
+        <span className="text-xs text-muted-foreground">Needs more than approve or deny</span>
+      ) : answer.isPending || answer.isSuccess ? (
+        <span className="text-xs text-muted-foreground" data-testid={`answer-sending-${task.id}`}>
+          {answer.variables === "accept" ? "Approving…" : "Denying…"}
+        </span>
+      ) : (
+        <>
+          {pinned !== "decline" && (
+            <Button
+              size="xs"
+              className="bg-pink-600 text-white hover:bg-pink-700"
+              componentId="global-tasks.approve-approval"
+              onClick={() => answer.mutate("accept")}
+            >
+              Approve
+            </Button>
+          )}
+          {pinned !== "accept" && (
+            <Button
+              size="xs"
+              variant="outline"
+              componentId="global-tasks.deny-approval"
+              onClick={() => answer.mutate("decline")}
+            >
+              Deny
+            </Button>
+          )}
+        </>
+      )}
+    </div>
+  );
+}
+
 /** Approve, Hold or Reply, written to the task's ticket without leaving the list. */
 export function AnswerInPlace({ task, inline = false }: { task: GlobalTask; inline?: boolean }) {
+  if (task.ask == null && task.approval?.through_agent)
+    return <AnswerThroughAgent task={task} approval={task.approval} inline={inline} />;
   if (task.ask == null && task.approval)
     return <AnswerApproval taskId={task.id} approval={task.approval} inline={inline} />;
   return <AnswerOnTicket task={task} inline={inline} />;

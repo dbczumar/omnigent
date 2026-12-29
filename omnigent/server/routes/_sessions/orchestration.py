@@ -122,10 +122,6 @@ from omnigent.native.permission_modes import (
     manual_review_launch_args,
 )
 from omnigent.omni_agents import is_agent_config
-from omnigent.omni_agents.launch_defaults import (
-    clear_pending_model_switch,
-    pending_model_switch,
-)
 from omnigent.planes.api import RoleSessionRequest
 from omnigent.policies.types import (
     ElicitationRequest,
@@ -495,10 +491,13 @@ from omnigent.server.routes._sessions.helpers import (
     _validated_subagent_routing_override,
     _wait_for_managed_runner_tunnel,
     _wait_for_runner_client,
+    budget_moved_model,
+    clear_budget_moved_model,
     cost_display_hidden,
     deferred_wake_actor_enforced,
     move_agent_legacy_auto_pick,
     reconcile_orphaned_running_status,
+    repin_budget_exhausted_session,
 )
 from omnigent.server.runner_session_init import RunnerSessionInitializer, complete_session_init
 from omnigent.server.sandbox_profile_launch import (
@@ -12004,13 +12003,14 @@ async def _dispatch_session_event_to_runner_impl(
     """
     from omnigent.server.session_journal import require_current_workflow_run
 
-    # An agent session pinned to a model its host names no default, or moved off one
-    # out of budget, switches first, so this message already runs on its new model.
-    budget_switch = (
-        pending_model_switch(session_id, conv.model_override) if body.type == "message" else None
-    )
-    moved_model = budget_switch or await move_agent_legacy_auto_pick(
-        conv, conversation_store, host_registry
+    # A session pinned to a model its host names no default, or whose last turn
+    # ran out of budget, moves first, so this message runs on the new model. One
+    # moved while idle hands its pane the new model with this message.
+    pending_budget_switch = budget_moved_model(conv)
+    moved_model = (
+        pending_budget_switch
+        or await move_agent_legacy_auto_pick(conv, conversation_store, host_registry)
+        or await repin_budget_exhausted_session(conv, conversation_store, host_registry)
     )
     if moved_model is not None:
         conv = replace(conv, model_override=moved_model)
@@ -12402,8 +12402,8 @@ async def _dispatch_session_event_to_runner_impl(
                 ),
             )
             forwarded = True
-            if budget_switch is not None:
-                clear_pending_model_switch(session_id, budget_switch)
+            if pending_budget_switch is not None:
+                await clear_budget_moved_model(session_id, conversation_store)
             fresh_attempt = input_delivery.get("delivery_attempt_id")
             # Older runners omit the original attempt: keep their pending entry as before.
             if (
