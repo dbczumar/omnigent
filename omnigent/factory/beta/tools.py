@@ -216,8 +216,8 @@ TOOLS: dict[str, BetaTool] = {
                 "text": {"type": "string"},
                 "expected_mandate": {
                     "type": "string",
-                    "description": "The mandate the text was written from. Nothing is "
-                    "saved if the mandate changed since.",
+                    "description": "The mandate the text was written from. An Omni Agent's "
+                    "board saves nothing if the mandate changed since; other projects ignore it.",
                 },
             },
             "required": ["text"],
