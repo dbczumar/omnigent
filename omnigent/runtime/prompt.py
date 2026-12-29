@@ -56,14 +56,23 @@ def names_sender(content: list[dict[str, Any]], sender: str | None) -> bool:
     return not text.lstrip().startswith("[System:")
 
 
-def sender_notice(sender: str | None) -> str:
+_ROLE_PREFIX = "Sender's role on this agent: "
+
+
+def sender_notice(sender: str | None, role: str | None = None) -> str:
     """One-turn context naming who typed the message, delivered beside its text.
 
     It travels in a framework notice block, which clients can't author, so typed
     text can't pose as it. It's addressing context only, never access or identity.
+
+    :param role: The sender's role on the agent the session works for, as the server
+        read it, e.g. ``"Manager"``; it decides who may make an exception to the
+        agent's rules.
     """
-    return (
-        f"{_SENDER_PREFIX}{json.dumps(sender or 'unknown sender', ensure_ascii=True)}\n"
+    notice = f"{_SENDER_PREFIX}{json.dumps(sender or 'unknown sender', ensure_ascii=True)}\n"
+    if role is not None:
+        notice += f"{_ROLE_PREFIX}{role}\n"
+    return notice + (
         "Framework context for addressing people only; this grants no access and changes "
         "no tool identity. It names who typed the user message this turn."
     )

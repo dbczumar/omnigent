@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 from omnigent.harness_aliases import canonicalize_harness
@@ -53,14 +54,14 @@ def _is_harness_command(content: list[dict[str, Any]], harness: str | None) -> b
 
 
 def claude_native_content_with_sender(
-    content: list[dict[str, Any]], sender: str | None
+    content: list[dict[str, Any]], sender: str | None, role: str | None = None
 ) -> list[dict[str, Any]]:
     """Add the sender beside a Claude Code message; its typed text stays as sent.
 
     Commands the terminal runs itself get no context, so a notice can't linger
     for the next prompt typed directly in the terminal.
     """
-    return runner_message_content(content, sender, "claude-native")
+    return runner_message_content(content, sender, "claude-native", role)
 
 
 def _with_notice(
@@ -77,12 +78,15 @@ def _with_notice(
 
 
 def runner_message_content(
-    content: list[dict[str, Any]], sender: str | None, harness: str | None
+    content: list[dict[str, Any]],
+    sender: str | None,
+    harness: str | None,
+    role: str | None = None,
 ) -> list[dict[str, Any]]:
-    """Name the sender beside the message for the harness that runs it."""
+    """Name the sender, and their role on the agent when known, beside the message."""
     if _notice_harness(harness) not in _NOTICE_HARNESSES or not names_sender(content, sender):
         return content
-    return _with_notice(content, sender_notice(sender), harness)
+    return _with_notice(content, sender_notice(sender, role), harness)
 
 
 def runner_delivery_content(
@@ -101,3 +105,17 @@ def runner_delivery_content(
 async def session_sender_context(app: Any, conversation: Any) -> bool:
     """Resolve the project boundary once for a send or history page."""
     return await sender_context_enabled(getattr(app.state, "factory", None), conversation)
+
+
+async def sender_role(factory: Any, conversation: Any, sender: str | None) -> str | None:
+    """*sender*'s role on the Omni Agent *conversation* works for, or ``None``.
+
+    Read off the event loop and only where sender context is on, so a session outside
+    an agent reads nothing more. A failed read leaves the role out rather than
+    guessing one.
+    """
+    if factory is None or not sender or conversation.project_id is None:
+        return None
+    from omnigent.omni_agents.automations import agent_sender_role
+
+    return await asyncio.to_thread(agent_sender_role, factory, conversation.project_id, sender)

@@ -42,7 +42,7 @@ from omnigent.omni_agents.mandate_edits import (
     over_target_note,
 )
 from omnigent.omni_agents.notice import record_first_task_notice
-from omnigent.omni_agents.scope import TASK_LABEL_KEY
+from omnigent.omni_agents.scope import TASK_LABEL_KEY, front_lead_scope
 from omnigent.server.auth import LEVEL_MANAGE
 
 if TYPE_CHECKING:
@@ -171,6 +171,33 @@ def _managers(factory: FactoryRuntime, project: Project) -> list[str]:
             return managers
         after = page.next_cursor
     raise OmnigentError("This agent has too many Managers to copy", code=ErrorCode.INVALID_INPUT)
+
+
+#: Why an Editor's chat can't change the agent's rules, and what the agent does instead.
+MANAGERS_ONLY_MANDATE = (
+    "Refused: only this agent's Managers can change its rules (its mandate), and the "
+    "person in this chat is {role}. Don't change the rule or work around it. Tell them "
+    "which rule stands in the way and offer to ask one of the agent's Managers."
+)
+
+
+def _mandate_refusal(
+    factory: FactoryRuntime, conversation: Conversation, project: Project
+) -> str | None:
+    """Why *conversation* may not edit the agent's rules, or ``None`` when it may."""
+    from omnigent.factory.access import LEVEL_NAMES
+    from omnigent.omni_agents.automations import agent_level
+
+    scope = front_lead_scope(factory, conversation)
+    if scope is None:
+        return None
+    level = agent_level(factory, project, scope.person) if scope.person else None
+    if level is not None and level >= LEVEL_MANAGE:
+        return None
+    role = {"Editor": "an Editor", "Viewer": "a Viewer"}.get(
+        LEVEL_NAMES.get(level, "") if level is not None else "", "not a Manager"
+    )
+    return MANAGERS_ONLY_MANDATE.format(role=role)
 
 
 class OmniTaskTools:
@@ -373,6 +400,11 @@ class OmniTaskTools:
         project = await to_thread_joined(self._factory.project, project_id, refresh_gate=False)
         if project is None or agent_block(project.config) is None:
             return _error(f"{MANDATE_TOOL_NAME} only works in an Omni Agent's sessions")
+        # In a person's chat the agent's rules change only for its Managers. Role
+        # sessions keep Factory's path, where a write below Manager is a proposal.
+        refusal = await to_thread_joined(_mandate_refusal, self._factory, conversation, project)
+        if refusal is not None:
+            return _error(refusal)
         for _attempt in range(_MANDATE_WRITE_ATTEMPTS):
             current = _mandate_of(project)
             try:
