@@ -46,6 +46,8 @@ export interface GlobalTask {
   stuck_reason?: string | null;
   /** `"budget"` while the agent doing it is at its monthly spend limit. */
   paused?: "budget" | null;
+  /** For a task a chat handed to another agent, who has it and whether they've started. */
+  hand_off?: TaskHandOff | null;
   /** On a creator's board, the name of the agent it made that is doing this task. */
   via?: string | null;
   /** The project this task is realized through, when the viewer can open it. */
@@ -54,6 +56,24 @@ export interface GlobalTask {
   progress?: TaskProgress | null;
   /** The milestone whose question is waiting on the viewer, when one is. */
   waiting_on?: WaitingMilestone | null;
+}
+
+/** Where a handed-off task stands; `started` is null when the server can't tell. */
+export interface TaskHandOff {
+  agent: string;
+  session_id: string | null;
+  started: boolean | null;
+  since: number;
+  stalled: boolean;
+}
+
+/** "Handed to <agent> · waiting to start" for an open handed-off task, else null. */
+export function handOffStatus(task: GlobalTask): string | null {
+  const handOff = task.hand_off;
+  if (!handOff || task.state === "done") return null;
+  if (handOff.started === true) return `Handed to ${handOff.agent} · started`;
+  if (handOff.started === false) return `Handed to ${handOff.agent} · waiting to start`;
+  return `Handed to ${handOff.agent}`;
 }
 
 /** A task's state, read from its milestones' stages and asks; never stored. */

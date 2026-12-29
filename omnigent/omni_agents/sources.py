@@ -22,7 +22,7 @@ from omnigent.server.github_pr_status import ACCEPT, API_BASE, viewer_credential
 
 _logger = logging.getLogger(__name__)
 
-#: Pull requests read per check; the brief lists the newest first.
+#: Pull requests read per check; the summary lists the newest first.
 PULL_REQUESTS_MAX = 20
 #: The search that finds open pull requests waiting on the viewer's review.
 REVIEW_QUERY = "is:open is:pr review-requested:@me archived:false"
@@ -186,7 +186,7 @@ async def owner_sources(
     """Each source and whether *owner* has it connected on this server.
 
     :param read_items: Also read what each connected source has waiting, for the
-        agent's brief. Only GitHub reads here; chat and calendar sources are read by
+        agent's summary. Only GitHub reads here; chat and calendar sources are read by
         the agent through their MCP tools.
     :param transport: For tests, the transport GitHub reads go through.
     """

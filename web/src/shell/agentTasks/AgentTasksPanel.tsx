@@ -7,6 +7,7 @@ import {
   type AgentTaskFilter,
   agentTaskKeys,
   type GlobalTask,
+  handOffStatus,
   listAgentTasks,
   PAUSED_BUDGET_LABEL,
   waitingMilestoneTask,
@@ -533,9 +534,18 @@ function StateChip({ task }: { task: GlobalTask }) {
       : state === PAUSED_BUDGET_LABEL
         ? "bg-sky-50 text-sky-800 dark:bg-sky-950/40 dark:text-sky-300"
         : "bg-muted text-muted-foreground";
+  const handOff = handOffStatus(task);
   return (
     <>
       <span className={cn("rounded px-1.5 py-0.5 font-medium", tone)}>{state}</span>
+      {handOff && (
+        <span
+          className="rounded bg-muted px-1.5 py-0.5 font-medium text-muted-foreground"
+          data-testid={`agent-task-hand-off-${task.id}`}
+        >
+          {handOff}
+        </span>
+      )}
       {task.stuck && task.stuck_reason ? (
         <span
           className="rounded bg-red-50 px-1.5 py-0.5 font-medium text-red-700 dark:bg-red-950/40 dark:text-red-300"

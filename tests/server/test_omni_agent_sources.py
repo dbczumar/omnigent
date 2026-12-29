@@ -105,7 +105,7 @@ async def test_connected_sources_list_waiting_pull_requests_and_the_mcp_service_
     db_uri: str,
     monkeypatch: Any,
 ) -> None:
-    """Guards the brief's inputs: GitHub's review requests read as the owner's own
+    """Guards the summary's inputs: GitHub's review requests read as the owner's own
     connection, Slack named by its MCP service, and an MCP service the owner hasn't
     connected pointed at Settings."""
     client = client_for("factory")
@@ -180,7 +180,7 @@ async def test_only_the_owner_reads_their_sources(
 
 
 async def test_a_github_refusal_is_reported_not_raised(monkeypatch: Any) -> None:
-    """Guards the brief going on when GitHub refuses: the source says why, with no items."""
+    """Guards the summary going on when GitHub refuses: the source says why, with no items."""
 
     def refuse(_request: httpx.Request) -> httpx.Response:
         return httpx.Response(401, json={"message": "Bad credentials"})

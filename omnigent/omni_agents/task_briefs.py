@@ -28,6 +28,7 @@ from omnigent.factory.milestones import (
     brief,
     done_brief,
     done_stage,
+    legacy_done_briefs,
     task_progress,
 )
 from omnigent.factory.stages import DONE, Stages, project_stages
@@ -91,7 +92,12 @@ def _said(payload: dict[str, Any], marker: dict[str, Any]) -> frozenset[str]:
     done, total = marker.get("done"), marker.get("total")
     if marker.get("closed") and isinstance(done, int) and isinstance(total, int):
         # A close keeps only its counts; closes before the counts read right said "all".
-        return frozenset({done_brief(done, total), f"Done: all {total} milestones finished."})
+        said = {
+            done_brief(done, total),
+            f"Done: all {total} sub-tasks finished.",
+            f"Done: all {total} milestones finished.",
+        }
+        return frozenset(said) | legacy_done_briefs(done, total) | legacy_done_briefs(total, total)
     return frozenset()
 
 

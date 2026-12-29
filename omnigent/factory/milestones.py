@@ -274,15 +274,27 @@ def progress(
 
 
 def _milestones(count: int) -> str:
-    return f"{count} milestone" if count == 1 else f"{count} milestones"
+    return f"{count} sub-task" if count == 1 else f"{count} sub-tasks"
 
 
 def done_brief(done: int, total: int) -> str:
     """A done task's brief; a task closed with milestones open says how many finished."""
     if done < total:
         return f"Done with {done} of {_milestones(total)} finished."
-    return (
-        "Done: 1 milestone finished." if total == 1 else f"Done: all {total} milestones finished."
+    return "Done: 1 sub-task finished." if total == 1 else f"Done: all {total} sub-tasks finished."
+
+
+def legacy_done_briefs(done: int, total: int) -> frozenset[str]:
+    """What a close with these counts said before tasks' children were called sub-tasks."""
+    noun = "milestone" if total == 1 else "milestones"
+    if done < total:
+        return frozenset({f"Done with {done} of {total} {noun} finished."})
+    return frozenset(
+        {
+            "Done: 1 milestone finished."
+            if total == 1
+            else f"Done: all {total} milestones finished."
+        }
     )
 
 
@@ -294,7 +306,7 @@ def brief(progress: TaskProgress) -> str:
         # Everyone reading the task reads its brief; another agent's ticket isn't theirs
         # to name.
         if not milestone.editable:
-            return "a milestone on another board"
+            return "a sub-task on another board"
         return f"“{milestone.ticket.title}”"
 
     count = f"{progress.done} of {_milestones(progress.total)} done"
@@ -450,7 +462,7 @@ def _person(caller: FactoryCaller) -> None:
     if caller.source_session_id is not None:
         # Agents edit their tasks' children with the ticket tools and their own access.
         raise OmnigentError(
-            "Agents change milestones with the ticket tools", code=ErrorCode.FORBIDDEN
+            "Agents change sub-tasks with the ticket tools", code=ErrorCode.FORBIDDEN
         )
 
 
@@ -485,16 +497,16 @@ def _milestone(
     family = factory.tickets.get_family(caller.project.id, task.id)
     if family is None or child not in family.children:
         raise OmnigentError(
-            "That ticket isn't one of this task's milestones", code=ErrorCode.INVALID_INPUT
+            "That ticket isn't one of this task's sub-tasks", code=ErrorCode.INVALID_INPUT
         )
     milestone = read_milestones(factory, caller.project, {task.id: TicketFamily(None, [child])})[
         task.id
     ][0]
     if milestone.ticket is None:
-        raise OmnigentError("That milestone's ticket is gone", code=ErrorCode.NOT_FOUND)
+        raise OmnigentError("That sub-task's ticket is gone", code=ErrorCode.NOT_FOUND)
     if not milestone.editable:
         raise OmnigentError(
-            "That milestone is on another agent's board; ask this agent to change it",
+            "That sub-task is on another agent's board; ask this agent to change it",
             code=ErrorCode.FORBIDDEN,
         )
     project = (
@@ -503,7 +515,7 @@ def _milestone(
         else factory.project(child.project_id, refresh_gate=False)
     )
     if project is None:
-        raise OmnigentError("That milestone's ticket is gone", code=ErrorCode.NOT_FOUND)
+        raise OmnigentError("That sub-task's ticket is gone", code=ErrorCode.NOT_FOUND)
     # The task's link and the person's Editor access on the task authorize this write on
     # the agent's own board, which the person may have no access to.
     acting = replace(caller, project=project, level=LEVEL_EDIT)
@@ -554,14 +566,14 @@ def add_milestone(
     if family is not None and len(family.children) >= CHILDREN_MAX:
         # Checked before filing, so a full task doesn't leave a ticket behind.
         raise OmnigentError(
-            f"A task can have at most {CHILDREN_MAX} milestones", code=ErrorCode.INVALID_INPUT
+            f"A task can have at most {CHILDREN_MAX} sub-tasks", code=ErrorCode.INVALID_INPUT
         )
     reference = f"T-{task.number}" if task.number else "its task"
     created = tickets.create_ticket(
         factory,
         caller,
         title=title,
-        description=f"A milestone of {reference}, “{task.title}”, added from the task.",
+        description=f"A sub-task of {reference}, “{task.title}”, added from the task.",
         labels=[{"key": TARGET_DATE_LABEL, "value": date}] if date else (),
         related_ids=[task.id],
     )
@@ -597,7 +609,7 @@ def edit_milestone(
         return task_milestones(factory, caller, task.id)
     said = []
     if renamed is not None:
-        said.append(f"renamed this milestone to “{renamed}”")
+        said.append(f"renamed this sub-task to “{renamed}”")
     if dated is not None:
         said.append(f"set its target date to {dated}" if dated else "cleared its target date")
     # A person's comment on a milestone with an open question would count as their
@@ -639,12 +651,12 @@ def drop_milestone(
     _person(caller)
     reason = reason.strip()
     if not reason:
-        raise OmnigentError("Say why the milestone is dropped", code=ErrorCode.INVALID_INPUT)
+        raise OmnigentError("Say why the sub-task is dropped", code=ErrorCode.INVALID_INPUT)
     task = _task(factory, caller, task_id)
     child = _ref(child_project_id, child_ticket_id, caller.project.id)
     milestone, project, acting = _milestone(factory, caller, task, child)
     if milestone.status in ("done", "dropped"):
-        raise OmnigentError("That milestone is already finished", code=ErrorCode.INVALID_INPUT)
+        raise OmnigentError("That sub-task is already finished", code=ErrorCode.INVALID_INPUT)
     dropped = dropped_stage(project_stages(factory_settings(project.config)))
     # A board without a cancelled stage keeps the ticket where it is; its label is what
     # marks it dropped. An ordinary board unassigns it so no worker carries on. An
@@ -657,7 +669,7 @@ def drop_milestone(
         stage_id=dropped.id if dropped is not None else None,
         add_labels=[{"key": DROPPED_BY_LABEL, "value": _who(caller)}],
         remove_labels=[ASSIGNEE_LABEL] if unassign else (),
-        comment=f"{_who(caller)} dropped this milestone from the task: {reason}",
+        comment=f"{_who(caller)} dropped this sub-task from the task: {reason}",
     )
     _note(factory, caller, task, {"action": "dropped", **child.view(), "reason": reason})
     return task_milestones(factory, caller, task.id)
@@ -680,7 +692,7 @@ def move_milestone(
     family = factory.tickets.get_family(caller.project.id, task.id)
     if family is None or child not in family.children:
         raise OmnigentError(
-            "That ticket isn't one of this task's milestones", code=ErrorCode.INVALID_INPUT
+            "That ticket isn't one of this task's sub-tasks", code=ErrorCode.INVALID_INPUT
         )
     try:
         written = factory.tickets.place_child(

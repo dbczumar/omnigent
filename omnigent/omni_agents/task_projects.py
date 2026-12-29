@@ -146,7 +146,7 @@ def _task(factory: FactoryRuntime, board: Project, task_id: str) -> Ticket:
     family = factory.tickets.get_family(board.id, ticket.id)
     if family is not None and family.parent is not None:
         raise OmnigentError(
-            "That ticket is a milestone of another task; scale up the task itself",
+            "That ticket is a sub-task of another task; scale up the task itself",
             code=ErrorCode.INVALID_INPUT,
         )
     stage = project_stages(factory_settings(board.config)).get(ticket.stage_id)
@@ -167,7 +167,7 @@ def _outcome(task: Ticket, board: Project) -> str:
         lines += ["", task.description.strip()]
     lines += [
         "",
-        "The task's milestones are its ordered child tickets on any board. Plan the rest "
+        "The task's sub-tasks are its ordered child tickets on any board. Plan the rest "
         "here, keep them true, and make the last one confirm the outcome.",
     ]
     return "\n".join(lines)

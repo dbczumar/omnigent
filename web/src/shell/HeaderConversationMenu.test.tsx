@@ -306,7 +306,6 @@ describe("HeaderConversationMenu", () => {
       "Add nested agent",
       "Open in new window",
       "Pin",
-      "Share",
       "Fork",
       "Export",
       "Rename",
@@ -1013,14 +1012,11 @@ describe("HeaderConversationMenu", () => {
     expect(onAgentInfo).toHaveBeenCalledOnce();
   });
 
-  it("reports nothing for the desktop kebab, a different surface", () => {
-    const analytics = vi.fn();
-    setOmnigentHostConfig({ analytics });
+  it("leaves Share to the header's button on desktop", () => {
     renderMenu({ onShare: () => {} });
 
     openMenu();
-    fireEvent.click(screen.getByRole("menuitem", { name: "Share" }));
-    expect(analytics).not.toHaveBeenCalled();
+    expect(screen.queryByRole("menuitem", { name: "Share" })).toBeNull();
   });
 
   it("emits nothing when a disabled Share is selected", () => {
@@ -1037,6 +1033,7 @@ describe("HeaderConversationMenu", () => {
   });
 
   it("reflects pinned state and preserves the disabled share reason", () => {
+    mocks.isMobile = true;
     renderMenu({
       conversation: {
         ...CONVERSATION,
@@ -1051,6 +1048,27 @@ describe("HeaderConversationMenu", () => {
     const share = screen.getByRole("menuitem", { name: "Share" });
     expect(share).toHaveAttribute("data-disabled");
     expect(share).toHaveAttribute("title", "Sharing is unavailable from a local server.");
+  });
+});
+
+describe("HeaderConversationMenu in an agent chat", () => {
+  it.each([false, true])("keeps only the actions an agent chat uses (mobile=%s)", (mobile) => {
+    mocks.isMobile = mobile;
+    renderMenu({
+      agentChat: true,
+      canShare: false,
+      // The header passes its phone-only workspace entries only on phones.
+      workspaceItems: mobile ? <DropdownMenuItem>Logs</DropdownMenuItem> : null,
+    });
+    openMenu();
+
+    expect(screen.getAllByRole("menuitem").map((item) => item.textContent?.trim())).toEqual([
+      ...(mobile ? [] : ["Open in new window"]),
+      "Rename",
+      ...(mobile ? ["Logs"] : []),
+      "Archive",
+      "Delete",
+    ]);
   });
 });
 

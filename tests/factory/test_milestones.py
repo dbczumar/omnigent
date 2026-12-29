@@ -91,13 +91,13 @@ def test_a_ticket_without_counted_milestones_is_not_a_task() -> None:
 @pytest.mark.parametrize(
     ("statuses", "task_done", "expected"),
     [
-        (["done"], False, "Done: 1 milestone finished."),
-        (["done", "done", "dropped"], False, "Done: all 2 milestones finished."),
+        (["done"], False, "Done: 1 sub-task finished."),
+        (["done", "done", "dropped"], False, "Done: all 2 sub-tasks finished."),
         # Closed with milestones open, it says how many finished, as its progress does.
-        (["done", "active", "open", "open"], True, "Done with 1 of 4 milestones finished."),
-        (["active"], True, "Done with 0 of 1 milestone finished."),
-        (["done", "active"], False, "1 of 2 milestones done. Next: “Step 1”."),
-        (["active"], False, "0 of 1 milestone done. Next: “Step 0”."),
+        (["done", "active", "open", "open"], True, "Done with 1 of 4 sub-tasks finished."),
+        (["active"], True, "Done with 0 of 1 sub-task finished."),
+        (["done", "active"], False, "1 of 2 sub-tasks done. Next: “Step 1”."),
+        (["active"], False, "0 of 1 sub-task done. Next: “Step 0”."),
     ],
 )
 def test_a_brief_counts_as_its_progress_does(

@@ -27,7 +27,6 @@ over the same bridge. Both refuse outside an agent's project.
 
 from __future__ import annotations
 
-import hashlib
 import json
 import logging
 from dataclasses import replace
@@ -56,6 +55,11 @@ from omnigent.omni_agents.guidance import (
     SESSION_MESSAGE_TOOL_NAME,
     SOURCES_TOOL_NAME,
     TASK_TOOL_NAME,
+)
+from omnigent.omni_agents.hand_offs import (
+    HAND_OFF_CHAT_LABEL,
+    HAND_OFF_THREAD_LABEL,
+    hand_off_item_id,
 )
 from omnigent.omni_agents.mandate_edits import (
     MANDATE_TARGET_TOKENS,
@@ -108,7 +112,10 @@ class TaskRecord(BaseModel):
     details: str = Field(
         default="",
         max_length=_DESCRIPTION_MAX_CHARS,
-        description="Anything more they said: context, constraints, answers to questions.",
+        description=(
+            "Anything more they said: context, constraints, answers to questions, and the "
+            "defaults you assumed for anything they left open."
+        ),
     )
     handed_to: str | None = Field(
         default=None,
@@ -283,7 +290,7 @@ _SCALE_UP_SCHEMA = {
     "description": (
         "Make a task on this agent's board that has grown into a project: its own page, "
         "board and lead, owned by this agent's owner, with the task's outcome as its "
-        "mandate. The task keeps its milestones and links to the project. One way only, "
+        "mandate. The task keeps its sub-tasks and links to the project. One way only, "
         "and calling it again returns the same project. Returns project_id, project_name "
         "and `announcement`: the one line to tell the person, or null when the task "
         "already was a project. Needs Manager access; only works in an Omni Agent's "
@@ -510,6 +517,9 @@ class OmniTaskTools:
             # The wait, with the coordinator's guidance for omni-via tickets, keeps this agent's
             # own roles off it, so the work isn't done twice.
             labels.append({"key": WAITING_LABEL, "value": f"on {row['name']}, which does it"})
+            # What the Tasks list and the failure watch read to tell whether it has started.
+            labels.append({"key": HAND_OFF_THREAD_LABEL, "value": row["session_id"]})
+            labels.append({"key": HAND_OFF_CHAT_LABEL, "value": conversation.id})
         # The back office decides who does the task, unless the chat already handed it off;
         # without one it waits for the coordinator.
         back_office = handed is None and await to_thread_joined(
@@ -650,9 +660,7 @@ class OmniTaskTools:
             + "File it on your board, reply to this session with your task number, and again "
             "when it's done or waiting."
         )
-        stable_id = hashlib.sha256(
-            f"omni-hand-off:{ticket.get('id')}:{thread.id}".encode()
-        ).hexdigest()[:32]
+        stable_id = hand_off_item_id(str(ticket.get("id")), thread.id)
         try:
             delivered = await delivery.deliver(
                 thread.id,

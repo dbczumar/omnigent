@@ -293,6 +293,26 @@ it("keeps the assignee picker on a task that isn't on an agent's board", async (
   expect(panel).not.toHaveTextContent("Roles and sessions");
 });
 
+it("leaves the task's progress posts out of its activity, showing it as the latest update", async () => {
+  const progress = "1 of 2 sub-tasks done. Next: “Released”.";
+  server.ticket = { ...server.ticket, ask: null, latest_update: progress };
+  server.events = [
+    event(1, "Opened both pull requests."),
+    {
+      ...event(2, ""),
+      kind: "execution",
+      user_id: null,
+      session_id: null,
+      payload: { text: progress, task_progress: { done: 1, total: 2 } },
+    },
+  ];
+  mount(<TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={() => undefined} />);
+  expect(await screen.findByText("Opened both pull requests.")).toBeInTheDocument();
+  expect(screen.getByTestId("factory-ticket-latest-update")).toHaveTextContent(progress);
+  expect(screen.getAllByText(progress)).toHaveLength(1);
+  expect(screen.queryByText("Work update")).toBeNull();
+});
+
 it("skips the target date row for a task without one", async () => {
   server.ticket = {
     ...server.ticket,

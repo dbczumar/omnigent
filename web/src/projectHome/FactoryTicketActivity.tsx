@@ -47,6 +47,7 @@ import {
   eventTag,
   groupTicketEvents,
   isAgentNote,
+  isTaskProgressPost,
   labelsBeforeChanges,
   namedChildTicket,
   ticketEventFoldKeys,
@@ -190,15 +191,27 @@ export function FactoryTicketActivity({
   const [shownEntries, commentAt] = useMemo(() => {
     const folded = new Set<string>();
     const at = new Map<number, number>();
+    const progressPosts: number[] = [];
     for (const entry of entries) {
+      // A task's progress already shows as its latest update and its sub-task count.
+      if (isTaskProgressPost(entry)) {
+        folded.add(entry.id);
+        progressPosts.push(entry.position);
+      }
       const ask = askFor.get(entry.id);
       if (ask === undefined) continue;
       folded.add(ask.id);
       at.set(ask.position, entry.position);
     }
-    return [entries.filter((entry) => !folded.has(entry.id)), at] as const;
+    const shown = entries.filter((entry) => !folded.has(entry.id));
+    // A link or the unread boundary at a hidden progress post lands on the entry after it.
+    for (const position of progressPosts) {
+      const next = shown.find((entry) => entry.position > position);
+      if (next !== undefined) at.set(position, at.get(next.position) ?? next.position);
+    }
+    return [shown, at] as const;
   }, [entries, askFor]);
-  // A link or the unread boundary at a folded ask lands on the comment that shows it.
+  // A link or the unread boundary at a folded entry lands on the entry that shows it.
   const shownTarget = target === null ? null : (commentAt.get(target) ?? target);
   const shownUnread =
     firstUnreadPosition === null

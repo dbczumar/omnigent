@@ -16562,6 +16562,34 @@ describe("NewChatLandingScreen agent landing", () => {
     ).toBe(true);
   });
 
+  it("on a phone, gives the greeting the space above the composer and a placeholder that fits", async () => {
+    const restoreViewport = forceMobileViewport();
+    try {
+      renderLanding({}, "/?project=Omni");
+      await screen.findByRole("heading", { name: "What can I take off your plate?" });
+      // The greeting area grows and scrolls on its own, so the composer sits at the bottom.
+      expect(screen.getByTestId("agent-landing-area")).toHaveClass(
+        "max-md:flex-1",
+        "max-md:overflow-y-auto",
+      );
+      expect(screen.getByTestId("new-chat-landing-input")).toHaveAttribute(
+        "placeholder",
+        "Ask anything…",
+      );
+    } finally {
+      restoreViewport();
+    }
+  });
+
+  it("names the agent in a desktop placeholder", async () => {
+    renderLanding({}, "/?project=Omni");
+    await screen.findByRole("heading", { name: "What can I take off your plate?" });
+    expect(screen.getByTestId("new-chat-landing-input")).toHaveAttribute(
+      "placeholder",
+      "Ask Omni anything…",
+    );
+  });
+
   it("shows the connect steps instead when no host is online", async () => {
     mockHosts([host("offline")]);
     renderLanding({}, "/?project=Omni");
