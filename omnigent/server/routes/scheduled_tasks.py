@@ -2999,7 +2999,7 @@ def create_scheduled_tasks_router(
             if project is None:
                 raise OmnigentError("Project not found", code=ErrorCode.NOT_FOUND)
         agent_page = None
-        if project_id is not None and omni_agent_automations.agent_block(project) is not None:
+        if project_id is not None and omni_agent_automations.is_agent_project(project):
             # An agent's Managers see every automation aimed at it, whoever made it.
             if not await asyncio.to_thread(
                 omni_agent_automations.can_manage_agent, request.app.state.factory, project, owner

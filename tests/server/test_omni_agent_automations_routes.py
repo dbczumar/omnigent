@@ -314,7 +314,8 @@ async def test_agent_managers_see_and_manage_every_automation_aimed_at_it(
         f"/v1/scheduled-tasks/{task_id}", json={"state": "active"}, headers=AS_CAROL
     )
     assert refused.status_code == 404, refused.text
-    assert (await client.get(f"/v1/scheduled-tasks/{task_id}", headers=AS_CAROL)).status_code == 404
+    carol_read = await client.get(f"/v1/scheduled-tasks/{task_id}", headers=AS_CAROL)
+    assert carol_read.status_code == 404
 
     deleted = await client.delete(f"/v1/scheduled-tasks/{task_id}", headers=AS_ALICE)
     assert deleted.status_code == 200, deleted.text
