@@ -667,7 +667,7 @@ it("offers only the harnesses set up on the session's host", async () => {
   renderDesktopPicker({ hostId: "host_1", hosts: [HOST] });
   const harnesses = await openHarnessMenu();
   await waitFor(() =>
-    expect(screen.getByTestId("composer-harness-other")).not.toHaveAttribute("data-disabled"),
+    expect(screen.getByTestId("composer-harness-other")).toBeInTheDocument(),
   );
   expect(
     Array.from(harnesses.querySelectorAll('[role^="menuitem"]')).map((row) => row.textContent),
@@ -677,6 +677,64 @@ it("offers only the harnesses set up on the session's host", async () => {
   expect(
     Array.from(other.querySelectorAll('[role="menuitemcheckbox"]')).map((row) => row.textContent),
   ).toEqual(["Goose"]);
+});
+
+it("leaves out Other… on a host that sets up no harness beyond Claude Code", async () => {
+  vi.mocked(fetchAgentCatalog).mockResolvedValue(BUILTIN_CATALOG);
+  useChatStore.setState({
+    conversationId: "active",
+    sessionHarness: "claude-native",
+    llmModel: "opus",
+  });
+  renderDesktopPicker({
+    hostId: "host_1",
+    hosts: [
+      {
+        ...HOST,
+        configured_harnesses: {
+          "claude-native": true,
+          "codex-native": true,
+          "pi-native": "binary-missing",
+          "goose-native": "binary-missing",
+          "opencode-native": "binary-missing",
+        },
+      },
+    ],
+  });
+  const harnesses = await openHarnessMenu();
+  // Codex enables once the catalog lands, so Other… has had its chance to appear.
+  await waitFor(() =>
+    expect(screen.getByTestId("composer-harness-codex")).not.toHaveAttribute("data-disabled"),
+  );
+  expect(
+    Array.from(harnesses.querySelectorAll('[role^="menuitem"]')).map((row) => row.textContent),
+  ).toEqual(["Claude Code", "Codex"]);
+  expect(screen.queryByTestId("composer-harness-other")).toBeNull();
+});
+
+it("leaves out Other… when the server serves no other built-in harness", async () => {
+  vi.mocked(fetchAgentCatalog).mockResolvedValue({
+    ...BUILTIN_CATALOG,
+    agents: BUILTIN_CATALOG.agents.filter((agent) => agent.name !== "goose-native-ui"),
+  } as typeof BUILTIN_CATALOG);
+  useChatStore.setState({
+    conversationId: "active",
+    sessionHarness: "claude-native",
+    llmModel: "opus",
+  });
+  renderDesktopPicker({
+    hostId: "host_1",
+    hosts: [{ ...HOST, configured_harnesses: { ...HOST.configured_harnesses, "codex-native": true } }],
+  });
+  const harnesses = await openHarnessMenu();
+  // Codex enables once the catalog lands, so Other… has had its chance to appear.
+  await waitFor(() =>
+    expect(screen.getByTestId("composer-harness-codex")).not.toHaveAttribute("data-disabled"),
+  );
+  expect(
+    Array.from(harnesses.querySelectorAll('[role^="menuitem"]')).map((row) => row.textContent),
+  ).toEqual(["Claude Code", "Codex"]);
+  expect(screen.queryByTestId("composer-harness-other")).toBeNull();
 });
 
 it("does not gate harnesses whose readiness the host never reported", async () => {

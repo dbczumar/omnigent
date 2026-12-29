@@ -931,17 +931,15 @@ function HarnessSwitchChoices({
         </DropdownMenuCheckboxItem>
       )}
       {choices.map(choice)}
-      {inline ? (
-        others.length > 0 && (
-          <>
-            <PickerSectionHeader>Other</PickerSectionHeader>
-            {others.map(choice)}
-          </>
-        )
+      {/* With nothing beyond the listed harnesses, the list ends at its last real choice. */}
+      {others.length === 0 ? null : inline ? (
+        <>
+          <PickerSectionHeader>Other</PickerSectionHeader>
+          {others.map(choice)}
+        </>
       ) : (
         <DropdownMenuSub>
           <DropdownMenuSubTrigger
-            disabled={others.length === 0}
             className="mobile-touch-target"
             data-testid="composer-harness-other"
           >
