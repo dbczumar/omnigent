@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@/lib/routing";
 import { authenticatedFetch } from "@/lib/identity";
@@ -21,42 +21,48 @@ export async function firstVisitDestination(): Promise<string | null> {
   return `/?${new URLSearchParams({ project: omni.name })}`;
 }
 
-// Checked once per page load: after that, the bare home page is the plain composer.
-let firstVisitChecked = false;
+// One check per page load, shared by every mount of the home page: the page can remount
+// while the check is in flight, and the mount that started it may not be the one showing.
+let firstVisitCheck: Promise<string | null> | null = null;
+// Set once a mounted home page has acted on the answer; after that, the bare home page is
+// the plain composer.
+let firstVisitHandled = false;
 
 /** Sends a first visit to the bare home page (`bareHome`) on to Omni. */
 export function useFirstVisitRedirect(bareHome: boolean): void {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
-  // Read when the check resolves, so a person who has already moved on stays put.
-  // Not an effect cleanup: StrictMode's replayed effect would cancel the only check.
-  const stillBareHome = useRef(bareHome);
-  stillBareHome.current = bareHome;
-  // Cleared when the page unmounts (the person went to another route); StrictMode
-  // replays this effect, which sets it again.
-  const mounted = useRef(true);
+  // The person moved on while still on this page (opened a chat, picked a project): an
+  // answer they didn't wait for would be stale when they come back to the bare home page.
   useEffect(() => {
-    mounted.current = true;
-    return () => {
-      mounted.current = false;
-    };
-  }, []);
+    if (!bareHome && firstVisitCheck) firstVisitHandled = true;
+  }, [bareHome]);
   useEffect(() => {
-    if (!bareHome || firstVisitChecked) return;
-    firstVisitChecked = true;
-    void firstVisitDestination()
+    if (!bareHome || firstVisitHandled) return;
+    firstVisitCheck ??= firstVisitDestination()
       .then(async (destination) => {
-        if (!destination) return;
         // Listing agents can create Omni's project, which a project list cached
         // earlier lacks; the composer needs it to show Omni's greeting.
-        await queryClient.invalidateQueries({ queryKey: ["projects"] });
-        if (mounted.current && stillBareHome.current) navigate(destination, { replace: true });
+        if (destination) await queryClient.invalidateQueries({ queryKey: ["projects"] });
+        return destination;
       })
-      .catch(() => {});
+      .catch(() => null);
+    // Cleared when this mount leaves the bare home page or unmounts, so a person who
+    // has moved on stays put; a remount subscribes again.
+    let showing = true;
+    void firstVisitCheck.then((destination) => {
+      if (!showing || firstVisitHandled) return;
+      firstVisitHandled = true;
+      if (destination) navigate(destination, { replace: true });
+    });
+    return () => {
+      showing = false;
+    };
   }, [bareHome, navigate, queryClient]);
 }
 
 /** For tests: forget that this page load already checked. */
 export function resetFirstVisitCheckForTests(): void {
-  firstVisitChecked = false;
+  firstVisitCheck = null;
+  firstVisitHandled = false;
 }
