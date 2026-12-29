@@ -1964,7 +1964,8 @@ function SidebarImpl({
         data-sidebar-motion={sidebarMotion || undefined}
         data-floating={peek ? "true" : "false"}
       >
-        {mobileLayout && effectiveOpen && (
+        {/* Over the page, the backing stays mounted so the drawer is opaque while it slides closed. */}
+        {mobileLayout && (effectiveOpen || !sideBySide) && (
           <OmniGlassSurface
             variant="menu"
             borderRadius={0}

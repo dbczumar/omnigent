@@ -90,7 +90,7 @@ describe("mobile sidebar drawer", () => {
   it("dims the page beside the drawer in light and dark themes", () => {
     renderSidebar();
 
-    // A transparent light scrim left the page reading as part of the drawer.
+    // The page beside the open drawer is dimmed, so it reads as behind the drawer.
     const scrim = screen.getByTestId("sidebar-scrim");
     expect(scrim).toHaveClass("bg-black/30", "dark:bg-black/50");
     expect(scrim).not.toHaveClass("bg-transparent");
@@ -317,7 +317,16 @@ describe("mobile drawer surface", () => {
     stubMobileLayout(true);
     const { container } = renderSidebar();
 
-    // The glass's own fill is 0% alpha, so page text showed through the drawer.
+    // The drawer itself has no fill on a phone; this backing keeps page text from showing through.
+    expect(glassSurface(container)).toHaveClass("[--omni-glass-background:var(--card-solid)]");
+  });
+
+  it("keeps the drawer opaque while it slides closed", () => {
+    stubMobileLayout(true);
+    const { container, setOpen } = renderSidebar();
+
+    // Closing starts a slide-out; the drawer is still over the page until it ends.
+    act(() => setOpen(false));
     expect(glassSurface(container)).toHaveClass("[--omni-glass-background:var(--card-solid)]");
   });
 
