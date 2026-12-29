@@ -42,6 +42,8 @@ export interface GlobalTask {
   needs_human: string | null;
   mine: boolean;
   stuck: boolean;
+  /** Why it was flagged Stuck, e.g. a hand-off that never reached its agent; omitted by older servers. */
+  stuck_reason?: string | null;
   /** `"budget"` while the agent doing it is at its monthly spend limit. */
   paused?: "budget" | null;
   /** On a creator's board, the name of the agent it made that is doing this task. */
