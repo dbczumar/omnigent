@@ -29,7 +29,8 @@ from playwright.sync_api import Page, ViewportSize, expect
 # (1181px) so ``useIsMobileViewport`` reports mobile and the sheet layout applies.
 _MOBILE_VIEWPORT: ViewportSize = {"width": 390, "height": 844}
 
-_COMPOSER = "Reply…"
+_PHONE_COMPOSER = "Reply…"
+_DESKTOP_COMPOSER = "Send a message…"
 
 
 def _open_palette(page: Page, base_url: str, session_id: str) -> None:
@@ -37,7 +38,7 @@ def _open_palette(page: Page, base_url: str, session_id: str) -> None:
     page.set_viewport_size(_MOBILE_VIEWPORT)
     page.goto(f"{base_url}/c/{session_id}")
     # Wait for the shell to be interactive before firing the window-level hotkey.
-    expect(page.get_by_placeholder(_COMPOSER)).to_be_visible(timeout=30_000)
+    expect(page.get_by_placeholder(_PHONE_COMPOSER)).to_be_visible(timeout=30_000)
     page.keyboard.press("Control+k")
     expect(page.get_by_test_id("command-palette-input")).to_be_focused(timeout=10_000)
 
@@ -144,7 +145,7 @@ def test_desktop_palette_keeps_its_chords_and_agents(
     """The desktop palette keeps its shortcuts, the workspace toggle and agent names."""
     base_url, session_id = seeded_session
     page.goto(f"{base_url}/c/{session_id}")
-    expect(page.get_by_placeholder(_COMPOSER)).to_be_visible(timeout=30_000)
+    expect(page.get_by_placeholder(_DESKTOP_COMPOSER)).to_be_visible(timeout=30_000)
     page.keyboard.press("Control+k")
     dialog = page.get_by_role("dialog")
     expect(page.get_by_test_id("command-palette-input")).to_have_attribute(
