@@ -322,7 +322,8 @@ function AgentTaskList({
           className="flex flex-col items-center gap-1.5 px-6 pt-48 text-center"
         >
           <ListChecksIcon aria-hidden className="mb-1.5 size-6 text-muted-foreground" />
-          {filter === "mine" ? (
+          {/* Omni lists all of its tasks, which are its owner's own, so it reads as Mine. */}
+          {filter === "mine" || filters.length === 0 ? (
             <>
               <p className="text-ui font-medium">No tasks yet</p>
               <p className="max-w-64 text-sm text-muted-foreground">
