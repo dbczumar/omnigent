@@ -160,6 +160,39 @@ async def test_creating_an_agent_refuses_outside_an_agent(
             undo()
 
 
+async def test_creating_an_agent_needs_a_manager_and_leaves_nothing_on_failure(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    """Guards that an Editor can't create an agent and a failed creation leaves none behind."""
+    client = client_for("factory")
+    omni_id = await _omni_with_team(client, db_uri)
+    projects = SqlAlchemyProjectStore(db_uri)
+    before = {p.id for p in projects.list(user_id=ALICE)}
+    unregister = _register(client)
+    try:
+        carols = _session(db_uri, omni_id, CAROL)
+        failed, text = await _call(
+            client, carols, AGENT_CREATE_TOOL_NAME, parse_json=False, name="Deploys"
+        )
+        assert failed and "needs Manager access" in text
+        # Within the tool's limit, but over the mandate's once JSON-escaped.
+        alices = _session(db_uri, omni_id, ALICE)
+        failed, text = await _call(
+            client,
+            alices,
+            AGENT_CREATE_TOOL_NAME,
+            parse_json=False,
+            name="Deploys",
+            instructions="\u00e9" * 8000,
+        )
+        assert failed and "mandate" in text
+    finally:
+        for undo in unregister:
+            undo()
+    assert {p.id for p in projects.list(user_id=ALICE)} == before
+
+
 async def test_an_agents_manager_passes_owner_only_checks_and_an_editor_doesnt(
     client_for: Any,  # noqa: F811
     db_uri: str,

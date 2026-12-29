@@ -15,17 +15,19 @@ over the same bridge. Both refuse outside an agent's project.
 from __future__ import annotations
 
 import json
+import logging
 from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from omnigent.errors import ErrorCode, OmnigentError
+from omnigent.factory.project_settings import validate_mandate
 from omnigent.factory.tools import FactoryTools
 from omnigent.inner._subprocess_lifecycle import to_thread_joined
 from omnigent.omni_agents import agent_block
 from omnigent.omni_agents.guidance import AGENT_CREATE_TOOL_NAME, TASK_TOOL_NAME
 from omnigent.omni_agents.scope import TASK_LABEL_KEY
-from omnigent.server.auth import LEVEL_EDIT, LEVEL_MANAGE
+from omnigent.server.auth import LEVEL_MANAGE
 
 if TYPE_CHECKING:
     from fastapi import Request
@@ -35,6 +37,8 @@ if TYPE_CHECKING:
     from omnigent.server.omni_agents import OmniAgentService
 
 _DESCRIPTION_MAX_CHARS = 2800
+
+_logger = logging.getLogger(__name__)
 
 
 class TaskRecord(BaseModel):
@@ -234,8 +238,10 @@ class OmniTaskTools:
         creator = caller.project
         if agent_block(creator.config) is None:
             return _error(f"{AGENT_CREATE_TOOL_NAME} only works in an Omni Agent's sessions")
-        if caller.level < LEVEL_EDIT:
-            return _error("Making an agent needs Editor access to this agent")
+        # The new agent runs as the owner with a mandate the caller writes, which
+        # is Manager-level on any agent; a capped turn's lowered level counts.
+        if caller.level < LEVEL_MANAGE:
+            return _error("Making an agent needs Manager access to this agent")
         try:
             receipt = await to_thread_joined(self._create_blocking, creator, spec)
         except OmnigentError as exc:
@@ -257,6 +263,8 @@ class OmniTaskTools:
         if creating is None:
             raise OmnigentError("This agent wasn't found", code=ErrorCode.NOT_FOUND)
         managers = _managers(factory, creator)
+        if spec.instructions.strip():
+            validate_mandate(spec.instructions.strip())
         agent = service.create(
             owner,
             name=spec.name,
@@ -265,15 +273,24 @@ class OmniTaskTools:
             created_by=creator.id,
         )
         project = agent.project
-        for manager in managers:
-            factory.grant_project(project, manager, LEVEL_MANAGE, actor=owner or "")
-        active = ensure_agent_active(factory, project.id, owner)
-        # Its creator hands it work by filing on its board, which needs this link.
-        factory.settings.update(
-            active.id,
-            actor_user_id=owner,
-            changes={"board_readers": [creator.id]},
-        )
+        try:
+            for manager in managers:
+                factory.grant_project(project, manager, LEVEL_MANAGE, actor=owner or "")
+            active = ensure_agent_active(factory, project.id, owner)
+            # Its creator hands it work by filing on its board, which needs this link.
+            factory.settings.update(
+                active.id,
+                actor_user_id=owner,
+                changes={"board_readers": [creator.id]},
+            )
+        except Exception:
+            # A half-made agent would be unreachable by its creator, and a retry
+            # would make a second one.
+            try:
+                factory.project_store.delete(project.id, user_id=owner)
+            except Exception:
+                _logger.exception("Couldn't remove half-made agent %s", project.id)
+            raise
         return {
             "id": agent.id,
             "name": project.name,
