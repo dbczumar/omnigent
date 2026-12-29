@@ -50,7 +50,7 @@ import {
   type OmniAgent,
 } from "@/lib/omniAgentsApi";
 import { AgentAvatar } from "@/components/omniAgents/AgentAvatar";
-import { AgentShareDialog } from "./AgentShareDialog";
+import { AgentShareForm } from "@/projectHome/FactoryShareDialog";
 import { copyLinkWithToast } from "./copyLinkWithToast";
 import { DeleteAgentDialog } from "./DeleteAgentDialog";
 import {
@@ -289,7 +289,7 @@ export function AgentsSection({ onNavigate }: { onNavigate?: () => void } = {}) 
         </ul>
       )}
       {!collapsed && <RecentlyDeletedAgents onRestore={(agent) => void restore(agent)} />}
-      {sharing && <AgentShareDialog agent={sharing} onClose={() => setSharing(null)} />}
+      {sharing && <AgentShareForm agent={sharing} onClose={() => setSharing(null)} />}
       {deleting && (
         <DeleteAgentDialog
           agent={deleting}

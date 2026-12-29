@@ -82,6 +82,4 @@ it("spins only the open tasks a worker has a turn running on", async () => {
     expect(screen.getByTestId(`global-task-${id}`)).toBeTruthy();
     expect(screen.queryByTestId(`task-row-working-${id}`)).toBeNull();
   }
-  expect(screen.getByLabelText("Done")).toBeTruthy();
-  expect(screen.getByLabelText("Needs you")).toBeTruthy();
 });

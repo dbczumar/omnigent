@@ -551,7 +551,7 @@ function TranscriptImpl({
           <ChatTasksPreview
             conversationId={conversationId}
             tasks={tasks}
-            className="mt-14 md:mt-12"
+            className="chat-tasks-banner mt-14 md:mt-12"
           />
         ))}
       {/* Wrapper div gives us a ref to scope the SelectionPopup to the
@@ -569,6 +569,7 @@ function TranscriptImpl({
         >
           <ConversationContent
             scrollClassName="transcript-hide-native-scrollbar"
+            data-clears-header={hasPinnedBanner ? undefined : ""}
             className={cn(
               "chat-conversation-content mx-auto w-full gap-4 px-4 pb-6 md:px-[clamp(0px,calc((var(--chat-column-width)+3.5rem-100cqi)*0.5),1.75rem)]",
               hasPinnedBanner ? "pt-4" : "pt-20",

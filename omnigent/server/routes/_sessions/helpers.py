@@ -8289,6 +8289,7 @@ async def move_agent_legacy_auto_pick(
         return None
 
 
+# custom-lint: disable-next=workspace-scoped-cache -- conversation ids are global
 _LEGACY_AUTO_PICK_TRIED: set[str] = set()
 
 
@@ -8398,6 +8399,36 @@ async def repin_budget_exhausted_session(
     )
 
 
+async def repin_retired_agent_pick(
+    conv: Conversation,
+    conversation_store: ConversationStore,
+    host_registry: HostRegistry | None,
+    retired: str,
+) -> str | None:
+    """See :func:`omnigent.omni_agents.launch_defaults.repin_retired_pick`."""
+    from omnigent.omni_agents.launch_defaults import repin_retired_pick
+
+    host_conn = (
+        host_registry.get(conv.host_id)
+        if host_registry is not None and conv.host_id is not None
+        else None
+    )
+    if host_registry is None or host_conn is None:
+        return None
+    try:
+        harness = await asyncio.to_thread(_resolve_harness, conv)
+    except Exception:  # noqa: BLE001
+        _logger.warning("Couldn't read session %s's harness", conv.id, exc_info=True)
+        return None
+    return await repin_retired_pick(
+        conv,
+        conversation_store,
+        harness,
+        _agent_model_options(host_registry, host_conn),
+        retired,
+    )
+
+
 def budget_moved_model(conv: Conversation) -> str | None:
     """The model a sweep moved *conv* to while its pane may still run the old one.
 
@@ -8422,6 +8453,7 @@ async def clear_budget_moved_model(session_id: str, conversation_store: Conversa
 
 
 # Hosts already swept this process: a reconnect doesn't list every session again.
+# custom-lint: disable-next=workspace-scoped-cache -- host UUIDs are global
 _BUDGET_SWEPT_HOSTS: set[str] = set()
 _HOST_SWEEP_PAGE = 500
 

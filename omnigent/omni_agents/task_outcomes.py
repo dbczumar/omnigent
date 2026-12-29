@@ -39,6 +39,7 @@ if TYPE_CHECKING:
     from omnigent.factory.runtime import FactoryRuntime
     from omnigent.omni_agents.budget import Budget
     from omnigent.planes.project_records import Ticket, TicketEvent
+    from omnigent.stores.conversation_store import ConversationStore
 
 _logger = logging.getLogger(__name__)
 
@@ -295,7 +296,7 @@ def _post_to_asker(
     asker = store.get_conversation(asker_id)
     if asker is None or not asker.project_id:
         return
-    handed = _handed_over(factory, asker, project.id, thread_id, ticket)
+    handed = _handed_over(factory, store, asker, project.id, thread_id, ticket)
     if handed is None:
         return
     board = factory.project(asker.project_id, refresh_gate=False)
@@ -313,7 +314,12 @@ def _post_to_asker(
 
 
 def _handed_over(
-    factory: FactoryRuntime, asker: Any, agent_project_id: str, thread_id: str, ticket: Ticket
+    factory: FactoryRuntime,
+    store: ConversationStore,
+    asker: Any,
+    agent_project_id: str,
+    thread_id: str,
+    ticket: Ticket,
 ) -> Ticket | None:
     """The asking chat's open task that *ticket*, recorded in *thread_id*, answers.
 
@@ -330,7 +336,7 @@ def _handed_over(
     reference = f"T-{ticket.number}"
     for handed in candidates:
         named = hand_off_acknowledgement(
-            factory.conversation_store,
+            store,
             asker.id,
             thread_id,
             handed.id,
