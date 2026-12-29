@@ -8,6 +8,9 @@ export type { FocusedTaskRef } from "@/lib/taskFocusHint";
 const STORAGE_PREFIX = "omnigent.taskFocus.";
 
 const focused = new Map<string, FocusedTaskRef | null>();
+// Chats whose Tasks panel shows the focused task's detail instead of the list. Not stored:
+// a reload comes back to the list, still focused.
+const detailShown = new Set<string>();
 const listeners = new Set<() => void>();
 
 function storage(): Storage | null {
@@ -43,15 +46,20 @@ function read(conversationId: string): FocusedTaskRef | null {
   return task;
 }
 
+function notify() {
+  for (const listener of listeners) listener();
+}
+
 function write(conversationId: string, task: FocusedTaskRef | null) {
   focused.set(conversationId, task);
+  if (!task) detailShown.delete(conversationId);
   try {
     if (task) storage()?.setItem(STORAGE_PREFIX + conversationId, JSON.stringify(task));
     else storage()?.removeItem(STORAGE_PREFIX + conversationId);
   } catch {
     // Storage full or blocked: focus still holds for this page.
   }
-  for (const listener of listeners) listener();
+  notify();
 }
 
 /** Focus *conversationId*'s chat on *task*, replacing any task it was focused on. */
@@ -73,6 +81,29 @@ export function openTask(conversationId: string, task: FocusedTaskRef): void {
 export function clearTaskFocus(conversationId: string): void {
   if (read(conversationId) === null) return;
   write(conversationId, null);
+}
+
+/** Show the focused task's detail in *conversationId*'s Tasks panel. */
+export function showTaskDetail(conversationId: string): void {
+  if (read(conversationId) === null || detailShown.has(conversationId)) return;
+  detailShown.add(conversationId);
+  notify();
+}
+
+/** Back from the task's detail to *conversationId*'s task list; the chat stays focused. */
+export function hideTaskDetail(conversationId: string): void {
+  if (!detailShown.delete(conversationId)) return;
+  notify();
+}
+
+/** Whether *conversationId*'s Tasks panel shows the focused task's detail. */
+export function useTaskDetailShown(conversationId: string | null | undefined): boolean {
+  return useSyncExternalStore(
+    subscribe,
+    () =>
+      conversationId ? detailShown.has(conversationId) && read(conversationId) !== null : false,
+    () => false,
+  );
 }
 
 /** The task *conversationId*'s chat is focused on, outside React. */
@@ -99,6 +130,7 @@ export function useFocusedTask(conversationId: string | null | undefined): Focus
 /** Forget every chat's focus, for tests. */
 export function resetTaskFocusForTesting(): void {
   focused.clear();
+  detailShown.clear();
   try {
     const store = storage();
     if (store) {
@@ -109,5 +141,5 @@ export function resetTaskFocusForTesting(): void {
   } catch {
     // Nothing stored.
   }
-  for (const listener of listeners) listener();
+  notify();
 }

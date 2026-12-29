@@ -1,14 +1,27 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, useLocation } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { GlobalTask } from "@/lib/globalTasksApi";
 import { authenticatedFetch } from "@/lib/identity";
+import { getFocusedTask, resetTaskFocusForTesting } from "@/store/taskFocus";
 import { AgentTasksPanel, splitAgentTasks } from "./AgentTasksPanel";
 
 vi.mock("@/lib/identity", () => ({ authenticatedFetch: vi.fn() }));
+// The detail reads a ticket's full record from other endpoints and has its own tests; here it
+// only needs to say which task the panel opened and offer the way back.
+vi.mock("./TaskDetail", () => ({
+  TaskDetail: ({ ticketId, onBack }: { ticketId: string; onBack: () => void }) => (
+    <div data-testid="task-detail">
+      Detail of {ticketId}
+      <button type="button" onClick={onBack}>
+        Tasks
+      </button>
+    </div>
+  ),
+}));
 
 const fetchMock = vi.mocked(authenticatedFetch);
 const now = Math.floor(Date.now() / 1000);
@@ -40,7 +53,11 @@ function task(overrides: Partial<GlobalTask>): GlobalTask {
 }
 
 const board: GlobalTask[] = [
-  task({ id: "t-work", title: "Timer wake-ups are never lost", latest_update: "Both PRs in review." }),
+  task({
+    id: "t-work",
+    title: "Timer wake-ups are never lost",
+    latest_update: "Both PRs in review.",
+  }),
   task({
     id: "t-later",
     number: 2,
@@ -73,7 +90,7 @@ const board: GlobalTask[] = [
   }),
 ];
 
-function renderPanel(rows: GlobalTask[] = board) {
+function renderPanel(rows: GlobalTask[] = board, conversationId: string | null = "conv_1") {
   fetchMock.mockImplementation(async (path, init) => {
     const url = String(path);
     if (url.startsWith("/v1/factory/tasks?")) {
@@ -85,16 +102,24 @@ function renderPanel(rows: GlobalTask[] = board) {
     throw new Error(`unexpected ${url}`);
   });
   render(
-    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+    <QueryClientProvider
+      client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+    >
       <MemoryRouter>
-        <AgentTasksPanel projectId="p-agent" />
+        <AgentTasksPanel projectId="p-agent" conversationId={conversationId} />
+        <Location />
       </MemoryRouter>
     </QueryClientProvider>,
   );
 }
 
+function Location() {
+  return <output aria-label="Location">{useLocation().pathname}</output>;
+}
+
 afterEach(() => {
   fetchMock.mockReset();
+  resetTaskFocusForTesting();
 });
 
 describe("splitAgentTasks", () => {
@@ -176,5 +201,37 @@ describe("AgentTasksPanel", () => {
         ),
       ).toBe(true),
     );
+  });
+
+  it("opens a task in the panel and focuses the chat on it, staying in the chat", async () => {
+    renderPanel();
+    await userEvent.click(await screen.findByTestId("agent-task-t-work"));
+    expect(screen.getByTestId("task-detail")).toHaveTextContent("Detail of t-work");
+    expect(screen.queryByTestId("agent-tasks-open")).toBeNull();
+    expect(screen.getByLabelText("Location")).toHaveTextContent(/^\/$/);
+    expect(getFocusedTask("conv_1")).toEqual({
+      projectId: "p-agent",
+      ticketId: "t-work",
+      number: 1,
+      title: "Timer wake-ups are never lost",
+    });
+    // Back to the list; the chat stays focused on the task.
+    await userEvent.click(screen.getByRole("button", { name: "Tasks" }));
+    expect(await screen.findByTestId("agent-tasks-open")).toBeInTheDocument();
+    expect(getFocusedTask("conv_1")?.ticketId).toBe("t-work");
+  });
+
+  it("opens a waiting question's task the same way", async () => {
+    renderPanel();
+    const card = await screen.findByTestId("agent-task-waiting-t-later");
+    await userEvent.click(within(card).getAllByText("Pick a date for the review sync")[0]!);
+    expect(screen.getByTestId("task-detail")).toHaveTextContent("Detail of t-later");
+    expect(getFocusedTask("conv_1")?.ticketId).toBe("t-later");
+  });
+
+  it("without a chat, opens the task on its board", async () => {
+    renderPanel(board, null);
+    await userEvent.click(await screen.findByTestId("agent-task-t-work"));
+    expect(screen.getByLabelText("Location")).toHaveTextContent("/projects/p-agent/T-1");
   });
 });

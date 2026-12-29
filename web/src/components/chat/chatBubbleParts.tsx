@@ -113,7 +113,7 @@ import { forkFromResponseAvailability, userMessageLinkId } from "./messageAction
 import { SideChatAnchorLink, useSideChatAnchors } from "./sideChatAnchors";
 import { getCurrentAuthorId, getCurrentUserId } from "@/lib/identity";
 import { TERMINAL_PROMPT_BLOCKED_ON } from "@/lib/events";
-import { QueryClient, QueryClientContext, skipToken, useQuery } from "@tanstack/react-query";
+import { QueryClientContext } from "@tanstack/react-query";
 import { ApiError, continueFailedTurn, retrySession } from "@/lib/sessionsApi";
 import {
   isRateLimitedBubbleId,
@@ -149,11 +149,11 @@ import { codexAsyncQuestionReplyText } from "@/lib/codexAsyncQuestionReply";
 import { showToast } from "@/components/ui/toast";
 import { useIsMobileViewport } from "@/hooks/useIsMobileViewport";
 import { useFoldAssistantNarration } from "@/lib/foldNarrationPreferences";
-import { OMNI_AGENT_THREAD_LABEL } from "@/lib/omniAgentsApi";
+import { useIsOmniAgentThread } from "@/hooks/useIsOmniAgentThread";
 import { useServerInfo } from "@/lib/CapabilitiesContext";
 import { isFeatureEnabled } from "@/lib/capabilities";
 import { usePeerSessionMessageDisplay } from "@/lib/peerSessionMessagePreferences";
-import type { BackgroundTaskInfo, PendingInput, Session, SessionStatus } from "@/lib/types";
+import type { BackgroundTaskInfo, PendingInput, SessionStatus } from "@/lib/types";
 import {
   TRANSCRIPT_SCROLLBAR_DRAG_EVENT,
   type TranscriptScrollbarDragDetail,
@@ -1790,20 +1790,6 @@ function UserBubble({
       </div>
     </Message>
   );
-}
-
-// Read by isolated renders with no QueryClientProvider; it never fetches.
-const NO_QUERY_CLIENT = new QueryClient();
-
-/** Whether the chat is an Omni Agent thread, from the cached session snapshot (no fetch). */
-function useIsOmniAgentThread(conversationId: string | null): boolean {
-  const queryClient = useContext(QueryClientContext) ?? NO_QUERY_CLIENT;
-  // The `useSession` cache key; `skipToken` reads what's there without fetching.
-  const { data } = useQuery<Session>(
-    { queryKey: ["session", conversationId], queryFn: skipToken },
-    queryClient,
-  );
-  return Boolean(data?.labels?.[OMNI_AGENT_THREAD_LABEL]);
 }
 
 function AssistantBubble({
