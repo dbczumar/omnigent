@@ -2221,3 +2221,29 @@ describe("terminal command submission identity", () => {
     expect(saved).toMatchObject({ type: "terminal_command", submission: expected });
   });
 });
+
+describe("harness switch", () => {
+  it("harness_switched event → HarnessSwitchBlock carrying both harness names", () => {
+    const blocks = reduce([
+      { type: "response_created", response: makeResponse() },
+      {
+        type: "harness_switched",
+        from: "Claude Code",
+        to: "Codex",
+        carried: true,
+        itemId: "item_switch",
+        responseId: "harness_switch_abc",
+      },
+      { type: "response_completed", response: makeResponse() },
+    ]);
+
+    const divider = blocks.find((b) => b.type === "harness_switch");
+    expect(divider).toMatchObject({
+      type: "harness_switch",
+      from: "Claude Code",
+      to: "Codex",
+      carried: true,
+      ctx: { itemId: "item_switch", responseId: "harness_switch_abc" },
+    });
+  });
+});

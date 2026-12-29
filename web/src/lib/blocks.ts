@@ -612,6 +612,18 @@ export interface CompactionBlock {
   ctx: BlockContext;
 }
 
+/** The session moved to another harness mid-thread, e.g. Claude Code to Codex. */
+export interface HarnessSwitchBlock {
+  type: "harness_switch";
+  ctx: BlockContext;
+  /** The harness the thread came from, e.g. "Claude Code". */
+  from: string;
+  /** The harness the thread continues on, e.g. "Codex". */
+  to: string;
+  /** Whether the new harness was given the thread; false when it starts fresh. */
+  carried: boolean;
+}
+
 /** A file artifact produced by the agent. */
 export interface FileBlock {
   type: "file";
@@ -801,6 +813,7 @@ export type AnyBlock =
   | RetryBlock
   | CompactionInProgressBlock
   | CompactionBlock
+  | HarnessSwitchBlock
   | FileBlock
   | ElicitationBlock
   | PolicyDeniedBlock

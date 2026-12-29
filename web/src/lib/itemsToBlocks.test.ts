@@ -1069,3 +1069,36 @@ describe("itemsToBlocks — Claude sub-agent handback", () => {
     expect(itemsToBlocks(items).map((b) => b.type)).toEqual(["tool_group", "tool_result"]);
   });
 });
+
+describe("harness switch divider", () => {
+  it("maps a persisted switch item to a standalone harness_switch block", () => {
+    const item = {
+      id: "item_switch",
+      type: "resource_event",
+      response_id: "harness_switch_abc",
+      event_type: "session.harness.switched",
+      resource_id: "codex-native",
+      resource_type: "harness",
+      resource: {
+        from_agent_id: "claude-native",
+        from_agent_name: "Claude Code",
+        from_label: "Claude Code",
+        to_agent_id: "codex-native",
+        to_agent_name: "Codex",
+        to_label: "Codex",
+      },
+    } as unknown as ConversationItem;
+
+    const blocks = itemsToBlocks([item]);
+
+    expect(blocks).toEqual([
+      {
+        type: "harness_switch",
+        ctx: expect.objectContaining({ itemId: "item_switch", responseId: "harness_switch_abc" }),
+        from: "Claude Code",
+        to: "Codex",
+        carried: true,
+      },
+    ]);
+  });
+});

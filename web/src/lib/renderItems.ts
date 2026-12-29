@@ -291,6 +291,7 @@ export type Bubble =
     }
   | { kind: "compaction_loading"; itemId: string; createdAtS?: number }
   | { kind: "compaction"; itemId: string }
+  | { kind: "harness_switch"; itemId: string; from: string; to: string; carried: boolean }
   | { kind: "subagent_activity"; itemId: string; data: Record<string, unknown> }
   | {
       kind: "routing_decision";
@@ -394,6 +395,7 @@ function newestAssistantTurnId(blocks: AnyBlock[]): string | null {
       isTerminalCommandInput(b) ||
       b.type === "compaction" ||
       b.type === "compaction_loading" ||
+      b.type === "harness_switch" ||
       b.type === "routing_decision"
     ) {
       return null;
@@ -1030,6 +1032,21 @@ function walkBubbles(
       continue;
     }
 
+    if (b.type === "harness_switch") {
+      // A thread divider between the two harnesses' turns, so it ends the turn it follows.
+      lastBubbleStart = i;
+      lastBubbleCount = 1;
+      bubbles.push({
+        kind: "harness_switch",
+        itemId: b.ctx.itemId ?? `harness_switch_${i}`,
+        from: b.from,
+        to: b.to,
+        carried: b.carried,
+      });
+      i += 1;
+      continue;
+    }
+
     if (b.type === "routing_decision") {
       // The create-time pick the first turn immediately repeats — the turn
       // chip stands for both, so this one renders nothing.
@@ -1093,6 +1110,7 @@ function walkBubbles(
         isTerminalCommandInput(cur) ||
         cur.type === "compaction" ||
         cur.type === "compaction_loading" ||
+        cur.type === "harness_switch" ||
         cur.type === "routing_decision"
       )
         break;
@@ -1670,6 +1688,7 @@ function isAssistantSideBlock(b: AnyBlock): boolean {
     b.type !== "user_message" &&
     !isTerminalCommandInput(b) &&
     b.type !== "compaction" &&
+    b.type !== "harness_switch" &&
     // compaction_loading has its own top-level bubble slot and must not
     // end up in an assistant bubble's item list.
     b.type !== "compaction_loading" &&
@@ -2167,6 +2186,9 @@ export function bubblesEqual(a: Bubble, b: Bubble): boolean {
     (a.kind === "compaction_loading" && b.kind === "compaction_loading")
   ) {
     return a.itemId === b.itemId;
+  }
+  if (a.kind === "harness_switch" && b.kind === "harness_switch") {
+    return a.itemId === b.itemId && a.from === b.from && a.to === b.to && a.carried === b.carried;
   }
   if (a.kind === "routing_decision" && b.kind === "routing_decision") {
     // Verdict fields are immutable per item, so the id alone identifies it.

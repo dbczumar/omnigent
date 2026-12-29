@@ -747,3 +747,32 @@ describe("parseEvent — response.elicitation_resolved", () => {
     } satisfies ElicitationResolved);
   });
 });
+
+describe("parseEvent — response.output_item.done (harness switch)", () => {
+  it("parses a live session.harness.switched item into harness_switched", () => {
+    const ev = parseEvent("response.output_item.done", {
+      item: {
+        id: "item_switch",
+        type: "resource_event",
+        response_id: "harness_switch_abc",
+        event_type: "session.harness.switched",
+        resource_id: "codex-native",
+        resource_type: "harness",
+        resource: {
+          from_agent_name: "Claude Code",
+          from_label: "Claude Code",
+          to_agent_name: "Codex",
+          to_label: "Codex",
+        },
+      },
+    });
+    expect(ev).toEqual({
+      type: "harness_switched",
+      from: "Claude Code",
+      to: "Codex",
+      carried: true,
+      itemId: "item_switch",
+      responseId: "harness_switch_abc",
+    });
+  });
+});
