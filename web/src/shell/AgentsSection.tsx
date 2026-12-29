@@ -32,7 +32,6 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { RadioGroupSegment, RadioGroupSegmented } from "@/components/ui/radio-group";
-import { Textarea } from "@/components/ui/textarea";
 import { useLocation, useNavigate, useParams, useRebasePath } from "@/lib/routing";
 import { useOmniAgentThreadId } from "@/hooks/useIsOmniAgentThread";
 import { cn } from "@/lib/utils";
@@ -528,8 +527,6 @@ function NewAgentDialog({
 }) {
   const queryClient = useQueryClient();
   const [name, setName] = useState("");
-  const [description, setDescription] = useState("");
-  const [instructions, setInstructions] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
@@ -538,19 +535,13 @@ function NewAgentDialog({
     setSaving(true);
     setError(null);
     try {
-      const agent = await createOmniAgent({
-        name: name.trim(),
-        description: description.trim(),
-        instructions: instructions.trim(),
-      });
+      const agent = await createOmniAgent({ name: name.trim() });
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: OMNI_AGENTS_QUERY_KEY }),
         // The composer resolves `?project=` from the projects list.
         queryClient.invalidateQueries({ queryKey: ["projects"] }),
       ]);
       setName("");
-      setDescription("");
-      setInstructions("");
       onOpenChange(false);
       onCreated(agent);
     } catch (err) {
@@ -567,7 +558,8 @@ function NewAgentDialog({
           <DialogHeader>
             <DialogTitle>New agent</DialogTitle>
             <DialogDescription>
-              An agent keeps one ongoing thread with you and works from its instructions.
+              An agent keeps one ongoing thread with you. Give it a purpose and instructions later
+              in Agent settings.
             </DialogDescription>
           </DialogHeader>
           <Input
@@ -599,20 +591,6 @@ function NewAgentDialog({
               It works with your credentials. Service principal owners are coming.
             </span>
           </div>
-          <Input
-            aria-label="Description"
-            placeholder="What it's for (optional)"
-            value={description}
-            maxLength={500}
-            onChange={(event) => setDescription(event.target.value)}
-          />
-          <Textarea
-            aria-label="Instructions"
-            placeholder="Instructions (optional)"
-            value={instructions}
-            rows={5}
-            onChange={(event) => setInstructions(event.target.value)}
-          />
           {error && <p className="text-sm text-destructive">{error}</p>}
           <DialogFooter>
             <Button type="button" variant="ghost" onClick={() => onOpenChange(false)}>
