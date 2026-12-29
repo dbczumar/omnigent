@@ -4994,6 +4994,17 @@ def create_app(
                 factory_getter=lambda: getattr(app.state, "factory", None),
             )
         )
+        from omnigent.omni_agents.launch_defaults import note_answered_turn
+
+        # An agent's new sessions start on the model its sessions are answering on.
+        session_live_state.add_turn_ended_hook(
+            lambda conversation_id: note_answered_turn(conversation_store, conversation_id)
+        )
+        session_live_state.add_run_succeeded_hook(
+            lambda run: (
+                run.conversation_id and note_answered_turn(conversation_store, run.conversation_id)
+            )
+        )
     # Extend a managed sandbox while its runner tunnel is live (the managed-path
     # caller for SandboxHostLauncher.keep_alive); no-op without a sandbox config.
     managed_host_keepalive.configure(conversation_store, host_store, sandbox_config)
