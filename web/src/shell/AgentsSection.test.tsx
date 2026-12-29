@@ -66,9 +66,10 @@ afterEach(cleanup);
 it("nests agents under their creator and lifts orphans to the top level", () => {
   const deploys = agent("deploys", { created_by: omni.id, parent_id: omni.id });
   const orphan = agent("orphan", { created_by: "gone", parent_id: "gone" });
-  const tree = nestAgents([omni, agent("authoring"), deploys, orphan]);
+  const hotfix = agent("hotfix", { created_by: "deploys", parent_id: "deploys" });
+  const tree = nestAgents([omni, agent("authoring"), deploys, orphan, hotfix]);
   expect(tree.map((n) => [n.agent.id, n.children.map((c) => c.id)])).toEqual([
-    ["omni-id", ["deploys"]],
+    ["omni-id", ["deploys", "hotfix"]],
     ["authoring", []],
     ["orphan", []],
   ]);

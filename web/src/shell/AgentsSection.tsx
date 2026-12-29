@@ -58,19 +58,30 @@ function AgentIcon({ agent }: { agent: OmniAgent }) {
   );
 }
 
-/** Top-level agents in list order, each with the agents nested under it. */
+/**
+ * Top-level agents in list order, each with every agent nested under it. An agent
+ * made by a nested agent sits under the same top-level agent, so the nav stays one
+ * level deep; a missing or looping creator puts the agent at the top level.
+ */
 export function nestAgents(agents: OmniAgent[]): { agent: OmniAgent; children: OmniAgent[] }[] {
-  const ids = new Set(agents.map((a) => a.id));
-  const children = new Map<string, OmniAgent[]>();
-  for (const agent of agents) {
-    const parent = agent.parent_id;
-    if (parent && parent !== agent.id && ids.has(parent)) {
-      children.set(parent, [...(children.get(parent) ?? []), agent]);
+  const byId = new Map(agents.map((a) => [a.id, a]));
+  const rootOf = (agent: OmniAgent): string => {
+    const seen = new Set<string>([agent.id]);
+    let current = agent;
+    while (current.parent_id && byId.has(current.parent_id) && !seen.has(current.parent_id)) {
+      current = byId.get(current.parent_id)!;
+      seen.add(current.id);
     }
+    return current.id;
+  };
+  const children = new Map<string, OmniAgent[]>();
+  const roots: OmniAgent[] = [];
+  for (const agent of agents) {
+    const root = rootOf(agent);
+    if (root === agent.id) roots.push(agent);
+    else children.set(root, [...(children.get(root) ?? []), agent]);
   }
-  return agents
-    .filter((a) => !(a.parent_id && a.parent_id !== a.id && ids.has(a.parent_id)))
-    .map((agent) => ({ agent, children: children.get(agent.id) ?? [] }));
+  return roots.map((agent) => ({ agent, children: children.get(agent.id) ?? [] }));
 }
 
 /** Omni first, then the viewer's agents; a click opens the viewer's one thread. */

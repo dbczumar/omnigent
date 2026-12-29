@@ -301,11 +301,13 @@ class OmniAgentService:
         ]
 
     def _set_flags(self, user_id: str | None, agent: OmniAgent, **flags: Any) -> OmniAgent:
-        block = {**(agent_block(agent.project) or {}), **flags}
+        # Reread so writes since *agent* was loaded (e.g. turning its board on) survive.
+        current = self._projects.get(agent.id, user_id=user_id) or agent.project
+        block = {**(agent_block(current) or {}), **flags}
         project = self._projects.update(
             agent.id,
             user_id=user_id,
-            config={**agent.project.config, OMNI_AGENT_CONFIG_KEY: block},
+            config={**current.config, OMNI_AGENT_CONFIG_KEY: block},
         )
         updated = OmniAgent.from_project(project) if project is not None else None
         return updated or agent
