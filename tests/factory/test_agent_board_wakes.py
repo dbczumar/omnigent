@@ -335,7 +335,7 @@ async def test_raising_a_ticket_to_urgent_priority_wakes_the_coordinator_at_once
     board: _Board, clock: list[int]
 ) -> None:
     project = _agent_board(board)
-    ticket, worker, router = _assigned(board, project)
+    ticket, _worker, router = _assigned(board, project)
     changes = _written(
         lambda: tickets.update_ticket(
             board.factory, board.person(project), ticket, priority="urgent"

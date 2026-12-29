@@ -227,7 +227,9 @@ describe("GlobalTasksPage", () => {
     fireEvent.click(within(done).getByRole("button", { name: /Done this week/ }));
     expect(within(done).getByText("Old cleanup")).toBeTruthy();
     expect(within(done).getByText("Canceled")).toBeTruthy();
-    expect(fetchMock.mock.calls[0][0]).toBe("/v1/factory/tasks?show=mine&done_days=7");
+    expect(fetchMock.mock.calls.map(([path]) => path)).toContain(
+      "/v1/factory/tasks?show=mine&done_days=7",
+    );
   });
 
   it("labels each task with the state its agent's Tasks panel shows, not its board stage", async () => {
@@ -336,16 +338,19 @@ describe("GlobalTasksPage", () => {
         ],
       },
     });
-    expect(await screen.findByTestId("task-row-hand-off-t-waiting")).toHaveTextContent(
-      "Handed to Builder · waiting to start",
+    expect(await screen.findByTestId("task-row-subtitle-t-waiting")).toHaveTextContent(
+      /^Handed to Builder · waiting to start · /,
     );
     expect(screen.queryByTestId("task-row-stuck-t-waiting")).toBeNull();
     const stuck = screen.getByTestId("task-row-stuck-t-stalled");
-    expect(stuck).toHaveTextContent(/^Stuck$/);
+    expect(stuck).toHaveTextContent(/^Stuck 1m$/);
     expect(stuck).toHaveAttribute("title", "Builder hasn't started it after 6 min");
-    // Why it's stuck says more than its last update, so the gray line leads with it.
+    // The hand-off is the row's one gray line; why it's stuck stays on the pill.
     expect(screen.getByTestId("task-row-subtitle-t-stalled")).toHaveTextContent(
-      /^Builder hasn't started it after 6 min · /,
+      /^Handed to Builder · waiting to start · /,
+    );
+    expect(screen.getByTestId("task-row-subtitle-t-stalled")).not.toHaveTextContent(
+      "hasn't started it after 6 min",
     );
   });
 
@@ -465,13 +470,13 @@ describe("GlobalTasksPage", () => {
       // Muted pills: pink is only for what waits on the viewer.
       expect(pill).toHaveClass("rounded-full", "bg-muted", "text-muted-foreground");
     }
-    expect(screen.getByTestId("task-row-stuck-t-stuck")).toHaveTextContent(/^Stuck$/);
-    // Who it went to is a detail of the task, not a flag.
-    expect(flags).not.toContainElement(screen.getByTestId("task-row-hand-off-t-stalled"));
-    // A long agent name shortens the hand-off status; its tooltip has the whole of it.
-    const handOff = screen.getByTestId("task-row-hand-off-t-stalled");
-    expect(handOff).toHaveClass("truncate");
-    expect(handOff).toHaveAttribute("title", "Handed to Builder · waiting to start");
+    expect(screen.getByTestId("task-row-stuck-t-stuck")).toHaveTextContent(/^Stuck 1m$/);
+    // Who it went to is on the gray line, not a flag.
+    expect(flags).not.toContainElement(screen.getByTestId("task-row-subtitle-t-stalled"));
+    // A long line is cut short; its tooltip has the whole of it.
+    const line = screen.getByTestId("task-row-subtitle-t-stalled").querySelector("span");
+    expect(line).toHaveClass("line-clamp-2", "@2xl:truncate");
+    expect(line).toHaveAttribute("title", expect.stringMatching(/^Handed to Builder · waiting/));
   });
 
   it("gives the list a page of reading width", async () => {
@@ -601,6 +606,33 @@ describe("GlobalTasksPage", () => {
     await userEvent.click(await within(needs).findByRole("button", { name: "Approve" }));
     expect(sessionsApi.approve).toHaveBeenCalledWith("c-worker", "elicit_1", { action: "accept" });
     await waitFor(() => expect(screen.queryByTestId("global-task-t-gated")).toBeNull());
+  });
+
+  it("words a tool approval as the chat does, wraps it, and sizes its buttons for touch", async () => {
+    renderPage({
+      list: {
+        ...listing,
+        data: [
+          gatedTask({
+            approval: {
+              session_id: "c-worker",
+              action: "approve mcp__omnigent_factory__ticket_update",
+              tool_name: "mcp__omnigent_factory__ticket_update",
+              elicitation_id: "elicit_1",
+              through_agent: true,
+              yes_no: true,
+            },
+          }),
+        ],
+      },
+    });
+    const row = await screen.findByTestId("global-task-t-gated");
+    const wait = within(row).getByText("Waiting on you · approve update ticket");
+    expect(wait.className).not.toContain("truncate");
+    expect(row).not.toHaveTextContent("mcp__");
+    for (const name of ["Approve", "Deny"]) {
+      expect(within(row).getByRole("button", { name })).toHaveClass("mobile-touch-target");
+    }
   });
 
   it("denies a native harness's prompt with the delivery attempt its card would send", async () => {
@@ -908,6 +940,73 @@ describe("GlobalTasksPage", () => {
     await userEvent.click(within(row).getByRole("button", { name: "Reply" }));
     expect(within(answer).getByLabelText("Reply to Pick the export format")).toBeInTheDocument();
     expect(screen.getByTestId("location").textContent).toBe("/inbox");
+  });
+
+  it("signs off a pull request with its two choices, never asking for a commit", async () => {
+    const signOff = {
+      id: "approved",
+      name: "Technical review",
+      stages: [],
+      applies: true,
+      recorded: false,
+      scope: "commit",
+      eligible: true,
+      action: "approve",
+      unavailable_reason: null,
+    };
+    renderPage({
+      list: {
+        ...listing,
+        data: [
+          task({
+            id: "t-pr",
+            title: "Ship the export",
+            needs_you: true,
+            ask: { reason: "approved", question: "Please review the export PR", responders: [] },
+          }),
+        ],
+      },
+    });
+    const listed = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation(async (path, init) => {
+      if (String(path).endsWith("/tickets/t-pr/sign-offs")) {
+        return respond({
+          snapshot: "a".repeat(64),
+          last_position: 1,
+          pending: [signOff],
+          approvals: [signOff],
+          stored_commits: [],
+        });
+      }
+      return listed(path, init);
+    });
+    const answer = within(await screen.findByTestId("answer-t-pr"));
+    expect(answer.getAllByRole("button").map((button) => button.textContent)).toEqual([
+      "Looks good, sign it off",
+      "I have changes",
+    ]);
+    await userEvent.click(answer.getByRole("button", { name: "Looks good, sign it off" }));
+    await waitFor(() =>
+      expect(
+        fetchMock.mock.calls.some(
+          ([path, init]) => String(path).endsWith("/sign-offs") && init?.method === "POST",
+        ),
+      ).toBe(true),
+    );
+    const posted = fetchMock.mock.calls.find(
+      ([path, init]) => String(path).endsWith("/sign-offs") && init?.method === "POST",
+    );
+    // The server reads the pull request's current head, so no SHA goes with it.
+    expect(JSON.parse(String(posted?.[1]?.body))).toEqual({
+      key: "approved",
+      snapshot: "a".repeat(64),
+    });
+
+    await userEvent.click(answer.getByRole("button", { name: "I have changes" }));
+    expect(answer.getByLabelText("Reply to Ship the export")).toBeInTheDocument();
+    expect(answer.queryByRole("button", { name: "I have changes" })).toBeNull();
+    await userEvent.type(answer.getByLabelText("Reply to Ship the export"), "Rename it");
+    expect(answer.getByRole("button", { name: "Looks good, sign it off" })).toBeDisabled();
   });
 
   it("searches the list by title", async () => {

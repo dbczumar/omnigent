@@ -1,0 +1,230 @@
+// An agent's hover card: its name and purpose, then its thread's harness, model, mode,
+// host and status. Radix mounts the body on open, so the thread and session load only then.
+
+import { useMemo, useRef, useState, type ReactNode } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  CircleDotIcon,
+  CpuIcon,
+  LaptopIcon,
+  ShieldCheckIcon,
+  UserRoundIcon,
+  UsersIcon,
+} from "lucide-react";
+import { AgentAvatar } from "@/components/omniAgents/AgentAvatar";
+import { agentPeople } from "@/components/omniAgents/AgentEntry";
+import {
+  SESSION_CARD_LINE_CLASS,
+  SESSION_CARD_SURFACE_CLASS,
+  SESSION_CARD_TITLE_CLASS,
+  SessionCardDetail,
+  SessionCardDetailsBlock,
+} from "@/components/sessionCard/SessionCard";
+import { RunningDot } from "@/components/RunningDot";
+import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card";
+import { useHosts } from "@/hooks/useHosts";
+import { useOmniAgentsWorking } from "@/hooks/useOmniAgentsWorking";
+import { useViewerId } from "@/hooks/useViewerId";
+import { useBrainHarnessLabels } from "@/lib/agentLabels";
+import {
+  claudePermissionModeFromSession,
+  claudePermissionModeLabel,
+} from "@/lib/claudePermissionMode";
+import { codexApprovalModeFromSession, codexApprovalModeLabel } from "@/lib/codexApprovalMode";
+import { formatStatusEffortLabel, formatStatusModelLabel } from "@/lib/composerModelLabel";
+import { OMNI_AGENTS_QUERY_KEY, getOmniAgentThread, type OmniAgent } from "@/lib/omniAgentsApi";
+import { nativeCodingAgentForWrapper, WRAPPER_LABEL_KEY } from "@/lib/nativeCodingAgents";
+import { sessionLocationLabel } from "@/lib/sessionLocation";
+import { getSessionSlim } from "@/lib/sessionsApi";
+import type { Session } from "@/lib/types";
+
+interface AgentHoverCardProps {
+  agent: OmniAgent;
+  testId?: string;
+  side?: "right" | "bottom";
+  align?: "start" | "center";
+  /** Opens on a tap, for a trigger a touch screen shows but no hover reaches. */
+  tapToOpen?: boolean;
+  children: ReactNode;
+}
+
+/** An agent's card on its trigger: the nav row's hover, or a tap where there is no hover. */
+export function AgentHoverCard({
+  agent,
+  testId = "agent-card",
+  side = "right",
+  align = "start",
+  tapToOpen = false,
+  children,
+}: AgentHoverCardProps) {
+  const [open, setOpen] = useState(false);
+  // A touch's focus would open the card before its tap lands, so a touch opens only on the tap.
+  const touch = useRef(false);
+  const openAtPress = useRef(false);
+  return (
+    <HoverCard
+      open={open}
+      onOpenChange={(next) => {
+        if (tapToOpen && next && touch.current) return;
+        setOpen(next);
+      }}
+      openDelay={400}
+      closeDelay={100}
+    >
+      <HoverCardTrigger
+        asChild
+        // A mouse after a tap on a hybrid screen must open the card on hover again.
+        onPointerEnter={
+          tapToOpen
+            ? (event) => {
+                touch.current = event.pointerType !== "mouse";
+              }
+            : undefined
+        }
+        onPointerDown={
+          tapToOpen
+            ? (event) => {
+                touch.current = event.pointerType !== "mouse";
+                openAtPress.current = open;
+              }
+            : undefined
+        }
+        onClick={
+          tapToOpen
+            ? () => {
+                if (touch.current) setOpen(!openAtPress.current);
+              }
+            : undefined
+        }
+      >
+        {children}
+      </HoverCardTrigger>
+      <HoverCardContent
+        side={side}
+        align={align}
+        sideOffset={8}
+        data-testid={testId}
+        className={SESSION_CARD_SURFACE_CLASS}
+      >
+        <AgentCardBody agent={agent} />
+      </HoverCardContent>
+    </HoverCard>
+  );
+}
+
+function AgentCardBody({ agent }: { agent: OmniAgent }) {
+  const viewerId = useViewerId();
+  const { data: thread } = useQuery({
+    // A peek: hovering must not turn the agent on or mark it opened, as opening its chat does.
+    queryKey: [...OMNI_AGENTS_QUERY_KEY, "thread-peek", agent.id],
+    queryFn: () => getOmniAgentThread(agent.id, { peek: true }),
+    staleTime: 30_000,
+  });
+  const session = useThreadSnapshot(thread?.conversation_id ?? null);
+  const { agentWorking } = useOmniAgentsWorking();
+  const working = agentWorking(agent.id);
+  // Omni is everyone's own, so its owner says nothing.
+  const people = agent.builtin === "omni" ? null : agentPeople(agent, viewerId);
+  const purpose = agent.description.trim();
+  // A session's "waiting" is background work after a turn, not the user; an open
+  // question is what waits on them.
+  const waitingOnYou = (session?.pendingElicitations?.length ?? 0) > 0;
+  const status = waitingOnYou ? "Waiting on you" : working ? "Working" : "Idle";
+  return (
+    <>
+      <p className={SESSION_CARD_TITLE_CLASS} data-testid="agent-card-title">
+        <span className="flex min-w-0 items-center gap-1.5">
+          <AgentAvatar
+            icon={agent.icon}
+            builtin={agent.builtin}
+            size={16}
+            className="size-4 shrink-0"
+          />
+          <span className="truncate">{agent.name}</span>
+        </span>
+      </p>
+      {purpose && (
+        <p className={SESSION_CARD_LINE_CLASS} data-testid="agent-card-purpose">
+          <span className="truncate">{purpose}</span>
+        </p>
+      )}
+      <SessionCardDetailsBlock>
+        {session && <ThreadDetailRows session={session} />}
+        <SessionCardDetail label="Status" icon={CircleDotIcon} testId="agent-card-status">
+          <span className="flex items-center gap-1.5">
+            {working && <RunningDot />}
+            {status}
+          </span>
+        </SessionCardDetail>
+        {people?.owner && agent.owner !== viewerId && (
+          <SessionCardDetail label="Owner" icon={UserRoundIcon} testId="agent-card-owner">
+            {people.owner}
+          </SessionCardDetail>
+        )}
+        {people?.managers && (
+          <SessionCardDetail label="Managers" icon={UsersIcon} testId="agent-card-managers">
+            {people.managers}
+          </SessionCardDetail>
+        )}
+      </SessionCardDetailsBlock>
+    </>
+  );
+}
+
+/**
+ * The thread's snapshot without the shared session query's state refresh: a hover must not
+ * make the server drop the session's cached model options. Starts from the cached snapshot.
+ */
+function useThreadSnapshot(conversationId: string | null): Session | null {
+  const queryClient = useQueryClient();
+  const { data } = useQuery({
+    queryKey: ["agent-card-session", conversationId],
+    queryFn: () => getSessionSlim(conversationId as string),
+    enabled: conversationId !== null,
+    placeholderData: () =>
+      queryClient.getQueryData<Session>(["session", conversationId]) ?? undefined,
+    staleTime: 30_000,
+  });
+  return data ?? null;
+}
+
+/** The rows only a thread's snapshot can fill: its harness, model, mode and host. */
+function ThreadDetailRows({ session }: { session: Session }) {
+  const harnessLabels = useBrainHarnessLabels();
+  const { data: hosts = [] } = useHosts();
+  const hostsById = useMemo(
+    () => new Map(hosts.map((host) => [host.host_id, host] as const)),
+    [hosts],
+  );
+  const wrapper = session.labels?.[WRAPPER_LABEL_KEY] ?? null;
+  // The harness label as the composer names it: the native agent, else the harness's picker label.
+  const harness =
+    nativeCodingAgentForWrapper(wrapper)?.displayName ??
+    (session.harness ? (harnessLabels[session.harness] ?? session.harness) : null);
+  const model = formatStatusModelLabel(
+    session.modelOverride ?? session.llmModel ?? null,
+    session.codexModelOptions ?? [],
+  );
+  const effort = formatStatusEffortLabel(session.reasoningEffort ?? null);
+  const modelLine = [harness, model, effort].filter(Boolean).join(" · ");
+  const mode =
+    claudePermissionModeLabel(claudePermissionModeFromSession(session)) ||
+    codexApprovalModeLabel(codexApprovalModeFromSession(session));
+  return (
+    <>
+      {modelLine && (
+        <SessionCardDetail label="Model" icon={CpuIcon} testId="agent-card-model">
+          {modelLine}
+        </SessionCardDetail>
+      )}
+      {mode && (
+        <SessionCardDetail label="Mode" icon={ShieldCheckIcon} testId="agent-card-mode">
+          {mode}
+        </SessionCardDetail>
+      )}
+      <SessionCardDetail label="Host" icon={LaptopIcon} testId="agent-card-host">
+        {sessionLocationLabel({ host_id: session.hostId ?? null }, hostsById)}
+      </SessionCardDetail>
+    </>
+  );
+}

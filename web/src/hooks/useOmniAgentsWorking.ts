@@ -34,6 +34,7 @@ const workingQuery = {
   queryFn: ({ signal }: { signal: AbortSignal }) => getOmniAgentsWorking(signal),
   refetchInterval: OMNI_AGENTS_WORKING_REFETCH_MS,
   // A spinner isn't worth a retry storm; the next poll tries again.
+  // custom-lint: disable-next=web-transient-retry -- the refetch interval is the retry
   retry: false,
 };
 

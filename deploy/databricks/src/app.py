@@ -344,8 +344,12 @@ try:
 
             databricks_store = DatabricksConnectionStore(DB_URI, dbx_cipher)
 
+    from omnigent.server.activity_measures import MeasureLogObserver
+
     app = create_app(
         host_session_recovery=True,
+        # Measures (ids and timestamps only) go to the app log, one JSON line each.
+        activity_observer=MeasureLogObserver(),
         agent_store=agent_store,
         file_store=file_store,
         conversation_store=conversation_store,

@@ -786,3 +786,19 @@ def test_an_automation_on_a_server_without_sign_in_adds_to_its_open_task(
     )
     assert repeat["agent_outcome"] == "Added to Fix login", repeat
     assert repeat["agent_ticket"]["id"] == first["agent_ticket"]["id"]
+
+
+def test_a_run_reads_only_and_checks_for_late_mcp_tools_before_giving_up() -> None:
+    brief = " ".join(agent_run_brief(_task()).split())
+    assert (
+        "Investigating is read-only: post to an outside service as the owner (a note, comment, "
+        "reply, message, issue or pull request) only if the person asked for that post."
+    ) in brief
+    assert "ask the owner one plain question in your reply." in brief
+    # A server still connecting must not read as a missing tool.
+    assert "search for them with tool search if your harness has it." in brief
+    assert (
+        "If its MCP server is still connecting, wait and check again, for up to two minutes"
+        in brief
+    )
+    assert brief.index("Investigating is read-only") < brief.index("Finish your final reply")

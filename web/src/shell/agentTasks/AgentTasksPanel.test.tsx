@@ -6,7 +6,11 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { GlobalTask } from "@/lib/globalTasksApi";
 import { authenticatedFetch } from "@/lib/identity";
-import { getFocusedTask, resetTaskFocusForTesting } from "@/store/taskFocus";
+import {
+  getFocusedTask,
+  resetTaskFocusForTesting,
+  takeNextAgentThreadFocus,
+} from "@/store/taskFocus";
 import { AgentTasksPanel, agentTaskFilters } from "./AgentTasksPanel";
 
 vi.mock("@/lib/identity", () => ({ authenticatedFetch: vi.fn() }));
@@ -113,6 +117,10 @@ function spendBody(overrides: Record<string, unknown> = {}) {
   };
 }
 
+// The viewer's thread with the board's agent: an id, null before it exists, or undefined when
+// the viewer can't read it.
+let agentThread: string | null | undefined = null;
+
 function renderPanel(
   rows: GlobalTask[] | ((filter: string | null) => GlobalTask[]) = board,
   conversationId: string | null = "conv_1",
@@ -141,6 +149,11 @@ function renderPanel(
       return new Response(JSON.stringify({ data, projects: [], truncated: false }), {
         status: 200,
       });
+    }
+    if (url === "/v1/omni-agents/p-agent/thread") {
+      return agentThread === undefined
+        ? new Response(JSON.stringify({ detail: "Not found" }), { status: 404 })
+        : new Response(JSON.stringify({ conversation_id: agentThread }), { status: 200 });
     }
     if (url === "/v1/omni-agents/p-deploys/thread") {
       return new Response(JSON.stringify({ conversation_id: "conv_deploys" }), { status: 200 });
@@ -192,6 +205,7 @@ let agentSessions: { row: Record<string, unknown>; pending: unknown[] }[] = [];
 
 afterEach(() => {
   agentSessions = [];
+  agentThread = null;
   fetchMock.mockReset();
   resetTaskFocusForTesting();
 });
@@ -542,7 +556,7 @@ describe("AgentTasksPanel", () => {
       }),
     ]);
     const row = await screen.findByTestId("global-task-t-big");
-    const link = within(row).getByRole("button", { name: "Open project New build" });
+    const link = within(row).getByRole("button", { name: "Project · Open: New build" });
     expect(link).toHaveTextContent("▦ Project · Open →");
     expect(screen.getByTestId("global-task-t-own")).not.toHaveTextContent("Project");
     await userEvent.click(link);
@@ -574,7 +588,7 @@ describe("AgentTasksPanel", () => {
     expect(within(stuck).getByTestId("task-row-stuck-t-stuck")).toHaveTextContent("Stuck");
   });
 
-  it("says why a task was flagged Stuck instead of how long it's been quiet", async () => {
+  it("says why a task is Stuck on its gray line, and for how long on its pill", async () => {
     renderPanel([
       task({
         id: "t-handed",
@@ -585,7 +599,7 @@ describe("AgentTasksPanel", () => {
       }),
     ]);
     const handed = await screen.findByTestId("task-row-stuck-t-handed");
-    expect(handed).toHaveTextContent(/^Stuck$/);
+    expect(handed).toHaveTextContent(/^Stuck 1m$/);
     expect(handed).toHaveAttribute("title", "its thread has no machine to run on");
     expect(screen.getByTestId("task-row-subtitle-t-handed")).toHaveTextContent(
       /^its thread has no machine to run on/,
@@ -617,24 +631,25 @@ describe("AgentTasksPanel", () => {
         hand_off: { ...handOff, started: false, stalled: true },
       }),
     ]);
-    expect(await screen.findByTestId("task-row-hand-off-t-waiting")).toHaveTextContent(
-      "Handed to Builder · waiting to start",
+    expect(await screen.findByTestId("task-row-subtitle-t-waiting")).toHaveTextContent(
+      /^Handed to Builder · waiting to start · /,
     );
-    expect(screen.getByTestId("task-row-hand-off-t-started")).toHaveTextContent(
-      "Handed to Builder · started",
+    expect(screen.getByTestId("task-row-subtitle-t-started")).toHaveTextContent(
+      /^Handed to Builder · started · /,
     );
     expect(screen.getByTestId("task-row-stuck-t-stalled")).toHaveAttribute(
       "title",
       "Builder hasn't started it after 6 min",
     );
+    // The hand-off status leads the gray line; why it's stuck stays on the pill.
     expect(screen.getByTestId("task-row-subtitle-t-stalled")).toHaveTextContent(
-      "Builder hasn't started it after 6 min",
+      /^Handed to Builder · waiting to start · /,
     );
-    expect(screen.queryByTestId("task-row-hand-off-t-work")).toBeNull();
-    // It's part of the row's details, so it never squeezes the title.
-    expect(screen.getByTestId("task-row-details-t-waiting")).toContainElement(
-      screen.getByTestId("task-row-hand-off-t-waiting"),
+    expect(screen.getByTestId("task-row-subtitle-t-stalled")).not.toHaveTextContent(
+      "hasn't started it after 6 min",
     );
+    // The hand-off is on the row's one gray line, so it never squeezes the title.
+    expect(screen.queryByTestId("task-row-details-t-waiting")).toBeNull();
   });
 
   it("names the task an agent filed a hand-off as, from its acknowledgement", async () => {
@@ -654,8 +669,8 @@ describe("AgentTasksPanel", () => {
         },
       }),
     ]);
-    expect(await screen.findByTestId("task-row-hand-off-t-acked")).toHaveTextContent(
-      "Handed to Builder · its T-3",
+    expect(await screen.findByTestId("task-row-subtitle-t-acked")).toHaveTextContent(
+      /^Handed to Builder · its T-3 · /,
     );
   });
 
@@ -826,13 +841,43 @@ describe("AgentTasksPanel", () => {
     expect(getFocusedTask("conv_1")?.ticketId).toBe("t-later");
   });
 
-  it("without a chat, opens the task on its board", async () => {
+  it("without a thread yet, starts a new chat with the agent focused on the task", async () => {
+    agentThread = null;
     renderPanel(board, null);
     await userEvent.click(await screen.findByTestId("global-task-t-work"));
-    expect(screen.getByLabelText("Location")).toHaveTextContent("/projects/p-agent/T-1");
+    await waitFor(() =>
+      expect(screen.getByLabelText("Search")).toHaveTextContent("?project=Omni&agent=p-agent"),
+    );
+    expect(screen.getByLabelText("Location")).toHaveTextContent(/^\/$/);
+    // The board stays internal; the new thread opens on the task once it exists.
+    expect(takeNextAgentThreadFocus("p-agent", Date.now())).toEqual({
+      projectId: "p-agent",
+      ticketId: "t-work",
+      number: 1,
+      title: "Timer wake-ups are never lost",
+    });
   });
 
-  it("shows a task's milestone count and answers a milestone's question on that milestone", async () => {
+  it("without this chat, opens the task in the viewer's existing thread with the agent", async () => {
+    agentThread = "conv_omni";
+    renderPanel(board, null);
+    await userEvent.click(await screen.findByTestId("global-task-t-work"));
+    await waitFor(() =>
+      expect(screen.getByLabelText("Location")).toHaveTextContent("/c/conv_omni"),
+    );
+    expect(getFocusedTask("conv_omni")?.ticketId).toBe("t-work");
+  });
+
+  it("without a chat it can read, opens the task on its board", async () => {
+    agentThread = undefined;
+    renderPanel(board, null);
+    await userEvent.click(await screen.findByTestId("global-task-t-work"));
+    await waitFor(() =>
+      expect(screen.getByLabelText("Location")).toHaveTextContent("/projects/p-agent/T-1"),
+    );
+  });
+
+  it("keeps a task's milestone and count off its row, and answers a milestone's question there", async () => {
     renderPanel([
       task({
         id: "t-launch",
@@ -850,9 +895,11 @@ describe("AgentTasksPanel", () => {
       }),
     ]);
     const card = await screen.findByTestId("global-task-t-launch");
-    expect(card).toHaveTextContent("Ship on Friday?");
-    expect(card).toHaveTextContent("on “Released”");
-    expect(screen.getByTestId("task-row-details-t-launch")).toHaveTextContent("1/3 done");
+    expect(screen.getByTestId("task-row-subtitle-t-launch")).toHaveTextContent(
+      /^Ship on Friday\?$/,
+    );
+    expect(card).not.toHaveTextContent("on “Released”");
+    expect(card).not.toHaveTextContent("1/3 done");
     await userEvent.click(within(card).getByRole("button", { name: "Reply" }));
     await userEvent.type(within(card).getByLabelText("Reply to Launch the export"), "Yes");
     await userEvent.click(within(card).getByRole("button", { name: "Send" }));
@@ -882,7 +929,7 @@ describe("AgentTasksPanel", () => {
     expect(screen.getByTestId("agent-task-filter-mine")).toHaveAttribute("aria-pressed", "true");
     // Each tab is a 44px tap target on a phone.
     expect(screen.getByTestId("agent-task-filter-mine")).toHaveClass("min-h-11", "md:min-h-0");
-    expect(screen.queryByTestId("task-row-details-t-mine")).not.toBeInTheDocument();
+    expect(screen.getByTestId("task-row-subtitle-t-mine")).not.toHaveTextContent("requested by");
 
     await user.click(screen.getByTestId("agent-task-filter-all"));
     expect(await screen.findByTestId("global-task-t-theirs")).toBeInTheDocument();
@@ -890,10 +937,10 @@ describe("AgentTasksPanel", () => {
       "/v1/factory/tasks?done_days=7&project=p-agent&filter=all",
       expect.anything(),
     );
-    expect(screen.getByTestId("task-row-details-t-theirs")).toHaveTextContent(
+    expect(screen.getByTestId("task-row-subtitle-t-theirs")).toHaveTextContent(
       "requested by Sam Lee",
     );
-    expect(screen.getByTestId("task-row-details-t-mine")).toHaveTextContent("requested by you");
+    expect(screen.getByTestId("task-row-subtitle-t-mine")).toHaveTextContent("requested by you");
   });
 
   it("lists milestones from the viewer's projects under From my projects", async () => {
@@ -905,7 +952,6 @@ describe("AgentTasksPanel", () => {
     expect(await screen.findByText("No tasks yet")).toBeInTheDocument();
     await user.click(screen.getByTestId("agent-task-filter-projects"));
     expect(await screen.findByTestId("global-task-t-step")).toBeInTheDocument();
-    expect(screen.queryByTestId("task-row-details-t-step")).not.toBeInTheDocument();
   });
 
   it("offers All only to the owner and Managers, and Omni no filters", () => {

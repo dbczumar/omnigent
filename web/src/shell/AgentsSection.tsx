@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react";
+import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowUpToLineIcon,
@@ -12,7 +12,7 @@ import {
   UserPlusIcon,
 } from "lucide-react";
 import { toast } from "sonner";
-import { AgentEntryHoverCard } from "@/components/omniAgents/AgentEntry";
+import { AgentHoverCard } from "@/components/omniAgents/AgentHoverCard";
 import { RunningDot } from "@/components/RunningDot";
 import { Button } from "@/components/ui/button";
 import {
@@ -22,25 +22,16 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
-import { Input } from "@/components/ui/input";
 import { useLocation, useNavigate, useParams, useRebasePath } from "@/lib/routing";
 import { useOmniAgentThreadId } from "@/hooks/useIsOmniAgentThread";
 import { useOmniAgentsWorking } from "@/hooks/useOmniAgentsWorking";
 import { cn } from "@/lib/utils";
 import {
   DELETED_OMNI_AGENTS_QUERY_KEY,
+  NEW_AGENT_CHAT_PATH,
   OMNI_AGENTS_QUERY_KEY,
   canChatWithOmniAgent,
   canEditOmniAgent,
-  createOmniAgent,
   getOmniAgentThread,
   listDeletedOmniAgents,
   listOmniAgents,
@@ -111,7 +102,6 @@ export function AgentsSection({ onNavigate }: { onNavigate?: () => void } = {}) 
     onNavigate?.();
   };
   const [collapsed, setCollapsed] = useState(false);
-  const [creating, setCreating] = useState(false);
   const [deleting, setDeleting] = useState<OmniAgent | null>(null);
   const [sharing, setSharing] = useState<OmniAgent | null>(null);
   // Creators the viewer expanded or collapsed by hand; otherwise a creator is open
@@ -210,7 +200,7 @@ export function AgentsSection({ onNavigate }: { onNavigate?: () => void } = {}) 
           title="New agent"
           data-testid="sidebar-agents-new"
           className="mobile-touch-target absolute top-1/2 right-1 size-6 -translate-y-1/2"
-          onClick={() => setCreating(true)}
+          onClick={() => navigate(NEW_AGENT_CHAT_PATH)}
         >
           <PlusIcon className="ui-icon" />
         </Button>
@@ -303,11 +293,6 @@ export function AgentsSection({ onNavigate }: { onNavigate?: () => void } = {}) 
           }}
         />
       )}
-      <NewAgentDialog
-        open={creating}
-        onOpenChange={setCreating}
-        onCreated={(agent) => navigate(agentDestination(agent, null))}
-      />
     </section>
   );
 }
@@ -342,7 +327,7 @@ function AgentRow({
   const menu = agent.builtin !== "omni";
   return (
     <div className="group/agent relative flex items-center">
-      <AgentEntryHoverCard agent={agent} testId={`${testId}-entry`}>
+      <AgentHoverCard agent={agent} testId={`${testId}-entry`}>
         <button
           type="button"
           data-testid={testId}
@@ -383,7 +368,7 @@ function AgentRow({
             </span>
           )}
         </button>
-      </AgentEntryHoverCard>
+      </AgentHoverCard>
       {caret && (
         <Button
           variant="ghost"
@@ -550,82 +535,4 @@ export function restoreHint(agent: OmniAgent): string {
     day: "numeric",
   });
   return `Can be restored until ${until}`;
-}
-
-function NewAgentDialog({
-  open,
-  onOpenChange,
-  onCreated,
-}: {
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
-  onCreated: (agent: OmniAgent) => void;
-}) {
-  const queryClient = useQueryClient();
-  const [name, setName] = useState("");
-  const [error, setError] = useState<string | null>(null);
-  const [saving, setSaving] = useState(false);
-
-  const submit = async (event: FormEvent) => {
-    event.preventDefault();
-    setSaving(true);
-    setError(null);
-    try {
-      const agent = await createOmniAgent({ name: name.trim() });
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: OMNI_AGENTS_QUERY_KEY }),
-        // The composer resolves `?project=` from the projects list.
-        queryClient.invalidateQueries({ queryKey: ["projects"] }),
-      ]);
-      setName("");
-      onOpenChange(false);
-      onCreated(agent);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent>
-        <form onSubmit={(event) => void submit(event)} className="flex flex-col gap-3">
-          <DialogHeader>
-            <DialogTitle>New agent</DialogTitle>
-            <DialogDescription>
-              An agent keeps one ongoing thread with you. Give it a purpose and instructions later
-              in Agent settings.
-            </DialogDescription>
-          </DialogHeader>
-          <Input
-            aria-label="Name"
-            placeholder="Name"
-            value={name}
-            maxLength={120}
-            onChange={(event) => setName(event.target.value)}
-            autoFocus
-          />
-          {/* The server pins this on each of the agent's sessions at its first launch. */}
-          <div
-            className="flex items-baseline justify-between gap-3 text-sm"
-            data-testid="new-agent-model"
-            title="Its chats start on the strongest model the host offers. Pick another in any chat."
-          >
-            <span className="font-medium">Model</span>
-            <span className="text-muted-foreground">Strongest available · Medium effort</span>
-          </div>
-          {error && <p className="text-sm text-destructive">{error}</p>}
-          <DialogFooter>
-            <Button type="button" variant="ghost" onClick={() => onOpenChange(false)}>
-              Cancel
-            </Button>
-            <Button type="submit" disabled={saving || name.trim() === ""}>
-              Create
-            </Button>
-          </DialogFooter>
-        </form>
-      </DialogContent>
-    </Dialog>
-  );
 }
