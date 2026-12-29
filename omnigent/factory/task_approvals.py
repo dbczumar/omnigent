@@ -185,8 +185,8 @@ def pending_approvals(
 
     :param tickets: Only tickets on boards the caller manages, as prompts go to Managers.
     :returns: For each such ticket, keyed ``(project_id, ticket_id)``, the session
-        waiting and what it asks, e.g. ``{"session_id": "conv_1", "action":
-        "approve git checkout"}``.
+        waiting, what it asks and the prompt's id, e.g. ``{"session_id": "conv_1",
+        "action": "approve git checkout", "elicitation_id": "elicit_1"}``.
     """
     tickets = list(tickets)
     pending = pending_elicitations.pending_session_ids() if tickets else []
@@ -228,6 +228,11 @@ def pending_approvals(
             asking = waiting[session_id]
             events = pending_elicitations.snapshot_for(asking)
             if events:
-                found[key] = {"session_id": session_id, "action": _named(events[0])}
+                found[key] = {
+                    "session_id": session_id,
+                    "action": _named(events[0]),
+                    # The prompt this names, so an answer on the row can't reach a newer one.
+                    "elicitation_id": str(events[0].get("elicitation_id") or ""),
+                }
                 break
     return found

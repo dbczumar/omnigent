@@ -398,7 +398,8 @@ def hand_off_line(
                 f"I've recorded {reference}: {title}. It's paused for budget, "
                 "so no work starts yet."
             )
-        return f"I've started on {reference}: {title}. Follow along in the tray."
+        # Recorded isn't started: whether work runs is the tray's to show, as it happens.
+        return f"I've recorded {reference}: {title}. Follow along in the tray."
     if failure is not None:
         return f"I couldn't hand {reference} ({title}) to {via}: {failure}. It's marked Stuck."
     if paused:
@@ -796,8 +797,8 @@ class OmniTaskTools:
             f"{project.name} recorded this as T-{ticket['number']} and handed it to you.\n\n"
             f"{ticket.get('title', record.title)}\n\n"
             + (f"{details}\n\n" if details else "")
-            + "File it on your board, reply to this session with your task number, and again "
-            "when it's done or waiting."
+            + "File it on your board and reply to this session with your task number only, "
+            "not whether work has started. Reply again when it's done or waiting."
         )
         stable_id = hand_off_item_id(str(ticket.get("id")), thread.id)
         try:

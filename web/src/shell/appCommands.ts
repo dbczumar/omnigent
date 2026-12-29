@@ -5,7 +5,7 @@ import { useMemo } from "react";
 import { toast } from "sonner";
 import {
   CalendarClockIcon,
-  InboxIcon,
+  ListChecksIcon,
   type LucideIcon,
   PanelLeftIcon,
   PanelRightIcon,
@@ -21,6 +21,7 @@ import {
   sidebarToggleShortcutKeys,
 } from "@/components/KeyboardShortcut";
 import { useIsMobileViewport } from "@/hooks/useIsMobileViewport";
+import { useTouchClient } from "@/hooks/useTouchClient";
 import { useLocation, useNavigate } from "@/lib/routing";
 import { useServerInfo } from "@/lib/CapabilitiesContext";
 import { canBootstrapQuickPick, writeUiFeatureOverride } from "@/lib/uiFeatureOverrides";
@@ -48,7 +49,7 @@ export interface AppCommandOptions {
   onToggleRightSidebar: () => void;
   /** False on grid routes, where ⌘⌥] belongs to the grid's own workspace. */
   rightSidebarShortcutEnabled: boolean;
-  /** Hide a transient left sidebar (phone drawer or peek card) on jumping to Inbox or Automations. */
+  /** Hide a transient left sidebar (phone drawer or peek card) on jumping to Tasks or Automations. */
   onDismissTransientSidebar?: () => void;
 }
 
@@ -63,6 +64,8 @@ export function useAppCommands({
   const { inSettings } = useSettingsRoute();
   const { pathname, search } = useLocation();
   const mobile = useIsMobileViewport();
+  // A finger has no keyboard for the chords; a narrow desktop window still does.
+  const touch = useTouchClient();
   const info = useServerInfo();
   const canEnableQuickPick = canBootstrapQuickPick(info);
   return useMemo<ActionCommand[]>(
@@ -73,13 +76,13 @@ export function useAppCommands({
         icon: SquarePenIcon,
         keywords: ["compose", "start", "new session"],
         run: () => navigate("/"),
-        shortcut: newSessionShortcutKeys(),
+        shortcut: touch ? undefined : newSessionShortcutKeys(),
       },
       {
         id: "go-inbox",
-        label: "Go to Inbox",
-        icon: InboxIcon,
-        keywords: ["notifications", "comments", "needs response"],
+        label: "Go to Tasks",
+        icon: ListChecksIcon,
+        keywords: ["inbox", "notifications", "comments", "needs response"],
         run: () => {
           onDismissTransientSidebar?.();
           navigate("/inbox");
@@ -101,7 +104,7 @@ export function useAppCommands({
         icon: SettingsIcon,
         keywords: ["preferences", "configuration", "account"],
         run: () => navigate("/settings"),
-        shortcut: settingsShortcutKeys(),
+        shortcut: touch ? undefined : settingsShortcutKeys(),
       },
       settingsSearchCommand({
         settingsLocation: inSettings ? { pathname, search } : null,
@@ -114,16 +117,21 @@ export function useAppCommands({
         icon: PanelLeftIcon,
         keywords: ["panel", "left", "sessions list"],
         run: onToggleLeftSidebar,
-        shortcut: sidebarToggleShortcutKeys(),
+        shortcut: touch ? undefined : sidebarToggleShortcutKeys(),
       },
-      {
-        id: "toggle-right-sidebar",
-        label: "Toggle workspace sidebar",
-        icon: PanelRightIcon,
-        keywords: ["panel", "right", "files", "terminal"],
-        run: onToggleRightSidebar,
-        shortcut: rightSidebarShortcutEnabled ? rightSidebarToggleShortcutKeys() : undefined,
-      },
+      // A phone opens the workspace from the chat instead.
+      ...(mobile && touch
+        ? []
+        : [
+            {
+              id: "toggle-right-sidebar",
+              label: "Toggle workspace sidebar",
+              icon: PanelRightIcon,
+              keywords: ["panel", "right", "files", "terminal"],
+              run: onToggleRightSidebar,
+              shortcut: rightSidebarShortcutEnabled ? rightSidebarToggleShortcutKeys() : undefined,
+            },
+          ]),
       ...(canEnableQuickPick
         ? [
             {
@@ -154,6 +162,7 @@ export function useAppCommands({
       search,
       inSettings,
       mobile,
+      touch,
       onToggleLeftSidebar,
       onToggleRightSidebar,
       rightSidebarShortcutEnabled,

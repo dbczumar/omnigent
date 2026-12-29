@@ -33,6 +33,8 @@ export interface GlobalTask {
   agent_id?: string | null;
   /** `"omni"` when that agent is the built-in Omni. */
   agent_builtin?: string | null;
+  /** That agent's pixel-avatar name; omitted by older servers. */
+  agent_icon?: string | null;
   target_date: string | null;
   /** Omitted by older servers, which read as no priority. */
   priority?: TicketPriority;
@@ -67,6 +69,8 @@ export interface TaskApproval {
   session_id: string;
   /** e.g. "approve git checkout". */
   action: string;
+  /** The prompt this names; older servers omit it, and the row then only opens the session. */
+  elicitation_id?: string;
 }
 
 /** "Waiting on you · approve git checkout" for a task only a permission prompt holds up. */
@@ -169,6 +173,8 @@ export interface GlobalTaskProject {
 export interface GlobalTaskAgent extends GlobalTaskProject {
   description: string;
   builtin: string | null;
+  /** Its pixel-avatar name; omitted by older servers. */
+  icon?: string | null;
 }
 
 export interface GlobalTaskList {

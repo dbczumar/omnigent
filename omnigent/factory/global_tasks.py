@@ -139,6 +139,7 @@ def _task_row(
         "agent": project.name if block is not None else _shown_assignee(ticket, roles),
         "agent_id": project.id if block is not None else None,
         "agent_builtin": _builtin(block),
+        "agent_icon": _icon(project, block),
         "target_date": _label(ticket, TARGET_DATE_LABEL),
         "priority": priority_name(ticket.priority),
         "created_at": ticket.created_at,
@@ -272,6 +273,14 @@ def _builtin(block: dict[str, Any] | None) -> str | None:
     return builtin if isinstance(builtin, str) and builtin else None
 
 
+def _icon(project: Project, block: dict[str, Any] | None) -> str | None:
+    from omnigent.server.omni_agents import agent_icon
+
+    return (
+        agent_icon(project.id, _builtin(block), block.get("icon")) if block is not None else None
+    )
+
+
 def _agent_entry(project: Project, level: int, block: dict[str, Any]) -> dict[str, Any]:
     description = block.get("description")
     return {
@@ -279,6 +288,7 @@ def _agent_entry(project: Project, level: int, block: dict[str, Any]) -> dict[st
         "name": project.name,
         "description": description if isinstance(description, str) else "",
         "builtin": _builtin(block),
+        "icon": _icon(project, block),
         "can_file": level >= LEVEL_EDIT,
     }
 

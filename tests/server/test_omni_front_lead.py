@@ -68,7 +68,7 @@ def test_guidance_never_blocks_the_chat() -> None:
 
 def test_hand_off_line_is_one_line_naming_the_task() -> None:
     line = hand_off_line("T-7", "Open a PR for the export fix.")
-    assert line == "I've started on T-7: Open a PR for the export fix. Follow along in the tray."
+    assert line == "I've recorded T-7: Open a PR for the export fix. Follow along in the tray."
     assert "\n" not in line
 
 
@@ -124,7 +124,7 @@ async def test_lookup_stays_in_the_chat_and_a_pr_request_is_handed_off(
         assert [t.id for t in recorded] == [receipt["id"]]
         assert recorded[0].title == "Open a PR for the session export fix"
         assert receipt["reply"] == (
-            f"I've started on {receipt['reference']}: Open a PR for the session export fix. "
+            f"I've recorded {receipt['reference']}: Open a PR for the session export fix. "
             "Follow along in the tray."
         )
         assert "\n" not in receipt["reply"]

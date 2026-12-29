@@ -26,7 +26,7 @@ describe("useAppCommands", () => {
   it("lists the app's commands in palette order", () => {
     expect(commands().map((command) => command.label)).toEqual([
       "New chat",
-      "Go to Inbox",
+      "Go to Tasks",
       "Go to Automations",
       "Go to Settings",
       "Search settings…",

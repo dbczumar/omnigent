@@ -22,9 +22,10 @@ like the owner does; Omni is never shared.
 from __future__ import annotations
 
 import builtins
+import hashlib
 import logging
 import uuid
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
@@ -78,6 +79,33 @@ TRANSFER_KEY = "transfer"
 TRANSFERS_KEY = "transfers"
 #: Launch defaults that name the former owner's machine or agent, dropped when ownership moves.
 OWNER_LAUNCH_DEFAULTS = ("host_type", "host_id", "workspace", "agent_id", "model", "effort")
+#: Omni's icon: the starfish, which no other agent gets.
+OMNI_ICON = "starfish"
+#: Pixel avatars an agent other than Omni can have, by name, as the web's avatar pool lists them.
+AGENT_ICONS = (
+    "pip", "blob", "squircle", "mochi", "gemma", "dewey", "bean", "nimbus", "clover",
+    "hugo", "orbit", "tilda", "brio", "felix", "koda", "milo", "margo", "penny", "ziggy",
+    "sol", "bibi", "echo", "faye", "puff", "quill", "sundae", "juno", "fizz", "amie",
+    "pogo", "peep", "inky", "nibbles", "hattie", "cora", "bubbles", "rivet", "ducky",
+    "rory", "tango", "pomme", "boo", "misty", "stella", "wisp", "roary", "gooey", "ollie",
+    "axel", "vixie", "ruby",
+)  # fmt: skip
+
+
+def agent_icon(agent_id: str, builtin: object, stored: object) -> str:
+    """An agent's pixel avatar's name; Omni's is the starfish."""
+    if builtin == OMNI_BUILTIN:
+        return OMNI_ICON
+    return stored if isinstance(stored, str) and stored in AGENT_ICONS else pick_icon(agent_id)
+
+
+def pick_icon(agent_id: str, taken: Collection[str] = ()) -> str:
+    """The icon for *agent_id*: stable from its id, skipping *taken* while any is free."""
+    start = int.from_bytes(hashlib.sha256(agent_id.encode()).digest()[:8], "big")
+    ordered = [AGENT_ICONS[(start + n) % len(AGENT_ICONS)] for n in range(len(AGENT_ICONS))]
+    return next((icon for icon in ordered if icon not in taken), ordered[0])
+
+
 #: Longest person id a transfer accepts, as the project shares store it.
 TRANSFER_TO_MAX_CHARS = 128
 #: How long after an identity change a launch as the former identity still counts
@@ -132,6 +160,13 @@ class OmniAgent:
     transfers: tuple[dict[str, Any], ...] = ()
     #: Its own Slack app's public state; see :mod:`omnigent.omni_agents.slack_app`.
     slack_app: dict[str, Any] | None = None
+    #: The icon stored for it, once it has one; see :attr:`icon`.
+    stored_icon: str | None = None
+
+    @property
+    def icon(self) -> str:
+        """Its pixel avatar's name; Omni's is the starfish."""
+        return agent_icon(self.id, self.builtin, self.stored_icon)
 
     @property
     def shared(self) -> bool:
@@ -201,6 +236,7 @@ class OmniAgent:
             if isinstance(block.get(TRANSFERS_KEY), list)
             else (),
             slack_app=app if isinstance(app := block.get(SLACK_APP_KEY), dict) else None,
+            stored_icon=icon if isinstance(icon := block.get("icon"), str) else None,
         )
 
     def to_response(self) -> dict[str, Any]:
@@ -226,7 +262,7 @@ class OmniAgent:
             "restore_until": self.restore_until,
             "transfer": self.transfer,
             "transfers": list(self.transfers),
-            "icon": "starfish" if self.builtin == OMNI_BUILTIN else None,
+            "icon": self.icon,
             "created_at": self.project.created_at,
             "updated_at": self.project.updated_at,
         }
@@ -443,6 +479,10 @@ class OmniAgentService:
                 {"created_by": creator.id, "promoted": False, "opened": False}
             )
         project_id = uuid.uuid4().hex
+        # Kept apart from the owner's other agents while the pool lasts.
+        config[OMNI_AGENT_CONFIG_KEY]["icon"] = pick_icon(
+            project_id, {agent.icon for agent in self.owned(user_id) if agent.deleted is None}
+        )
         # Its own folder, so files another agent's chat wrote (CLAUDE.md, skills) stay out.
         config["workspace"] = agent_folder(clean_name, project_id)
         try:
@@ -551,6 +591,7 @@ class OmniAgentService:
             and agent.id != omni.id
             and agent.deleted is None
         ]
+        agents = self._store_missing_icons(user_id, agents)
         listed = {omni.id, *(agent.id for agent in agents)}
         return [
             omni,
@@ -561,6 +602,25 @@ class OmniAgentService:
                 for agent in agents
             ),
         ]
+
+    def _store_missing_icons(
+        self, user_id: str | None, agents: builtins.list[OmniAgent]
+    ) -> builtins.list[OmniAgent]:
+        """Store an icon for each agent made before agents had one, so it never changes."""
+        taken = {agent.icon for agent in agents if agent.stored_icon in AGENT_ICONS}
+        stored = []
+        for agent in agents:
+            if agent.stored_icon not in AGENT_ICONS:
+                icon = pick_icon(agent.id, taken)
+                try:
+                    agent = self._set_flags(user_id, agent, icon=icon)
+                except OmnigentError:
+                    # Listing must not fail on it; the next list tries again.
+                    _logger.warning("Couldn't store an icon for agent %s", agent.id, exc_info=True)
+                    agent = replace(agent, stored_icon=icon)
+            taken.add(agent.icon)
+            stored.append(agent)
+        return stored
 
     def _set_flags(self, user_id: str | None, agent: OmniAgent, **flags: Any) -> OmniAgent:
         # Reread so writes since *agent* was loaded (e.g. turning its board on) survive.
