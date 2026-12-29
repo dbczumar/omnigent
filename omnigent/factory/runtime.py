@@ -1312,12 +1312,20 @@ class FactoryRuntime:
             conversation.project_id is not None
             or conversation.root_conversation_id == conversation.id
             or self._sessions is None
+            or not self.may_be_enabled()
         ):
             return conversation
-        with account_authority_scope(owner_id, account_generation(owner_id) if owner_id else None):
-            root = self._sessions.get_conversation(
-                conversation.root_conversation_id, label_keys=()
-            )
+        try:
+            with account_authority_scope(
+                owner_id, account_generation(owner_id) if owner_id else None
+            ):
+                root = self._sessions.get_conversation(
+                    conversation.root_conversation_id, label_keys=()
+                )
+        except Exception:
+            # Cost reporting must never fail the turn that reports it.
+            _logger.warning("Could not read a sub-agent's root for its cost", exc_info=True)
+            return conversation
         if root is None or root.project_id is None:
             return conversation
         return replace(conversation, project_id=root.project_id)
