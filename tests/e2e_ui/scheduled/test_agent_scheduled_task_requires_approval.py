@@ -244,14 +244,14 @@ def test_agent_scheduled_task_create_requires_approval(
 
     def no_task_yet() -> None:
         card = page.locator(_APPROVAL_CARD).first
-        expect(card).to_contain_text("create scheduled task")
-        expect(card).to_contain_text(task_name)
-        expect(card).to_contain_text(f"rrule={_RRULE}")
-        if not approve:
-            expect(card).to_contain_text("timezone=UTC")
+        expect(card).to_contain_text(f'Create automation "{task_name}"')
+        # Without a time zone the run is in the owner's own, which the card says.
+        zone = "your time zone, or UTC if none is set" if approve else "UTC"
+        expect(card).to_contain_text(f"When: Every day at 9:00 AM ({zone})")
         expect(card).to_contain_text(_PROMPT)
-        expect(card).to_contain_text("Task permission setting: agent default (no task override)")
-        expect(card).to_contain_text(f"Project: {_DEFAULT_PROJECT} (default")
+        # No override, so the card has no permissions line.
+        expect(card).not_to_contain_text("Permissions:")
+        expect(card).to_contain_text(f"Project: {_DEFAULT_PROJECT}, unless you ask for another")
         assert not _tasks_named(base_url, task_name), "task was created before approval"
 
     requested_time = "9:00 AM local time" if approve else "09:00 UTC"
@@ -317,7 +317,7 @@ def test_agent_scheduled_task_update_requires_approval(
     def still_active() -> None:
         card = page.locator(_APPROVAL_CARD).first
         expect(card).to_contain_text(_PROMPT)
-        expect(card).to_contain_text("Task permission setting: auto")
+        expect(card).to_contain_text("Permissions: auto")
         tasks = _tasks_named(base_url, task_name)
         assert tasks, f"seeded task {task_name!r} disappeared"
         assert tasks[0]["state"] == "active", "task was paused before approval"

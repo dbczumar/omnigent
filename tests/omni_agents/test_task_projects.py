@@ -8,7 +8,7 @@ from typing import Any
 import pytest
 
 from omnigent.errors import OmnigentError
-from omnigent.omni_agents.guidance import OMNI_GUIDANCE, SCALE_UP_TOOL_NAME
+from omnigent.omni_agents.guidance import DEFAULT_AGENT_PURPOSE, OMNI_GUIDANCE, SCALE_UP_TOOL_NAME
 from omnigent.omni_agents.task_projects import (
     LABEL_SET_REFUSED,
     SCALE_DOWN_REFUSED,
@@ -91,7 +91,7 @@ def test_only_a_new_project_is_announced() -> None:
 
 
 def test_guidance_scales_up_without_asking_and_leaves_sharing_to_the_person() -> None:
-    text = OMNI_GUIDANCE.format(name="Omni")
+    text = OMNI_GUIDANCE.format(name="Omni", purpose=DEFAULT_AGENT_PURPOSE)
     section = text.split("### A task that grows", 1)[1].split("###", 1)[0]
     assert f"`{SCALE_UP_TOOL_NAME}` without asking" in section
     assert "`announcement`" in section

@@ -299,6 +299,42 @@ describe("ApprovalCard — binary approve/reject", () => {
     expect(screen.getByText(/tool_call/)).toBeDefined();
   });
 
+  it("shows an automation change in plain words, with its raw settings folded away", async () => {
+    const user = userEvent.setup();
+    const card = [
+      'Create automation "Morning digest"',
+      "When: Weekdays at 9:00 AM (your time zone)",
+      "Runs as: Omni",
+      "Instructions:",
+      "Summarize my inbox.",
+    ].join("\n");
+    render(
+      <ApprovalCard
+        elicitationId="elic_automation"
+        message={`__ask_on_scheduled_task_change: ${card}`}
+        phase="tool_call"
+        policyName="__ask_on_scheduled_task_change"
+        contentPreview='{"name": "Morning digest", "rrule": "FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR"}'
+        requestedSchema={{}}
+        status="pending"
+        response={null}
+      />,
+    );
+
+    expect(screen.getByText("Automation approval")).toBeDefined();
+    expect(screen.queryByText(/__ask_on_scheduled_task_change/)).toBeNull();
+    expect(screen.queryByText(/tool_call/)).toBeNull();
+    const shown = screen.getByTestId("automation-review-message");
+    expect(shown.textContent).toBe(card);
+    // Capped so the buttons below stay on screen on a phone.
+    expect(shown).toHaveClass("max-h-[35vh]", "overflow-y-auto");
+    expect(screen.queryByText(/FREQ=WEEKLY/)).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Details" }));
+    expect(screen.getByText(/FREQ=WEEKLY/)).toBeDefined();
+    expect(screen.getByRole("button", { name: /approve/i })).toBeDefined();
+    expect(screen.getByRole("button", { name: /reject/i })).toBeDefined();
+  });
+
   it("shows a real policy name on a Genie-relayed card whose policy is not native", () => {
     render(
       <ApprovalCard

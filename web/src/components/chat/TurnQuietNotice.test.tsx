@@ -4,7 +4,7 @@ import type { RenderItem } from "@/lib/renderItems";
 import { TURN_QUIET_AFTER_S, TurnQuietNotice, turnQuietNoticeText } from "./TurnQuietNotice";
 
 const reply: RenderItem = { kind: "text", itemId: "m1", text: "Done.", final: true };
-const tool = (state: "input-available" | "output-available"): RenderItem => ({
+const tool = (state: "input-available" | "output-available" | "no-output"): RenderItem => ({
   kind: "tool",
   itemId: "fc_1",
   execution: {
@@ -43,7 +43,7 @@ describe("turnQuietNoticeText", () => {
     expect(
       turnQuietNoticeText({
         ...settled,
-        items: [{ ...tool("output-available"), state: "no-output" }],
+        items: [tool("no-output")],
       }),
     ).toBeNull();
     // A failed or interrupted turn has its own line.

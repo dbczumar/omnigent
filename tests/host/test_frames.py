@@ -3530,3 +3530,35 @@ def test_only_macos_hosts_offer_copying_from_chrome() -> None:
     assert (frames.CAP_CHROME_COPY_SIGN_INS in frames.HOST_CAPABILITIES) == (
         sys.platform == "darwin"
     )
+
+
+def test_hello_frame_carries_the_host_build_commit() -> None:
+    """The host's commit lets the server prefer hosts on its own build for new chats."""
+    commit = "06936ea958c2c6460cc7432c5f1cd898370ab7d1"
+    frame = HostHelloFrame(
+        version="0.1.0", frame_protocol_version=1, name="h", build_commit=commit
+    )
+    decoded = decode_host_frame(encode_host_frame(frame))
+    assert isinstance(decoded, HostHelloFrame)
+    assert decoded.build_commit == commit
+
+
+@pytest.mark.parametrize("value", [None, "", "main", "06936ea9", 42, "g" * 40])
+def test_hello_frame_reads_a_missing_or_malformed_build_commit_as_unknown(value: object) -> None:
+    """An older host, or a junk value, must still connect with its build unknown."""
+    message: dict[str, object] = {
+        "kind": "host.hello",
+        "version": "0.1.0",
+        "frame_protocol_version": 1,
+        "name": "h",
+    }
+    if value is not None:
+        message["build_commit"] = value
+    decoded = decode_host_frame(json.dumps(message))
+    assert isinstance(decoded, HostHelloFrame)
+    assert decoded.build_commit is None
+
+
+def test_hello_frame_omits_an_unknown_build_commit() -> None:
+    frame = HostHelloFrame(version="0.1.0", frame_protocol_version=1, name="h")
+    assert "build_commit" not in json.loads(encode_host_frame(frame))

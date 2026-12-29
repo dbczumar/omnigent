@@ -78,6 +78,7 @@ import { parseTicketUpdateMessage } from "@/lib/ticketUpdateMessage";
 import {
   isSystemUserContent,
   parseSystemMessage,
+  stripAgentRunBrief,
   stripAutomationContext,
 } from "@/lib/systemMessage";
 import { Button } from "@/components/ui/button";
@@ -180,13 +181,15 @@ export const SessionSharedContext = createContext(false);
 
 /** A user message's raw text, minus runtime context and any sender prefix. */
 function userMessageBody(content: MessageContentBlock[]): string {
-  const text = stripAutomationContext(joinTextBlocks(content));
+  const text = stripAgentRunBrief(stripAutomationContext(joinTextBlocks(content)));
   return codexAsyncQuestionReplyText(splitSessionMessageOrigin(text)?.body ?? text);
 }
 
 /** The sending session of a user message another session sent, or null. */
 export function userMessageOrigin(content: MessageContentBlock[]): SessionMessageOrigin | null {
-  return splitSessionMessageOrigin(stripAutomationContext(joinTextBlocks(content)));
+  return splitSessionMessageOrigin(
+    stripAgentRunBrief(stripAutomationContext(joinTextBlocks(content))),
+  );
 }
 
 /** A user message's text for reading and copying: mention markers become ``@name``. */

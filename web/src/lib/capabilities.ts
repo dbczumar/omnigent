@@ -258,7 +258,7 @@ export interface ServerInfo {
    */
   server_version: string | null;
   /** Epoch seconds the server process started; ``null`` on older servers or a failed probe. */
-  server_started_at: number | null;
+  server_started_at?: number | null;
   /**
    * True when the server has a routing client configured — a server ``llm:``
    * block, or a ``routing.provider=external`` block.

@@ -21,6 +21,7 @@ import { useProjects } from "@/hooks/useConversations";
 import { useViewerId } from "@/hooks/useViewerId";
 import { factoryKeys, type FactorySettings } from "@/lib/factoryApi";
 import { OMNI_AGENT_THREAD_LABEL } from "@/lib/omniAgentsApi";
+import { retryTransientErrors } from "@/lib/queryRetry";
 import { Link } from "@/lib/routing";
 import { ApiError, fetchSessionItemsPage } from "@/lib/sessionsApi";
 import { cn } from "@/lib/utils";
@@ -186,7 +187,7 @@ function AgentTaskCommentLine({
   const ticket = useQuery({
     ...factoryTicketQuery(client, boardId, ticketId),
     staleTime: 30_000,
-    retry: false,
+    retry: retryTransientErrors,
   });
   const number = ticket.data?.number ?? null;
   const who = author === viewer ? "You" : personName(author);

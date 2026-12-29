@@ -48,6 +48,10 @@ export interface Host {
    */
   configured_harnesses?: Record<string, boolean | string> | null;
   workspace_file_mentions?: Record<string, boolean> | null;
+  /** Full git commit the host runs; null/absent when unknown (older host, or another replica holds its tunnel). */
+  build_commit?: string | null;
+  /** Whether the host runs the server's commit; null/absent when either commit is unknown. */
+  on_server_build?: boolean | null;
   /** Non-secret account metadata reported by newer hosts. */
   harness_accounts?: Record<string, HarnessAccount> | null;
   /** Whether this connected host supports on-demand account probes. */
