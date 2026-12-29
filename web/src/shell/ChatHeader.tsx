@@ -706,6 +706,7 @@ export function ChatHeader({
   );
   return (
     <header
+      data-page-header={conversationId ? undefined : ""}
       style={
         workspacePanelOffset === undefined
           ? undefined
@@ -723,6 +724,7 @@ export function ChatHeader({
         "md:has-[[data-factory-project-header]]:gap-3",
         "md:has-[[data-factory-project-header]]:@container/project-header",
         // Pages scroll under the header without a background, so only its controls take clicks.
+        // (On phones, index.css turns a routed page's header into a solid bar.)
         !conversationId && "pointer-events-none *:pointer-events-auto",
         settingsMode && !sidebarOpen && "settings-mobile-header",
       )}

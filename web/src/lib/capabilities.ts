@@ -257,6 +257,8 @@ export interface ServerInfo {
    * live server always reports it.
    */
   server_version: string | null;
+  /** Epoch seconds the server process started; ``null`` on older servers or a failed probe. */
+  server_started_at: number | null;
   /**
    * True when the server has a routing client configured — a server ``llm:``
    * block, or a ``routing.provider=external`` block.
@@ -699,6 +701,7 @@ export const FALLBACK_SERVER_INFO: ServerInfo = {
   public_sharing_max_level: "read",
   comment_sharing_enabled: false,
   server_version: null,
+  server_started_at: null,
   smart_routing_enabled: false,
   smart_routing_sources: { external: false, oss: false },
   features: {},
@@ -923,6 +926,21 @@ export async function resolveServerInfo(refreshIfStale = false): Promise<ServerI
   return pendingServerInfo;
 }
 
+function startedAtSeconds(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : null;
+}
+
+/**
+ * Ask the server when it last started, bypassing the cached info: a page loaded
+ * before a restart still holds the old start time.
+ */
+export async function fetchServerStartedAt(): Promise<number | null> {
+  const res = await hostFetch("/v1/info", undefined, { hostless: true });
+  if (!res.ok) return null;
+  const data = (await res.json()) as { server_started_at?: unknown };
+  return startedAtSeconds(data.server_started_at);
+}
+
 async function readServerInfo(failures: number): Promise<ServerInfo> {
   let failure: unknown;
   try {
@@ -983,6 +1001,7 @@ async function readServerInfo(failures: number): Promise<ServerInfo> {
         comment_sharing_enabled: data.comment_sharing_enabled === true,
         session_leave_enabled: data.session_leave_enabled === true,
         server_version: typeof data.server_version === "string" ? data.server_version : null,
+        server_started_at: startedAtSeconds(data.server_started_at),
         smart_routing_enabled: smartRoutingEnabled,
         smart_routing_sources: parseSmartRoutingSources(
           data.smart_routing_sources,

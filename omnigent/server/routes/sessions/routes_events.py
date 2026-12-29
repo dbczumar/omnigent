@@ -293,6 +293,7 @@ from omnigent.server.routes._sessions.helpers import (
     _require_filesystem_attachment_harness,
     _resolve_harness,
     _response_agent_name_from_store,
+    _restore_refused_auto_after_model_change,
     _RunnerForwardResult,
     _session_status_from_cache,
     _set_background_tasks,
@@ -4421,12 +4422,13 @@ def register_events_routes(
             )
             return {"queued": False}
         if body.type == _EXTERNAL_MODEL_CHANGE_TYPE:
-            await _persist_external_model_change(
+            if await _persist_external_model_change(
                 session_id,
                 conv,
                 body,
                 conversation_store,
-            )
+            ):
+                _restore_refused_auto_after_model_change(session_id, conv)
             return {"queued": False}
         if body.type == _EXTERNAL_PERMISSION_MODE_CHANGE_TYPE:
             await _persist_external_permission_mode_change(

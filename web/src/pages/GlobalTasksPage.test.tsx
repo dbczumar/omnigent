@@ -219,19 +219,74 @@ describe("GlobalTasksPage", () => {
     const open = await screen.findByTestId("global-task-t-open");
     expect(within(open).queryByTestId("task-row-state-t-open")).toBeNull();
     expect(open).not.toHaveTextContent("To do");
-    // Grouped by project, the heading no longer names the state, so each row does.
+    // Grouped by project, the row's icon carries the state; no word is repeated per row.
     const user = userEvent.setup();
     await user.click(screen.getByTestId("global-tasks-display"));
     await user.click(await screen.findByRole("menuitemradio", { name: "Project" }));
-    expect(screen.getByTestId("task-row-state-t-open")).toHaveTextContent("In progress");
+    expect(screen.queryByTestId("task-row-state-t-open")).toBeNull();
+    expect(
+      within(screen.getByTestId("global-task-t-open")).getByLabelText("In progress"),
+    ).toBeTruthy();
     const working = screen.getByTestId("global-task-t-working");
-    expect(within(working).getByTestId("task-row-state-t-working")).toHaveTextContent(
-      "In progress",
-    );
+    expect(within(working).queryByTestId("task-row-state-t-working")).toBeNull();
+    expect(working).not.toHaveTextContent("In progress");
     expect(working).not.toHaveTextContent("Working");
     const paused = screen.getByTestId("global-task-t-paused");
     expect(paused).toHaveTextContent("Paused · budget");
     expect(within(paused).queryByTestId("task-row-state-t-paused")).toBeNull();
+  });
+
+  it("groups by project or agent without repeating the state, agent tasks last", async () => {
+    renderPage();
+    const user = userEvent.setup();
+    await screen.findByTestId("global-task-t-omni");
+    await user.click(screen.getByTestId("global-tasks-display"));
+    await user.click(await screen.findByRole("menuitemradio", { name: "Project" }));
+    const list = screen.getByTestId("global-tasks-list");
+    const headings = within(list)
+      .getAllByRole("heading")
+      .map((heading) => heading.textContent?.replace(/\d+$/, ""));
+    expect(headings).toEqual(["Needs you", "Launch", "No project (agent tasks)"]);
+    expect(within(list).queryByText("In progress")).toBeNull();
+    expect(
+      within(screen.getByTestId("global-tasks-group-__no_project__")).getByText(
+        "Answer the release question",
+      ),
+    ).toBeTruthy();
+
+    await user.click(screen.getByTestId("global-tasks-display"));
+    await user.click(await screen.findByRole("menuitemradio", { name: "Agent" }));
+    expect(
+      within(list)
+        .getAllByRole("heading")
+        .map((heading) => heading.textContent?.replace(/\d+$/, "")),
+    ).toContain("Omni");
+    expect(within(list).queryByText("In progress")).toBeNull();
+  });
+
+  it("offers Group by Project only when a task has a project", async () => {
+    renderPage({
+      list: {
+        ...listing,
+        data: [
+          task({
+            id: "t-omni",
+            project_id: "p-omni",
+            project_name: "Omni",
+            title: "Answer the release question",
+            agent: "Omni",
+            agent_id: "p-omni",
+            agent_builtin: "omni",
+          }),
+        ],
+      },
+    });
+    await screen.findByTestId("global-task-t-omni");
+    const user = userEvent.setup();
+    await user.click(screen.getByTestId("global-tasks-display"));
+    expect(await screen.findByRole("menuitemradio", { name: "State" })).toBeTruthy();
+    expect(screen.getByRole("menuitemradio", { name: "Agent" })).toBeTruthy();
+    expect(screen.queryByRole("menuitemradio", { name: "Project" })).toBeNull();
   });
 
   it("shows a handed-off task's agent and start, and why a stalled one is Stuck", async () => {
@@ -279,11 +334,12 @@ describe("GlobalTasksPage", () => {
     expect(screen.queryByRole("heading", { name: /^In progress/ })).toBeNull();
     expect(within(waiting).getByLabelText("Not started")).toBeTruthy();
     expect(within(waiting).queryByLabelText("In progress")).toBeNull();
-    // Grouped by project, the row names its state itself.
+    // Grouped by project, its hollow icon still says so, without a word on the row.
     const user = userEvent.setup();
     await user.click(screen.getByTestId("global-tasks-display"));
     await user.click(await screen.findByRole("menuitemradio", { name: "Project" }));
-    expect(screen.getByTestId("task-row-state-t-waiting")).toHaveTextContent("Not started");
+    expect(within(waiting).getByLabelText("Not started")).toBeTruthy();
+    expect(screen.queryByTestId("task-row-state-t-waiting")).toBeNull();
   });
 
   it("gives every row one phone block: title on two lines, then its agent and date", async () => {

@@ -315,6 +315,17 @@ describe("ChatHeader — workspace pane alignment", () => {
   });
 });
 
+describe("ChatHeader — phone page bar", () => {
+  it("marks a page's header so phones can make it a solid bar, and leaves sessions alone", () => {
+    const page = renderHeader({ sidebarOpen: false });
+    expect(page.container.querySelector("header")).toHaveAttribute("data-page-header");
+    page.unmount();
+
+    const session = renderHeader({ sidebarOpen: false, conversationId: "conv-1" });
+    expect(session.container.querySelector("header")).not.toHaveAttribute("data-page-header");
+  });
+});
+
 describe("ChatHeader — workspace pane shortcut", () => {
   it.each([
     { rightPanelOpen: false, label: "Expand right panel" },
