@@ -170,10 +170,11 @@ def test_the_owner_shares_an_agent_from_the_header_and_it_is_shared_with_me_as_e
             )
             form.get_by_role("combobox", name="User ID").fill(BOB)
             form.get_by_role("combobox", name="Level for the new share").click()
-            expect(alice.get_by_role("option", name="Editor")).to_have_attribute(
-                "aria-selected", "true"
-            )
-            alice.keyboard.press("Escape")
+            editor = alice.get_by_role("option", name="Editor")
+            expect(editor).to_have_attribute("aria-selected", "true")
+            # Choosing it closes the menu; Escape could close the whole form instead.
+            editor.click()
+            expect(editor).to_be_hidden()
             form.get_by_role("button", name="Share", exact=True).click()
             expect(form.get_by_role("list", name="People with access")).to_contain_text(
                 BOB, timeout=30_000

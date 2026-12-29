@@ -558,6 +558,8 @@ export function AgentShareForm({ agent, onClose }: { agent: OmniAgent; onClose: 
   const notStarted =
     (board.isSuccess && board.data.enabled !== true) ||
     (board.error instanceof ApiError && board.error.status === 404);
+  // Until the board is read, the form would flash and its shares read would fail.
+  if (board.isPending) return null;
   return (
     <FactoryShareDialog
       projectId={agent.project_id}
