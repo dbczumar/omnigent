@@ -452,6 +452,12 @@ describe("GlobalTasksPage", () => {
     for (const flag of ["hand-off", "stuck", "overdue"]) {
       expect(flags).toContainElement(screen.getByTestId(`task-row-${flag}-t-stalled`));
     }
+    // A long reason wraps within that line instead of running off the row.
+    expect(flags).toHaveClass("@2xl:min-w-0");
+    expect(screen.getByTestId("task-row-stuck-t-stalled")).toHaveClass(
+      "@2xl:shrink",
+      "@2xl:break-words",
+    );
     // A narrow list ignores the wrapper, so a phone row lays its flags out as before.
     expect(flags).toHaveClass("contents");
     // A short flag alone stays beside the title.

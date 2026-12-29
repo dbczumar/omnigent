@@ -403,7 +403,7 @@ export function TaskRow({
         className={cn(
           "contents",
           flagsBelow &&
-            "@2xl:order-last @2xl:flex @2xl:basis-full @2xl:flex-wrap @2xl:gap-2 @2xl:pl-7",
+            "@2xl:order-last @2xl:flex @2xl:min-w-0 @2xl:basis-full @2xl:flex-wrap @2xl:gap-2 @2xl:pl-7",
         )}
         data-testid={`task-row-flags-${task.id}`}
       >
@@ -428,7 +428,11 @@ export function TaskRow({
         )}
         {task.stuck && (
           <span
-            className={cn(FLAG_CLASS, "whitespace-normal", RED_FLAG_CLASS)}
+            className={cn(
+              FLAG_CLASS,
+              "whitespace-normal @2xl:min-w-0 @2xl:shrink @2xl:break-words",
+              RED_FLAG_CLASS,
+            )}
             title={task.stuck_reason ?? undefined}
             data-testid={`task-row-stuck-${task.id}`}
           >
