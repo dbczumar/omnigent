@@ -1,10 +1,10 @@
-"""E2E: a created agent's Tasks panel shows its filters and its month's Activity together.
+"""E2E: a created agent's Tasks panel shows its owner the task filters.
 
 Real multi-user server and SPA. The owner makes an agent, opens it (which turns its
 board on) and shares it with a teammate as Editor; each of them asks it for a task.
-The owner's panel offers Mine / From my projects / All, lists both tasks under All with
-who asked, and shows Activity with "No results yet" and this month's spend. The
-teammate gets no All filter and no Activity, and the server refuses them All.
+The owner's panel offers Mine / From my projects / All and lists both tasks under All
+with who asked. The teammate gets no All filter, and the server refuses them All.
+Neither panel has an Activity block; the agent's details live in the chat header.
 """
 
 from __future__ import annotations
@@ -51,7 +51,7 @@ def _call(method: str, url: str, headers: dict[str, str], **kwargs: object) -> h
 
 
 @pytest.mark.timeout(300)
-def test_owner_sees_filters_and_activity_and_an_editor_sees_neither_all_nor_activity(
+def test_owner_sees_filters_and_an_editor_sees_no_all_filter(
     browser: Browser, multi_user_server: MultiUserServer
 ) -> None:
     server = multi_user_server
@@ -95,10 +95,6 @@ def test_owner_sees_filters_and_activity_and_an_editor_sees_neither_all_nor_acti
         expect(panel).to_be_visible(timeout=60_000)
         for option in ("mine", "projects", "all"):
             expect(panel.get_by_test_id(f"agent-task-filter-{option}")).to_be_visible()
-        activity = panel.get_by_test_id("agent-activity")
-        expect(activity).to_be_visible()
-        expect(activity.get_by_test_id("agent-activity-summary")).to_have_text("No results yet")
-        expect(activity.get_by_test_id("agent-spend")).to_have_text("$0")
 
         panel.get_by_test_id("agent-task-filter-all").click()
         rows = panel.get_by_test_id(re.compile(r"^global-task-"))

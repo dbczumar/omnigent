@@ -88,9 +88,11 @@ def test_share_from_row_menu_gives_editor_access_and_moves_nothing(
 
         # Shares live on the agent's board, which its first chat turns on.
         open_share()
-        expect(dialog.get_by_test_id("agent-share-not-started")).to_be_visible()
-        expect(dialog.get_by_test_id("agent-share-submit")).to_be_disabled()
-        dialog.get_by_role("button", name="Done").click()
+        expect(dialog.get_by_role("status")).to_have_text(
+            f"Open a chat with {name} first. You can share it once it has started."
+        )
+        expect(dialog.get_by_role("button", name="Share", exact=True)).to_have_count(0)
+        dialog.get_by_role("button", name="Close").click()
         expect(dialog).to_be_hidden()
         with page.expect_response(
             lambda resp: (
@@ -101,19 +103,24 @@ def test_share_from_row_menu_gives_editor_access_and_moves_nothing(
             row.click()
         assert opened.value.ok
 
+        # Once started, the agent shares through its project's share form.
         open_share()
-        expect(dialog.get_by_test_id("agent-share-not-started")).to_have_count(0)
-        expect(dialog.get_by_test_id("agent-share-with-team")).to_be_disabled()
-        expect(dialog).to_contain_text("Teams aren't set up yet")
-        expect(dialog.get_by_test_id("agent-share-acts-as-you")).to_contain_text(
+        expect(dialog.get_by_text("Open a chat with")).to_have_count(0)
+        expect(dialog.get_by_test_id("factory-share-warning")).to_have_text(
             "They'll be able to act as you."
         )
-        dialog.get_by_label("Person").fill(_TEAMMATE_EMAIL)
-        dialog.get_by_test_id("agent-share-submit").click()
-        expect(dialog.get_by_test_id("agent-share-done")).to_have_text(
-            f"Shared with {_TEAMMATE_EMAIL} as Editor."
+        dialog.get_by_role("combobox", name="User ID").fill(_TEAMMATE_EMAIL)
+        dialog.get_by_role("combobox", name="Level for the new share").click()
+        editor = page.get_by_role("option", name="Editor")
+        expect(editor).to_have_attribute("aria-selected", "true")
+        # Choosing it closes the menu; Escape could close the whole form instead.
+        editor.click()
+        expect(editor).to_be_hidden()
+        dialog.get_by_role("button", name="Share", exact=True).click()
+        expect(dialog.get_by_role("list", name="People with access")).to_contain_text(
+            _TEAMMATE_EMAIL, timeout=30_000
         )
-        dialog.get_by_role("button", name="Done").click()
+        dialog.get_by_role("button", name="Close").click()
         expect(dialog).to_be_hidden()
 
         # It stays in the owner's own list.
