@@ -390,6 +390,11 @@ const TOOL_SEARCH_LINE =
   "Before you conclude that a service has no tools here, search for them with tool search " +
   "if your harness has it. If its MCP server is still connecting, wait and check again, for " +
   "up to two minutes in all; only then say the service is unreachable.\n";
+// Briefs from a short-lived earlier build waited about 30 seconds instead.
+const TOOL_SEARCH_LINE_FIRST = TOOL_SEARCH_LINE.replace(
+  "up to two minutes in all",
+  "about 30 seconds in all",
+);
 const TRIGGER_SCOPE =
   "If this check finds more than one separate item, don't handle them here: list each on its own line,\n" +
   "  MATCH: <the item's id or link and a short summary>\n" +
@@ -432,7 +437,7 @@ function escapeRegExp(text: string): string {
 // The whole brief must end the message; a lookalike block with any other line stays visible.
 const AGENT_RUN_BRIEF_RE = new RegExp(
   `${escapeRegExp(BRIEF_OPEN)}[^\\n]+${escapeRegExp(BRIEF_INTRO_TAIL)}` +
-    `(?:${escapeRegExp(READ_ONLY_LINE)})?(?:${escapeRegExp(TOOL_SEARCH_LINE)})?` +
+    `(?:${escapeRegExp(READ_ONLY_LINE)})?(?:${escapeRegExp(TOOL_SEARCH_LINE)}|${escapeRegExp(TOOL_SEARCH_LINE_FIRST)})?` +
     `(?:${escapeRegExp(TRIGGER_SCOPE)}|${escapeRegExp(MATCH_SCOPE_HEAD)}[^\\n]+${escapeRegExp(MATCH_SCOPE_TAIL)}|)` +
     `(?:${[BRIEF_CLOSE, BRIEF_CLOSE_BEFORE_SAME_TITLE, BRIEF_CLOSE_BEFORE_THREAD].map(escapeRegExp).join("|")})$`,
 );

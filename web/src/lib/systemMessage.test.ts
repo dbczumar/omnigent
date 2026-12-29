@@ -504,6 +504,15 @@ describe("stripAgentRunBrief", () => {
     expect(stripAgentRunBrief(`Watch PagerDuty.\n\n${older}`)).toBe("Watch PagerDuty.");
   });
 
+  it("hides a brief stored with the first wording of the tool-search line", () => {
+    const first = agentRunBrief("Triage incidents").replace(
+      "up to two minutes in all",
+      "about 30 seconds in all",
+    );
+    expect(first).toContain("about 30 seconds in all");
+    expect(stripAgentRunBrief(`Check the queue.\n\n${first}`)).toBe("Check the queue.");
+  });
+
   it("hides a brief stored before same-titled tasks were added to the open one", () => {
     const older = agentRunBrief("Triage incidents").replace(/ Without a THREAD line[^\n]*/, "");
     expect(older).not.toContain("Without a THREAD line");
