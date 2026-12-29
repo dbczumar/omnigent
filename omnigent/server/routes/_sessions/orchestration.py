@@ -4767,6 +4767,7 @@ async def _persist_external_conversation_item(
     enabled: bool = True,
     on_direct_input: Callable[[], Awaitable[None]] | None = None,
     on_input_receipt: Callable[[str], Awaitable[None]] | None = None,
+    on_turn_input: Callable[[str], Awaitable[None]] | None = None,
     saved_echo_waits: bool = False,
 ) -> str:
     """
@@ -4794,6 +4795,7 @@ async def _persist_external_conversation_item(
             enabled=enabled,
             on_direct_input=on_direct_input,
             on_input_receipt=on_input_receipt,
+            on_turn_input=on_turn_input,
             saved_echo_waits=saved_echo_waits,
         )
     )
@@ -4834,6 +4836,7 @@ async def _persist_external_conversation_item_serialized(
     enabled: bool = True,
     on_direct_input: Callable[[], Awaitable[None]] | None = None,
     on_input_receipt: Callable[[str], Awaitable[None]] | None = None,
+    on_turn_input: Callable[[str], Awaitable[None]] | None = None,
     saved_echo_waits: bool = False,
 ) -> str:
     """
@@ -4852,6 +4855,7 @@ async def _persist_external_conversation_item_serialized(
             enabled=enabled,
             on_direct_input=on_direct_input,
             on_input_receipt=on_input_receipt,
+            on_turn_input=on_turn_input,
             saved_echo_waits=saved_echo_waits,
         )
 
@@ -4866,6 +4870,7 @@ async def _persist_external_conversation_item_unlocked(
     enabled: bool = True,
     on_direct_input: Callable[[], Awaitable[None]] | None = None,
     on_input_receipt: Callable[[str], Awaitable[None]] | None = None,
+    on_turn_input: Callable[[str], Awaitable[None]] | None = None,
     saved_echo_waits: bool = False,
 ) -> str:
     """
@@ -4880,6 +4885,8 @@ async def _persist_external_conversation_item_unlocked(
     :param conv: Conversation row for title seeding.
     :param body: External item event body.
     :param conversation_store: Store used to append the item.
+    :param on_turn_input: Called with the response id of a newly persisted user
+        message, the input that starts a native turn.
     :param on_direct_input: Called once a newly persisted input landed that no
         queued message accounts for: a person typing in the native terminal, not
         a web or automation message's echo or a replayed item. Its failure is
@@ -5113,6 +5120,20 @@ async def _persist_external_conversation_item_unlocked(
     )
     _release_drained_inputs(session_id, [*skipped_pending, *uncertain_pending, drained])
     _restore_drained_inputs(session_id, held_older, None)
+    if (
+        on_turn_input is not None
+        and drains_pending_inputs
+        and persisted.type == "message"
+        and persisted.response_id
+    ):
+        try:
+            await on_turn_input(persisted.response_id)
+        except Exception:  # noqa: BLE001 — a follow-up must not fail the mirror
+            _logger.warning(
+                "Native turn input follow-up failed",
+                exc_info=True,
+                extra={"session_id": session_id},
+            )
     # Typed in the terminal: no queued message, not even by position, matched it.
     if (
         on_direct_input is not None
