@@ -23,6 +23,7 @@ import asyncio
 import contextvars
 import hashlib
 import logging
+import uuid
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
@@ -210,9 +211,17 @@ def _priority_note(priority: int, *, end: str = "\n") -> str:
     return f"Priority: {title}. {priority_pace(priority)}{end}" if title is not None else ""
 
 
-def kickoff_text(number: int, title: str, priority: int = PRIORITY_NONE) -> str:
-    """The first turn a ticket's worker gets, with how its priority paces the work."""
-    return (
+def ticket_branch_name(number: int) -> str:
+    """A new branch for one worker of T-*number*, unique so a later worker gets its own."""
+    return f"omni/t-{number}-{uuid.uuid4().hex[:8]}"
+
+
+def kickoff_text(
+    number: int, title: str, branch: str | None = None, *, priority: int = PRIORITY_NONE
+) -> str:
+    """The first turn a ticket's worker gets, with how its priority paces the work and its
+    own *branch* when it has one."""
+    text = (
         f"You're this role's worker for T-{number}: {title}\n"
         f"{_priority_note(priority)}"
         f"Work only T-{number}, end to end. Read it with ticket_get, move it to the stage "
@@ -220,6 +229,12 @@ def kickoff_text(number: int, title: str, priority: int = PRIORITY_NONE) -> str:
         "session. It ends when the ticket reaches an end stage, so save anything later "
         "tickets need in memory."
     )
+    if branch:
+        text += (
+            f"\nYou're in your own git worktree on branch `{branch}`, made for T-{number}. "
+            "Commit and push only there."
+        )
+    return text
 
 
 def review_kickoff_text(number: int, title: str, priority: int = PRIORITY_NONE) -> str:
@@ -444,16 +459,25 @@ class TicketWorkers:
                 ticket.id,
                 f"{'Review of ' if review else ''}T-{ticket.number}: {ticket.title}",
                 review=review,
+                # A reviewer reads the worker's branch; only a worker writes, on its own.
+                branch_name=None if review else ticket_branch_name(ticket.number),
             ),
         )
         session_id = started["session_id"]
         # Before the link, which is what lets the ticket's activity, such as the review
         # turn, find the session: the kickoff comes first. Also when this start joined
         # one a timed-out attempt left unlinked: the stable id keeps it to one kickoff.
-        kickoff = review_kickoff_text if review else kickoff_text
-        await self._deliver(
-            project, session_id, kickoff(ticket.number, ticket.title, ticket.priority), "start"
-        )
+        if review:
+            kickoff = review_kickoff_text(ticket.number, ticket.title, ticket.priority)
+        else:
+            started_session = (
+                await asyncio.to_thread(self._factory._sessions.get_conversation, session_id)
+                if self._factory._sessions is not None
+                else None
+            )
+            branch = started_session.git_branch if started_session is not None else None
+            kickoff = kickoff_text(ticket.number, ticket.title, branch, priority=ticket.priority)
+        await self._deliver(project, session_id, kickoff, "start")
         await asyncio.to_thread(
             self._factory.tickets.link_session,
             project.id,

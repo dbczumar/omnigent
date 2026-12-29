@@ -603,6 +603,29 @@ ROUTER_GUIDANCE = "\n\n".join(
 )
 
 
+#: A worker's part on an Omni Agent's board, where every ticket gets its own worker.
+WORKER_CONFLICTS_SECTION = """\
+## Your own branch, and conflicts
+A ticket's worker starts in its own git worktree, on a branch made for that ticket, and
+its first message names the branch. If yours did, commit and push only on that branch
+there, and never work in another session's checkout or branch. If no branch was named,
+you're in a shared folder: don't commit, rebase or switch branches in it; make your own
+branch in a worktree of your own first. Other workers change the same repository at the
+same time. When your pull request conflicts with a change that landed first, resolve it
+yourself, as an engineer would: rebase onto the current base branch, fix each conflict
+so both changes keep working, re-run your tests, then push your branch again. Don't wait
+for the coordinator to sort it out or ask another worker to hold back."""
+
+#: The coordinator's part on an Omni Agent's board.
+COORDINATOR_CONFLICTS_SECTION = """\
+## Overlapping changes
+Each worker has its own worktree and branch and resolves conflicts with other changes
+itself. Don't plan around which tickets touch which files: don't hold back, order or
+split tickets to keep workers off the same files, and don't add "waiting on" links
+between tickets because they touch the same files. Link tickets as waiting on each other
+only when one really needs the other's result."""
+
+
 def helper_limit_section(limit: int) -> str:
     """A role's helper limit, how to re-read it, and that it is guidance, not enforcement."""
     return (
@@ -758,8 +781,12 @@ def for_session(
     spaces_on: bool = False,
     shared: bool | None = None,
     connections_on: bool = False,
+    agent_board: bool = False,
 ) -> str:
     """The guidance for a session working as *identity*, or as no role.
+
+    On an Omni Agent's board (*agent_board*), each ticket's worker works on its own
+    branch and resolves conflicts itself, and the Lead and router don't plan around them.
 
     Only a role session gets the helper limit. A session with no role, such as a helper
     session or a person's own chat, gets the project's review guidance too.
@@ -785,6 +812,11 @@ def for_session(
         text = _kind_policy_applied(ROUTER_GUIDANCE, settings)
     else:
         text = _kind_policy_applied(TICKET_WORK_INSTRUCTIONS, settings)
+    if agent_board:
+        if identity.is_lead or identity.id == router_id:
+            text = f"{text}\n\n{COORDINATOR_CONFLICTS_SECTION}"
+        if not identity.is_lead:
+            text = f"{text}\n\n{WORKER_CONFLICTS_SECTION}"
     if connections_on and identity.id == router_id:
         text = f"{text}\n\n{CONNECTION_DELIVERY_AUTHORITY}"
     return f"{text}\n\n{helper_limit_section(max_concurrent_helpers(settings or {}))}"

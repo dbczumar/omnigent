@@ -66,6 +66,7 @@ from omnigent.factory.stage_edits import StageEdit, set_stages
 from omnigent.factory.stages import STAGE_EDIT_TICKET_MAX, project_stages
 from omnigent.factory.ticket_routes import (
     COMPLETED_SINCE_MAX,
+    ChildPlacement,
     CommentCreate,
     SessionLink,
     TicketCreate,
@@ -212,6 +213,19 @@ class _SessionLink(SessionLink):
 
 class _SessionUnlink(_TicketRef):
     session_id: str = Id
+
+
+class _ChildPlace(ChildPlacement):
+    ticket_id: str = Id
+
+
+class _ChildRemove(_TicketRef):
+    child_ticket_id: str = Id
+    child_project_id: str | None = Field(
+        default=None,
+        max_length=_ID_MAX_CHARS,
+        description="The child's project; left out, this project.",
+    )
 
 
 class _SessionInterrupt(_Arguments):
@@ -1010,6 +1024,33 @@ TOOLS: tuple[_Tool, ...] = (
         "List one page of existing related tickets, in ID order." + _SCOPE,
         _TicketSessions,
         _in_thread(tickets.related_tickets, "ticket_id"),
+    ),
+    _Tool(
+        "ticket_children",
+        "Read a ticket's parent and its child tickets, on any project, in the parent's "
+        "order. Each link has project_id and ticket_id; its ticket is a summary with the "
+        "stage and is_complete, or null where you can't read that project. On another "
+        "project you see only state, once that project lists yours among its board "
+        "readers; read its text with project_board_read." + _SCOPE,
+        _TicketRef,
+        _in_thread(tickets.ticket_family, "ticket_id"),
+    ),
+    _Tool(
+        "ticket_child_place",
+        "Add a child ticket to a ticket's ordered children, or move an existing child. The "
+        "child can be on another project (pass child_project_id); placing one there takes "
+        "what filing there takes: your project's live Lead, listed among its board "
+        "readers. position counts from 0; left out, the child goes last. A ticket has at most "
+        "one parent. Returns the parent and children in order." + _SCOPE,
+        _ChildPlace,
+        _in_thread(tickets.place_child, "ticket_id", "child_ticket_id"),
+    ),
+    _Tool(
+        "ticket_child_remove",
+        "Take a child out of a ticket's children and clear its parent link (Editor). "
+        "Returns the parent and children in order." + _SCOPE,
+        _ChildRemove,
+        _in_thread(tickets.remove_child, "ticket_id", "child_ticket_id"),
     ),
     _Tool(
         "ticket_create",

@@ -172,7 +172,7 @@ def test_the_digest_leads_with_urgent_work_filed_after_low(board: _Board) -> Non
 
 def test_worker_startup_and_reopen_texts_carry_the_priority() -> None:
     """A worker starts with its ticket's level and pace; no priority adds nothing."""
-    urgent = kickoff_text(7, "Outage", 1)
+    urgent = kickoff_text(7, "Outage", priority=1)
     assert "Priority: Urgent. " + priority_pace(1) in urgent
     assert "never skip" in urgent
     assert "Priority" not in kickoff_text(7, "Outage")
