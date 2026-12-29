@@ -117,6 +117,9 @@ class RunnerSessionInitEnvelope(BaseModel):  # type: ignore[explicit-any]  # Pyd
     # The framework skills a registered feature offers this session, e.g. ["setup-project"]
     # for a Factory project's Lead; kept and cleared like ``session_instructions``.
     session_skills: list[str] | None = None
+    # An Omni Agent's own skills, ``[{"name": ..., "files": {path: text}}]``, for every session
+    # on its project; ``[]`` clears them and an init without the field keeps them.
+    agent_skills: list[dict[str, object]] | None = None
     # The session's provenance from the server's ancestry walk. Left out by older
     # servers and by the builder; the runner reads its absence as "unknown".
     execution_source: str | None = None

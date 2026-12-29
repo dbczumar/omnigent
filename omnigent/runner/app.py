@@ -110,6 +110,7 @@ from omnigent.runner.acp_subagent_sessions import (
     _mint_acp_subagent_child,
     _post_acp_subagent_tool_call,
 )
+from omnigent.runner.agent_skills import forget_agent_skills, remember_agent_skills
 from omnigent.runner.app_support import (
     SpecResolver,
     _client_safe_error_detail,
@@ -3678,6 +3679,7 @@ def create_runner_app(
             session_instructions=envelope.session_instructions,
         )
         remember_session_skills(session_id, envelope.session_skills)
+        remember_agent_skills(session_id, envelope.agent_skills)
         return _SessionInitContext(envelope=envelope)
 
     def _fresh_session_init_envelope(session_id: str) -> RunnerSessionInitEnvelope | None:
@@ -5016,6 +5018,7 @@ def create_runner_app(
                 session_instructions=envelope.session_instructions,
             )
             remember_session_skills(session_id, envelope.session_skills)
+            remember_agent_skills(session_id, envelope.agent_skills)
         return JSONResponse(
             status_code=response.status_code,
             content=json.loads(bytes(response.body)),
@@ -5303,6 +5306,7 @@ def create_runner_app(
 
         forget_spawn_family(session_id)
         forget_session_instructions(session_id)
+        forget_agent_skills(session_id)
         await host_restart_notices.forget(session_id)
 
         # Increment before clearing caches so in-flight fills see a changed
