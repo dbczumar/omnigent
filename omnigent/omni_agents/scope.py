@@ -13,12 +13,18 @@ they work for:
   only when it's linked to work that person asked for, so its report reaches only
   the requester.
 
-Milestones are the tickets related to a task (a task's child tickets are linked as
-related until tickets have parents). A ticket is in a person's scope when it is:
+Milestones are the tickets that relate to a task (a task's child tickets record it in
+their related tickets until tickets have parents). A ticket is in a person's scope when
+it is:
 
 - a task that person requested; or
-- related to one of their tasks; or
-- something they requested that isn't tied to anyone else's task.
+- a ticket whose related tickets include one of their tasks.
+
+Relations are stored one way and can't be read in reverse, so a ticket related only
+from the task's side is in no one's scope; and a non-task ticket needs that relation,
+since ``requested_by`` on a ticket a worker filed names the session's owner, not the
+person it's for. A person's chat therefore files new tickets as tasks or relates them
+to one of their tasks.
 
 Everything here reads the stores directly, off the event loop, and fails closed:
 a front lead whose owner can't be read sees nothing.
@@ -41,11 +47,9 @@ if TYPE_CHECKING:
 #: The label every recorded task carries, so task lists and scope checks can find them.
 TASK_LABEL_KEY = "omni-task"
 
-#: How many related tickets one scope check reads; links past it don't confer scope.
-RELATED_READ_MAX = 50
-
-#: How many linked tickets a worker's message check reads.
-LINKED_READ_MAX = 200
+#: How many of a worker's linked tickets one message check reads, a page at a time.
+LINKED_READ_MAX = 1000
+LINKED_READ_PAGE = 100
 
 #: What a refused read says. It reads like a missing ticket, so it reveals nothing.
 OUT_OF_SCOPE = "Ticket not found"
@@ -55,6 +59,11 @@ NOT_YOUR_THREAD = (
     "not another person's thread"
 )
 WORKER_NOT_REQUESTER = "A worker can only message the thread of someone whose task it's working on"
+UNRELATED_CREATE = (
+    "In a person's chat, record new work with omni_task_record, or relate the new "
+    "ticket to one of their tasks"
+)
+LINK_OTHER_SESSION = "A person's chat can only link its own sessions to tickets"
 SUMMARY_REFUSED = (
     "ticket_summary counts every requester's tickets, so it isn't available in a "
     "person's chat; use ticket_list instead"
@@ -113,6 +122,8 @@ def front_lead_scope(factory: FactoryRuntime, conversation: Conversation) -> Per
     Unscoped: sessions outside an agent's project, the agent's role sessions and their
     helpers, and every session on a server without permissions (one person uses it).
     """
+    if not factory.authenticated:
+        return None
     project_id = agent_project_id(factory, conversation)
     if project_id is None or _is_role(conversation):
         return None
@@ -120,8 +131,6 @@ def front_lead_scope(factory: FactoryRuntime, conversation: Conversation) -> Per
     if root is None:
         return PersonScope(project_id, None)
     if _is_role(root):
-        return None
-    if not factory.authenticated:
         return None
     try:
         person = factory.owner_of_session(root)
@@ -144,26 +153,44 @@ def is_task(ticket: Any) -> bool:
     )
 
 
-def _related(factory: FactoryRuntime, project_id: str, ticket: Any) -> list[Any]:
-    related = []
-    for related_id in list(_field(ticket, "related_ids") or [])[:RELATED_READ_MAX]:
-        found = factory.tickets.get_ticket(project_id, related_id)
-        if found is not None:
-            related.append(found)
-    return related
+def _related_ids(ticket: Any) -> list[str]:
+    return [value for value in _field(ticket, "related_ids") or [] if isinstance(value, str)]
 
 
-def ticket_in_scope(factory: FactoryRuntime, scope: PersonScope, ticket: Any) -> bool:
-    """Whether *scope*'s person may read *ticket* (see the module docstring)."""
+def _read_related(
+    factory: FactoryRuntime, project_id: str, tickets: Iterable[Any]
+) -> Mapping[str, Any]:
+    """The tickets *tickets* relate to, by id, in one read (tasks need none)."""
+    wanted = {
+        related_id
+        for ticket in tickets
+        if ticket is not None and not is_task(ticket)
+        for related_id in _related_ids(ticket)
+    }
+    return factory.tickets.get_tickets(project_id, sorted(wanted)) if wanted else {}
+
+
+def ticket_in_scope(
+    factory: FactoryRuntime,
+    scope: PersonScope,
+    ticket: Any,
+    related: Mapping[str, Any] | None = None,
+) -> bool:
+    """Whether *scope*'s person may read *ticket* (see the module docstring).
+
+    :param related: *ticket*'s related tickets by id, when the caller already read them.
+    """
     if scope.person is None or ticket is None:
         return False
-    mine = _field(ticket, "requested_by") == scope.person
     if is_task(ticket):
-        return mine
-    tasks = [found for found in _related(factory, scope.project_id, ticket) if is_task(found)]
-    if any(_field(task, "requested_by") == scope.person for task in tasks):
-        return True
-    return mine and not tasks
+        return _field(ticket, "requested_by") == scope.person
+    if related is None:
+        related = _read_related(factory, scope.project_id, [ticket])
+    return any(
+        is_task(task) and _field(task, "requested_by") == scope.person
+        for related_id in _related_ids(ticket)
+        if (task := related.get(related_id)) is not None
+    )
 
 
 def ticket_id_in_scope(factory: FactoryRuntime, scope: PersonScope, ticket_id: str) -> bool:
@@ -184,15 +211,41 @@ def _named_ticket_ids(arguments: Mapping[str, Any]) -> list[str]:
     return ids
 
 
-def _file_ticket_id(factory: FactoryRuntime, project_id: str, file_id: str) -> str | None:
+def _labels_task(arguments: Mapping[str, Any]) -> bool:
+    labels = arguments.get("labels")
+    return isinstance(labels, list) and any(
+        isinstance(label, Mapping) and label.get("key") == TASK_LABEL_KEY for label in labels
+    )
+
+
+def _own_session(factory: FactoryRuntime, scope: PersonScope, session_id: str) -> bool:
+    """Whether *session_id* is one of *scope*'s person's chats or their helpers."""
+    found = factory.session_conversation(session_id)
+    if found is None:
+        return False
+    theirs = front_lead_scope(factory, found)
+    return theirs is not None and theirs == scope
+
+
+def file_in_scope(factory: FactoryRuntime, scope: PersonScope, file_id: str) -> bool:
+    """Whether *scope*'s person may use *file_id*: it's on an in-scope ticket, or, when
+    on no ticket, it was saved from their own chat."""
     from omnigent.factory import files
 
     try:
-        stored = files._scoped_file(factory, project_id, file_id)
+        stored = files._scoped_file(factory, scope.project_id, file_id)
     except OmnigentError:
-        return None
-    ticket_id = files.file_view(project_id, stored).get("ticket_id")
-    return ticket_id if isinstance(ticket_id, str) and ticket_id else None
+        return False
+    view = files.file_view(scope.project_id, stored)
+    ticket_id = view.get("ticket_id")
+    if isinstance(ticket_id, str) and ticket_id:
+        return ticket_id_in_scope(factory, scope, ticket_id)
+    session_id = view.get("session_id")
+    return (
+        isinstance(session_id, str)
+        and bool(session_id)
+        and _own_session(factory, scope, session_id)
+    )
 
 
 def refusal(
@@ -200,8 +253,9 @@ def refusal(
 ) -> str | None:
     """Why a front lead in *scope* can't call *tool* with *arguments*, or ``None``.
 
-    Checks every ticket the call names (as subject, source or related ticket) and the
-    ticket a named file is attached to. Listings are filtered afterwards instead
+    Checks every ticket the call names (as subject, source or related ticket), every
+    file it names (read, updated or replaced) and every session it links. A new ticket
+    must be a task or relate to one. Listings are filtered afterwards instead
     (:func:`filter_result`). A cross-project board read needs the person on that project.
     """
     if scope.person is None:
@@ -219,11 +273,24 @@ def refusal(
     for ticket_id in _named_ticket_ids(arguments):
         if not ticket_id_in_scope(factory, scope, ticket_id):
             return OUT_OF_SCOPE
-    file_id = arguments.get("file_id")
-    if isinstance(file_id, str) and file_id:
-        ticket_id = _file_ticket_id(factory, scope.project_id, file_id)
-        if ticket_id is None or not ticket_id_in_scope(factory, scope, ticket_id):
+    if (
+        tool == "ticket_create"
+        and not _labels_task(arguments)
+        and not arguments.get("related_ids")
+    ):
+        return UNRELATED_CREATE
+    for key in ("file_id", "replace_id"):
+        file_id = arguments.get(key)
+        if isinstance(file_id, str) and file_id and not file_in_scope(factory, scope, file_id):
             return OUT_OF_SCOPE_FILE
+    session_id = arguments.get("session_id")
+    if (
+        tool in {"ticket_link_session", "ticket_unlink_session"}
+        and isinstance(session_id, str)
+        and session_id
+        and not _own_session(factory, scope, session_id)
+    ):
+        return LINK_OTHER_SESSION
     return None
 
 
@@ -242,7 +309,8 @@ def filter_result(factory: FactoryRuntime, scope: PersonScope, tool: str, payloa
     data = payload.get("data")
     if not isinstance(data, list):
         return payload
-    kept = [item for item in data if ticket_in_scope(factory, scope, item)]
+    related = _read_related(factory, scope.project_id, data)
+    kept = [item for item in data if ticket_in_scope(factory, scope, item, related)]
     return {**payload, "data": kept}
 
 
@@ -286,9 +354,18 @@ def message_refusal(
     candidates = {source.id}
     if source_root is not None:
         candidates.add(source_root.id)
-    for ticket_id in factory.tickets.tickets_linked_to_sessions(
-        source_agent, sorted(candidates), limit=LINKED_READ_MAX
-    ):
-        if ticket_id_in_scope(factory, target_scope, ticket_id):
+    after: str | None = None
+    for _page in range(LINKED_READ_MAX // LINKED_READ_PAGE):
+        linked = factory.tickets.tickets_linked_to_sessions(
+            source_agent, sorted(candidates), after=after, limit=LINKED_READ_PAGE
+        )
+        tickets = factory.tickets.get_tickets(source_agent, linked) if linked else {}
+        related = _read_related(factory, source_agent, tickets.values())
+        if any(
+            ticket_in_scope(factory, target_scope, ticket, related) for ticket in tickets.values()
+        ):
             return None
+        if len(linked) < LINKED_READ_PAGE:
+            break
+        after = linked[-1]
     return WORKER_NOT_REQUESTER

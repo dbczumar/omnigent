@@ -13,11 +13,14 @@ from typing import Any
 import pytest
 
 from omnigent.factory.share_provider import SqlProjectShareProvider
-from omnigent.factory.ticket_store import SqlAlchemyProjectTicketStore
+from omnigent.factory.ticket_store import EventActor, SqlAlchemyProjectTicketStore
 from omnigent.omni_agents.scope import (
+    LINK_OTHER_SESSION,
     NOT_YOUR_THREAD,
     OUT_OF_SCOPE,
+    OUT_OF_SCOPE_FILE,
     SUMMARY_REFUSED,
+    UNRELATED_CREATE,
     WORKER_NOT_REQUESTER,
 )
 from omnigent.runner.identity import (
@@ -177,6 +180,56 @@ async def test_a_persons_chat_reads_only_their_tasks_and_milestones(
         failed, page = await _call(client, worker, "ticket_list")
         assert not failed, page
         assert {item["id"] for item in page["data"]} >= {alice_task, bob_task}
+
+        # A ticket related only from a task's side is in no one's scope, even the chat
+        # of the worker's owner: its requester is the session owner, not the person.
+        failed, loose = await _call(client, worker, "ticket_create", title="Badge vendor")
+        assert not failed, loose
+        failed, _ = await _call(
+            client, worker, "ticket_update", ticket_id=bob_task, related_ids=[loose["id"]]
+        )
+        assert not failed
+        for thread in (alice, bob):
+            failed, text = await _call(
+                client, thread, "ticket_get", parse_json=False, ticket_id=loose["id"]
+            )
+            assert failed and text == OUT_OF_SCOPE
+        assert loose["id"] not in await _ids(client, alice, "ticket_list")
+        # So a person's chat files new work as a task, or relates it to one.
+        failed, text = await _call(client, bob, "ticket_create", parse_json=False, title="Loose")
+        assert failed and text == UNRELATED_CREATE
+
+        # Files follow their ticket; a file on no ticket belongs to the chat that saved it.
+        failed, report = await _call(
+            client, worker, "artifact_save", filename="r.md", content="x", ticket_id=alice_task
+        )
+        assert not failed, report
+        for tool, arguments in [
+            ("file_view", {"file_id": report["id"]}),
+            ("artifact_save", {"filename": "r.md", "content": "y", "replace_id": report["id"]}),
+        ]:
+            failed, text = await _call(client, bob, tool, parse_json=False, **arguments)
+            assert failed and text == OUT_OF_SCOPE_FILE, (tool, text)
+        failed, notes = await _call(client, bob, "artifact_save", filename="n.md", content="z")
+        assert not failed, notes
+        failed, _ = await _call(client, bob, "file_view", parse_json=False, file_id=notes["id"])
+        assert not failed
+        failed, text = await _call(
+            client, alice, "file_view", parse_json=False, file_id=notes["id"]
+        )
+        assert failed and text == OUT_OF_SCOPE_FILE
+
+        # A chat can't link the agent's team, or anyone else's session, to its tickets.
+        for other in (worker, alice):
+            failed, text = await _call(
+                client,
+                bob,
+                "ticket_link_session",
+                parse_json=False,
+                ticket_id=bob_task,
+                session_id=other[ORCHESTRATION_SOURCE_HEADER],
+            )
+            assert failed and text == LINK_OTHER_SESSION
     finally:
         for stop in unregister:
             stop()
@@ -191,8 +244,8 @@ async def _message(client: Any, source: dict[str, str], target: dict[str, str]) 
 
 
 def _authorized(response: Any) -> bool:
-    # Tests bind no runner, so an authorized message stops at delivery (503), not 403.
-    return response.status_code != 403
+    # Tests bind no runner, so an authorized message gets as far as delivery and stops there.
+    return response.status_code == 503 and "runner_unavailable" in response.text
 
 
 def _refused_with(response: Any, text: str) -> bool:
@@ -234,3 +287,26 @@ async def test_threads_are_messaged_only_by_their_person_and_their_workers(
     finally:
         for stop in unregister:
             stop()
+
+
+async def test_linked_tickets_page_in_id_order_and_read_in_bulk(db_uri: str) -> None:
+    project_id = _agent_project(db_uri)
+    tickets = SqlAlchemyProjectTicketStore(db_uri)
+    session = _session(db_uri, project_id, ALICE, role=True)[ORCHESTRATION_SOURCE_HEADER]
+    created = [
+        tickets.create_ticket(
+            project_id, title=f"T{n}", description="", stage_id="open", actor=EventActor()
+        ).id
+        for n in range(3)
+    ]
+    for ticket_id in created:
+        tickets.link_session(project_id, ticket_id, session)
+
+    pages: list[str] = []
+    after: str | None = None
+    while page := tickets.tickets_linked_to_sessions(project_id, [session], after=after, limit=2):
+        pages.extend(page)
+        after = page[-1]
+    assert pages == sorted(created)
+    found = tickets.get_tickets(project_id, [*created, uuid.uuid4().hex])
+    assert sorted(found) == sorted(created)
