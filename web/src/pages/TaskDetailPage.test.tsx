@@ -1640,6 +1640,14 @@ describe("run history", () => {
     );
   });
 
+  it("shows a run's time in the automation's timezone, as its session's title does", () => {
+    // 5:45 ahead of UTC, which few viewers share.
+    setTask(task({ timezone: "Asia/Kathmandu" }));
+    setRuns([run({ firedAt: Date.parse("2020-12-29T12:30:00Z") / 1000 })]);
+    renderPage();
+    expect(screen.getByTestId("task-detail-run")).toHaveTextContent("Dec 29, 2020, 6:15 PM");
+  });
+
   it("labels a run that hasn't started yet as Queued", () => {
     setTask(task());
     setRuns([run({ status: "scheduled", firedAt: null, finishedAt: null, conversationId: null })]);

@@ -268,8 +268,9 @@ def _post_outcome(factory: FactoryRuntime, project: Project, event: TicketEvent)
         outcome_item_id(ticket.id, key),
         outcome=outcome,
     )
-    if part_of is None and outcome != "stuck":
-        _post_to_asker(factory, project, ticket, chat_id, outcome, reason)
+    if part_of is None:
+        # Once per task it answers: a reopened one that closes again adds no second line.
+        _post_to_asker(factory, project, ticket, chat_id, outcome, reason, f"asked:{ticket.id}")
 
 
 def _post_to_asker(
@@ -279,6 +280,7 @@ def _post_to_asker(
     thread_id: str,
     outcome: Outcome,
     reason: str,
+    key: str,
 ) -> None:
     """Also tell the chat that handed this task over, under its own task's number, once.
 
@@ -305,8 +307,7 @@ def _post_to_asker(
         asker.id,
         handed,
         outcome_line(f"T-{handed.number}", outcome, reason),
-        # Once per task it answers: a reopened one that closes again adds no second line.
-        outcome_item_id(handed.id, f"asked:{ticket.id}"),
+        outcome_item_id(handed.id, key),
         outcome=outcome,
     )
 
@@ -329,7 +330,12 @@ def _handed_over(
     reference = f"T-{ticket.number}"
     for handed in candidates:
         named = hand_off_acknowledgement(
-            factory.conversation_store, asker.id, thread_id, handed.created_at, handed.number
+            factory.conversation_store,
+            asker.id,
+            thread_id,
+            handed.id,
+            handed.created_at,
+            handed.number,
         )
         if named == reference:
             return handed
@@ -484,6 +490,11 @@ def _post_stuck(factory: FactoryRuntime, project: Project, ticket: Ticket) -> No
         outcome_item_id(ticket.id, f"stuck:{stuck}"),
         outcome="stuck",
     )
+    if part_of is None:
+        # The chat that handed it over would otherwise only hear "filed it" and wait.
+        _post_to_asker(
+            factory, project, ticket, chat_id, "stuck", stuck, f"asked-stuck:{ticket.id}:{stuck}"
+        )
 
 
 def post_undelivered_report(factory: FactoryRuntime, source: Any, chat_id: str) -> None:

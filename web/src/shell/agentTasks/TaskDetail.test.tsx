@@ -22,7 +22,11 @@ import {
 } from "@/store/taskFocus";
 import { MobilePanelDrawer } from "@/shell/MobilePanelDrawer";
 import { TaskComposerTray, useTaskFocusLink } from "./TaskComposerTray";
-import { TARGET_DATE_LABEL } from "@/projectHome/factoryTicketLabels";
+import {
+  SLACK_THREAD_LABEL,
+  TARGET_DATE_LABEL,
+  VIA_SLACK_LABEL,
+} from "@/projectHome/factoryTicketLabels";
 import { TICKET_SECTION_HEADING_CLASS } from "@/projectHome/factoryBoardStyles";
 import { formatTargetDate, TaskDetail, taskState } from "./TaskDetail";
 
@@ -344,6 +348,28 @@ it("opens the task as its ticket panel, with Omni as its assignee and the actor 
   expect(screen.queryByRole("button", { name: "Expand ticket" })).toBeNull();
   await userEvent.click(screen.getByTestId("factory-ticket-back"));
   expect(onBack).toHaveBeenCalledOnce();
+});
+
+it("shows a task tagged in Slack as requested via Slack, linked to its thread", async () => {
+  const thread = "https://chat.example.test/archives/C1/p1700000000000100";
+  server.ticket = {
+    ...server.ticket,
+    labels: [
+      ...server.ticket.labels,
+      { key: VIA_SLACK_LABEL, value: "slack" },
+      { key: SLACK_THREAD_LABEL, value: thread },
+    ],
+  };
+  mount(<TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={vi.fn()} />);
+  const panel = await screen.findByTestId("factory-ticket-panel");
+  const requester = (await within(panel).findByText("Requested by")).nextElementSibling;
+  expect(requester).toHaveTextContent(/via Slack$/);
+  const link = within(requester as HTMLElement).getByRole("link", { name: "Slack" });
+  expect(link).toHaveAttribute("href", thread);
+  expect(link).toHaveAttribute("rel", "noopener noreferrer");
+  // The bookkeeping labels stay off the labels row.
+  expect(panel).not.toHaveTextContent(VIA_SLACK_LABEL);
+  expect(panel).not.toHaveTextContent(SLACK_THREAD_LABEL);
 });
 
 it("expands each pull request to its changed files, and lists the files it made after them", async () => {

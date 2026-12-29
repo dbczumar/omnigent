@@ -963,7 +963,7 @@ async def test_active_creates_session_grant_and_run(
     if session_mode == "continue":
         assert title == ("[automation job] nightly" if trigger else "nightly")
     else:
-        assert re.fullmatch(r"nightly \(\d{4}-\d{2}-\d{2} \d{2}:\d{2}\)", title)
+        assert re.fullmatch(r"nightly \([A-Z][a-z]{2} \d{1,2}, \d{1,2}:\d{2} [AP]M\)", title)
     # NULL owner resolved to "local" and granted LEVEL_OWNER.
     assert perm.ensured == [RESERVED_USER_LOCAL]
     assert perm.grants and perm.grants[0][0] == RESERVED_USER_LOCAL
@@ -5972,16 +5972,46 @@ def test_new_session_run_titles_carry_the_fire_time_in_the_task_timezone(
     monkeypatch.setattr(fire_mod.time, "time", lambda: 1_794_589_500.0)
 
     assert fire_mod._scheduled_session_title(_task(name="NHPC rollout check")) == (
-        "NHPC rollout check (2026-11-13 17:05)"
+        "NHPC rollout check (Nov 13, 5:05 PM)"
     )
     assert fire_mod._scheduled_session_title(
         _task(name="NHPC rollout check", timezone="America/Los_Angeles")
-    ) == ("NHPC rollout check (2026-11-13 09:05)")
+    ) == ("NHPC rollout check (Nov 13, 9:05 AM)")
     assert fire_mod._scheduled_session_title(_task(timezone="Not/AZone")) == (
-        "nightly (2026-11-13 17:05)"
+        "nightly (Nov 13, 5:05 PM)"
     )
     # A continued session spans many runs, so one run's time would mislabel it.
     assert fire_mod._scheduled_session_title(_task(session_mode="continue")) == "nightly"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("claimed", [False, True])
+async def test_a_run_title_shows_the_time_its_row_records(
+    claimed: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Creating the session (its worktree, for one) can take minutes.
+    fired_at = 1_794_589_500  # 2026-11-13 17:05 UTC.
+    clock = [float(fired_at)]
+    monkeypatch.setattr(fire_mod.time, "time", lambda: clock[0])
+    task = _task(timezone="America/Los_Angeles")
+    store = FakeScheduledTaskStore(rows={"task_1": task})
+    conv_store = FakeConversationStore()
+    deps = _deps(store, conversation_store=conv_store)
+    recorder: Any = (
+        fire_mod._ClaimedRunRecorder(
+            deps, task, Mock(run=Mock(fired_at=fired_at, follows_hand_back=False))
+        )
+        if claimed
+        else fire_mod._NewRunRecorder(deps, task, scheduled_at=fired_at)
+    )
+    run_time = recorder.fired_at
+    clock[0] += 180
+
+    conv = await fire_mod._create_session(deps, task, labels={}, workflow=None, fired_at=run_time)
+    assert conv_store.created[0]["title"] == "nightly (Nov 13, 9:05 AM)"
+    if not claimed:
+        await recorder.finish("running", conversation_id=conv.id)
+        assert store.runs[0]["fired_at"] == fired_at
 
 
 # ── Runs that start from a copy of a session ───────────────────────────────

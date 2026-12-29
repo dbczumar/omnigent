@@ -3,7 +3,8 @@
 Drives a real ``omnigent server`` subprocess (Factory on, header auth) over HTTP:
 creating an agent and opening its thread turns its board on with the instructions as
 the mandate; editing the instructions writes the mandate its workers launch with; a
-mandate edit on the board shows as the instructions; resetting Omni resets both.
+mandate edit on the board shows as the instructions; resetting Omni resets both;
+an edit made while the board is off is the mandate once it's back on.
 """
 
 from __future__ import annotations
@@ -96,3 +97,32 @@ async def test_instructions_and_mandate_stay_one_text(
         os.makedirs(raw, exist_ok=True)
         with open(os.path.join(raw, "instructions_mandate_e2e.json"), "w") as handle:
             json.dump(steps, handle, indent=2)
+
+
+async def test_an_edit_made_with_the_board_off_survives_turning_it_back_on(
+    factory_server: tuple[httpx.AsyncClient, str],  # noqa: F811
+) -> None:
+    client, db_uri = factory_server
+    created = await client.post(
+        "/v1/omni-agents", json={"name": "Release desk", "instructions": SEED}, headers=AS_ALICE
+    )
+    assert created.status_code == 200, created.text
+    agent_id = created.json()["id"]
+    opened = await client.get(f"/v1/omni-agents/{agent_id}/thread", headers=AS_ALICE)
+    assert opened.status_code == 200, opened.text
+    assert _mandate(db_uri, agent_id) == SEED
+
+    off = await client.put(
+        f"/v1/projects/{agent_id}/factory", json={"enabled": False}, headers=AS_ALICE
+    )
+    assert off.status_code == 200, off.text
+    edited = await client.patch(
+        f"/v1/omni-agents/{agent_id}", json={"instructions": EDITED}, headers=AS_ALICE
+    )
+    assert edited.status_code == 200, edited.text
+    assert edited.json()["instructions"] == EDITED
+
+    reopened = await client.get(f"/v1/omni-agents/{agent_id}/thread", headers=AS_ALICE)
+    assert reopened.status_code == 200, reopened.text
+    assert _mandate(db_uri, agent_id) == EDITED
+    assert await _instructions(client, agent_id) == EDITED

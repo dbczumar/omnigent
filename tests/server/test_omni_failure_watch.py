@@ -8,6 +8,7 @@ turn; what matters here is which session the watcher asks and what it says.
 from __future__ import annotations
 
 import time
+import uuid
 from dataclasses import replace
 from typing import Any
 from unittest.mock import patch
@@ -30,7 +31,7 @@ from omnigent.factory.ticket_store import (
     TicketEvent,
     TicketRef,
 )
-from omnigent.factory.ticket_workers import TICKET_WORKER_LABEL_KEY
+from omnigent.factory.ticket_workers import STRANDED_AFTER_SECONDS, TICKET_WORKER_LABEL_KEY
 from omnigent.omni_agents.failure_watch import (
     MARKER_KEY,
     MAX_RESTARTS,
@@ -614,6 +615,72 @@ async def test_own_work_no_worker_starts_is_retried_then_flagged_to_the_chat_and
     assert _watch_events(tickets, project_id, ticket.id)[-1].payload["text"] == (
         "Work on it has started."
     )
+
+
+@pytest.mark.asyncio
+async def test_own_work_whose_worker_never_got_a_host_is_flagged_stuck_with_why_early(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client = client_for("factory")
+    factory = client._transport.app.state.factory
+    project_id = _agent_project(db_uri)
+    activated = await client.post(f"/v1/omni-agents/{project_id}/activate", headers=HEADERS)
+    assert activated.status_code == 200, activated.text
+    conversations = SqlAlchemyConversationStore(db_uri)
+    chat = conversations.create_conversation(
+        title="Omni", agent_id=IDENTITY_AGENT_ID, project_id=project_id
+    )
+    tickets = SqlAlchemyProjectTicketStore(db_uri)
+    ticket = tickets.create_ticket(
+        project_id,
+        title="Ship the three fixes",
+        description="",
+        actor=EventActor(user_id=ALICE),
+        stage_id=_first_stage(db_uri, project_id),
+        labels=[
+            {"key": TASK_LABEL_KEY, "value": ""},
+            {"key": "assignee", "value": identity_assignee(BACK_OFFICE_IDENTITY_UUID)},
+            {"key": HAND_OFF_CHAT_LABEL, "value": chat.id},
+        ],
+    )
+    # Its worker exists but never got a host, and no host can take it over.
+    worker = _ticket_worker(db_uri, project_id, ticket.id, BACK_OFFICE_IDENTITY_UUID)
+    created = conversations.get_conversation(worker)
+    assert created is not None and created.host_id is None and created.runner_id is None
+
+    async def reconcile(project_id: str, ticket_id: str) -> None:
+        return None
+
+    clock = [float(max(ticket.created_at, created.created_at) + 61)]
+    delivery = _RecordingDelivery()
+    watch = FailureWatch(
+        factory, conversations, delivery, reconcile=reconcile, clock=lambda: clock[0]
+    )
+    await watch.check_once()
+    assert delivery.sent == [] and _watch_events(tickets, project_id, ticket.id) == []
+
+    # Once it's had time to place itself, it reads as stuck with why, before the 5 min.
+    clock[0] = created.created_at + STRANDED_AFTER_SECONDS + 1
+    assert clock[0] - ticket.created_at < HAND_OFF_STALL_SECONDS
+    await watch.check_once()
+    await watch.check_once()
+    stored = tickets.get_ticket(project_id, ticket.id)
+    assert stored is not None
+    stuck = [label["value"] for label in stored.labels if label["key"] == STUCK_LABEL]
+    assert stuck == ["No host is available to run it"]
+    assert [target for target, _ in delivery.sent] == [chat.id]
+    notice = delivery.sent[0][1].text
+    assert f"Work on T-{ticket.number} can't start: no host is available to run it" in notice
+
+    # A host takes it and it writes: the flag comes off and the chat isn't told again.
+    conversations.set_host_id(worker, uuid.uuid4().hex, workspace="/work")
+    _say(conversations, worker, "assistant")
+    await watch.check_once()
+    stored = tickets.get_ticket(project_id, ticket.id)
+    assert stored is not None
+    assert STUCK_LABEL not in [label["key"] for label in stored.labels]
+    assert len(delivery.sent) == 1
 
 
 @pytest.mark.asyncio

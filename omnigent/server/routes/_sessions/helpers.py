@@ -8178,6 +8178,19 @@ async def _apply_agent_launch_defaults(
 ) -> None:
     """See :func:`omnigent.omni_agents.launch_defaults.apply_agent_launch_defaults`."""
     from omnigent.omni_agents.launch_defaults import apply_agent_launch_defaults
+
+    await apply_agent_launch_defaults(
+        conv,
+        conversation_store,
+        harness,
+        _agent_model_options(host_registry, host_conn),
+        after_harness_switch=after_harness_switch,
+    )
+
+
+def _agent_model_options(
+    host_registry: HostRegistry, host_conn: HostConnection
+) -> Callable[[str], Awaitable[list[Any]]]:
     from omnigent.server.routes._host_model_options import request_host_model_options
 
     async def model_options(launch_harness: str) -> list[Any]:
@@ -8190,13 +8203,53 @@ async def _apply_agent_launch_defaults(
         models = result.get("models") if result.get("status") == "ok" else None
         return models if isinstance(models, list) else []
 
-    await apply_agent_launch_defaults(
-        conv,
-        conversation_store,
-        harness,
-        model_options,
-        after_harness_switch=after_harness_switch,
+    return model_options
+
+
+async def move_agent_legacy_auto_pick(
+    conv: Conversation,
+    conversation_store: ConversationStore,
+    host_registry: HostRegistry | None,
+) -> str | None:
+    """See :func:`omnigent.omni_agents.launch_defaults.move_legacy_auto_pick`.
+
+    Cheap for every session but one the earlier rule pinned: only that one asks
+    its host for the model list, once.
+    """
+    from omnigent.omni_agents.launch_defaults import (
+        DEFAULTS_APPLIED,
+        DEFAULTS_APPLIED_LABEL_KEY,
+        move_legacy_auto_pick,
     )
+
+    if (
+        conv.labels.get(DEFAULTS_APPLIED_LABEL_KEY) in (None, DEFAULTS_APPLIED)
+        or conv.id in _LEGACY_AUTO_PICK_TRIED
+    ):
+        return None
+    host_conn = (
+        host_registry.get(conv.host_id)
+        if host_registry is not None and conv.host_id is not None
+        else None
+    )
+    if host_registry is None or host_conn is None:
+        return None
+    # One try per session here: a host that can't list its models must not
+    # delay every message. The next launch tries again.
+    _LEGACY_AUTO_PICK_TRIED.add(conv.id)
+    try:
+        return await move_legacy_auto_pick(
+            conv,
+            conversation_store,
+            await asyncio.to_thread(_resolve_harness, conv),
+            _agent_model_options(host_registry, host_conn),
+        )
+    except Exception:  # noqa: BLE001
+        _logger.warning("Couldn't move session %s off its earlier default", conv.id, exc_info=True)
+        return None
+
+
+_LEGACY_AUTO_PICK_TRIED: set[str] = set()
 
 
 async def apply_agent_defaults_after_harness_switch(

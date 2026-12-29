@@ -440,6 +440,11 @@ class _FireRecorder(Protocol):
         ...
 
     @property
+    def fired_at(self) -> int | None:
+        """When dispatch began, as a Unix time: the time the run's row shows."""
+        ...
+
+    @property
     def managed_host_id(self) -> str | None:
         """The sandbox host id this fire's managed session is created with and launched under."""
         ...
@@ -483,6 +488,7 @@ class _NewRunRecorder:
         self._scheduled_at = scheduled_at
         # Chosen now so the session can name its run before the row is written.
         self._run_id = _new_id()
+        self._fired_at: int | None = None
         self._session_id: str | None = None
         # No run row carries an id, so a fresh managed fire chooses one here.
         self._fresh_host_id = uuid.uuid4().hex
@@ -498,6 +504,13 @@ class _NewRunRecorder:
     @property
     def run_id(self) -> str:
         return self._run_id
+
+    @property
+    def fired_at(self) -> int | None:
+        # Fixed when the session is first named, so the row written later shows that time.
+        if self._fired_at is None:
+            self._fired_at = int(time.time())
+        return self._fired_at
 
     async def check(self) -> None:
         return None
@@ -529,6 +542,7 @@ class _NewRunRecorder:
                 error=error,
                 error_code=error_code,
                 run_id=self._run_id,
+                fired_at=self._fired_at,
             )
         finally:
             self.release()
@@ -560,19 +574,25 @@ class _NewRunRecorder:
                 await self._deps.startup_inputs.record_launch_failure(conv.id, reason)
 
 
-def _scheduled_session_title(task: ScheduledTask) -> str:
+def _scheduled_session_title(task: ScheduledTask, fired_at: float | None = None) -> str:
+    """Name a run's session, using *fired_at* (now by default) so it matches the run's row."""
     if is_trigger_automation(task):
         return f"[automation job] {task.name}"
     if task.session_mode == "continue":
         return task.name
     # Every run of a new-session task would otherwise share the task's name,
     # leaving the sidebar with a column of identical titles.
-    return f"{task.name} ({format_run_time(time.time(), task_timezone(task))})"
+    run_time = time.time() if fired_at is None else fired_at
+    return f"{task.name} ({format_run_time(run_time, task_timezone(task))})"
 
 
 def format_run_time(epoch_seconds: float, timezone: ZoneInfo) -> str:
-    """Render a fire time like ``2026-11-13 09:05`` in the task's timezone."""
-    return f"{datetime.fromtimestamp(epoch_seconds, timezone):%Y-%m-%d %H:%M}"
+    """Render a fire time like ``Nov 13, 9:05 AM`` in the task's timezone.
+
+    The web app's ``formatRunTimestamp`` shows the run's row the same way.
+    """
+    local = datetime.fromtimestamp(epoch_seconds, timezone)
+    return f"{local:%b} {local.day}, {local.hour % 12 or 12}:{local:%M %p}"
 
 
 # Follows the prompt in every message a fire sends. No one watches a run, so a
@@ -1278,6 +1298,7 @@ async def _run_fire_for_task_body(
                 **({SCHEDULED_TASK_POLICIES_LABEL_KEY: task.id} if task.policies else {}),
             },
             workflow=workflow,
+            fired_at=recorder.fired_at,
         )
         log_session_created(conv.id)
     except _CannotLaunchScheduledFire as exc:
@@ -3046,6 +3067,7 @@ async def _create_session(
     manager_project: Project | None = None,
     manager_project_active: bool = False,
     agent: Agent | None = None,
+    fired_at: int | None = None,
 ) -> Conversation:
     # Host operations and database threads can commit after caller cancellation.
     creation = asyncio.create_task(
@@ -3057,6 +3079,7 @@ async def _create_session(
             manager_project=manager_project,
             manager_project_active=manager_project_active,
             agent=agent,
+            fired_at=fired_at,
         )
     )
     try:
@@ -3088,6 +3111,7 @@ async def _create_session_resources(
     manager_project: Project | None = None,
     manager_project_active: bool = False,
     agent: Agent | None = None,
+    fired_at: int | None = None,
 ) -> Conversation:
     """Create a conversation bound to the task's agent, carrying the stored spec.
 
@@ -3195,12 +3219,13 @@ async def _create_session_resources(
                 workspace=workspace,
                 git_branch=worktree.branch if worktree else None,
                 project_id=project.id if project else None,
+                fired_at=fired_at,
             )
         else:
             conv = await asyncio.to_thread(
                 deps.conversation_store.create_conversation,
                 agent_id=task.agent_id,
-                title=_scheduled_session_title(task),
+                title=_scheduled_session_title(task, fired_at),
                 host_id=task.host_id,
                 workspace=workspace,
                 git_branch=worktree.branch if worktree else None,
@@ -3268,6 +3293,7 @@ async def _copy_source_session_for_run(
     workspace: str | None,
     git_branch: str | None,
     project_id: str | None,
+    fired_at: int | None = None,
 ) -> Conversation:
     """Start a run's session as a copy of the task's source session.
 
@@ -3347,7 +3373,7 @@ async def _copy_source_session_for_run(
             file_store=deps.file_store,
             artifact_store=deps.artifact_store,
             source_id=task.source_session_id,
-            title=_scheduled_session_title(task),
+            title=_scheduled_session_title(task, fired_at),
             agent_id=task.agent_id,
             created_by=task.user_id or RESERVED_USER_LOCAL,
             project_id=project_id,
@@ -3537,6 +3563,7 @@ async def _record_run(
     error: str | None = None,
     error_code: str | None = None,
     run_id: str | None = None,
+    fired_at: int | None = None,
 ) -> None:
     """Stamp last_run_* on the task and write a scheduled_task_runs row."""
     await asyncio.to_thread(
@@ -3549,6 +3576,7 @@ async def _record_run(
         error=error,
         error_code=error_code,
         run_id=run_id,
+        fired_at=fired_at,
     )
 
 
@@ -3562,6 +3590,7 @@ def _record_run_sync(
     error: str | None = None,
     error_code: str | None = None,
     run_id: str | None = None,
+    fired_at: int | None = None,
 ) -> None:
     """Synchronous run recording body for ``asyncio.to_thread`` callers."""
     now = _stamp_last_run_sync(deps, task, conversation_id)
@@ -3571,7 +3600,7 @@ def _record_run_sync(
         status,
         scheduled_at,
         conversation_id=conversation_id,
-        fired_at=now,
+        fired_at=now if fired_at is None else fired_at,
         error=error,
         error_code=error_code,
     )
@@ -4527,6 +4556,10 @@ class _ClaimedRunRecorder:
     @property
     def run_id(self) -> str:
         return self._lease.run.id
+
+    @property
+    def fired_at(self) -> int | None:
+        return self._lease.run.fired_at
 
     @property
     def scheduled_at(self) -> int:
