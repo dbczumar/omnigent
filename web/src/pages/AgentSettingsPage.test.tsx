@@ -483,6 +483,37 @@ describe("AgentSettingsPage", () => {
     await waitFor(() => expect(api.updateMandate).toHaveBeenCalledWith("o1", "Be brief."));
   });
 
+  it("changes the agent's icon from its settings and refreshes the Agents list", async () => {
+    let stored = agent({ icon: "pip" });
+    api.getOmniAgent.mockImplementation(async () => stored);
+    api.updateOmniAgent.mockImplementation(async (_id: string, patch: Partial<OmniAgent>) => {
+      stored = { ...stored, ...patch };
+      return stored;
+    });
+    const { invalidate } = renderPage();
+
+    fireEvent.click(await screen.findByTestId("agent-settings-icon"));
+    const palette = await screen.findByTestId("agent-settings-icon-palette");
+    expect(within(palette).getByRole("button", { name: "pip" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    fireEvent.click(within(palette).getByRole("button", { name: "ducky" }));
+
+    await waitFor(() => expect(api.updateOmniAgent).toHaveBeenCalledWith("a1", { icon: "ducky" }));
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: ["omni-agents"] });
+    await waitFor(() => expect(screen.queryByTestId("agent-settings-icon-palette")).toBeNull());
+  });
+
+  it("gives Omni no icon picker, since it keeps the starfish", async () => {
+    api.getOmniAgent.mockResolvedValue(
+      agent({ id: "o1", project_id: "o1", name: "Omni", builtin: "omni", icon: "starfish" }),
+    );
+    renderPage("o1");
+    await screen.findByLabelText("Description");
+    expect(screen.queryByTestId("agent-settings-icon")).toBeNull();
+  });
+
   it("saves Omni's description without renaming it", async () => {
     const omni = agent({ id: "o1", project_id: "o1", name: "Omni", builtin: "omni" });
     api.getOmniAgent.mockResolvedValue(omni);

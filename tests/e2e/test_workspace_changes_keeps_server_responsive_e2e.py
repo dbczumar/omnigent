@@ -13,7 +13,7 @@ repository with 9,900 untracked build outputs, just under the runner's
 ``/health`` every 25 ms. Every probe call that overlaps the listings must answer
 within the limit, and each listing must carry every file. The probe runs outside
 pytest so its GC cannot inflate server latency. On failure, correlate probe
-stages with server loop lag, GC pauses and listing milestones.
+stages with server loop lag, GC pauses and listing checkpoints.
 
 Run:
     uv run --no-sync pytest \\

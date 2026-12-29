@@ -1208,7 +1208,9 @@ def test_scheduled_task_trigger_template_creates_polling_manager_task(
     automation_projects = [p for p in projects if p["name"] == "Omnigent Automation"]
     assert len(automation_projects) == 1
     assert created["project_id"] == automation_projects[0]["id"]
-    expect(_row_by_name(page, name)).to_contain_text("Runs when new items match")
+    # The row names what the watch reads, not just that it's a watch.
+    watched = "projects “ES”, “OPS”" if entry == "templates" else "project “ES”"
+    expect(_row_by_name(page, name)).to_contain_text(f"Jira · Ticket created · {watched}")
     expect(_row_by_name(page, name).get_by_test_id("task-next-run")).to_have_count(0)
     # The prompt's details are covered by the dialog and renderer tests.
     assert f'({project_query} AND labels = "omnigent")' in created["prompt"], created

@@ -903,7 +903,7 @@ describe("AgentTasksPanel", () => {
     );
   });
 
-  it("keeps a task's milestone and count off its row, and answers a milestone's question there", async () => {
+  it("keeps a task's sub-task and count off its row, and answers a sub-task's question there", async () => {
     renderPanel([
       task({
         id: "t-launch",
@@ -969,8 +969,8 @@ describe("AgentTasksPanel", () => {
     expect(screen.getByTestId("task-row-subtitle-t-mine")).toHaveTextContent("requested by you");
   });
 
-  it("lists milestones from the viewer's projects under From my projects", async () => {
-    const step = task({ id: "t-step", title: "A milestone", requested_by: "sam@example.com" });
+  it("lists sub-tasks from the viewer's projects under From my projects", async () => {
+    const step = task({ id: "t-step", title: "A sub-task", requested_by: "sam@example.com" });
     renderPanel((filter) => (filter === "projects" ? [step] : []), "conv_1", undefined, {
       access: "editor",
     });

@@ -62,7 +62,7 @@ const RATE_LIMIT_ERROR = [
 describe("ErrorBanner", () => {
   beforeEach(() => vi.mocked(copyText).mockClear());
 
-  it("lets a phone read a dropped host's whole reason without expanding the pill", () => {
+  it("lets a person read a dropped host's whole reason without expanding the pill", () => {
     render(
       <ErrorBanner
         message="Runner disconnected unexpectedly."
@@ -74,12 +74,9 @@ describe("ErrorBanner", () => {
     expect(headline).toHaveTextContent(
       "The connection to the host dropped unexpectedly, so this turn stopped before it finished.",
     );
-    // Desktop keeps one truncated line; phones wrap it instead of cutting it to a word.
-    expect(headline).toHaveClass(
-      "truncate",
-      "max-md:whitespace-normal",
-      "max-md:[text-overflow:clip]",
-    );
+    // Wrapped on every width, so neither the cause nor the action is cut to an ellipsis.
+    expect(headline).toHaveClass("whitespace-normal", "break-words");
+    expect(headline).not.toHaveClass("truncate");
   });
 
   it("renders compact by default and expands labeled message content", () => {
@@ -90,13 +87,13 @@ describe("ErrorBanner", () => {
     const messageToggle = screen.getByRole("button", { name: /terminal exited unexpectedly/i });
     expect(messageToggle).toHaveAttribute("aria-expanded", "false");
     expect(messageToggle).not.toHaveAttribute("aria-controls");
-    expect(screen.getByTestId("error-headline")).toHaveClass("truncate");
+    expect(screen.getByTestId("error-headline")).toHaveClass("whitespace-normal");
     expect(screen.getByTestId("error-headline")).not.toHaveTextContent("execution");
     expect(screen.queryByText("Message")).toBeNull();
     fireEvent.click(messageToggle);
     expect(messageToggle).toHaveAttribute("aria-expanded", "true");
     expect(messageToggle).toHaveAttribute("aria-controls");
-    expect(screen.getByTestId("error-headline")).toHaveClass("truncate");
+    expect(screen.getByTestId("error-headline")).toHaveClass("whitespace-normal");
     expect(screen.getByText("Message")).toBeInTheDocument();
     const message = screen.getByTestId("error-message-content");
     expect(message).toHaveClass("whitespace-pre-wrap");
@@ -157,7 +154,11 @@ describe("ErrorBanner", () => {
         onRetry={vi.fn()}
       />,
     );
-    expect(screen.getByRole("button", { name: "Resume session" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Resume session" })).toHaveClass(
+      "h-6",
+      // 44px tall on a phone; desktop keeps h-6.
+      "mobile-touch-target",
+    );
   });
 
   it("offers Retry on a turn whose model ran out of budget", () => {
@@ -288,8 +289,7 @@ describe("ErrorBanner", () => {
     expect(dashedRule).toHaveClass("pointer-events-none", "top-[20px]", "h-px");
     expect((dashedRule as HTMLElement).style.background).toContain("repeating-linear-gradient");
     expect(screen.getByTestId("error-headline")).toHaveClass(
-      "truncate",
-      "whitespace-nowrap",
+      "whitespace-normal",
       "leading-6",
       "text-destructive",
     );
@@ -299,6 +299,9 @@ describe("ErrorBanner", () => {
     );
     expect(screen.getByRole("button", { name: "Dismiss error message" })).toHaveClass(
       "hover:text-foreground",
+      "size-6",
+      // 44px on a phone; desktop keeps size-6.
+      "mobile-touch-target",
     );
 
     fireEvent.click(toggle);

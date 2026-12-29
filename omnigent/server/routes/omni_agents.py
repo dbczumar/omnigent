@@ -77,11 +77,18 @@ class CreateOmniAgentRequest(BaseModel):
     instructions: str | None = Field(default=None, max_length=16_000)
     #: The caller's agent that is making this one (agents creating agents).
     created_by: str | None = Field(default=None, min_length=1, max_length=64)
+    #: A name the person typed before their first message; the agent still introduces
+    #: itself but keeps it.
+    chosen_name: str | None = Field(default=None, min_length=1, max_length=120)
+    #: An avatar the person picked before their first message, kept the same way.
+    icon: str | None = Field(default=None, min_length=1, max_length=32)
 
     @model_validator(mode="after")
     def _agents_name_what_they_make(self) -> CreateOmniAgentRequest:
         if self.created_by is not None and self.name is None:
             raise ValueError("An agent making an agent names it")
+        if self.name is not None and self.chosen_name is not None:
+            raise ValueError("Give a name or a chosen name, not both")
         return self
 
 
@@ -89,6 +96,7 @@ class UpdateOmniAgentRequest(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=120)
     description: str | None = Field(default=None, max_length=500)
     instructions: str | None = Field(default=None, max_length=16_000)
+    icon: str | None = Field(default=None, min_length=1, max_length=32)
     #: The monthly spend limit in micro-dollars; an explicit ``null`` removes it.
     monthly_limit_micros: int | None = Field(default=None, gt=0, le=MONTHLY_LIMIT_MAX_MICROS)
 
@@ -274,6 +282,8 @@ def create_omni_agents_router(
                 description=body.description,
                 instructions=body.instructions,
                 created_by=body.created_by,
+                chosen_name=body.chosen_name,
+                icon=body.icon,
             )
         )
         announce_projects_changed(user_id)
@@ -325,6 +335,7 @@ def create_omni_agents_router(
                 name=body.name,
                 description=body.description,
                 instructions=None if board else body.instructions,
+                icon=body.icon,
             )
             if agent is not None and "monthly_limit_micros" in body.model_fields_set:
                 agent = service.set_monthly_limit(owner, current.id, body.monthly_limit_micros)

@@ -17,14 +17,17 @@ export function AgentGreeting({
   starters,
   disabled,
   onSend,
+  iconIsControl = false,
 }: {
   icon: ReactNode;
   agentName: string;
-  heading: string;
+  heading: ReactNode;
   intro: string;
   starters: readonly AgentStarter[];
   disabled: boolean;
   onSend: (starter: AgentStarter) => void;
+  /** The icon is a control (the new-agent chat's picker), so it stays in the a11y tree. */
+  iconIsControl?: boolean;
 }) {
   const featured = starters.filter((starter) => starter.featured);
   const rest = starters.filter((starter) => !starter.featured);
@@ -34,7 +37,7 @@ export function AgentGreeting({
       aria-labelledby="agent-landing-heading"
       data-testid="agent-landing"
     >
-      <div className="agent-landing-icon" aria-hidden="true">
+      <div className="agent-landing-icon" aria-hidden={iconIsControl ? undefined : true}>
         {icon}
       </div>
       <h1 id="agent-landing-heading" className="agent-landing-heading">

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArchiveIcon,
@@ -8,6 +8,7 @@ import {
   MoreHorizontalIcon,
   PlusIcon,
   SlidersHorizontalIcon,
+  SmilePlusIcon,
   Trash2Icon,
   UserPlusIcon,
 } from "lucide-react";
@@ -39,6 +40,8 @@ import {
   type OmniAgent,
 } from "@/lib/omniAgentsApi";
 import { AgentAvatar } from "@/components/omniAgents/AgentAvatar";
+import { AgentIconPalette, useChangeAgentIcon } from "@/components/omniAgents/AgentIconPalette";
+import { Popover, PopoverAnchor, PopoverContent } from "@/components/ui/popover";
 import { AgentShareForm } from "@/projectHome/FactoryShareDialog";
 import { copyLinkWithToast } from "./copyLinkWithToast";
 import { DeleteAgentDialog } from "./DeleteAgentDialog";
@@ -311,6 +314,9 @@ function AgentRow({
   const testId = `sidebar-agent-${agent.builtin ?? agent.id}`;
   // Omni can't be deleted, only reset from its Settings page, so its row has no menu.
   const menu = agent.builtin !== "omni";
+  // Only its owner and Managers change an agent's look.
+  const [pickingIcon, setPickingIcon] = useState(false);
+  const canChangeIcon = menu && canEditOmniAgent(agent);
   return (
     <div className="group/agent relative flex items-center">
       <AgentHoverCard agent={agent} testId={`${testId}-entry`}>
@@ -378,13 +384,61 @@ function AgentRow({
           testId={testId}
           besideCaret={Boolean(caret)}
           onOpenSettings={onOpenSettings}
+          onChangeIcon={canChangeIcon ? () => setPickingIcon(true) : undefined}
           onPromote={onPromote}
           onShare={onShare}
           onArchive={onArchive}
           onDelete={onDelete}
         />
       )}
+      {canChangeIcon && (
+        <AgentIconPicker
+          agent={agent}
+          testId={testId}
+          besideCaret={Boolean(caret)}
+          open={pickingIcon}
+          onOpenChange={setPickingIcon}
+        />
+      )}
     </div>
+  );
+}
+
+/** The palette "Change icon" opens, anchored where the row's "…" menu sits. */
+function AgentIconPicker({
+  agent,
+  testId,
+  besideCaret,
+  open,
+  onOpenChange,
+}: {
+  agent: OmniAgent;
+  testId: string;
+  besideCaret: boolean;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+}) {
+  const changeIcon = useChangeAgentIcon();
+  return (
+    <Popover open={open} onOpenChange={onOpenChange}>
+      <PopoverAnchor
+        aria-hidden="true"
+        className={cn(
+          "pointer-events-none absolute top-1/2 size-6 -translate-y-1/2",
+          besideCaret ? "right-7 max-md:right-11" : "right-1 max-md:right-0",
+        )}
+      />
+      <PopoverContent align="start" className="w-auto p-1" data-testid={`${testId}-icon-picker`}>
+        <AgentIconPalette
+          value={agent.icon}
+          testId={`${testId}-icon-palette`}
+          onPick={(icon) => {
+            onOpenChange(false);
+            if (icon !== agent.icon) changeIcon.mutate({ agent, icon });
+          }}
+        />
+      </PopoverContent>
+    </Popover>
   );
 }
 
@@ -394,6 +448,7 @@ function AgentRowMenu({
   testId,
   besideCaret,
   onOpenSettings,
+  onChangeIcon,
   onPromote,
   onShare,
   onArchive,
@@ -403,6 +458,8 @@ function AgentRowMenu({
   testId: string;
   besideCaret: boolean;
   onOpenSettings: () => void;
+  /** Opens the icon palette; absent for Omni and when the caller can't edit the agent. */
+  onChangeIcon?: () => void;
   onPromote?: () => void;
   /** Opens the share dialog; absent when the caller can't share the agent. */
   onShare?: () => void;
@@ -410,6 +467,8 @@ function AgentRowMenu({
   onDelete?: () => void;
 }) {
   const link = () => `${window.location.origin}${agentDestination(agent, null)}`;
+  // Opened once the menu has closed: its focus trap would pull focus out of the palette.
+  const changeIconOnCloseRef = useRef(false);
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
@@ -426,7 +485,16 @@ function AgentRowMenu({
           <MoreHorizontalIcon className="ui-icon" />
         </Button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="start" className={cn("min-w-44", SIDEBAR_PHONE_MENU)}>
+      <DropdownMenuContent
+        align="start"
+        className={cn("min-w-44", SIDEBAR_PHONE_MENU)}
+        onCloseAutoFocus={(event) => {
+          if (!changeIconOnCloseRef.current) return;
+          changeIconOnCloseRef.current = false;
+          event.preventDefault();
+          onChangeIcon?.();
+        }}
+      >
         {onPromote && (
           <DropdownMenuItem data-testid={`${testId}-promote`} onSelect={onPromote}>
             <ArrowUpToLineIcon />
@@ -437,6 +505,17 @@ function AgentRowMenu({
           <UserPlusIcon />
           Share…
         </DropdownMenuItem>
+        {onChangeIcon && (
+          <DropdownMenuItem
+            data-testid={`${testId}-change-icon`}
+            onSelect={() => {
+              changeIconOnCloseRef.current = true;
+            }}
+          >
+            <SmilePlusIcon />
+            Change icon
+          </DropdownMenuItem>
+        )}
         <DropdownMenuItem data-testid={`${testId}-settings`} onSelect={onOpenSettings}>
           <SlidersHorizontalIcon />
           Agent settings

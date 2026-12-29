@@ -431,6 +431,52 @@ def level_role(level: int | None) -> str:
     )
 
 
+def access_role(level: int | None) -> str:
+    """The person's access on the agent as a phrase, for refusals that name a level."""
+    from omnigent.factory.access import LEVEL_NAMES
+
+    return {"Viewer": "a Viewer", "Editor": "an Editor", "Manager": "a Manager"}.get(
+        LEVEL_NAMES.get(level, "") if level is not None else "", "someone with no access"
+    )
+
+
+#: Why a worker on a task can't set the agent's description: it acts for the task's requester.
+TASK_DESCRIPTION_REFUSAL = (
+    "only an Editor or a Manager of this agent can change its description, and the person "
+    "this task is for is {role}. Don't change it or work around it. Say which change "
+    "stands in the way in your report."
+)
+#: A session on tasks for no single person can't set the description, as it can't set the mandate.
+TASK_NO_REQUESTER_DESCRIPTION = (
+    "this session works on tasks for no single person, so it can't change the agent's "
+    "description. Only an Editor or a Manager can, on a task they asked for."
+)
+#: The person a task is for has no access to the agent, so the task can't reach its description.
+TASK_NO_ACCESS_DESCRIPTION = (
+    "the person this task is for has no access to this agent, so this session can't change "
+    "its description. Say so in your report."
+)
+
+
+def worker_description_refusal(acting: ActingFor | None) -> str | None:
+    """Why a worker acting with *acting*'s rights may not set the description, or ``None``.
+
+    An Editor may set it, unlike the mandate, which needs a Manager. ``None`` also means the
+    session isn't a worker. The reason has no ``Refused:`` prefix; the caller adds it.
+    """
+    from omnigent.server.auth import LEVEL_EDIT
+
+    if acting is None:
+        return None
+    if acting.person is None:
+        return TASK_NO_REQUESTER_DESCRIPTION
+    if acting.level is None:
+        return TASK_NO_ACCESS_DESCRIPTION
+    if acting.level < LEVEL_EDIT:
+        return TASK_DESCRIPTION_REFUSAL.format(role=access_role(acting.level))
+    return None
+
+
 def worker_mandate_refusal(acting: ActingFor | None, *, proposing: bool) -> str | None:
     """Why a worker acting with *acting*'s rights may not write the mandate, or ``None``.
 

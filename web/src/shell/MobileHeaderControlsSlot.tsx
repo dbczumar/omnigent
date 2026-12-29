@@ -100,22 +100,22 @@ export function MobileHeaderControlsSlot({ sessionId }: { sessionId: string | nu
   );
 }
 
-export function MobileHeaderTitleSlot() {
+/** Where a page without a chat names itself, such as an agent's landing before its first message. */
+export function HeaderTitleSlot() {
   const setTarget = useContext(MobileHeaderTitleContext)?.setTarget;
   return (
     <div
       ref={setTarget}
-      data-testid="mobile-header-title-slot"
+      data-testid="header-title-slot"
       className="pointer-events-auto flex min-w-0 items-center pl-2 empty:hidden"
     />
   );
 }
 
-/** Renders a page's title in the phone header; nothing elsewhere. */
-export function MobileHeaderTitlePortal({ children }: { children: ReactNode }) {
+/** Renders a page's title in the header's title slot. */
+export function HeaderTitlePortal({ children }: { children: ReactNode }) {
   const target = useContext(MobileHeaderTitleContext)?.target ?? null;
-  const isMobile = useIsMobileViewport();
-  return isMobile && target ? createPortal(children, target) : null;
+  return target ? createPortal(children, target) : null;
 }
 
 export function MobileHeaderActionsSlot() {

@@ -4,6 +4,9 @@ import { useRef, useState, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowLeftIcon, ChevronRightIcon } from "lucide-react";
 import { PageScroll } from "@/components/PageScroll";
+import { AgentAvatar } from "@/components/omniAgents/AgentAvatar";
+import { AgentIconPalette } from "@/components/omniAgents/AgentIconPalette";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { useViewerId } from "@/hooks/useViewerId";
 import { AgentAutomations } from "@/pages/AgentAutomations";
 import { AgentTransfer, showsAgentTransfer } from "@/pages/AgentTransfer";
@@ -128,6 +131,49 @@ function Row({ label, children }: { label: string; children: ReactNode }) {
 }
 
 /** A person on the agent as people read them: "You" for the viewer, else their name. */
+/** The agent's avatar in its settings: the same palette as the nav's "Change icon". */
+function AgentSettingsIcon({
+  icon,
+  disabled,
+  onPick,
+}: {
+  icon: string;
+  disabled: boolean;
+  onPick: (icon: string) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  return (
+    <div className="flex flex-col gap-1 text-ui">
+      <span className="text-muted-foreground" id="agent-settings-icon-label">
+        Icon
+      </span>
+      <Popover open={open} onOpenChange={setOpen}>
+        <PopoverTrigger asChild>
+          <button
+            type="button"
+            aria-labelledby="agent-settings-icon-label"
+            data-testid="agent-settings-icon"
+            disabled={disabled}
+            className="flex size-[38px] cursor-pointer items-center justify-center rounded-lg border border-input bg-muted outline-none transition-colors focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-default disabled:opacity-50"
+          >
+            <AgentAvatar icon={icon} size={24} className="size-6" />
+          </button>
+        </PopoverTrigger>
+        <PopoverContent align="start" collisionPadding={8} className="w-auto p-1">
+          <AgentIconPalette
+            value={icon}
+            testId="agent-settings-icon-palette"
+            onPick={(next) => {
+              setOpen(false);
+              onPick(next);
+            }}
+          />
+        </PopoverContent>
+      </Popover>
+    </div>
+  );
+}
+
 function AgentPerson({ userId, isViewer }: { userId: string | null; isViewer: boolean }) {
   if (userId === null || isViewer) return <>You</>;
   return <span title={userId}>{personName(userId)}</span>;
@@ -284,6 +330,15 @@ function AgentSettings({ agent }: { agent: OmniAgent }) {
             });
           }}
         >
+          {!isOmni && (
+            <AgentSettingsIcon
+              icon={agent.icon}
+              disabled={!canEdit || saving}
+              onPick={(icon) => {
+                if (icon !== agent.icon) void save({ icon });
+              }}
+            />
+          )}
           <label className="flex flex-col gap-1 text-ui">
             <span className="text-muted-foreground">Name</span>
             <Input
