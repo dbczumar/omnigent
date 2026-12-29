@@ -348,7 +348,7 @@ def _update_startup_progress(
     message: str,
 ) -> None:
     """
-    Show one concise Codex startup milestone when a renderer is active.
+    Show one concise Codex startup step when a renderer is active.
 
     :param startup_progress: Optional progress renderer from
         :func:`runner_startup_progress`.

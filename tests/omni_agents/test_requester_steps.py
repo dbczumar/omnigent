@@ -100,7 +100,7 @@ def test_workers_hand_requester_only_steps_back_and_never_borrow_identity() -> N
     assert "`needs-human`" in REQUESTER_STEPS_GUIDANCE
     assert "the ticket's `hand_back_to`" in REQUESTER_STEPS_GUIDANCE
     assert "PR ready, needs your approval" in REQUESTER_STEPS_GUIDANCE
-    # As a milestone: an ordinary ticket on the Lead, escalating to the requester.
+    # As a sub-task: an ordinary ticket on the Lead, escalating to the requester.
     assert "assigned to the Lead, with `escalates-to` set to the requester" in (
         REQUESTER_STEPS_GUIDANCE
     )

@@ -154,12 +154,13 @@ function DetailShown({ conversationId }: { conversationId: string }) {
 
 function renderPage({
   list = listing,
-  omniThread = "c-omni",
+  taskChat = "c-omni",
   omniAgents,
   sidebarProjects,
 }: {
   list?: GlobalTaskList | (() => GlobalTaskList);
-  omniThread?: string | null | "forbidden";
+  /** The viewer's chat about any of Omni's tasks, or why they can't have one. */
+  taskChat?: string | null | "forbidden";
   omniAgents?: Partial<OmniAgent>[];
   sidebarProjects?: ProjectSummary[];
 } = {}) {
@@ -172,11 +173,12 @@ function renderPage({
     if (/^\/v1\/omni-agents\/[^/]+\/activate$/.test(url)) return respond({ active: true });
     if (/^\/v1\/projects\/[^/]+\/factory$/.test(url) && init?.method === "PUT")
       return respond({ enabled: true });
-    if (url === "/v1/omni-agents/p-omni/thread") {
-      if (omniThread === "forbidden") {
+    const chatOf = /^\/v1\/omni-agents\/p-omni\/tasks\/([^/]+)\/chat$/.exec(url);
+    if (chatOf) {
+      if (taskChat === "forbidden") {
         return new Response(JSON.stringify({ error: { code: "not_found" } }), { status: 404 });
       }
-      return respond({ agent_id: "p-omni", conversation_id: omniThread });
+      return respond({ agent_id: "p-omni", ticket_id: chatOf[1], conversation_id: taskChat });
     }
     if (init?.method === "POST") return respond({ id: "new", ticket: { id: "x" } });
     throw new Error(`unexpected ${url}`);
@@ -321,7 +323,7 @@ describe("GlobalTasksPage", () => {
     expect(screen.queryByRole("menuitemradio", { name: "Project" })).toBeNull();
   });
 
-  it("shows a handed-off task's agent and start, and why a stalled one is Stuck", async () => {
+  it("shows a handed-off task's agent and start, with no Stuck pill on a stalled one", async () => {
     const handOff = { agent: "Builder", session_id: "s-1", since: 0, stalled: false };
     renderPage({
       list: {
@@ -342,10 +344,9 @@ describe("GlobalTasksPage", () => {
       /^Handed to Builder · waiting to start · /,
     );
     expect(screen.queryByTestId("task-row-stuck-t-waiting")).toBeNull();
-    const stuck = screen.getByTestId("task-row-stuck-t-stalled");
-    expect(stuck).toHaveTextContent(/^Stuck 1m$/);
-    expect(stuck).toHaveAttribute("title", "Builder hasn't started it after 6 min");
-    // The hand-off is the row's one gray line; why it's stuck stays on the pill.
+    expect(screen.queryByTestId("task-row-stuck-t-stalled")).toBeNull();
+    expect(screen.getByTestId("global-task-t-stalled")).not.toHaveTextContent(/Stuck/);
+    // The hand-off is the row's one gray line.
     expect(screen.getByTestId("task-row-subtitle-t-stalled")).toHaveTextContent(
       /^Handed to Builder · waiting to start · /,
     );
@@ -433,7 +434,7 @@ describe("GlobalTasksPage", () => {
     );
   });
 
-  it("puts every flag in a pill on the title line, Stuck included", async () => {
+  it("puts every flag in a pill on the title line, and none says Stuck", async () => {
     renderPage({
       list: {
         ...listing,
@@ -464,13 +465,11 @@ describe("GlobalTasksPage", () => {
       expect(rowFlags).not.toHaveClass("basis-full");
       expect(rowFlags.parentElement).toContainElement(screen.getByTestId(`task-row-title-${id}`));
     }
-    for (const flag of ["stuck", "overdue"]) {
-      const pill = screen.getByTestId(`task-row-${flag}-t-stalled`);
-      expect(flags).toContainElement(pill);
-      // Muted pills: pink is only for what waits on the viewer.
-      expect(pill).toHaveClass("rounded-full", "bg-muted", "text-muted-foreground");
-    }
-    expect(screen.getByTestId("task-row-stuck-t-stuck")).toHaveTextContent(/^Stuck 1m$/);
+    const pill = screen.getByTestId("task-row-overdue-t-stalled");
+    expect(flags).toContainElement(pill);
+    // Muted pills: pink is only for what waits on the viewer.
+    expect(pill).toHaveClass("rounded-full", "bg-muted", "text-muted-foreground");
+    expect(screen.getByTestId("global-tasks-list")).not.toHaveTextContent(/Stuck/);
     // Who it went to is on the gray line, not a flag.
     expect(flags).not.toContainElement(screen.getByTestId("task-row-subtitle-t-stalled"));
     // A long line is cut short; its tooltip has the whole of it.
@@ -767,7 +766,7 @@ describe("GlobalTasksPage", () => {
     expect(within(omni).queryByText("Overdue")).toBeNull();
   });
 
-  it("opens an agent's task in your thread with it, focused on the task", async () => {
+  it("opens an agent's task in your chat about it, focused on the task", async () => {
     renderPage();
     fireEvent.click(await screen.findByTestId("global-task-t-omni"));
     await waitFor(() => expect(screen.getByTestId("location").textContent).toBe("/c/c-omni"));
@@ -784,17 +783,19 @@ describe("GlobalTasksPage", () => {
     );
   });
 
-  it("starts a chat with the agent when you have no thread with it yet", async () => {
-    renderPage({ omniThread: null });
+  it("starts your chat about an agent's task on its first open", async () => {
+    renderPage({ taskChat: null });
     fireEvent.click(await screen.findByTestId("global-task-t-omni"));
     await waitFor(() =>
-      expect(screen.getByTestId("location").textContent).toBe("/?project=Omni&agent=p-omni"),
+      expect(screen.getByTestId("location").textContent).toBe(
+        "/?project=Omni&agent=p-omni&task-chat=t-omni",
+      ),
     );
     expect(getFocusedTask("c-omni")).toBeNull();
   });
 
   it("keeps an agent's task on its board when you can't chat with the agent", async () => {
-    renderPage({ omniThread: "forbidden" });
+    renderPage({ taskChat: "forbidden" });
     fireEvent.click(await screen.findByTestId("global-task-t-omni"));
     await waitFor(() =>
       expect(screen.getByTestId("location").textContent).toBe("/projects/p-omni/T-5"),
@@ -808,7 +809,7 @@ describe("GlobalTasksPage", () => {
     await waitFor(() =>
       expect(screen.getByTestId("location").textContent).toBe("/projects/p-launch/T-1"),
     );
-    expect(fetchMock.mock.calls.some(([path]) => String(path).includes("/thread"))).toBe(false);
+    expect(fetchMock.mock.calls.some(([path]) => String(path).endsWith("/chat"))).toBe(false);
   });
 
   it("flags a task held back by its agent's monthly limit", async () => {
@@ -1031,7 +1032,7 @@ describe("GlobalTasksPage", () => {
     );
   });
 
-  it("still flags a stalled task that is also waiting on you", async () => {
+  it("shows a stalled task that is also waiting on you as its question alone", async () => {
     renderPage({
       list: {
         ...listing,
@@ -1049,12 +1050,52 @@ describe("GlobalTasksPage", () => {
     });
     const row = await screen.findByTestId("global-task-t-both");
     expect(within(row).getByTestId("task-row-state-t-both")).toHaveTextContent("Waiting on you");
-    const stuck = within(row).getByTestId("task-row-stuck-t-both");
-    expect(stuck).toHaveTextContent(/^Stuck/);
-    expect(stuck).toHaveAttribute("title", "its hand-off never started");
+    expect(within(row).queryByTestId("task-row-stuck-t-both")).toBeNull();
     expect(within(row).getByTestId("task-row-subtitle-t-both")).toHaveTextContent(
       /^Which venue\?$/,
     );
+  });
+
+  it("lists each stalled task under Needs you with its cause's question and answers", async () => {
+    renderPage({
+      list: {
+        ...listing,
+        data: [
+          ...listing.data,
+          task({ id: "t-r1", number: 7, title: "Index the archive", stuck: true }),
+          task({ id: "t-r2", number: 8, title: "Rebuild search", stuck: true }),
+        ],
+        recovery_asks: [
+          {
+            id: "r-1",
+            question: "It hasn't picked up new work in 5h. Restart it?",
+            options: [
+              { id: "restart_agent", label: "Restart" },
+              { id: "leave", label: "Leave it" },
+            ],
+            ticket_ids: [
+              { project_id: "p-launch", ticket_id: "t-r1" },
+              { project_id: "p-launch", ticket_id: "t-r2" },
+            ],
+            raised_at: now - 60,
+            cause: { kind: "receiver_down", agent: "Builder" },
+          },
+        ],
+      },
+    });
+    const needsYou = await screen.findByTestId("global-tasks-needs-you");
+    // Each stalled task is its own row, counted with the question already asked.
+    expect(within(needsYou).getByRole("heading")).toHaveTextContent(/^Needs you3$/);
+    for (const id of ["t-r1", "t-r2"]) {
+      const row = within(needsYou).getByTestId(`global-task-${id}`);
+      expect(within(row).getByTestId(`task-row-subtitle-${id}`)).toHaveTextContent(
+        /^It hasn't picked up new work in 5h\. Restart it\?$/,
+      );
+      expect(within(row).getByTestId(`task-row-state-${id}`)).toHaveTextContent("Waiting on you");
+      expect(within(row).getByRole("button", { name: "Restart" })).toBeInTheDocument();
+    }
+    expect(screen.queryByTestId("global-tasks-group-stuck")).toBeNull();
+    expect(screen.getByTestId("global-tasks-list")).not.toHaveTextContent(/Stuck/);
   });
 
   it("assigns to Omni by default, filing on its board", async () => {

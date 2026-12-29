@@ -10,7 +10,7 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { CapabilitiesProvider } from "@/lib/CapabilitiesContext";
 import { FALLBACK_SERVER_INFO } from "@/lib/capabilities";
 import type { FactoryStage, Ticket, TicketEvent, TicketSession } from "@/lib/factoryApi";
-import type { Milestone, TaskMilestones } from "@/lib/globalTasksApi";
+import type { Subtask, TaskSubtasks } from "@/lib/globalTasksApi";
 import { LEVEL_EDIT, LEVEL_MANAGE, LEVEL_READ } from "@/lib/permissionsApi";
 import { OMNI_AGENT_THREAD_LABEL } from "@/lib/omniAgentsApi";
 import { useSessionTasksActions } from "@/store/sessionTasksActions";
@@ -50,8 +50,8 @@ interface FakeServer {
   events: TicketEvent[];
   permissionLevel: number;
   comments: string[];
-  milestones: TaskMilestones;
-  milestoneWrites: { method: string; path: string; body: Record<string, unknown> }[];
+  subtasks: TaskSubtasks;
+  subtaskWrites: { method: string; path: string; body: Record<string, unknown> }[];
   stageWrites: Record<string, unknown>[];
   ownerHandoffs?: boolean;
   /** Why the server refuses a stage move, if it does. */
@@ -87,7 +87,7 @@ const OMNI = {
   worker_harness: null,
 };
 
-function milestone(id: string, title: string, overrides: Partial<Milestone> = {}): Milestone {
+function subtask(id: string, title: string, overrides: Partial<Subtask> = {}): Subtask {
   return {
     project_id: PROJECT_ID,
     ticket_id: id,
@@ -155,8 +155,8 @@ beforeEach(() => {
     events: [event(1, "Opened both pull requests.")],
     permissionLevel: LEVEL_MANAGE,
     comments: [],
-    milestones: { task_id: TICKET_ID, progress: null, data: [] },
-    milestoneWrites: [],
+    subtasks: { task_id: TICKET_ID, progress: null, data: [] },
+    subtaskWrites: [],
     stageWrites: [],
     onAgentBoard: true,
     settingsFail: false,
@@ -270,9 +270,9 @@ beforeEach(() => {
         })),
         next_cursor: null,
       });
-    if (path.startsWith(`${TICKET}/milestones`)) {
-      if (method !== "GET") server.milestoneWrites.push({ method, path, body });
-      return json(server.milestones);
+    if (path.startsWith(`${TICKET}/sub-tasks`)) {
+      if (method !== "GET") server.subtaskWrites.push({ method, path, body });
+      return json(server.subtasks);
     }
     if (path === `${TICKET}/events`)
       return json({ data: server.events.filter((entry) => entry.position > 0), next_cursor: null });
@@ -336,7 +336,7 @@ it("opens the task as its ticket panel, with Omni as its assignee and the actor 
   expect(within(row).queryByRole("img", { name: "Agent" })).toBeNull();
   expect(panel).not.toHaveTextContent("Builder");
   expect(panel).not.toHaveTextContent("Roles and sessions");
-  // The panel's own words: a description, never a brief or milestones.
+  // The panel's own words: a description, never a brief or sub-tasks.
   expect(within(panel).getByText("retries are idempotent.", { exact: false })).toBeInTheDocument();
   expect(panel).not.toHaveTextContent(/brief|milestone/i);
   expect(screen.getByTestId("factory-ticket-latest-update")).toHaveTextContent(
@@ -594,7 +594,7 @@ it("rewords a progress brief stored before sub-tasks had their name", async () =
   server.ticket = {
     ...server.ticket,
     ask: null,
-    latest_update: "0 of 2 milestones done. Next: “Fix merged”.",
+    latest_update: "0 of 2 sub-tasks done. Next: “Fix merged”.",
   };
   mount(<TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={() => undefined} />);
   expect(await screen.findByTestId("factory-ticket-latest-update")).toHaveTextContent(
@@ -842,19 +842,19 @@ it("drops a link to a task the viewer can't read without focusing", async () => 
 
 it("lists the task's sub-tasks, adds one by title with +, and moves, drops and opens them", async () => {
   server.ticket = { ...server.ticket, ask: null };
-  server.milestones = {
+  server.subtasks = {
     task_id: TICKET_ID,
     progress: { done: 1, total: 3, state: "waiting" },
     data: [
-      milestone("m1", "Fix merged", { status: "done" }),
-      milestone("m2", "Released", {
+      subtask("m1", "Fix merged", { status: "done" }),
+      subtask("m2", "Released", {
         status: "waiting",
         needs_you: true,
         question: "Ship on Friday?",
         project_id: "agent2",
         number: 21,
       }),
-      milestone("m3", "Outcome confirmed", { target_date: "2027-01-20" }),
+      subtask("m3", "Outcome confirmed", { target_date: "2027-01-20" }),
     ],
   };
   const onOpenTask = vi.fn();
@@ -884,9 +884,9 @@ it("lists the task's sub-tasks, adds one by title with +, and moves, drops and o
   await user.type(screen.getByRole("textbox", { name: "Why drop it?" }), "Shipped elsewhere");
   await user.click(screen.getByRole("button", { name: "Drop" }));
 
-  await waitFor(() => expect(server.milestoneWrites).toHaveLength(3));
-  const base = `${TICKET}/milestones`;
-  expect(server.milestoneWrites).toEqual([
+  await waitFor(() => expect(server.subtaskWrites).toHaveLength(3));
+  const base = `${TICKET}/sub-tasks`;
+  expect(server.subtaskWrites).toEqual([
     { method: "POST", path: base, body: { title: "Docs updated" } },
     {
       method: "POST",
@@ -911,15 +911,16 @@ it("lists the task's sub-tasks, adds one by title with +, and moves, drops and o
 
 it("shows sub-tasks read-only to a viewer who can't edit the task", async () => {
   server.permissionLevel = 1;
-  server.milestones = {
+  server.subtasks = {
     task_id: TICKET_ID,
     progress: { done: 0, total: 1, state: "stuck" },
-    data: [milestone("m1", "Fix merged", { status: "stuck" })],
+    data: [subtask("m1", "Fix merged", { status: "stuck" })],
   };
   server.ticket = { ...server.ticket, ask: null };
   mount(<TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={() => undefined} />);
   expect(await screen.findByTestId("task-subtask-m1")).toBeInTheDocument();
-  expect(screen.getByTestId("task-subtask-status-m1")).toHaveTextContent("Stuck");
+  // A stalled sub-task is a question for its requester, not a Stuck state.
+  expect(screen.getByTestId("task-subtask-status-m1")).toHaveTextContent("In progress");
   expect(screen.queryByRole("button", { name: "Add sub-task" })).toBeNull();
   expect(screen.queryByRole("button", { name: "Move “Fix merged” up" })).toBeNull();
   expect(screen.getByRole("button", { name: "Fix merged" })).toBeEnabled();
@@ -1021,7 +1022,7 @@ it("says Not started when the Tasks list says nobody has picked the task up", as
   );
 });
 
-it("names who a handed-off task went to, not its raw labels, and says Stuck when flagged", async () => {
+it("names who a handed-off task went to, not its raw labels, and never says Stuck", async () => {
   server.ticket = {
     ...server.ticket,
     ask: null,
@@ -1049,7 +1050,7 @@ it("names who a handed-off task went to, not its raw labels, and says Stuck when
       "Builder · not started yet",
     ),
   );
-  expect(screen.getByTestId("factory-ticket-task-state")).toHaveTextContent("Stuck");
+  expect(screen.getByTestId("factory-ticket-task-state")).toHaveTextContent("Not started");
   const panel = screen.getByTestId("factory-ticket-panel");
   for (const raw of ["omni-via", "conv_thread", "conv_chat", "which does it"])
     expect(panel).not.toHaveTextContent(raw);
@@ -1153,10 +1154,10 @@ it("on a phone's Tasks sheet, the way back takes the sheet's own header", async 
 it("on a phone, makes every control a tap target and lets sub-task titles wrap", async () => {
   setDesktopLayout(false);
   server.ticket = { ...server.ticket, ask: null };
-  server.milestones = {
+  server.subtasks = {
     task_id: TICKET_ID,
     progress: { done: 0, total: 1, state: "in_progress" },
-    data: [milestone("m1", "Move the nightly export onto the new scheduler")],
+    data: [subtask("m1", "Move the nightly export onto the new scheduler")],
   };
   mount(<TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={() => undefined} />);
   const panel = await screen.findByTestId("factory-ticket-panel");
