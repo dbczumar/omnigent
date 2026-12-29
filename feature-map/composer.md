@@ -945,8 +945,8 @@ usage tray above the composer.
 with its pin control, or paste an address into the link menu above the composer.
 Open or unpin a saved link from that menu, or unpin it in the message.
 
-**Fork dialog** (Fork in the session header menu, or Fork from here on a
-message, with a native target): the same model, effort, and permission mode
+**Fork dialog** (Fork in the session header menu, or Fork from here in a
+reply's ⋯ menu, with a native target): the same model, effort, and permission mode
 pickers, seeded from the source session when its harness family is kept.
 
 **Mobile** (either composer on a phone-sized viewport): host and harness/model

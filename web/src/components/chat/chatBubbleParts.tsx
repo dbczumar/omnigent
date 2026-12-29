@@ -30,7 +30,6 @@ import {
   MessageSquarePlusIcon,
   PencilIcon,
   RepeatIcon,
-  SplitIcon,
   SquareTerminalIcon,
   XIcon,
 } from "lucide-react";
@@ -117,6 +116,7 @@ import {
 } from "@/lib/renderItems";
 import { isCommandListed } from "@/store/paletteCommands";
 import { forkFromResponseAvailability, userMessageLinkId } from "./messageActions";
+import { ReplyActionsMenu } from "./ReplyActionsMenu";
 import { SideChatAnchorLink, useSideChatAnchors } from "./sideChatAnchors";
 import { getCurrentAuthorId, getCurrentUserId } from "@/lib/identity";
 import { TERMINAL_PROMPT_BLOCKED_ON } from "@/lib/events";
@@ -146,7 +146,6 @@ import { isSessionScopedDecision, showsRoutingDecisionChip } from "@/lib/routing
 import { useWorkingLabelTick } from "@/hooks/useWorkingLabelTick";
 import { useForkDialog } from "@/shell/ForkDialogContext";
 import { useTerminalFirst } from "@/shell/TerminalFirstContext";
-import { DisabledActionTooltip } from "@/components/DisabledActionTooltip";
 import { ImageAttachmentPlaceholder, InlineImage, SessionImage } from "@/components/SessionImage";
 import { FailedAttachment, PendingAttachment } from "./PendingAttachment";
 import { UndeliveredMessageNotice } from "@/components/chat/UndeliveredMessageNotice";
@@ -1285,10 +1284,10 @@ function DesignRequestCard({ request }: { request: DesignRequest }) {
 }
 
 /**
- * Copy a deep link to this message (``?message=<id>`` on the session URL).
+ * Copy a deep link to a user message (``?message=<id>`` on the session URL).
  * Same confirmation UX as {@link useCopyMessage}.
  *
- * @param messageId - Stable id stamped on the bubble (user itemId / assistant responseId).
+ * @param messageId - The user message's item id; null before it is sent.
  */
 function useCopyMessageLink(messageId: string | null): {
   isLinkCopied: boolean;
@@ -1324,6 +1323,7 @@ function useMessageActionVisibility(persistentOnMobile = false, persistentOnDesk
   const isMobile = useIsMobileViewport();
   const actionsId = useId();
   const [actionsRevealed, setActionsRevealed] = useState<boolean | null>(null);
+  const pressDismissesMenu = useRef(false);
   const actionsVisible = isMobile ? (actionsRevealed ?? persistentOnMobile) : persistentOnDesktop;
   const toggleVisibility = () => setActionsRevealed((visible) => !(visible ?? persistentOnMobile));
 
@@ -1341,6 +1341,13 @@ function useMessageActionVisibility(persistentOnMobile = false, persistentOnDesk
         {actionsVisible ? "Hide message actions" : "Show message actions"}
       </button>
     ) : null,
+    // Read as the press starts: the menu has closed by the time its click arrives.
+    trackMenuDismissal: isMobile
+      ? () => {
+          pressDismissesMenu.current =
+            document.getElementById(actionsId)?.querySelector('[aria-expanded="true"]') != null;
+        }
+      : undefined,
     toggleActions: isMobile
       ? (event: ReactMouseEvent<HTMLDivElement>) => {
           if (
@@ -1348,6 +1355,8 @@ function useMessageActionVisibility(persistentOnMobile = false, persistentOnDesk
             event.target.closest("a, button, input, textarea, select, [role=button]")
           )
             return;
+          // A tap that dismisses the row's open menu leaves the row shown.
+          if (pressDismissesMenu.current) return;
           toggleVisibility();
         }
       : undefined,
@@ -1821,7 +1830,7 @@ function TurnSettingsInfo({ settings }: { settings: TurnSettings }) {
                 size="icon-xxs"
                 aria-label="Message info"
                 data-testid="message-info"
-                className="mobile-touch-target mobile-app:min-w-8! mobile-app:[&_svg]:size-4! text-muted-foreground hover:text-foreground"
+                className="mobile-touch-target mobile-app:min-w-11! mobile-app:[&_svg]:size-4! text-muted-foreground hover:text-foreground"
               >
                 <InfoIcon size={14} />
               </Button>
@@ -1879,7 +1888,7 @@ function AssistantBubble({
   actionsPersistent?: boolean;
   recoveryDisabled?: boolean;
 }) {
-  const { toggleActions, visibilityClassName, visibilityToggle, actionsId } =
+  const { toggleActions, trackMenuDismissal, visibilityClassName, visibilityToggle, actionsId } =
     useMessageActionVisibility(isLastAssistant, actionsPersistent);
   // `/model` and `/effort` receipts leave the reply body; the info popover shows them.
   const { items, settings: turnSettings } = useMemo(
@@ -1908,7 +1917,6 @@ function AssistantBubble({
     : rootHasPendingElicitation;
   // Getter computes the markdown lazily at click time.
   const { isCopied, handleCopy } = useCopyMessage(() => collectBubbleMarkdown(items), copyMarkdown);
-  const { isLinkCopied, handleCopyLink } = useCopyMessageLink(bubble.responseId);
   const flashing = useChatStore((s) => s.flashItemId === bubble.responseId);
   const foldNarration = useFoldAssistantNarration();
   // An Omni Agent thread shows only the conversation; its work folds away.
@@ -2072,6 +2080,7 @@ function AssistantBubble({
         data-role={errorNotice ? "error" : "assistant"}
         data-response-stable-id={bubble.stableId}
         data-message-id={bubble.responseId}
+        onPointerDownCapture={trackMenuDismissal}
         onClick={toggleActions}
         className={cn(
           "mobile-app:gap-0",
@@ -2148,6 +2157,8 @@ function AssistantBubble({
               className={cn(
                 "flex mobile-app:flex-wrap items-center gap-3 mobile-app:py-0",
                 visibilityClassName,
+                // The open menu takes hover and focus off the message; keep its trigger shown.
+                "md:has-[[aria-expanded=true]]:opacity-100",
               )}
             >
               <MessageActions>
@@ -2155,35 +2166,12 @@ function AssistantBubble({
                   <MessageAction
                     tooltip="Copy"
                     size="icon-xxs"
-                    className="max-md:size-8"
+                    className="mobile-app:min-w-11!"
                     onClick={handleCopy}
                     componentId="chat.message.copy_assistant"
                   >
                     {isCopied ? <CheckIcon size={14} /> : <CopyIcon size={14} />}
                   </MessageAction>
-                )}
-                {/* Fork from this response: clone the session with history
-                    truncated after this turn. Hidden while streaming and when
-                    the session can't be forked. */}
-                {forkDialog && isCommandListed(forkAvailability) && (
-                  <DisabledActionTooltip reason={forkDialog.disabledReason} label="Fork from here">
-                    <MessageAction
-                      tooltip={forkDialog.disabledReason ? undefined : "Fork from here"}
-                      label="Fork from here"
-                      disabled={!!forkDialog.disabledReason}
-                      size="icon-xxs"
-                      data-testid="fork-from-response"
-                      onClick={() =>
-                        forkDialog.openForkDialog({
-                          sourceSessionId: scopedConversationId ?? undefined,
-                          upToResponseId: bubble.responseId,
-                        })
-                      }
-                      componentId="chat.message.fork"
-                    >
-                      <SplitIcon size={14} />
-                    </MessageAction>
-                  </DisabledActionTooltip>
                 )}
                 {/* Side chat from this response: a private fork whose transcript
                     ends here, opened in the Workspace rail. */}
@@ -2192,6 +2180,7 @@ function AssistantBubble({
                     tooltip="Side chat from here"
                     label="Side chat from here"
                     size="icon-xxs"
+                    className="mobile-app:min-w-11!"
                     data-testid="side-chat-from-response"
                     onClick={() => void startSideChatFromHere(bubble.responseId)}
                     componentId="chat.message.side_chat"
@@ -2199,14 +2188,22 @@ function AssistantBubble({
                     <MessageSquarePlusIcon size={14} />
                   </MessageAction>
                 )}
-                <MessageAction
-                  tooltip={isLinkCopied ? "Copied!" : "Copy link"}
-                  size="icon-xxs"
-                  data-testid="copy-message-link"
-                  onClick={handleCopyLink}
-                >
-                  {isLinkCopied ? <CheckIcon size={14} /> : <Link2Icon size={14} />}
-                </MessageAction>
+                {/* Forking clones the session with history truncated after this turn. */}
+                <ReplyActionsMenu
+                  responseId={bubble.responseId}
+                  fork={
+                    forkDialog && isCommandListed(forkAvailability)
+                      ? {
+                          disabledReason: forkDialog.disabledReason,
+                          open: () =>
+                            forkDialog.openForkDialog({
+                              sourceSessionId: scopedConversationId ?? undefined,
+                              upToResponseId: bubble.responseId,
+                            }),
+                        }
+                      : undefined
+                  }
+                />
                 {turnSettings && <TurnSettingsInfo settings={turnSettings} />}
               </MessageActions>
               {ts && (
