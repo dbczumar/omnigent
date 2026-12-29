@@ -57,3 +57,38 @@ export function useAgentLaunchDefaults(
   });
   return { data, pending: active && isPending };
 }
+
+async function fetchChatLaunchDefaults(
+  hostId: string,
+  harness: string,
+): Promise<AgentLaunchDefaults> {
+  const res = await authenticatedFetch(
+    `/v1/hosts/${encodeURIComponent(hostId)}/harnesses/${encodeURIComponent(harness)}/chat-defaults`,
+  );
+  if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);
+  const body = (await res.json()) as Partial<AgentLaunchDefaults>;
+  return { model: body.model ?? null, effort: body.effort ?? null };
+}
+
+/**
+ * What a plain new chat starts on when nobody picked: the strongest model the host
+ * offers for the harness, at Medium where it takes one. Same shape as
+ * {@link useAgentLaunchDefaults}.
+ */
+export function useChatLaunchDefaults(
+  hostId: string | null,
+  harness: string | null,
+  enabled = true,
+): { data: AgentLaunchDefaults | undefined; pending: boolean } {
+  const server = getOmnigentServerIdentity();
+  const active = enabled && hostId !== null && harness !== null;
+  const { data, isPending } = useQuery({
+    queryKey: ["chat-launch-defaults", hostId, harness, server],
+    queryFn: () => fetchChatLaunchDefaults(hostId as string, harness as string),
+    enabled: active,
+    staleTime: 60_000,
+    // A failed lookup leaves the saved model in place, so Send doesn't wait on retries.
+    retry: false,
+  });
+  return { data, pending: active && isPending };
+}

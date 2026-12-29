@@ -279,7 +279,7 @@ import {
 import { getCliServerUrl, getOmnigentHostConfig, getOmnigentServerIdentity } from "@/lib/host";
 import { quoteShellArgument } from "@/lib/shell";
 import { readLastAgentId, writeLastAgentId } from "@/lib/agentPreferences";
-import { useAgentLaunchDefaults } from "@/hooks/useAgentLaunchDefaults";
+import { useAgentLaunchDefaults, useChatLaunchDefaults } from "@/hooks/useAgentLaunchDefaults";
 import {
   onProjectLaunchDefaultsCleared,
   readProjectLaunchDefaults,
@@ -553,6 +553,17 @@ const SKILL_PILL_AGENTS = new Set(["polly", "debby"]);
 // launched with, so a saved Manual alone doesn't show that anyone chose it.
 const PERMISSION_MODE_CHOSEN_KEY = "modeChosen";
 
+// The same for a model or effort the person picked. Without it a saved model is only what the
+// last create launched with, so the host's strongest model outranks it in a plain new chat.
+const MODEL_CHOSEN_KEY = "modelChosen";
+// The remembered knobs that make up a model choice, marked together by MODEL_CHOSEN_KEY.
+const MODEL_CHOICE_KEYS = new Set(["model", "effort", "routing", MODEL_CHOSEN_KEY]);
+
+/** Whether the person picked the remembered model or effort for *harness*. */
+function modelChosenBefore(harness: string | null | undefined): boolean {
+  return readHarnessOptions(harness)[MODEL_CHOSEN_KEY] === "1";
+}
+
 // Until the person picks a mode, a Claude Code chat shows and starts in Auto. Sent as a flag
 // so the chip holds on any host, whatever that host's own Claude Code settings default to.
 const CLAUDE_NATIVE_UNCHOSEN_PERMISSION_MODE = "auto";
@@ -568,6 +579,7 @@ function createdHarnessOptions({
   supportsEffortPicker,
   permissionMode,
   permissionModeChosen,
+  modelChosen,
   approvalMode,
   bypassSandbox,
   cursorExecMode,
@@ -588,6 +600,7 @@ function createdHarnessOptions({
   supportsEffortPicker: boolean;
   permissionMode: string;
   permissionModeChosen: boolean;
+  modelChosen: boolean;
   approvalMode: string;
   bypassSandbox: boolean;
   cursorExecMode: string;
@@ -623,6 +636,9 @@ function createdHarnessOptions({
 
   if (smartRoutingEligible) {
     options.routing = costControlMode === "on" ? "on" : "off";
+  }
+  if (options.model !== undefined || options.effort !== undefined) {
+    options[MODEL_CHOSEN_KEY] = modelChosen ? "1" : "";
   }
   return Object.keys(options).length > 0 ? options : null;
 }
@@ -4301,6 +4317,24 @@ function NewChatLandingContent({
     agentProjectId,
     selectedHost?.status === "online",
   );
+  // A plain chat nobody picked a model for starts on the host's strongest, at Medium.
+  const plainChatWantsDefaults = useMemo(
+    () =>
+      (projectParam === "" || (resolvedProject != null && !resolvedProject.omni_agent_id)) &&
+      selectedNativeHarness != null &&
+      !modelChosenBefore(selectedNativeHarness) &&
+      readHarnessOptions(selectedNativeHarness).routing !== "on",
+    // Re-read after a pick, which saves the marker.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [projectParam, resolvedProject, selectedNativeHarness, pickerEdits],
+  );
+  const { data: chatLaunchDefaultsData, pending: chatLaunchDefaultsPending } =
+    useChatLaunchDefaults(
+      hostSelected ? selectedHostId : null,
+      selectedNativeHarness ?? null,
+      plainChatWantsDefaults && selectedHost?.status === "online",
+    );
+  const chatLaunchDefaults = plainChatWantsDefaults ? chatLaunchDefaultsData : undefined;
   // Bumped on each saved agent pick so a later reseed (e.g. an agent switch) reads the latest one.
   const [agentComposerPickRevision, setAgentComposerPickRevision] = useState(0);
   const agentComposerPick = useMemo(
@@ -5053,7 +5087,15 @@ function NewChatLandingContent({
         label: normalizeEffortLabel(value),
       }))
     : (nativeEffortOptions(selectedNativeHarness, pickerModelOptions, pickedModel) ?? []);
-  const rememberPickerOptions = (harness: string, options: HarnessOptions) => {
+  const rememberPickerOptions = (harness: string, patch: HarnessOptions) => {
+    const modelChoice = [...MODEL_CHOICE_KEYS].some((key) => patch[key] !== undefined);
+    // The first pick saves the model and effort on screen with it, so picking only an effort
+    // keeps the strongest default the chat showed rather than an older saved model.
+    const onScreen =
+      modelChoice && harness === selectedNativeHarness && !modelChosenBefore(harness)
+        ? { model: pickedModel, effort: pickedEffort }
+        : {};
+    const options = modelChoice ? { ...onScreen, ...patch, [MODEL_CHOSEN_KEY]: "1" } : patch;
     const picked = pickedOptionKeysRef.current.get(harness) ?? new Set<string>();
     for (const key of Object.keys(options)) picked.add(key);
     pickedOptionKeysRef.current.set(harness, picked);
@@ -5069,7 +5111,15 @@ function NewChatLandingContent({
         ...options,
       },
     });
-    writeHarnessOption(harness, options);
+    // An agent's picks are saved per agent below; plain chats keep their own.
+    writeHarnessOption(
+      harness,
+      agentProjectId === null
+        ? options
+        : Object.fromEntries(
+            Object.entries(options).filter(([key]) => !MODEL_CHOICE_KEYS.has(key)),
+          ),
+    );
     if (agentProjectId !== null && (options.model !== undefined || options.effort !== undefined)) {
       writeAgentComposerPick(agentProjectId, harness, {
         ...(options.model !== undefined ? { model: options.model } : {}),
@@ -5643,6 +5693,7 @@ function NewChatLandingContent({
     agentComposerPick.model,
     configDefaultModel,
     agentLaunchDefaults?.model,
+    chatLaunchDefaults?.model,
   ].filter((model): model is string => model != null && model !== "");
   const projectDefaultModel =
     agentComposerPick.model === ""
@@ -5668,6 +5719,7 @@ function NewChatLandingContent({
     agentComposerPick.effort,
     configDefaultEffort,
     agentLaunchDefaults?.effort,
+    chatLaunchDefaults?.effort,
   ].filter((effort): effort is string => effort != null && effort !== "");
   const projectDefaultEffort =
     agentComposerPick.effort === ""
@@ -6885,7 +6937,8 @@ function NewChatLandingContent({
       pickerLoading ||
       workspaceStartLoading ||
       worktreeRequestPending ||
-      agentLaunchDefaultsPending
+      agentLaunchDefaultsPending ||
+      (chatLaunchDefaultsPending && !smartRoutingHarnessSelected)
     ) {
       return { field: "other", message: "Loading session configuration…" };
     }
@@ -8000,6 +8053,7 @@ function NewChatLandingContent({
       // successful-create snapshot also covers restored drafts and every
       // harness-specific creation path.
       let launchedOptions: HarnessOptions | null = null;
+      const modelPickedThisVisit = userPickedModelRef.current || userPickedEffortRef.current;
       if (!smartRoutingHarnessSelected) {
         launchedOptions = createdHarnessOptions({
           harness: permissionHarness,
@@ -8013,6 +8067,7 @@ function NewChatLandingContent({
             selectedNativeHarness === "pi-native" || selectedNativeHarness === "codex-native",
           permissionMode,
           permissionModeChosen,
+          modelChosen: modelPickedThisVisit || modelChosenBefore(permissionHarness),
           approvalMode,
           bypassSandbox,
           cursorExecMode,
@@ -8030,14 +8085,18 @@ function NewChatLandingContent({
             pickerEdits?.agentId === effectiveAgentId &&
             pickerEdits.harness === permissionHarness &&
             pickerEdits.options.mode != null;
-          const remembered =
-            omniAgentAutoMode !== null && !modePickedThisVisit
-              ? Object.fromEntries(
-                  Object.entries(launchedOptions).filter(
-                    ([key]) => key !== "mode" && key !== PERMISSION_MODE_CHOSEN_KEY,
-                  ),
-                )
-              : launchedOptions;
+          // Nor an agent chat's model and effort, saved per agent: plain chats keep their own.
+          const agentChat = agentProjectId !== null;
+          const remembered = Object.fromEntries(
+            Object.entries(launchedOptions).filter(
+              ([key]) =>
+                !(
+                  omniAgentAutoMode !== null &&
+                  !modePickedThisVisit &&
+                  (key === "mode" || key === PERMISSION_MODE_CHOSEN_KEY)
+                ) && !(agentChat && MODEL_CHOICE_KEYS.has(key)),
+            ),
+          );
           writeHarnessOption(permissionHarness, remembered);
         }
       }
