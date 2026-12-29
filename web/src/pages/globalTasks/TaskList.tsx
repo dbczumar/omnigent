@@ -321,25 +321,21 @@ function AskItem({
   viewerId,
   showQuestion,
   onOpenTask,
-  onReplyingChange,
+  onHold,
 }: {
   asked: GlobalTask;
   viewerId: string | null;
   showQuestion: boolean;
   onOpenTask: () => void;
-  onReplyingChange: (replying: boolean) => void;
+  /** Told the question this item holds while its reply is open, and null once it isn't. */
+  onHold: (key: string, question: string | null) => void;
 }) {
+  const key = askKey(asked);
   const [replying, setReplying] = useState(false);
   const question = useHeldWhile(askQuestion(asked, viewerId), replying);
-  const onReplying = useCallback(
-    (open: boolean) => {
-      setReplying(open);
-      onReplyingChange(open);
-    },
-    [onReplyingChange],
-  );
-  // A question answered elsewhere leaves with its reply, which no longer holds the row.
-  useEffect(() => () => onReplyingChange(false), [onReplyingChange]);
+  useEffect(() => onHold(key, replying ? question : null), [key, replying, question, onHold]);
+  // A question answered elsewhere leaves with its reply, which no longer holds anything.
+  useEffect(() => () => onHold(key, null), [key, onHold]);
   return (
     <>
       {showQuestion && (
@@ -350,7 +346,7 @@ function AskItem({
           {question}
         </span>
       )}
-      <AnswerInPlace task={asked} onOpenTask={onOpenTask} onReplyingChange={onReplying} />
+      <AnswerInPlace task={asked} onOpenTask={onOpenTask} onReplyingChange={setReplying} />
     </>
   );
 }
@@ -371,12 +367,23 @@ export function TaskRow({
   const working = task.state !== "done" && !task.needs_you && (workingOf?.(task) ?? false);
   // Each question is answered on the ticket that asks it: the task, or one of its milestones.
   const asks = task.needs_you ? taskAsks(task) : [];
-  const [replying, setReplying] = useState(false);
+  // Each open reply's question, by the ticket that asks it. Kept per question, so another
+  // question coming or going can't release it.
+  const [heldQuestions, setHeldQuestions] = useState<ReadonlyMap<string, string>>(new Map());
+  const holdQuestion = useCallback((key: string, held: string | null) => {
+    setHeldQuestions((prev) => {
+      if (held == null ? !prev.has(key) : prev.get(key) === held) return prev;
+      const next = new Map(prev);
+      if (held == null) next.delete(key);
+      else next.set(key, held);
+      return next;
+    });
+  }, []);
   // One question shows on the row's gray line, and holds still while a reply to it is open.
-  const single = useHeldWhile(
-    asks.length === 1 ? askQuestion(asks[0], viewerId) : null,
-    replying && asks.length === 1,
-  );
+  const single =
+    asks.length === 1
+      ? (heldQuestions.get(askKey(asks[0])) ?? askQuestion(asks[0], viewerId))
+      : null;
   const question = asks.length > 1 ? `${asks.length} questions` : asks.length === 1 ? single : null;
   // Why a task is stuck says more than its last update did.
   const update =
@@ -526,7 +533,7 @@ export function TaskRow({
           viewerId={viewerId}
           showQuestion={asks.length > 1}
           onOpenTask={() => onOpen(task)}
-          onReplyingChange={setReplying}
+          onHold={holdQuestion}
         />
       ))}
     </div>
