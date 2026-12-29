@@ -568,6 +568,16 @@
   @apply mobile-touch-target;
 }
 
+/* Every control in a ticket's detail is a tap target on a phone. Pills and links inside
+   text (comments, descriptions) stay inline, so lines of prose keep their height. */
+.factory-ticket-touch
+  :is(button, a[href], input:not([type="hidden"]), select, [role="button"], [role="combobox"]):not(
+    :is(p, blockquote, h1, h2, h3, h4, h5, h6, [data-streamdown]) *,
+    [data-streamdown]
+  ) {
+  @apply mobile-touch-target;
+}
+
 .composer-add-menu [role="menuitem"].mobile-touch-target {
   @variant max-md {
     @apply h-7 rounded-md px-2 py-[3px] text-ui leading-4;

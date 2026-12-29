@@ -781,3 +781,24 @@ it("on a phone's Tasks sheet, the way back takes the sheet's own header", async 
   await userEvent.click(within(sheetHeader).getByTestId("factory-ticket-back"));
   expect(onBack).toHaveBeenCalledOnce();
 });
+
+it("on a phone, makes every control a tap target and lets sub-task titles wrap", async () => {
+  setDesktopLayout(false);
+  server.ticket = { ...server.ticket, ask: null };
+  server.milestones = {
+    task_id: TICKET_ID,
+    progress: { done: 0, total: 1, state: "in_progress" },
+    data: [milestone("m1", "Move the nightly export onto the new scheduler")],
+  };
+  mount(<TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={() => undefined} />);
+  const panel = await screen.findByTestId("factory-ticket-panel");
+  // The panel's controls take the 44px phone rule (see .factory-ticket-touch in index.css).
+  expect(panel).toHaveClass("factory-ticket-touch");
+  expect(within(panel).getByTestId("factory-ticket-back")).toHaveClass("mobile-touch-target");
+  const row = await screen.findByTestId("task-subtask-m1");
+  const title = within(row).getByRole("button", {
+    name: /^(T-\d+ )?Move the nightly export onto the new scheduler$/,
+  });
+  expect(title).toHaveClass("line-clamp-2", "break-words", "md:truncate");
+  expect(title).not.toHaveClass("truncate");
+});

@@ -24,6 +24,7 @@ import {
 import { cn } from "@/lib/utils";
 import { questionForViewer } from "@/projectHome/factoryTicketLabels";
 import { formatTargetDate } from "./taskDates";
+import { TASK_LIST_TITLE_CLASS } from "./taskTitle";
 import { TICKET_SECTION_HEADING_CLASS } from "@/projectHome/factoryBoardStyles";
 
 const TITLE_MAX_CHARS = 200;
@@ -242,7 +243,8 @@ function SubtaskRow({
         dragging && "opacity-50",
       )}
     >
-      <div className="flex min-w-0 items-center gap-2">
+      {/* On a phone the title gets the row's width, with the move buttons wrapping below. */}
+      <div className="flex min-w-0 flex-wrap items-center gap-x-2 md:flex-nowrap">
         {canMove && (
           <GripVerticalIcon
             aria-hidden="true"
@@ -258,7 +260,8 @@ function SubtaskRow({
           disabled={milestone.hidden || !onOpen}
           onClick={onOpen ?? undefined}
           className={cn(
-            "min-w-0 flex-1 truncate text-left underline-offset-2 enabled:hover:underline disabled:cursor-default",
+            TASK_LIST_TITLE_CLASS,
+            "flex-1 text-left underline-offset-2 enabled:hover:underline disabled:cursor-default",
             status === "dropped" && "text-muted-foreground line-through",
           )}
         >
@@ -280,7 +283,8 @@ function SubtaskRow({
           {milestone.needs_you ? "Waiting on you" : status ? STATUS_TEXT[status] : "Gone"}
         </span>
         {canMove && (
-          <span className="flex shrink-0 items-center opacity-0 group-focus-within:opacity-100 group-hover:opacity-100">
+          // A phone has no hover, so its move buttons always show, on their own line.
+          <span className="flex shrink-0 items-center opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 max-md:w-full max-md:justify-end max-md:opacity-100">
             <Button
               variant="ghost"
               size="icon-xs"
