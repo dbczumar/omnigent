@@ -13,6 +13,7 @@ import {
   commentOnTicket,
   factoryKeys,
   getFactorySettings,
+  type FactoryStage,
   getTicket,
   type ProjectIdentity,
   type Ticket,
@@ -28,12 +29,38 @@ import {
   assigneeIsRole,
   personLabel,
   personName,
+  TARGET_DATE_LABEL,
   ticketAssignee,
 } from "@/projectHome/factoryTicketLabels";
 
-/** Ticket label that holds a task's optional target date. */
-export const TARGET_DATE_LABEL = "target";
 const COMMENT_MAX_CHARS = 2000;
+
+/** What a requester sees a task as: never a board stage, which is the agents' own workflow. */
+export type TaskState = "In progress" | "Done" | "Canceled" | "Waiting on you";
+
+export function taskState(
+  ticket: Pick<Ticket, "ask" | "completed_at">,
+  stage: FactoryStage | undefined,
+  viewerId: string | null,
+): TaskState {
+  if (viewerId !== null && ticket.ask != null && (ticket.ask.responders ?? []).includes(viewerId))
+    return "Waiting on you";
+  if (stage?.outcome === "cancelled") return "Canceled";
+  if (stage?.is_complete || stage?.outcome === "done") return "Done";
+  // Before the board's stages load, a recorded finish still reads as Done.
+  if (!stage && ticket.completed_at) return "Done";
+  return "In progress";
+}
+
+/** A target date label's day like "Jan 8", or the raw value when it isn't an ISO day. */
+export function formatTargetDate(value: string): string {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+  if (!match) return value;
+  // A local date: parsing the string as UTC would show the day before west of Greenwich.
+  const day = new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
+  if (Number.isNaN(day.getTime())) return value;
+  return day.toLocaleDateString(undefined, { month: "short", day: "numeric" });
+}
 
 /** The role a ticket's assignee label names, or its raw value when no role matches. */
 function assigneeName(ticket: Ticket, roles: readonly ProjectIdentity[]) {
@@ -125,8 +152,8 @@ export function TaskDetail({
   const roles = identities.data?.data ?? [];
   const assignee = assigneeName(ticket, roles);
   const stage = settings.data?.stages.stages.find((it) => it.id === ticket.stage_id);
-  const waitsOnViewer =
-    viewerId !== null && ticket.ask != null && (ticket.ask.responders ?? []).includes(viewerId);
+  const state = taskState(ticket, stage, viewerId);
+  const requestedOn = formatDay(ticket.created_at);
   const target = ticket.labels.find((label) => label.key === TARGET_DATE_LABEL)?.value?.trim();
   const reference = ticket.number ? `T-${ticket.number}` : null;
   return (
@@ -138,7 +165,7 @@ export function TaskDetail({
       </h2>
       <dl className="grid grid-cols-[max-content_minmax(0,1fr)] gap-x-6 gap-y-2 text-sm">
         <DetailRow label="State">
-          {waitsOnViewer ? (
+          {state === "Waiting on you" ? (
             <span
               data-testid="task-detail-state"
               className="rounded-full bg-brand-accent/15 px-2 py-0.5 text-xs font-medium text-brand-accent"
@@ -146,7 +173,7 @@ export function TaskDetail({
               Waiting on you
             </span>
           ) : (
-            <span data-testid="task-detail-state">{stage?.name ?? ticket.stage_id}</span>
+            <span data-testid="task-detail-state">{state}</span>
           )}
         </DetailRow>
         <DetailRow label="Assignee">
@@ -169,11 +196,16 @@ export function TaskDetail({
         {ticket.requested_by && (
           <DetailRow label="Requested by">
             <Person userId={ticket.requested_by} viewerId={viewerId} />
+            {requestedOn && (
+              <span data-testid="task-detail-requested-on" className="text-muted-foreground">
+                , {requestedOn}
+              </span>
+            )}
           </DetailRow>
         )}
         {target && (
           <DetailRow label="Target">
-            <span data-testid="task-detail-target">{target}</span>
+            <span data-testid="task-detail-target">{formatTargetDate(target)}</span>
           </DetailRow>
         )}
       </dl>
@@ -196,10 +228,8 @@ export function TaskDetail({
           )}
         </section>
       )}
-      <section aria-label="Activity" className="flex min-w-0 flex-col gap-1.5">
-        <h3 className="text-xs font-medium tracking-wide text-muted-foreground uppercase">
-          Activity
-        </h3>
+      {/* The activity brings its own heading. */}
+      <div className="min-w-0">
         <FactoryTicketActivity
           projectId={projectId}
           ticketId={ticketId}
@@ -207,7 +237,7 @@ export function TaskDetail({
           firstUnreadPosition={null}
           viewerId={viewerId}
         />
-      </section>
+      </div>
       {canEditBoard(level) && (
         <TaskComment projectId={projectId} ticketId={ticketId} assignee={assignee?.name ?? null} />
       )}
