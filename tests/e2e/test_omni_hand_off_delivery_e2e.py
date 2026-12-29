@@ -7,7 +7,9 @@ request, so the receiving thread hears of it only if the tool delivers it.
 
 from __future__ import annotations
 
+import asyncio
 import json
+import time
 import uuid
 from pathlib import Path
 from typing import Any
@@ -337,3 +339,140 @@ async def test_a_hand_off_after_the_threads_runner_stopped_still_starts_a_turn(
             # up, else on the failure watch's retry a minute or two after the hand-off.
             poll_until(lambda: _SECOND_TITLE in thread_items(), timeout_s=240)
             poll_until(lambda: _SECOND_ACK in thread_items(), timeout_s=120)
+
+
+@pytest.mark.timeout(540)
+async def test_stop_on_an_idle_thread_cancels_its_queued_hand_off(
+    tmp_path: Path, isolated_mock_llm_server_url: str
+) -> None:
+    """A person can drop work queued on a thread whose runner is offline, with Stop.
+
+    The request stays queued while the thread's host is away; Stop empties the queue, so
+    it never runs when the host comes back.
+    """
+    mock = isolated_mock_llm_server_url
+    config = tmp_path / "config"
+    config.mkdir()
+    config.joinpath("config.yaml").write_text(json.dumps({"runner": {"idle_timeout_s": 3}}))
+    env = {
+        "OMNIGENT_FEATURES": "factory,memory",
+        "OPENAI_API_KEY": "mock-key",
+        "OPENAI_BASE_URL": f"{mock}/v1",
+        "OMNIGENT_SKIP_ONBOARD": "1",
+        "OMNIGENT_NO_UPDATE_CHECK": "1",
+        "OMNIGENT_DISABLE_CATALOG_LOOKUP": "1",
+    }
+    host_env = {**env, "OMNIGENT_CONFIG_HOME": str(config)}
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    with server_runner(tmp_path / "stack", workspace=workspace, server_env=env) as stack:
+        stack.start_host(env=host_env, cwd=workspace)
+        with httpx.Client(base_url=stack.base_url, timeout=60, trust_env=False) as owner:
+            poll_until(
+                lambda: any(
+                    host.get("status") == "online"
+                    for host in owner.get("/v1/hosts").json().get("hosts", [])
+                ),
+                timeout_s=45,
+            )
+            created = post_session_bundle(
+                owner.post,
+                "/v1/sessions",
+                bundle_files({"agent.yaml": yaml.safe_dump(_spec(mock)).encode()}),
+                metadata={"host_id": stack.host_id, "workspace": str(workspace)},
+            )
+            assert created.status_code in (200, 201), created.text
+            agent_id = owner.get(f"/v1/sessions/{created.json()['session_id']}").json()["agent_id"]
+            omni = owner.get("/v1/omni-agents").json()["data"][0]
+            person = omni["owner"]
+            activated = owner.post(f"/v1/omni-agents/{omni['id']}/activate")
+            assert activated.status_code == 200, activated.text
+
+        chat = _omni_chat(stack.database_uri, omni["id"], person, agent_id)
+        configure_mock_llm(mock, [{"text": _ACK}], match=_TITLE)
+        configure_mock_llm(mock, [{"text": _SECOND_ACK}], match=_SECOND_TITLE)
+        async with httpx.AsyncClient(
+            base_url=stack.base_url, timeout=60, trust_env=False
+        ) as client:
+            failed, made = await _call(
+                client, chat, "omni_agent_create", name="Builder", description="Builds things"
+            )
+            assert not failed, made
+            agent = (await client.get(f"/v1/projects/{made['id']}")).json()
+            placed = await client.patch(
+                f"/v1/projects/{made['id']}",
+                json={
+                    "config": {
+                        **agent["config"],
+                        "host_id": stack.host_id,
+                        "workspace": str(workspace),
+                        "agent_id": agent_id,
+                    }
+                },
+            )
+            assert placed.status_code == 200, placed.text
+            failed, first = await _call(
+                client, chat, "omni_task_record", title=_TITLE, handed_to=made["id"], why="x"
+            )
+            assert not failed, first
+        thread = first["handed_to"]["session_id"]
+
+        with httpx.Client(base_url=stack.base_url, timeout=60, trust_env=False) as owner:
+
+            def items() -> str:
+                page = owner.get(f"/v1/sessions/{thread}/items", params={"limit": 100})
+                page.raise_for_status()
+                return json.dumps(page.json()["data"])
+
+            def runner_online() -> bool:
+                health = owner.get("/health", params={"session_id": thread})
+                health.raise_for_status()
+                return bool(health.json()["session"]["runner_online"])
+
+            poll_until(lambda: _ACK in items(), timeout_s=120)
+            poll_until(lambda: not runner_online(), timeout_s=120)
+            terminate_process(stack.host)
+            stack.host = None
+            poll_until(
+                lambda: all(
+                    host.get("status") != "online"
+                    for host in owner.get("/v1/hosts").json().get("hosts", [])
+                ),
+                timeout_s=60,
+            )
+
+        async with httpx.AsyncClient(
+            base_url=stack.base_url, timeout=60, trust_env=False
+        ) as client:
+            failed, second = await _call(
+                client,
+                chat,
+                "omni_task_record",
+                title=_SECOND_TITLE,
+                handed_to=made["id"],
+                why="x",
+            )
+            assert not failed, second
+
+        with httpx.Client(base_url=stack.base_url, timeout=60, trust_env=False) as owner:
+
+            def queued() -> list[Any]:
+                session = owner.get(f"/v1/sessions/{thread}")
+                session.raise_for_status()
+                return session.json().get("pending_inputs") or []
+
+            assert len(queued()) == 1, queued()
+            # The person presses Stop on the idle thread.
+            stopped = owner.post(f"/v1/sessions/{thread}/events", json={"type": "interrupt"})
+            assert stopped.status_code < 300, stopped.text
+            poll_until(lambda: queued() == [], timeout_s=30)
+
+        stack.start_host(env=host_env, cwd=workspace)
+        with httpx.Client(base_url=stack.base_url, timeout=60, trust_env=False) as owner:
+            # Past the failure watch's first retry, the dropped request still hasn't run.
+            deadline = time.monotonic() + 150
+            while time.monotonic() < deadline:
+                page = owner.get(f"/v1/sessions/{thread}/items", params={"limit": 100})
+                assert _SECOND_TITLE not in json.dumps(page.json()["data"])
+                assert not any(_SECOND_TITLE in json.dumps(r) for r in get_mock_requests(mock))
+                await asyncio.sleep(5)

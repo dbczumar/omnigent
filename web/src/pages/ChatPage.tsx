@@ -122,12 +122,14 @@ import {
   LEVEL_COMMENT,
 } from "@/lib/permissionsApi";
 import { toast } from "sonner";
+import { useDelayedFlag } from "@/hooks/useDelayedFlag";
 import { ApiError, createSideChat, retrySession, sendUserMessage } from "@/lib/sessionsApi";
 import { SideChatAnchorsProvider } from "@/components/chat/sideChatAnchors";
 import { getProject } from "@/lib/projectsApi";
 import {
   takeFailedSendDraft,
   consumePendingInitialPrompt,
+  hasServerQueuedInputs,
   holdsInitialDraft,
   isRateLimitHeld,
   isStaleTempConvId,
@@ -2771,6 +2773,7 @@ function ComposerImpl(
   const btwSidechat = useChatStore((s) => s.btwSidechat);
   // An Interrupt already on its way: pressing it again would send nothing new.
   const stopRequested = useChatStore((s) => s.stopRequested);
+  const serverQueuedInputs = useChatStore(hasServerQueuedInputs);
   // A first message held for startup has no turn to interrupt yet.
   const initialDraftHeld = useChatStore((s) => holdsInitialDraft(s));
   const dismissBtwSidechat = useChatStore((s) => s.dismissBtwSidechat);
@@ -3772,12 +3775,22 @@ function ComposerImpl(
   });
   const hasDraft =
     fullText.trim().length > 0 || files.length > 0 || hasMentions || localReviewComments.length > 0;
+  // With no turn to interrupt, Stop still clears what the server queued, e.g. for an
+  // agent whose runner went offline. Not before a native pickup's grace ends, so a send
+  // the agent is about to take doesn't flash Stop.
+  const stopsQueue = useDelayedFlag(
+    !isWorking && !hasDraft && serverQueuedInputs,
+    NATIVE_PICKUP_GRACE_MS,
+    conversationId,
+  );
   const showInterruptButton =
-    isWorking &&
-    (!hasDraft ||
-      hasPendingElicitation ||
-      isTempConvId(conversationId) ||
-      hasPendingInitialMessage);
+    stopsQueue ||
+    (isWorking &&
+      (!hasDraft ||
+        hasPendingElicitation ||
+        isTempConvId(conversationId) ||
+        hasPendingInitialMessage));
+  const interruptLabel = stopsQueue ? "Stop" : "Interrupt";
 
   // Drain externally-queued attachments (file viewer "Attach to agent") into
   // tagged items and inline tokens, deduping against what's already tagged,
@@ -5976,15 +5989,15 @@ function ComposerImpl(
                           ? undefined
                           : (sendDisabledReason ?? sendBlockedReason ?? undefined)
                       }
-                      label={showInterruptButton ? "Interrupt" : "Send"}
+                      label={showInterruptButton ? interruptLabel : "Send"}
                     />
                   </TooltipTrigger>
                   {showInterruptButton ? (
                     // The message box takes Esc to interrupt, so not while it's disabled
                     // or while dictation listens (Esc then cancels the take).
                     <KeyboardShortcutTooltipContent
-                      label="Interrupt"
-                      keys={inputDisabled || dictating ? [] : [ESC_KEY]}
+                      label={stopsQueue ? "Cancel queued messages" : "Interrupt"}
+                      keys={stopsQueue || inputDisabled || dictating ? [] : [ESC_KEY]}
                     />
                   ) : (
                     !preventsKeyboardSubmit && (

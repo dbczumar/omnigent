@@ -10814,6 +10814,11 @@ function isSavedSend(p: PendingUserMessage): boolean {
   return p.pendingId !== undefined || p.replayed === true;
 }
 
+/** Whether the server holds messages for this session that no turn has taken yet. */
+export function hasServerQueuedInputs(state: Pick<ChatState, "pendingUserMessages">): boolean {
+  return state.pendingUserMessages.some(isSavedSend);
+}
+
 /**
  * Drops the saved copy of an origin-bearing message whose consumed event names no entry.
  * Matches the oldest saved entry with the same origin and content; human input is never touched.
