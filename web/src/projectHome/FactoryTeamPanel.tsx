@@ -602,7 +602,7 @@ function TeamMemberRow({
       {hasPinButton ? (
         state ? (
           <span className={statusClassName}>
-            <SessionStateBadge state={state.kind === "running" ? { kind: "running" } : state} />
+            <SessionStateBadge state={state} />
           </span>
         ) : status === "Unknown" ? (
           <span className={cn(statusClassName, "text-xs text-muted-foreground")}>{status}</span>

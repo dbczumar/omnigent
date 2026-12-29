@@ -24,6 +24,13 @@ A total that can't be read is never written over: the flush leaves its document 
 it is and drops that key's amount, and the spend view reports that it left totals
 out.
 
+Each session's part of a total is charged as well, when the total is written, to the
+tickets the session is linked to at that moment, or its root session's when it has
+none, shared evenly among them. The charges are added to ``cost_ticket`` documents, by
+day and ticket, the same way, so a ticket's charge only grows. A charge is written
+only after its day total, so the tickets' charges never add up past the totals; a cost
+no link claims stays in ``cost_day`` alone, as the work no ticket asked for.
+
 Only Factory sessions' costs reach the buffer. Before a flush reads anything, it
 checks that Factory may be on anywhere on this server and that beta storage is
 ready, and then asks the project's gate, which checks the project owner's
@@ -72,8 +79,11 @@ DROP_LOG_SECONDS = 60.0
 CLOSE_WAIT_SECONDS = 5.0
 #: Most days one spend read covers: as long as a day's totals are kept.
 SPEND_DAYS_MAX = 400
+#: Most sessions one ticket-link read asks about.
+LINK_SESSIONS_MAX = 100
 
 _KIND = "cost_day"
+_TICKET_KIND = "cost_ticket"
 _FIELD = "micros"
 
 
@@ -96,6 +106,38 @@ class _Total(NamedTuple):
     @property
     def key(self) -> str:
         return total_key(self.day, self.root)
+
+
+class _Charge(NamedTuple):
+    """One session's part of a buffered total, charged to its tickets when the total is
+    written."""
+
+    workspace: int
+    project: str
+    day: int
+    root: str
+    session: str
+
+    @property
+    def of(self) -> _Total:
+        """The total this charge is part of."""
+        return _Total(self.workspace, self.project, self.day, self.root)
+
+
+class _TicketTotal(NamedTuple):
+    """Where a ticket's charge goes: one ``cost_ticket`` document."""
+
+    workspace: int
+    project: str
+    day: int
+    ticket: str
+
+    @property
+    def key(self) -> str:
+        return total_key(self.day, self.ticket)
+
+
+_Entry = _Total | _Charge | _TicketTotal
 
 
 class CostBuffer:
@@ -164,15 +206,18 @@ class CostBuffer:
         if not micros:
             return
         total = _Total(current_workspace_id(), project, day, root)
+        charge = _Charge(total.workspace, project, day, root, event.conversation.id)
         with self._lock:
             # A cost for a total the buffer or a running flush already holds is always
-            # added. A cost for a new total needs room under the capacity.
+            # added. A cost for a new total needs room under the capacity. A session's
+            # charge goes with its total and takes no room of its own.
             held = total in self._totals or total in self._in_flight
             accepted = not self._closed and (held or self._held < self._capacity)
             if accepted:
                 if not held:
                     self._held += 1
                 self._totals[total] = self._totals.get(total, 0) + micros
+                self._totals[charge] = self._totals.get(charge, 0) + micros
         if not accepted:
             self._drop(1)
 
@@ -187,13 +232,15 @@ class CostBuffer:
             return sum(
                 micros
                 for total, micros in self._totals.items()
-                if total.workspace == workspace
+                if type(total) is _Total
+                and total.workspace == workspace
                 and total.project == project_id
                 and first_day <= total.day <= last_day
             )
 
     def flush(self) -> int:
-        """Write every buffered total, and return how many were written.
+        """Write every buffered total and its tickets' charges, and return how many day
+        totals were written.
 
         Totals past the store's write rate go back into the buffer for the next flush,
         except at shutdown. Any other total that isn't written is dropped and counted.
@@ -203,62 +250,159 @@ class CostBuffer:
                 taken, self._totals = self._totals, {}
                 self._in_flight = taken
                 final = self._closed
-            groups: dict[tuple[int, str], list[_Total]] = {}
-            for total in taken:
-                groups.setdefault((total.workspace, total.project), []).append(total)
-            written, retry = 0, dict[_Total, int]()
+            groups: dict[tuple[int, str], list[_Entry]] = {}
+            for entry in taken:
+                groups.setdefault((entry.workspace, entry.project), []).append(entry)
+            written, retry = 0, dict[_Entry, int]()
             try:
-                for (workspace, project), totals in groups.items():
-                    for start in range(0, len(totals), ADD_MAX):
-                        chunk = {total.key: total for total in totals[start : start + ADD_MAX]}
-                        result = self._write(
-                            workspace, project, {key: taken[t] for key, t in chunk.items()}
-                        )
-                        if result is None:
-                            self._drop(len(chunk))
-                            continue
-                        written += len(result.added)
-                        self.unreadable += len(result.unreadable)
-                        if result.refused:
-                            from omnigent.factory.beta import hooks
-
-                            hooks.count_refused("BetaCapError", len(result.refused))
-                        lost = len(result.unreadable) + len(result.refused)
-                        if final:
-                            lost += len(result.deferred)
-                        else:
-                            retry.update(
-                                (chunk[key], taken[chunk[key]]) for key in result.deferred
-                            )
-                        if lost:
-                            self._drop(lost)
+                for (workspace, project), entries in groups.items():
+                    added = self._write_all(
+                        workspace,
+                        project,
+                        _KIND,
+                        {entry: taken[entry] for entry in entries if type(entry) is _Total},
+                        retry,
+                        final,
+                    )
+                    written += len(added)
+                    tickets = {
+                        entry: taken[entry] for entry in entries if type(entry) is _TicketTotal
+                    }
+                    charges = [entry for entry in entries if type(entry) is _Charge]
+                    # A charge waits with its total, and is charged only once the total is
+                    # written, so the tickets' charges never add up past the day's totals.
+                    for charge in charges:
+                        if charge.of in retry:
+                            retry[charge] = taken[charge]
+                    self._charge(
+                        workspace,
+                        project,
+                        {charge: taken[charge] for charge in charges if charge.of.key in added},
+                        tickets,
+                    )
+                    self._write_all(workspace, project, _TICKET_KIND, tickets, retry, final)
             finally:
                 self._put_back(retry)
             return written
 
-    def _put_back(self, retry: dict[_Total, int]) -> None:
+    def _write_all(
+        self,
+        workspace: int,
+        project: str,
+        kind: str,
+        amounts: "dict[_Total, int] | dict[_TicketTotal, int]",
+        retry: dict[_Entry, int],
+        final: bool,
+    ) -> set[str]:
+        """Add one project's amounts to their *kind* totals, and return the keys added.
+
+        Totals past the write rate go into *retry*, unless the flush is *final*.
+        """
+        entries = list(amounts)
+        added: set[str] = set()
+        for start in range(0, len(entries), ADD_MAX):
+            chunk = {entry.key: entry for entry in entries[start : start + ADD_MAX]}
+            result = self._write(
+                workspace, project, kind, {key: amounts[entry] for key, entry in chunk.items()}
+            )
+            if result is None:
+                self._drop(len(chunk))
+                continue
+            added.update(result.added)
+            self.unreadable += len(result.unreadable)
+            if result.refused:
+                from omnigent.factory.beta import hooks
+
+                hooks.count_refused("BetaCapError", len(result.refused))
+            lost = len(result.unreadable) + len(result.refused)
+            if final:
+                lost += len(result.deferred)
+            else:
+                retry.update((chunk[key], amounts[chunk[key]]) for key in result.deferred)
+            if lost:
+                self._drop(lost)
+        return added
+
+    def _charge(
+        self,
+        workspace: int,
+        project: str,
+        charges: dict[_Charge, int],
+        tickets: dict[_TicketTotal, int],
+    ) -> None:
+        """Add each session's written cost to *tickets*, shared evenly among the tickets
+        the session is linked to now, or its root session's when it has none.
+
+        A cost no link claims stays in the day's totals alone, as the work no ticket asked
+        for. So does one whose links can't be read.
+        """
+        if not charges:
+            return
+        sessions = sorted({id_ for charge in charges for id_ in (charge.session, charge.root)})
+        links: dict[str, list[str]] = {}
+        try:
+            with background_scope(workspace):
+                # Each read finishes at least one session, so this ends.
+                while sessions:
+                    found, done = self._runtime.tickets.session_ticket_links(
+                        project, sessions[:LINK_SESSIONS_MAX]
+                    )
+                    links.update(found)
+                    if not done:
+                        # Not a session id the store keeps: nothing links it.
+                        done = set(sessions[:LINK_SESSIONS_MAX])
+                    sessions = [session for session in sessions if session not in done]
+        except Exception as exc:  # noqa: BLE001 - charges are lossy, as totals are.
+            _logger.warning("Couldn't read the ticket links for costs (%s)", type(exc).__name__)
+            return
+        key_format = DOC_KINDS[_TICKET_KIND].key
+        for charge, micros in charges.items():
+            claimed = [
+                ticket
+                for ticket in links.get(charge.session) or links.get(charge.root) or ()
+                if key_format.matches(total_key(charge.day, ticket))
+            ]
+            if not claimed:
+                continue
+            for ticket, share in zip(claimed, split(micros, len(claimed)), strict=True):
+                total = _TicketTotal(workspace, project, charge.day, ticket)
+                tickets[total] = tickets.get(total, 0) + share
+
+    def _put_back(self, retry: dict[_Entry, int]) -> None:
         """End a flush: put the totals it deferred back into the buffer.
 
         The deferred totals go first, since they are the oldest. Then the costs that
         arrived during the flush are added, within the capacity: a cost for a total
         already kept is always added to it, and a new total past the capacity is
-        dropped and counted.
+        dropped and counted. A session's charge is kept with its total.
         """
         lost = 0
         with self._lock:
             newer, self._totals = self._totals, retry
-            for total, micros in newer.items():
-                if total in self._totals or len(self._totals) < self._capacity:
-                    self._totals[total] = self._totals.get(total, 0) + micros
+            # Only day totals take room, as in :meth:`add`; a deferred ticket total is
+            # part of a day total already written.
+            held = sum(type(entry) is _Total for entry in retry)
+            for entry, micros in newer.items():
+                if type(entry) is _Charge:
+                    keep = entry.of in self._totals
+                elif entry in self._totals or type(entry) is _TicketTotal:
+                    keep = True
+                elif held < self._capacity:
+                    keep, held = True, held + 1
                 else:
+                    keep = False
                     lost += 1
+                if keep:
+                    self._totals[entry] = self._totals.get(entry, 0) + micros
             self._in_flight = {}
-            self._held = len(self._totals)
+            self._held = held
         if lost:
             self._drop(lost)
 
-    def _write(self, workspace: int, project: str, amounts: dict[str, int]) -> Additions | None:
-        """Add one project's amounts to their totals.
+    def _write(
+        self, workspace: int, project: str, kind: str, amounts: dict[str, int]
+    ) -> Additions | None:
+        """Add one project's amounts to their *kind* totals.
 
         :returns: What the store did with each key, or ``None`` when nothing was written
             because the gate is closed or the write failed.
@@ -275,7 +419,7 @@ class CostBuffer:
                     and runtime.beta_open(project)
                 ):
                     return None
-                return runtime.beta.add_to_totals(project, _KIND, amounts, field=_FIELD)
+                return runtime.beta.add_to_totals(project, kind, amounts, field=_FIELD)
         except BetaStoreError as exc:
             from omnigent.factory.beta import hooks
 
@@ -317,6 +461,12 @@ class CostBuffer:
             self._thread.join(timeout=CLOSE_WAIT_SECONDS)
         # Waits for a flush the timer may still be running, then writes the rest.
         self.flush()
+
+
+def split(micros: int, ways: int) -> list[int]:
+    """*micros* in *ways* whole shares that add back up to it."""
+    share, rest = divmod(micros, ways)
+    return [share + (1 if index < rest else 0) for index in range(ways)]
 
 
 def record(runtime: "FactoryRuntime", event: "SessionCostDelta") -> None:
@@ -398,6 +548,44 @@ def spend(
         "approximate": True,
         "approximation_reasons": reasons,
     }
+
+
+def ticket_spend(
+    store: SqlAlchemyBetaFactoryStore, project_id: str, first_day: int, last_day: int
+) -> tuple[dict[str, int], int]:
+    """Each ticket's integer micro-dollar charges from *first_day* through *last_day*,
+    with how many charges couldn't be read.
+
+    The window's ``cost_ticket`` documents are read as one range of keys a page at a
+    time, as :func:`spend` reads the day totals.
+    """
+    key_format = DOC_KINDS[_TICKET_KIND].key
+    by_ticket: dict[str, int] = {}
+    unreadable, after = 0, None
+    while True:
+        page = store.list_docs(
+            project_id,
+            _TICKET_KIND,
+            first_prefix=total_key(first_day, ""),
+            last_prefix=total_key(last_day, ""),
+            after=after,
+            limit=PAGE_MAX,
+        )
+        unreadable += page.unreadable
+        for doc in page.items:
+            day, _, ticket = doc.key.partition(":")
+            micros = doc.payload.get(_FIELD)
+            if (
+                key_format.matches(doc.key)
+                and first_day <= int(day) <= last_day
+                and doc.payload["v"] == 1
+                and type(micros) is int
+            ):
+                by_ticket[ticket] = by_ticket.get(ticket, 0) + micros
+            else:
+                unreadable += 1
+        if (after := page.next_cursor) is None:
+            return by_ticket, unreadable
 
 
 def add_routes(router: APIRouter, gate: BetaGate) -> None:

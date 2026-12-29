@@ -26,13 +26,22 @@ export function useIsOmniAgentThread(conversationId: string | null): boolean {
   return useOmniAgentThreadId(conversationId) !== null;
 }
 
-/** The name of the agent whose thread the chat is, from the cached agent list; else null. */
-export function useOmniAgentName(conversationId: string | null): string | null {
+/**
+ * The thread's agent from the agents list the nav already loads (no fetch): null when the
+ * chat isn't an agent's thread, or the list hasn't loaded or doesn't hold it.
+ */
+export function useOmniAgentThreadAgent(conversationId: string | null): OmniAgent | null {
   const queryClient = useContext(QueryClientContext) ?? NO_QUERY_CLIENT;
   const agentId = useOmniAgentThreadId(conversationId);
   const { data } = useQuery<OmniAgent[]>(
-    { queryKey: OMNI_AGENTS_QUERY_KEY, queryFn: skipToken, enabled: agentId !== null },
+    { queryKey: OMNI_AGENTS_QUERY_KEY, queryFn: skipToken },
     queryClient,
   );
-  return (agentId && data?.find((agent) => agent.id === agentId)?.name) || null;
+  if (!agentId) return null;
+  return data?.find((agent) => agent.id === agentId) ?? null;
+}
+
+/** The name of the agent whose thread the chat is, from the cached agent list; else null. */
+export function useOmniAgentName(conversationId: string | null): string | null {
+  return useOmniAgentThreadAgent(conversationId)?.name || null;
 }

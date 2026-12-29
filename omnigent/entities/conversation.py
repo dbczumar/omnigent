@@ -394,6 +394,18 @@ _MAX_MESSAGE_LABEL_LENGTH = 64
 # notices). Only runner posts may carry it; the events route refuses it otherwise.
 RUNTIME_MESSAGE_ORIGIN = "runtime"
 
+# Origin the server stamps on the notes an agent board's failure watch sends a chat. Chats
+# show such a note as a quiet status line, so only the server's own deliveries and the
+# runners replaying them may carry it.
+FAILURE_WATCH_ORIGIN = "failure_watch"
+
+
+def without_failure_watch_origin(data: Any) -> Any:
+    """Drop the failure watch's origin from client-supplied item data, whatever the gates."""
+    if isinstance(data, Mapping) and data.get("origin") == FAILURE_WATCH_ORIGIN:
+        return {key: value for key, value in data.items() if key != "origin"}
+    return data
+
 
 def without_runtime_origin(data: Any) -> Any:
     """Drop the server-only runtime origin from client-supplied item data.

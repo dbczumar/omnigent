@@ -124,6 +124,7 @@ from omnigent.runtime import (
     inflight_text,
     pending_elicitations,
     pending_inputs,
+    session_stream_tail,
 )
 from omnigent.runtime.agent_cache import AgentCache
 from omnigent.runtime.conversation_events import (
@@ -440,6 +441,7 @@ from omnigent.stores.conversation_store import (
 from omnigent.stores.file_store import FileStore
 from omnigent.stores.host_store import Host, HostStore
 from omnigent.stores.permission_store import PermissionStore
+from omnigent.terminals.program_status import plain_blocked_reason
 from omnigent.tools.builtins.session_message import LAUNCH_FAILED_MESSAGE_PREFIX
 from omnigent.util.cost_plan import (
     COST_CONTROL_LABEL_NAMESPACE,
@@ -1827,7 +1829,7 @@ def _set_blocked_on(session_id: str, blocked_on: str | None) -> None:
     :param session_id: Session/conversation identifier, e.g. ``"conv_abc123"``.
     :param blocked_on: The edge's reason, e.g. ``"permission prompt"``, or ``None``.
     """
-    reason = blocked_on[:_BLOCKED_ON_LIST_MAX_CHARS] if blocked_on else ""
+    reason = plain_blocked_reason(blocked_on)[:_BLOCKED_ON_LIST_MAX_CHARS] if blocked_on else ""
     _session_blocked_on_cache[session_id] = reason
     session_live_state.persist_blocked_on(session_id, reason or None)
 
@@ -1844,7 +1846,7 @@ def _blocked_on_for(conversation_id: str, db_value: str | None) -> str | None:
     cached = _session_blocked_on_cache.get(conversation_id)
     if cached is not None:
         return cached or None
-    return db_value or None
+    return plain_blocked_reason(db_value) if db_value else None
 
 
 async def _collect_descendant_conversation_ids(
@@ -4249,6 +4251,21 @@ def _publish_external_conversation_item(
     session_stream.publish(session_id, payload)
 
 
+def _publish_item_stored_elsewhere(session_id: str, item: ConversationItem) -> None:
+    """
+    Broadcast an item another server instance stored, as that instance broadcast it.
+
+    User messages stay out: a queued send's pending entry lives on the instance that took
+    it, so only that instance can settle its bubble.
+
+    :param session_id: Session/conversation identifier.
+    :param item: The stored conversation item.
+    """
+    if item.type == "message" and isinstance(item.data, MessageData) and item.data.role == "user":
+        return
+    _publish_external_conversation_item(session_id, item)
+
+
 def _publish_external_output_text_delta(session_id: str, body: SessionEventInput) -> None:
     """
     Broadcast a terminal-observed assistant text delta.
@@ -6418,6 +6435,8 @@ def _publish_status(
         _session_response_opener_cache.pop(session_id, None)
         _session_forwarded_input_ids.pop(session_id, None)
         return
+    if blocked_on:
+        blocked_on = plain_blocked_reason(blocked_on)
     previous_status = _session_status_cache.get(session_id)
     _session_status_cache[session_id] = status
     if status in ("running", "waiting"):
@@ -12184,6 +12203,7 @@ async def _stream_live_events(
     viewer_idle: bool = False,
     presence_root_id: str | None = None,
     viewer_owns_session: Callable[[], Awaitable[bool]] | None = None,
+    item_store: ConversationStore | None = None,
 ) -> AsyncIterator[str]:
     """
     Yield SSE-formatted events from the conversation's live stream.
@@ -12255,6 +12275,9 @@ async def _stream_live_events(
     :param viewer_owns_session: Whether this viewer owns the session, asked at most
         once, when a browser action names its bound desktop. Only the owner sees that
         device; ``None`` shows it to no one.
+    :param item_store: The shared conversation store. When set, items another server
+        instance stores reach this stream too (see
+        :mod:`omnigent.runtime.session_stream_tail`).
     :returns: An async iterator of SSE message strings.
     :raises ValueError: If *viewer_user_id* is set without
         *presence_root_id* — a per-conversation presence scope would
@@ -12272,7 +12295,12 @@ async def _stream_live_events(
             presence_root_id, session_id, viewer_user_id, viewer_idle
         )
     owns_session: bool | None = None
+    store_tail = contextlib.AsyncExitStack()
     try:
+        if item_store is not None:
+            await store_tail.enter_async_context(
+                session_stream_tail.tailing(session_id, item_store, _publish_item_stored_elsewhere)
+            )
         # ``aclosing`` propagates outer ``aclose`` into ``subscribe``;
         # a bare ``async for`` would leave the subscriber slot until GC.
         async with contextlib.aclosing(
@@ -12330,6 +12358,7 @@ async def _stream_live_events(
         if not shutdown_state.server_shutting_down():
             yield "data: [DONE]\n\n"
     finally:
+        await store_tail.aclose()
         # The non-None checks besides presence_token's are type
         # narrowing only: a minted token implies both were set above.
         if (
@@ -14211,6 +14240,15 @@ def _mcp_ok_response(rpc_id: int | str | None, result: dict[str, Any]) -> Respon
     """
     body = json.dumps({"jsonrpc": "2.0", "id": rpc_id, "result": result})
     return Response(content=body, media_type="application/json")
+
+
+#: What the harness reads after the person rejects a tool call's approval card. It names
+#: the person's decision, so the agent doesn't take it for a settings or hook block and
+#: ask for the same call again.
+USER_DECLINED_TOOL_CALL_MESSAGE = (
+    "The user declined this tool call. It's their decision, not a setting or a hook: "
+    "say you won't do it and move on, without retrying it or offering it again."
+)
 
 
 def _mcp_error_response(

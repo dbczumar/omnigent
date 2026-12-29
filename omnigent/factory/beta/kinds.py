@@ -354,6 +354,11 @@ DOC_KINDS: dict[str, DocKind] = {
     # Day, then root session. Each holds that session tree's integer micro-dollar
     # total for the day, which ``omnigent.factory.beta.cost`` adds to in place.
     "cost_day": DocKind(code=111, cap=20_000, key=key_format(DAY, SESSION_ID), ttl_days=400),
+    # Day, then ticket. Each holds the integer micro-dollars of the sessions linked to
+    # the ticket when their costs were written, which ``omnigent.factory.beta.cost``
+    # adds to in place; a cost no link claimed is in ``cost_day`` alone. Only this month's
+    # are read, so they're kept two months.
+    "cost_ticket": DocKind(code=141, cap=20_000, key=key_format(DAY, ID), ttl_days=62),
     # The current KPI revision: the project's, or an identity's.
     "kpi_head": DocKind(
         code=112, cap=50, key=one_of(key_format(literal("project")), key_format(ID))

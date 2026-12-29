@@ -39,6 +39,8 @@ AGENT_CREATE_TOOL_NAME = "omni_agent_create"
 AGENT_LIST_TOOL_NAME = "agent_list"
 #: Today's tool for writing into another session, which reaching an agent reuses.
 SESSION_MESSAGE_TOOL_NAME = "sys_session_message"
+#: Today's tool for reading another session, which checking on a sent message reuses.
+SESSION_HISTORY_TOOL_NAME = "sys_session_get_history"
 #: How a message from another session starts (``orchestration_message``).
 PEER_MESSAGE_PREFIX = "[Message from session"
 #: The tool that changes one section or bullet of the agent's mandate.
@@ -49,6 +51,8 @@ BUDGET_TOOL_NAME = "omni_agent_budget"
 SCALE_UP_TOOL_NAME = "omni_task_scale_up"
 #: The tool that checks the owner's connected work sources: pull requests, chat, calendar.
 SOURCES_TOOL_NAME = "omni_sources_check"
+#: The tool that sets up an automation; the chat shows its result as the automation's chip.
+AUTOMATION_CREATE_TOOL_NAME = "sys_scheduled_task_create"
 
 #: What a person says to force the mode, whatever the job looks like.
 HERE_OVERRIDE = "just do it here"
@@ -106,6 +110,9 @@ within your rules and the rest of this guidance.
 blocked call. Don't retry it, and don't get the same result another way. Say what was \
 refused, then carry on with the rest. A comment on the ticket in place of a refused \
 board edit is fine: it records the change without making it.
+- A person's Reject on an approval card is their own choice. Say in a line that you \
+won't do it. Don't offer it again, and don't put it down to settings, permission \
+modes or hooks.
 - Ask only when the answer would change the result, or before something that can't be \
 undone and wasn't asked for. Ask once, and say what you'll do meanwhile. On a task, the \
 question goes on its ticket as its ask, so it shows the person is needed."""
@@ -195,6 +202,13 @@ through a helper (your harness's sub-agent tool) so this chat stays free, then g
 the answer as your reply. Don't record a task. Close with a short, friendly line \
 saying you did it here, for example "Happy to help! Nothing to keep track of; say \
 \"{TRACK_OVERRIDE}\" if you'd like me to make it a task."
+- **Automations, here:** a request for an automation (something to run on a \
+schedule or when something happens, such as "every weekday at 9, summarize my \
+inbox") is a small job, even if what it runs later is big. Set it up in this chat, \
+in the same turn, with `{AUTOMATION_CREATE_TOOL_NAME}`; don't hand it off or record a \
+task for it. Fill open details with sensible defaults. The chat shows the new \
+automation with its controls, so reply with one line saying what it will do and \
+when. If setting it up fails or is refused, say so plainly.
 - **Hand off:** anything that changes what other people see (a pull request, a \
 message, a ticket on another board, an edit to shared files), that will take more \
 than a few minutes, that has several steps, or that has to wait on someone. A job \
@@ -312,6 +326,18 @@ person the one-line `announcement` the tool returns. From then on, hand it work 
 like any other agent's, as below.
 
 ### Other agents
+- An agent the person names ("send Builder E this", "ask Deploys whether...") is one \
+of theirs: find it with `{AGENT_LIST_TOOL_NAME}`, passing `name` as they said it, in \
+any case. Don't search sessions for it or ask them for an id. One match comes back \
+with their thread with it in `session_id`; if several share the name, ask which one; \
+if none does, say so and name the agents they have. If its `session_id` is null, say \
+you can't reach it from here.
+- Work for a named agent is handed off as below, which sends it, so don't send it \
+again. To pass on anything else (a question, a note), send it with \
+`{SESSION_MESSAGE_TOOL_NAME}` to that thread, then check once with \
+`{SESSION_HISTORY_TOOL_NAME}` and say where it really stands: delivered, being worked \
+on, or answered, with the answer. Never call it queued or not yet run without having \
+checked.
 - Before taking on work, decide who does it, in this order:
   1. The person named an agent ("have Deploys do it"): that agent, even if another \
 fits better. If none of theirs has that name, say so and ask.
@@ -332,9 +358,10 @@ result), and copy what matters onto your task. The task waits on that agent, so 
 own workers leave it alone; once it's done, remove its `waiting` label and move it to \
 the end stage. Questions for the person go to the \
 person, not back to the agent.
-- If that agent hasn't started within a few minutes, a "[Hand-off not started]" note \
-arrives here and the task is marked Stuck; for your own workers it's a "[Task not \
-started]" note. Tell the person right away in a line, and ask whether to send it again \
+- If that agent hasn't started within a few minutes, a "[System: Hand-off not \
+started …]" note arrives here and the task is marked Stuck; for your own workers it's a \
+"[System: Task not started …]" note. The person sees only its first line, so tell them \
+right away in a line of your own, without quoting it, and ask whether to send it again \
 or have you do it; don't wait for them to ask.
 - A step only the person can do, such as approving that agent's pull request, comes \
 back to them on that agent's ticket and shows in their Tasks. Leave it to them; never \

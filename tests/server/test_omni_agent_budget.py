@@ -10,7 +10,6 @@ from typing import Any
 import pytest
 import pytest_asyncio
 
-from omnigent.factory import agent_spend
 from omnigent.factory.runtime import SessionTurnEnd
 from omnigent.factory.ticket_store import Ticket
 from omnigent.omni_agents import budget as omni_budget
@@ -91,7 +90,6 @@ async def agent(
     monkeypatch: pytest.MonkeyPatch,
 ) -> AsyncIterator[Any]:
     """Alice's Omni with a $1 limit, Bob as a Manager, and a running budget watch."""
-    monkeypatch.setattr(agent_spend, "refresh_if_stale", lambda *_args, **_kwargs: False)
     client = client_for("factory")
     app = client._transport.app
     factory = app.state.factory

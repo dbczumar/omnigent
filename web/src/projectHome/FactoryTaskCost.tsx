@@ -35,7 +35,7 @@ export function FactoryTaskCost({
       <dt className="text-muted-foreground">Cost</dt>
       <dd
         data-testid="factory-ticket-task-cost"
-        title={`Approximate: this task's sessions and its tickets' over the last ${tasks.days} days.`}
+        title="Approximate: what the sessions linked to this task and its tickets spent this month."
       >
         {tasks.status === "ready" && formatUsd(tasks.by_task[ticketId] ?? 0)}
         {paidBy.map((paid) => (

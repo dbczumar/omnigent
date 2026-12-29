@@ -28,6 +28,7 @@ from typing import TYPE_CHECKING, Any
 
 from omnigent.errors import ErrorCode, OmnigentError
 from omnigent.omni_agents import OMNI_AGENT_CONFIG_KEY, agent_block
+from omnigent.omni_agents.folders import is_agent_folder
 from omnigent.server.auth import LEVEL_MANAGE
 from omnigent.stores.project_store import FACTORY_CONFIG_KEY
 
@@ -185,6 +186,9 @@ def _create(factory: FactoryRuntime, board: Project, task: Ticket) -> Project:
     config = {
         key: value for key, value in (board.config or {}).items() if key not in _AGENT_ONLY_KEYS
     }
+    if is_agent_folder(config.get("workspace")):
+        # The agent's own folder holds its files; a task project's chats pick their own.
+        del config["workspace"]
     config[TASK_PROJECT_CONFIG_KEY] = {"board": board.id, "ticket_id": task.id}
     title = task.title.strip()[:_NAME_MAX_CHARS] or f"T-{task.number}"
     taken = {project.name.casefold() for project in store.list(user_id=owner)}

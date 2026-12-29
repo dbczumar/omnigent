@@ -393,7 +393,7 @@ def test_factory_off_never_reads_storage(policy):
 @pytest.mark.parametrize(
     "path,method,body,expected",
     [
-        ("/items", "GET", {}, "read"),
+        ("/items", "GET", {}, "history_read"),
         ("/mcp", "POST", {}, "own"),
         ("/mcp/pi-ask", "POST", {}, "own"),
         ("/policies/evaluate", "POST", {}, "own"),

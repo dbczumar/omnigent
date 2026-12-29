@@ -92,27 +92,33 @@ export function TaskList({
   grouping,
   doneDays,
   lit = null,
+  needsYouLead = null,
   onOpen,
   context = NO_ROW_CONTEXT,
 }: {
   groups: TaskGroups;
   grouping: GroupBy;
   doneDays: number;
+  /** Other things waiting on the viewer, such as tool approvals, shown first under Needs you. */
+  needsYouLead?: { count: number; content: ReactNode } | null;
   /** The row to light up, as a just-filed task. */
   lit?: string | null;
   onOpen: (task: GlobalTask) => void;
   context?: TaskRowContext;
 }) {
   const [doneOpen, setDoneOpen] = useState(false);
+  // Canceled tasks fold in with Done but weren't done, so the count leaves them out.
+  const doneCount = groups.done.filter((task) => !task.canceled).length;
   return (
     <div className="@container flex flex-col gap-3" data-testid="global-tasks-list">
-      {groups.needsYou.length > 0 && (
+      {(groups.needsYou.length > 0 || needsYouLead != null) && (
         <TaskGroup
           id="needs-you"
           tone="needs"
           icon={<CircleAlertIcon className="size-4 text-pink-600" />}
           title="Needs you"
           tasks={groups.needsYou}
+          lead={needsYouLead}
           lit={lit}
           onOpen={onOpen}
           context={context}
@@ -145,11 +151,12 @@ export function TaskList({
             type="button"
             className="flex items-center gap-2 px-3 py-2 text-sm text-muted-foreground hover:text-foreground"
             aria-expanded={doneOpen}
+            aria-label={`${doneHeading(doneDays)}, ${doneCount}`}
             onClick={() => setDoneOpen((value) => !value)}
           >
             <CircleCheckIcon className="size-4 text-violet-600" />
             {doneHeading(doneDays)}
-            <span>{groups.done.length}</span>
+            <span>{doneCount}</span>
             {doneOpen ? (
               <ChevronDownIcon className="size-3.5" />
             ) : (
@@ -172,6 +179,7 @@ function TaskGroup({
   icon,
   title,
   tasks,
+  lead = null,
   lit,
   onOpen,
   context,
@@ -181,6 +189,7 @@ function TaskGroup({
   icon: ReactNode;
   title: string;
   tasks: GlobalTask[];
+  lead?: { count: number; content: ReactNode } | null;
   lit: string | null;
   onOpen: (task: GlobalTask) => void;
   context: TaskRowContext;
@@ -197,8 +206,11 @@ function TaskGroup({
       >
         {icon}
         {title}
-        <span className="font-normal text-muted-foreground">{tasks.length}</span>
+        <span className="font-normal text-muted-foreground">
+          {tasks.length + (lead?.count ?? 0)}
+        </span>
       </h2>
+      {lead?.content}
       {tasks.map((task) => (
         <TaskRow
           key={task.id}

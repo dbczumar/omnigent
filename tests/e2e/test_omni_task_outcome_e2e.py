@@ -1,0 +1,217 @@
+"""E2E: the chat that recorded a task hears how it ended, once.
+
+A real ``omnigent server`` and host, with a scripted model. Omni's chat records a task
+handed to another agent through the MCP gateway its harness uses, then moves the task
+along the way a person or agent would: to Done with a final update, and into Stuck. Each
+transition writes one plain line into the chat that recorded the task.
+"""
+
+from __future__ import annotations
+
+import json
+import uuid
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+import yaml
+
+from omnigent.omni_agents.task_outcomes import TASK_OUTCOME_EVENT_TYPE
+from omnigent.runner.identity import (
+    ORCHESTRATION_SOURCE_HEADER,
+    RUNNER_TUNNEL_TOKEN_HEADER,
+    token_bound_runner_id,
+)
+from omnigent.server.auth import LEVEL_OWNER
+from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConversationStore
+from omnigent.stores.permission_store.sqlalchemy_store import SqlAlchemyPermissionStore
+from tests._helpers.polling import poll_until
+from tests._helpers.server_runner import server_runner
+from tests._helpers.session import bundle_files, post_session_bundle
+from tests.e2e.conftest import configure_mock_llm
+
+_TITLE = "Fix the flaky export test"
+_ACK = "Filed it as T-1 on my board."
+_FINAL = (
+    "The export test was flaky because two writers shared a temp folder. Each writer now "
+    "gets its own folder, the test passes on every run, and the change is merged."
+)
+
+
+def _spec(mock: str) -> dict[str, Any]:
+    return {
+        "name": "outcome",
+        "prompt": "Reply briefly.",
+        "executor": {
+            "harness": "openai-agents",
+            "model": "gpt-4o",
+            "auth": {"type": "api_key", "api_key": "mock-key", "base_url": f"{mock}/v1"},
+        },
+    }
+
+
+def _omni_chat(db_uri: str, omni_id: str, owner: str, agent_id: str) -> dict[str, str]:
+    """Headers of the owner's chat with Omni, as its runner calls tools."""
+    conversations = SqlAlchemyConversationStore(db_uri)
+    chat = conversations.create_conversation(title="Omni", agent_id=agent_id, project_id=omni_id)
+    permissions = SqlAlchemyPermissionStore(db_uri)
+    permissions.ensure_user(owner)
+    permissions.grant(owner, chat.id, LEVEL_OWNER)
+    token = f"runner-{uuid.uuid4().hex}"
+    conversations.set_runner_id(chat.id, token_bound_runner_id(token))
+    return {ORCHESTRATION_SOURCE_HEADER: chat.id, RUNNER_TUNNEL_TOKEN_HEADER: token}
+
+
+async def _call(
+    client: httpx.AsyncClient, chat: dict[str, str], tool: str, **arguments: Any
+) -> tuple[bool, Any]:
+    """Call *tool* from *chat* through the gateway its harness uses: failed, and its output."""
+    response = await client.post(
+        "/v1/factory/mcp",
+        headers={
+            "X-Omnigent-Session-Id": chat[ORCHESTRATION_SOURCE_HEADER],
+            RUNNER_TUNNEL_TOKEN_HEADER: chat[RUNNER_TUNNEL_TOKEN_HEADER],
+        },
+        json={
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {"name": tool, "arguments": arguments},
+        },
+    )
+    assert response.status_code == 200, response.text
+    assert "result" in response.json(), response.text
+    result = response.json()["result"]
+    text = result["content"][0]["text"]
+    return bool(result.get("isError")), text if result.get("isError") else json.loads(text)
+
+
+@pytest.mark.timeout(300)
+async def test_the_chat_that_recorded_a_task_hears_when_it_is_done_or_stuck_once(
+    tmp_path: Path, isolated_mock_llm_server_url: str
+) -> None:
+    mock = isolated_mock_llm_server_url
+    env = {
+        "OMNIGENT_FEATURES": "factory,memory",
+        "OPENAI_API_KEY": "mock-key",
+        "OPENAI_BASE_URL": f"{mock}/v1",
+        "OMNIGENT_SKIP_ONBOARD": "1",
+        "OMNIGENT_NO_UPDATE_CHECK": "1",
+        "OMNIGENT_DISABLE_CATALOG_LOOKUP": "1",
+    }
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    with server_runner(tmp_path / "stack", workspace=workspace, server_env=env) as stack:
+        stack.start_host(env=env, cwd=workspace)
+        with httpx.Client(base_url=stack.base_url, timeout=60, trust_env=False) as owner:
+            poll_until(
+                lambda: any(
+                    host.get("status") == "online"
+                    for host in owner.get("/v1/hosts").json().get("hosts", [])
+                ),
+                timeout_s=45,
+            )
+            created = post_session_bundle(
+                owner.post,
+                "/v1/sessions",
+                bundle_files({"agent.yaml": yaml.safe_dump(_spec(mock)).encode()}),
+                metadata={"host_id": stack.host_id, "workspace": str(workspace)},
+            )
+            assert created.status_code in (200, 201), created.text
+            agent_id = owner.get(f"/v1/sessions/{created.json()['session_id']}").json()["agent_id"]
+            omni = owner.get("/v1/omni-agents").json()["data"][0]
+            assert omni["builtin"] == "omni", omni
+            person = omni["owner"]
+            activated = owner.post(f"/v1/omni-agents/{omni['id']}/activate")
+            assert activated.status_code == 200, activated.text
+
+        chat = _omni_chat(stack.database_uri, omni["id"], person, agent_id)
+        configure_mock_llm(mock, [{"text": _ACK}], match=_TITLE)
+        async with httpx.AsyncClient(
+            base_url=stack.base_url, timeout=60, trust_env=False
+        ) as client:
+            failed, made = await _call(
+                client, chat, "omni_agent_create", name="Builder", description="Builds things"
+            )
+            assert not failed, made
+            agent = (await client.get(f"/v1/projects/{made['id']}")).json()
+            placed = await client.patch(
+                f"/v1/projects/{made['id']}",
+                json={
+                    "config": {
+                        **agent["config"],
+                        "host_id": stack.host_id,
+                        "workspace": str(workspace),
+                        "agent_id": agent_id,
+                    }
+                },
+            )
+            assert placed.status_code == 200, placed.text
+            failed, task = await _call(
+                client,
+                chat,
+                "omni_task_record",
+                title=_TITLE,
+                handed_to=made["id"],
+                why="you asked for Builder",
+            )
+            assert not failed, task
+            failed, second = await _call(
+                client,
+                chat,
+                "omni_task_record",
+                title="Rotate the staging certificate",
+                handed_to=made["id"],
+                why="you asked for Builder too",
+            )
+            assert not failed, second
+
+            def outcome_lines() -> list[str]:
+                with httpx.Client(base_url=stack.base_url, timeout=60, trust_env=False) as owner:
+                    page = owner.get(
+                        f"/v1/sessions/{chat[ORCHESTRATION_SOURCE_HEADER]}/items",
+                        params={"limit": 100},
+                    )
+                    page.raise_for_status()
+                return [
+                    item["resource"]["text"]
+                    for item in page.json()["data"]
+                    if item.get("event_type") == TASK_OUTCOME_EVENT_TYPE
+                ]
+
+            # Done, with the final update: one line, naming the task and its outcome.
+            done = await _call(
+                client,
+                chat,
+                "ticket_update",
+                ticket_id=task["id"],
+                stage_id="done",
+                comment=_FINAL,
+                final=True,
+            )
+            assert not done[0], done[1]
+            done_line = f"{task['reference']} is done: {_FINAL}"
+            poll_until(lambda: done_line in outcome_lines(), timeout_s=120)
+
+            # A later edit to the finished task adds no second line.
+            await _call(client, chat, "ticket_comment", ticket_id=task["id"], text="Thanks.")
+
+            # Stuck, with a reason: one line for that flag.
+            stuck = await _call(
+                client,
+                chat,
+                "ticket_update",
+                ticket_id=second["id"],
+                add_labels=[{"key": "stuck", "value": "the certificate authority is down"}],
+            )
+            assert not stuck[0], stuck[1]
+            stuck_line = f"{second['reference']} is stuck: the certificate authority is down."
+            poll_until(lambda: stuck_line in outcome_lines(), timeout_s=120)
+
+        lines = outcome_lines()
+        assert lines.count(done_line) == 1, lines
+        assert lines.count(stuck_line) == 1, lines
+        assert all(line.startswith((task["reference"], second["reference"])) for line in lines), (
+            lines
+        )

@@ -33,6 +33,7 @@ from omnigent.db.utils import now_epoch
 from omnigent.entities import Conversation, Project
 from omnigent.errors import ErrorCode, OmnigentError
 from omnigent.omni_agents import EARLIER_IDENTITIES_KEY, agent_name
+from omnigent.omni_agents.folders import agent_folder
 from omnigent.planes.project_records import factory_enabled, factory_settings
 from omnigent.server.auth import LEVEL_EDIT, LEVEL_MANAGE, LEVEL_READ
 from omnigent.server.routes._auth_helpers import get_session_owner_id
@@ -421,7 +422,7 @@ class OmniAgentService:
             if creator is None:
                 raise OmnigentError("The creating agent wasn't found", code=ErrorCode.NOT_FOUND)
         clean_name = _clean(name, field="name", max_chars=NAME_MAX_CHARS, required=True)
-        config = {
+        config: dict[str, Any] = {
             OMNI_AGENT_CONFIG_KEY: _block(
                 description=_clean(
                     description, field="description", max_chars=DESCRIPTION_MAX_CHARS
@@ -437,15 +438,18 @@ class OmniAgentService:
             config[OMNI_AGENT_CONFIG_KEY].update(
                 {"created_by": creator.id, "promoted": False, "opened": False}
             )
+        project_id = uuid.uuid4().hex
+        # Its own folder, so files another agent's chat wrote (CLAUDE.md, skills) stay out.
+        config["workspace"] = agent_folder(clean_name, project_id)
         try:
-            project = self._projects.create(uuid.uuid4().hex, clean_name, user_id, config)
+            project = self._projects.create(project_id, clean_name, user_id, config)
         except OmnigentError as exc:
             if exc.code != ErrorCode.ALREADY_EXISTS:
                 raise
             # Agents deleted before names were freed on delete still hold theirs.
             if not self._free_deleted_name(user_id, clean_name):
                 raise self._name_in_use(user_id, clean_name) from exc
-            project = self._projects.create(uuid.uuid4().hex, clean_name, user_id, config)
+            project = self._projects.create(project_id, clean_name, user_id, config)
         created = OmniAgent.from_project(project)
         assert created is not None
         return created
