@@ -104,6 +104,8 @@ export function TaskList({
   context?: TaskRowContext;
 }) {
   const [doneOpen, setDoneOpen] = useState(false);
+  // Canceled tasks fold in with Done but weren't done, so the count leaves them out.
+  const doneCount = groups.done.filter((task) => !task.canceled).length;
   return (
     <div className="@container flex flex-col gap-3" data-testid="global-tasks-list">
       {groups.needsYou.length > 0 && (
@@ -145,12 +147,12 @@ export function TaskList({
             type="button"
             className="flex items-center gap-2 px-3 py-2 text-sm text-muted-foreground hover:text-foreground"
             aria-expanded={doneOpen}
+            aria-label={`${doneHeading(doneDays)}, ${doneCount}`}
             onClick={() => setDoneOpen((value) => !value)}
           >
             <CircleCheckIcon className="size-4 text-violet-600" />
             {doneHeading(doneDays)}
-            {/* Canceled tasks fold in here but weren't done, so the count leaves them out. */}
-            <span>{groups.done.filter((task) => !task.canceled).length}</span>
+            <span>{doneCount}</span>
             {doneOpen ? (
               <ChevronDownIcon className="size-3.5" />
             ) : (

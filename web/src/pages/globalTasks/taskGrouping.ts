@@ -17,6 +17,7 @@ export const NO_PROJECT = "__no_project__";
 const NO_AGENT = "__no_agent__";
 /** The State filter's value for an open task nobody has picked up. */
 const NOT_STARTED = "not_started";
+const CANCELED = "canceled";
 /** The key of the Tasks page's group of open tasks nobody has picked up. */
 export const NOT_STARTED_GROUP = "not-started";
 
@@ -43,7 +44,8 @@ function filterValue(task: GlobalTask, key: FilterKey): string {
       if (task.agent_id) return `agent:${task.agent_id}`;
       return task.agent ? `name:${task.agent}` : NO_AGENT;
     case "state":
-      return task.state !== "done" && task.started === false ? NOT_STARTED : task.state;
+      if (task.state === "done") return task.canceled ? CANCELED : "done";
+      return task.started === false ? NOT_STARTED : task.state;
     case "requestedBy":
       return task.requested_by ?? "";
   }
@@ -56,7 +58,7 @@ function filterLabel(task: GlobalTask, key: FilterKey): string {
     case "agent":
       return task.agent ?? "Unassigned";
     case "state":
-      if (task.state === "done") return "Done";
+      if (task.state === "done") return task.canceled ? "Canceled" : "Done";
       return task.started === false ? "Not started" : "In progress";
     case "requestedBy":
       return task.requested_by ?? "Unknown";
