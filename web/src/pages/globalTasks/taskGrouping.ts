@@ -70,7 +70,10 @@ function filterLabel(task: GlobalTask, key: FilterKey): string {
   }
 }
 
-/** Each filter's choices with how many listed tasks carry them; Project always offers "No project". */
+/**
+ * Each filter's choices with how many of the rows picking them shows; Project always offers
+ * "No project".
+ */
 export function filterOptions(tasks: GlobalTask[]): Record<FilterKey, FilterOption[]> {
   const result = {} as Record<FilterKey, FilterOption[]>;
   for (const key of ["project", "agent", "state", "requestedBy"] as FilterKey[]) {
@@ -78,7 +81,9 @@ export function filterOptions(tasks: GlobalTask[]): Record<FilterKey, FilterOpti
     for (const task of tasks) {
       const value = filterValue(task, key);
       const option = seen.get(value) ?? { value, label: filterLabel(task, key), count: 0 };
-      option.count += 1;
+      // Done tasks fold away below the list, so a count of them would promise rows that
+      // picking the choice doesn't show; only State's own Done and Canceled count them.
+      if (key === "state" || task.state !== "done") option.count += 1;
       seen.set(value, option);
     }
     if (key === "project" && !seen.has(NO_PROJECT)) {

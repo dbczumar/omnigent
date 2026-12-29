@@ -377,7 +377,8 @@ def list_tasks(
     linked: tuple[Ticket, TicketFamily] | None = None
     if project_id is not None and project_id in projects:
         creator = projects[project_id][0]
-        linked = _linked_task(factory, creator, visible)
+        # Only the project page's list carries it; the agent chat's filters read agent boards.
+        linked = _linked_task(factory, creator, visible) if agent_filter is None else None
         if linked is not None:
             projects.setdefault(linked[0].project_id, _visible_entry(visible, linked[0]))
         for project, level in visible:

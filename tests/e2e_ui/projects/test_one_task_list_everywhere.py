@@ -153,3 +153,41 @@ def test_a_task_realized_through_a_project_shows_the_same_on_all_three_lists(
         expect(_row(open_list(), task_id)).to_contain_text(
             "Move everyone to the new build", timeout=60_000
         )
+
+
+@_DESKTOP
+@pytest.mark.timeout(300)
+def test_the_tasks_filter_counts_the_rows_it_shows_in_one_column(
+    page: Page, board_server: str
+) -> None:
+    base_url = board_server
+    suffix = uuid.uuid4().hex[:6]
+    short = _factory_project(base_url, f"ops-{suffix}", {})
+    long = _factory_project(base_url, f"a much longer project name {suffix}", {})
+    for title in ("Rotate the keys", "Renew the certificate"):
+        _send(base_url, "POST", f"/v1/projects/{short}/tickets", {"title": title})
+    done = _send(
+        base_url, "POST", f"/v1/projects/{short}/tickets", {"title": "Close the old bucket"}
+    )
+    _send(base_url, "PATCH", f"/v1/projects/{short}/tickets/{done['id']}", {"stage_id": "done"})
+    _send(base_url, "POST", f"/v1/projects/{long}/tickets", {"title": "Write the runbook"})
+
+    page.goto(f"{base_url}/inbox")
+    expect(page.get_by_test_id("global-tasks-list")).to_be_visible(timeout=60_000)
+    page.get_by_test_id("global-tasks-filter").click()
+    page.get_by_test_id("global-tasks-filter-project").click()
+    # The done task folds away, so the count is what picking the project shows.
+    short_count = page.get_by_test_id(f"global-tasks-filter-count-project-{short}")
+    long_count = page.get_by_test_id(f"global-tasks-filter-count-project-{long}")
+    expect(short_count).to_have_text("2")
+    expect(long_count).to_have_text("1")
+    # Measured once the submenu has finished sliding in.
+    page.wait_for_function("() => document.getAnimations().length === 0")
+    rights = {
+        round(box["x"] + box["width"])
+        for box in (short_count.bounding_box(), long_count.bounding_box())
+        if box is not None
+    }
+    assert len(rights) == 1, rights
+    if shots := os.environ.get("ONE_TASK_LIST_SCREENSHOT_DIR"):
+        page.screenshot(path=str(Path(shots) / "tasks-filter-counts.png"))

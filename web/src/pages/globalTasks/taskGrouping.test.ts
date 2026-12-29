@@ -132,6 +132,26 @@ describe("taskGrouping", () => {
     ]);
   });
 
+  it("counts only the rows a choice shows, leaving folded done tasks out", () => {
+    const done = { state: "done" as const, agent: "Omni" };
+    const options = filterOptions([
+      task("open", { agent: "Omni" }),
+      task("finished", done),
+      task("dropped", { ...done, canceled: true }),
+    ]);
+    expect(options.agent.map(({ label, count }) => [label, count])).toEqual([["Omni", 1]]);
+    expect(options.project).toEqual([
+      { value: "p-a", label: "Alpha", count: 1 },
+      { value: NO_PROJECT, label: "No project", count: 0 },
+    ]);
+    // State's own Done and Canceled are what picking them lists.
+    expect(Object.fromEntries(options.state.map(({ label, count }) => [label, count]))).toEqual({
+      Canceled: 1,
+      Done: 1,
+      "In progress": 1,
+    });
+  });
+
   it("files an agent's own tasks under the agent and no project", () => {
     const omni = task("o", {
       project_id: "p-omni",

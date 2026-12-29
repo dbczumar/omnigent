@@ -1733,6 +1733,8 @@ describe("Factory project home gate", () => {
     expect(await screen.findByTestId("factory-lane-finished")).toBeInTheDocument();
     expect(screen.queryByRole("region", { name: "Done" })).toBeNull();
     expect(screen.getByRole("region", { name: "Open" })).toBeInTheDocument();
+    // Its tasks are listed in its chat, so the board offers no List.
+    expect(screen.queryByTestId("project-layout-list")).toBeNull();
     // Opening Finished shows Done as its lane.
     fireEvent.click(screen.getByRole("button", { name: /^Finished: / }));
     expect(await screen.findByRole("region", { name: "Done" })).toBeInTheDocument();

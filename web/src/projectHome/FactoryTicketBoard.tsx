@@ -1956,7 +1956,8 @@ export function FactoryTicketBoard({
   const dragHeld = move.isPending;
   const [preferences, setCollapsed] = useLanePreferences(projectId);
   const [layout, pickLayout] = useBoardLayout(projectId);
-  const listed = layout === "list";
+  // An agent's tasks are listed in its chat's Tasks tab, so its board keeps only the lanes.
+  const listed = layout === "list" && !agentBoard;
   const laneRow = useRef<HTMLDivElement>(null);
   const collapsed =
     searchTerm === "" && !phone
@@ -2052,32 +2053,34 @@ export function FactoryTicketBoard({
               restrictions={restrictions}
             />
           )}
-          <div
-            role="group"
-            aria-label="Layout"
-            data-variant="default"
-            className={cn(tabsListVariants(), "h-8 shrink-0")}
-          >
-            {(
-              [
-                ["list", ListIcon, "List"],
-                ["board", KanbanIcon, "Board"],
-              ] as const
-            ).map(([option, Icon, label]) => (
-              <button
-                key={option}
-                type="button"
-                aria-pressed={layout === option}
-                data-active={layout === option ? "" : undefined}
-                data-testid={`project-layout-${option}`}
-                className={tabsTriggerClassName("gap-1.5 px-3")}
-                onClick={() => pickLayout(option)}
-              >
-                <Icon className="size-3.5" aria-hidden="true" />
-                {label}
-              </button>
-            ))}
-          </div>
+          {!agentBoard && (
+            <div
+              role="group"
+              aria-label="Layout"
+              data-variant="default"
+              className={cn(tabsListVariants(), "h-8 shrink-0")}
+            >
+              {(
+                [
+                  ["list", ListIcon, "List"],
+                  ["board", KanbanIcon, "Board"],
+                ] as const
+              ).map(([option, Icon, label]) => (
+                <button
+                  key={option}
+                  type="button"
+                  aria-pressed={layout === option}
+                  data-active={layout === option ? "" : undefined}
+                  data-testid={`project-layout-${option}`}
+                  className={tabsTriggerClassName("gap-1.5 px-3")}
+                  onClick={() => pickLayout(option)}
+                >
+                  <Icon className="size-3.5" aria-hidden="true" />
+                  {label}
+                </button>
+              ))}
+            </div>
+          )}
         </div>
       )}
       {betaViews}

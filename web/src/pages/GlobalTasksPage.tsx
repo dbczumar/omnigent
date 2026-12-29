@@ -259,8 +259,13 @@ export function GlobalTasksPage() {
                       {key === "project" && option.value !== NO_PROJECT && (
                         <FolderIcon className="size-4 text-muted-foreground" />
                       )}
-                      <span className="flex-1">{option.label}</span>
-                      <span className="text-xs text-muted-foreground">{option.count}</span>
+                      <span className="min-w-0 flex-1 truncate">{option.label}</span>
+                      <span
+                        className="ml-auto w-8 shrink-0 text-right text-xs tabular-nums text-muted-foreground"
+                        data-testid={`global-tasks-filter-count-${key}-${option.value}`}
+                      >
+                        {option.count}
+                      </span>
                     </DropdownMenuCheckboxItem>
                   ))}
                 </DropdownMenuSubContent>
