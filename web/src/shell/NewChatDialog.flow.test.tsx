@@ -3719,6 +3719,40 @@ describe("NewChatLandingScreen create flow", () => {
     expect(stored).toMatchObject({ model: "haiku", modelChosen: "1" });
   });
 
+  it("keeps the strongest default model when only the effort is picked", async () => {
+    localStorage.setItem(
+      "omnigent:last-mode-by-harness",
+      JSON.stringify({ "claude-native": { model: "haiku", effort: "" } }),
+    );
+    vi.mocked(useChatLaunchDefaults).mockReturnValue({
+      data: { model: "opus", effort: "medium" },
+      pending: false,
+    });
+    setAgents([agent({ id: "ag_native", name: "claude-native-ui", display_name: "Claude Code" })]);
+    vi.mocked(authenticatedFetch).mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({ id: "conv_native" }),
+    } as unknown as Response);
+
+    renderLanding();
+    await waitForWorkspaceSeed();
+    openAgentModels("ag_native");
+    fireEvent.click(screen.getByRole("menuitemcheckbox", { name: "High" }));
+    fireEvent.keyDown(screen.getByTestId("new-chat-landing-agent-models"), { key: "Escape" });
+    typeMessage("go");
+    fireEvent.click(screen.getByTestId("new-chat-landing-submit"));
+
+    await waitFor(() => expect(authenticatedFetch).toHaveBeenCalledTimes(1));
+    const [, init] = vi.mocked(authenticatedFetch).mock.calls[0] as [string, RequestInit];
+    const body = JSON.parse(init.body as string);
+    expect(body.model_override).toBe("opus");
+    expect(body.reasoning_effort).toBe("high");
+    const stored = JSON.parse(localStorage.getItem("omnigent:last-mode-by-harness") ?? "{}")[
+      "claude-native"
+    ];
+    expect(stored).toMatchObject({ model: "opus", effort: "high", modelChosen: "1" });
+  });
+
   it("clears remembered model + effort when both create-composer picks return to Default", async () => {
     localStorage.setItem(
       "omnigent:last-mode-by-harness",

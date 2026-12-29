@@ -45,7 +45,8 @@ def _send(page: Page, text: str) -> str:
     submit = page.get_by_test_id("new-chat-landing-submit")
     expect(submit).to_be_enabled(timeout=30_000)
     submit.click()
-    expect(page).to_have_url(re.compile(r"/c/[^/?#]+"), timeout=60_000)
+    # The chat opens under a temporary id until the server's session exists.
+    expect(page).to_have_url(re.compile(r"/c/(?!temp:)[^/?#]+"), timeout=60_000)
     return re.search(r"/c/([^/?#]+)", page.url).group(1)  # type: ignore[union-attr]
 
 

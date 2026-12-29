@@ -74,7 +74,8 @@ export function useChatLaunchDefaults(
     queryFn: () => fetchChatLaunchDefaults(hostId as string, harness as string),
     enabled: active,
     staleTime: 60_000,
-    retry: 2,
+    // A failed lookup leaves the saved model in place, so Send doesn't wait on retries.
+    retry: false,
   });
   return { data, pending: active && isPending };
 }
