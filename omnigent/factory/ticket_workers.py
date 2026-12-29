@@ -28,7 +28,7 @@ import contextvars
 import hashlib
 import logging
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING, Any
 
 from omnigent.db.db_models import current_workspace_id
@@ -60,6 +60,16 @@ _logger = logging.getLogger(__name__)
 TICKET_WORKER_LABEL_KEY = "omnigent.factory_ticket_worker"
 
 _WORKER_LABEL_KEYS = (PROJECT_IDENTITY_LABEL_KEY, TICKET_WORKER_LABEL_KEY)
+
+
+def worker_ticket_id(labels: Mapping[str, str] | None) -> str | None:
+    """The ticket a session works, given its labels: the label's value is the ticket's id.
+
+    ``None`` for every session that isn't a ticket worker.
+    """
+    return (labels or {}).get(TICKET_WORKER_LABEL_KEY) or None
+
+
 _LINK_PAGE = 200
 #: A worker's link involvement while it works its ticket, and once the ticket ended it.
 _WORKING = "Works this ticket: its own session from the role"
