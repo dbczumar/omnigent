@@ -13,6 +13,7 @@ const api = vi.hoisted(() => ({
   resetOmni: vi.fn(),
   getOmniAgentThread: vi.fn(),
   getOmniAgentSpend: vi.fn(),
+  getOmniAgentSources: vi.fn(),
   readFactorySettings: vi.fn(),
   updateMandate: vi.fn(),
   getOmniAgentDeletion: vi.fn(),
@@ -29,6 +30,7 @@ vi.mock("@/lib/omniAgentsApi", async (importOriginal) => ({
   resetOmni: api.resetOmni,
   getOmniAgentThread: api.getOmniAgentThread,
   getOmniAgentSpend: api.getOmniAgentSpend,
+  getOmniAgentSources: api.getOmniAgentSources,
   getOmniAgentDeletion: api.getOmniAgentDeletion,
   deleteOmniAgent: api.deleteOmniAgent,
   getWorkerHarness: api.getWorkerHarness,
@@ -138,9 +140,55 @@ beforeEach(() => {
   api.readFactorySettings.mockRejectedValue(new ApiError("Not found", 404, "not_found"));
   api.getOmniAgentSpend.mockResolvedValue(spend());
   api.getWorkerHarness.mockResolvedValue(workerHarness());
+  api.getOmniAgentSources.mockResolvedValue([]);
 });
 
 describe("AgentSettingsPage", () => {
+  it("lists Omni's sources for its owner, with how to connect the rest", async () => {
+    api.getOmniAgent.mockResolvedValue(agent({ name: "Omni", builtin: "omni" }));
+    api.getOmniAgentSources.mockResolvedValue([
+      {
+        id: "github",
+        name: "GitHub",
+        looks_for: "open pull requests waiting on your review",
+        connected: true,
+        via: "your GitHub connection",
+        how_to_connect: null,
+      },
+      {
+        id: "slack",
+        name: "Slack",
+        looks_for: "messages that ask something of you",
+        connected: false,
+        via: null,
+        how_to_connect: "Connect Slack in Settings › MCP.",
+      },
+    ]);
+    renderPage();
+    const github = await screen.findByTestId("agent-source-github");
+    expect(github.textContent).toContain("Connected");
+    expect(github.textContent).toContain(
+      "Looks for open pull requests waiting on your review, through your GitHub connection.",
+    );
+    const slack = screen.getByTestId("agent-source-slack");
+    expect(slack.textContent).toContain("Not connected");
+    expect(slack.textContent).toContain("Connect Slack in Settings › MCP.");
+    expect(api.getOmniAgentSources).toHaveBeenCalledWith("a1", expect.anything());
+  });
+
+  it("shows no sources on another agent's page, or to someone else on Omni's", async () => {
+    api.getOmniAgent.mockResolvedValue(agent());
+    renderPage();
+    await screen.findByTestId("agent-settings-general");
+    expect(screen.queryByTestId("agent-settings-sources")).toBeNull();
+    cleanup();
+    api.getOmniAgent.mockResolvedValue(agent({ name: "Omni", builtin: "omni", access: "manager" }));
+    renderPage();
+    await screen.findByTestId("agent-settings-general");
+    expect(screen.queryByTestId("agent-settings-sources")).toBeNull();
+    expect(api.getOmniAgentSources).not.toHaveBeenCalled();
+  });
+
   it("renames the agent and refreshes the Agents list and projects", async () => {
     // The server keeps the rename, so the refetch after saving reads it back.
     let stored = agent();
