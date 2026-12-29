@@ -313,12 +313,14 @@ class LabConfig:
     :param root: Directory for logs, databases and workspaces. Defaults to a new
         short directory under ``/tmp`` (tmux socket paths must stay short).
     :param server_env: Extra variables for the server, e.g. ``{"OMNIGENT_FEATURES": "factory"}``.
+    :param recover_interrupted_sessions: Opt the host in to resuming turns its restart cut.
     """
 
     mode: LabMode = "host"
     front: LabFront = "ingress"
     root: Path | None = None
     server_env: Mapping[str, str] | None = None
+    recover_interrupted_sessions: bool = False
 
 
 @dataclass(frozen=True)
@@ -767,6 +769,17 @@ class Lab:
         self.events.emit("lab", "kill_runner", pids=killed)
         return killed
 
+    def restart_host(self, *, downtime_s: float = 0.0) -> None:
+        """SIGTERM the host daemon's process group, as a supervisor restart does, then start it.
+
+        :param downtime_s: Seconds the host stays down, e.g. ``0.0`` for an immediate restart.
+        """
+        assert self._host is not None
+        self.events.emit("lab", "host_restart", downtime_s=downtime_s)
+        self._host.stop(graceful=True)
+        time.sleep(downtime_s)
+        self._start_host()
+
     def host_side_processes(self) -> list[psutil.Process]:
         """Every process that lives on the user's machine: daemon, runners, tmux, harnesses."""
         roots = [p.pid for p in (self._host, self._runner) if p is not None and p.running]
@@ -1150,6 +1163,8 @@ class Lab:
         }
         if self.config.mode == "host":
             config["host"] = {"host_id": self.host_id, "name": self.host_name}
+            if self.config.recover_interrupted_sessions:
+                config["host"]["recover_interrupted_sessions"] = True
         _write_yaml(config_home / "config.yaml", config)
         self._seed_claude_config()
         env = self._base_env()
@@ -1191,15 +1206,18 @@ class Lab:
         )
 
     def _start_host(self) -> None:
-        env = self._host_side_env()
-        argv = [
-            sys.executable,
-            "-m",
-            "omnigent.host._daemon_entry",
-            "--server",
-            self.proxies.host.url,
-        ]
-        self._host = self._spawn("host", argv, env)
+        if self._host is not None:
+            self._host.start()
+        else:
+            env = self._host_side_env()
+            argv = [
+                sys.executable,
+                "-m",
+                "omnigent.host._daemon_entry",
+                "--server",
+                self.proxies.host.url,
+            ]
+            self._host = self._spawn("host", argv, env)
         assert self.observer is not None
         observer, host = self.observer, self._host
         deadline = time.monotonic() + _STARTUP_TIMEOUT_S
