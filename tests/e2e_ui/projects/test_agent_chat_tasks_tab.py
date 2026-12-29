@@ -300,9 +300,14 @@ def test_a_long_hand_off_chip_leaves_the_task_title_its_width(
     else:
         scope = page
     # ``has=`` matches inside the row, so it must not carry the drawer scope.
-    title_in_row = page.locator("[data-testid^='task-row-title-']:not([data-testid^='task-row-title-text-'])", has_text=_LONG_TITLE)
+    title_in_row = page.locator(
+        "[data-testid^='task-row-title-']:not([data-testid^='task-row-title-text-'])",
+        has_text=_LONG_TITLE,
+    )
     row = scope.locator("[data-testid^='global-task-']", has=title_in_row)
-    title = row.locator("[data-testid^='task-row-title-']:not([data-testid^='task-row-title-text-'])")
+    title = row.locator(
+        "[data-testid^='task-row-title-']:not([data-testid^='task-row-title-text-'])"
+    )
     expect(title).to_be_visible(timeout=60_000)
     # The hand-off status is no longer a line of its own: it leads the row's hover.
     expect(row).to_have_attribute("title", re.compile(rf"^Handed to {re.escape(_LONG_AGENT)}"))
@@ -311,8 +316,13 @@ def test_a_long_hand_off_chip_leaves_the_task_title_its_width(
     assert row_box is not None and title_box is not None
     # The title has the row's text column, since nothing sits beside it.
     assert title_box["width"] >= 0.6 * row_box["width"], (title_box, row_box)
-    # At most two lines.
-    assert title_box["height"] <= 2 * 20 + 1, title_box
+    # At most two lines, at the title's own line height.
+    line = float(
+        row.locator("[data-testid^='task-row-title-text-']").evaluate(
+            "el => parseFloat(getComputedStyle(el).lineHeight)"
+        )
+    )
+    assert title_box["height"] <= 2 * line + 1, (title_box, line)
     if shots := os.environ.get("AGENT_TASKS_SCREENSHOT_DIR"):
         name = "desktop" if viewport["width"] >= 768 else "phone"
         page.screenshot(path=str(Path(shots) / f"tasks-hand-off-chip-{name}.png"))
