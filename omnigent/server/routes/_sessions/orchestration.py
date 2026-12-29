@@ -18765,6 +18765,12 @@ async def _handle_mcp_tools_call(
             return _mcp_error_response(rpc_id, -32000, "Invalid elicitation id")
         pending = _pending_policy_ask_writes.get(elicitation_id_from_state)
         if pending is None:
+            # Reject in the UI resolves the request first, which drops its entry, so the
+            # harness's retry carrying that decline must still read as a denial: an
+            # unexplained error makes the agent propose the same call again.
+            response = input_responses.get(elicitation_id_from_state)
+            if isinstance(response, dict) and response.get("action") in ("decline", "cancel"):
+                return _mcp_error_response(rpc_id, -32000, "Tool call denied by user")
             return _mcp_error_response(rpc_id, -32000, "Elicitation not found or already resolved")
         call_identity = pending.mcp_call_identity
         if not pending.from_mcp or call_identity is None:
