@@ -37,6 +37,7 @@ from typing import TYPE_CHECKING, Any
 from omnigent.errors import ErrorCode, OmnigentError
 from omnigent.factory.skill_docs import is_revision_conflict, is_store_error, skill_max_bytes
 from omnigent.omni_agents import agent_block
+from omnigent.omni_agents.system_skills import refuse_system_skill
 
 if TYPE_CHECKING:
     from omnigent.factory.runtime import FactoryRuntime
@@ -353,6 +354,7 @@ def write_skill(
 
     :returns: The saved skill, and whether it was created.
     """
+    refuse_system_skill(change.name)
     if not agent_project_active(factory, project_id):
         raise OmnigentError("Agent not found", code=ErrorCode.NOT_FOUND)
     key = _key(change.name)
@@ -409,6 +411,7 @@ def write_skill(
 def delete_skill(factory: FactoryRuntime, project_id: str, name: str) -> bool:
     """Delete a skill; whether it existed. No access check."""
     name = skill_name(name)
+    refuse_system_skill(name)
     if not agent_project_active(factory, project_id):
         raise OmnigentError("Agent not found", code=ErrorCode.NOT_FOUND)
     deleted = factory.beta.delete_doc(project_id, SKILL_KIND, _key(name))
@@ -455,6 +458,7 @@ def ask_person(
     approved, so edits made meanwhile are kept. *from_task* marks a worker's ask, which
     :func:`decide_save` holds to the requester's rights.
     """
+    refuse_system_skill(change.name)
     current = factory.beta.get_doc(project_id, SKILL_KIND, _key(change.name))
     if delete:
         if current is None:
