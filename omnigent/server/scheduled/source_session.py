@@ -75,6 +75,10 @@ def run_prompt_text(task: ScheduledTask) -> str:
     text = task.prompt
     if task.source_session_id is not None:
         text = task.prompt.strip() or SOURCE_RUN_OPENER
+    from omnigent.omni_agents.automations import current_agent_brief
+
+    if (brief := current_agent_brief()) is not None:
+        text = f"{text.rstrip()}\n\n{brief}"
     if factory_target(task.prompt) is None:
         return text
     checkpoint = MANAGER_CHECKPOINT.get()
