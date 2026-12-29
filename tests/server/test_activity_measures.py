@@ -361,3 +361,25 @@ def test_the_server_writes_measures_only_when_asked(monkeypatch: pytest.MonkeyPa
     assert measure_log_observer_from_env() is None
     monkeypatch.setenv(MEASURE_LOG_ENV, "1")
     assert isinstance(measure_log_observer_from_env(), MeasureLogObserver)
+
+
+def test_a_push_ok_ask_and_its_sign_off_keep_their_names() -> None:
+    asked = _event("ask", {"reason": "push-ok", "responders": ["a@b.c"]})
+    signed = _event("updated", {"changes": {"labels": []}, "cleared_by": "push-ok"}, at=101)
+    [(_, raised), (_, answered)] = ticket_measures([asked, signed])
+    assert (raised["reason"], answered["cleared_by"]) == ("push-ok", "push-ok")
+
+
+def test_rewording_an_open_ask_raises_no_new_one() -> None:
+    reworded = _event(
+        "ask", {"reason": "question", "question": _TEXTS[1], "responders": [], "reworded": True}
+    )
+    assert _names([reworded]) == []
+
+
+def test_a_prompt_resolved_without_its_verdict_still_counts_as_answered() -> None:
+    prompts = PromptMeasures()
+    prompts.measure("conv_a", _request())
+    resolved = prompts.measure("conv_a", _resolved())
+    assert resolved is not None
+    assert (resolved[1]["action"], resolved[1]["answered"]) == (None, True)

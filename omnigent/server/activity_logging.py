@@ -93,7 +93,7 @@ new session still finishes.
     A session's approval or question prompt opened, or was resolved, on the session that
     asked. ``elicitation_id`` and ``at`` (epoch seconds); ``mode`` when raised; and when
     resolved, ``action`` (``"accept"``, ``"decline"``, ``"cancel"`` or ``None``),
-    ``answered`` (whether a verdict was recorded) and ``wait_ms``.
+    ``answered`` (``False`` only when it closed unanswered) and ``wait_ms``.
 
 With no observer passed, nothing is logged.
 

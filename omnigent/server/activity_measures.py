@@ -12,6 +12,11 @@ expects.
 to the Python log; the Databricks Apps deploy installs it, and ``omnigent server`` does
 when :data:`MEASURE_LOG_ENV` is set. A stage edit that moves many
 tickets at once records no per-ticket event, so its finishes and reopens aren't counted.
+Nor are writes that tell no ticket listener: the board scan clearing an ask when its pull
+request merges, tickets an automation files, the asks the failure watch raises with the
+label alone, and the budget heads-up closing itself. An agent that changes the text of
+its open ask raises it again. Prompts are tracked per server process, so a request
+re-published after a restart counts again.
 """
 
 from __future__ import annotations
@@ -59,8 +64,11 @@ MEASURE_LOGGER = "omnigent.measures"
 MEASURE_LOG_ENV = "OMNIGENT_MEASURE_LOG"
 
 _OUTCOMES = frozenset({"done", "cancelled"})
-_ASK_REASONS = frozenset({"question", "product-ok", "risk-ok", "owner-ok", "approved"})
-_CLEARED_BY = frozenset({"comment", "merge", "product-ok", "risk-ok", "owner-ok", "approved"})
+_SIGN_OFFS = frozenset({"product-ok", "risk-ok", "owner-ok", "push-ok", "approved"})
+_ASK_REASONS = _SIGN_OFFS | {"question"}
+_CLEARED_BY = _SIGN_OFFS | {"comment", "merge"}
+#: ``omnigent.factory.asks.ASK_REWORDED_PAYLOAD_KEY``, read without loading the Factory.
+ASK_REWORDED_PAYLOAD_KEY = "reworded"
 _PROMPT_ACTIONS = frozenset({"accept", "decline", "cancel"})
 _PROMPT_MODES = frozenset({"form", "url"})
 #: Open prompts remembered so a re-published request isn't counted again.
@@ -116,7 +124,7 @@ def ticket_measures(events: Sequence[TicketEvent]) -> list[Measure]:
         base = _ticket_attributes(event)
         if event.kind == "created":
             measures.append((TICKET_FILED, base))
-        elif event.kind == "ask":
+        elif event.kind == "ask" and payload.get(ASK_REWORDED_PAYLOAD_KEY) is not True:
             responders = payload.get("responders")
             measures.append(
                 (
@@ -194,10 +202,13 @@ class PromptMeasures:
             if raised_at is None:
                 return None
             action = _enum(event.get("action"), _PROMPT_ACTIONS)
+            # Several paths resolve an answered prompt without its verdict; only an
+            # unanswered one says so.
+            answered = action is not None or event.get("reason") != "unanswered"
             return PROMPT_RESOLVED, {
                 **base,
                 "action": action,
-                "answered": action is not None,
+                "answered": answered,
                 "wait_ms": max(0, int((now - raised_at) * 1000)),
             }
         return None

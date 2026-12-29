@@ -48,7 +48,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from omnigent.factory.agent_spend import month_spend, month_window, unflushed_spend
-from omnigent.factory.asks import ASK_EVENT, ASK_RESPONDERS_MAX
+from omnigent.factory.asks import ASK_EVENT, ASK_RESPONDERS_MAX, ASK_REWORDED_PAYLOAD_KEY
 from omnigent.factory.background import background_scope
 from omnigent.factory.priority import priority_rank
 from omnigent.factory.signoffs import NEEDS_HUMAN_LABEL, label_values
@@ -457,7 +457,9 @@ def mark_item_reached(factory: FactoryRuntime, project: Project, budget: Budget)
                 description=_description(budget),
                 labels=labels,
                 payload={"system_actor": "budget"},
-                events=[(ASK_EVENT, {**ask, "question": question})],
+                events=[
+                    (ASK_EVENT, {**ask, "question": question, ASK_REWORDED_PAYLOAD_KEY: True})
+                ],
             )
 
         written = factory.tickets.edit_ticket(
