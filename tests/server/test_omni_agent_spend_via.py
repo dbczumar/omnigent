@@ -6,7 +6,7 @@ from typing import Any
 
 import pytest
 
-from omnigent.omni_agents import spend as agent_spend
+from omnigent.factory import agent_spend
 from omnigent.omni_agents.scope import TASK_LABEL_KEY
 from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConversationStore
 from tests.server.routes.test_factory_identity_sessions import (
