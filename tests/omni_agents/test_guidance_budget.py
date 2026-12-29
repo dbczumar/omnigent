@@ -1,11 +1,12 @@
-"""The guidance an Omni person chat loads on every turn stays within its character budget.
+"""Omni's own guidance, loaded on every turn of a person chat, stays within its budget.
 
 Measured through the real server app: the built-in Omni is activated and its owner's chat
 gets its launch text from the same providers server startup registers. What's counted is
-the fixed text every such chat carries: Omni's guidance and Factory's notice and board
-guidance. The agent's mandate, a person's preferences, a role's instructions, project
-instructions and skills vary per agent and person, so they aren't counted; procedures for
-each mode live in the system skills, loaded only when needed.
+Omni's fixed text, ``OMNI_GUIDANCE`` and the parts Omni adds to it every turn. Factory's
+notice and board guidance have a budget of their own, so they're only reported here. The
+agent's mandate, a person's preferences, a role's instructions, project instructions and
+skills vary per agent and person, so they aren't counted; procedures for each mode live
+in the system skills, loaded only when needed.
 """
 
 from __future__ import annotations
@@ -36,12 +37,12 @@ from tests.server.test_omni_agent_sessions import INSTRUCTIONS, _agent_project
 
 pytestmark = pytest.mark.asyncio
 
-#: The most characters of fixed guidance a person chat may load on every turn.
+#: The most characters of Omni's own fixed guidance a person chat may load on every turn.
 ALWAYS_LOADED_GUIDANCE_MAX_CHARS = 6_000
 
 
-async def _always_loaded_guidance(client: Any, db_uri: str) -> dict[str, str]:
-    """The fixed text the built-in Omni's owner chat launches with, by provider."""
+async def _always_loaded_guidance(client: Any, db_uri: str) -> tuple[str, str]:
+    """Omni's fixed text the built-in Omni's owner chat launches with, and Factory's."""
     factory = client._transport.app.state.factory
     project_id = _agent_project(db_uri)
     activated = await client.post(f"/v1/omni-agents/{project_id}/activate", headers=HEADERS)
@@ -55,7 +56,7 @@ async def _always_loaded_guidance(client: Any, db_uri: str) -> dict[str, str]:
     omni = OmniGuidanceProvider(factory).current_instructions(chat)
     factory_text = FactoryInstructionsProvider(factory).current_instructions(chat)
     assert omni and factory_text
-    # The mandate is the agent's own rules, and varies per agent.
+    # Factory's part, reported for information: its fixed text without the agent's mandate.
     mandate = mandate_block(INSTRUCTIONS, agent=True)
     assert "\n\n" + mandate in factory_text
     factory_fixed = factory_text.replace("\n\n" + mandate, "", 1).strip()
@@ -73,8 +74,9 @@ async def _always_loaded_guidance(client: Any, db_uri: str) -> dict[str, str]:
     finally:
         for undo in unregister:
             undo()
-    assert launched.startswith(f"{omni.strip()}\n\n{factory_text.strip()}")
-    return {"omni_guidance": omni.strip(), "factory_notice_and_board_guidance": factory_fixed}
+    # The Omni block measured is the one the chat really gets, ahead of everything else.
+    assert launched.startswith(f"{omni.strip()}\n\n")
+    return omni.strip(), factory_fixed
 
 
 @pytest.mark.xfail(
@@ -92,16 +94,16 @@ async def test_always_loaded_guidance_fits_budget(
     record_property: Any,
 ) -> None:
     try:
-        parts = await _always_loaded_guidance(client_for("factory"), db_uri)
+        omni, factory_fixed = await _always_loaded_guidance(client_for("factory"), db_uri)
     except AssertionError as error:
         pytest.fail(f"Couldn't measure the always-loaded guidance: {error}")
-    # Joined as the launch joins provider texts.
-    text = "\n\n".join(parts.values())
-    sizes = ", ".join(f"{name} {len(part):,}" for name, part in parts.items())
-    record_property("always_loaded_guidance_chars", len(text))
-    print(f"always-loaded guidance: {len(text):,} characters ({sizes})")
-    assert len(text) <= ALWAYS_LOADED_GUIDANCE_MAX_CHARS, (
-        f"A person chat loads {len(text):,} characters of fixed guidance every turn "
-        f"({sizes}), over the {ALWAYS_LOADED_GUIDANCE_MAX_CHARS:,} budget. Move a mode's "
-        "procedure into its system skill and leave only when to load it."
+    record_property("always_loaded_guidance_chars", len(omni))
+    record_property("factory_fixed_guidance_chars", len(factory_fixed))
+    print(f"Omni's always-loaded guidance: {len(omni):,} characters")
+    # Not asserted here: Factory's notice and board guidance are budgeted on their own.
+    print(f"Factory notice and board guidance (not counted): {len(factory_fixed):,} characters")
+    assert len(omni) <= ALWAYS_LOADED_GUIDANCE_MAX_CHARS, (
+        f"A person chat loads {len(omni):,} characters of Omni's fixed guidance every turn, "
+        f"over the {ALWAYS_LOADED_GUIDANCE_MAX_CHARS:,} budget. Move a mode's procedure "
+        "into its system skill and leave only when to load it."
     )
