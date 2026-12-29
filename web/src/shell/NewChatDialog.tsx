@@ -9207,6 +9207,12 @@ function NewChatLandingContent({
                             <ComposerHostTrigger
                               appearance={isMobileViewport ? "header" : "composer"}
                               label={hostChipLabel}
+                              text={
+                                // Not while a connect is under way: the label says so then.
+                                noExecutionTargetSelected && hostLabel === "No host selected"
+                                  ? "Choose host"
+                                  : undefined
+                              }
                               status={
                                 sandboxSelected ? undefined : (selectedHost?.status ?? "offline")
                               }
@@ -9434,18 +9440,8 @@ function NewChatLandingContent({
                 it has no permission mode to pick. */}
                     {landingAgentId === null && (
                       <SessionControlPortal sessionId={null} slot="permission">
-                        {noExecutionTargetSelected ? (
-                          <ComposerPermissionPicker
-                            label="Permission mode"
-                            value="No host selected"
-                            harness={permissionHarness}
-                            disabled
-                            iconOnly
-                            options={directModeOptions}
-                            onSelect={selectDirectMode}
-                            testIdPrefix="new-chat-landing"
-                          />
-                        ) : pickerLoading &&
+                        {/* With no host there is no mode to pick yet. */}
+                        {noExecutionTargetSelected ? null : pickerLoading &&
                           !interactiveWhileLoading &&
                           cachedPermission === null ? (
                           <NewChatPickerLoading
