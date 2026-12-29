@@ -17,6 +17,7 @@ from typing import Any
 
 import httpx
 
+from omnigent.entities.conversation import MessageData, NewConversationItem
 from omnigent.omni_agents.task_outcomes import TASK_OUTCOME_EVENT_TYPE
 from omnigent.runner.identity import (
     ORCHESTRATION_SOURCE_HEADER,
@@ -198,3 +199,96 @@ async def test_one_created_agent_hears_how_a_task_it_handed_another_created_agen
         await asyncio.sleep(0.2)
         heard = await _outcome_lines(client, writers_chat_id)
     assert heard == [f"{asked['reference']} is done: Shipped build 42."]
+
+
+async def test_with_two_tasks_handed_over_the_line_goes_to_the_one_the_agent_named(
+    factory_server: tuple[httpx.AsyncClient, str],  # noqa: F811
+) -> None:
+    client, db_uri = factory_server
+    omni_id = _agent_project(db_uri)
+    activated = await client.post(f"/v1/omni-agents/{omni_id}/activate", headers=HEADERS)
+    assert activated.status_code == 200, activated.text
+    omni_chat = _session(db_uri, omni_id, ALICE)
+    omni_chat_id = omni_chat[ORCHESTRATION_SOURCE_HEADER]
+    failed, made = await _call(
+        client, omni_chat, "omni_agent_create", name="Deploys", description="Ships releases"
+    )
+    assert not failed, made
+    deploys = made["id"]
+    failed, picked = await _call(client, omni_chat, "agent_list", agent_id=deploys)
+    assert not failed, picked
+    thread_id = picked["data"][0]["session_id"]
+    store = SqlAlchemyConversationStore(db_uri)
+    store.set_host_id(thread_id, uuid.uuid4().hex, workspace="/work/deploys")
+    asked = []
+    for title in ("Ship the docs", "Ship the app"):
+        failed, task = await _call(
+            client, omni_chat, "omni_task_record", title=title, handed_to=deploys
+        )
+        assert not failed, task
+        asked.append(task)
+    token = f"runner-{uuid.uuid4().hex}"
+    store.set_runner_id(thread_id, token_bound_runner_id(token))
+    thread = {
+        "X-Forwarded-Email": ALICE,
+        ORCHESTRATION_SOURCE_HEADER: thread_id,
+        RUNNER_TUNNEL_TOKEN_HEADER: token,
+    }
+    # Deploys' own earlier task keeps its numbers apart from Omni's.
+    failed, earlier = await _call(client, thread, "omni_task_record", title="Tidy the runbook")
+    assert not failed, earlier
+    recorded = []
+    for task in asked:
+        failed, mine = await _call(
+            client, thread, "omni_task_record", title=task["title"], asked_by_session=omni_chat_id
+        )
+        assert not failed, mine
+        recorded.append(mine)
+
+    async def close(ticket_id: str, stage_id: str, comment: str) -> None:
+        failed, closed = await _call(
+            client,
+            thread,
+            "ticket_update",
+            ticket_id=ticket_id,
+            stage_id=stage_id,
+            comment=comment,
+        )
+        assert not failed, closed
+
+    # Nothing says which of the two this is, so no line guesses.
+    await close(recorded[0]["id"], "done", "Docs are live.")
+    await asyncio.sleep(1)
+    assert await _outcome_lines(client, omni_chat_id) == []
+
+    # Deploys acknowledged the app as its own task: that one gets the line, once.
+    store.append(
+        omni_chat_id,
+        [
+            NewConversationItem(
+                response_id="ack",
+                type="message",
+                data=MessageData(
+                    role="user",
+                    content=[
+                        {
+                            "type": "input_text",
+                            "text": f"[Message from session {thread_id}]\n"
+                            f"Your {asked[1]['reference']} is my {recorded[1]['reference']}.",
+                        }
+                    ],
+                ),
+            )
+        ],
+    )
+    await close(recorded[1]["id"], "done", "App is live.")
+    deadline = asyncio.get_running_loop().time() + 30
+    heard = await _outcome_lines(client, omni_chat_id)
+    while not heard and asyncio.get_running_loop().time() < deadline:
+        await asyncio.sleep(0.2)
+        heard = await _outcome_lines(client, omni_chat_id)
+    assert heard == [f"{asked[1]['reference']} is done: App is live."]
+    await close(recorded[1]["id"], "in_progress", "Reopened to recheck.")
+    await close(recorded[1]["id"], "done", "App is live again.")
+    await asyncio.sleep(1)
+    assert await _outcome_lines(client, omni_chat_id) == heard

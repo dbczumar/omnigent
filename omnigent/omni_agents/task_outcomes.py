@@ -27,7 +27,8 @@ from omnigent.omni_agents.hand_offs import (
     ASKED_BY_LABEL,
     HAND_OFF_CHAT_LABEL,
     HAND_OFF_THREAD_LABEL,
-    open_hand_off,
+    hand_off_acknowledgement,
+    open_hand_offs,
 )
 from omnigent.omni_agents.wakes import is_agent_board
 from omnigent.planes.project_records import factory_settings
@@ -123,6 +124,15 @@ def _own_update(factory: FactoryRuntime, project: Project, ticket: Ticket) -> st
         and event.payload.get("text")
         and not event.payload.get("system_actor")
     ]
+    # A worker's result is often its own note, for agents; one for people says it better.
+    for_people = [
+        str(event.payload["text"]).strip()
+        for event in events
+        if event.kind == "comment"
+        and event.payload.get("text")
+        and event.payload.get("audience") == "human"
+        and not event.payload.get("system_actor")
+    ]
     finals = [
         str(event.payload["text"]).strip()
         for event in events
@@ -130,7 +140,7 @@ def _own_update(factory: FactoryRuntime, project: Project, ticket: Ticket) -> st
         and event.payload.get("final") is True
         and event.payload.get("text")
     ]
-    for text in (*finals[:1], (ticket.latest_update or "").strip(), *written[:1]):
+    for text in (*finals[:1], (ticket.latest_update or "").strip(), *for_people[:1], *written[:1]):
         if text and not _COUNT_BRIEF.match(text) and not _BOARD_SUMMARY.match(text):
             return text
     return ""
@@ -258,7 +268,7 @@ def _post_outcome(factory: FactoryRuntime, project: Project, event: TicketEvent)
         outcome=outcome,
     )
     if part_of is None and outcome != "stuck":
-        _post_to_asker(factory, project, ticket, chat_id, outcome, reason, key)
+        _post_to_asker(factory, project, ticket, chat_id, outcome, reason)
 
 
 def _post_to_asker(
@@ -268,9 +278,8 @@ def _post_to_asker(
     thread_id: str,
     outcome: Outcome,
     reason: str,
-    key: str,
 ) -> None:
-    """Also tell the chat that handed this task over, under its own task's number.
+    """Also tell the chat that handed this task over, under its own task's number, once.
 
     That chat hears it from the server, not only from the agent remembering to report
     back. The label is writable from the board, so the line only goes to a chat whose
@@ -283,10 +292,8 @@ def _post_to_asker(
     asker = store.get_conversation(asker_id)
     if asker is None or not asker.project_id:
         return
-    handed = open_hand_off(factory, asker, project.id)
-    if handed is None or handed.number is None:
-        return
-    if _label(handed, HAND_OFF_THREAD_LABEL) != thread_id:
+    handed = _handed_over(factory, asker, project.id, thread_id, ticket)
+    if handed is None:
         return
     board = factory.project(asker.project_id, refresh_gate=False)
     if board is None:
@@ -297,9 +304,35 @@ def _post_to_asker(
         asker.id,
         handed,
         outcome_line(f"T-{handed.number}", outcome, reason),
-        outcome_item_id(handed.id, f"asked:{key}"),
+        # Once per task it answers: a reopened one that closes again adds no second line.
+        outcome_item_id(handed.id, f"asked:{ticket.id}"),
         outcome=outcome,
     )
+
+
+def _handed_over(
+    factory: FactoryRuntime, asker: Any, agent_project_id: str, thread_id: str, ticket: Ticket
+) -> Ticket | None:
+    """The asking chat's open task that *ticket*, recorded in *thread_id*, answers.
+
+    Every hand-off from that chat to the agent shares the one thread, so it's the one
+    whose acknowledgement named *ticket*, else the only one sent before *ticket* was filed.
+    """
+    candidates = [
+        handed
+        for handed in open_hand_offs(factory, asker, agent_project_id)
+        if handed.number is not None
+        and _label(handed, HAND_OFF_THREAD_LABEL) == thread_id
+        and handed.created_at <= ticket.created_at
+    ]
+    reference = f"T-{ticket.number}"
+    for handed in candidates:
+        named = hand_off_acknowledgement(
+            factory.conversation_store, asker.id, thread_id, handed.created_at, handed.number
+        )
+        if named == reference:
+            return handed
+    return candidates[0] if len(candidates) == 1 else None
 
 
 def paused_line(subject: str, agent: str, limit_micros: int | None) -> str:
