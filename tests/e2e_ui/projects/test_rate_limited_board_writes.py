@@ -179,7 +179,7 @@ def test_rate_limited_stage_move_lands_on_its_own(page: Page, board_server: str)
     stage = page.get_by_role("combobox", name="Stage")
     expect(stage).to_be_visible(timeout=60_000)
     stage.click()
-    page.get_by_role("option", name="Working").click()
+    page.get_by_role("option", name="In progress").click()
 
     ticket_path = f"/v1/projects/{project_id}/tickets/{ticket_id}"
     _check_landed(
@@ -188,7 +188,7 @@ def test_rate_limited_stage_move_lands_on_its_own(page: Page, board_server: str)
         lambda: _get(board_server, ticket_path).get("stage_id") == "in_progress",  # type: ignore[union-attr]
         "stage move",
     )
-    expect(page.get_by_test_id("factory-ticket-stage")).to_contain_text("Working")
+    expect(page.get_by_test_id("factory-ticket-stage")).to_contain_text("In progress")
 
 
 @_DESKTOP

@@ -584,6 +584,27 @@ describe("ProjectSettingsDialog", () => {
     );
   });
 
+  it("saves, shows and clears the project's target date", async () => {
+    projectGet.mockResolvedValue({
+      id: "p_1",
+      name: "Work",
+      config: { target_date: "2027-01-01" },
+    });
+    renderDialog();
+    const input = await screen.findByTestId("project-settings-target-date");
+    await waitFor(() => expect(input).toHaveValue("2027-01-01"));
+    fireEvent.change(input, { target: { value: "2027-02-15" } });
+    fireEvent.click(screen.getByTestId("project-settings-save"));
+    await waitFor(() =>
+      expect(projectPatch).toHaveBeenCalledWith("p_1", { target_date: "2027-02-15" }),
+    );
+
+    projectPatch.mockClear();
+    fireEvent.change(input, { target: { value: "" } });
+    fireEvent.click(screen.getByTestId("project-settings-save"));
+    await waitFor(() => expect(projectPatch).toHaveBeenCalledWith("p_1", {}));
+  });
+
   it("drops the base branch when the worktree default is off", async () => {
     // A base branch stored from an earlier ON state must not linger as an
     // invisible default once the worktree toggle is turned back off.

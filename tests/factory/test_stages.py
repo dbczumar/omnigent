@@ -8,7 +8,7 @@ import pytest
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from omnigent.errors import ErrorCode, OmnigentError
-from omnigent.factory.stages import STAGES_MAX, project_stages, validate_stages
+from omnigent.factory.stages import STAGES_MAX, project_stages, review_stage, validate_stages
 
 END_STAGES: dict[str, Any] = {
     "stages": [
@@ -158,3 +158,35 @@ def test_activity_snapshots_exclude_stage_instructions() -> None:
         "is_complete": True,
         "outcome": "done",
     }
+
+
+def test_a_new_project_starts_with_the_standard_lanes_each_with_instructions() -> None:
+    stages = project_stages({})
+
+    assert [(stage.id, stage.name) for stage in stages.stages] == [
+        ("open", "To do"),
+        ("in_progress", "In progress"),
+        ("review", "In review"),
+        ("done", "Done"),
+    ]
+    assert all(stage.instructions for stage in stages.stages)
+    assert [stage.id for stage in stages.stages if stage.is_complete] == ["done"]
+    assert review_stage({}, stages) is not None
+    assert review_stage({}, stages).id == "review"
+
+
+@pytest.mark.parametrize("name", ["Review", "In review", "IN REVIEW"])
+def test_a_custom_lane_named_review_or_in_review_gets_the_reviewer(name: str) -> None:
+    stages = validate_stages(
+        {
+            "stages": [
+                {"id": "todo", "name": "To do"},
+                {"id": "checking", "name": name},
+                {"id": "shipped", "name": "Shipped", "is_complete": True},
+            ]
+        }
+    )
+
+    chosen = review_stage({}, stages)
+    assert chosen is not None
+    assert chosen.id == "checking"

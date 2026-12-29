@@ -78,6 +78,8 @@ export interface ProjectConfig {
    * model's ladder. Unset = the harness's own configured effort.
    */
   effort?: string;
+  /** Optional day the project aims to finish by, as `YYYY-MM-DD`; unset = no target. */
+  target_date?: string;
 }
 
 /** A first-class project. Mirrors the `ProjectObject` response shape. */

@@ -71,6 +71,7 @@ import { FactoryHomeSpaceDialog } from "./FactoryHomeSpaceDialog";
 import { FactoryShareDialog } from "./FactoryShareDialog";
 import { FactoryStagesDialog } from "./FactoryStagesDialog";
 import { FactoryProjectSpend } from "./FactoryProjectSpend";
+import { ProjectHeaderChips } from "./ProjectHeaderChips";
 import { FactoryConnectionsMenu, useFactoryConnectionsAvailable } from "./FactoryConnectionsMenu";
 import { teamAccess } from "./FactoryTeamDialog";
 import { REVIEWER_SETUP_ATTENTION, useReviewerSetupNeeded } from "./FactoryReviewerStatus";
@@ -296,6 +297,9 @@ export function ProjectHomeTitle({ projectName: routeName }: { projectName: stri
           factoryProjectId !== null ? "ml-auto min-w-0 pl-3" : "shrink-0",
         )}
       >
+        {factoryProjectId !== null && (
+          <ProjectHeaderChips projectId={factoryProjectId} targetDate={config?.target_date} />
+        )}
         {factoryProjectId !== null && betaAvailable && (
           <FactoryProjectSpend projectId={factoryProjectId} />
         )}
@@ -518,9 +522,7 @@ function FactoryHeaderBoardActions({
               }}
             >
               <MessageCircleIcon />{" "}
-              <span className="hidden truncate xl:@3xl/project-header:block">
-                Chat with {lead.name}
-              </span>
+              <span className="hidden truncate xl:@3xl/project-header:block">Chat</span>
             </Button>
           </TooltipTrigger>
           <TooltipContent side="bottom">Chat with {lead.name}</TooltipContent>
