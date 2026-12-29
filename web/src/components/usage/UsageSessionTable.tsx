@@ -108,7 +108,7 @@ export function UsageSessionTable({ sessions, now }: Props) {
               <th
                 key={key}
                 className={cn(
-                  "cursor-pointer select-none px-3 py-2 font-medium text-muted-foreground",
+                  "cursor-pointer select-none whitespace-nowrap px-3 py-2 font-medium text-muted-foreground",
                   align === "right" ? "text-right" : "text-left",
                   hideOnPhone && "max-md:hidden",
                 )}

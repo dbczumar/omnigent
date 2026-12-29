@@ -55,12 +55,14 @@ def _open_usage(page: Page, contract: BrowserContract) -> None:
     expect(page.get_by_role("link", name=LONG_TITLE)).to_be_visible()
 
 
+# Below 1181px the app shows its mobile layout, so a tablet-width window stacks too.
 @pytest.mark.timeout(90)
+@pytest.mark.parametrize("width,height", [(390, 844), (1000, 800)], ids=["phone", "tablet"])
 def test_phone_sessions_read_in_full_without_sideways_scroll(
-    page: Page, browser_contract: BrowserContract
+    page: Page, browser_contract: BrowserContract, width: int, height: int
 ) -> None:
     with contextmanager(chat_session_handle)(page, browser_contract):
-        page.set_viewport_size({"width": 390, "height": 844})
+        page.set_viewport_size({"width": width, "height": height})
         _open_usage(page, browser_contract)
 
         table = page.get_by_role("table")
