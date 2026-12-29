@@ -397,11 +397,12 @@ function newestAssistantTurnId(blocks: AnyBlock[]): string | null {
       b.type === "compaction" ||
       b.type === "compaction_loading" ||
       b.type === "harness_switch" ||
-      b.type === "task_notice" ||
       b.type === "routing_decision"
     ) {
       return null;
     }
+    // Published from inside the tool call that recorded the task, mid-turn.
+    if (b.type === "task_notice") continue;
     if (isNonRenderingBlock(b) || b.type === "tool_result" || isSubagentActivityBlock(b)) continue;
     if (isAnonymousRid(b.ctx.responseId)) continue;
     return b.ctx.responseId;
@@ -1050,7 +1051,8 @@ function walkBubbles(
     }
 
     if (b.type === "task_notice") {
-      // Its own row after the reply that recorded the task, like the divider.
+      // A notice with no turn around it gets its own row; one inside a turn is
+      // lifted out of the turn's bubble below, so it doesn't split the reply.
       lastBubbleStart = i;
       lastBubbleCount = 1;
       bubbles.push({
@@ -1126,10 +1128,13 @@ function walkBubbles(
         cur.type === "compaction" ||
         cur.type === "compaction_loading" ||
         cur.type === "harness_switch" ||
-        cur.type === "task_notice" ||
         cur.type === "routing_decision"
       )
         break;
+      if (cur.type === "task_notice") {
+        i += 1;
+        continue;
+      }
       if (isNonRenderingBlock(cur)) {
         i += 1;
         continue;
@@ -1167,9 +1172,26 @@ function walkBubbles(
       i += 1;
     }
     const groupBlocks = blocks.slice(groupStart, i).filter(isAssistantSideBlock);
+    // Notices published mid-turn render after the turn's bubble.
+    const noticeBubbles: Bubble[] = [];
+    for (let n = groupStart; n < i; n += 1) {
+      const nb = blocks[n]!;
+      if (nb.type === "task_notice") {
+        noticeBubbles.push({
+          kind: "task_notice",
+          itemId: nb.ctx.itemId ?? `task_notice_${n}`,
+          text: nb.text,
+        });
+      }
+    }
     // A group of only tool_results renders nothing itself — skip it so
     // an orphan late output doesn't paint an empty assistant bubble.
     if (groupBlocks.length > 0 && groupBlocks.every((bk) => bk.type === "tool_result")) {
+      if (noticeBubbles.length > 0) {
+        lastBubbleStart = groupStart;
+        lastBubbleCount = noticeBubbles.length;
+        bubbles.push(...noticeBubbles);
+      }
       continue;
     }
     const lifecycle =
@@ -1209,7 +1231,7 @@ function walkBubbles(
     }
 
     lastBubbleStart = groupStart;
-    lastBubbleCount = 1;
+    lastBubbleCount = 1 + noticeBubbles.length;
     // A notice is stamped when the sub-agent reported, not when this turn worked.
     const workBlocks = groupBlocks.filter((bk) => !isSubagentActivityBlock(bk));
     const workedForS = turnWorkedForS(workBlocks);
@@ -1265,6 +1287,7 @@ function walkBubbles(
         ? { defaultExpanded: true }
         : {}),
     });
+    bubbles.push(...noticeBubbles);
     expandNextAssistantResponseId = null;
   }
 

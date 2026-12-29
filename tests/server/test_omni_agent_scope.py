@@ -365,3 +365,34 @@ async def test_a_persons_first_task_says_the_agents_managers_can_see_it(
     finally:
         for stop in unregister:
             stop()
+
+
+async def test_a_notice_that_fails_to_save_shows_on_the_next_task(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = client_for("factory")
+    unregister = _register(client)
+    try:
+        project_id = await _shared_agent(client, db_uri)
+        alice = _session(db_uri, project_id, ALICE)
+        # A real store failure is hard to cause on demand, so fail only the notice's append.
+        append = SqlAlchemyConversationStore.append
+
+        def failing_append(self: Any, conversation_id: str, items: Any, **kwargs: Any) -> Any:
+            if any(item.type == "resource_event" for item in items):
+                raise RuntimeError("store down")
+            return append(self, conversation_id, items, **kwargs)
+
+        monkeypatch.setattr(SqlAlchemyConversationStore, "append", failing_append)
+        failed, first = await _call(client, alice, "omni_task_record", title="Book the venue")
+        assert not failed and "notice" not in first
+        monkeypatch.setattr(SqlAlchemyConversationStore, "append", append)
+
+        failed, second = await _call(client, alice, "omni_task_record", title="Order lunch")
+        assert not failed and second["notice"] == TASK_VISIBILITY_NOTICE_TEXT
+        assert len(_notices(db_uri, alice)) == 1
+    finally:
+        for stop in unregister:
+            stop()

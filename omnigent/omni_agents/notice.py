@@ -39,7 +39,8 @@ def record_first_task_notice(
 ) -> str | None:
     """Put the notice in the person's thread if this is their first task; return its text.
 
-    Returns ``None`` when the notice was already shown, or the session isn't a
+    Returns ``None`` when the notice was already shown, couldn't be saved (the next
+    task tries again), or the session isn't a
     person's chat (a team session, or a server without sign-in, where the one user
     is the only Manager). Runs off the event loop.
 
@@ -69,7 +70,6 @@ def record_first_task_notice(
         "resource": {"text": TASK_VISIBILITY_NOTICE_TEXT},
     }
     response_id = f"task_notice_{uuid.uuid4().hex}"
-    item_id: str | None = None
     try:
         persisted = store.append(
             thread.id,
@@ -81,13 +81,19 @@ def record_first_task_notice(
                 )
             ],
         )
-        item_id = persisted[0].id if persisted else None
-    except Exception:  # the task is recorded; the receipt still carries the text
+    except Exception:  # the task is recorded either way
         _logger.exception(
             "omni task notice: could not record it for session=%s",
             thread.id,
             extra={"session_id": thread.id},
         )
+        # Clear the mark so the person's next task shows it; a repeat beats never.
+        try:
+            store.delete_label(thread.id, TASK_VISIBILITY_NOTICE_LABEL_KEY)
+        except Exception:
+            _logger.exception("omni task notice: could not clear the mark on %s", thread.id)
+        return None
+    item_id = persisted[0].id if persisted else None
     session_stream.publish(
         thread.id,
         {
