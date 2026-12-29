@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type * as FactoryApi from "@/lib/factoryApi";
@@ -432,6 +432,40 @@ describe("AgentSettingsPage", () => {
     expect(screen.queryByLabelText("Monthly limit in dollars")).not.toBeInTheDocument();
     expect(screen.queryByTestId("agent-settings-spend")).not.toBeInTheDocument();
     expect(api.getOmniAgentSpend).not.toHaveBeenCalled();
+  });
+
+  it("says at the limit that new work is paused and what raising it does", async () => {
+    api.getOmniAgent.mockResolvedValue(agent({ monthly_limit_micros: 1_000_000 }));
+    api.getOmniAgentSpend.mockResolvedValue(
+      spend({ spent_micros: 1_200_000, limit_micros: 1_000_000, over_limit: true }),
+    );
+    renderPage();
+
+    const note = await screen.findByTestId("agent-settings-at-limit");
+    expect(note).toHaveTextContent("new work is paused");
+    expect(note).toHaveTextContent("Chat still answers");
+    expect(note).toHaveTextContent("Raising or removing the limit resumes the paused tasks");
+    expect(screen.queryByTestId("agent-settings-near-limit")).not.toBeInTheDocument();
+  });
+
+  it("warns past 80% of the limit, and says nothing below it", async () => {
+    api.getOmniAgent.mockResolvedValue(agent({ monthly_limit_micros: 1_000_000 }));
+    api.getOmniAgentSpend.mockResolvedValue(
+      spend({ spent_micros: 800_000, limit_micros: 1_000_000 }),
+    );
+    renderPage();
+    expect(await screen.findByTestId("agent-settings-near-limit")).toHaveTextContent(
+      "Over 80% of the limit is used",
+    );
+    expect(screen.queryByTestId("agent-settings-at-limit")).not.toBeInTheDocument();
+    cleanup();
+
+    api.getOmniAgentSpend.mockResolvedValue(
+      spend({ spent_micros: 799_999, limit_micros: 1_000_000 }),
+    );
+    renderPage();
+    expect(await screen.findByTestId("agent-settings-spend")).toBeInTheDocument();
+    expect(screen.queryByTestId("agent-settings-near-limit")).not.toBeInTheDocument();
   });
 
   it("says spend isn't tracked before the board is on", async () => {

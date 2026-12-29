@@ -32,6 +32,8 @@ from tests.server.test_factory_tools import _call
 from tests.server.test_omni_agent_scope import _session
 
 _DEADLINE_SECONDS = 30.0
+# The cost buffer is written about every 30 seconds.
+_FLUSH_DEADLINE_SECONDS = 60.0
 
 
 async def _turn_ends(client: httpx.AsyncClient, session_id: str) -> None:
@@ -163,3 +165,71 @@ async def test_a_tiny_limit_asks_once_pauses_the_team_and_resumes_when_raised(
         f"/v1/projects/{agent_id}/identities/{identity_id}/session", headers=HEADERS
     )
     assert omni_budget.AT_LIMIT_MESSAGE not in retried.text
+
+
+async def test_a_limit_lowered_below_spend_asks_at_once_and_raising_it_resumes(
+    factory_server: tuple[httpx.AsyncClient, str],  # noqa: F811
+) -> None:
+    """A Manager sets a limit under what's already spent from Settings: the question
+    appears without waiting for another turn, the agent's tasks pause, the spend reads
+    over the limit, and raising the limit on Settings resumes them and closes the question.
+    """
+    client, db_uri = factory_server
+    created = await client.post("/v1/omni-agents", json={"name": "Docs helper"}, headers=HEADERS)
+    assert created.status_code == 200, created.text
+    agent_id = created.json()["id"]
+    activated = await client.post(f"/v1/omni-agents/{agent_id}/activate", headers=HEADERS)
+    assert activated.status_code == 200, activated.text
+    generous = await client.patch(
+        f"/v1/omni-agents/{agent_id}", json={"monthly_limit_micros": 50_000_000}, headers=HEADERS
+    )
+    assert generous.status_code == 200, generous.text
+
+    response = await client.post(
+        f"/v1/projects/{agent_id}/tickets",
+        json={"title": "Rebuild the docs index", "labels": [{"key": TASK_LABEL_KEY}]},
+        headers=HEADERS,
+    )
+    assert response.status_code == 200, response.text
+    task = response.json()["id"]
+    worker = _session(db_uri, agent_id, ALICE, role=True)[ORCHESTRATION_SOURCE_HEADER]
+    SqlAlchemyProjectTicketStore(db_uri).link_session(agent_id, task, worker)
+    await _report_cost(client, worker, 1.2)
+    await _turn_ends(client, worker)
+    rows = await _tasks(client, agent_id)
+    assert _questions(rows) == []
+
+    # No turn follows the change; the change itself asks.
+    lowered = await client.patch(
+        f"/v1/omni-agents/{agent_id}", json={"monthly_limit_micros": 1_000_000}, headers=HEADERS
+    )
+    assert lowered.status_code == 200, lowered.text
+    rows = await _tasks_when(
+        client,
+        agent_id,
+        lambda rows: len(_questions(rows)) == 1 and rows[task]["paused"] == "budget",
+    )
+    (question,) = _questions(rows)
+    assert question["needs_you"] is True
+    # Settings reads at the limit once the cost buffer is written.
+    deadline = time.monotonic() + _FLUSH_DEADLINE_SECONDS
+    while True:
+        spend = await client.get(f"/v1/omni-agents/{agent_id}/spend", headers=HEADERS)
+        assert spend.status_code == 200, spend.text
+        if spend.json()["over_limit"]:
+            break
+        assert time.monotonic() < deadline, spend.json()
+        await asyncio.sleep(1.0)
+
+    raised = await client.patch(
+        f"/v1/omni-agents/{agent_id}", json={"monthly_limit_micros": 10_000_000}, headers=HEADERS
+    )
+    assert raised.status_code == 200, raised.text
+    rows = await _tasks_when(
+        client,
+        agent_id,
+        lambda rows: (
+            rows[task]["paused"] is None
+            and (question["id"] not in rows or not rows[question["id"]]["needs_you"])
+        ),
+    )

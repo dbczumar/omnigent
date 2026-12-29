@@ -301,6 +301,11 @@ describe("GlobalTasksPage", () => {
     });
     const paused = await screen.findByTestId("global-task-t-paused");
     expect(within(paused).getByText("Paused · budget")).toBeTruthy();
+    // The flag sits beside a long title; it stays on one line rather than wrapping.
+    expect(screen.getByTestId("global-task-paused-t-paused")).toHaveClass(
+      "shrink-0",
+      "whitespace-nowrap",
+    );
     expect(
       within(screen.getByTestId("global-task-t-going")).queryByText("Paused · budget"),
     ).toBeNull();
