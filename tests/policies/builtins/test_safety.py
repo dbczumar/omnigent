@@ -1267,6 +1267,96 @@ def test_a_create_with_a_null_workflow_id_is_an_ordinary_create() -> None:
     assert scheduled_task_review_error({**args, "workflow_id": None}, action="create") is None
 
 
+@pytest.mark.parametrize(
+    ("trigger", "reason"),
+    [
+        (
+            {"provider": "pagerduty", "events": ["incident.triggered"]},
+            "New automation on the Automations page",
+        ),
+        ({"events": ["session.created"]}, "add it and retry"),
+    ],
+    ids=["outside-service", "no-provider"],
+)
+def test_a_create_on_an_unsupported_trigger_is_refused_without_a_card(
+    trigger: dict[str, object], reason: str
+) -> None:
+    """The server runs only Omnigent events, so approving another trigger could never succeed."""
+    from omnigent.policies.builtins.safety import ask_on_scheduled_task_change
+
+    result = ask_on_scheduled_task_change(
+        {
+            "type": "tool_call",
+            "target": "sys_scheduled_task_create",
+            "data": {
+                "name": "sys_scheduled_task_create",
+                "arguments": {
+                    "name": "PagerDuty staging",
+                    "prompt": "Post a one-line summary of the incident.",
+                    "permission_mode": None,
+                    "trigger_config": trigger,
+                },
+            },
+        }
+    )
+    assert result["result"] == "DENY"
+    assert "provider 'omnigent'" in result["reason"]
+    assert reason in result["reason"]
+
+
+@pytest.mark.parametrize(
+    ("trigger", "verdict"),
+    [({"provider": "pagerduty", "events": ["incident.triggered"]}, "DENY"), (None, "ASK")],
+    ids=["outside-service", "back-to-a-schedule"],
+)
+def test_an_update_to_an_outside_trigger_is_refused(
+    trigger: dict[str, object] | None, verdict: str
+) -> None:
+    """Clearing trigger_config turns an event automation back into a schedule; that still asks."""
+    from omnigent.policies.builtins.safety import ask_on_scheduled_task_change
+
+    result = ask_on_scheduled_task_change(
+        {
+            "type": "tool_call",
+            "target": "sys_scheduled_task_update",
+            "data": {
+                "name": "sys_scheduled_task_update",
+                "arguments": {
+                    "scheduled_task_id": "0123456789abcdef0123456789abcdef",
+                    "prompt": "Post a one-line summary of the incident.",
+                    "permission_mode": None,
+                    "rrule": "FREQ=HOURLY",
+                    "trigger_config": trigger,
+                },
+            },
+        }
+    )
+    assert result["result"] == verdict
+    if verdict == "DENY":
+        assert "Nothing was changed" in result["reason"]
+
+
+def test_a_create_on_omnigent_events_still_asks() -> None:
+    from omnigent.policies.builtins.safety import ask_on_scheduled_task_change
+
+    result = ask_on_scheduled_task_change(
+        {
+            "type": "tool_call",
+            "target": "sys_scheduled_task_create",
+            "data": {
+                "name": "sys_scheduled_task_create",
+                "arguments": {
+                    "name": "New tickets",
+                    "prompt": "Triage the ticket.",
+                    "permission_mode": None,
+                    "trigger_config": {"provider": "omnigent", "events": ["ticket.created"]},
+                },
+            },
+        }
+    )
+    assert result["result"] == "ASK"
+
+
 def test_a_workflow_create_is_asked_only_for_its_permission_mode() -> None:
     from omnigent.policies.builtins.safety import scheduled_task_review_error
 
