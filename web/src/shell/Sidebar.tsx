@@ -196,6 +196,7 @@ import {
 } from "@/lib/routing";
 import { SidebarHeaderActions, SidebarSearchButton } from "./SidebarHeaderActions";
 import { AgentsSection } from "./AgentsSection";
+import { useOmniLink } from "./useOmniLink";
 import omnigentWordmark from "@/assets/omnigent-wordmark.svg";
 import { Button } from "@/components/ui/button";
 import { OmniGlassSurface } from "@/components/OmniGlassSurface";
@@ -1055,6 +1056,7 @@ function SidebarImpl({
   const sidebarData = useSidebarData();
   const branding = useBranding();
   const mainSessionLink = useMainSessionLink();
+  const omniLink = useOmniLink();
   const serverInfo = useServerInfo();
   // Canvas and Usage: the same gates and destinations for the nav links and ⌘K.
   const navDestinations = useSidebarNavDestinations();
@@ -1299,6 +1301,14 @@ function SidebarImpl({
   const onNavClick = useStableCallback((e: MouseEvent<HTMLAnchorElement>) => {
     if (!isPlainPrimaryClick(e)) return;
     if (isMobileViewport() && !isSideBySideSidebarViewport()) onClose();
+  });
+  // Omni's thread may have been made or replaced since the href was cached, so a
+  // plain click re-reads it before opening.
+  const onBrandClick = useStableCallback((e: MouseEvent<HTMLAnchorElement>) => {
+    onNavClick(e);
+    if (!omniLink || !isPlainPrimaryClick(e)) return;
+    e.preventDefault();
+    void omniLink.resolve().then((to) => navigate(to));
   });
   // onOpen is optional (the sidebar renders standalone in tests), so fall back to
   // a no-op rather than widening the child's contract. Stable so the memoized
@@ -1994,16 +2004,23 @@ function SidebarImpl({
           keep the standard single row. */}
             {/* Mobile Search shares the floating chat controls' 16px edge inset. */}
             <div className="sidebar-header-row flex shrink-0 items-center justify-between p-4 md:h-12 md:py-0 md:pr-3">
-              {/* Opens Main where offered, else New session; onNavClick keeps the
-            mobile close and modified-click behavior. Main's state sits beside it. */}
+              {/* Opens Omni once it's listed, else Main where offered, else New session;
+            onNavClick keeps the mobile close and modified-click behavior. Main's
+            state sits beside it. */}
               <span className="flex min-w-0 items-center gap-2">
                 <Link
-                  to={mainSessionLink?.to ?? "/"}
-                  onClick={onNavClick}
+                  to={omniLink?.to ?? mainSessionLink?.to ?? "/"}
+                  onClick={onBrandClick}
                   data-testid="sidebar-brand"
-                  componentId={mainSessionLink ? "sidebar.main_session" : "sidebar.home"}
-                  aria-label={mainSessionLink ? "Main session" : undefined}
-                  title={mainSessionLink ? "Main session" : undefined}
+                  componentId={
+                    omniLink
+                      ? "sidebar.omni"
+                      : mainSessionLink
+                        ? "sidebar.main_session"
+                        : "sidebar.home"
+                  }
+                  aria-label={omniLink ? "Omni" : mainSessionLink ? "Main session" : undefined}
+                  title={omniLink ? "Omni" : mainSessionLink ? "Main session" : undefined}
                   className="sidebar-brand rounded-none transition-opacity duration-200 ease-[var(--ease-otto)] hover:opacity-70"
                 >
                   {branding.app_name ? (
@@ -4047,9 +4064,7 @@ function ConversationList({
         (previous) => new Set([...previous].filter((id) => id !== source.family?.id)),
       );
       if (!pinned && !grouped && projectName) expandProject(projectName);
-      const section = pinned
-        ? "Pinned"
-        : (loadedSections.groupTitles?.get(source.id) ?? "Chats");
+      const section = pinned ? "Pinned" : (loadedSections.groupTitles?.get(source.id) ?? "Chats");
       setCollapsedSections((previous) => {
         if (!previous.includes(section)) return previous;
         const next = previous.filter((title) => title !== section);
