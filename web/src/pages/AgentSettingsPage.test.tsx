@@ -45,8 +45,10 @@ vi.mock("@/projectHome/FactoryMandateDialog", () => ({
   ),
 }));
 vi.mock("@/projectHome/FactoryShareDialog", () => ({
-  FactoryShareDialog: ({ projectId }: { projectId: string }) => (
-    <div data-testid="share-dialog">{projectId}</div>
+  FactoryShareDialog: ({ projectId, owner }: { projectId: string; owner: boolean }) => (
+    <div data-testid="share-dialog" data-owner={String(owner)}>
+      {projectId}
+    </div>
   ),
 }));
 
@@ -210,6 +212,34 @@ describe("AgentSettingsPage", () => {
     expect(screen.queryByRole("button", { name: "Edit instructions" })).not.toBeInTheDocument();
     expect(screen.queryByTestId("agent-settings-access")).not.toBeInTheDocument();
     expect(screen.queryByTestId("agent-settings-internals")).not.toBeInTheDocument();
+  });
+
+  it("lets a Manager change a shared agent and its access, as a Manager rather than its owner", async () => {
+    api.getOmniAgent.mockResolvedValue(
+      agent({ owner: "ann.lee@example.com", identity: "ann.lee@example.com", access: "manager" }),
+    );
+    api.readFactorySettings.mockResolvedValue({ enabled: true, mandate: "Ship weekly." });
+    renderPage();
+
+    expect(await screen.findByLabelText("Name")).toBeEnabled();
+    expect(screen.queryByTestId("agent-settings-read-only")).not.toBeInTheDocument();
+    fireEvent.click(await screen.findByTestId("agent-settings-access"));
+    expect(screen.getByTestId("share-dialog")).toHaveAttribute("data-owner", "false");
+    // The owner is someone else, so neither row reads as the Manager's own.
+    expect(screen.getByTestId("agent-settings-people")).not.toHaveTextContent("You");
+  });
+
+  it("is read-only for a Viewer", async () => {
+    api.getOmniAgent.mockResolvedValue(agent({ owner: "ann.lee@example.com", access: "viewer" }));
+    api.readFactorySettings.mockResolvedValue({ enabled: true, mandate: "Ship weekly." });
+    renderPage();
+
+    expect(await screen.findByTestId("agent-settings-read-only")).toBeInTheDocument();
+    expect(screen.getByLabelText("Name")).toBeDisabled();
+    await screen.findByTestId("agent-settings-mandate");
+    expect(screen.queryByRole("button", { name: "Edit instructions" })).not.toBeInTheDocument();
+    expect(screen.queryByTestId("agent-settings-access")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /delete/i })).not.toBeInTheDocument();
   });
 
   it("deletes the agent after confirming what goes with it, then leaves the page", async () => {
