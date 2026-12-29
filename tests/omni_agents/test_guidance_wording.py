@@ -139,6 +139,8 @@ def test_every_session_keeps_scratch_files_local_and_steps_plain(guidance: str) 
     assert "don't delete with a glob or a path held in a variable" in text
     assert "Run one plain command per step" in text
     assert "A command the safety check stops is a refusal: don't retry it" in text
+    assert "You can't sign in to the deployed app: screenshot a local server" in text
+    assert "say so once, and don't ask the person." in text
 
 
 def test_a_persons_chat_says_when_another_agents_own_chat_is_the_better_place() -> None:
