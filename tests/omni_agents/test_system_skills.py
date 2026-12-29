@@ -1,0 +1,132 @@
+"""Omnigent's system skills for Omni: well-formed folders, and refused by every write path."""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+import pytest
+
+from omnigent.errors import ErrorCode, OmnigentError
+from omnigent.omni_agents.guidance import OMNI_GUIDANCE
+from omnigent.omni_agents.skills import (
+    DESCRIPTION_MAX_CHARS,
+    SKILL_FILE,
+    SkillChange,
+    ask_person,
+    delete_skill,
+    write_skill,
+)
+from omnigent.omni_agents.system_skills import (
+    SYSTEM_SKILL_NAMES,
+    SYSTEM_SKILL_REFUSAL,
+    SYSTEM_SKILLS_DIR,
+    is_system_skill,
+    load_system_skill,
+    refuse_system_skill,
+    system_skill,
+    system_skills,
+)
+from omnigent.spec.parser import _discover_skills
+
+HAND_OFF = "omni-hand-off"
+
+
+def test_every_folder_is_a_named_system_skill() -> None:
+    folders = {path.name for path in SYSTEM_SKILLS_DIR.iterdir() if (path / SKILL_FILE).is_file()}
+    assert folders == SYSTEM_SKILL_NAMES
+    assert [skill.name for skill in system_skills()] == sorted(SYSTEM_SKILL_NAMES)
+
+
+@pytest.mark.parametrize("name", sorted(SYSTEM_SKILL_NAMES))
+def test_each_system_skill_has_valid_front_matter_and_a_body(name: str) -> None:
+    skill = load_system_skill(SYSTEM_SKILLS_DIR / name)
+
+    assert skill.name == name
+    assert skill.description.startswith("Load ")
+    assert len(skill.description) <= DESCRIPTION_MAX_CHARS
+    assert skill.instructions.startswith("# ")
+    assert len(skill.instructions) > 200
+    assert set(skill.files) == {SKILL_FILE}
+
+
+def test_harness_skill_discovery_reads_them_the_same_way() -> None:
+    discovered = {skill.name: skill for skill in _discover_skills(SYSTEM_SKILLS_DIR)}
+
+    assert set(discovered) == SYSTEM_SKILL_NAMES
+    for skill in system_skills():
+        assert " ".join(discovered[skill.name].description.split()) == skill.description
+
+
+@pytest.mark.parametrize(
+    ("skill_md", "problem"),
+    [
+        ("# No front matter\n", "front matter"),
+        ("---\nname: other-name\ndescription: x\n---\nBody\n", "name the skill"),
+        ("---\nname: broken\n---\nBody\n", "description"),
+        (f"---\nname: broken\ndescription: {'x' * 1100}\n---\nBody\n", "over"),
+    ],
+)
+def test_a_malformed_folder_is_refused(tmp_path: Path, skill_md: str, problem: str) -> None:
+    folder = tmp_path / "broken"
+    folder.mkdir()
+    (folder / SKILL_FILE).write_text(skill_md, encoding="utf-8")
+
+    with pytest.raises(ValueError, match=problem):
+        load_system_skill(folder)
+
+
+def test_a_system_skill_name_is_recognised_however_it_is_spelled() -> None:
+    assert is_system_skill(HAND_OFF)
+    assert is_system_skill(" Omni-Hand-Off ")
+    assert not is_system_skill("hand-off")
+    assert not is_system_skill(None)
+    assert system_skill(" OMNI-HAND-OFF") is system_skill(HAND_OFF)
+    assert system_skill("deploy") is None
+
+
+def test_refusal_names_the_skill_and_is_forbidden() -> None:
+    with pytest.raises(OmnigentError) as refused:
+        refuse_system_skill("Omni-Budget")
+
+    assert refused.value.code == ErrorCode.FORBIDDEN
+    assert refused.value.message == SYSTEM_SKILL_REFUSAL.format(name="omni-budget")
+    refuse_system_skill("deploy")
+
+
+def _forbidden(call: object) -> None:
+    assert callable(call)
+    with pytest.raises(OmnigentError) as refused:
+        call()
+    assert refused.value.code == ErrorCode.FORBIDDEN, refused.value.message
+
+
+def test_the_store_refuses_to_write_ask_about_or_delete_a_system_skill() -> None:
+    # Refused before the store is read at all, so no factory is needed.
+    change = SkillChange.parse(
+        {"name": HAND_OFF, "description": "Mine now", "instructions": "Do it my way."}
+    )
+
+    _forbidden(lambda: write_skill(None, "project", change, by="alice@example.com"))  # type: ignore[arg-type]
+    _forbidden(lambda: delete_skill(None, "project", HAND_OFF))  # type: ignore[arg-type]
+    _forbidden(
+        lambda: ask_person(
+            None,  # type: ignore[arg-type]
+            "project",
+            change,
+            person="alice@example.com",
+            session_id="chat",
+        )
+    )
+
+
+@pytest.mark.xfail(
+    strict=True,
+    raises=AssertionError,
+    reason="Omni's mode lines name their skills once the guidance split lands.",
+)
+def test_every_skill_the_mode_lines_name_exists() -> None:
+    named = set(re.findall(r"`(omni-[a-z0-9-]+)` skill", OMNI_GUIDANCE))
+
+    assert named <= SYSTEM_SKILL_NAMES, f"Named but not shipped: {named - SYSTEM_SKILL_NAMES}"
+    assert named == SYSTEM_SKILL_NAMES, f"Shipped but never named: {SYSTEM_SKILL_NAMES - named}"

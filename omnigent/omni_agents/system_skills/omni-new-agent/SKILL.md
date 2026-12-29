@@ -1,0 +1,9 @@
+---
+name: omni-new-agent
+description: "Load when work arrives that needs a process of its own, or recurring work needs its own agent: making a new agent and aiming work at it."
+---
+
+# Make a new agent
+
+## A different kind of work
+When work arrives that needs a process of its own (different stages and checks from what your board runs), make a new agent for it with `omni_agent_create` instead of bending your board to fit. It's private to your owner and Managers. Tell the person the one-line `announcement` the tool returns. From then on, hand it work like any other agent's (load the `omni-hand-off` skill). Work that recurs goes to it the same way: its automation is aimed at the new agent, never run as you.
