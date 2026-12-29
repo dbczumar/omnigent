@@ -568,9 +568,10 @@
   @apply mobile-touch-target;
 }
 
-/* Every control in a ticket's detail is a tap target on a phone. Pills and links inside
-   text (comments, descriptions) stay inline, so lines of prose keep their height. */
-.factory-ticket-touch
+/* Every control in a ticket's detail or an agent's settings is a tap target on a phone.
+   Pills and links inside text (comments, descriptions) stay inline, so lines of prose keep
+   their height. */
+:is(.factory-ticket-touch, .agent-settings-touch)
   :is(button, a[href], input:not([type="hidden"]), select, [role="button"], [role="combobox"]):not(
     :is(p, blockquote, h1, h2, h3, h4, h5, h6, [data-streamdown]) *,
     [data-streamdown]
