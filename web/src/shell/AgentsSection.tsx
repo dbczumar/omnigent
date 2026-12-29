@@ -11,7 +11,7 @@ import {
   Trash2Icon,
   UserPlusIcon,
 } from "lucide-react";
-import { AgentEntryHoverCard } from "@/components/omniAgents/AgentEntry";
+import { AgentHoverCard } from "@/components/omniAgents/AgentHoverCard";
 import { RunningDot } from "@/components/RunningDot";
 import { Button } from "@/components/ui/button";
 import {
@@ -313,7 +313,7 @@ function AgentRow({
   const menu = agent.builtin !== "omni";
   return (
     <div className="group/agent relative flex items-center">
-      <AgentEntryHoverCard agent={agent} testId={`${testId}-entry`}>
+      <AgentHoverCard agent={agent} testId={`${testId}-entry`}>
         <button
           type="button"
           data-testid={testId}
@@ -354,7 +354,7 @@ function AgentRow({
             </span>
           )}
         </button>
-      </AgentEntryHoverCard>
+      </AgentHoverCard>
       {caret && (
         <Button
           variant="ghost"

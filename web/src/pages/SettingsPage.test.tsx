@@ -179,12 +179,13 @@ vi.mock("@/lib/identity", async (importOriginal) => ({
     return () => identityUpdates.delete(listener);
   },
 }));
-vi.mock("@/hooks/useConversations", async () => {
+vi.mock("@/hooks/useConversations", async (importOriginal) => {
   // A stateful mock that emulates useInfiniteQuery pagination: it tracks how
   // many pages are "loaded" and reveals the next on fetchNextPage, so a click
   // on "Load more" re-renders with more rows (as the real hook would).
   const { useState } = await import("react");
   return {
+    ...(await importOriginal<object>()),
     // The Archived view drives the visible list from this hook; filter on the
     // fourth (`project`) arg so the mock mirrors the server-side ?project=
     // scoping.

@@ -20,7 +20,11 @@ import { writeProjectFolderCollapse } from "@/lib/projectFolderPaginationPrefere
 import { sidebarConfig } from "@/lib/sidebarConfig";
 import { DEFAULT_SIDEBAR_VIEW, writeSidebarViewPreferences } from "@/lib/sidebarViewPreferences";
 import { projectByIdKey } from "@/lib/projectsApi";
-import { readSidebarOwnerFilter, writeSidebarOwnerFilter } from "@/lib/sessionFilterPreferences";
+import {
+  readSidebarOwnerFilter,
+  writeSidebarOwnerFilter,
+  writeSidebarAgentSessions,
+} from "@/lib/sessionFilterPreferences";
 import { ProjectHomeTitle, ProjectNewSessionButton } from "@/projectHome/ProjectHomeHeader";
 import { ProjectHomePage } from "@/pages/ProjectHomePage";
 import { resetLandingDraft } from "./NewChatDialog";
@@ -122,9 +126,11 @@ function renderSharedProjects(
   stream = false,
   teamScope?: "owned" | "shared",
   showHarness = false,
+  showAgentSessions = false,
 ) {
   localStorage.clear();
   showWholeSidebarForTests();
+  writeSidebarAgentSessions(showAgentSessions);
   writeSidebarViewPreferences({ ...DEFAULT_SIDEBAR_VIEW, show: showHarness ? ["harness"] : [] });
   if (ownerFilter) writeSidebarOwnerFilter(ownerFilter);
   const sharing = {
@@ -854,6 +860,8 @@ it.each(
       false,
       undefined,
       showHarness,
+      // Role sessions only list with the menu's switch on.
+      true,
     );
     const projectId = folder ? namesake.id : "f".repeat(32);
     sharing.ownedRoleProjectId = projectId;
@@ -1167,7 +1175,16 @@ it("drops a session on its owned folder when a shared folder has the same name",
     fireEvent.mouseUp(document);
     await waitFor(() => expect(sharing.moves).toEqual([{ id: mine.id, project_id: namesake.id }]));
     const sharedFolder = screen.getByTitle(`Shared project: ${other.name}`).closest("section")!;
-    fireEvent.click(screen.getByRole("button", { name: `Expand shared project ${other.name}` }));
+    // dnd-kit swallows clicks for 50ms after a drop, so retry until the folder opens.
+    await waitFor(() => {
+      const expand = screen.queryByRole("button", {
+        name: `Expand shared project ${other.name}`,
+      });
+      if (expand) fireEvent.click(expand);
+      expect(
+        screen.getByRole("button", { name: `Collapse shared project ${other.name}` }),
+      ).toHaveAttribute("aria-expanded", "true");
+    });
     await within(sharedFolder).findByText(/No sessions/);
     expect(await within(ownedFolder).findByText(mine.title)).toBeVisible();
     expect(within(sharedFolder).queryByText(mine.title)).toBeNull();

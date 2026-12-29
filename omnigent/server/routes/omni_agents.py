@@ -40,6 +40,7 @@ from omnigent.omni_agents.automations import agent_level
 from omnigent.omni_agents.deletion import AgentDeletion
 from omnigent.omni_agents.entries import entry_details
 from omnigent.omni_agents.person_time import remember_timezone
+from omnigent.omni_agents.scope import PersonScope, ticket_in_scope
 from omnigent.omni_agents.slack_app_follows import new_follow
 from omnigent.planes.project_records import factory_enabled, validate_mandate
 from omnigent.server.auth import LEVEL_EDIT, LEVEL_READ, AuthProvider
@@ -732,18 +733,23 @@ def create_omni_agents_router(
             _logger.exception("Could not schedule Omni's daily check-in %s", task.id)
 
     @router.get("/omni-agents/{agent_id}/thread")
-    async def get_thread(request: Request, agent_id: str) -> dict[str, Any]:
-        """The caller's thread with the agent, or ``null`` when they have none yet."""
+    async def get_thread(request: Request, agent_id: str, peek: bool = False) -> dict[str, Any]:
+        """The caller's thread with the agent, or ``null`` when they have none yet.
+
+        Opening the thread turns the agent on and arms its check-in; *peek* only reads it,
+        for a hover card that must not change the agent.
+        """
         user_id = require_user(request, auth_provider)
 
         made: list[ScheduledTask | None] = []
 
         def read() -> dict[str, Any]:
             agent = require_agent(request, user_id, agent_id)
-            activate(request, user_id, agent)
-            service.mark_opened(user_id, agent)
+            if not peek:
+                activate(request, user_id, agent)
+                service.mark_opened(user_id, agent)
             current = threads.current(user_id, agent)
-            if current is not None:
+            if current is not None and not peek:
                 made.append(check_in(request, user_id, agent, current))
             return {
                 "object": "omni_agent.thread",
@@ -784,6 +790,66 @@ def create_omni_agents_router(
         response = await asyncio.to_thread(claim)
         arm_check_in(request, made[0] if made else None)
         return response
+
+    def require_task(
+        request: Request, user_id: str | None, agent: OmniAgent, ticket_id: str
+    ) -> None:
+        """Refuse unless *ticket_id* is on the agent's board and the caller may read it."""
+        factory = getattr(request.app.state, "factory", None)
+        if factory is None:
+            raise OmnigentError(
+                "Task chats need Factory on this server", code=ErrorCode.INVALID_INPUT
+            )
+        ticket = factory.tickets.get_ticket(agent.project.id, ticket_id)
+        if ticket is None or (
+            factory.authenticated
+            and not ticket_in_scope(factory, PersonScope(agent.project.id, user_id), ticket)
+        ):
+            raise _not_found()
+
+    @router.get("/omni-agents/{agent_id}/tasks/{ticket_id}/chat")
+    async def get_task_chat(request: Request, agent_id: str, ticket_id: str) -> dict[str, Any]:
+        """The caller's chat about one of their tasks, or ``null`` before its first open."""
+        user_id = require_user(request, auth_provider)
+
+        def read() -> dict[str, Any]:
+            agent = require_agent(request, user_id, agent_id)
+            require_task(request, user_id, agent, ticket_id)
+            return {
+                "object": "omni_agent.task_chat",
+                "agent_id": agent.id,
+                "ticket_id": ticket_id,
+                "conversation_id": threads.task_chat(user_id, agent, ticket_id),
+            }
+
+        return await asyncio.to_thread(read)
+
+    @router.put("/omni-agents/{agent_id}/tasks/{ticket_id}/chat")
+    async def claim_task_chat(
+        request: Request, agent_id: str, ticket_id: str, body: ClaimThreadRequest
+    ) -> dict[str, Any]:
+        """Make a new chat the caller's chat about the task, unless they have one.
+
+        ``claimed`` is false when an older chat already is it: its id is returned and the
+        given chat is archived, as for the thread.
+        """
+        user_id = require_user(request, auth_provider)
+
+        def claim() -> dict[str, Any]:
+            agent = require_agent(request, user_id, agent_id, min_level=LEVEL_EDIT)
+            require_task(request, user_id, agent, ticket_id)
+            winner, claimed = threads.claim_task_chat(
+                user_id, agent, ticket_id, body.conversation_id
+            )
+            return {
+                "object": "omni_agent.task_chat",
+                "agent_id": agent.id,
+                "ticket_id": ticket_id,
+                "conversation_id": winner,
+                "claimed": claimed,
+            }
+
+        return await asyncio.to_thread(claim)
 
     def require_factory(request: Request) -> Any:
         factory = getattr(request.app.state, "factory", None)

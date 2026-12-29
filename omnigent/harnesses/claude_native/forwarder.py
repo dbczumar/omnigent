@@ -211,9 +211,9 @@ _REWIND_RETRY_POLLS = 60
 # Claude Code names a retried request's status only from attempt 3 (or its last),
 # after its own credential refreshes, so a 401/403 there outlived a refresh.
 _REJECTED_API_RETRY_STATUSES = frozenset({401, 403})
-# Seconds a parent turn may go without any hook before its model is re-checked: a
-# gateway that stops serving the model leaves Claude Code waiting with no retry row.
-_SILENT_TURN_MODEL_CHECK_S = 45.0
+# Seconds a parent turn may go without any hook before its model is checked once: a
+# gateway that refuses or ignores the model leaves Claude Code waiting with no retry row.
+_SILENT_TURN_MODEL_CHECK_S = 30.0
 #: Wait before re-posting an unserved-model failure the server didn't take.
 _UNSERVED_MODEL_POST_RETRY_S = 15.0
 # Statuses with which a server rejects an ``external_permission_mode_change``
@@ -1216,7 +1216,7 @@ class _ForwardDedupeState:
     api_retry_prompt_cursor: int | None = None
     api_retry_observed_hooks: HookForwardState | None = None
     # When a hook last arrived, the prompt a ``Stop``/``StopFailure`` last settled, and
-    # the prompt whose silence already had its model re-checked (with that check).
+    # the prompt whose model was already checked, with the hook time it checked at.
     hook_activity_at: float | None = None
     prompt_settled_cursor: int | None = None
     model_check_key: tuple[int, float] | None = None
@@ -8200,9 +8200,9 @@ async def _stop_turn_on_unserved_model(
 
     Claude Code waits on such a model without a reply or a retry row. Once a prompt
     has gone :data:`_SILENT_TURN_MODEL_CHECK_S` without a hook, its model is checked
-    in the background so the forwarder keeps polling; a later silence after fresh
-    hook activity checks again. The turn fails only if it is still that prompt's and
-    still silent when the check answers.
+    in the background so the forwarder keeps polling. Each prompt is checked at most
+    once, since the check may ask the model itself. The turn fails only if it is still
+    that prompt's and still silent when the check answers.
 
     :param client: Omnigent HTTP client.
     :param session_id: Omnigent session/conversation id.
@@ -8230,10 +8230,9 @@ async def _stop_turn_on_unserved_model(
         if not _turn_is_silent(dedupe, cursor):
             return
         assert cursor is not None and dedupe.hook_activity_at is not None
-        key = (cursor, dedupe.hook_activity_at)
-        if key == dedupe.model_check_key:
+        if dedupe.model_check_key is not None and dedupe.model_check_key[0] == cursor:
             return
-        dedupe.model_check_key = key
+        dedupe.model_check_key = (cursor, dedupe.hook_activity_at)
         task = asyncio.create_task(
             unserved_model_check(dedupe.observed_model),
             name=f"claude-model-check-{session_id}",

@@ -1,19 +1,20 @@
 import { useQuery } from "@tanstack/react-query";
 import { ChevronDownIcon, ChevronRightIcon } from "lucide-react";
-import { type ReactNode, useMemo, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useMemo, useState } from "react";
 
 import { RunningDot } from "@/components/RunningDot";
 import { UrgentMark } from "@/components/TicketPriority";
 import { useWorkingTasks } from "@/hooks/useOmniAgentsWorking";
 import {
   approvalWait,
+  askKey,
   type GlobalTask,
   globalTaskKeys,
   handOffStatus,
   listTasks,
   PAUSED_BUDGET_LABEL,
+  taskAsks,
   type TaskListScope,
-  waitingMilestoneTask,
 } from "@/lib/globalTasksApi";
 import { useNavigate } from "@/lib/routing";
 import { cn } from "@/lib/utils";
@@ -295,6 +296,61 @@ function ProjectLink({
   );
 }
 
+function askQuestion(asked: GlobalTask, viewerId: string | null): string {
+  // Only the question itself: the rest of the ask, and its "Waiting: … Meanwhile: …", stay
+  // in the task.
+  return shortQuestion(
+    splitAskContext(
+      questionForViewer(
+        asked.ask?.question ?? approvalWait(asked) ?? asked.needs_human ?? "Waiting on you",
+        viewerId,
+      ),
+    ).question,
+  );
+}
+
+/** *value*, except that it keeps what it was while *held*. */
+function useHeldWhile<T>(value: T, held: boolean): T {
+  const [kept, setKept] = useState(value);
+  if (!held && kept !== value) setKept(value);
+  return held ? kept : value;
+}
+
+function AskItem({
+  asked,
+  viewerId,
+  showQuestion,
+  onOpenTask,
+  onHold,
+}: {
+  asked: GlobalTask;
+  viewerId: string | null;
+  showQuestion: boolean;
+  onOpenTask: () => void;
+  /** Told the question this item holds while its reply is open, and null once it isn't. */
+  onHold: (key: string, question: string | null) => void;
+}) {
+  const key = askKey(asked);
+  const [replying, setReplying] = useState(false);
+  const question = useHeldWhile(askQuestion(asked, viewerId), replying);
+  useEffect(() => onHold(key, replying ? question : null), [key, replying, question, onHold]);
+  // A question answered elsewhere leaves with its reply, which no longer holds anything.
+  useEffect(() => () => onHold(key, null), [key, onHold]);
+  return (
+    <>
+      {showQuestion && (
+        <span
+          className="line-clamp-2 min-w-0 text-ui break-words text-muted-foreground/80"
+          data-testid={`task-ask-question-${askKey(asked)}`}
+        >
+          {question}
+        </span>
+      )}
+      <AnswerInPlace task={asked} onOpenTask={onOpenTask} onReplyingChange={setReplying} />
+    </>
+  );
+}
+
 export function TaskRow({
   task,
   lit = false,
@@ -309,21 +365,26 @@ export function TaskRow({
   const { viewerId = null, requesterOf, extraOf, listAgentId = null, workingOf } = context;
   // A done task's leftover turn isn't work anyone waits on, and a prompt is waiting on you.
   const working = task.state !== "done" && !task.needs_you && (workingOf?.(task) ?? false);
-  // A question on one of the task's milestones is answered on that milestone.
-  const milestone = task.ask == null ? (task.waiting_on ?? null) : null;
-  const asked = milestone ? waitingMilestoneTask(task) : task;
-  // Only the question itself: the rest of the ask, and its "Waiting: … Meanwhile: …", stay
-  // in the task.
-  const question = task.needs_you
-    ? shortQuestion(
-        splitAskContext(
-          questionForViewer(
-            asked.ask?.question ?? approvalWait(asked) ?? asked.needs_human ?? "Waiting on you",
-            viewerId,
-          ),
-        ).question,
-      )
-    : null;
+  // Each question is answered on the ticket that asks it: the task, or one of its milestones.
+  const asks = task.needs_you ? taskAsks(task) : [];
+  // Each open reply's question, by the ticket that asks it. Kept per question, so another
+  // question coming or going can't release it.
+  const [heldQuestions, setHeldQuestions] = useState<ReadonlyMap<string, string>>(new Map());
+  const holdQuestion = useCallback((key: string, held: string | null) => {
+    setHeldQuestions((prev) => {
+      if (held == null ? !prev.has(key) : prev.get(key) === held) return prev;
+      const next = new Map(prev);
+      if (held == null) next.delete(key);
+      else next.set(key, held);
+      return next;
+    });
+  }, []);
+  // One question shows on the row's gray line, and holds still while a reply to it is open.
+  const single =
+    asks.length === 1
+      ? (heldQuestions.get(askKey(asks[0])) ?? askQuestion(asks[0], viewerId))
+      : null;
+  const question = asks.length > 1 ? `${asks.length} questions` : asks.length === 1 ? single : null;
   // Why a task is stuck says more than its last update did.
   const update =
     question ??
@@ -463,7 +524,18 @@ export function TaskRow({
           )}
         </div>
       )}
-      {task.needs_you && <AnswerInPlace task={asked} onOpenTask={() => onOpen(task)} />}
+      {/* Each question keeps its place, keyed by the ticket that asks it, so a reply
+          stays with the question it was opened on as the others come and go. */}
+      {asks.map((asked) => (
+        <AskItem
+          key={askKey(asked)}
+          asked={asked}
+          viewerId={viewerId}
+          showQuestion={asks.length > 1}
+          onOpenTask={() => onOpen(task)}
+          onHold={holdQuestion}
+        />
+      ))}
     </div>
   );
 }

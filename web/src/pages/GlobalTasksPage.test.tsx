@@ -154,12 +154,13 @@ function DetailShown({ conversationId }: { conversationId: string }) {
 
 function renderPage({
   list = listing,
-  omniThread = "c-omni",
+  taskChat = "c-omni",
   omniAgents,
   sidebarProjects,
 }: {
   list?: GlobalTaskList | (() => GlobalTaskList);
-  omniThread?: string | null | "forbidden";
+  /** The viewer's chat about any of Omni's tasks, or why they can't have one. */
+  taskChat?: string | null | "forbidden";
   omniAgents?: Partial<OmniAgent>[];
   sidebarProjects?: ProjectSummary[];
 } = {}) {
@@ -172,11 +173,12 @@ function renderPage({
     if (/^\/v1\/omni-agents\/[^/]+\/activate$/.test(url)) return respond({ active: true });
     if (/^\/v1\/projects\/[^/]+\/factory$/.test(url) && init?.method === "PUT")
       return respond({ enabled: true });
-    if (url === "/v1/omni-agents/p-omni/thread") {
-      if (omniThread === "forbidden") {
+    const chatOf = /^\/v1\/omni-agents\/p-omni\/tasks\/([^/]+)\/chat$/.exec(url);
+    if (chatOf) {
+      if (taskChat === "forbidden") {
         return new Response(JSON.stringify({ error: { code: "not_found" } }), { status: 404 });
       }
-      return respond({ agent_id: "p-omni", conversation_id: omniThread });
+      return respond({ agent_id: "p-omni", ticket_id: chatOf[1], conversation_id: taskChat });
     }
     if (init?.method === "POST") return respond({ id: "new", ticket: { id: "x" } });
     throw new Error(`unexpected ${url}`);
@@ -767,7 +769,7 @@ describe("GlobalTasksPage", () => {
     expect(within(omni).queryByText("Overdue")).toBeNull();
   });
 
-  it("opens an agent's task in your thread with it, focused on the task", async () => {
+  it("opens an agent's task in your chat about it, focused on the task", async () => {
     renderPage();
     fireEvent.click(await screen.findByTestId("global-task-t-omni"));
     await waitFor(() => expect(screen.getByTestId("location").textContent).toBe("/c/c-omni"));
@@ -784,17 +786,19 @@ describe("GlobalTasksPage", () => {
     );
   });
 
-  it("starts a chat with the agent when you have no thread with it yet", async () => {
-    renderPage({ omniThread: null });
+  it("starts your chat about an agent's task on its first open", async () => {
+    renderPage({ taskChat: null });
     fireEvent.click(await screen.findByTestId("global-task-t-omni"));
     await waitFor(() =>
-      expect(screen.getByTestId("location").textContent).toBe("/?project=Omni&agent=p-omni"),
+      expect(screen.getByTestId("location").textContent).toBe(
+        "/?project=Omni&agent=p-omni&task-chat=t-omni",
+      ),
     );
     expect(getFocusedTask("c-omni")).toBeNull();
   });
 
   it("keeps an agent's task on its board when you can't chat with the agent", async () => {
-    renderPage({ omniThread: "forbidden" });
+    renderPage({ taskChat: "forbidden" });
     fireEvent.click(await screen.findByTestId("global-task-t-omni"));
     await waitFor(() =>
       expect(screen.getByTestId("location").textContent).toBe("/projects/p-omni/T-5"),
@@ -808,7 +812,7 @@ describe("GlobalTasksPage", () => {
     await waitFor(() =>
       expect(screen.getByTestId("location").textContent).toBe("/projects/p-launch/T-1"),
     );
-    expect(fetchMock.mock.calls.some(([path]) => String(path).includes("/thread"))).toBe(false);
+    expect(fetchMock.mock.calls.some(([path]) => String(path).endsWith("/chat"))).toBe(false);
   });
 
   it("flags a task held back by its agent's monthly limit", async () => {
@@ -940,6 +944,73 @@ describe("GlobalTasksPage", () => {
     await userEvent.click(within(row).getByRole("button", { name: "Reply" }));
     expect(within(answer).getByLabelText("Reply to Pick the export format")).toBeInTheDocument();
     expect(screen.getByTestId("location").textContent).toBe("/inbox");
+  });
+
+  it("signs off a pull request with its two choices, never asking for a commit", async () => {
+    const signOff = {
+      id: "approved",
+      name: "Technical review",
+      stages: [],
+      applies: true,
+      recorded: false,
+      scope: "commit",
+      eligible: true,
+      action: "approve",
+      unavailable_reason: null,
+    };
+    renderPage({
+      list: {
+        ...listing,
+        data: [
+          task({
+            id: "t-pr",
+            title: "Ship the export",
+            needs_you: true,
+            ask: { reason: "approved", question: "Please review the export PR", responders: [] },
+          }),
+        ],
+      },
+    });
+    const listed = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation(async (path, init) => {
+      if (String(path).endsWith("/tickets/t-pr/sign-offs")) {
+        return respond({
+          snapshot: "a".repeat(64),
+          last_position: 1,
+          pending: [signOff],
+          approvals: [signOff],
+          stored_commits: [],
+        });
+      }
+      return listed(path, init);
+    });
+    const answer = within(await screen.findByTestId("answer-t-pr"));
+    expect(answer.getAllByRole("button").map((button) => button.textContent)).toEqual([
+      "Looks good, sign it off",
+      "I have changes",
+    ]);
+    await userEvent.click(answer.getByRole("button", { name: "Looks good, sign it off" }));
+    await waitFor(() =>
+      expect(
+        fetchMock.mock.calls.some(
+          ([path, init]) => String(path).endsWith("/sign-offs") && init?.method === "POST",
+        ),
+      ).toBe(true),
+    );
+    const posted = fetchMock.mock.calls.find(
+      ([path, init]) => String(path).endsWith("/sign-offs") && init?.method === "POST",
+    );
+    // The server reads the pull request's current head, so no SHA goes with it.
+    expect(JSON.parse(String(posted?.[1]?.body))).toEqual({
+      key: "approved",
+      snapshot: "a".repeat(64),
+    });
+
+    await userEvent.click(answer.getByRole("button", { name: "I have changes" }));
+    expect(answer.getByLabelText("Reply to Ship the export")).toBeInTheDocument();
+    expect(answer.queryByRole("button", { name: "I have changes" })).toBeNull();
+    await userEvent.type(answer.getByLabelText("Reply to Ship the export"), "Rename it");
+    expect(answer.getByRole("button", { name: "Looks good, sign it off" })).toBeDisabled();
   });
 
   it("searches the list by title", async () => {

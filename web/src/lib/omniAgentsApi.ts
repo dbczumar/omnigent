@@ -73,6 +73,67 @@ export interface OmniAgentThread {
 /** Chat label naming the agent a thread belongs to (server: `THREAD_LABEL_KEY`). */
 export const OMNI_AGENT_THREAD_LABEL = "omni_agent_thread";
 
+/** Server-set label on a person's chat about one task: its ticket id (server: `TASK_CHAT_LABEL_KEY`). */
+export const OMNI_AGENT_TASK_CHAT_LABEL = "omni_agent_task_chat";
+
+/** The new-chat page's parameter naming the task the chat it starts is about. */
+export const TASK_CHAT_PARAM = "task-chat";
+
+/**
+ * The agent a chat talks with: the thread's label, or for a chat about one task, its project
+ * (an agent's id is its project's). Null for any other chat.
+ */
+export function agentOfChat(
+  labels: Record<string, string> | null | undefined,
+  projectId: string | null | undefined,
+): string | null {
+  const thread = labels?.[OMNI_AGENT_THREAD_LABEL];
+  if (thread) return thread;
+  return labels?.[OMNI_AGENT_TASK_CHAT_LABEL] && projectId ? projectId : null;
+}
+
+export interface OmniAgentTaskChat {
+  agent_id: string;
+  ticket_id: string;
+  conversation_id: string | null;
+  claimed?: boolean;
+}
+
+/** The caller's chat about the task *ticketId* on the agent's board, or null before its first open. */
+export async function getOmniAgentTaskChat(
+  agentId: string,
+  ticketId: string,
+): Promise<OmniAgentTaskChat> {
+  return json(
+    await authenticatedFetch(
+      `${BASE}/${encodeURIComponent(agentId)}/tasks/${encodeURIComponent(ticketId)}/chat`,
+    ),
+  );
+}
+
+/**
+ * Make the new chat *conversationId* the caller's chat about *ticketId*. When one already
+ * exists it wins and *conversationId* is archived; the reply names the chat to open.
+ */
+export async function claimOmniAgentTaskChat(
+  agentId: string,
+  ticketId: string,
+  conversationId: string,
+): Promise<OmniAgentTaskChat> {
+  return json(
+    await authenticatedFetch(
+      `${BASE}/${encodeURIComponent(agentId)}/tasks/${encodeURIComponent(ticketId)}/chat`,
+      {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ conversation_id: conversationId }),
+        retryRateLimited: true,
+        replaces: `omni-agent:${agentId}:task-chat:${ticketId}`,
+      },
+    ),
+  );
+}
+
 export const OMNI_AGENTS_QUERY_KEY = ["omni-agents"] as const;
 
 /** Label on a ticket that is a task someone gave an agent (server: `TASK_LABEL_KEY`). */
@@ -111,10 +172,15 @@ export async function createOmniAgent(input: {
   );
 }
 
-export async function getOmniAgentThread(agentId: string): Promise<OmniAgentThread> {
+/** With *peek*, only reads the thread: opening it also turns the agent on and arms its check-in. */
+export async function getOmniAgentThread(
+  agentId: string,
+  { peek = false }: { peek?: boolean } = {},
+): Promise<OmniAgentThread> {
   // The time zone is kept on the thread, so the agent reads today's date as the person does.
+  const query = peek ? "?peek=true" : "";
   return json(
-    await authenticatedFetch(`${BASE}/${encodeURIComponent(agentId)}/thread`, {
+    await authenticatedFetch(`${BASE}/${encodeURIComponent(agentId)}/thread${query}`, {
       headers: timezoneRequestHeaders(),
     }),
   );

@@ -3978,7 +3978,7 @@ def register_events_routes(
             async def _turn_input(response_id: str) -> None:
                 # Claude's running state comes from its status file, which names no turn,
                 # so its prompt's mirror is the turn start host recovery can resume.
-                if conv is None or not conv.runner_id:
+                if recoverer is None or conv is None or not conv.runner_id:
                     return
                 # A mirror that lands after its turn ended must not reopen it.
                 if _session_status_cache.get(session_id, conv.live_status) != "running":

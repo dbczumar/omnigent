@@ -43,6 +43,11 @@ export interface GlobalTask {
   updated_at: number;
   ask: TicketAsk | null;
   needs_you: boolean;
+  /**
+   * Whether the viewer answers the task's own ask or prompt; `needs_you` also counts its
+   * sub-tasks' questions. Omitted by older servers.
+   */
+  ask_needs_you?: boolean;
   /** The ticket's `needs-human` label value, while its ask is open. */
   needs_human: string | null;
   mine: boolean;
@@ -59,8 +64,16 @@ export interface GlobalTask {
   task_project?: { id: string; name: string } | null;
   /** Its milestones' count and the state they give it; null for a task without any. */
   progress?: TaskProgress | null;
+  /**
+   * Its sub-tasks as rows, in the task's order: only those the viewer can read, so
+   * `progress` may count more. Older servers omit it.
+   */
+  sub_tasks?: GlobalTask[];
   /** The milestone whose question is waiting on the viewer, when one is. */
   waiting_on?: WaitingMilestone | null;
+  /** Every milestone whose question is waiting on the viewer, in the task's order; older
+   * servers send only `waiting_on`. */
+  waiting_on_all?: WaitingMilestone[];
   /** A permission prompt a session working it is stopped on; older servers omit it. */
   approval?: TaskApproval | null;
 }
@@ -204,17 +217,33 @@ export interface TaskMilestones {
   data: Milestone[];
 }
 
-/** The task a milestone's question is on, so answering it in place writes to the milestone. */
-export function waitingMilestoneTask(task: GlobalTask): GlobalTask {
-  const milestone = task.waiting_on;
-  if (!milestone) return task;
-  return {
-    ...task,
-    project_id: milestone.project_id,
-    id: milestone.ticket_id,
-    ask: milestone.ask,
-    needs_human: milestone.needs_human,
-  };
+/**
+ * Each open question on a task, as the ticket that asks it: the task's own first, then
+ * its milestones' in the task's order. Keyed by that ticket, each keeps its place while
+ * the others come and go.
+ */
+export function taskAsks(task: GlobalTask): GlobalTask[] {
+  const milestones = task.waiting_on_all ?? (task.waiting_on ? [task.waiting_on] : []);
+  // The server sends the task's own ask whoever answers it; older servers don't say whose.
+  const own =
+    milestones.length === 0 || (task.ask_needs_you ?? (task.ask != null || task.approval != null));
+  return [
+    ...(own ? [task] : []),
+    // Answering writes to the milestone. The task's own prompt stays on the task's entry.
+    ...milestones.map((milestone) => ({
+      ...task,
+      project_id: milestone.project_id,
+      id: milestone.ticket_id,
+      ask: milestone.ask,
+      needs_human: milestone.needs_human,
+      approval: null,
+    })),
+  ];
+}
+
+/** The key of the ticket a question is asked on. */
+export function askKey(asked: Pick<GlobalTask, "project_id" | "id">): string {
+  return `${asked.project_id}:${asked.id}`;
 }
 
 /** What a task waiting for its agent's monthly limit to free up shows. */
@@ -352,9 +381,9 @@ export async function approveTask(task: GlobalTask): Promise<unknown> {
   if (!reason || reason === "question") throw new Error("Nothing here to approve.");
   const signOffs = await getTicketSignOffs(task.project_id, task.id);
   const pending = signOffs.pending.find(
-    (item) =>
-      item.id === reason && item.eligible && item.action === "approve" && item.scope === "ticket",
+    (item) => item.id === reason && item.eligible && item.action === "approve",
   );
+  // A commit sign-off sends no SHA: the server records the pull request's current head.
   if (!pending) throw new Error("Open the task to give this sign-off.");
   return approveTicketSignOff(task.project_id, task.id, {
     id: pending.id,

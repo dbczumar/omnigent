@@ -3,7 +3,6 @@ import { useEffect, useState, type ReactNode } from "react";
 import { useQuery, useQueryClient, type UseMutationResult } from "@tanstack/react-query";
 import { TicketAttentionCard } from "./FactoryTicketDecisionPanel";
 import { readFactorySettings } from "./useFactoryProject";
-import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import {
   describeApprovers,
@@ -65,7 +64,6 @@ export function FactoryTicketSignOffs({
     refetchOnWindowFocus: false,
   });
   const [signedSnapshot, setSignedSnapshot] = useState<string | null>(null);
-  const [commitInput, setCommitInput] = useState<{ snapshot: string; id: string; sha: string }>();
   const data = query.data;
   const ahead = data !== undefined && data.last_position > ticket.last_position;
   useEffect(() => {
@@ -114,10 +112,6 @@ export function FactoryTicketSignOffs({
         data.approvals.map((row) => {
           const commit = data.stored_commits.find((stored) => stored.id === row.id);
           const needsCommit = row.scope === "commit" && row.action === "approve";
-          const sha =
-            commitInput?.snapshot === data.snapshot && commitInput.id === row.id
-              ? commitInput.sha
-              : "";
           return (
             <div key={row.id} className="flex flex-wrap items-center justify-between gap-2">
               <div className="min-w-0 break-words">
@@ -134,18 +128,9 @@ export function FactoryTicketSignOffs({
                   <p>Approved by {row.approved_by ?? "Project owner"}</p>
                 )}
                 {needsCommit && (
-                  <Input
-                    aria-label={row.name + " commit SHA"}
-                    placeholder="Full commit SHA"
-                    value={sha}
-                    onChange={(event) =>
-                      setCommitInput({
-                        snapshot: data.snapshot,
-                        id: row.id,
-                        sha: event.target.value.trim(),
-                      })
-                    }
-                  />
+                  <p className="text-xs text-muted-foreground">
+                    Signs off the pull request's current head.
+                  </p>
                 )}
                 <p className="text-xs text-muted-foreground">
                   {!row.applies
@@ -173,15 +158,12 @@ export function FactoryTicketSignOffs({
                 <Button
                   size="sm"
                   variant="outline"
-                  disabled={
-                    !ready || approve.isPending || (needsCommit && !/^[a-f0-9]{40}$/.test(sha))
-                  }
+                  disabled={!ready || approve.isPending}
                   aria-label={`${row.action === "withdraw" ? "Withdraw" : "Approve"} ${row.name}`}
                   onClick={() =>
                     approve.mutate(
                       {
                         id: row.id,
-                        ...(needsCommit ? { sha } : {}),
                         snapshot: data.snapshot,
                         ...(row.action === "withdraw" ? { withdraw: true } : {}),
                       },
