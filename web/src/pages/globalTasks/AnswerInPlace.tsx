@@ -259,17 +259,27 @@ export function AnswerInPlace({
   task,
   inline = false,
   onOpenTask,
+  onReplyingChange,
 }: {
   task: GlobalTask;
   inline?: boolean;
   /** Opens the task, where a question with many or long answers is answered. */
   onOpenTask?: () => void;
+  /** Told when a typed reply opens and closes, so the question above it can hold still. */
+  onReplyingChange?: (replying: boolean) => void;
 }) {
   if (task.ask == null && task.approval?.through_agent)
     return <AnswerThroughAgent task={task} approval={task.approval} inline={inline} />;
   if (task.ask == null && task.approval)
     return <AnswerApproval taskId={task.id} approval={task.approval} inline={inline} />;
-  return <AnswerOnTicket task={task} inline={inline} onOpenTask={onOpenTask} />;
+  return (
+    <AnswerOnTicket
+      task={task}
+      inline={inline}
+      onOpenTask={onOpenTask}
+      onReplyingChange={onReplyingChange}
+    />
+  );
 }
 
 /** At most this many offered answers show as buttons, and only when each is short. */
@@ -280,13 +290,18 @@ function AnswerOnTicket({
   task,
   inline,
   onOpenTask,
+  onReplyingChange,
 }: {
   task: GlobalTask;
   inline: boolean;
   onOpenTask?: () => void;
+  onReplyingChange?: (replying: boolean) => void;
 }) {
   const queryClient = useQueryClient();
   const [replying, setReplying] = useState(false);
+  useEffect(() => {
+    onReplyingChange?.(replying);
+  }, [replying, onReplyingChange]);
   const [text, setText] = useState("");
   const answer = useMutation({
     mutationFn: (action: () => Promise<unknown>) => action(),

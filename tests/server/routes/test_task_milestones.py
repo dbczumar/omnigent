@@ -533,3 +533,49 @@ async def test_a_cancelled_task_moved_on_to_done_keeps_its_sub_tasks_closed(
     await _patch(client, board, task, {"stage_id": "done"})
 
     assert (await _ticket_view(client, board, step))["stage_id"] == "canceled"
+
+
+async def test_a_task_lists_every_waiting_milestone_in_its_own_order(
+    server: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    """Guards that two open sub-task questions both reach the task row, in the task's
+    order, so the list can show each in a stable place."""
+    client, _provider, _app = await server("factory")
+    board = await _project(client, db_uri)
+    _agent_board(db_uri, board)
+    _share(db_uri, board, LEVEL_EDIT)
+    task = await _ticket(client, board, "Tidy the chat")
+    first = await _ticket(client, board, "Pick the code colours")
+    second = await _ticket(client, board, "Sign off the project")
+    for child in (first, second):
+        placed = await client.put(
+            f"/v1/projects/{board}/tickets/{task}/children",
+            headers=AS_ALICE,
+            json={"child_ticket_id": child, "child_project_id": board},
+        )
+        assert placed.status_code == 200, placed.text
+    # The later sub-task asks first; the order still follows the task's.
+    await _patch(
+        client,
+        board,
+        second,
+        {"add_labels": [{"key": "needs-human", "value": "Approve the project?"}]},
+        headers=AS_BOB,
+    )
+    await _patch(
+        client,
+        board,
+        first,
+        {"add_labels": [{"key": "needs-human", "value": "Which code colours?"}]},
+        headers=AS_BOB,
+    )
+    for _ in range(3):
+        row = await _row(client, board, task)
+        assert row["needs_you"] is True
+        assert [entry["ticket_id"] for entry in row["waiting_on_all"]] == [first, second]
+        assert [entry["ask"]["question"] for entry in row["waiting_on_all"]] == [
+            "Which code colours?",
+            "Approve the project?",
+        ]
+        assert row["waiting_on"] == row["waiting_on_all"][0]
