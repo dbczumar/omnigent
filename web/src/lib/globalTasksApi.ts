@@ -59,6 +59,11 @@ export interface GlobalTask {
   task_project?: { id: string; name: string } | null;
   /** Its milestones' count and the state they give it; null for a task without any. */
   progress?: TaskProgress | null;
+  /**
+   * Its sub-tasks as rows, in the task's order: only those the viewer can read, so
+   * `progress` may count more. Older servers omit it.
+   */
+  sub_tasks?: GlobalTask[];
   /** The milestone whose question is waiting on the viewer, when one is. */
   waiting_on?: WaitingMilestone | null;
   /** A permission prompt a session working it is stopped on; older servers omit it. */
