@@ -152,7 +152,6 @@ import {
   WalletIcon,
   WorkflowIcon,
   XIcon,
-  type LucideIcon,
 } from "lucide-react";
 import {
   DndContext,
@@ -221,6 +220,13 @@ import {
   ContextMenuTrigger,
 } from "@/components/ui/context-menu";
 import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card";
+import {
+  SESSION_CARD_LINE_CLASS,
+  SESSION_CARD_SURFACE_CLASS,
+  SESSION_CARD_TITLE_CLASS,
+  SessionCardDetail,
+  SessionCardDetailsBlock,
+} from "@/components/sessionCard/SessionCard";
 import {
   DropdownMenu,
   DropdownMenuCheckboxItem,
@@ -7214,40 +7220,12 @@ function SessionSharedHint({ sharing }: { sharing: SessionSharing }) {
   );
 }
 
-// A row's second line: the "Show" project, environment, repo and branch, each omitted when empty.
-// A label-left, value-right line in the session tooltip's details block. A
-// `suffix` stays visible when a long value truncates.
-function SessionTooltipDetail({
-  label,
-  icon: Icon,
-  testId,
-  suffix,
-  children,
-}: {
-  label: string;
-  icon: LucideIcon;
-  testId: string;
-  suffix?: ReactNode;
-  children: ReactNode;
-}) {
-  return (
-    <div data-testid={testId} className="flex items-center justify-between gap-3 text-sm">
-      <span className="shrink-0 text-muted-foreground">{label}</span>
-      <span className="flex min-w-0 items-center gap-1.5">
-        <Icon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
-        <span className="truncate">{children}</span>
-        {suffix && <span className="shrink-0 text-muted-foreground">{suffix}</span>}
-      </span>
-    </div>
-  );
-}
-
 // The session that started this one. The card mounts on open, so each opening
 // rechecks access; a creator the viewer can't read is never named.
 function SessionCreatorDetail({ sessionId }: { sessionId: string }) {
   const { settled, creator } = useSessionCreator(sessionId);
   return (
-    <SessionTooltipDetail
+    <SessionCardDetail
       label="Created by"
       icon={BotIcon}
       testId="session-tooltip-creator"
@@ -7258,13 +7236,8 @@ function SessionCreatorDetail({ sessionId }: { sessionId: string }) {
       ) : (
         <span className="text-muted-foreground">{settled ? "Another session" : "…"}</span>
       )}
-    </SessionTooltipDetail>
+    </SessionCardDetail>
   );
-}
-
-// The divider-topped group holding a session card's label/value rows.
-function SessionTooltipDetailsBlock({ children }: { children: ReactNode }) {
-  return <div className="mt-2.5 flex flex-col gap-1 border-t border-border pt-2.5">{children}</div>;
 }
 
 // An absolute http(s) URL, as the link will open it. Without `//` the browser would resolve a
@@ -7409,25 +7382,25 @@ function SessionTooltipDetails({
     return null;
   }
   return (
-    <SessionTooltipDetailsBlock>
+    <SessionCardDetailsBlock>
       {shownFamilyDetail}
       {creatorId !== null && <SessionCreatorDetail sessionId={creatorId} />}
       {createdBy !== null && (
-        <SessionTooltipDetail
+        <SessionCardDetail
           label={creatorId === null ? "Created by" : "Owner"}
           icon={UserRoundIcon}
           testId="session-tooltip-owner"
         >
           {createdBy}
-        </SessionTooltipDetail>
+        </SessionCardDetail>
       )}
       {repo !== null && (
-        <SessionTooltipDetail label="Repo" icon={FolderGit2Icon} testId="session-tooltip-repo">
+        <SessionCardDetail label="Repo" icon={FolderGit2Icon} testId="session-tooltip-repo">
           <SessionTooltipLink href={repoUrl}>{repo}</SessionTooltipLink>
-        </SessionTooltipDetail>
+        </SessionCardDetail>
       )}
       {prNumber !== null && (
-        <SessionTooltipDetail
+        <SessionCardDetail
           label="PR"
           icon={prStatus?.Icon ?? GitPullRequestIcon}
           testId="session-tooltip-pr"
@@ -7441,10 +7414,10 @@ function SessionTooltipDetails({
           )}
           {prStatus ? ` · ${prStatus.label}` : ""}
           {asOf ? ` (as of ${asOf})` : ""}
-        </SessionTooltipDetail>
+        </SessionCardDetail>
       )}
       {branch !== null && (
-        <SessionTooltipDetail
+        <SessionCardDetail
           label="Branch"
           icon={GitBranchIcon}
           testId="session-tooltip-branch"
@@ -7459,9 +7432,9 @@ function SessionTooltipDetails({
           }
         >
           <SessionTooltipLink href={branchUrl}>{branch}</SessionTooltipLink>
-        </SessionTooltipDetail>
+        </SessionCardDetail>
       )}
-    </SessionTooltipDetailsBlock>
+    </SessionCardDetailsBlock>
   );
 }
 
@@ -7475,24 +7448,20 @@ function SessionFamilyDetail({
 }) {
   if (nestedCount) {
     return (
-      <SessionTooltipDetail
+      <SessionCardDetail
         label="Nested sessions"
         icon={ListChevronsUpDownIcon}
         testId="session-tooltip-family"
       >
         {nestedCount}
-      </SessionTooltipDetail>
+      </SessionCardDetail>
     );
   }
   if (parentTitle === undefined) return null;
   return (
-    <SessionTooltipDetail
-      label="Nested in"
-      icon={CornerDownRightIcon}
-      testId="session-tooltip-family"
-    >
+    <SessionCardDetail label="Nested in" icon={CornerDownRightIcon} testId="session-tooltip-family">
       {parentTitle}
-    </SessionTooltipDetail>
+    </SessionCardDetail>
   );
 }
 
@@ -7590,7 +7559,7 @@ function LegacySessionTooltipContent({
           <span className="truncate">{conversation.git_branch}</span>
         </p>
       )}
-      {familyDetail && <SessionTooltipDetailsBlock>{familyDetail}</SessionTooltipDetailsBlock>}
+      {familyDetail && <SessionCardDetailsBlock>{familyDetail}</SessionCardDetailsBlock>}
       {shared !== null && <SessionSharedHint sharing={shared} />}
       {hasError && <SessionErrorHint />}
     </SessionDetailsSurface>
@@ -7638,12 +7607,10 @@ function SessionTooltipContent({
       testId="session-tooltip-content"
       // Mirror PinnedProjectFlyoutContent's compact HoverCard look: title and a
       // muted "updated · harness · environment" line, then label/value rows.
-      className="menu-surface flex w-72 max-w-[calc(100vw-2rem)] flex-col items-stretch rounded-lg p-2.5 text-sm text-popover-foreground whitespace-normal shadow-menu ring-0"
+      className={SESSION_CARD_SURFACE_CLASS}
     >
-      <p className="sidebar-compact-text line-clamp-3 font-medium">
-        {conversation.title ?? conversation.id}
-      </p>
-      <p className="mt-1 flex items-center gap-1.5 text-sm text-muted-foreground">
+      <p className={SESSION_CARD_TITLE_CLASS}>{conversation.title ?? conversation.id}</p>
+      <p className={SESSION_CARD_LINE_CLASS}>
         <span className="shrink-0">{relativeTime(conversation.updated_at * 1000)}</span>
         <span aria-hidden>·</span>
         <SessionHarnessIcon conversation={conversation} testId="session-tooltip-harness" />
@@ -9191,7 +9158,7 @@ function PinnedProjectFlyoutContent({
           <span className="truncate">{gitBranch}</span>
         </p>
       )}
-      {familyDetail && <SessionTooltipDetailsBlock>{familyDetail}</SessionTooltipDetailsBlock>}
+      {familyDetail && <SessionCardDetailsBlock>{familyDetail}</SessionCardDetailsBlock>}
       {shared !== null && <SessionSharedHint sharing={shared} />}
       {hasError && <SessionErrorHint />}
     </SessionDetailsSurface>

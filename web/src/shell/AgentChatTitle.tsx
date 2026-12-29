@@ -1,5 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { AgentAvatar } from "@/components/omniAgents/AgentAvatar";
+import { AgentHoverCard } from "@/components/omniAgents/AgentHoverCard";
 import { cn } from "@/lib/utils";
 import { listOmniAgents, OMNI_AGENTS_QUERY_KEY, type OmniAgent } from "@/lib/omniAgentsApi";
 
@@ -34,23 +35,28 @@ export function AgentChatTitle({
   compact?: boolean;
 }) {
   const description = agent.description.trim();
+  // On the text only: over the icon the browser's tooltip would sit on top of the agent's card.
+  const fullTitle = [agent.name, description, agentScopeLabel(agent)].filter(Boolean).join(" · ");
   return (
-    <span
-      data-testid="agent-chat-title"
-      className="flex min-w-0 items-center gap-1.5 text-ui"
-      title={[agent.name, description, agentScopeLabel(agent)].filter(Boolean).join(" · ")}
-    >
+    <span data-testid="agent-chat-title" className="flex min-w-0 items-center gap-1.5 text-ui">
       {/* Wide windows show the agent in the orb on the header's edge instead. */}
-      <span data-testid="agent-chat-title-icon" className={cn("shrink-0", !compact && "md:hidden")}>
-        <AgentAvatar icon={agent.icon} builtin={agent.builtin} size={16} className="size-4" />
-      </span>
+      {/* The orb is hidden on a phone, so its card opens from the icon there. */}
+      <AgentHoverCard agent={agent} testId="agent-title-card" side="bottom" tapToOpen>
+        <span
+          data-testid="agent-chat-title-icon"
+          className={cn("shrink-0", !compact && "md:hidden")}
+        >
+          <AgentAvatar icon={agent.icon} builtin={agent.builtin} size={16} className="size-4" />
+        </span>
+      </AgentHoverCard>
       <span
         className={cn("font-semibold text-foreground", compact ? "min-w-0 truncate" : "shrink-0")}
+        title={fullTitle}
       >
         {agent.name}
       </span>
       {!compact && (
-        <span className="min-w-0 truncate text-muted-foreground">
+        <span className="min-w-0 truncate text-muted-foreground" title={fullTitle}>
           {description && <>· {description} </>}· {agentScopeLabel(agent)}
         </span>
       )}

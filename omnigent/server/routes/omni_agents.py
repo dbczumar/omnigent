@@ -675,18 +675,23 @@ def create_omni_agents_router(
             _logger.exception("Could not schedule Omni's daily check-in %s", task.id)
 
     @router.get("/omni-agents/{agent_id}/thread")
-    async def get_thread(request: Request, agent_id: str) -> dict[str, Any]:
-        """The caller's thread with the agent, or ``null`` when they have none yet."""
+    async def get_thread(request: Request, agent_id: str, peek: bool = False) -> dict[str, Any]:
+        """The caller's thread with the agent, or ``null`` when they have none yet.
+
+        Opening the thread turns the agent on and arms its check-in; *peek* only reads it,
+        for a hover card that must not change the agent.
+        """
         user_id = require_user(request, auth_provider)
 
         made: list[ScheduledTask | None] = []
 
         def read() -> dict[str, Any]:
             agent = require_agent(request, user_id, agent_id)
-            activate(request, user_id, agent)
-            service.mark_opened(user_id, agent)
+            if not peek:
+                activate(request, user_id, agent)
+                service.mark_opened(user_id, agent)
             current = threads.current(user_id, agent)
-            if current is not None:
+            if current is not None and not peek:
                 made.append(check_in(request, user_id, agent, current))
             return {
                 "object": "omni_agent.thread",
