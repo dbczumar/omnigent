@@ -131,6 +131,41 @@ describe("ComposerConfigSections", () => {
     expect(within(row).getByText("Opus 4.8 (1M context)")).toHaveClass("truncate");
   });
 
+  it("marks the active model with its effort alone, so its name keeps the room", () => {
+    renderSections({
+      models: {
+        testId: "models",
+        header: "Model",
+        choices: [
+          {
+            key: "opus-5-5",
+            label: "Claude Opus 5.5",
+            checked: true,
+            hint: "Medium",
+            onSelect: vi.fn(),
+            testId: "models-opus-5-5",
+            submenu: <div />,
+          },
+          {
+            key: "opus-5-6",
+            label: "Claude Opus 5.6",
+            checked: true,
+            onSelect: vi.fn(),
+            testId: "models-opus-5-6",
+            submenu: <div />,
+          },
+        ],
+      },
+    });
+    const withEffort = screen.getByTestId("models-opus-5-5");
+    expect(within(withEffort).getByText("Medium")).toBeVisible();
+    expect(withEffort.querySelector(".lucide-check")).toBeNull();
+    // An active row with no effort to show still needs its check.
+    const withoutEffort = screen.getByTestId("models-opus-5-6");
+    expect(withoutEffort.querySelector(".lucide-check")).not.toBeNull();
+    expect(withoutEffort.querySelector(".lucide-check")).not.toHaveClass("invisible");
+  });
+
   it("dispatches a choice's onSelect through the checkbox change handler", () => {
     const onSelect = vi.fn();
     renderSections({
