@@ -8,6 +8,7 @@ import {
   createOmniAgent,
   listOmniAgents,
   claimOmniAgentTaskChat,
+  getOmniAgentTaskChat,
   NEW_AGENT_PARAM,
   OMNI_AGENT_THREAD_LABEL,
   OMNI_AGENTS_QUERY_KEY,
@@ -2798,7 +2799,29 @@ function NewChatLandingContent({
     : ownedProject;
   // A task's first open lands here to start the viewer's chat about it (`?task-chat=`).
   const taskChatTicketId = projectParam !== "" ? searchParams.get(TASK_CHAT_PARAM) || null : null;
-  const taskChatAgentId = taskChatTicketId ? (resolvedProject?.omni_agent_id ?? null) : null;
+  // Only for the agent the link names: a same-named project of the viewer's isn't it.
+  const linkedAgentId = searchParams.get("agent") || null;
+  const taskChatAgentId =
+    taskChatTicketId &&
+    resolvedProject?.omni_agent_id &&
+    (linkedAgentId === null || linkedAgentId === resolvedProject.omni_agent_id)
+      ? resolvedProject.omni_agent_id
+      : null;
+  // Back to this landing (history, another tab, a reload) after the chat was started opens
+  // that chat, so a message isn't sent into a chat the claim would then archive.
+  const { data: existingTaskChat } = useQuery({
+    queryKey: ["task-chat-landing-existing", taskChatAgentId, taskChatTicketId],
+    queryFn: () => getOmniAgentTaskChat(taskChatAgentId!, taskChatTicketId!),
+    enabled: taskChatAgentId !== null,
+    staleTime: 0,
+    refetchOnMount: "always",
+    retry: false,
+  });
+  const existingTaskChatId = existingTaskChat?.conversation_id ?? null;
+  useEffect(() => {
+    if (existingTaskChatId)
+      navigate(`/c/${encodeURIComponent(existingTaskChatId)}`, { replace: true });
+  }, [existingTaskChatId, navigate]);
   const { data: taskChatTicket } = useQuery({
     queryKey: ["task-chat-landing", resolvedProject?.id, taskChatTicketId],
     queryFn: () => getTicket(resolvedProject!.id, taskChatTicketId!),
@@ -8273,6 +8296,9 @@ function NewChatLandingContent({
         // Another tab may have started the task's chat first; that one is kept and opened.
         void claimOmniAgentTaskChat(taskChatAgentId!, taskChatTicketId, chatId)
           .then(({ conversation_id: winner }) => {
+            // The server labels the chat as it claims it, after the chat's first reads.
+            void queryClient.invalidateQueries({ queryKey: ["session", chatId] });
+            void queryClient.invalidateQueries({ queryKey: ["conversations"] });
             if (!winner || winner === chatId) return;
             if (task) {
               focusTask(winner, task);
