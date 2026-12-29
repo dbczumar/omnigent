@@ -303,25 +303,51 @@ def _done_stage(project: Project) -> str | None:
     )
 
 
+def _title(budget: Budget) -> str:
+    if budget.at_limit:
+        return "This agent has reached its monthly spend limit"
+    return "This agent is near its monthly spend limit"
+
+
 def _question(budget: Budget) -> str:
     # Everyone the board is shared with reads its tickets, and spend is only for the owner
     # and Managers, so the amounts stay on the Settings page.
     assert budget.limit_micros is not None
+    if budget.at_limit:
+        return (
+            "This agent has reached its monthly spend limit, so its new work is paused. "
+            "Raise the limit, or let new work wait until next month?"
+        )
     return (
         "This agent is near its monthly spend limit; its Settings page shows how much is "
         "left. Raise the limit, or let new work wait until next month?"
     )
 
 
-_DESCRIPTION = (
-    "This agent is close to its monthly spend limit. At the limit its new work waits: "
-    "no new sessions start, and running ones stop after their current turn. Chat keeps "
-    "answering.\n\n"
-    "To keep work going, raise the limit on the agent's Settings page, or ask the agent "
-    "in chat to raise it. Or let new work wait until next month.\n\n"
+_DESCRIPTION_TAIL = (
     "This task is for the agent's owner and Managers. Agents leave it alone: don't assign, "
     "work or close it."
 )
+
+
+def _description(budget: Budget) -> str:
+    if budget.at_limit:
+        return (
+            "This agent has reached its monthly spend limit, so its new work is paused: no new "
+            "sessions start, and running ones stop after their current turn. Chat keeps "
+            "answering.\n\n"
+            "To resume the paused work, raise the limit on the agent's Settings page, or ask "
+            "the agent in chat to raise it. Or let new work wait until next month.\n\n"
+            + _DESCRIPTION_TAIL
+        )
+    return (
+        "This agent is close to its monthly spend limit. At the limit its new work waits: "
+        "no new sessions start, and running ones stop after their current turn. Chat keeps "
+        "answering.\n\n"
+        "To keep work going, raise the limit on the agent's Settings page, or ask the agent "
+        "in chat to raise it. Or let new work wait until next month.\n\n" + _DESCRIPTION_TAIL
+    )
+
 
 _item_lock = threading.Lock()
 _items_known: set[tuple[int, str, str]] = set()
@@ -355,8 +381,8 @@ def ensure_item(factory: FactoryRuntime, project: Project, budget: Budget) -> Ti
         stages = project_stages(factory_settings(project.config))
         ticket, events = factory.tickets.create_ticket_recording(
             project.id,
-            title="This agent is near its monthly spend limit",
-            description=_DESCRIPTION,
+            title=_title(budget),
+            description=_description(budget),
             actor=EventActor(agent_id=BUDGET_AGENT_ID),
             stage_id=stages.initial.id,
             labels=[
