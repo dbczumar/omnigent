@@ -4853,10 +4853,17 @@ def register_core_routes(
                 and not conv.archived
             ]
 
+        def _owns_project() -> bool:
+            return (
+                project_store is not None
+                and project_store.get(project_id, user_id=user_id) is not None
+            )
+
         waiting = await asyncio.to_thread(_waiting_ids)
         items = await _fetch_watched_items(waiting, user_id, request)
-        if permission_store is not None:
-            # Only a Manager decides what an agent's workers may do; a reader couldn't answer.
+        # Only a Manager decides what an agent's workers may do; a reader couldn't answer.
+        # The owner always manages, even where sharing caps what the project confers.
+        if permission_store is not None and not await asyncio.to_thread(_owns_project):
             items = [
                 item for item in items if level_satisfies(item["permission_level"], LEVEL_MANAGE)
             ]

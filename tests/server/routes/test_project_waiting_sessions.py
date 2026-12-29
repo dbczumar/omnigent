@@ -141,6 +141,15 @@ def test_a_shared_session_someone_else_owns_is_listed_only_for_its_managers(
     assert _waiting(client, MALLORY) == []
 
 
+def test_the_projects_owner_sees_a_waiting_session_they_hold_no_grant_on(db_uri: str) -> None:
+    seed = _Seed(db_uri)
+    bobs = seed.session(owner=BOB, waiting=True)
+    seed.perms.grant(ALICE, bobs, LEVEL_READ)
+    client = _client(db_uri)
+
+    assert [row["id"] for row in _waiting(client, ALICE)] == [bobs]
+
+
 def test_only_this_projects_top_level_unarchived_waiting_sessions_are_listed(
     db_uri: str,
 ) -> None:
