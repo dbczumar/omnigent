@@ -48,6 +48,11 @@ CLOSING = [
     "the level obvious, such as an outage\n",
     "  <what needs doing and where it stands>\n",
     "The server files the task on your board for you; don't file it yourself.\n",
+    "If what you handled belongs to something that can come up again (an incident, a "
+    "thread, an issue or a pull request), name it on a line before the OUTCOME or TASK "
+    "line:\n",
+    "  THREAD: <its id or link>\n",
+    "A repeat of it is then added to the open task instead of making a new one.\n",
     "</omni-agent-automation>",
 ]
 
@@ -88,3 +93,18 @@ def test_each_brief_variant_has_the_fixed_lines_the_web_matches() -> None:
     web_source = re.sub(r'"\s*\+\s*"', "", WEB_SYSTEM_MESSAGE.read_text())
     for line in INTRO + TRIGGER_SCOPE + MATCH_SCOPE + CLOSING:
         assert line.replace("\n", "\\n") in web_source, line
+
+
+def test_each_brief_is_exactly_the_lines_the_web_matches() -> None:
+    """The web hides the brief only when it matches whole, so a new line must reach both."""
+    trigger = _task(prompt=TRIGGER_PROMPT, session_mode="continue", session_id="s")
+    match = "INC-7 checkout is down"
+
+    def expected(name: str, scope: str) -> str:
+        return f"{INTRO[0]}{INTRO[1]}{name!r}{INTRO[2]}{scope}{''.join(CLOSING)}"
+
+    assert agent_run_brief(_task()) == expected("Triage incidents", "")
+    assert agent_run_brief(trigger) == expected("Triage incidents", "".join(TRIGGER_SCOPE))
+    assert agent_run_brief(trigger, match=match) == expected(
+        "Triage incidents", MATCH_SCOPE[0] + match + MATCH_SCOPE[1]
+    )

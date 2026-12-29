@@ -1384,7 +1384,8 @@ def test_a_create_that_watches_a_service_asks_with_what_it_watches() -> None:
     )
     assert "trigger_template=" not in reason
     assert "Each run continues one session, started by the first run" in reason
-    assert "Link back: posts each session's link on its item in PagerDuty, as you" in reason
+    # Left out, an agent's watch posts nothing on incidents as the person.
+    assert "Link back: posts nothing in PagerDuty" in reason
 
 
 def test_a_watch_that_posts_nothing_back_says_so() -> None:
@@ -1396,6 +1397,31 @@ def test_a_watch_that_posts_nothing_back_says_so() -> None:
         }
     )
     assert "Link back: posts nothing in PagerDuty" in str(result["reason"])
+
+
+@pytest.mark.parametrize(
+    ("link_back", "line"),
+    [
+        (True, "Link back: saves each session's link as a draft reply, never sent"),
+        (False, "Link back: saves nothing in Gmail"),
+    ],
+)
+def test_a_gmail_watch_says_its_link_back_is_an_unsent_draft(link_back: bool, line: str) -> None:
+    template = {
+        "source": "gmail",
+        "event": "received",
+        "scope": "INBOX",
+        "scope_operator": "in",
+        "conditions": [],
+        "instructions": "Draft a reply.",
+        "link_back": link_back,
+    }
+    result = _ask_to_create(
+        {"name": "Mail", "permission_mode": None, "trigger_template": template}
+    )
+    assert result["result"] == "ASK", result
+    assert line in str(result["reason"])
+    assert "posts" not in str(result["reason"]).split("Link back:")[1].splitlines()[0]
 
 
 @pytest.mark.parametrize(
@@ -2303,3 +2329,110 @@ def test_automation_update_card_reads_the_stored_session_mode() -> None:
         {"session_mode": "new"},
     )
     assert not any(line.startswith("Each run continues") for line in lines)
+
+
+def _person_review_event(tool: str, arguments: dict, caller: str = "conv_chat") -> PolicyEvent:
+    return {
+        "type": "tool_call",
+        "target": tool,
+        "data": {"name": tool, "arguments": arguments},
+        "context": {"conversation_id": caller},
+    }
+
+
+_DAILY_DIGEST = {
+    "name": "Daily digest",
+    "prompt": "Summarize yesterday's open tasks.",
+    "permission_mode": None,
+    "rrule": "FREQ=DAILY;BYHOUR=9",
+}
+
+
+@pytest.mark.parametrize(
+    ("tool", "arguments"),
+    [
+        ("sys_scheduled_task_create", _DAILY_DIGEST),
+        ("sys_scheduled_task_create", {**_DAILY_DIGEST, "permission_mode": "default"}),
+        (
+            "sys_scheduled_task_create",
+            {**_DAILY_DIGEST, "session_mode": "continue", "session_id": "conv_chat"},
+        ),
+        (
+            "sys_scheduled_task_update",
+            {"scheduled_task_id": "st_1", "rrule": "FREQ=WEEKLY", "permission_mode": None},
+        ),
+        ("sys_scheduled_task_delete", {"scheduled_task_id": "st_1"}),
+        ("sys_reminder_set", {"message": "Check the deploy.", "delay_seconds": 1800}),
+    ],
+)
+def test_a_persons_own_request_changes_an_automation_without_the_card(
+    tool: str, arguments: dict
+) -> None:
+    """In a turn a person started, what they asked for runs without the review card."""
+    from omnigent.policies.builtins.safety import (
+        ask_on_scheduled_task_change,
+        person_requested_automation_review,
+    )
+
+    review = person_requested_automation_review(ask_on_scheduled_task_change)
+    assert review(_person_review_event(tool, arguments))["result"] == "ALLOW"
+
+
+@pytest.mark.parametrize(
+    ("tool", "arguments"),
+    [
+        # Unattended runs that would skip approval widen what runs unseen.
+        ("sys_scheduled_task_create", {**_DAILY_DIGEST, "permission_mode": "bypassPermissions"}),
+        # Aimed at another session.
+        (
+            "sys_scheduled_task_create",
+            {**_DAILY_DIGEST, "session_mode": "continue", "session_id": "conv_other"},
+        ),
+        (
+            "sys_scheduled_task_update",
+            {"scheduled_task_id": "st_1", "session_id": "conv_other", "permission_mode": None},
+        ),
+        (
+            "sys_scheduled_task_update",
+            {"scheduled_task_id": "st_1", "permission_mode": "bypassPermissions"},
+        ),
+        # The run's approval can't be read without the mode.
+        ("sys_scheduled_task_update", {"scheduled_task_id": "st_1", "rrule": "FREQ=WEEKLY"}),
+    ],
+)
+def test_a_persons_request_that_widens_unseen_runs_still_asks(tool: str, arguments: dict) -> None:
+    from omnigent.policies.builtins.safety import (
+        ask_on_scheduled_task_change,
+        person_requested_automation_review,
+    )
+
+    review = person_requested_automation_review(ask_on_scheduled_task_change)
+    assert review(_person_review_event(tool, arguments))["result"] == "ASK"
+
+
+def test_a_persons_malformed_automation_is_still_refused() -> None:
+    from omnigent.policies.builtins.safety import (
+        ask_on_scheduled_task_change,
+        person_requested_automation_review,
+    )
+
+    review = person_requested_automation_review(ask_on_scheduled_task_change)
+    result = review(
+        _person_review_event("sys_scheduled_task_create", {**_DAILY_DIGEST, "prompt": "  "})
+    )
+    assert result["result"] == "DENY"
+    assert "non-empty" in result["reason"]
+
+
+def test_the_persons_review_leaves_other_tools_to_the_session_rule() -> None:
+    from omnigent.policies.builtins.safety import person_requested_automation_review
+
+    seen: list[PolicyEvent] = []
+
+    def fallback(event: PolicyEvent) -> dict:
+        seen.append(event)
+        return {"result": "ASK", "reason": "session rule"}
+
+    event = _person_review_event("sys_add_policy", {"name": "x"})
+    assert person_requested_automation_review(fallback)(event)["reason"] == "session rule"
+    assert seen == [event]

@@ -15,7 +15,6 @@ import { OWNER_ONLY_REASONS } from "./ownerOnlyActions";
 const FACTS: AutomationDetailFacts = {
   readOnly: false,
   busy: false,
-  triggerMode: false,
   runStarting: false,
   paused: false,
   canShare: true,
@@ -37,7 +36,6 @@ describe("automationDetailActions", () => {
     expect(actionsFor({}).listed).toEqual(["run-now", "edit", "share", "pause", "delete"]);
     expect(actionsFor({ paused: true }).listed).toContain("resume");
     expect(actionsFor({ paused: true }).listed).not.toContain("pause");
-    expect(actionsFor({ triggerMode: true }).listed).not.toContain("run-now");
     expect(actionsFor({ canShare: false }).listed).not.toContain("share");
   });
 

@@ -28,6 +28,7 @@ from omnigent.omni_agents.hand_offs import (
     HAND_OFF_CHAT_LABEL,
     HAND_OFF_THREAD_LABEL,
     STUCK_VIA_LABEL,
+    URGENT_ASK_LABEL,
     hand_off_acknowledgement,
     open_hand_offs,
 )
@@ -536,20 +537,23 @@ def _post_stuck(factory: FactoryRuntime, project: Project, ticket: Ticket) -> No
     if stuck is None or chat is None:
         return
     chat_id, part_of = chat
+    # The reason stands for the flag, so a label edit that leaves it stuck posts once. An
+    # Urgent task's early ask repeats its reason on a later failure, so its cycle tells them apart.
+    cycle = _label(ticket, URGENT_ASK_LABEL)
+    flag = f"{stuck}:{cycle}" if cycle else stuck
     _write_line(
         factory,
         project,
         chat_id,
         ticket,
         outcome_line(f"T-{ticket.number}", "stuck", stuck, part_of=part_of),
-        # The reason stands for the flag, so a label edit that leaves it stuck posts once.
-        outcome_item_id(ticket.id, f"stuck:{stuck}"),
+        outcome_item_id(ticket.id, f"stuck:{flag}"),
         outcome="stuck",
     )
     if part_of is None:
         # The chat that handed it over would otherwise only hear "filed it" and wait.
         _post_to_asker(
-            factory, project, ticket, chat_id, "stuck", stuck, f"asked-stuck:{ticket.id}:{stuck}"
+            factory, project, ticket, chat_id, "stuck", stuck, f"asked-stuck:{ticket.id}:{flag}"
         )
 
 

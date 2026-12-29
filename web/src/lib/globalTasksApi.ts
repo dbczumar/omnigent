@@ -11,6 +11,7 @@ import {
 import { authenticatedFetch } from "@/lib/identity";
 import type { TicketPriority } from "@/lib/ticketPriority";
 import { TARGET_DATE_LABEL } from "@/projectHome/factoryTicketLabels";
+import { humanizeToolName, splitToolName } from "@/lib/toolTitle";
 
 /** A task is a Factory ticket, with the board it's on and its state read from that board. */
 export interface GlobalTask {
@@ -69,6 +70,8 @@ export interface TaskApproval {
   session_id: string;
   /** e.g. "approve git checkout". */
   action: string;
+  /** The tool, when `action` only names it; older servers omit it. */
+  tool_name?: string | null;
   /** The prompt this names; older servers omit it, and the row then only opens the session. */
   elicitation_id?: string;
   /** The board and ticket the prompt is on: a milestone's shows on its task's row. */
@@ -125,7 +128,12 @@ export async function answerTaskPrompt(
 /** "Waiting on you · approve git checkout" for a task only a permission prompt holds up. */
 export function approvalWait(task: Pick<GlobalTask, "ask" | "approval">): string | null {
   if (task.ask != null || !task.approval) return null;
-  return `Waiting on you · ${task.approval.action}`;
+  const { action, tool_name: toolName } = task.approval;
+  if (!toolName) return `Waiting on you · ${action}`;
+  // Worded as the chat titles the call, e.g. "approve update ticket", never the tool id.
+  const { server, tool } = splitToolName(toolName);
+  const label = humanizeToolName(tool, server);
+  return `Waiting on you · approve ${label.charAt(0).toLowerCase()}${label.slice(1)}`;
 }
 
 /** Where a handed-off task stands; `started` is null when the server can't tell. */
