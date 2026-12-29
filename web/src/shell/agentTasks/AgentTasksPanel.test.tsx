@@ -872,10 +872,35 @@ describe("AgentTasksPanel", () => {
     expect(getFocusedTask("conv_1")?.ticketId).toBe("t-later");
   });
 
-  it("without a chat, opens the task on its board", async () => {
+  it("without a chat, starts the viewer's chat about the task on its first open", async () => {
+    taskChats = { "t-work": null };
     renderPanel(board, null);
     await userEvent.click(await screen.findByTestId("global-task-t-work"));
-    expect(screen.getByLabelText("Location")).toHaveTextContent("/projects/p-agent/T-1");
+    await waitFor(() =>
+      expect(screen.getByLabelText("Search")).toHaveTextContent(
+        "?project=Omni&agent=p-agent&task-chat=t-work",
+      ),
+    );
+    // The board stays internal.
+    expect(screen.getByLabelText("Location")).toHaveTextContent(/^\/$/);
+  });
+
+  it("without a chat, opens the viewer's existing chat about the task", async () => {
+    taskChats = { "t-work": "conv_omni" };
+    renderPanel(board, null);
+    await userEvent.click(await screen.findByTestId("global-task-t-work"));
+    await waitFor(() =>
+      expect(screen.getByLabelText("Location")).toHaveTextContent("/c/conv_omni"),
+    );
+    expect(getFocusedTask("conv_omni")?.ticketId).toBe("t-work");
+  });
+
+  it("without a chat it can read, opens the task on its board", async () => {
+    renderPanel(board, null);
+    await userEvent.click(await screen.findByTestId("global-task-t-work"));
+    await waitFor(() =>
+      expect(screen.getByLabelText("Location")).toHaveTextContent("/projects/p-agent/T-1"),
+    );
   });
 
   it("keeps a task's milestone and count off its row, and answers a milestone's question there", async () => {

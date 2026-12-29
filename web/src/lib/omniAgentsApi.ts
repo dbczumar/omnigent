@@ -173,10 +173,15 @@ export async function createOmniAgent(input: {
   );
 }
 
-export async function getOmniAgentThread(agentId: string): Promise<OmniAgentThread> {
+/** With *peek*, only reads the thread: opening it also turns the agent on and arms its check-in. */
+export async function getOmniAgentThread(
+  agentId: string,
+  { peek = false }: { peek?: boolean } = {},
+): Promise<OmniAgentThread> {
   // The time zone is kept on the thread, so the agent reads today's date as the person does.
+  const query = peek ? "?peek=true" : "";
   return json(
-    await authenticatedFetch(`${BASE}/${encodeURIComponent(agentId)}/thread`, {
+    await authenticatedFetch(`${BASE}/${encodeURIComponent(agentId)}/thread${query}`, {
       headers: timezoneRequestHeaders(),
     }),
   );

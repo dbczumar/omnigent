@@ -3985,6 +3985,7 @@ function AppShellImpl() {
                               className="size-12"
                             />
                           }
+                          agent={headerThreadAgent}
                         />
                       ) : (
                         header.leadName && (
