@@ -49,6 +49,7 @@ import {
 import { Shimmer } from "@/components/ai-elements/shimmer";
 import { renderLocalReviewComment } from "./LocalReviewCommentPreview";
 import { omitIncompleteLocalReviewComment } from "@/lib/localReviewComments";
+import { isUserInputElicitation } from "@/lib/askUserQuestion";
 import { DesignRequestBody } from "@/components/BrowserPane/designTools/DesignRequestMessage";
 import {
   clipDesignRequest,
@@ -742,6 +743,95 @@ export function stripPendingElicitations(bubbles: Bubble[]): Bubble[] {
     if (bubble.kind !== "assistant" || !bubble.items.some(isPendingElicitation)) continue;
     if (result === null) result = [...bubbles];
     result[i] = { ...bubble, items: bubble.items.filter((it) => !isPendingElicitation(it)) };
+  }
+  return result ?? bubbles;
+}
+
+type AssistantTurnBubble = Extract<Bubble, { kind: "assistant" }>;
+
+// An answered card approving one of the turn's own steps, alone in its bubble.
+function isAnsweredApprovalBubble(bubble: AssistantTurnBubble): boolean {
+  return (
+    bubble.items.length > 0 &&
+    bubble.items.every(
+      (item) =>
+        item.kind === "elicitation" && item.status !== "pending" && !isUserInputElicitation(item),
+    )
+  );
+}
+
+// Whether the bubble holds a turn's work or reply, not just a failure or a question card.
+function hasTurnContent(bubble: AssistantTurnBubble): boolean {
+  return bubble.items.some(
+    (item) =>
+      item.kind !== "error" &&
+      item.kind !== "policy_denied" &&
+      !(item.kind === "elicitation" && isUserInputElicitation(item)),
+  );
+}
+
+function joinTurnBubbles(first: AssistantTurnBubble, next: AssistantTurnBubble): Bubble {
+  // The card carries its own response id, so the work beside it names the turn.
+  const turn = isAnsweredApprovalBubble(next) ? first : next;
+  const startedAtS =
+    first.createdAtS === undefined ? undefined : first.createdAtS - (first.workedForS ?? 0);
+  const workedForS =
+    startedAtS === undefined || next.createdAtS === undefined
+      ? undefined
+      : next.createdAtS - startedAtS;
+  return {
+    ...first,
+    responseId: turn.responseId,
+    lifecycle: turn.lifecycle,
+    error: turn.error,
+    items: [
+      ...first.items,
+      // Streamed text is keyed by its position in its own bubble.
+      ...next.items.map((item) =>
+        item.kind === "text" && item.streamKey
+          ? { ...item, streamKey: `${next.stableId}/${item.streamKey}` }
+          : item,
+      ),
+    ],
+    itemIds: [...(first.itemIds ?? []), ...(next.itemIds ?? [])],
+    workedForS: workedForS !== undefined && workedForS >= 0 ? workedForS : undefined,
+    lastActivityAtS: next.lastActivityAtS ?? first.lastActivityAtS,
+    continued: next.continued,
+    defaultExpanded: first.defaultExpanded || next.defaultExpanded,
+    createdAtS: next.createdAtS ?? first.createdAtS,
+  };
+}
+
+/**
+ * Join the bubbles an answered approval card split one turn into, so the turn
+ * folds its work once. A card with no named turn to anchor to gets a bubble of
+ * its own, which leaves the work before and after it in two more. Returns the
+ * input array when nothing joins.
+ */
+export function joinTurnsSplitByApprovals(bubbles: Bubble[]): Bubble[] {
+  let result: Bubble[] | null = null;
+  let endsWithCard = false;
+  for (let i = 0; i < bubbles.length; i += 1) {
+    const bubble = bubbles[i]!;
+    const previous = result === null ? bubbles[i - 1] : result.at(-1);
+    const isCard = bubble.kind === "assistant" && isAnsweredApprovalBubble(bubble);
+    // A request-phase card gates the message below it, not the turn above it.
+    const joins =
+      bubble.kind === "assistant" &&
+      previous?.kind === "assistant" &&
+      previous.lifecycle !== "cancelled" &&
+      previous.lifecycle !== "failed" &&
+      hasTurnContent(previous) &&
+      (isCard
+        ? !bubble.items.some((item) => item.kind === "elicitation" && item.phase === "request")
+        : endsWithCard && hasTurnContent(bubble));
+    if (joins) {
+      result ??= bubbles.slice(0, i);
+      result[result.length - 1] = joinTurnBubbles(previous, bubble);
+    } else {
+      result?.push(bubble);
+    }
+    endsWithCard = isCard;
   }
   return result ?? bubbles;
 }

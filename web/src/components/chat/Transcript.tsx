@@ -51,6 +51,7 @@ import { showsUncommittedBelowReply } from "@/lib/factoryCardPins";
 import { useSearchParams } from "@/lib/routing";
 import { MESSAGE_QUERY_PARAM } from "@/lib/messageDeepLink";
 import { onFindOpened } from "@/lib/nativeBridge";
+import { useIsOmniAgentThread } from "@/hooks/useIsOmniAgentThread";
 import { useMessageDeepLink } from "@/hooks/useMessageDeepLink";
 import { useMessageNavHotkeys } from "@/hooks/useMessageNavHotkeys";
 import { useUserMessageNav } from "@/hooks/useUserMessageNav";
@@ -82,6 +83,7 @@ import {
   reorderCommittedRequestElicitations,
   shouldShowWorkingIndicator,
   stripGatedSubagentRoutingChips,
+  joinTurnsSplitByApprovals,
   stripPendingElicitations,
   userMessageOrigin,
   buildRateLimitedBubbles,
@@ -384,14 +386,14 @@ function TranscriptImpl({
   const showsUncommitted = useMemo(() => showsUncommittedBelowReply(bubbles), [bubbles]);
   const factoryPins = useFactoryCardPins(blocks, showsUncommitted ? null : conversationId);
   const hideSessionMessages = usePeerSessionMessageDisplay() === "hide";
-  const streamBubbles = useMemo(
-    () =>
-      visibleTranscriptBubbles(
-        pendingElicitations.length === 0 ? bubbles : stripPendingElicitations(bubbles),
-        hideSessionMessages,
-      ),
-    [bubbles, pendingElicitations.length, hideSessionMessages],
-  );
+  const agentThread = useIsOmniAgentThread(conversationId);
+  const streamBubbles = useMemo(() => {
+    const inline = pendingElicitations.length === 0 ? bubbles : stripPendingElicitations(bubbles);
+    return visibleTranscriptBubbles(
+      agentThread ? joinTurnsSplitByApprovals(inline) : inline,
+      hideSessionMessages,
+    );
+  }, [bubbles, pendingElicitations.length, hideSessionMessages, agentThread]);
   const committedUserIds = useMemo(() => {
     const ids = new Set<string>();
     for (const block of blocks) {

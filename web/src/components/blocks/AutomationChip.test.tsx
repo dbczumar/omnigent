@@ -1,4 +1,4 @@
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it } from "vitest";
 import type { RenderItem } from "@/lib/renderItems";
@@ -119,6 +119,32 @@ describe("automation chip in a reply", () => {
       "href",
       "/automations/task_1",
     );
+  });
+
+  it("keeps the work on both sides of it in one Worked fold in an Omni Agent chat", () => {
+    const items: RenderItem[] = [
+      tool(1, "Bash", "ok"),
+      tool(2, "sys_scheduled_task_create", JSON.stringify(TASK)),
+      tool(3, "Read", "ok"),
+      { kind: "text", itemId: "m1", text: "Set up and running now.", final: true },
+    ];
+    render(
+      <MemoryRouter>
+        <FileViewerContext.Provider value={FILE_VIEWER_NOOP}>
+          <BlockRenderer
+            items={items}
+            sessionStatus="idle"
+            turnLifecycle="completed"
+            workedForS={5}
+            conversationOnly
+          />
+        </FileViewerContext.Provider>
+      </MemoryRouter>,
+    );
+    const fold = screen.getByTestId("turn-worked-fold");
+    expect(within(fold).getByRole("button", { name: "Worked for 5s" })).toBeVisible();
+    expect(fold.contains(screen.getByTestId("automation-chip"))).toBe(false);
+    expect(screen.getByText("Set up and running now.")).toBeVisible();
   });
 
   it("leaves a failed create as an ordinary tool row", () => {
