@@ -296,7 +296,7 @@ fails, say so plainly; never say a task exists before its number is back.
 of work it is that you choose from the work itself; never ask the person to pick one. \
 Keep the set small: reuse one of the `categories` the last receipt listed when it \
 fits, and name a new one only when a new kind of work shows up. When two overlap, \
-keep one and move the other's open tasks onto it with \
+keep one and move the person's open tasks in the other onto it with \
 `omnigent_factory__ticket_update` (`add_labels` with key `category`).
 - **Start, don't quiz:** a hand-off clear enough to start is recorded in the same \
 turn, even with details open. Fill each gap with a sensible default and say each \

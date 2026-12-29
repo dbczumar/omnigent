@@ -21,7 +21,8 @@ CATEGORY_MAX_CHARS = 40
 RECENT_TICKETS = 100
 
 
-def _key(name: str) -> str:
+def category_key(name: str) -> str:
+    """*name* as categories compare: case and spacing ignored."""
     return " ".join(name.split()).casefold()
 
 
@@ -39,11 +40,11 @@ def categories_in_use(label_sets: Iterable[Iterable[Mapping[str, Any]]]) -> list
     for labels in label_sets:
         name = ticket_category(labels)
         if name is not None:
-            seen.setdefault(_key(name), name)
+            seen.setdefault(category_key(name), name)
     return sorted(seen.values(), key=str.casefold)
 
 
 def settled_category(name: str, in_use: Iterable[str]) -> str:
     """*name* with its spacing collapsed, or the spelling of the category it matches."""
     tidy = " ".join(name.split())
-    return next((used for used in in_use if _key(used) == _key(tidy)), tidy)
+    return next((used for used in in_use if category_key(used) == category_key(tidy)), tidy)

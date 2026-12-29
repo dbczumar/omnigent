@@ -19,6 +19,7 @@ from tests.server.routes.test_factory_identity_sessions import (
     HEADERS,
     client_for,  # noqa: F401
 )
+from tests.server.routes.test_factory_routes import BOB
 from tests.server.test_factory_tools import _call
 from tests.server.test_omni_agent_create import _omni_with_team
 from tests.server.test_omni_agent_scope import _session
@@ -108,6 +109,64 @@ async def test_recorded_tasks_carry_their_category_and_the_tasks_api_filters_on_
         incidents = await _tasks(client, board, category="INCIDENTS")
         assert {row["id"] for row in incidents} == {outage["id"], second["id"]}
         assert await _tasks(client, board, category="Billing") == []
+    finally:
+        for stop in unregister:
+            stop()
+
+
+@pytest.mark.asyncio
+async def test_a_persons_chat_sees_only_their_own_tasks_categories(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client = client_for("factory")
+    unregister = _register(client)
+    try:
+        board = await _omni_with_team(client, db_uri)
+        bobs_chat = _session(db_uri, board, BOB)
+        failed, bobs = await _call(
+            client, bobs_chat, TASK_TOOL_NAME, title="Plan the move", category="Office move"
+        )
+        assert not failed, bobs
+        alices_chat = _session(db_uri, board, ALICE)
+        failed, alices = await _call(
+            client, alices_chat, TASK_TOOL_NAME, title="Sign-in is down", category="office MOVE"
+        )
+        assert not failed, alices
+        # Bob's spelling isn't hers to see, so it isn't adopted either.
+        assert alices["categories"] == ["office MOVE"]
+    finally:
+        for stop in unregister:
+            stop()
+
+
+@pytest.mark.asyncio
+async def test_a_task_is_still_filed_when_the_categories_cant_be_read(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = client_for("factory")
+    unregister = _register(client)
+    factory = client._transport.app.state.factory
+
+    # Stands in for a board page that can't be opened (a damaged row, a cipher outage):
+    # the real store has no switch for that, and only this read is made to fail.
+    def unreadable(*_args: Any, **_kwargs: Any) -> Any:
+        raise RuntimeError("unreadable page")
+
+    try:
+        board = await _omni_with_team(client, db_uri)
+        chat = _session(db_uri, board, ALICE)
+        monkeypatch.setattr(factory.tickets, "list_tickets", unreadable)
+        failed, filed = await _call(
+            client, chat, TASK_TOOL_NAME, title="Ship 2.1", category=" Releases "
+        )
+        assert not failed, filed
+        assert filed["categories"] == ["Releases"]
+        monkeypatch.undo()
+        rows = await _tasks(client, board)
+        assert [row["category"] for row in rows if row["id"] == filed["id"]] == ["Releases"]
     finally:
         for stop in unregister:
             stop()
