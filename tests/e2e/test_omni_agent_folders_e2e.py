@@ -128,3 +128,68 @@ def test_two_new_agents_each_chat_in_their_own_folder(tmp_path: Path) -> None:
             )
         )
         assert Path(chosen["workspace"]) == picked.resolve()
+
+
+def _claude_memory_folder(home: Path, folder: Path) -> Path:
+    """Where Claude Code keeps its auto-memory for chats in *folder*."""
+    return home / ".claude" / "projects" / str(folder).replace("/", "-") / "memory"
+
+
+def test_an_agent_chat_sent_to_the_host_home_runs_in_the_agents_folder(tmp_path: Path) -> None:
+    agent = _agent_yaml(tmp_path / "agent.yaml")
+    with (
+        isolated_local_server(
+            tmp_path / "server",
+            env={"OMNIGENT_FEATURES": "factory"},
+            extra_args=["--agent", str(agent)],
+        ) as base_url,
+        isolated_host(tmp_path / "host", base_url) as host,
+        httpx.Client(base_url=base_url, timeout=60, trust_env=False) as client,
+    ):
+        host.wait_online(client, timeout=180)
+        home = host.home.resolve()
+        agent_id = next(
+            row["id"]
+            for row in _ok(client.get("/v1/agents"))["data"]
+            if row["name"] == "folder-agent"
+        )
+
+        def chat_in_home(project_id: str) -> Path:
+            session = _ok(
+                client.post(
+                    "/v1/sessions",
+                    json={
+                        "agent_id": agent_id,
+                        "project_id": project_id,
+                        "host_id": host.host_id,
+                        "workspace": str(home),
+                    },
+                )
+            )
+            return Path(session["workspace"])
+
+        triage = _ok(client.post("/v1/omni-agents", json={"name": "On-call triage"}))
+        triage_folder = chat_in_home(triage["id"])
+        assert (
+            triage_folder
+            == home
+            / "omni-agents"
+            / Path(_ok(client.get(f"/v1/projects/{triage['id']}"))["config"]["workspace"]).name
+        )
+        assert triage_folder.is_dir()
+        # What the first agent's harness keeps for its folder: rules and auto-memory.
+        (triage_folder / "CLAUDE.md").write_text("# alert-triage\nPage the on-call first.\n")
+        memory = _claude_memory_folder(home, triage_folder)
+        memory.mkdir(parents=True)
+        (memory / "MEMORY.md").write_text("I triage on-call alerts.\n")
+
+        reading = _ok(client.post("/v1/omni-agents", json={"name": "Reading list"}))
+        reading_folder = chat_in_home(reading["id"])
+        assert reading_folder.parent == home / "omni-agents"
+        assert reading_folder != triage_folder
+        assert _claude_rules_above(reading_folder, home) == []
+        assert not _claude_memory_folder(home, reading_folder).exists()
+
+        # Only agents are moved: an ordinary project's chat may still run in the home.
+        plain = _ok(client.post("/v1/projects", json={"name": "Plain project"}))
+        assert chat_in_home(plain["id"]) == home

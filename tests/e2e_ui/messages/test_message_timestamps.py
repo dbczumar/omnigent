@@ -34,7 +34,8 @@ from playwright.sync_api import Browser, Locator, Page, expect
 
 from tests.e2e_ui.conftest import _server_state, seed_committed_items
 
-_COMPOSER_PLACEHOLDER = "Send a message…"
+# A phone viewport shows the short hint.
+_COMPOSER_PLACEHOLDER = re.compile(r"^(Send a message…|Reply…)$")
 _USER_BUBBLE = '[data-testid="message-bubble"][data-role="user"]'
 _ASSISTANT_BUBBLE = '[data-testid="message-bubble"][data-role="assistant"]'
 _WORKING = '[data-testid="working-indicator"]'

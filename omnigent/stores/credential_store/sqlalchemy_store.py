@@ -321,3 +321,13 @@ class CredentialStore:
                 stmt = stmt.where(SqlConnection.provider == provider)
             rows = session.execute(stmt).all()
             return [self._to_entity(r, with_secret=False) for r in rows]
+
+    def workspaces_with(self, provider: str) -> list[int]:
+        """The workspaces holding any *provider* connection, for work that sweeps them all."""
+        with self._session("workspaces_with") as session:
+            stmt = (
+                select(SqlConnection.workspace_id)
+                .where(SqlConnection.provider == provider)
+                .distinct()
+            )
+            return sorted(int(w) for w in session.execute(stmt).scalars())

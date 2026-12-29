@@ -599,9 +599,9 @@ class _RowCountResult(Protocol):
 
 def _bind_runner(meta: SqlConversationMetadata, runner_id: str | None) -> None:
     """
-    Set a session's runner, resetting its background flag when the runner changes.
+    Set a session's runner, resetting its background flag and terminal block when it changes.
 
-    Only the bound runner reports the flag, so the old runner's value would stay
+    Only the bound runner reports them, so the old runner's values would stay
     on a moved or unbound session, and report times from two runners' clocks
     would be compared. The reset is written even when the row was read with no
     flag, since the old runner may have stored one after that read.
@@ -614,6 +614,8 @@ def _bind_runner(meta: SqlConversationMetadata, runner_id: str | None) -> None:
         meta.background_work_reported_at = None
         flag_modified(meta, "background_work_running")
         flag_modified(meta, "background_work_reported_at")
+        meta.blocked_on = None
+        flag_modified(meta, "blocked_on")
     meta.runner_id = runner_id
 
 
@@ -8960,11 +8962,12 @@ class SqlAlchemyConversationStore(ConversationStore):
                     SqlConversationMetadata.id == conversation_id,
                 )
                 .where(SqlConversationMetadata.runner_id.is_(None))
-                # A flag written while unbound is not the new runner's to report.
+                # A flag or block written while unbound is not the new runner's to report.
                 .values(
                     runner_id=runner_id,
                     background_work_running=None,
                     background_work_reported_at=None,
+                    blocked_on=None,
                 )
             )
             if expected_project_id is not None:
@@ -9102,6 +9105,30 @@ class SqlAlchemyConversationStore(ConversationStore):
         if status != "running":
             self._clear_stuck_tool_call_labels(conversation_id)
 
+    def get_session_live_status(self, conversation_id: str) -> str | None:
+        """
+        Read the stored turn status of one session; see the abstract method.
+
+        One column of ``omnigent_conversation_metadata``, so it's cheap to poll.
+
+        :param conversation_id: Session/conversation identifier.
+        :returns: The decoded status, or ``None`` when none is stored or it is unknown.
+        """
+        with self._session("get_session_live_status") as session:
+            encoded = session.execute(
+                select(SqlConversationMetadata.live_status).where(
+                    SqlConversationMetadata.workspace_id == current_workspace_id(),
+                    SqlConversationMetadata.id == conversation_id,
+                )
+            ).scalar_one_or_none()
+        if encoded is None:
+            return None
+        try:
+            return decode_session_live_status(encoded)
+        except ValueError:
+            # A newer replica's status reads as none rather than failing the caller.
+            return None
+
     def settle_intentionally_stopped_session(self, conversation_id: str, runner_id: str) -> bool:
         """Settle stop intent without overwriting a replacement runner or failure."""
 
@@ -9198,7 +9225,7 @@ class SqlAlchemyConversationStore(ConversationStore):
 
     def list_stored_waiting_session_ids(self, project_id: str, limit: int = 500) -> list[str]:
         """
-        Return runner-bound sessions of a project whose stored pending count is above zero.
+        Return runner-bound sessions of a project with a stored prompt or terminal block.
 
         See the abstract method. Served by the project index.
 
@@ -9212,8 +9239,16 @@ class SqlAlchemyConversationStore(ConversationStore):
                 .where(
                     SqlConversationMetadata.workspace_id == current_workspace_id(),
                     SqlConversationMetadata.project_id == project_id,
-                    SqlConversationMetadata.pending_elicitation_count > 0,
-                    SqlConversationMetadata.runner_id.is_not(None),
+                    or_(
+                        and_(
+                            SqlConversationMetadata.pending_elicitation_count > 0,
+                            SqlConversationMetadata.runner_id.is_not(None),
+                        ),
+                        # A prompt only the agent's terminal can answer has no card to
+                        # count. A runner change clears it, and the row builder hides
+                        # it while the bound runner is offline.
+                        SqlConversationMetadata.blocked_on.is_not(None),
+                    ),
                 )
                 .limit(limit)
             ).all()

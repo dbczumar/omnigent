@@ -5911,6 +5911,24 @@ def test_clean_codex_env_includes_databricks_bearer(monkeypatch) -> None:
     assert "DATABRICKS_TOKEN" not in env
 
 
+def test_clean_codex_env_passes_only_the_isolated_runtime_bearer_command(monkeypatch) -> None:
+    """Only the isolated test runtime's fail-closed bearer command reaches Codex.
+
+    It keeps machine-managed ``ug auth-token --browser-login`` from starting an
+    interactive login on a host with no Databricks login; any other value is a
+    host's real broker command and stays out.
+
+    :param monkeypatch: Pytest monkeypatch fixture.
+    """
+    from omnigent.inner.codex_executor import ISOLATED_RUNTIME_BEARER_COMMAND, _clean_codex_env
+
+    monkeypatch.setenv("DATABRICKS_BEARER_COMMAND", ISOLATED_RUNTIME_BEARER_COMMAND)
+    assert _clean_codex_env().get("DATABRICKS_BEARER_COMMAND") == ISOLATED_RUNTIME_BEARER_COMMAND
+
+    monkeypatch.setenv("DATABRICKS_BEARER_COMMAND", "real-broker --mint")
+    assert "DATABRICKS_BEARER_COMMAND" not in _clean_codex_env()
+
+
 def test_clean_codex_env_includes_omnigent_session_marker(monkeypatch) -> None:
     """The ``OMNIGENT`` session marker survives the codex env scrub.
 

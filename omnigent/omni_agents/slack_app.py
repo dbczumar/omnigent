@@ -4,7 +4,9 @@
 which takes an app configuration token), keeps its credentials in the encrypted
 credential store under the agent itself, and records the app's public state on
 the agent. A Slack admin then installs it through the app's OAuth link, and the
-callback stores the bot token and marks the agent installed.
+callback stores the bot token and marks the agent installed. Slack then sends
+the app's events to this server, signed with the app's signing secret (see
+:mod:`omnigent.omni_agents.slack_app_events`).
 
 States: ``"none"`` (no app), ``"waiting"`` (created, waiting for an admin to
 install it) and ``"installed"``. Tokens and client secrets never leave the
@@ -14,14 +16,17 @@ handle, team name and, for its Managers, the install link.
 
 from __future__ import annotations
 
+import hashlib
 import hmac
 import json
 import logging
 import os
 import re
 import secrets
+import threading
+from dataclasses import dataclass, field
 from typing import Any
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 
 import httpx
 
@@ -39,12 +44,23 @@ CONFIG_TOKEN_ENV = "OMNIGENT_SLACK_APP_CONFIG_TOKEN"
 #: Where Slack sends the admin back after an install; defaults to this server's own URL.
 REDIRECT_URL_ENV = "OMNIGENT_SLACK_APP_REDIRECT_URL"
 CALLBACK_PATH = "/v1/omni-agents/slack/oauth/callback"
+#: Where Slack sends each agent app's events.
+EVENTS_PATH = "/v1/omni-agents/{agent_id}/slack/events"
+#: How old a signed request may be, so a captured one can't be replayed later.
+SIGNATURE_MAX_AGE_SECONDS = 300
 #: The agent block key holding the app's public state.
 SLACK_APP_KEY = "slack_app"
 #: The credential store provider; each agent's app is one account under :data:`SECRET_HOLDER`.
 SECRET_PROVIDER = "slack-agent-app"
 #: The app belongs to the agent, not a person, so it outlives a change of owner.
 SECRET_HOLDER = "omni-agent"
+#: The agent's Slack-filed tasks whose questions and result go back to their threads.
+FOLLOWS_PROVIDER = "slack-agent-app-follows"
+#: How many tasks one agent's threads follow at once, the oldest dropped past it.
+FOLLOWS_MAX = 100
+#: The most JSON a follows row holds, so it stays within a MySQL TEXT column once
+#: encrypted and encoded; the oldest follows are dropped past it.
+FOLLOWS_MAX_BYTES = 32_000
 BOT_SCOPES = (
     "app_mentions:read",
     "channels:history",
@@ -54,6 +70,8 @@ BOT_SCOPES = (
     "im:read",
     "im:write",
     "users:read",
+    # People are matched to their Omnigent account by their Slack email.
+    "users:read.email",
 )
 BOT_EVENTS = ("app_mention", "message.im")
 # Slack caps an app's name at 35 characters and a bot's display name at 80.
@@ -68,8 +86,8 @@ def handle_for(name: str) -> str:
     return handle[:_HANDLE_MAX].rstrip("-._") or "agent"
 
 
-def manifest(name: str, redirect_url: str) -> dict[str, Any]:
-    """The app manifest for an agent called *name*."""
+def manifest(name: str, redirect_url: str, events_url: str) -> dict[str, Any]:
+    """The app manifest for an agent called *name*, sending its events to *events_url*."""
     app_name = name.strip()[:_APP_NAME_MAX].strip() or "Agent"
     return {
         "display_information": {"name": app_name},
@@ -82,8 +100,9 @@ def manifest(name: str, redirect_url: str) -> dict[str, Any]:
             "scopes": {"bot": list(BOT_SCOPES)},
         },
         "settings": {
-            "event_subscriptions": {"bot_events": list(BOT_EVENTS)},
-            "socket_mode_enabled": True,
+            "event_subscriptions": {"request_url": events_url, "bot_events": list(BOT_EVENTS)},
+            # Socket Mode needs an app-level token, which only Slack's own pages mint.
+            "socket_mode_enabled": False,
             "org_deploy_enabled": False,
             "token_rotation_enabled": False,
         },
@@ -106,8 +125,51 @@ def public_state(block: dict[str, Any] | None, *, manager: bool) -> dict[str, An
     return shown
 
 
+#: ``users.info`` flags of people the agent won't take work from.
+_NOT_A_MEMBER = (
+    "deleted",
+    "is_app_user",
+    "is_bot",
+    "is_restricted",
+    "is_stranger",
+    "is_ultra_restricted",
+)
+
+
+def verify_signature(
+    signing_secret: str, timestamp: str, body: bytes, signature: str, *, now: float
+) -> bool:
+    """Whether *signature* is Slack's v0 signature of *body*, made recently."""
+    try:
+        sent_at = int(timestamp)
+    except ValueError:
+        return False
+    if not signing_secret or abs(now - sent_at) > SIGNATURE_MAX_AGE_SECONDS:
+        return False
+    base = b"v0:" + timestamp.encode() + b":" + body
+    expected = "v0=" + hmac.new(signing_secret.encode(), base, hashlib.sha256).hexdigest()
+    # As bytes: a header can carry characters a str comparison raises on.
+    return hmac.compare_digest(expected.encode(), signature.encode("utf-8", "replace"))
+
+
+@dataclass(frozen=True)
+class AppCredentials:
+    """What handling an installed app's events needs; secrets are kept out of ``repr``."""
+
+    app_id: str
+    team_id: str | None
+    signing_secret: str = field(repr=False)
+    bot_token: str | None = field(repr=False)
+
+
 class SlackApiError(OmnigentError):
-    """Slack answered ``ok: false``, or couldn't be reached."""
+    """Slack answered ``ok: false``, or couldn't be reached.
+
+    :ivar slack_error: Slack's error code, such as ``channel_not_found``; ``None``
+        when Slack couldn't be reached or didn't say.
+    """
+
+    slack_error: str | None = None
 
 
 class SlackApps:
@@ -131,6 +193,7 @@ class SlackApps:
         self._config_token = config_token or None
         self._redirect_url = redirect_url or None
         self._transport = transport
+        self._follows_lock = threading.Lock()
 
     @classmethod
     def from_env(cls, storage_location: str) -> SlackApps:
@@ -160,6 +223,11 @@ class SlackApps:
     def redirect_url(self, base_url: str) -> str:
         return self._redirect_url or base_url.rstrip("/") + CALLBACK_PATH
 
+    def events_url(self, base_url: str, agent_id: str) -> str:
+        """The agent app's events URL, on the same public origin as the install callback."""
+        parts = urlsplit(self.redirect_url(base_url))
+        return f"{parts.scheme}://{parts.netloc}" + EVENTS_PATH.format(agent_id=agent_id)
+
     async def _call(
         self, method: str, *, token: str | None = None, data: dict[str, str]
     ) -> dict[str, Any]:
@@ -177,10 +245,12 @@ class SlackApps:
         if not isinstance(body, dict) or not body.get("ok"):
             error = body.get("error") if isinstance(body, dict) else None
             # Slack's error codes are short identifiers, never secrets.
-            raise SlackApiError(
+            refused = SlackApiError(
                 f"Slack refused {method}: {error or 'unknown error'}",
                 code=ErrorCode.CONFLICT,
             )
+            refused.slack_error = error if isinstance(error, str) else None
+            raise refused
         return body
 
     async def create(self, agent_id: str, name: str, base_url: str) -> dict[str, Any]:
@@ -194,7 +264,11 @@ class SlackApps:
         created = await self._call(
             "apps.manifest.create",
             token=self._config_token,
-            data={"manifest": json.dumps(manifest(name, redirect))},
+            data={
+                "manifest": json.dumps(
+                    manifest(name, redirect, self.events_url(base_url, agent_id))
+                )
+            },
         )
         credentials = created.get("credentials") or {}
         app_id = created.get("app_id")
@@ -291,10 +365,140 @@ class SlackApps:
             metadata={"app_id": app_id, "team_id": install.get("team_id")},
         )
 
+    def credentials(self, agent_id: str) -> AppCredentials | None:
+        """The agent app's signing secret and bot token, or ``None`` without an app."""
+        if self._secrets is None:
+            return None
+        row = self._secrets.get(
+            SECRET_HOLDER, SECRET_PROVIDER, account_id=agent_id, with_secret=True
+        )
+        stored = row.secret if row is not None else None
+        app_id = row.metadata.get("app_id") if row is not None else None
+        if not stored or not isinstance(app_id, str) or not stored.get("signing_secret"):
+            return None
+        team_id = row.metadata.get("team_id") if row is not None else None
+        token = stored.get("bot_token")
+        return AppCredentials(
+            app_id=app_id,
+            team_id=team_id if isinstance(team_id, str) else None,
+            signing_secret=str(stored["signing_secret"]),
+            bot_token=token if isinstance(token, str) and token else None,
+        )
+
+    async def member_email(self, token: str, user: str, team_id: str) -> str | None:
+        """The Slack email of a full member of *team_id*, the app's own workspace.
+
+        ``None`` for guests, bots, deactivated people and anyone from another
+        workspace, such as a Slack Connect partner, whose admins set its emails.
+        """
+        info = (await self._call("users.info", token=token, data={"user": user})).get("user")
+        if not isinstance(info, dict) or info.get("team_id") != team_id:
+            return None
+        if any(info.get(flag) for flag in _NOT_A_MEMBER):
+            return None
+        email = (info.get("profile") or {}).get("email")
+        return email.strip().casefold() if isinstance(email, str) and email.strip() else None
+
+    async def reply(self, token: str, channel: str, thread_ts: str, text: str) -> None:
+        """Post *text* in the thread as the agent's bot."""
+        await self._call(
+            "chat.postMessage",
+            token=token,
+            data={"channel": channel, "thread_ts": thread_ts, "text": text},
+        )
+
+    async def permalink(self, token: str, channel: str, ts: str) -> str | None:
+        """The message's link, for the task's details; ``None`` if Slack won't say."""
+        try:
+            found = await self._call(
+                "chat.getPermalink", token=token, data={"channel": channel, "message_ts": ts}
+            )
+        except SlackApiError:
+            return None
+        link = found.get("permalink")
+        return link if isinstance(link, str) and link.startswith("https://") else None
+
     def forget(self, agent_id: str) -> None:
         """Drop the agent's app credentials, so it can be added again."""
         if self._secrets is not None:
             self._secrets.delete(SECRET_HOLDER, SECRET_PROVIDER, account_id=agent_id)
+            with self._follows_lock:
+                self._secrets.delete(SECRET_HOLDER, FOLLOWS_PROVIDER, account_id=agent_id)
+
+    # -- Threads waiting on their task's questions and result ----------------------
+    #
+    # Kept encrypted, like the tokens: they name who asked and where. One row per
+    # agent, rewritten whole under a lock. The lock is per process, so with several
+    # replicas a follow added on one while another rewrites the row can be lost.
+
+    def follows(self, agent_id: str) -> list[dict[str, Any]]:
+        """The agent's followed tasks, oldest first."""
+        if self._secrets is None:
+            return []
+        row = self._secrets.get(
+            SECRET_HOLDER, FOLLOWS_PROVIDER, account_id=agent_id, with_secret=True
+        )
+        found = (row.secret or {}).get("follows") if row is not None else None
+        return [f for f in found if isinstance(f, dict)] if isinstance(found, list) else []
+
+    def _write_follows(self, agent_id: str, follows: list[dict[str, Any]]) -> None:
+        assert self._secrets is not None
+        if not follows:
+            self._secrets.delete(SECRET_HOLDER, FOLLOWS_PROVIDER, account_id=agent_id)
+            return
+        kept = follows[-FOLLOWS_MAX:]
+        while len(kept) > 1 and len(json.dumps(kept).encode()) > FOLLOWS_MAX_BYTES:
+            kept = kept[1:]
+        self._secrets.upsert(
+            SECRET_HOLDER,
+            FOLLOWS_PROVIDER,
+            account_id=agent_id,
+            secret={"follows": kept},
+            metadata={},
+        )
+
+    def add_follow(self, agent_id: str, follow: dict[str, Any]) -> None:
+        """Follow a task filed from a thread, so its questions and result go back there."""
+        if self._secrets is None:
+            return
+        with self._follows_lock:
+            kept = [f for f in self.follows(agent_id) if f.get("ticket_id") != follow["ticket_id"]]
+            self._write_follows(agent_id, [*kept, follow])
+
+    def update_follow(self, agent_id: str, ticket_id: str, **changes: Any) -> None:
+        if self._secrets is None:
+            return
+        with self._follows_lock:
+            follows = self.follows(agent_id)
+            for follow in follows:
+                if follow.get("ticket_id") == ticket_id:
+                    follow.update(changes)
+            self._write_follows(agent_id, follows)
+
+    def drop_follows(self, agent_id: str, ticket_ids: set[str] | None = None) -> None:
+        """Stop following *ticket_ids*, or every task of the agent's when ``None``."""
+        if self._secrets is None:
+            return
+        with self._follows_lock:
+            kept = (
+                []
+                if ticket_ids is None
+                else [f for f in self.follows(agent_id) if f.get("ticket_id") not in ticket_ids]
+            )
+            self._write_follows(agent_id, kept)
+
+    def followed_agents(self) -> list[str]:
+        """The agents in the current workspace with tasks followed."""
+        if self._secrets is None:
+            return []
+        rows = self._secrets.list_all(provider=FOLLOWS_PROVIDER)
+        return [row.account_id for row in rows if row.user_id == SECRET_HOLDER]
+
+    def follow_workspaces(self) -> list[int]:
+        """The workspaces with any agent's tasks followed."""
+        if self._secrets is None:
+            return []
+        return self._secrets.workspaces_with(FOLLOWS_PROVIDER)
 
 
 __all__ = [
@@ -302,14 +506,21 @@ __all__ = [
     "BOT_SCOPES",
     "CALLBACK_PATH",
     "CONFIG_TOKEN_ENV",
+    "EVENTS_PATH",
+    "FOLLOWS_MAX",
+    "FOLLOWS_MAX_BYTES",
+    "FOLLOWS_PROVIDER",
     "REDIRECT_URL_ENV",
     "SECRET_HOLDER",
     "SECRET_PROVIDER",
+    "SIGNATURE_MAX_AGE_SECONDS",
     "SLACK_API_BASE",
     "SLACK_APP_KEY",
+    "AppCredentials",
     "SlackApiError",
     "SlackApps",
     "handle_for",
     "manifest",
     "public_state",
+    "verify_signature",
 ]

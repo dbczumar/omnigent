@@ -68,3 +68,51 @@ async def materialize_agent_folder(*, host_registry: Any, host_conn: Any, folder
     if not stat.get("exists") or stat.get("type") != "directory" or not isinstance(canonical, str):
         raise ValueError(f"the agent's folder {folder} isn't a directory on the host")
     return canonical
+
+
+def chat_folder(project: Any) -> str | None:
+    """The home-relative folder an agent's chats run in, or ``None`` for other projects.
+
+    A created agent's saved folder when it has one; otherwise, as for Omni or an agent
+    made before agents had folders, the one :func:`agent_folder` names for it.
+    """
+    from omnigent.server.omni_agents import OMNI_AGENT_CONFIG_KEY
+
+    config = getattr(project, "config", None) or {}
+    if not isinstance(config.get(OMNI_AGENT_CONFIG_KEY), dict):
+        return None
+    saved = config.get("workspace")
+    if is_agent_folder(saved):
+        return saved
+    return agent_folder(project.name or "agent", project.id)
+
+
+async def away_from_host_home(
+    *, host_registry: Any, host_id: str, workspace: str, folder: str
+) -> str:
+    """*workspace*, or the agent's *folder* on the host when *workspace* is the host's home.
+
+    Harnesses load the instruction and memory files of the folder a chat runs in, and a
+    host's home is where every chat that didn't pick a folder lands. An agent's chat
+    there would read whatever any other agent's chat left in it.
+
+    :param workspace: The canonical folder the chat would run in.
+    :raises ValueError: When the host can't make *folder*.
+    """
+    from omnigent.server.routes._workspace_validation import (
+        WorkspaceValidationError,
+        _ask_host_stat,
+    )
+
+    host_conn = host_registry.get(host_id)
+    if host_conn is None:
+        return workspace
+    try:
+        home = await _ask_host_stat(host_registry=host_registry, host_conn=host_conn, path="~")
+    except WorkspaceValidationError:
+        return workspace
+    if home.get("canonical_path") != workspace:
+        return workspace
+    return await materialize_agent_folder(
+        host_registry=host_registry, host_conn=host_conn, folder=folder
+    )

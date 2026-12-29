@@ -63,6 +63,8 @@ from omnigent.factory.ticket_workers import (
 from omnigent.mcp_selection import FACTORY_MCP_SERVICE
 from omnigent.omni_agents import agent_block
 from omnigent.omni_agents import budget as omni_budget
+from omnigent.omni_agents.guidance import BUDGET_PAUSED_RULE
+from omnigent.omni_agents.hand_off_delivery import delivery_state, note_delivery
 from omnigent.omni_agents.hand_offs import (
     HAND_OFF_CHAT_LABEL,
     HAND_OFF_STALL_SECONDS,
@@ -71,6 +73,7 @@ from omnigent.omni_agents.hand_offs import (
     OWN_WORK_QUIET_SECONDS,
     OWN_WORK_RETRY_SECONDS,
     STUCK_VIA_LABEL,
+    hand_off_failure_reason,
     hand_off_progress,
     hand_off_stall_reason,
     own_work_quiet_reason,
@@ -111,6 +114,12 @@ RESTART_COOLDOWN_S = 5 * 60
 #: A worker counts as stalled after this many stall thresholds without progress.
 STALL_FACTOR = 2
 _CHECK_SECONDS = 60
+#: How often the projects with a hand-off that hasn't started are looked at again.
+_HOT_CHECK_SECONDS = 15
+#: A hand-off not taken up this long after it was sent is sent again.
+HAND_OFF_RETRY_SECONDS = 20
+#: At most this many projects are watched closely at once; the regular pass covers the rest.
+_HOT_PROJECTS_MAX = 256
 _PROJECTS_PER_PASS = 16
 _TICKET_PAGES_PER_PROJECT = 2
 _EVENTS_READ = 50
@@ -343,7 +352,19 @@ class FailureWatch:
         self._project_after: tuple[int, str] | None = None
         # The tasks whose paused line this watch has written, by month and limit.
         self._paused_told: set[tuple[str, str]] = set()
+        # Projects with a hand-off that hasn't started, until when to look at them closely.
+        # The regular pass reaches a project only every few minutes once there are many.
+        self._hot: dict[tuple[int, str], float] = {}
         self._task: asyncio.Task[None] | None = None
+        self._hot_task: asyncio.Task[None] | None = None
+
+    def note_hand_off(self, workspace: int, project_id: str) -> None:
+        """Look at *project_id*'s hand-offs every few seconds until they've started."""
+        key = (workspace, project_id)
+        self._hot.pop(key, None)
+        if len(self._hot) >= _HOT_PROJECTS_MAX:
+            self._hot.pop(next(iter(self._hot)))
+        self._hot[key] = self._clock() + HAND_OFF_STALL_SECONDS + _CHECK_SECONDS
 
     def start(self) -> None:
         async def run() -> None:
@@ -354,13 +375,58 @@ class FailureWatch:
                 except Exception:
                     _logger.exception("Failure watch pass failed")
 
+        async def run_hot() -> None:
+            while True:
+                await asyncio.sleep(_HOT_CHECK_SECONDS)
+                try:
+                    await self.check_hot_once()
+                except Exception:
+                    _logger.exception("Failure watch hand-off pass failed")
+
         self._task = asyncio.create_task(run(), name="omni-failure-watch")
+        self._hot_task = asyncio.create_task(run_hot(), name="omni-failure-watch-hand-offs")
 
     async def stop(self) -> None:
-        if self._task is not None:
-            self._task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await self._task
+        for task in (self._task, self._hot_task):
+            if task is not None:
+                task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await task
+
+    async def check_hot_once(self) -> None:
+        """Look again at the hand-offs of projects that have one not yet started."""
+        if not self._factory.background_enabled():
+            return
+        now = self._clock()
+        for key, until in list(self._hot.items()):
+            if until <= now:
+                self._hot.pop(key, None)
+        if not self._hot:
+            return
+        keys = list(self._hot)
+        owned = (
+            set(await self._owned_projects([project_id for _, project_id in keys]))
+            if self._owned_projects is not None
+            else None
+        )
+        for workspace, project_id in keys:
+            if owned is not None and project_id not in owned:
+                continue
+            # Its hand-offs that still wait put it back.
+            self._hot.pop((workspace, project_id), None)
+            try:
+                with background_scope(workspace):
+                    project = await asyncio.to_thread(
+                        self._factory.project, project_id, refresh_gate=False
+                    )
+                    if project is None or not _watched(project):
+                        continue
+                    scope = await project_owner_scope(self._factory, project, self._owner_scope)
+                    with scope:
+                        if await asyncio.to_thread(self._factory.project_active, project):
+                            await self._hand_offs(workspace, project)
+            except Exception:
+                _logger.warning("Failure watch skipped a project's hand-offs", exc_info=True)
 
     async def check_once(self) -> None:
         """One bounded pass over the projects after the saved cursor."""
@@ -490,7 +556,10 @@ class FailureWatch:
         agent = label_value(ticket, HANDED_OFF_LABEL) or "The agent"
         thread_id = label_value(ticket, HAND_OFF_THREAD_LABEL)
         waited = self._clock() - ticket.created_at
-        if thread_id is None or waited < OWN_WORK_RETRY_SECONDS:
+        if thread_id is None:
+            return
+        if waited < HAND_OFF_RETRY_SECONDS:
+            self.note_hand_off(workspace, project.id)
             return
         via = label_value(ticket, STUCK_VIA_LABEL)
         if via is not None:
@@ -507,8 +576,9 @@ class FailureWatch:
                 )
             return
         flag_prefix = hand_off_stall_reason(agent, 0).rsplit(" after ", 1)[0]
+        failed_prefix = hand_off_failure_reason(agent, "").rsplit(":", 1)[0]
         stuck = label_value(ticket, STUCK_LABEL)
-        ours = stuck is not None and stuck.startswith(flag_prefix)
+        ours = stuck is not None and stuck.startswith((flag_prefix, failed_prefix))
         if stuck is not None and not ours:
             return
         started, acknowledged = await asyncio.to_thread(
@@ -530,9 +600,50 @@ class FailureWatch:
                 _their_reason(agent, theirs, their_stuck),
             )
             return
-        # Once flagged Stuck, the person decides whether to send it again.
+
+        def applies(locked: Ticket) -> bool:
+            return (
+                locked.stage_id in open_stages
+                and label_value(locked, HANDED_OFF_LABEL) is not None
+            )
+
+        reference = _reference(ticket)
+        cause = (
+            lasting_failure(await self._session(thread_id), now=self._clock())
+            if started is False
+            else None
+        )
+        if cause is not None:
+            # Sending it again meets the same error: say what it is now, not after the wait.
+            await self._start_flag(
+                workspace,
+                project,
+                ticket,
+                started=False,
+                flag_prefix=failed_prefix,
+                reason=hand_off_failure_reason(agent, cause),
+                replaces=(flag_prefix, failed_prefix),
+                applies=applies,
+                started_text=f"{agent} has started it.",
+                marker=("hand_off_started", "hand_off_failed"),
+                notice=(
+                    f"{watch_notice_header('Hand-off failed')}\n"
+                    f"{agent} couldn't start {reference}: {cause}. It's flagged Stuck.\n\n"
+                    "{details}\n\nThe chat already shows the person that "
+                    f"{reference} is stuck and why, so don't say it again: ask them in one "
+                    f"line whether to wait until {agent} can run again or have you do it."
+                ),
+                seed="omni-hand-off-failed",
+            )
+            return
+        # Once flagged Stuck, the person decides whether to send it again. An unreadable
+        # thread isn't sent again every few seconds; the regular pass tries it.
         if started is not True and not ours and self._resume_inputs is not None:
+            if started is False:
+                # Until it starts, this project is looked at every few seconds.
+                self.note_hand_off(workspace, project.id)
             await self._resume_thread(thread_id)
+            await self._note_delivery(project, ticket, agent, thread_id)
         # The receiving agent's chat answers at its limit; the work it filed for that is
         # what waits. A thread that never answered is a stall, whatever the budget.
         held = (
@@ -542,15 +653,13 @@ class FailureWatch:
         )
         if held is not None:
             await self._budget_paused(
+                workspace,
                 project,
                 ticket,
                 agent=held[0],
                 budget=held[1],
-                flag_prefix=flag_prefix,
-                applies=lambda locked: (
-                    locked.stage_id in open_stages
-                    and label_value(locked, HANDED_OFF_LABEL) is not None
-                ),
+                flag_prefix=(flag_prefix, failed_prefix),
+                applies=applies,
             )
             return
         if waited < HAND_OFF_STALL_SECONDS:
@@ -561,7 +670,6 @@ class FailureWatch:
         # Flag a hand-off that hasn't started, clear our flag once it has; else nothing changed.
         if started != ours:
             return
-        reference = _reference(ticket)
         await self._start_flag(
             workspace,
             project,
@@ -569,10 +677,8 @@ class FailureWatch:
             started=started,
             flag_prefix=flag_prefix,
             reason=hand_off_stall_reason(agent, waited),
-            applies=lambda locked: (
-                locked.stage_id in open_stages
-                and label_value(locked, HANDED_OFF_LABEL) is not None
-            ),
+            replaces=(failed_prefix,) if started else (),
+            applies=applies,
             started_text=f"{agent} has started it.",
             marker=("hand_off_started", "hand_off_stalled"),
             notice=(
@@ -701,6 +807,27 @@ class FailureWatch:
         if written is not None and written[1]:
             self._factory.ticket_events_written(written[0], written[1])
 
+    async def _note_delivery(
+        self, project: Project, ticket: Ticket, agent: str, thread_id: str
+    ) -> None:
+        """Say on the task where the request is after sending it again."""
+        try:
+            state = await asyncio.to_thread(
+                delivery_state, self._conversations, ticket.id, thread_id
+            )
+            await asyncio.to_thread(
+                note_delivery,
+                self._factory,
+                project,
+                ticket.id,
+                f"Sent again to {agent}'s thread: {state}.",
+                actor_name=SYSTEM_ACTOR_NAME,
+                marker_key=MARKER_KEY,
+                agent_id=FAILURE_WATCH_AGENT_ID,
+            )
+        except Exception:
+            _logger.warning("Failure watch could not note a hand-off's delivery", exc_info=True)
+
     async def _resume_thread(self, thread_id: str) -> None:
         """Send a hand-off thread's saved request on, starting its runner if it's gone.
 
@@ -752,15 +879,13 @@ class FailureWatch:
         ):
             # No worker may start, so starting one again or flagging it would only mislead.
             await self._budget_paused(
+                workspace,
                 project,
                 ticket,
                 agent=project,
                 budget=budget,
-                flag_prefix=(
-                    OWN_WORK_NO_HOST_REASON
-                    if stuck is not None and stuck.startswith(OWN_WORK_NO_HOST_REASON)
-                    else unstarted_prefix
-                ),
+                # A stop at the limit is the limit holding its turns, not a stall.
+                flag_prefix=(unstarted_prefix, quiet_prefix, OWN_WORK_NO_HOST_REASON),
                 applies=lambda locked: locked.stage_id in open_stages and _own_work(locked),
             )
             return
@@ -932,12 +1057,13 @@ class FailureWatch:
 
     async def _budget_paused(
         self,
+        workspace: int,
         project: Project,
         ticket: Ticket,
         *,
         agent: Project,
         budget: Budget,
-        flag_prefix: str,
+        flag_prefix: str | tuple[str, ...],
         applies: Callable[[Ticket], bool],
     ) -> None:
         """Take off our not-started flag from a task *agent*'s limit holds, and say so once.
@@ -972,6 +1098,20 @@ class FailureWatch:
         await asyncio.to_thread(
             post_paused, self._factory, project, ticket, agent=agent, budget=budget
         )
+        if written is not None and written[1]:
+            # The stall note asked the chat to offer doing the task itself, which would
+            # spend past the limit, so it hears that the pause replaced the stall.
+            await self._notify_chat(
+                workspace,
+                project,
+                ticket,
+                f"{watch_notice_header('Task paused')}\n"
+                f"{_reference(ticket)} is no longer stuck: the spend limit paused it. "
+                "The chat already shows the person a line saying so."
+                f"\n\n{{details}}\n\n{BUDGET_PAUSED_RULE} If you offered to do it here, "
+                "take that back in one line; don't repeat the paused line.",
+                f"omni-budget-paused:{ticket.id}:{written[1][-1].position}",
+            )
         if len(self._paused_told) >= _PAUSED_TOLD_MAX:
             self._paused_told.clear()
         self._paused_told.add(told)
@@ -990,11 +1130,13 @@ class FailureWatch:
         marker: tuple[str, str],
         notice: str,
         seed: str,
+        replaces: tuple[str, ...] = (),
     ) -> None:
         """Clear our Stuck flag on a task that started, else set it and tell its chat.
 
         *applies* re-checks the locked ticket; *notice* is the chat's note, with
-        ``{details}`` where the task's fenced title goes.
+        ``{details}`` where the task's fenced title goes. A flag starting with one of
+        *replaces* is ours too, and gives way to *reason*.
         """
         actor = EventActor(user_id=project.user_id, agent_id=FAILURE_WATCH_AGENT_ID)
 
@@ -1004,7 +1146,7 @@ class FailureWatch:
                 return TicketChange()
             current = label_value(locked, STUCK_LABEL)
             if started:
-                if current is None or not current.startswith(flag_prefix):
+                if current is None or not current.startswith((flag_prefix, *replaces)):
                     return TicketChange()
                 return TicketChange(
                     labels=[label for label in locked.labels if label.get("key") != STUCK_LABEL],
@@ -1014,10 +1156,13 @@ class FailureWatch:
                         MARKER_KEY: {"kind": marker[0]},
                     },
                 )
-            if current is not None:
+            if current is not None and (
+                not replaces or current == reason[:200] or not current.startswith(replaces)
+            ):
                 return TicketChange()
+            kept = [label for label in locked.labels if label.get("key") != STUCK_LABEL]
             return TicketChange(
-                labels=[*locked.labels, {"key": STUCK_LABEL, "value": reason[:200]}],
+                labels=[*kept, {"key": STUCK_LABEL, "value": reason[:200]}],
                 payload={
                     "text": f"Flagged Stuck: {reason}.",
                     "system_actor": SYSTEM_ACTOR_NAME,
@@ -1038,9 +1183,22 @@ class FailureWatch:
         from omnigent.omni_agents.task_outcomes import post_stuck
 
         await asyncio.to_thread(post_stuck, self._factory, project, ticket.id)
+        await self._notify_chat(
+            workspace, project, ticket, notice, f"{seed}:{ticket.id}:{written[1][-1].position}"
+        )
+
+    async def _notify_chat(
+        self, workspace: int, project: Project, ticket: Ticket, notice: str, stable: str
+    ) -> None:
+        """Send *notice* to the chat that recorded *ticket*, with its title at ``{details}``.
+
+        *stable* names this one notice, so a retried pass delivers it once.
+        """
+        chat = label_value(ticket, HAND_OFF_CHAT_LABEL)
+        if chat is None:
+            return
         title = defuse_tags(ticket.title or "Untitled", WRAPPER_TAGS)
         text = notice.replace("{details}", fenced_data("HANDED_OFF_TASK", "Task title", title))
-        stable = f"{seed}:{ticket.id}:{written[1][-1].position}"
         try:
             await self._delivery.deliver(
                 chat,
