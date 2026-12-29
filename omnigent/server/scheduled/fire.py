@@ -1195,7 +1195,12 @@ async def _run_fire_for_task_body(
     if task.continues_session:
         if not managed:
             try:
-                await _await_host_reconnect(deps, task)
+                conv = await asyncio.to_thread(
+                    deps.conversation_store.get_conversation, task.session_id
+                )
+                await _await_host_reconnect(
+                    deps, task, session_host_id=getattr(conv, "host_id", None)
+                )
             except _CannotLaunchScheduledFire as exc:
                 await recorder.finish(exc.status, error=str(exc), error_code=exc.error_code)
                 return
@@ -2618,8 +2623,14 @@ def _online_owner_hosts(deps: FireDeps, task: ScheduledTask) -> list[str]:
     ]
 
 
-async def _await_host_reconnect(deps: FireDeps, task: ScheduledTask) -> str | None:
-    """Wait briefly for an eligible host and return its reusable selection."""
+async def _await_host_reconnect(
+    deps: FireDeps, task: ScheduledTask, *, session_host_id: str | None = None
+) -> str | None:
+    """Wait briefly for an eligible host and return its reusable selection.
+
+    :param session_host_id: The host of the session a continuing run joins, which
+        is the one host that run can use, e.g. ``"host_1"``.
+    """
     registry, store = deps.host_registry, deps.host_store
     grace_s = deps.host_reconnect_grace_s
     if registry is None or store is None or grace_s <= 0:
@@ -2628,13 +2639,17 @@ async def _await_host_reconnect(deps: FireDeps, task: ScheduledTask) -> str | No
     if flags is None or not flags.enabled(Feature.SERVING_CAPACITY):
         # A deploy restarts the server before its hosts reconnect, so a run due then
         # would fail host_offline for every host. Wait only for what is left of that window.
-        if deps.server_started_at is None:
+        if deps.server_started_at is None or (
+            flags is not None and not flags.enabled(Feature.AUTOMATION_RESTART_GRACE)
+        ):
             return None
         grace_s = min(grace_s, deps.server_started_at + grace_s - time.time())
         if grace_s <= 0:
             return None
 
     async def available_host() -> str | None:
+        if session_host_id is not None:
+            return session_host_id if registry.get(session_host_id) is not None else None
         if task.host_id is not None:
             return task.host_id if registry.get(task.host_id) is not None else None
         try:

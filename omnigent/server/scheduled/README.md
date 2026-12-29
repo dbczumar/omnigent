@@ -879,8 +879,10 @@ deployment:
   replicas, this relies on `owned_hosts` sending the run to the server that holds
   the host's connection. Within `host_reconnect_grace_seconds` of a server start,
   while hosts are still reconnecting after a deploy, a run waits for the rest of
-  that window for its host before failing `host_offline`. With `serving_capacity`
-  on, it waits the full grace at any time.
+  that window for its host before failing `host_offline`. A run that continues a
+  session waits for that session's host. `automation_restart_grace` (on by default)
+  turns the window off. With `serving_capacity` on, a run waits the full grace at any
+  time. Run now never waits.
 - An interrupted occurrence is not retried. Recovery records `failed`, and the
   task waits for its next scheduled time.
 - Each poll reads one page of pending Run now requests, so on a server with many

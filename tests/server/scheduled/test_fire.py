@@ -2666,6 +2666,7 @@ async def test_run_due_while_hosts_reconnect_after_a_server_start_waits_for_its_
     if seconds_since_start < 180:
         # The run is parked in the wait, not failed, until the host reconnects.
         await asyncio.sleep(0.2)
+        assert launched == []
         assert store.runs == [] or store.runs[0]["status"] not in ("failed", "skipped")
         registry.online.add("host_1")
     await asyncio.wait_for(_drain(), timeout=30)
@@ -3661,6 +3662,51 @@ async def test_continue_sends_the_prompt_into_the_session(
         *(u.get("labels") or {} for u in conv_store.updated),
     ]
     assert not any(key.startswith(MUTED_LABEL_KEY) for labels in written for key in labels)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("restart_grace", [True, False])
+async def test_continuing_run_after_a_server_start_waits_for_its_sessions_own_host(
+    restart_grace: bool,
+) -> None:
+    """Another of the owner's hosts coming back first doesn't end the wait: the run
+    can only go to its session's host. The feature switch turns the window off."""
+    store = FakeScheduledTaskStore(
+        rows={"task_1": _continuing_task(user_id="alice@example.com", host_id=None)}
+    )
+    registry = FakeHostRegistry(online={"host_2"})
+    launched: list[Any] = []
+
+    async def _launch(conv: Any, task: Any) -> None:
+        launched.append(conv)
+
+    hosts = {name: _FakeHost(name, "alice@example.com") for name in ("host_1", "host_2")}
+    features = "" if restart_grace else "-automation_restart_grace"
+    on_fire = build_on_fire(
+        replace(
+            _deps(
+                store,
+                conversation_store=_ExistingConversationStore(_continued_session()),
+                host_store=FakeHostStore(hosts),
+                host_registry=registry,
+                app_state=SimpleNamespace(
+                    feature_flags=resolve_feature_flags({"OMNIGENT_FEATURES": features})
+                ),
+            ),
+            host_reconnect_grace_s=180,
+            server_started_at=time.time() - 10,
+        ),
+        launch_dispatch=_launch,
+    )
+    await on_fire(0, "task_1")
+    if restart_grace:
+        await asyncio.sleep(1.5)
+        assert launched == []
+        registry.online.add("host_1")
+    await asyncio.wait_for(_drain(), timeout=30)
+
+    assert [conv.id for conv in launched] == ["conv_prev"]
+    assert [run["status"] for run in store.runs] == ["succeeded"]
 
 
 @pytest.mark.asyncio
