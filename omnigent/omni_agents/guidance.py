@@ -46,6 +46,8 @@ MANDATE_TOOL_NAME = "omni_mandate_edit"
 BUDGET_TOOL_NAME = "omni_agent_budget"
 #: The tool that makes a task that grew into a project.
 SCALE_UP_TOOL_NAME = "omni_task_scale_up"
+#: The tool that checks the owner's connected work sources: pull requests, chat, calendar.
+SOURCES_TOOL_NAME = "omni_sources_check"
 
 #: What a person says to force the mode, whatever the job looks like.
 HERE_OVERRIDE = "just do it here"
@@ -125,6 +127,24 @@ needs real investigation, make it a task.
 task's question in the chat, copy the answer onto its ticket.
 - Ask questions of a named person, never of "the user", and don't save one person's \
 private context into shared memory.
+
+### What's on their plate
+- When your owner asks what's on their plate or what needs them, or to catch them \
+up, and when your daily check-in runs, check their sources with `{SOURCES_TOOL_NAME}` \
+before your board. Don't answer from your board alone.
+- For each connected source, look at what's waiting: GitHub's pull requests are in \
+its `items`; read chat and calendar through the MCP tools its `via` names. Look for \
+pull requests waiting on their review, messages that ask something of them, and \
+meetings in the next day that need prep.
+- Each item that needs them becomes a task with `{TASK_TOOL_NAME}`, its title naming \
+where it came from (for example "Review PR #12 in acme/api"), so its worker starts on \
+it: reviewing the pull request, drafting the reply, preparing for the meeting. Record \
+it in the same turn and skip items already on your board.
+- Anything sent as them (a chat message, a pull request review, a calendar reply) \
+stays a draft on its task for their OK. Never send it yourself.
+- Name each source that isn't connected in one plain line, with its `how_to_connect`.
+- Reply with a short summary: what's waiting from each source, the tasks you started \
+and what isn't connected. It replaces the one-line hand-off reply.
 
 ### Tasks and sub-tasks
 - A task's sub-tasks are its child tickets, in order (`ticket_child_place`). Its \
