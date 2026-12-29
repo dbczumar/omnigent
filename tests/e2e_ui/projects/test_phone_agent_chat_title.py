@@ -199,3 +199,69 @@ def test_phone_created_agent_chat_shows_its_icon_and_name(
     _wait_on_me(base_url, db_uri, agent)
     thread_id = _thread(base_url, agent)
     _assert_title_shown(page, base_url, thread_id, "Release notes writer", "created-agent.png")
+
+
+#: How many of a long name's characters the bar keeps before it truncates, beside the
+#: host and harness controls (a name of narrow letters keeps a dozen).
+_NAME_MIN_CHARS = 9
+
+#: Width of the name's first *n* characters as drawn, against the width it's given.
+_PREFIX_FITS = """([selector, n]) => {
+    const el = document.querySelector(selector);
+    const text = el.firstChild;
+    const range = document.createRange();
+    range.setStart(text, 0);
+    range.setEnd(text, Math.min(n, text.length));
+    return [Math.ceil(range.getBoundingClientRect().width), el.clientWidth];
+}"""
+
+
+@_PHONE
+@pytest.mark.timeout(300)
+@pytest.mark.parametrize("name", ["Omnigent Pager Watch", "Accessibility"])
+def test_phone_long_agent_name_keeps_its_first_characters(
+    page: Page, agent_server: tuple[str, str], name: str
+) -> None:
+    base_url, _db_uri = agent_server
+    response = httpx.post(f"{base_url}/v1/omni-agents", json={"name": name}, timeout=20.0)
+    response.raise_for_status()
+    agent = dict(response.json())
+    httpx.post(
+        f"{base_url}/v1/omni-agents/{agent['id']}/activate", timeout=30.0
+    ).raise_for_status()
+    page.goto(f"{base_url}/c/{_thread(base_url, agent)}")
+    close = page.get_by_role("button", name="Close sidebar")
+    menu = page.get_by_test_id("header-conversation-actions")
+    expect(close.or_(menu).first).to_be_visible(timeout=60_000)
+    if close.is_visible():
+        close.click()
+    expect(menu).to_be_visible(timeout=30_000)
+    expect(page.locator(_TITLE)).to_contain_text(name, timeout=30_000)
+    if shots := os.environ.get("PHONE_AGENT_TITLE_SCREENSHOT_DIR"):
+        page.screenshot(path=str(Path(shots) / f"long-name-{len(name)}.png"))
+    # Nothing waiting: Tasks is the icon alone, under the same accessible name.
+    tasks = page.get_by_test_id("mobile-agent-tasks-button")
+    expect(tasks).to_be_visible(timeout=30_000)
+    expect(tasks).to_have_accessible_name("Tasks")
+    expect(tasks).to_have_text("")
+    selector = f"{_TITLE} > :nth-child(2)"
+    expect(page.locator(selector)).to_have_text(name)
+    page.wait_for_function(f"() => ({_SHOWN})({selector!r}) === 'shown'", timeout=10_000)
+    prefix, given = page.evaluate(f"(args) => ({_PREFIX_FITS})(args)", [selector, _NAME_MIN_CHARS])
+    clear = page.evaluate(
+        """(selector) => {
+            const name = document.querySelector(selector).getBoundingClientRect();
+            const pill = document
+                .querySelector('[data-mobile-header-group]')
+                .getBoundingClientRect();
+            return [Math.round(name.right), Math.round(pill.left)];
+        }""",
+        selector,
+    )
+    assert clear[0] <= clear[1], (
+        f"the name runs under the bar's controls: {clear}; bar: {page.evaluate(_BAR)}"
+    )
+    assert given >= prefix, (
+        f"{given}px of {name!r} shows, {prefix}px needed for {_NAME_MIN_CHARS} characters;"
+        f" bar: {page.evaluate(_BAR)}"
+    )

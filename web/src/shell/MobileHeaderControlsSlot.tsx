@@ -1,6 +1,7 @@
 import { createContext, useCallback, useContext, useMemo, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useIsMobileViewport } from "@/hooks/useIsMobileViewport";
+import { cn } from "@/lib/utils";
 
 type HeaderControlsTarget = { element: HTMLDivElement; sessionId: string | null } | null;
 
@@ -83,7 +84,13 @@ export function MobileHeaderControlsProvider({ children }: { children: ReactNode
   );
 }
 
-export function MobileHeaderControlsSlot({ sessionId }: { sessionId: string | null }) {
+export function MobileHeaderControlsSlot({
+  sessionId,
+  className,
+}: {
+  sessionId: string | null;
+  className?: string;
+}) {
   const context = useContext(MobileHeaderControlsContext);
   const setTarget = context?.setTarget;
   const registerTarget = useCallback(
@@ -95,7 +102,10 @@ export function MobileHeaderControlsSlot({ sessionId }: { sessionId: string | nu
       ref={registerTarget}
       data-session-id={sessionId}
       data-testid="mobile-header-controls-slot"
-      className="no-drag pointer-events-auto flex items-center empty:hidden max-md:gap-2"
+      className={cn(
+        "no-drag pointer-events-auto flex items-center empty:hidden max-md:gap-2",
+        className,
+      )}
     />
   );
 }
