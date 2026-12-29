@@ -169,6 +169,8 @@ TICKET_NUMBER_BACKFILL_MAX = 100
 TICKET_NUMBER_BACKFILL_MAX_SECONDS = 1.0
 EVENT_PAGE_MAX = 100
 SESSION_PAGE_MAX = 100
+#: Most links one :meth:`SqlAlchemyProjectTicketStore.session_ticket_links` read returns.
+SESSION_LINKS_MAX = 1000
 OUTBOX_PAGE_MAX = 32
 #: Most activity events one ticket keeps; appends past it are refused.
 TICKET_EVENT_CAP = 2000
@@ -4016,6 +4018,71 @@ class SqlAlchemyProjectTicketStore:
             stmt = stmt.where(link.ticket_id > start)
         with self._session("select_tickets_linked_to_sessions") as session:
             return [str(found) for found in session.scalars(stmt)]
+
+    def session_ticket_links(
+        self, project_id: str, session_ids: Sequence[str], *, limit: int = SESSION_LINKS_MAX
+    ) -> tuple[dict[str, list[str]], set[str]]:
+        """The project's ticket ids each of *session_ids* is linked to, in id order, and the
+        sessions whose links were all read.
+
+        One bounded walk of the project's primary-key prefix, as
+        :meth:`tickets_linked_to_sessions` makes, reading at most *limit* links, a
+        session's at a time. A session the read stopped inside, and the ones after it,
+        aren't in the second set, so ask again for those. A session with more than
+        *limit* links on its own keeps its first *limit*. A session with no link is in
+        the second set alone.
+        """
+        project = parse_id(project_id)
+        stored = sorted(
+            {
+                normalized
+                for value in session_ids
+                if (normalized := self._session_ids.to_stored(value)) is not None
+            }
+        )
+        if project is None or not stored or limit <= 0:
+            return {}, set()
+        link = SqlProjectTicketSession
+        stmt = (
+            select(link.session_id, link.ticket_id)
+            .prefix_with(
+                f"/*+ MAX_EXECUTION_TIME({SESSION_LOOKUP_MAX_EXECUTION_MS}) */", dialect="mysql"
+            )
+            .prefix_with(
+                "/* queryName=omnigent.factory.ticket_store.select_session_ticket_links */",
+                dialect="mysql",
+            )
+            .with_hint(link, "FORCE INDEX (PRIMARY)", dialect_name="mysql")
+            .where(
+                link.workspace_id == current_workspace_id(),
+                link.project_id == project,
+                link.session_id.in_(stored),
+            )
+            .order_by(link.session_id, link.ticket_id)
+            .limit(limit + 1)
+        )
+        with self._session("select_session_ticket_links") as session:
+            rows = [(str(saved), str(ticket)) for saved, ticket in session.execute(stmt)]
+        stopped = None
+        if len(rows) > limit:
+            stopped = rows[limit][0]
+            rows = rows[:limit]
+            if rows[0][0] != stopped:
+                # The session the read stopped inside is read again from its first link.
+                rows = [row for row in rows if row[0] != stopped]
+            else:
+                # One session holds more than *limit* links on its own: it keeps those.
+                after = stored.index(rows[0][0]) + 1
+                stopped = stored[after] if after < len(stored) else None
+        found: dict[str, list[str]] = {}
+        for saved, ticket in rows:
+            found.setdefault(self._session_ids.to_public(saved), []).append(ticket)
+        done = {
+            self._session_ids.to_public(saved)
+            for saved in stored
+            if stopped is None or saved < stopped
+        }
+        return found, done
 
     def scan_linked_tickets(self, project_id: str, ticket_ids: Sequence[str]) -> set[str]:
         """Return which of up to a hundred tickets have at least one linked session."""

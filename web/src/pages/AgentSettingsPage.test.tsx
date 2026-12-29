@@ -99,7 +99,7 @@ function spend(overrides: Partial<OmniAgentSpend> = {}): OmniAgentSpend {
     limit_micros: null,
     remaining_micros: null,
     over_limit: false,
-    tasks: { status: "ready", days: 90, as_of: 0, by_task: {} },
+    tasks: { status: "ready", days: 29, by_task: {} },
     ...overrides,
   };
 }
