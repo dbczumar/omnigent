@@ -5911,6 +5911,24 @@ def test_clean_codex_env_includes_databricks_bearer(monkeypatch) -> None:
     assert "DATABRICKS_TOKEN" not in env
 
 
+def test_clean_codex_env_includes_databricks_bearer_command(monkeypatch) -> None:
+    """The command form of the bearer hatch reaches Codex's auth command.
+
+    Without it, machine-managed Codex config runs ``ug auth-token --browser-login``
+    with nothing to short-circuit it, and a host with no Databricks login starts an
+    interactive ``databricks auth login``.
+
+    :param monkeypatch: Pytest monkeypatch fixture.
+    """
+    from omnigent.inner.codex_executor import _clean_codex_env
+
+    monkeypatch.setenv("DATABRICKS_BEARER_COMMAND", "sh -c 'exit 1'")
+
+    env = _clean_codex_env()
+
+    assert env.get("DATABRICKS_BEARER_COMMAND") == "sh -c 'exit 1'"
+
+
 def test_clean_codex_env_includes_omnigent_session_marker(monkeypatch) -> None:
     """The ``OMNIGENT`` session marker survives the codex env scrub.
 

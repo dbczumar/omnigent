@@ -794,6 +794,11 @@ def _clean_codex_env(extra_allow: Iterable[str] = ()) -> dict[str, str]:
             "PYTHONUTF8",
             "OTEL_RESOURCE_ATTRIBUTES",
             "DATABRICKS_BEARER",  # explicit CI/integration bearer used by auth.command
+            # The command form of the same hatch. Unity Gateway's ``ug auth-token``
+            # runs it and fails closed instead of starting a browser sign-in, which
+            # is how a host with no Databricks login keeps machine-managed Codex
+            # config from opening an interactive ``databricks auth login``.
+            "DATABRICKS_BEARER_COMMAND",
             "DATABRICKS_CODEX_TOKEN",  # env_key in ~/.codex/config.toml's DB provider
             # Service-principal M2M credentials, so a Databricks-gateway
             # ``auth.command`` can mint an OAuth token from the SP on each

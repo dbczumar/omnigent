@@ -127,6 +127,21 @@ def local_server_env(
     return env
 
 
+# Machine-managed Unity Gateway config (/etc/codex/requirements.toml, Claude
+# managed settings) points Codex and Claude at ``ug auth-token --browser-login``,
+# which reads that file whatever HOME is. Under a scrubbed HOME it finds no login
+# and starts an interactive ``databricks auth login`` that outlives the test. ug
+# runs DATABRICKS_BEARER_COMMAND instead of its own sign-in and fails closed, so
+# this makes every such call fail at once with one line.
+SCRUBBED_RUNTIME_SIGN_IN_MESSAGE = (
+    "isolated test runtime: Databricks sign-in is disabled; "
+    "pass DATABRICKS_BEARER_COMMAND in env to supply one"
+)
+SCRUBBED_RUNTIME_BEARER_COMMAND = (
+    f"sh -c 'echo \"{SCRUBBED_RUNTIME_SIGN_IN_MESSAGE}\" >&2; exit 1'"
+)
+
+
 def isolated_process_env(
     home: Path, overrides: Mapping[str, str | None], base_env: Mapping[str, str] | None
 ) -> dict[str, str]:
@@ -150,6 +165,7 @@ def isolated_process_env(
         OMNIGENT_LOCAL_SINGLE_USER="1",
         OMNIGENT_DISABLE_CATALOG_LOOKUP="1",
         OMNIGENT_DISABLE_TELEMETRY="1",
+        DATABRICKS_BEARER_COMMAND=SCRUBBED_RUNTIME_BEARER_COMMAND,
     )
     for name, value in overrides.items():
         if value is None:
