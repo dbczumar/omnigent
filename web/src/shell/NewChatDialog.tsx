@@ -7941,7 +7941,14 @@ function NewChatLandingContent({
   // A starter card sends once the composer holds its text and can start.
   const [starterToSend, setStarterToSend] = useState<string | null>(null);
   useEffect(() => {
-    if (starterToSend === null || message !== starterToSend || !canSubmit) return;
+    if (starterToSend === null) return;
+    // The card set the composer text with the pending send, so a mismatch means
+    // the person edited it: leave it for them to send.
+    if (message !== starterToSend) {
+      setStarterToSend(null);
+      return;
+    }
+    if (!canSubmit) return;
     setStarterToSend(null);
     void handleCreateRef.current();
   }, [starterToSend, message, canSubmit]);
