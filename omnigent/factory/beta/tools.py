@@ -208,7 +208,14 @@ TOOLS: dict[str, BetaTool] = {
         "Managers can undo. Needs Editor access.",
         {
             "type": "object",
-            "properties": {"text": {"type": "string"}},
+            "properties": {
+                "text": {"type": "string"},
+                "expected_mandate": {
+                    "type": "string",
+                    "description": "The mandate the text was written from. In an Omni "
+                    "Agent's project, nothing is written if the mandate changed since.",
+                },
+            },
             "required": ["text"],
             "additionalProperties": False,
         },

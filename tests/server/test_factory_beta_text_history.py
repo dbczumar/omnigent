@@ -14,7 +14,7 @@ from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConver
 from omnigent.stores.project_store.sqlalchemy_store import SqlAlchemyProjectStore
 from tests.server.test_factory_beta import ALICE, BOB
 from tests.server.test_factory_beta import make as beta_make
-from tests.server.test_factory_beta_mandates import _tool_propose, _use_fake_clock
+from tests.server.test_factory_beta_mandates import _rpc, _tool_propose, _use_fake_clock
 
 make = beta_make
 
@@ -224,3 +224,32 @@ async def test_a_write_racing_the_agents_records_the_text_it_really_replaced(
     newest, replaced = (await client.get(_history_path(project))).json()["items"]
     assert newest["text"] == "The agent's."
     assert (replaced["text"], replaced["via"]) == ("Racing.", "baseline")
+
+
+async def test_an_agent_write_from_a_stale_read_is_refused(
+    make: Any, db_uri: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Given the mandate it read, the agent's write never reverts a change made since."""
+    app, client, project, session_id = await make("factory", opted_in=True)
+    _mark_agent(db_uri, project)
+    pushed = _refreshes(monkeypatch)
+    settings = app.state.factory.settings
+    settings.update(project, actor_user_id=None, changes={"mandate": "Read."})
+
+    def write(text: str, expected: str) -> Any:
+        arguments = {"text": text, "expected_mandate": expected}
+        params = {"name": "mandate_propose", "arguments": arguments}
+        return _rpc(client, session_id, "tools/call", params)
+
+    accepted = (await write("Read, then edited.", "Read.")).json()["result"]
+    assert not accepted.get("isError"), accepted
+    assert _mandate(db_uri, project) == "Read, then edited."
+
+    # A Manager's edit lands after the agent read "Read, then edited.".
+    settings.update(project, actor_user_id=None, changes={"mandate": "The Manager's."})
+    refused = (await write("Edited again.", "Read, then edited.")).json()["result"]
+    assert refused["isError"] and "changed since it was read" in refused["content"][0]["text"]
+    assert _mandate(db_uri, project) == "The Manager's."
+    texts = [item["text"] for item in (await client.get(_history_path(project))).json()["items"]]
+    assert texts == ["Read, then edited.", "Read."]
+    assert pushed == [project]
