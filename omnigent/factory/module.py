@@ -28,6 +28,7 @@ from omnigent.factory.access import (
 )
 from omnigent.factory.helper_limit import MAX_CONCURRENT_HELPERS_SETTING, max_concurrent_helpers
 from omnigent.factory.managed_tasks import RULE_PROVIDERS, SLACK
+from omnigent.factory.mandate_write import record_mandate_edit
 from omnigent.factory.project_settings import (
     HOME_SPACE_SETTING,
     HOME_SPACE_SUGGESTION_DISMISSED_SETTING,
@@ -403,18 +404,9 @@ def create_factory_router(access: FactoryAccess) -> APIRouter:
         if project is None:
             raise not_found()
         if "mandate" in changes:
-            from omnigent.factory.beta.text_history import mandate_of, record_change
-
-            await asyncio.to_thread(
-                record_change,
-                factory,
-                project,
-                replaced[-1],
-                mandate_of(project),
-                via="person",
-                user_id=caller.user_id,
+            await record_mandate_edit(
+                request.app, factory, project, replaced[-1], user_id=caller.user_id
             )
-            refresh_after_project_text_edit(request.app, project)
         return await asyncio.to_thread(_settings_response, factory, project, caller)
 
     @router.put("/projects/{project_id}/factory/stages")
