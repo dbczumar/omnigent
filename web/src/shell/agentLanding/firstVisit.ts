@@ -28,6 +28,20 @@ let firstVisitCheck: Promise<string | null> | null = null;
 // the plain composer.
 let firstVisitHandled = false;
 
+/**
+ * Set in this browser's storage to mark the first visit as already done, so the bare
+ * home page stays the plain composer even for a person with no sessions yet.
+ */
+export const FIRST_VISIT_DONE_STORAGE_KEY = "omnigent:first-visit-done";
+
+function firstVisitAlreadyDone(): boolean {
+  try {
+    return window.localStorage.getItem(FIRST_VISIT_DONE_STORAGE_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
 /** Sends a first visit to the bare home page (`bareHome`) on to Omni. */
 export function useFirstVisitRedirect(bareHome: boolean): void {
   const navigate = useNavigate();
@@ -39,6 +53,10 @@ export function useFirstVisitRedirect(bareHome: boolean): void {
   }, [bareHome]);
   useEffect(() => {
     if (!bareHome || firstVisitHandled) return;
+    if (firstVisitAlreadyDone()) {
+      firstVisitHandled = true;
+      return;
+    }
     firstVisitCheck ??= firstVisitDestination()
       .then(async (destination) => {
         // Listing agents can create Omni's project, which a project list cached

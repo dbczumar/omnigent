@@ -16,6 +16,7 @@ import { createElement, StrictMode, type ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { renderHook, waitFor } from "@testing-library/react";
 import {
+  FIRST_VISIT_DONE_STORAGE_KEY,
   firstVisitDestination,
   resetFirstVisitCheckForTests,
   useFirstVisitRedirect,
@@ -29,6 +30,7 @@ function sessions(data: unknown[]) {
 
 beforeEach(() => {
   resetFirstVisitCheckForTests();
+  window.localStorage.clear();
   navigateMock.mockReset();
   fetchMock.mockReset();
   listOmniAgentsMock.mockReset().mockResolvedValue([OMNI]);
@@ -63,6 +65,21 @@ describe("firstVisitDestination", () => {
 });
 
 describe("useFirstVisitRedirect", () => {
+  it("stays on the plain home page once this browser marked the first visit done", async () => {
+    window.localStorage.setItem(FIRST_VISIT_DONE_STORAGE_KEY, "1");
+    fetchMock.mockResolvedValue(sessions([]));
+    getOmniAgentThreadMock.mockResolvedValue({ agent_id: OMNI.id, conversation_id: null });
+    const client = new QueryClient();
+    const wrapper = ({ children }: { children: ReactNode }) =>
+      createElement(QueryClientProvider, { client }, children);
+    renderHook(() => useFirstVisitRedirect(true), { wrapper });
+    await new Promise((resolve) => {
+      setTimeout(resolve, 0);
+    });
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(navigateMock).not.toHaveBeenCalled();
+  });
+
   it("refreshes the project list before going to Omni", async () => {
     fetchMock.mockResolvedValue(sessions([]));
     getOmniAgentThreadMock.mockResolvedValue({ agent_id: OMNI.id, conversation_id: null });
