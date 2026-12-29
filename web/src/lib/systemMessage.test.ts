@@ -5,6 +5,7 @@ import {
   taskNotificationMarkerContent,
   isClaudeAgentMessageContent,
   isSystemUserContent,
+  FAILURE_WATCH_ORIGIN,
   parseSystemMessage,
   stripAgentRunBrief,
   stripAgentRunTrailer,
@@ -89,6 +90,28 @@ describe("parseSystemMessage", () => {
       label: "Session resumed",
       body: "Continue existing work.",
     });
+  });
+
+  it("keeps a failure-watch note to its status line", () => {
+    const note =
+      "[System: Hand-off not started after 7 min]\nBuilder hasn't started T-3.\n\n" +
+      "<<<HANDED_OFF_TASK\nShip it\nHANDED_OFF_TASK>>>\n\nTell the person now.";
+    const watch = { origin: FAILURE_WATCH_ORIGIN };
+    expect(parseSystemMessage(note, watch)).toEqual({
+      kind: "watch_notice",
+      label: "Hand-off not started after 7 min",
+      body: "",
+    });
+    expect(parseSystemMessage("[System: Task not started after 12 min]\nx", watch)?.kind).toBe(
+      "watch_notice",
+    );
+    expect(parseSystemMessage("[System: Worker down]\nx", watch)?.kind).toBe("watch_notice");
+    expect(parseSystemMessage("[System: Session restarted]\nx", watch)?.kind).toBe("watch_notice");
+  });
+
+  it("leaves a typed copy of a failure-watch note as the person's message", () => {
+    expect(parseSystemMessage("[System: Hand-off not started after 7 min]\nhi")).toBeNull();
+    expect(parseSystemMessage("[System: Worker down]", { origin: "loop" })).toBeNull();
   });
 
   it("returns null for plain user text", () => {
