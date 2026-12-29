@@ -420,6 +420,23 @@ it("says the task in its activity, and shows the agent's notes without a fold", 
   expect(panel).not.toHaveTextContent(/agent note/);
 });
 
+it("puts each section's actions at the right of its header, as the panel's other sections do", async () => {
+  server.permissionLevel = LEVEL_EDIT;
+  server.ticket = { ...server.ticket, description: "" };
+  mount(<TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={vi.fn()} />);
+  const headerOf = (section: HTMLElement) =>
+    within(section).getByRole("heading").parentElement as HTMLElement;
+  const files = await screen.findByRole("region", { name: "Files it made" });
+  expect(within(headerOf(files)).getByRole("button", { name: /Upload file/ })).toBeVisible();
+  expect(within(headerOf(files)).getByRole("button", { name: /Add link/ })).toBeVisible();
+  const description = screen.getByRole("region", { name: "Description" });
+  expect(
+    within(headerOf(description)).getByRole("button", { name: /Add description/ }),
+  ).toBeVisible();
+  // The empty body says so, rather than holding a second button.
+  expect(within(screen.getByTestId("factory-ticket-description")).queryByRole("button")).toBeNull();
+});
+
 it("shows a task tagged in Slack as requested via Slack, linked to its thread", async () => {
   const thread = "https://chat.example.test/archives/C1/p1700000000000100";
   server.ticket = {

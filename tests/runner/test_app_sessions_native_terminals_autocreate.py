@@ -8003,7 +8003,7 @@ async def test_auto_create_claude_terminal_launch_gate_folds_a_canonical_overrid
     selected_model = "private/model-b[large]" if endpoint == "bound" else "claude-opus-4-8"
 
     def _handle_request(request: httpx.Request) -> httpx.Response:
-        if request.method == "PATCH":
+        if request.method == "PATCH" or request.url.path.endswith("/model-override/reset"):
             patches.append(json.loads(request.content))
         return httpx.Response(200, json={"model_override": selected_model, "labels": {}})
 
@@ -8050,14 +8050,16 @@ async def test_auto_create_claude_terminal_launch_gate_folds_a_canonical_overrid
             resolve_launch_config=_resolve,
         )
     args = captured["spec"].args
-    pick_resets = [body for body in patches if "model_override" in body]
+    pick_resets = [
+        body for body in patches if "model_override" in body or "expected_model_override" in body
+    ]
     if endpoint in ("subscription", "bound"):
         assert args[args.index("--model") + 1] == selected_model
         assert pick_resets == []
     else:
         # The folded reset lands on the gateway default Opus, marked [1m].
         assert args[args.index("--model") + 1] == "system.ai.claude-opus-5[1m]"
-        assert pick_resets == [{"model_override": "default"}]
+        assert pick_resets == [{"expected_model_override": selected_model}]
 
     await fake_client.aclose()
 
@@ -8108,7 +8110,7 @@ async def test_auto_create_claude_terminal_unserved_pick_resets_to_the_catalog_d
     patches: list[dict[str, Any]] = []
 
     def _handle_request(request: httpx.Request) -> httpx.Response:
-        if request.method == "PATCH":
+        if request.method == "PATCH" or request.url.path.endswith("/model-override/reset"):
             patches.append(json.loads(request.content))
         return httpx.Response(200, json={"model_override": "gpt-5.4", "labels": {}})
 
@@ -8129,9 +8131,9 @@ async def test_auto_create_claude_terminal_unserved_pick_resets_to_the_catalog_d
     )
     args = captured["spec"].args
     assert args[args.index("--model") + 1] == "claude-opus-4-8[1m]"
-    assert [body for body in patches if "model_override" in body] == [
-        {"model_override": "default"}
-    ]
+    assert [
+        body for body in patches if "model_override" in body or "expected_model_override" in body
+    ] == [{"expected_model_override": "gpt-5.4"}]
 
     await fake_client.aclose()
 
@@ -8276,7 +8278,7 @@ async def test_auto_create_claude_terminal_refreshes_a_stale_catalog_before_rese
     patches: list[dict[str, Any]] = []
 
     def _handle_request(request: httpx.Request) -> httpx.Response:
-        if request.method == "PATCH":
+        if request.method == "PATCH" or request.url.path.endswith("/model-override/reset"):
             patches.append(json.loads(request.content))
         return httpx.Response(200, json={"model_override": "claude-haiku-4-5", "labels": {}})
 
@@ -8297,7 +8299,9 @@ async def test_auto_create_claude_terminal_refreshes_a_stale_catalog_before_rese
     )
     args = captured["spec"].args
     assert probes == [1], "the launch must await exactly one re-probe"
-    pick_resets = [body for body in patches if "model_override" in body]
+    pick_resets = [
+        body for body in patches if "model_override" in body or "expected_model_override" in body
+    ]
     if refresh == "serves_pick":
         assert model_catalog_store.read_catalog("claude-native", fingerprint) == refreshed_rows
         assert args[args.index("--model") + 1] == "claude-haiku-4-5"
@@ -8305,7 +8309,7 @@ async def test_auto_create_claude_terminal_refreshes_a_stale_catalog_before_rese
     elif refresh == "lacks_pick":
         assert model_catalog_store.read_catalog("claude-native", fingerprint) == refreshed_rows
         assert args[args.index("--model") + 1] == "claude-opus-4-8[1m]"
-        assert pick_resets == [{"model_override": "default"}]
+        assert pick_resets == [{"expected_model_override": "claude-haiku-4-5"}]
     else:
         # No fresh rows: the stale entry stays, the Default launch of a stale
         # catalog goes bare, and the pick survives for the next relaunch.
@@ -8456,7 +8460,7 @@ async def test_auto_create_claude_terminal_validates_managed_gateway_pick(
     patches: list[dict[str, Any]] = []
 
     def _handle_request(request: httpx.Request) -> httpx.Response:
-        if request.method == "PATCH":
+        if request.method == "PATCH" or request.url.path.endswith("/model-override/reset"):
             patches.append(json.loads(request.content))
         return httpx.Response(200, json={"model_override": pick, "labels": {}})
 
@@ -8476,9 +8480,9 @@ async def test_auto_create_claude_terminal_validates_managed_gateway_pick(
     )
     args = captured["spec"].args
     assert args[args.index("--model") + 1] == expected_model
-    assert [body for body in patches if "model_override" in body] == (
-        [{"model_override": "default"}] if reset_pick else []
-    )
+    assert [
+        body for body in patches if "model_override" in body or "expected_model_override" in body
+    ] == ([{"expected_model_override": pick}] if reset_pick else [])
     await fake_client.aclose()
 
 
@@ -8593,7 +8597,7 @@ async def test_auto_create_claude_terminal_maps_pick_to_listed_namesake(
     patches: list[dict[str, Any]] = []
 
     def _handle_request(request: httpx.Request) -> httpx.Response:
-        if request.method == "PATCH":
+        if request.method == "PATCH" or request.url.path.endswith("/model-override/reset"):
             patches.append(json.loads(request.content))
         return httpx.Response(200, json={"model_override": pick, "labels": {}})
 
@@ -8613,9 +8617,9 @@ async def test_auto_create_claude_terminal_maps_pick_to_listed_namesake(
     )
     args = captured["spec"].args
     assert args[args.index("--model") + 1] == expected_model
-    assert [body for body in patches if "model_override" in body] == (
-        [{"model_override": "default"}] if reset_pick else []
-    )
+    assert [
+        body for body in patches if "model_override" in body or "expected_model_override" in body
+    ] == ([{"expected_model_override": pick}] if reset_pick else [])
     assert probes == [], "a fresh stored catalog answers the launch without a probe"
     await fake_client.aclose()
 
@@ -8748,7 +8752,7 @@ async def test_auto_create_claude_terminal_maps_pick_to_real_shape_namesake(
     patches: list[dict[str, Any]] = []
 
     def _handle_request(request: httpx.Request) -> httpx.Response:
-        if request.method == "PATCH":
+        if request.method == "PATCH" or request.url.path.endswith("/model-override/reset"):
             patches.append(json.loads(request.content))
         return httpx.Response(200, json={"model_override": pick, "labels": {}})
 
@@ -8768,9 +8772,9 @@ async def test_auto_create_claude_terminal_maps_pick_to_real_shape_namesake(
     )
     args = captured["spec"].args
     assert args[args.index("--model") + 1] == expected_model
-    assert [body for body in patches if "model_override" in body] == (
-        [{"model_override": "default"}] if reset_pick else []
-    )
+    assert [
+        body for body in patches if "model_override" in body or "expected_model_override" in body
+    ] == ([{"expected_model_override": pick}] if reset_pick else [])
     assert probes == [], "a fresh stored catalog answers the launch without a probe"
     await fake_client.aclose()
 
@@ -9347,7 +9351,7 @@ async def test_auto_create_claude_terminal_refreshes_a_stale_namesake_before_map
     patches: list[dict[str, Any]] = []
 
     def _handle_request(request: httpx.Request) -> httpx.Response:
-        if request.method == "PATCH":
+        if request.method == "PATCH" or request.url.path.endswith("/model-override/reset"):
             patches.append(json.loads(request.content))
         return httpx.Response(
             200, json={"model_override": "system.ai.claude-haiku-5-5", "labels": {}}
@@ -9373,9 +9377,9 @@ async def test_auto_create_claude_terminal_refreshes_a_stale_namesake_before_map
         assert "--model" not in args
     else:
         assert args[args.index("--model") + 1] == expected_model
-    assert [body for body in patches if "model_override" in body] == (
-        [{"model_override": "default"}] if reset_pick else []
-    )
+    assert [
+        body for body in patches if "model_override" in body or "expected_model_override" in body
+    ] == ([{"expected_model_override": "system.ai.claude-haiku-5-5"}] if reset_pick else [])
     fingerprint = claude_catalog_fingerprint(None)
     if fresh_rows[refresh] is None:
         assert model_catalog_store.read_catalog("claude-native", fingerprint) == stale_rows

@@ -342,5 +342,6 @@ async def test_with_two_tasks_handed_over_the_line_goes_to_the_one_the_agent_nam
     assert heard == [f"{asked[1]['reference']} is done: App is live."]
     await close(recorded[1]["id"], "in_progress", "Reopened to recheck.")
     await close(recorded[1]["id"], "done", "App is live again.")
+    # custom-lint: disable-next=sleep-then-assert -- a window to show no second line comes
     await asyncio.sleep(1)
     assert await _outcome_lines(client, omni_chat_id) == heard

@@ -281,6 +281,9 @@ def default_link_back(source: str, event: str) -> bool:
     Some events post on the owner's behalf where guests or other people see it, so they
     start unchecked.
     """
+    if source not in TRIGGER_SOURCES:
+        # The source is refused by trigger_config_error; a default here must not crash first.
+        return True
     return bool(_event(source, event).get("link_back_default", True))
 
 
@@ -349,6 +352,99 @@ def encode_trigger_prompt(config: dict[str, Any], ctx: dict[str, Any]) -> str:
 TRIGGER_TEMPLATE_INSTRUCTIONS_MAX_CHARS = 2000
 
 
+# A complete minimal template, shown with every refusal of a template's shape.
+TRIGGER_TEMPLATE_EXAMPLE = (
+    '{"source": "pagerduty", "event": "triggered", "scope": "Omnigent", '
+    '"scope_operator": "contains", "conditions": [{"field": "urgency", "operator": "is", '
+    '"value": "high"}], "instructions": "Investigate the incident and post what you find."}'
+)
+
+_TRIGGER_TEMPLATE_KEYS = (
+    "source",
+    "event",
+    "scope",
+    "scope_operator",
+    "conditions",
+    "target",
+    "instructions",
+    "link_back",
+)
+
+
+def trigger_template_shape_error(template: dict[Any, Any]) -> str | None:
+    """Every wrong, unknown or missing key of an agent's ``trigger_template``, or ``None``.
+
+    Agents guess field names, so one refusal names all of them with a valid example and
+    the next try can get it right.
+    """
+    problems = []
+    unknown = [str(key) for key in template if key not in _TRIGGER_TEMPLATE_KEYS]
+    if unknown:
+        problems.append(f"unknown fields {', '.join(unknown)}")
+    missing = [
+        key
+        for key in ("source", "event", "scope", "instructions")
+        if template.get(key) is None or template.get(key) == ""
+    ]
+    if missing:
+        problems.append(f"missing {', '.join(missing)}")
+    source = template.get("source")
+    if source not in (None, "") and source not in TRIGGER_SOURCES:
+        problems.append(f"source must be one of: {', '.join(TRIGGER_SOURCES)}")
+    conditions = template.get("conditions", [])
+    if not (isinstance(conditions, list) and all(isinstance(c, dict) for c in conditions)):
+        problems.append("conditions must be a list of {field, operator, value} objects")
+    else:
+        extra = sorted(
+            {str(key) for c in conditions for key in c} - {"field", "operator", "value", "name"}
+        )
+        if extra:
+            problems.append(
+                f"conditions take only field, operator, value and name, not {', '.join(extra)}"
+            )
+    if not problems:
+        return None
+    return (
+        f"{'; '.join(problems)}. It takes {', '.join(_TRIGGER_TEMPLATE_KEYS)}; source, event, "
+        f"scope and instructions are required. Example: {TRIGGER_TEMPLATE_EXAMPLE}"
+    )
+
+
+def trigger_template_error(config: dict[str, Any]) -> str | None:
+    """Why a config made from an agent's ``trigger_template`` is refused, or ``None``.
+
+    On top of what the form refuses, a template may not filter on a field its event
+    hides, which the form never offers and its editor would show as a different one.
+    """
+    problem = trigger_config_error(config, TRIGGER_TEMPLATE_INSTRUCTIONS_MAX_CHARS)
+    if problem is not None:
+        return problem
+    event = _event(config["source"], config["event"])
+    hidden = event.get("hidden_fields", ())
+    for index, condition in enumerate(config["conditions"]):
+        if condition["field"] in hidden:
+            return (
+                f"conditions[{index}]: {config['event']} doesn't filter on "
+                f"{condition['field']}; leave it out"
+                + ("; name whose items to watch in target" if event.get("target") else "")
+            )
+    return None
+
+
+def trigger_watch_text(config: dict[str, Any]) -> str:
+    """What a valid config watches, as its prompt says it, e.g. 'Watch: new Linear issues...'."""
+    return _source_text(config["source"], config, False).watch
+
+
+def _template_target(template: dict[str, Any]) -> dict[str, Any]:
+    """A template's target; one its event takes and it leaves out is "me", as on the form."""
+    if template.get("target") is not None:
+        return {"target": template["target"]}
+    events = TRIGGER_TEMPLATES.get(str(template.get("source")), {}).get("events", [])
+    takes_target = any(e["id"] == template.get("event") and "target" in e for e in events)
+    return {"target": "me"} if takes_target else {}
+
+
 def trigger_template_config(
     template: dict[str, Any],
     *,
@@ -382,7 +478,7 @@ def trigger_template_config(
             else c
             for c in (conditions if isinstance(conditions, list) else [conditions])
         ],
-        **({"target": template["target"]} if template.get("target") is not None else {}),
+        **_template_target(template),
         "instructions": template.get("instructions"),
         "linkBack": (
             default_link_back(str(template.get("source")), str(template.get("event")))
@@ -414,11 +510,9 @@ def trigger_config_error(config: dict[str, Any], instructions_max_chars: int) ->
             "factoryTarget is not supported here: this server creates only plain trigger "
             "automations, so remove factoryTarget"
         )
-    # Only PagerDuty can be created from chat for now; the other renderers stay ported
-    # but unexercised until their sources are opened up.
     source = config.get("source")
-    if source != "pagerduty":
-        return "only pagerduty can be watched from chat for now"
+    if source not in TRIGGER_SOURCES:
+        return f"source must be one of: {', '.join(TRIGGER_SOURCES)}"
     template = TRIGGER_TEMPLATES[source]
     event_id = config.get("event")
     event_ids = [event["id"] for event in template["events"]]
@@ -429,8 +523,9 @@ def trigger_config_error(config: dict[str, Any], instructions_max_chars: int) ->
     if not isinstance(scope, str):
         return "scope must be a string of comma-separated names"
     scope_operators = _scope_operators(source)
+    # A key present with null is saved as null, which the form's header reader refuses.
     scope_operator = config.get("scopeOperator")
-    if scope_operator is not None and scope_operator not in scope_operators:
+    if "scopeOperator" in config and scope_operator not in scope_operators:
         return (
             f"scopeOperator must be one of: {', '.join(scope_operators)} for {source} "
             f"(got {scope_operator!r})"
@@ -457,6 +552,8 @@ def trigger_config_error(config: dict[str, Any], instructions_max_chars: int) ->
         error = _condition_error(source, index, condition)
         if error is not None:
             return error
+    if "target" in config and not isinstance(config["target"], str):
+        return "target must be a string"
     target_error = _target_error(source, event, config.get("target"))
     if target_error is not None:
         return target_error
@@ -474,9 +571,7 @@ def trigger_config_error(config: dict[str, Any], instructions_max_chars: int) ->
         )
     if not isinstance(config.get("linkBack"), bool):
         return "linkBack must be true or false"
-    if config.get("linkBackTouched") is not None and not isinstance(
-        config["linkBackTouched"], bool
-    ):
+    if "linkBackTouched" in config and not isinstance(config["linkBackTouched"], bool):
         return "linkBackTouched must be true or false"
     mode = config.get("taskSessionMode")
     if mode not in (None, "new", "continue"):
@@ -560,7 +655,7 @@ def _condition_error(source: str, index: int, condition: Any) -> str | None:
     if not isinstance(value, str):
         return f"{where}.value must be a string"
     name = condition.get("name")
-    if name is not None and not isinstance(name, str):
+    if "name" in condition and not isinstance(name, str):
         return f"{where}.name must be a string"
     if field_id == "reviewer" and _parse_github_reviewer(value) is None:
         return f"{where}.value must be me, a GitHub username, or an org/team"
@@ -571,10 +666,8 @@ def _condition_error(source: str, index: int, condition: Any) -> str | None:
     return None
 
 
-def _target_error(source: str, event: dict[str, Any], target: Any) -> str | None:
+def _target_error(source: str, event: dict[str, Any], target: str | None) -> str | None:
     spec = event.get("target")
-    if target is not None and not isinstance(target, str):
-        return "target must be a string"
     if spec is None:
         return None
     value = _trim(target or "")
@@ -593,6 +686,9 @@ def _worker_error(worker: Any) -> str | None:
         return "worker must be an object"
     if worker.get("placement") not in ("same_host", "managed"):
         return "worker.placement must be 'same_host' or 'managed'"
+    # The header reader needs the key; a missing key reads back as free text.
+    if "agentId" not in worker:
+        return "worker.agentId must be a string or null"
     agent_id = worker.get("agentId")
     if agent_id is not None and not isinstance(agent_id, str):
         return "worker.agentId must be a string or null"
@@ -636,6 +732,13 @@ def _join_and(words: list[str]) -> str:
         return "".join(words)
     head = ", ".join(words[:-1])
     return f"{head} and {words[-1]}"
+
+
+def slack_trigger_channels(config: dict[str, Any]) -> list[str] | None:
+    """The Slack channels *config* watches, or ``None`` when it watches no channels."""
+    if config.get("source") != "slack" or config.get("event") in ("dm", "group_dm"):
+        return None
+    return _scope_list(_strip_scope_prefix(str(config.get("scope") or ""), "#"))
 
 
 def _scope_list(scope: str) -> list[str]:

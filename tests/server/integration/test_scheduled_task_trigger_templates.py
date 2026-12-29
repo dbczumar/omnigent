@@ -111,7 +111,19 @@ async def test_a_trigger_template_keeps_a_chosen_link_back_and_worker_settings(
         ({**_PAGERDUTY, "scope": " "}, {}, 400, "scope"),
         (_PAGERDUTY, {"prompt": "Check PagerDuty."}, 422, "trigger_template takes no prompt"),
         (_PAGERDUTY, {"session_id": "conv_1"}, 422, "leave out session_id"),
-        ({**_PAGERDUTY, "source": "jira"}, {}, 422, "pagerduty"),
+        ({**_PAGERDUTY, "source": "trello"}, {}, 422, "pagerduty"),
+        (
+            {
+                "source": "jira",
+                "event": "assigned",
+                "scope": "OPS",
+                "conditions": [{"field": "assignee", "operator": "is", "value": "bob"}],
+                "instructions": "Triage it.",
+            },
+            {},
+            400,
+            "doesn't filter on assignee",
+        ),
     ],
     ids=[
         "unknown-event",
@@ -120,6 +132,7 @@ async def test_a_trigger_template_keeps_a_chosen_link_back_and_worker_settings(
         "with-prompt",
         "with-session",
         "other-source",
+        "hidden-field",
     ],
 )
 async def test_a_trigger_template_the_form_would_refuse_is_refused(
@@ -139,3 +152,70 @@ async def test_a_trigger_template_the_form_would_refuse_is_refused(
     assert reason in resp.text
     listed = await auth_client.get("/v1/scheduled-tasks", headers=_headers())
     assert listed.json()["scheduled_tasks"] == []
+
+
+_SLACK_POLICY = "omnigent.policies.builtins.slack.slack_policy"
+
+
+def _policies_by_name(task: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    return {policy["name"]: policy for policy in task["policies"]}
+
+
+@pytest.mark.parametrize("auth_app", ["policies"], indirect=True)
+async def test_a_trigger_template_starts_with_the_forms_default_policies(
+    auth_client: httpx.AsyncClient,  # noqa: F811
+) -> None:
+    resp = await auth_client.post(
+        "/v1/scheduled-tasks", json=_trigger_body(_PAGERDUTY), headers=_headers()
+    )
+    assert resp.status_code == 200, resp.text
+    policies = _policies_by_name(resp.json())
+    assert {"session_containment", "slack_watched_channels"} <= set(policies)
+    # The allowlist lists no PagerDuty tools, so it would deny every check.
+    assert "allowed_tools" not in policies
+    assert policies["slack_watched_channels"]["factory_params"] == {"read_channels": []}
+
+
+@pytest.mark.parametrize("auth_app", ["policies"], indirect=True)
+@pytest.mark.parametrize(
+    ("template", "read_channels"),
+    [
+        ({"source": "slack", "event": "posted", "scope": "#eng, C0123ABCD"}, ["eng", "C0123ABCD"]),
+        ({"source": "slack", "event": "dm", "scope": "@alice"}, None),
+    ],
+    ids=["channels", "direct-messages"],
+)
+async def test_a_slack_trigger_template_reads_only_the_channels_it_watches(
+    auth_client: httpx.AsyncClient,  # noqa: F811
+    template: dict[str, Any],
+    read_channels: list[str] | None,
+) -> None:
+    body = _trigger_body({**template, "instructions": "Answer the question."})
+    resp = await auth_client.post("/v1/scheduled-tasks", json=body, headers=_headers())
+    assert resp.status_code == 200, resp.text
+    policies = resp.json()["policies"]
+    assert "allowed_tools" in {p["name"] for p in policies}
+    slack = [p for p in policies if p["handler"] == _SLACK_POLICY]
+    if read_channels is None:
+        assert slack == []
+    else:
+        assert [p["factory_params"]["read_channels"] for p in slack] == [read_channels]
+
+
+@pytest.mark.parametrize("auth_app", ["policies"], indirect=True)
+async def test_a_trigger_template_cannot_replace_a_default_policy(
+    auth_client: httpx.AsyncClient,  # noqa: F811
+) -> None:
+    body = _trigger_body(
+        {"source": "slack", "event": "posted", "scope": "#eng", "instructions": "Answer it."}
+    )
+    body["policies"] = [
+        {
+            "name": "allowed_tools",
+            "handler": "omnigent.policies.builtins.tool_allowlist.allow_only_tools",
+            "factory_params": {"tools": ["*"]},
+        }
+    ]
+    resp = await auth_client.post("/v1/scheduled-tasks", json=body, headers=_headers())
+    assert resp.status_code == 400, resp.text
+    assert "allowed_tools" in resp.text

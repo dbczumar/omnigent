@@ -31,7 +31,7 @@ function agent(overrides: Partial<OmniAgent> = {}): OmniAgent {
     owner: ME,
     identity: ME,
     access: "owner",
-    icon: null,
+    icon: "",
     worker_harness: null,
     created_at: 0,
     updated_at: 0,

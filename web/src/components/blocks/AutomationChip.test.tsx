@@ -65,7 +65,13 @@ describe("createdAutomation", () => {
         conditions: [],
         instructions: "Investigate the incident.",
         linkBack: true,
-        worker: { placement: "same_host", agentId: null, model: "", effort: "" },
+        worker: {
+          placement: "same_host",
+          agentId: null,
+          model: "",
+          effort: "",
+          permissionMode: "",
+        },
       },
       { sessionLink: "https://omnigent.example.com/c/CONVERSATION_ID" },
     );

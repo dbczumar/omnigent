@@ -200,3 +200,30 @@ def test_the_agent_writes_its_mandate_and_its_owner_undoes_it(server: Server) ->
     }
     # Its session can't reach the agent's mandate either: tools act on its own project.
     assert _mandate(server, agent) == "Help with releases."
+
+
+def test_a_new_agents_first_chat_writes_its_mandate_and_settings_reads_it(server: Server) -> None:
+    """An agent made by name alone, as the web app makes one, writes its own mandate from
+    its first chat: that chat turns the board on, so it has the tool and the history."""
+    made = server.http.post("/v1/omni-agents", json={"name": "On-call helper"})
+    assert made.status_code == 200, made.text
+    agent = made.json()
+    project = agent["project_id"]
+
+    session = _session_in(server, project)
+    listed = server.http.post(
+        "/v1/factory/mcp",
+        headers=session,
+        json={"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}},
+    )
+    assert listed.status_code == 200, listed.text
+    assert "mandate_propose" in {tool["name"] for tool in listed.json()["result"]["tools"]}
+
+    output = _tool(server, session, "mandate_propose", text="Page the owner before paging others.")
+    assert "applies now" in output
+    # Settings reads the agent's instructions, which are its mandate once the board is on.
+    read = server.http.get(f"/v1/omni-agents/{agent['id']}")
+    assert read.json()["instructions"] == "Page the owner before paging others."
+    history = server.http.get(f"/v1/projects/{project}/factory/mandate-history").json()
+    assert history["kept"] is True
+    assert [item["via"] for item in history["items"]] == ["session", "baseline"]
