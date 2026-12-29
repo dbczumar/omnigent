@@ -6,7 +6,10 @@ from typing import Any
 
 import pytest
 
+from omnigent.factory.share_provider import SqlProjectShareProvider
+from omnigent.omni_agents import OMNI_AGENT_CONFIG_KEY
 from omnigent.omni_agents.guidance import AGENT_CREATE_TOOL_NAME
+from omnigent.server.auth import LEVEL_EDIT
 from omnigent.server.omni_agents import OmniAgentService
 from omnigent.stores.project_store.sqlalchemy_store import SqlAlchemyProjectStore
 from tests.server.routes.test_factory_identity_sessions import (
@@ -15,7 +18,7 @@ from tests.server.routes.test_factory_identity_sessions import (
     client_for,  # noqa: F401
 )
 from tests.server.test_factory_tools import _call
-from tests.server.test_omni_agent_create import CAROL, _as, _omni_with_team
+from tests.server.test_omni_agent_create import BOB, CAROL, _as, _omni_with_team
 from tests.server.test_omni_agent_scope import _session
 from tests.server.test_omni_agent_sessions import _register
 
@@ -78,3 +81,43 @@ async def test_a_created_agents_tasks_show_on_its_creators_board_via_it(
     # Omni's Editor can't see the private Deploys, so its work stays hidden from them.
     carol = await _tasks(client, omni_id, _as(CAROL))
     assert [row["id"] for row in carol["data"]] == [own]
+
+
+async def test_only_the_creators_own_agents_count_as_made_by_it(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    """Guards that a project claiming a creator in its config, but owned by someone else or
+    by itself, isn't shown "via" on that creator's board."""
+    client = client_for("factory")
+    omni_id = await _omni_with_team(client, db_uri)
+    store = SqlAlchemyProjectStore(db_uri)
+    bobs = OmniAgentService(store).create(BOB, name="Look-alike")
+    activated = await client.post(f"/v1/omni-agents/{bobs.id}/activate", headers=_as(BOB))
+    assert activated.status_code == 200, activated.text
+    project = store.get(bobs.id, user_id=BOB)
+    assert project is not None
+    config = dict(project.config)
+    config[OMNI_AGENT_CONFIG_KEY] = {**config[OMNI_AGENT_CONFIG_KEY], "created_by": omni_id}
+    project = store.update(bobs.id, user_id=BOB, config=config)
+    assert project is not None
+    SqlProjectShareProvider(db_uri).grant(project, ALICE, LEVEL_EDIT, actor=BOB)
+    created = await client.post(
+        f"/v1/projects/{bobs.id}/tickets", json={"title": "Bob's request"}, headers=_as(BOB)
+    )
+    assert created.status_code == 200, created.text
+
+    # An agent naming itself as its creator isn't "via" itself either.
+    omni = store.get(omni_id, user_id=ALICE)
+    assert omni is not None
+    own_config = dict(omni.config)
+    own_config[OMNI_AGENT_CONFIG_KEY] = {
+        **own_config[OMNI_AGENT_CONFIG_KEY],
+        "created_by": omni_id,
+    }
+    assert store.update(omni_id, user_id=ALICE, config=own_config) is not None
+    own = await _file(client, omni_id, "Answer the release question")
+
+    body = await _tasks(client, omni_id, HEADERS)
+    assert {row["id"]: row["via"] for row in body["data"]} == {own: None}
+    assert [entry["id"] for entry in body["projects"]] == [omni_id]

@@ -126,9 +126,17 @@ def list_tasks(
     }
     via: dict[str, str] = {}
     if project_id is not None and project_id in projects:
+        creator = projects[project_id][0]
         for project, level in visible:
             block = agent_block(project.config)
-            if block is not None and block.get("created_by") == project_id:
+            # A created agent always shares its creator's owner; anything else claiming
+            # the creator in its config isn't one of its agents.
+            if (
+                block is not None
+                and block.get("created_by") == project_id
+                and project.id != project_id
+                and project.user_id == creator.user_id
+            ):
                 projects[project.id] = (project, level)
                 via[project.id] = project.name
     tickets = factory.tickets.list_recent_tickets_across(list(projects), limit=TASKS_READ_MAX)
