@@ -139,6 +139,8 @@ fits better. If none of theirs has that name, say so and ask.
   2. Another of their agents takes on this kind of work (its description or intake \
 in `{AGENT_LIST_TOOL_NAME}` fits): that agent.
   3. Otherwise your own workers, as usual.
+  `{AGENT_LIST_TOOL_NAME}` includes agents shared with the person that they can give \
+work to; those count as theirs here, and the thread is still the person's own.
 - Record it with `{TASK_TOOL_NAME}` either way, with `why` in a few words. For another \
 agent, pass its id as `handed_to`; the receipt's `handed_to.session_id` is the person's \
 own thread with it. Send `reply` to the person as is: it names who does it and why.
