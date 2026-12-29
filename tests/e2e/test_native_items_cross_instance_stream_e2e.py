@@ -7,8 +7,9 @@ runner does, and its posts carry no key, so they reach instance A. That's what h
 several instances serve one deployment without host routing, or when old and new instances
 overlap in a rolling restart.
 
-Each item is stored either way; this pins that the page's live stream also shows every tool
-line of a multi-call turn without a reload. Only the transcript lines come from the test.
+Each item is stored either way; this pins that the page's live stream also shows the prompt
+typed in the terminal, once, and every tool line of a multi-call turn, without a reload. Only
+the transcript lines come from the test.
 """
 
 from __future__ import annotations
@@ -53,6 +54,7 @@ class _StreamReader:
         self._base_url, self._path, self._headers = base_url, path, headers
         self.status: int | None = None
         self._items: list[dict[str, Any]] = []
+        self._inputs: list[dict[str, Any]] = []
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self._opened = threading.Event()
@@ -70,6 +72,10 @@ class _StreamReader:
     def items(self) -> list[dict[str, Any]]:
         with self._lock:
             return list(self._items)
+
+    def inputs(self) -> list[dict[str, Any]]:
+        with self._lock:
+            return list(self._inputs)
 
     def _run(self) -> None:
         deadline = time.monotonic() + _STREAM_WINDOW_S
@@ -93,6 +99,9 @@ class _StreamReader:
                     if frame.get("type") == "response.output_item.done":
                         with self._lock:
                             self._items.append(frame.get("item") or {})
+                    elif frame.get("type") == "session.input.consumed":
+                        with self._lock:
+                            self._inputs.append(frame.get("data") or {})
 
 
 def _record(kind: str, record_uuid: str, parent: str | None, message: dict[str, Any]) -> str:
@@ -101,9 +110,13 @@ def _record(kind: str, record_uuid: str, parent: str | None, message: dict[str, 
     )
 
 
+def _prompt(prefix: str) -> str:
+    return f"look around {prefix}"
+
+
 def _multi_call_turn(prefix: str) -> str:
     """A Claude turn that runs one shell command after another, then answers."""
-    lines = [_record("user", f"{prefix}-u0", None, {"role": "user", "content": "look around"})]
+    lines = [_record("user", f"{prefix}-u0", None, {"role": "user", "content": _prompt(prefix)})]
     parent = f"{prefix}-u0"
     for n in range(_CALLS):
         call = f"toolu_{prefix}_{n}"
@@ -122,7 +135,7 @@ def _multi_call_turn(prefix: str) -> str:
     return "\n".join(lines) + "\n"
 
 
-def test_every_tool_line_of_a_native_turn_reaches_a_stream_on_another_instance(
+def test_a_native_turn_reaches_a_stream_on_another_instance(
     tmp_path: Path,
 ) -> None:
     allowed = {"PATH", "LANG", "TMPDIR", "OMNIGENT_HARNESS_TMP_PARENT"}
@@ -230,6 +243,12 @@ def test_every_tool_line_of_a_native_turn_reaches_a_stream_on_another_instance(
             asyncio.run(forward())
             calls = streamed("function_call")
             outputs = streamed("function_call_output")
+            prompts = [
+                block.get("text")
+                for receipt in stream.inputs()
+                for block in (receipt.get("data") or {}).get("content") or []
+                if isinstance(block, dict)
+            ]
         events = f"/v1/sessions/{session_id}/events"
         posts = [hop for hop in ingress.hops if hop["method"] == "POST" and hop["path"] == events]
         streams = [hop for hop in ingress.hops if hop["path"].endswith("/stream")]
@@ -239,5 +258,6 @@ def test_every_tool_line_of_a_native_turn_reaches_a_stream_on_another_instance(
     assert posts, "the forwarder posted nothing"
     assert {hop["replica"] for hop in posts} == {"a"}, json.dumps(posts)
     assert {hop["replica"] for hop in streams} == {"b"}, json.dumps(streams)
+    assert prompts == [_prompt(prefix)], prompts
     assert calls == expected, calls
     assert outputs == expected, outputs

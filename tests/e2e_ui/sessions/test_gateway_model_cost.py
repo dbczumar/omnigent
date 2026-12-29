@@ -16,6 +16,7 @@ import pytest
 from playwright.sync_api import Locator, Page, expect
 
 from tests._helpers.session import bind_session_runner, bundle_files, post_session_bundle
+from tests.e2e_ui._agent_info import open_debug_details
 from tests.e2e_ui.chat.test_session_usage_loading import _usage_panel
 from tests.e2e_ui.conftest import _ensure_runner_online, _server_state, configure_mock_llm
 
@@ -86,6 +87,7 @@ def _complete_turn(page: Page, base_url: str, session_id: str, token: str) -> No
 
 def _expect_model_tokens(panel: Locator, model: str) -> None:
     """Expand the popover's Token usage breakdown and check *model*'s token rows."""
+    open_debug_details(panel)
     breakdown = panel.get_by_test_id("agent-info-usage-by-model")
     expect(breakdown).to_be_visible(timeout=30_000)
     if breakdown.get_attribute("open") is None:

@@ -2078,6 +2078,11 @@ function AssistantBubble({
   // A bubble carrying an error but no prose stands alone as a thread-level
   // element — the hover footer belongs to assistant text, not to the error.
   const errorOnly = hasError && !markdownText;
+  // Mid-turn, a bubble with no prose yet would show a row of actions and a time with nothing
+  // to act on. Background work alone doesn't count: its turn is over.
+  const liveWithoutProse =
+    !markdownText &&
+    (bubble.lifecycle === "streaming" || (isLastAssistant && sessionStatus === "running"));
   // A bubble whose items are all errors (e.g. an undelivered-message notice) is a
   // thread-level card, not an assistant reply, so it takes the "error" role; a
   // failed turn that still produced tool or reasoning output keeps the assistant role.
@@ -2176,8 +2181,8 @@ function AssistantBubble({
             <span>Interrupted</span>
           </p>
         )}
-        {/* Skip fold-only and error-only bubbles. Order: actions, then timestamp. */}
-        {!foldOnly && !errorOnly && (
+        {/* Skip fold-only, error-only and live prose-less bubbles. Order: actions, then timestamp. */}
+        {!foldOnly && !errorOnly && !liveWithoutProse && (
           <>
             {visibilityToggle}
             <div
@@ -2246,9 +2251,9 @@ function AssistantBubble({
             <SideChatAnchorLink links={sideChatLinks} />
           </>
         )}
-        {/* Fold-only and error-only bubbles have no action row; their model and
-            effort still need a home once the receipts leave the body. */}
-        {(foldOnly || errorOnly) && turnSettings && (
+        {/* Fold-only, error-only and live prose-less bubbles have no action row; their
+            model and effort still need a home once the receipts leave the body. */}
+        {(foldOnly || errorOnly || liveWithoutProse) && turnSettings && (
           <div className="flex items-center" data-testid="message-info-row">
             <TurnSettingsInfo settings={turnSettings} />
           </div>

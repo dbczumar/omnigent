@@ -298,6 +298,8 @@ export function TaskRow({
         address: task.ask != null,
       });
   const overdue = isOverdue(task);
+  // A reason runs long; Paused and Overdue are short.
+  const flagsBelow = task.stuck;
   // The row's icon carries its state, whatever the grouping, so only Canceled (which
   // shares Done's section) is spelled out; Stuck and Paused have their own flags.
   const state = listedTaskState(task);
@@ -336,7 +338,7 @@ export function TaskRow({
         <StateIcon task={task} />
       </span>
       {/* Beside answer buttons the text keeps a readable width; past it they wrap below. */}
-      <div className={cn("flex-1", task.needs_you ? "min-w-56" : "min-w-0")}>
+      <div className={cn("flex-1", task.needs_you ? "min-w-56 @5xl:min-w-96" : "min-w-0")}>
         <div className="flex items-start gap-2 @2xl:items-center">
           <span
             // Two lines in a narrow list, where a one-line cut hides most titles.
@@ -406,37 +408,49 @@ export function TaskRow({
         </div>
       </div>
       {task.needs_you && <AnswerInPlace task={asked} inline />}
-      {task.paused === "budget" && (
-        <span
-          className={cn(FLAG_CLASS, "bg-sky-50 text-sky-800 dark:bg-sky-950/40 dark:text-sky-300")}
-          data-testid={`task-row-paused-${task.id}`}
-        >
-          {PAUSED_BUDGET_LABEL}
-        </span>
-      )}
-      {task.stuck && (
-        <span
-          // A narrow row gives it a line of its own, so it neither squeezes the title nor
-          // runs off the edge.
-          className={cn(
-            FLAG_CLASS,
-            "max-w-full basis-full whitespace-normal @2xl:basis-auto",
-            RED_FLAG_CLASS,
-          )}
-          title={task.stuck_reason ?? undefined}
-          data-testid={`task-row-stuck-${task.id}`}
-        >
-          {task.stuck_reason ? `Stuck: ${task.stuck_reason}` : "Stuck"}
-        </span>
-      )}
-      {overdue && (
-        <span
-          className={cn(FLAG_CLASS, RED_FLAG_CLASS)}
-          data-testid={`task-row-overdue-${task.id}`}
-        >
-          Overdue
-        </span>
-      )}
+      {/* In a wide list, long flags take a line under the text, so they never squeeze the
+          title or move the columns. A narrow list lays each flag out in the row itself. */}
+      <div
+        className={cn(
+          "contents",
+          flagsBelow &&
+            "@2xl:order-last @2xl:flex @2xl:min-w-0 @2xl:basis-full @2xl:flex-wrap @2xl:gap-2 @2xl:pl-7",
+        )}
+        data-testid={`task-row-flags-${task.id}`}
+      >
+        {task.paused === "budget" && (
+          <span
+            className={cn(
+              FLAG_CLASS,
+              "bg-sky-50 text-sky-800 dark:bg-sky-950/40 dark:text-sky-300",
+            )}
+            data-testid={`task-row-paused-${task.id}`}
+          >
+            {PAUSED_BUDGET_LABEL}
+          </span>
+        )}
+        {task.stuck && (
+          <span
+            className={cn(
+              FLAG_CLASS,
+              "whitespace-normal @2xl:min-w-0 @2xl:shrink @2xl:break-words",
+              RED_FLAG_CLASS,
+            )}
+            title={task.stuck_reason ?? undefined}
+            data-testid={`task-row-stuck-${task.id}`}
+          >
+            {task.stuck_reason ? `Stuck: ${task.stuck_reason}` : "Stuck"}
+          </span>
+        )}
+        {overdue && (
+          <span
+            className={cn(FLAG_CLASS, RED_FLAG_CLASS)}
+            data-testid={`task-row-overdue-${task.id}`}
+          >
+            Overdue
+          </span>
+        )}
+      </div>
       {/* One unit, so when it wraps below a question's answers it stays at the right,
           under the other rows' columns. A narrow list shows them in the meta line instead. */}
       <div

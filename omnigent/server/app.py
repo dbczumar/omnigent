@@ -3926,6 +3926,9 @@ def create_app(
             else None
         )
         # The owner's sources ride on a turn's first board read in their chat (see the module).
+        from omnigent.server.routes._sessions.common import _session_active_response_cache
+
+        omni_board_sources.set_turn_lookup(_session_active_response_cache.get)
         unregister_board_sources = (
             [
                 app.state.factory.register_tool_result_hook(

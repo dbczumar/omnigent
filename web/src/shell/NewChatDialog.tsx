@@ -822,6 +822,13 @@ export function isValidWorkspace(workspace: string): boolean {
   return isHostAbsolutePath(workspace.trim());
 }
 
+/** An agent's own folder, saved home-relative; the server makes it on the chosen host. */
+const AGENT_FOLDER = /^~\/omni-agents\/[a-z0-9][a-z0-9-]{0,63}$/;
+
+export function isAgentFolder(workspace: string): boolean {
+  return AGENT_FOLDER.test(workspace.trim());
+}
+
 /**
  * Normalize a host filesystem path for equality comparison.
  *
@@ -1766,8 +1773,9 @@ export function AgentHarnessPicker({
     );
   };
 
-  // Opt-in "hide unconfigured harnesses" filter (Settings › Appearance). When
-  // on, drop harness rows that can't launch on the selected host. Fails open:
+  // Opt-in "hide unconfigured harnesses" filter (Settings › Appearance) for a
+  // deployment's curated list; the grouped menu always drops rows that can't
+  // launch on the selected host. Fails open:
   // harnessUnconfiguredOnHost returns false with no host / no readiness map, so
   // nothing is hidden in those cases, and unrecognized harnesses stay visible.
   const hideUnconfigured = useMemo(() => readHideUnconfiguredHarnesses(), []);
@@ -1789,7 +1797,9 @@ export function AgentHarnessPicker({
       const selected = agent.id === effectiveAgentId;
       const readiness = harnessReadinessOnHost(agent.harness, host);
       const unavailable = !readiness.selectable && readiness.fallbackRelevant;
-      if (!selected && hideUnconfigured && unavailable) continue;
+      // Only what the host can run is offered, as in the chat's own harness menu. The
+      // selected harness stays so its choice is still shown.
+      if (!selected && unavailable) continue;
       // Readiness runs first, so this records only hides that removed an offered row.
       if (isHiddenEntry(agent)) {
         hidOffered = true;
@@ -1827,7 +1837,7 @@ export function AgentHarnessPicker({
       }
     }
     return { readyHarnessEntries: ready, moreHarnessEntries: more, hidOfferedHarness: hidOffered };
-  }, [harnessEntries, host, hideUnconfigured, isHiddenEntry, effectiveAgentId, promotedHarnessId]);
+  }, [harnessEntries, host, isHiddenEntry, effectiveAgentId, promotedHarnessId]);
   // A curated list keeps the deployment's order but honours the same per-entry
   // hides and "hide unconfigured harnesses" preference as the grouped menu, with
   // the selected row always kept so the trigger's choice stays in the list.
@@ -6106,7 +6116,10 @@ function NewChatLandingContent({
     _setCostControlMode(isAutoHarness(inherited) ? "on" : null);
   }, [curationRejectedTheRememberedPick, effectiveAgentId]);
   const workspaceTrimmed = workspace.trim();
-  const workspaceValid = isValidWorkspace(workspace);
+  // An agent's own home-relative folder counts only as that agent's saved one.
+  const workspaceValid =
+    isValidWorkspace(workspace) ||
+    (isAgentFolder(workspace) && workspace.trim() === storedProjectConfig?.workspace);
   const isCloudHost =
     sandboxSelected || (selectedHost?.name?.toLowerCase().includes("cloud") ?? false);
 
@@ -7714,7 +7727,11 @@ function NewChatLandingContent({
         // by the picked host; interactionTelemetry completes/settles the span.
         markSessionCreated(data.id, sandboxSelected ? "sandbox" : "computer");
         if (!siblingSourceId && !sandboxSelected && selectedHostId && workspaceTrimmed) {
-          await launchRunner(selectedHostId, data.id, workspaceTrimmed, bundledGitOptions);
+          // The server made an agent's folder on the host; launch in its absolute path.
+          const launchWorkspace = isAgentFolder(workspaceTrimmed)
+            ? ((await getSessionSlim(data.id)).workspace ?? workspaceTrimmed)
+            : workspaceTrimmed;
+          await launchRunner(selectedHostId, data.id, launchWorkspace, bundledGitOptions);
         }
         // Only now does the session exist for this create: a runner that failed to launch
         // leaves the draft with the viewer, and nothing counts it delivered.
@@ -8057,7 +8074,7 @@ function NewChatLandingContent({
         );
       }
       // Sandbox creates have no user-picked workspace to remember.
-      if (!sandboxSelected) addRecent(workspaceTrimmed);
+      if (!sandboxSelected && !isAgentFolder(workspaceTrimmed)) addRecent(workspaceTrimmed);
       // Remember the launched harness so the picker promotes it out of "More"
       // next time. Recorded only on a successful create, so a harness the user
       // merely browsed past never earns a primary slot.
@@ -8958,7 +8975,10 @@ function NewChatLandingContent({
                 {siblingSourceId
                   ? "Add nested agent"
                   : isMobileViewport
-                    ? "Start a new session in"
+                    ? // The folder chip finishes the sentence; without a host there is none.
+                      noExecutionTargetSelected
+                      ? "Start a new session"
+                      : "Start a new session in"
                     : selectedProject || heading}
               </h1>
             ) : null}

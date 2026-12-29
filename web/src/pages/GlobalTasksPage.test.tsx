@@ -406,13 +406,72 @@ describe("GlobalTasksPage", () => {
     const omniColumns = within(omni).getByTestId("task-row-columns-t-omni");
     const lateColumns = within(late).getByTestId("task-row-columns-t-late");
     expect(omniColumns.children).toHaveLength(2);
-    expect(omniColumns.previousElementSibling).toHaveClass("flex-1");
+    expect(within(omni).getByTestId("task-row-title-t-omni").closest("div.flex-1")).toHaveClass(
+      "min-w-0",
+    );
+    expect(within(omni).getByTestId("task-row-flags-t-omni")).toBeEmptyDOMElement();
     // Both rows end in the same fixed-width columns, a missing agent included.
     const working = screen.getByTestId("task-row-columns-t-working");
     for (const columns of [omniColumns, lateColumns, working]) {
       expect(columns.children[columns.children.length - 2]).toHaveClass("w-52");
       expect(columns.lastElementChild).toHaveClass("w-14");
     }
+  });
+
+  it("puts a Stuck flag under a desktop row's title, not beside it", async () => {
+    renderPage({
+      list: {
+        ...listing,
+        data: [
+          task({
+            id: "t-stalled",
+            stuck: true,
+            stuck_reason: "Builder hasn't started it after 6 min",
+            hand_off: {
+              agent: "Builder",
+              session_id: "s-1",
+              since: 0,
+              started: false,
+              stalled: true,
+            },
+            target_date: "2020-01-02",
+          }),
+          task({ id: "t-stuck", number: 2, stuck: true }),
+          task({ id: "t-late", number: 3, target_date: "2020-01-02" }),
+        ],
+      },
+    });
+    const flags = await screen.findByTestId("task-row-flags-t-stalled");
+    // A line of its own after the columns, holding every flag the row has.
+    for (const id of ["t-stalled", "t-stuck"]) {
+      expect(screen.getByTestId(`task-row-flags-${id}`)).toHaveClass(
+        "@2xl:order-last",
+        "@2xl:basis-full",
+      );
+    }
+    for (const flag of ["stuck", "overdue"]) {
+      expect(flags).toContainElement(screen.getByTestId(`task-row-${flag}-t-stalled`));
+    }
+    // Who it went to is a detail of the task, not a flag.
+    expect(flags).not.toContainElement(screen.getByTestId("task-row-hand-off-t-stalled"));
+    // A long reason wraps within that line instead of running off the row.
+    expect(flags).toHaveClass("@2xl:min-w-0");
+    expect(screen.getByTestId("task-row-stuck-t-stalled")).toHaveClass(
+      "@2xl:shrink",
+      "@2xl:break-words",
+    );
+    // A narrow list ignores the wrapper, so a phone row lays its flags out as before.
+    expect(flags).toHaveClass("contents");
+    // A short flag alone stays beside the title.
+    const late = screen.getByTestId("task-row-flags-t-late");
+    expect(late).toHaveClass("contents");
+    expect(late).not.toHaveClass("@2xl:basis-full");
+  });
+
+  it("gives the list a page wide enough for its titles", async () => {
+    renderPage();
+    const list = await screen.findByTestId("global-tasks-list");
+    expect(list.parentElement).toHaveClass("max-w-6xl");
   });
 
   it("shows an agent's full name in a tooltip, for one too long for its column", async () => {
@@ -613,7 +672,7 @@ describe("GlobalTasksPage", () => {
     // The text holds a minimum width, so the wrapping row moves the buttons below it
     // instead of squeezing the title to an ellipsis.
     const text = within(row).getByText(title).closest("div.flex-1");
-    expect(text).toHaveClass("min-w-56");
+    expect(text).toHaveClass("min-w-56", "@5xl:min-w-96");
     expect(text).not.toHaveClass("min-w-0");
     expect(row).toHaveClass("flex-wrap");
     expect(within(row).getByTestId("answer-t-long")).toHaveClass("shrink-0");
@@ -624,6 +683,33 @@ describe("GlobalTasksPage", () => {
     expect(within(plain).getByText("Write the changelog").closest("div.flex-1")).toHaveClass(
       "min-w-0",
     );
+  });
+
+  it("wraps a long answer choice instead of letting it run past the list", async () => {
+    const choice =
+      "Leave the milestones open; I'll describe them in the thread once the notes are drafted";
+    renderPage({
+      list: {
+        ...listing,
+        data: [
+          task({
+            id: "t-choice",
+            title: "Pick the milestones",
+            needs_you: true,
+            ask: {
+              reason: "question",
+              question: "Which milestones stay open?",
+              options: ["Red", choice],
+              responders: [],
+            },
+          }),
+        ],
+      },
+    });
+    const row = await screen.findByTestId("global-task-t-choice");
+    const button = within(row).getByRole("button", { name: choice });
+    expect(button).toHaveClass("whitespace-normal", "max-w-full", "h-auto");
+    expect(button).not.toHaveClass("whitespace-nowrap");
   });
 
   it("moves an open reply to its own line, leaving the row's text its width", async () => {
