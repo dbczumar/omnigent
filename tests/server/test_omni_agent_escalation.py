@@ -246,6 +246,15 @@ async def test_searches_and_filtered_lists_show_the_escalation(
     assert filtered.status_code == 200, filtered.text
     assert [hit["escalation"] for hit in filtered.json()["data"]] == [expected]
 
+    stage_id = (await client.get(_tickets(agent_id), headers=AS_ALICE)).json()["data"][0][
+        "stage_id"
+    ]
+    by_priority = await client.get(
+        _tickets(agent_id), params={"order": "priority", "stage_id": stage_id}, headers=AS_ALICE
+    )
+    assert by_priority.status_code == 200, by_priority.text
+    assert [hit["escalation"] for hit in by_priority.json()["data"]] == [expected]
+
     finished = await client.get(
         _tickets(agent_id), params={"completed_since": 0}, headers=AS_ALICE
     )

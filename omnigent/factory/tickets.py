@@ -2404,7 +2404,9 @@ def _by_priority(
             page, names = factory.tickets.list_tickets_with_roles(caller.project.id, **query)
             roles = _view_roles(caller.project, names, [ticket.labels for ticket in page.items])
     return {
-        "data": [ticket_view(ticket, roles) for ticket in page.items],
+        "data": _escalated(
+            factory, caller.project, [ticket_view(ticket, roles) for ticket in page.items]
+        ),
         "next_cursor": page.next_cursor,
     }
 
