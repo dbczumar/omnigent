@@ -505,6 +505,7 @@ function FactoryTicketPanelBody({
                 canEdit={canEdit}
                 write={assigneeWrite}
                 labelId={assigneeLabelId}
+                agentRequired={ticket.escalation != null}
               />
             </dd>
           </div>
@@ -580,7 +581,13 @@ function FactoryTicketPanelBody({
                   viewerId={viewerId}
                   fullTextTooltips
                 >
-                  {canEdit && <TicketLabelEditor labels={ticket.labels} write={labelWrite} />}
+                  {canEdit && (
+                    <TicketLabelEditor
+                      labels={ticket.labels}
+                      write={labelWrite}
+                      agentRequired={ticket.escalation != null}
+                    />
+                  )}
                 </TicketLabelChips>
               </dd>
             </div>

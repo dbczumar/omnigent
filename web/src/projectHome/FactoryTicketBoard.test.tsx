@@ -1887,6 +1887,77 @@ describe("Factory ticket assignee", () => {
   );
 });
 
+describe("Factory ticket assignee on an agent's board", () => {
+  const lead = { key: "assignee", value: "Lead", identity_id: "orchestrator" };
+  const escalation = {
+    person: "owner@example.com",
+    has_access: true,
+    escalates_to: "owner@example.com",
+  };
+  it.each([
+    { board: "an agent's board", extra: { escalation }, offersUnassigned: false },
+    { board: "a plain board", extra: {}, offersUnassigned: true },
+  ])("offers Unassigned only on $board", async ({ extra, offersUnassigned }) => {
+    const roster = serveRoster({ id: "engineer-2", name: "Engineer 2" });
+    const shown = { ...ticket({ labels: [lead] }), ...extra };
+    serve({
+      owned: true,
+      level: LEVEL_EDIT,
+      override: (method, path, _body, url) => {
+        if (method !== "GET") return undefined;
+        if (path === `/v1/projects/${PROJECT_ID}/tickets/${TICKET_ID}`) return [200, shown];
+        if (
+          path === `/v1/projects/${PROJECT_ID}/tickets` &&
+          url.searchParams.get("stage_id") === "open"
+        )
+          return [200, { object: "list", data: [shown], next_cursor: null }];
+        return roster(method, path);
+      },
+    });
+    renderHome(true);
+    const panel = await openTicketCard();
+    const details = await within(panel).findByRole("region", { name: "Ticket details" });
+    const picker = await within(details).findByRole("combobox", { name: "Assignee" });
+    const user = userEvent.setup();
+    await user.click(picker);
+    await screen.findByRole("option", { name: /Engineer 2/ });
+    expect(screen.queryByRole("option", { name: "Unassigned" }) !== null).toBe(offersUnassigned);
+    await user.keyboard("{Escape}");
+
+    // Nor can the label editor take the assignee away.
+    await user.click(within(details).getByRole("button", { name: "Add or remove labels" }));
+    await screen.findByRole("textbox", { name: "Key" });
+    expect(screen.queryByRole("option", { name: /assignee/ }) !== null).toBe(offersUnassigned);
+  });
+
+  it("asks for an agent on an agent's board ticket that has none", async () => {
+    const roster = serveRoster({ id: "engineer-2", name: "Engineer 2" });
+    const shown = { ...ticket({ labels: [] }), escalation };
+    serve({
+      owned: true,
+      level: LEVEL_EDIT,
+      override: (method, path, _body, url) => {
+        if (method !== "GET") return undefined;
+        if (path === `/v1/projects/${PROJECT_ID}/tickets/${TICKET_ID}`) return [200, shown];
+        if (
+          path === `/v1/projects/${PROJECT_ID}/tickets` &&
+          url.searchParams.get("stage_id") === "open"
+        )
+          return [200, { object: "list", data: [shown], next_cursor: null }];
+        return roster(method, path);
+      },
+    });
+    renderHome(true);
+    const panel = await openTicketCard();
+    const details = await within(panel).findByRole("region", { name: "Ticket details" });
+    await waitFor(() =>
+      expect(within(details).getByRole("combobox", { name: "Assignee" })).toHaveTextContent(
+        "Choose an agent",
+      ),
+    );
+  });
+});
+
 describe("Factory ticket owner", () => {
   it("pages existing people, refuses stale changes and keeps mounted drafts through handoff", async () => {
     identity.owner = "owner@example.com";
