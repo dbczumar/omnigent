@@ -1723,6 +1723,24 @@ describe("TaskNotice", () => {
     expect(note.dataset.testid).toBe("task-visibility-notice");
   });
 
+  it("keeps a resolved line's text and says what settled it", () => {
+    render(
+      <TaskNotice
+        text="The poem task is stuck: Work on it hasn't started after 9 min."
+        resolved="No longer stuck: paused by the spend limit."
+      />,
+    );
+
+    const note = screen.getByRole("note");
+    expect(note.dataset.resolved).toBe("true");
+    expect(note).toHaveTextContent(
+      "The poem task is stuck: Work on it hasn't started after 9 min.",
+    );
+    expect(screen.getByTestId("task-notice-resolved")).toHaveTextContent(
+      "No longer stuck: paused by the spend limit.",
+    );
+  });
+
   it("links the chat's task even before the chat's link scope loads", () => {
     const queryClient = new QueryClient();
     queryClient.setQueryData(["session", "chat-1"], {

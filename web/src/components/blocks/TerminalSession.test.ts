@@ -1525,7 +1525,12 @@ describe("TerminalSession", () => {
     const { states, socket, session } = makeSession();
 
     socket.emit("close", { reason: "", code: 1006 });
-    expect(states.at(-1)).toEqual({ kind: "closed", reason: "code 1006", code: 1006 });
+    expect(states.at(-1)).toEqual({
+      kind: "closed",
+      reason: "code 1006",
+      code: 1006,
+      opened: false,
+    });
 
     socket.emit("error", {});
     expect(states.at(-1)).toEqual({ kind: "error" });

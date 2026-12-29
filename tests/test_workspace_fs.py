@@ -549,6 +549,25 @@ def test_diff_unchanged_file_raises_not_found(tmp_path: Path) -> None:
     assert excinfo.value.status == 404
 
 
+def test_changes_of_child_repositories_wait_for_the_runner(tmp_path: Path) -> None:
+    """A host can't read sibling repositories itself, so it answers as an away runner.
+
+    The panel reads that as its empty state before the first send, not a failure.
+    """
+    (tmp_path / "app").mkdir()
+    _git_repo(tmp_path / "app")
+    (tmp_path / "app" / "committed.txt").write_text("modified\n")
+    reader = WorkspaceReader(tmp_path)
+
+    for read in (
+        lambda: reader.changes("conv_x"),
+        lambda: reader.diff("conv_x", "app/committed.txt"),
+    ):
+        with pytest.raises(WorkspaceReaderError) as excinfo:
+            read()
+        assert (excinfo.value.status, excinfo.value.code) == (503, "runner_unavailable")
+
+
 def test_changes_non_git_workspace_is_empty(tmp_path: Path) -> None:
     """A non-git workspace reports no changes from the host.
 

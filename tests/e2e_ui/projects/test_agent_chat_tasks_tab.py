@@ -238,3 +238,81 @@ def test_a_long_answer_choice_wraps_inside_the_tasks_panel(
     if shots := os.environ.get("AGENT_TASKS_SCREENSHOT_DIR"):
         name = "desktop" if viewport["width"] >= 768 else "phone"
         page.screenshot(path=str(Path(shots) / f"tasks-long-choice-{name}.png"))
+
+
+_LONG_TITLE = "Draft three short release-note lines for the CSV export fix"
+_LONG_AGENT = "UX test p20-t327 release-notes writer"
+
+
+@pytest.mark.parametrize(
+    "viewport",
+    [
+        pytest.param({"width": 1440, "height": 900}, id="desktop"),
+        pytest.param({"width": 390, "height": 844}, id="phone"),
+    ],
+)
+@pytest.mark.timeout(300)
+def test_a_long_hand_off_chip_leaves_the_task_title_its_width(
+    page: Page, board_server: tuple[str, str], viewport: dict[str, int]
+) -> None:
+    """A task handed to a long-named agent keeps its title readable in the Tasks panel.
+
+    The chip goes on its own line under the title and shortens, with the whole status in
+    its tooltip, instead of squeezing the title to a few letters beside it.
+    """
+    from omnigent.factory.stall import HANDED_OFF_LABEL
+    from omnigent.omni_agents.hand_offs import HAND_OFF_THREAD_LABEL
+
+    base_url, db_uri = board_server
+    page.set_viewport_size(viewport)
+    session_id, board, _asked_id = _agent_thread_with_ask(base_url, db_uri, "Merge it?")
+    handed = _post(base_url, f"/v1/projects/{board}/tickets", {"title": _LONG_TITLE})
+    SqlAlchemyProjectTicketStore(db_uri).edit_ticket(
+        board,
+        str(handed["id"]),
+        actor=EventActor(user_id=str(handed["requested_by"]), session_id=uuid.uuid4().hex),
+        edit=lambda _project, ticket, _event: TicketChange(
+            labels=[
+                *ticket.labels,
+                {"key": HANDED_OFF_LABEL, "value": _LONG_AGENT},
+                # A thread with no turns yet: the agent hasn't started.
+                {"key": HAND_OFF_THREAD_LABEL, "value": uuid.uuid4().hex},
+            ]
+        ),
+    )
+
+    page.goto(f"{base_url}/c/{session_id}")
+    if viewport["width"] < 768:
+        tasks = page.get_by_role("button", name="Tasks, 1 waiting on you")
+        expect(tasks).to_be_visible(timeout=60_000)
+        tasks.click()
+        scope = page.get_by_test_id("tasks-panel-drawer")
+        expect(scope).to_have_attribute("data-state", "open")
+        page.wait_for_function(
+            """() => Math.abs(document.querySelector('[data-testid="tasks-panel-drawer"]')
+              .getBoundingClientRect().left) < 1"""
+        )
+    else:
+        scope = page
+    # ``has=`` matches inside the row, so it must not carry the drawer scope.
+    title_in_row = page.locator("[data-testid^='task-row-title-']", has_text=_LONG_TITLE)
+    row = scope.locator("[data-testid^='global-task-']", has=title_in_row)
+    title = row.locator("[data-testid^='task-row-title-']")
+    expect(title).to_be_visible(timeout=60_000)
+    chip = row.locator("[data-testid^='task-row-hand-off-']")
+    expect(chip).to_contain_text(f"Handed to {_LONG_AGENT}")
+
+    row_box, title_box, chip_box = (locator.bounding_box() for locator in (row, title, chip))
+    assert row_box is not None and title_box is not None and chip_box is not None
+    # The title has the row's text column, not the sliver left beside the chip.
+    assert title_box["width"] >= 0.6 * row_box["width"], (title_box, row_box)
+    # At most two lines.
+    assert title_box["height"] <= 2 * 20 + 1, title_box
+    # The chip sits under the title and stays inside the row, shortened, with the whole
+    # status in its tooltip.
+    assert chip_box["y"] >= title_box["y"] + title_box["height"] - 0.5, (chip_box, title_box)
+    assert chip_box["x"] + chip_box["width"] <= row_box["x"] + row_box["width"] + 0.5
+    expect(chip).to_have_attribute("title", chip.text_content() or "")
+    if shots := os.environ.get("AGENT_TASKS_SCREENSHOT_DIR"):
+        name = "desktop" if viewport["width"] >= 768 else "phone"
+        page.screenshot(path=str(Path(shots) / f"tasks-hand-off-chip-{name}.png"))

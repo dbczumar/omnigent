@@ -84,14 +84,15 @@ describe("AgentShareDialog", () => {
   });
   afterEach(cleanup);
 
-  it("asks who it's for and who owns it, with teams not set up yet", () => {
+  it("asks only who it's for, with teams not set up yet", () => {
     renderDialog(agent());
 
     expect(screen.getByRole("heading", { name: "Share Release helper" })).toBeInTheDocument();
     expect(screen.getByTestId("agent-share-with-people")).toHaveAttribute("data-state", "checked");
     expect(screen.getByTestId("agent-share-with-team")).toBeDisabled();
     expect(screen.getByText(/Teams aren't set up yet/)).toBeInTheDocument();
-    expect(screen.getByTestId("agent-share-owner-me")).toHaveAttribute("data-state", "checked");
+    expect(screen.queryByText("Owner")).not.toBeInTheDocument();
+    expect(screen.queryByText(/service principal/i)).not.toBeInTheDocument();
     expect(screen.getByText("They get Editor access.")).toBeInTheDocument();
   });
 

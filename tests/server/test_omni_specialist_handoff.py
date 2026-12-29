@@ -39,7 +39,7 @@ from tests.server.test_omni_agent_sessions import _register
 
 def test_reply_names_who_does_it_in_plain_words_in_one_line() -> None:
     assert hand_off_line("T-3", "Fix the export.") == (
-        "I've started on T-3: Fix the export. Follow along in the tray."
+        "I've recorded T-3: Fix the export. Follow along in the tray."
     )
     line = hand_off_line("T-3", "Fix the export", via="Authoring PRs")
     assert line == (
@@ -202,3 +202,52 @@ def test_a_handed_off_task_never_gets_stall_reminders() -> None:
     assert stall_watched([lead, wait], "open", watched, roles, linked=False, prose_wait_ok=True)
     handed = [lead, wait, {"key": HANDED_OFF_LABEL_KEY, "value": "Deploys"}]
     assert not stall_watched(handed, "open", watched, roles, linked=False, prose_wait_ok=True)
+
+
+@pytest.mark.asyncio
+async def test_a_task_another_agent_asked_for_names_it_and_keeps_the_session_in_a_label(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    """Guards that the person reads which agent asked, never a raw session id, while the id
+    the agent reports back to stays on the task; an id that's no agent's session is refused."""
+    from omnigent.omni_agents.tools import ASKED_BY_LABEL_KEY
+
+    client = client_for("factory")
+    unregister = _register(client)
+    try:
+        omni_id = await _omni_with_team(client, db_uri)
+        chat = _session(db_uri, omni_id, ALICE)
+        chat_id = chat["X-Omnigent-Orchestration-Source"]
+        failed, made = await _call(
+            client, chat, AGENT_CREATE_TOOL_NAME, name="Deploys", description="Ships releases"
+        )
+        assert not failed, made
+        thread = _session(db_uri, made["id"], ALICE)
+        failed, recorded = await _call(
+            client,
+            thread,
+            TASK_TOOL_NAME,
+            title="Ship 2.1",
+            details="Tag it first.",
+            asked_by_session=chat_id,
+        )
+        assert not failed, recorded
+        ticket = next(t for t in await _tickets(client, made["id"]) if t["id"] == recorded["id"])
+        omni_name = client._transport.app.state.factory.project(omni_id).name
+        assert ticket["description"] == f"Asked by {omni_name}.\n\nTag it first."
+        assert chat_id not in ticket["description"]
+        assert {"key": ASKED_BY_LABEL_KEY, "value": chat_id} in [
+            {"key": label["key"], "value": label["value"]} for label in ticket["labels"]
+        ]
+
+        before = await _tickets(client, made["id"])
+        for bogus, why in (("0" * 32, "isn't another agent's session"), ("nope", "Invalid")):
+            failed, refused = await _call(
+                client, thread, TASK_TOOL_NAME, title="Ship 2.2", asked_by_session=bogus
+            )
+            assert failed and why in str(refused), refused
+        assert len(await _tickets(client, made["id"])) == len(before)
+    finally:
+        for stop in unregister:
+            stop()

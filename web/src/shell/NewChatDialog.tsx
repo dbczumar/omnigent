@@ -1927,11 +1927,9 @@ export function AgentHarnessPicker({
   const curated = curatedEntries !== undefined;
 
   // Existing custom / pending agents fold into an "Other..." submenu so a
-  // long roster doesn't crowd the recommended picks. When there are none, the
-  // submenu would hold only the create action — which is a poor place to
-  // discover it — so we surface "Create custom agent" as a top-level row
-  // instead (see below). The submenu therefore renders only when there is at
-  // least one custom / pending agent to group.
+  // long roster doesn't crowd the recommended picks. "Create custom agent" is
+  // an action, not an agent, so it stays a top-level row and never makes the
+  // submenu render on its own.
   const hasCustomAgents = customEntries.length > 0 || pendingAgent != null;
   // "Create custom agent" is reachable on any non-sandbox target (a managed
   // sandbox has no create path for an uploaded bundle), unless the embedder
@@ -1947,9 +1945,9 @@ export function AgentHarnessPicker({
       Create custom agent
     </DropdownMenuItem>
   ) : null;
-  const hasCustomGroup = hasCustomAgents || canCreateAgent;
+  const hasAgentsGroup = bundleEntries.length > 0 || hasCustomAgents || canCreateAgent;
   // Shared body for the custom-agents submenu (desktop flyout + mobile page):
-  // the custom agents, the pending upload, and the create action.
+  // the custom agents and the pending upload.
   const customAgentsBody = (
     <>
       {customEntries.map(renderEntry)}
@@ -1967,12 +1965,6 @@ export function AgentHarnessPicker({
           </div>
         </DropdownMenuItem>
       )}
-      {canCreateAgent && (
-        <>
-          {hasCustomAgents && <DropdownMenuSeparator />}
-          {createAgentItem}
-        </>
-      )}
     </>
   );
   // Nothing is left to pick and the per-entry hides removed at least one row,
@@ -1986,7 +1978,7 @@ export function AgentHarnessPicker({
     customEntries.length === 0 &&
     pendingAgent == null;
   const showMore = isMobile && menuPage === "more" && moreHarnessEntries.length > 0;
-  const showCustom = isMobile && menuPage === "custom" && hasCustomGroup;
+  const showCustom = isMobile && menuPage === "custom" && hasCustomAgents;
   const showConfig = isMobile && menuPage === "config" && selectedConfigContent != null;
   // If the open page's group disappears (or the viewport grows to desktop),
   // fall back to the main list so a reopened menu never lands on an empty page.
@@ -2271,21 +2263,16 @@ export function AgentHarnessPicker({
                 no bundle agents and no custom group, and a rule closing the
                 menu with nothing under it is the same leftover the Agents
                 header below avoids. */}
-              {(bundleEntries.length > 0 || hasCustomGroup) && <DropdownMenuSeparator />}
+              {hasAgentsGroup && <DropdownMenuSeparator />}
             </>
           )}
           {/* Agents group — bundle agents inline; header only when the group
             has content, like "Harnesses" above. */}
-          {(bundleEntries.length > 0 || hasCustomGroup) && (
-            <PickerSectionHeader>Agents</PickerSectionHeader>
-          )}
+          {hasAgentsGroup && <PickerSectionHeader>Agents</PickerSectionHeader>}
           {bundleEntries.map(renderEntry)}
-          {/* Existing custom agents fold into an "Other..." submenu (with
-            the pending upload and the create action). With no custom agents the
-            submenu would hold only "Create custom agent", so we surface that as
-            a top-level row instead — otherwise creation is invisible on a fresh
-            server. A managed sandbox has no create path, so neither appears. */}
-          {hasCustomGroup &&
+          {/* Existing custom agents and the pending upload fold into an
+            "Other..." submenu, which renders only when it holds one. */}
+          {hasCustomAgents &&
             (isMobile ? (
               // Touch: drill into the custom-agent page in place (with Back).
               <DropdownMenuItem
@@ -2316,9 +2303,9 @@ export function AgentHarnessPicker({
                 </HarnessPickerSubContent>
               </DropdownMenuSub>
             ))}
-          {/* No custom agents to group: surface the create action directly so
-            it stays discoverable instead of hiding behind an empty submenu. */}
-          {!hasCustomGroup && createAgentItem}
+          {/* A top-level row, so creating an agent is never one level down. A
+            managed sandbox has no create path, so it isn't offered there. */}
+          {createAgentItem}
         </>
       )}
     </HarnessPicker>
@@ -9616,34 +9603,31 @@ function NewChatLandingContent({
                       </DropdownMenu>
                     </MobileHeaderControlPortal>
 
-                    {/* An agent's thread is a chat with the agent, not a coding session, so
-                it has no permission mode to pick. */}
-                    {landingAgentId === null && (
-                      <SessionControlPortal sessionId={null} slot="permission">
-                        {/* With no host there is no mode to pick yet. */}
-                        {noExecutionTargetSelected ? null : pickerLoading &&
-                          !interactiveWhileLoading &&
-                          cachedPermission === null ? (
-                          <NewChatPickerLoading
-                            label="Loading permissions"
-                            testId="new-chat-landing-permission-loading"
-                          />
-                        ) : visiblePermissionRow ? (
-                          <ComposerPermissionPicker
-                            label={visiblePermissionRow.label}
-                            value={visiblePermissionRow.value}
-                            harness={smartRoutingHarnessSelected ? null : permissionHarness}
-                            selectedValue={selectedDirectMode}
-                            loading={pickerLoading}
-                            interactiveWhileLoading={interactiveWhileLoading}
-                            disabled={homeProjectSaved}
-                            options={permissionOptions}
-                            onSelect={selectPermissionOption}
-                            testIdPrefix="new-chat-landing"
-                          />
-                        ) : null}
-                      </SessionControlPortal>
-                    )}
+                    {/* An agent's new chat shows its mode too (Auto unless picked). */}
+                    <SessionControlPortal sessionId={null} slot="permission">
+                      {/* With no host there is no mode to pick yet. */}
+                      {noExecutionTargetSelected ? null : pickerLoading &&
+                        !interactiveWhileLoading &&
+                        cachedPermission === null ? (
+                        <NewChatPickerLoading
+                          label="Loading permissions"
+                          testId="new-chat-landing-permission-loading"
+                        />
+                      ) : visiblePermissionRow ? (
+                        <ComposerPermissionPicker
+                          label={visiblePermissionRow.label}
+                          value={visiblePermissionRow.value}
+                          harness={smartRoutingHarnessSelected ? null : permissionHarness}
+                          selectedValue={selectedDirectMode}
+                          loading={pickerLoading}
+                          interactiveWhileLoading={interactiveWhileLoading}
+                          disabled={homeProjectSaved}
+                          options={permissionOptions}
+                          onSelect={selectPermissionOption}
+                          testIdPrefix="new-chat-landing"
+                        />
+                      ) : null}
+                    </SessionControlPortal>
                     {codexPlanModeSelectable && codexPlanMode && (
                       <span
                         data-testid="new-chat-landing-plan-mode"

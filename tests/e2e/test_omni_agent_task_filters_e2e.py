@@ -3,7 +3,7 @@
 Starts a real ``omnigent server`` subprocess with Factory on and header auth, shares one
 agent with two requesters, and drives ``/v1/factory/tasks`` over HTTP: Mine is only the
 caller's requests, All is a Manager's view of everyone's with who asked, an Editor can't
-get All, and Omni, which the panel shows no filters for, lists all of its owner's.
+get All, and Omni, which the panel shows no filters for, is its owner's central list.
 """
 
 from __future__ import annotations
@@ -73,7 +73,7 @@ async def test_a_shared_agents_task_filters_keep_each_requesters_tasks_their_own
     refused = await _tasks(client, board, "all", EDITOR)
     assert refused.status_code == 403, refused.text
 
-    # Omni is its owner's alone; the panel reads all of it and shows no filters.
+    # Omni is its owner's alone; the panel shows no filters.
     listed = await client.get("/v1/omni-agents", headers=_as(ALICE))
     assert listed.status_code == 200, listed.text
     omni = next(agent for agent in listed.json()["data"] if agent["builtin"] == "omni")
@@ -82,4 +82,6 @@ async def test_a_shared_agents_task_filters_keep_each_requesters_tasks_their_own
     alices = await _request(client, omni["project_id"], "Plan the offsite", ALICE)
     omni_tasks = await _tasks(client, omni["project_id"], "all", ALICE)
     assert omni_tasks.status_code == 200, omni_tasks.text
-    assert [row["id"] for row in omni_tasks.json()["data"]] == [alices]
+    # It's her central list: her own, plus everything on the agent she leads, via it.
+    rows = {row["id"]: row["via"] for row in omni_tasks.json()["data"]}
+    assert rows == {alices: None, bobs: "Build desk", erins: "Build desk"}

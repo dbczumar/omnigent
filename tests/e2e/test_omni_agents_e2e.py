@@ -220,3 +220,27 @@ def test_rename_on_settings_page_reaches_chat_header_and_agents_list(env: _Env) 
     session = client.get(f"/v1/sessions/{thread_id}")
     assert session.status_code == 200, session.text
     assert session.json().get("project_id") == agent["project_id"]
+
+
+def test_opening_a_chat_keeps_the_persons_time_zone_for_todays_date(env: _Env) -> None:
+    """The browser's time zone is kept on the person's thread, so each turn's date is theirs."""
+    client = env.client
+    created = client.post("/v1/omni-agents", json={"name": "Planner"})
+    assert created.status_code == 200, created.text
+    agent = created.json()
+    chat = _start_chat(env, agent["project_id"], {_THREAD_LABEL: agent["id"]})
+    thread_url = f"/v1/omni-agents/{agent['id']}/thread"
+
+    def zone() -> str | None:
+        return client.get(f"/v1/sessions/{chat}").json()["labels"].get("omni-timezone")
+
+    assert client.get(thread_url).json()["conversation_id"] == chat
+    assert zone() is None
+    opened = client.get(thread_url, headers={"X-Omnigent-Timezone": "America/New_York"})
+    assert opened.status_code == 200, opened.text
+    assert zone() == "America/New_York"
+    # An invalid zone never replaces the person's; a new valid one does.
+    client.get(thread_url, headers={"X-Omnigent-Timezone": "Not/AZone"})
+    assert zone() == "America/New_York"
+    client.get(thread_url, headers={"X-Omnigent-Timezone": "Asia/Tokyo"})
+    assert zone() == "Asia/Tokyo"

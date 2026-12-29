@@ -562,6 +562,7 @@ function TaskDetailContent({
       <RunRow
         key={run.id}
         run={run}
+        timezone={task!.timezone}
         now={now}
         highlighted={run.id === highlightedRunId}
         showCost={showCost}
@@ -1175,6 +1176,7 @@ const STATUS_TEXT_LABELS: Record<StepStatus, string> = {
 
 function RunRow({
   run,
+  timezone,
   now,
   highlighted,
   showCost,
@@ -1183,6 +1185,8 @@ function RunRow({
   onRetry,
 }: {
   run: ScheduledTaskRun;
+  /** The automation's timezone, which its schedule and session titles use too. */
+  timezone: string;
   now: Date;
   highlighted: boolean;
   /** `false` for a run listed under its shared session, which shows the session's total. */
@@ -1194,7 +1198,7 @@ function RunRow({
   /** Starts a new run, when the viewer may run the automation now and this run is the latest. */
   onRetry?: () => void;
 }) {
-  const timestamp = formatRunTimestamp(run.firedAt ?? run.scheduledAt, now);
+  const timestamp = formatRunTimestamp(run.firedAt ?? run.scheduledAt, now, timezone);
   // A workflow run's tasks, as the workflow's page shows them.
   const working = useSessionWorking(
     steps?.isCurrent === true ? run.conversationId : null,

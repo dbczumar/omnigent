@@ -142,6 +142,9 @@ function renderPanel(
         status: 200,
       });
     }
+    if (url === "/v1/omni-agents/p-deploys/thread") {
+      return new Response(JSON.stringify({ conversation_id: "conv_deploys" }), { status: 200 });
+    }
     if (url === "/v1/projects/p-agent/waiting-sessions") {
       const data = agentSessions.map((entry) => entry.row);
       return new Response(JSON.stringify({ data }), { status: 200 });
@@ -342,7 +345,7 @@ describe("AgentTasksPanel", () => {
       "conv_1",
       spendBody(),
     );
-    expect(await screen.findByTestId("agent-spend")).toHaveTextContent("$312 of $500 this month");
+    expect(await screen.findByTestId("agent-spend")).toHaveTextContent(/^\$312 of \$500$/);
     expect(screen.getByTestId("task-row-extra-t-own")).toHaveTextContent("$4.50");
     // What no task's sessions spent is listed apart, so it and the tasks add up to the month.
     expect(screen.getByTestId("agent-spend-coordination")).toHaveTextContent("Coordination: $308");
@@ -362,7 +365,7 @@ describe("AgentTasksPanel", () => {
         tasks: { status: "ready", days: 29, by_task: {} },
       }),
     );
-    expect(await screen.findByTestId("agent-spend")).toHaveTextContent("$312 this month");
+    expect(await screen.findByTestId("agent-spend")).toHaveTextContent(/^\$312$/);
     expect(screen.queryByTestId("task-row-extra-t-own")).not.toBeInTheDocument();
   });
 
@@ -393,7 +396,7 @@ describe("AgentTasksPanel", () => {
       "cost pending by Authoring PRs",
     );
     // The month is this agent's own spend; what others paid isn't in it.
-    expect(screen.getByTestId("agent-spend")).toHaveTextContent("$312 of $500 this month");
+    expect(screen.getByTestId("agent-spend")).toHaveTextContent(/^\$312 of \$500$/);
   });
 
   it("shows no spend to someone who can't see it", async () => {
@@ -836,6 +839,22 @@ describe("AgentTasksPanel", () => {
     expect(screen.getByTestId("global-task-t-handed")).not.toHaveTextContent("requested by");
   });
 
+  it("opens a task another agent owns in the viewer's thread with that agent", async () => {
+    const handed = task({
+      id: "t-handed",
+      project_id: "p-deploys",
+      via: "Deploys",
+      agent: "Deploys",
+      agent_id: "p-deploys",
+    });
+    renderPanel([...board, handed], "conv_1", undefined, { access: "owner", builtin: "omni" });
+    const user = userEvent.setup();
+    await user.click(await screen.findByTestId("global-task-t-handed"));
+    await waitFor(() =>
+      expect(screen.getByLabelText("Location")).toHaveTextContent("/c/conv_deploys"),
+    );
+  });
+
   it("keeps the picked filter after opening a task and coming back", async () => {
     renderPanel(board, "conv_1", undefined, { access: "manager" });
     const user = userEvent.setup();
@@ -855,17 +874,17 @@ describe("AgentTasksPanel", () => {
       tasks_done: 12,
       tasks_done_more: false,
       since: now - 3600,
-      summary: "7 PRs merged · 12 tasks done",
+      summary: "7 PRs merged · 12 tasks done this month",
     };
     renderPanel(board, "conv_1", spendBody(), { access: "manager", activity });
     const section = await screen.findByTestId("agent-activity");
     expect(within(section).getByText("Activity")).toBeInTheDocument();
+    // The heading says "This month", so the lines under it don't repeat it.
+    expect(within(section).getByText("This month")).toBeInTheDocument();
     expect(within(section).getByTestId("agent-activity-summary")).toHaveTextContent(
-      "7 PRs merged · 12 tasks done",
+      /^7 PRs merged · 12 tasks done$/,
     );
-    expect(await within(section).findByTestId("agent-spend")).toHaveTextContent(
-      "$312 of $500 this month",
-    );
+    expect(await within(section).findByTestId("agent-spend")).toHaveTextContent(/^\$312 of \$500$/);
   });
 
   it("shows a created agent's owner Activity with no results yet and its spend", async () => {
@@ -878,7 +897,7 @@ describe("AgentTasksPanel", () => {
     expect(within(section).getByTestId("agent-activity-summary")).toHaveTextContent(
       "No results yet",
     );
-    expect(await within(section).findByTestId("agent-spend")).toHaveTextContent("$0.42 this month");
+    expect(await within(section).findByTestId("agent-spend")).toHaveTextContent(/^\$0\.42$/);
     expect(screen.getByTestId("agent-task-filter-all")).toBeInTheDocument();
   });
 

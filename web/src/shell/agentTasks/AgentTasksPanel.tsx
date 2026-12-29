@@ -20,6 +20,7 @@ import {
 import { useNavigate } from "@/lib/routing";
 import { cn } from "@/lib/utils";
 import { useViewerId } from "@/hooks/useViewerId";
+import { openGlobalTask } from "@/pages/globalTasks/openGlobalTask";
 import { TaskList, useTaskList } from "@/pages/globalTasks/TaskList";
 import { groupTasks } from "@/pages/globalTasks/taskGrouping";
 import { personName } from "@/projectHome/factoryTicketLabels";
@@ -171,7 +172,10 @@ function AgentTaskList({
     return [...(own != null ? [formatUsd(own)] : []), ...paidBy.map(paidByLine)].join(" · ");
   };
   const openTask = (task: GlobalTask) => {
-    if (conversationId) {
+    if (task.via) {
+      // Another agent owns it, so it opens in the viewer's thread with that agent.
+      void openGlobalTask(task, navigate);
+    } else if (conversationId) {
       focusTask(conversationId, {
         projectId: task.project_id,
         ticketId: task.id,
@@ -190,7 +194,7 @@ function AgentTaskList({
   const activity = showActivity ? (agent.activity ?? null) : null;
   const results =
     activity != null && (activity.merged_prs || activity.tasks_done)
-      ? activity.summary
+      ? inThisMonth(activity.summary)
       : "No results yet";
   const showSpend = spend?.tracked === true;
   const filterBar =
@@ -262,7 +266,7 @@ function AgentTaskList({
               data-testid="agent-spend"
               title="Approximate: every session on this agent's board, at known model prices."
             >
-              {spendSummary(spend)}
+              {inThisMonth(spendSummary(spend))}
             </p>
           )}
           {spend && !showSpend && (
@@ -322,6 +326,11 @@ function AgentTaskList({
       )}
     </div>
   );
+}
+
+/** A line under the "This month" heading, which already says when. */
+function inThisMonth(line: string): string {
+  return line.replace(/ this month$/, "");
 }
 
 function SectionHeading({ title, count }: { title: string; count: string }) {

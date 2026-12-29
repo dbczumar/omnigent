@@ -20,6 +20,10 @@ export const TARGET_DATE_LABEL = "target-date";
 /** The agent a task was handed to; its value is the agent's name. */
 export const HANDED_TO_LABEL = "omni-via";
 export const WAITING_LABEL = "waiting";
+/** Set on a task filed by tagging its agent in Slack. */
+export const VIA_SLACK_LABEL = "omni-via-slack";
+/** The Slack thread a tagged task came from, as its permalink. */
+export const SLACK_THREAD_LABEL = "omni-slack-thread";
 /** Set while a task is flagged Stuck; its value is why. */
 export const STUCK_LABEL = "stuck";
 /**
@@ -32,7 +36,18 @@ export const AGENT_BOOKKEEPING_LABELS: ReadonlySet<string> = new Set([
   HANDED_TO_LABEL,
   "omni-via-thread",
   "omni-via-chat",
+  "omni-asked-by",
+  VIA_SLACK_LABEL,
+  SLACK_THREAD_LABEL,
 ]);
+
+/** Whether the task was filed from Slack, and its thread's link when that's a safe web link. */
+export function slackSource(labels: readonly TicketLabel[]): { threadUrl: string | null } | null {
+  const live = labels.filter((label) => !label.removed);
+  if (!live.some((label) => label.key === VIA_SLACK_LABEL)) return null;
+  const thread = live.find((label) => label.key === SLACK_THREAD_LABEL)?.value?.trim() ?? "";
+  return { threadUrl: /^https:\/\//i.test(thread) ? thread : null };
+}
 /** Prefix of a requester outside the project, such as an imported pull request's author. */
 const OUTSIDE_REQUESTER_PREFIX = "github:";
 const PROJECT_REQUESTER_PREFIX = "project:";
@@ -140,6 +155,22 @@ export function personName(userId: string): string {
 /** "you" for the viewer, else the person's name. */
 export function personLabel(userId: string, viewerId: string | null): string {
   return viewerId !== null && userId === viewerId ? "you" : personName(userId);
+}
+
+/**
+ * An ask split into its question and the context the asking guidance adds after it,
+ * "Waiting: … Meanwhile: …", so a card can show the question alone and the context
+ * muted. Context is null when the ask has none, or nothing but context.
+ */
+export function splitAskContext(text: string): { question: string; context: string | null } {
+  // A label inside code (an odd number of backticks before it) is part of the question.
+  const match = [...text.matchAll(/(?:^|\s)(?=(?:Waiting|Meanwhile):\s)/g)].find(
+    (found) => (text.slice(0, found.index).match(/`/g)?.length ?? 0) % 2 === 0,
+  );
+  if (!match || match.index === 0) return { question: text, context: null };
+  const question = text.slice(0, match.index).trim();
+  const context = text.slice(match.index).trim();
+  return question ? { question, context } : { question: text, context: null };
 }
 
 /**

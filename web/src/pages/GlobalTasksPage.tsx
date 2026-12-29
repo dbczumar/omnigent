@@ -270,7 +270,10 @@ export function GlobalTasksPage() {
                       <span className="min-w-0 flex-1 wrap-anywhere whitespace-normal">
                         {option.label}
                       </span>
-                      <span className="shrink-0 pl-4 text-right text-xs text-muted-foreground tabular-nums">
+                      <span
+                        className="shrink-0 pl-4 text-right text-xs text-muted-foreground tabular-nums"
+                        data-testid={`global-tasks-filter-count-${key}-${option.value}`}
+                      >
                         {option.count}
                       </span>
                     </DropdownMenuCheckboxItem>

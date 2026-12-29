@@ -37,6 +37,8 @@ import {
   ChevronsRightLeftIcon,
   CircleAlertIcon,
   HouseIcon,
+  KanbanIcon,
+  ListIcon,
   PanelsTopLeftIcon,
   ScrollTextIcon,
 } from "lucide-react";
@@ -170,7 +172,13 @@ import {
   useProjectComposerStore,
 } from "./ProjectHomeHeader";
 import { ProjectSessionPanel } from "./ProjectSessionPanel";
-import { collapsedLanes, useLanePreferences, usePhoneLane } from "./factoryBoardLanes";
+import {
+  collapsedLanes,
+  useBoardLayout,
+  useLanePreferences,
+  usePhoneLane,
+} from "./factoryBoardLanes";
+import { ProjectTaskList } from "./ProjectTaskList";
 import { LANE_DIVIDER_CLASS } from "./factoryBoardStyles";
 import {
   FACTORY_NEW_TICKET,
@@ -1947,6 +1955,9 @@ export function FactoryTicketBoard({
   // A move in flight holds further drags, so its result or refusal is the one shown.
   const dragHeld = move.isPending;
   const [preferences, setCollapsed] = useLanePreferences(projectId);
+  const [layout, pickLayout] = useBoardLayout(projectId);
+  // An agent's tasks are listed in its chat's Tasks tab, so its board keeps only the lanes.
+  const listed = layout === "list" && !agentBoard;
   const laneRow = useRef<HTMLDivElement>(null);
   const collapsed =
     searchTerm === "" && !phone
@@ -2002,18 +2013,20 @@ export function FactoryTicketBoard({
       className="flex shrink-0 flex-wrap items-center gap-2 px-4 pb-3"
     >
       {viewNavigation}
-      <ProjectBoardSearch
-        compact
-        factory
-        label="Search tickets"
-        mobileProjectId={projectId}
-        onQueryChange={onSearchChange}
-      />
+      {!listed && (
+        <ProjectBoardSearch
+          compact
+          factory
+          label="Search tickets"
+          mobileProjectId={projectId}
+          onQueryChange={onSearchChange}
+        />
+      )}
       {!tabOpen && (
         <div className="order-last ml-auto flex items-center gap-2">
           {/* Owner and Needs apply during search; Kind stays selected for when search clears. */}
           {/* The menu's clear makes two changes in one event, so each reads the latest choice. */}
-          {actionFiltersSupported && viewerId !== null && (
+          {!listed && actionFiltersSupported && viewerId !== null && (
             <TicketFilterMenu
               key={`${projectId}:${viewerId}`}
               projectId={projectId}
@@ -2032,13 +2045,41 @@ export function FactoryTicketBoard({
             />
           )}
           {/* Search shows a flat list with stage badges, so grouping applies once search clears. */}
-          {searchTerm === "" && groupings.length > 0 && (
+          {!listed && searchTerm === "" && groupings.length > 0 && (
             <TicketGroupMenu
               groupings={groupings}
               group={group}
               onChange={setChosenGroup}
               restrictions={restrictions}
             />
+          )}
+          {!agentBoard && (
+            <div
+              role="group"
+              aria-label="Layout"
+              data-variant="default"
+              className={cn(tabsListVariants(), "h-8 shrink-0")}
+            >
+              {(
+                [
+                  ["list", ListIcon, "List"],
+                  ["board", KanbanIcon, "Board"],
+                ] as const
+              ).map(([option, Icon, label]) => (
+                <button
+                  key={option}
+                  type="button"
+                  aria-pressed={layout === option}
+                  data-active={layout === option ? "" : undefined}
+                  data-testid={`project-layout-${option}`}
+                  className={tabsTriggerClassName("gap-1.5 px-3")}
+                  onClick={() => pickLayout(option)}
+                >
+                  <Icon className="size-3.5" aria-hidden="true" />
+                  {label}
+                </button>
+              ))}
+            </div>
           )}
         </div>
       )}
@@ -2077,6 +2118,7 @@ export function FactoryTicketBoard({
     </div>
   );
   function renderBoard() {
+    if (listed) return <ProjectTaskList projectId={projectId} />;
     if (searchTerm === "" && group !== null) {
       return (
         <div ref={fold.scope} className="flex min-h-0 min-w-0 flex-1 flex-col">
@@ -2788,11 +2830,9 @@ function LanePageLoader({
   );
 }
 
-/** A neutral empty line that keeps the configured stage's name. */
+/** A short empty line; the lane's own header already names its stage. */
 export function emptyLaneLabel(stage: FactoryStage, initialStageId: string): string {
-  return stage.id === initialStageId
-    ? "Nothing new right now."
-    : `Nothing in ${stage.name} right now.`;
+  return stage.id === initialStageId ? "Nothing new right now." : "No tickets";
 }
 
 function LaneShell({

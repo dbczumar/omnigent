@@ -5,6 +5,7 @@
 
 import { authenticatedFetch } from "./identity";
 import { apiErrorFromResponse } from "./apiError";
+import { timezoneRequestHeaders } from "./timezones";
 
 /** This month's work from an agent's board (server: `agent_activity`). */
 export interface OmniAgentActivity {
@@ -38,7 +39,8 @@ export interface OmniAgent {
   access?: string;
   /** Another person's agent, shared with the caller. */
   shared?: boolean;
-  icon: "starfish" | null;
+  /** Pixel-avatar name: `"starfish"` for Omni, else one from the avatar pool. */
+  icon: string;
   /** Harness the agent's workers run on, when one is set. */
   worker_harness: string | null;
   /** The agent that made this one, when an agent did. */
@@ -122,7 +124,12 @@ export async function createOmniAgent(input: {
 }
 
 export async function getOmniAgentThread(agentId: string): Promise<OmniAgentThread> {
-  return json(await authenticatedFetch(`${BASE}/${encodeURIComponent(agentId)}/thread`));
+  // The time zone is kept on the thread, so the agent reads today's date as the person does.
+  return json(
+    await authenticatedFetch(`${BASE}/${encodeURIComponent(agentId)}/thread`, {
+      headers: timezoneRequestHeaders(),
+    }),
+  );
 }
 
 /**
@@ -137,7 +144,7 @@ export async function claimOmniAgentThread(
   return json(
     await authenticatedFetch(`${BASE}/${encodeURIComponent(agentId)}/thread`, {
       method: "PUT",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", ...timezoneRequestHeaders() },
       body: JSON.stringify({ conversation_id: conversationId }),
       retryRateLimited: true,
       replaces: `omni-agent:${agentId}:thread`,

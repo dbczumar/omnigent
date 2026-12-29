@@ -209,8 +209,9 @@ def test_an_agents_first_chat_shows_what_it_runs_and_keeps_a_pick_across_a_reloa
     submit = page.get_by_test_id("new-chat-landing-submit")
     expect(submit).to_be_enabled(timeout=30_000)
     submit.click()
-    expect(page).to_have_url(re.compile(r"/c/[^/?#]+"), timeout=60_000)
-    session_id = re.search(r"/c/([^/?#]+)", page.url).group(1)  # type: ignore[union-attr]
+    # The optimistic /c/temp:<id> URL comes first; wait for the real session id.
+    expect(page).to_have_url(re.compile(r"/c/(?!temp:)[^/?#]+"), timeout=60_000)
+    session_id = re.search(r"/c/(?!temp:)([^/?#]+)", page.url).group(1)  # type: ignore[union-attr]
 
     # The session runs what the page showed, so the chip doesn't change by itself.
     deadline = time.time() + _LAUNCH_TIMEOUT_S

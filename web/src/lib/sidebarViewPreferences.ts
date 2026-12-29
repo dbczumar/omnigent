@@ -44,7 +44,9 @@ export const SIDEBAR_SHOW_FIELDS: readonly SidebarShowField[] = [
 export const DEFAULT_SIDEBAR_VIEW: SidebarViewPreferences = {
   grouping: "default",
   ordering: "updated",
-  show: [],
+  // Each session row leads with its harness's icon, so its title lines up with
+  // the Agents and Projects rows' names above it.
+  show: ["harness"],
 };
 
 function pick<T extends string>(allowed: readonly T[], value: unknown, fallback: T): T {
@@ -66,7 +68,7 @@ export function readSidebarViewPreferences(): SidebarViewPreferences {
   } catch {
     return DEFAULT_SIDEBAR_VIEW;
   }
-  const show = Array.isArray(stored.show) ? stored.show : [];
+  const show = Array.isArray(stored.show) ? stored.show : DEFAULT_SIDEBAR_VIEW.show;
   const custom = parseCustomOrder(stored.custom);
   const ordering = pick(SIDEBAR_ORDERINGS, stored.ordering, DEFAULT_SIDEBAR_VIEW.ordering);
   return {

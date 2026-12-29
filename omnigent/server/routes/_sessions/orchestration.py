@@ -493,6 +493,7 @@ from omnigent.server.routes._sessions.helpers import (
     _wait_for_runner_client,
     cost_display_hidden,
     deferred_wake_actor_enforced,
+    move_agent_legacy_auto_pick,
     reconcile_orphaned_running_status,
 )
 from omnigent.server.runner_session_init import RunnerSessionInitializer, complete_session_init
@@ -10154,11 +10155,16 @@ async def _forward_native_terminal_message(
     if factory_capped_input:
         event["factory_capped_input"] = True
     if name_sender and isinstance(event.get("content"), list):
-        from omnigent.server.message_sender import claude_native_content_with_sender, sender_role
+        from omnigent.server.message_sender import (
+            claude_native_content_with_sender,
+            sender_role,
+            sender_today,
+        )
 
         # Claude Code types the content as sent; the sender rides beside it for one turn.
         role = await sender_role(factory, conv, sender) if user_authored else None
-        event["content"] = claude_native_content_with_sender(event["content"], sender, role)
+        today = await asyncio.to_thread(sender_today, factory, conv)
+        event["content"] = claude_native_content_with_sender(event["content"], sender, role, today)
     if connection_delivery is not None and isinstance(event.get("content"), list):
         from omnigent.server.message_sender import runner_delivery_content
 
@@ -11418,11 +11424,16 @@ async def _forward_event_to_runner(
         if sender_context or role_backlog is not None:
             context_harness = _effective_harness or await asyncio.to_thread(_resolve_harness, conv)
             if sender_context:
-                from omnigent.server.message_sender import runner_message_content, sender_role
+                from omnigent.server.message_sender import (
+                    runner_message_content,
+                    sender_role,
+                    sender_today,
+                )
 
                 role = await sender_role(factory, conv, created_by) if user_authored else None
+                today = await asyncio.to_thread(sender_today, factory, conv)
                 runner_body["content"] = runner_message_content(
-                    runner_body["content"], created_by, context_harness, role
+                    runner_body["content"], created_by, context_harness, role, today
                 )
             if role_backlog is not None:
                 runner_body["content"] = await role_backlog.content(
@@ -11989,6 +12000,11 @@ async def _dispatch_session_event_to_runner_impl(
     """
     from omnigent.server.session_journal import require_current_workflow_run
 
+    # An agent session pinned to a model its host names no default moves first,
+    # so this message already runs on the model it moved to.
+    moved_model = await move_agent_legacy_auto_pick(conv, conversation_store, host_registry)
+    if moved_model is not None:
+        conv = replace(conv, model_override=moved_model)
     # A delivery's notice needs a current runner, its own project and an open beta gate.
     if connection_delivery is not None and not (
         conv.runner_id is not None
@@ -12350,7 +12366,7 @@ async def _dispatch_session_event_to_runner_impl(
                 # The executor speaks the pane's own vocabulary, so it takes the
                 # routed id; ``None`` when the pane has no spelling for it.
                 model_override=(
-                    _native_routed_model if _native_applied_model is not None else None
+                    _native_routed_model if _native_applied_model is not None else moved_model
                 ),
                 input_delivery=input_delivery,
                 agent_revision=agent_revision,
