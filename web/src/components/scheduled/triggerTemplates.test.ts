@@ -40,6 +40,7 @@ import {
   triggerFieldsComplete,
   triggerMessageBudget,
   triggerScopeOperators,
+  triggerWatchSummary,
   updateTriggerWorkerPlacement,
   updateTriggerWorkerSettings,
   withTriggerEvent,
@@ -48,6 +49,7 @@ import {
   type TriggerConfig,
   type TriggerFields,
   type TriggerPromptContext,
+  type TriggerSource,
   triggerMcpService,
 } from "./triggerTemplates";
 
@@ -1401,6 +1403,57 @@ describe("describePagerDutyFilter", () => {
         { field: "title", operator: "not_contains", value: "test" },
       ),
     ).toBe('that aren\'t assigned to "ana@example.com" and don\'t have "test" in the title');
+  });
+});
+
+describe("triggerWatchSummary", () => {
+  const watch = (overrides: Partial<TriggerFields>, source: TriggerSource = "pagerduty") =>
+    triggerWatchSummary(
+      encodeTriggerPrompt(
+        {
+          ...emptyTriggerFields(source),
+          source,
+          event: "triggered",
+          scope: "Omnigent",
+          scopeOperator: "contains",
+          instructions: "Summarize.",
+          worker: {
+            placement: "same_host",
+            agentId: null,
+            model: "",
+            effort: "",
+            permissionMode: "",
+          },
+          ...overrides,
+        },
+        { sessionLink: "/c/CONVERSATION_ID" },
+      ),
+    );
+
+  it("names the service, event and scope of a contains watch", () => {
+    expect(watch({})).toBe("PagerDuty · Incident triggered · services containing “Omnigent”");
+  });
+
+  it("lists the names for equals and in", () => {
+    expect(watch({ scopeOperator: "is", scope: "Checkout API" })).toBe(
+      "PagerDuty · Incident triggered · service “Checkout API”",
+    );
+    expect(watch({ scopeOperator: "in", scope: "Checkout API, Payments" })).toBe(
+      "PagerDuty · Incident triggered · services “Checkout API”, “Payments”",
+    );
+  });
+
+  it("reads a config without an operator by its number of names", () => {
+    expect(watch({ scopeOperator: undefined, scope: "Payments" })).toBe(
+      "PagerDuty · Incident triggered · service “Payments”",
+    );
+  });
+
+  it("omits the scope when it is empty and returns null without a header", () => {
+    expect(watch({ scope: "" })).toBe("PagerDuty · Incident triggered");
+    expect(
+      triggerWatchSummary("This automation watches PagerDuty and starts one Omnigent session"),
+    ).toBeNull();
   });
 });
 
