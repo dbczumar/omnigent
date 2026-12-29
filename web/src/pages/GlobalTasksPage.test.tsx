@@ -364,15 +364,19 @@ describe("GlobalTasksPage", () => {
       },
     });
     const dated = await screen.findByTestId("global-task-t-dated");
-    // The title wraps to two lines on a phone and keeps one truncated line on desktop.
+    // The title wraps to two lines in a narrow list and keeps one truncated line in a wide one.
     expect(within(dated).getByTestId("task-row-title-t-dated")).toHaveClass(
       "line-clamp-2",
-      "md:truncate",
+      "@2xl:truncate",
     );
-    // A phone drops the fixed-width columns for a meta line inside the text block.
-    expect(within(dated).getByTestId("task-row-columns-t-dated")).toHaveClass("hidden", "md:flex");
+    // A narrow list (a phone, or an agent's side panel) drops the fixed-width columns for a
+    // meta line inside the text block.
+    expect(within(dated).getByTestId("task-row-columns-t-dated")).toHaveClass(
+      "hidden",
+      "@2xl:flex",
+    );
     const datedMeta = within(dated).getByTestId("task-row-meta-t-dated");
-    expect(datedMeta).toHaveClass("md:hidden");
+    expect(datedMeta).toHaveClass("@2xl:hidden");
     expect(datedMeta).toHaveTextContent("Launch");
     expect(datedMeta).toHaveTextContent(
       new Date("2026-12-31T00:00:00").toLocaleDateString(undefined, {

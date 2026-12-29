@@ -2,21 +2,15 @@ import { useQuery } from "@tanstack/react-query";
 import { ListChecksIcon } from "lucide-react";
 import { useMemo, useState } from "react";
 
-import { UrgentMark } from "@/components/TicketPriority";
 import {
+  AGENT_TASKS_DONE_DAYS,
+  agentBoardScope,
   type AgentTaskFilter,
-  agentTaskKeys,
   type GlobalTask,
-  approvalWait,
-  handOffStatus,
-  listAgentTasks,
-  PAUSED_BUDGET_LABEL,
-  waitingMilestoneTask,
 } from "@/lib/globalTasksApi";
 import {
   canEditOmniAgent,
   formatUsd,
-  type PaidByAgent,
   paidByLine,
   getOmniAgentSpend,
   type OmniAgent,
@@ -26,10 +20,9 @@ import {
 import { useNavigate } from "@/lib/routing";
 import { cn } from "@/lib/utils";
 import { useViewerId } from "@/hooks/useViewerId";
-import { projectHomePath } from "@/projectHome/projectHomeNavigation";
-import { AnswerInPlace } from "@/pages/globalTasks/AnswerInPlace";
-import { compareTasks } from "@/pages/globalTasks/taskGrouping";
-import { personName, questionForViewer } from "@/projectHome/factoryTicketLabels";
+import { TaskList, useTaskList } from "@/pages/globalTasks/TaskList";
+import { groupTasks } from "@/pages/globalTasks/taskGrouping";
+import { personName } from "@/projectHome/factoryTicketLabels";
 import {
   hideTaskDetail,
   openTask as focusTask,
@@ -39,33 +32,23 @@ import {
 } from "@/store/taskFocus";
 import { TaskDetail } from "./TaskDetail";
 import { useBoardAgent } from "./useBoardAgent";
-import { listedTaskState, type TaskState } from "./taskState";
-import { TASK_LIST_TITLE_CLASS } from "./taskTitle";
 import { retryTransientErrors } from "@/lib/queryRetry";
-import { currentBriefWording } from "./taskBriefWording";
 
-const DAY_SECONDS = 24 * 3600;
-
-/** Refetch often enough that a new question shows up while the chat is open. */
-const AGENT_TASKS_REFETCH_MS = 30_000;
+/** Refetched with the tasks so a task cost catches up after its snapshot is rebuilt. */
+const AGENT_SPEND_REFETCH_MS = 30_000;
 
 /**
- * The agent's tasks under *filter*, read from its admin board. The questions waiting on the
- * viewer come under any filter, so the default one feeds the tab's count.
+ * The agent's tasks under *filter*: the Tasks page's query, scoped to its board. The
+ * questions waiting on the viewer come under any filter, so the default one feeds the tab's
+ * count.
  */
 export function useAgentTasks(projectId: string | null, filter: AgentTaskFilter = "mine") {
-  return useQuery({
-    queryKey: agentTaskKeys.board(projectId ?? "", filter),
-    queryFn: ({ signal }) => listAgentTasks(projectId as string, filter, signal),
-    enabled: projectId != null,
-    refetchInterval: AGENT_TASKS_REFETCH_MS,
-  });
+  return useTaskList(projectId == null ? null : agentBoardScope(projectId, filter));
 }
 
 /**
  * The agent's spend, for its owner and Managers; anyone else gets no data, so the
- * panel shows nothing. Refetched with the tasks so a task cost catches up after its
- * snapshot is rebuilt.
+ * panel shows nothing.
  */
 export function useAgentSpend(agentId: string | null) {
   return useQuery({
@@ -73,7 +56,7 @@ export function useAgentSpend(agentId: string | null) {
     queryFn: ({ signal }) => getOmniAgentSpend(agentId as string, signal),
     enabled: agentId != null,
     retry: retryTransientErrors,
-    refetchInterval: AGENT_TASKS_REFETCH_MS,
+    refetchInterval: AGENT_SPEND_REFETCH_MS,
   });
 }
 
@@ -95,37 +78,12 @@ export function agentTaskFilters(agent: OmniAgent | null): AgentTaskFilter[] {
 /** How many questions on the agent's board are waiting on the viewer, for the tab's count. */
 export function useAgentTasksWaitingCount(projectId: string | null): number {
   const { data } = useAgentTasks(projectId);
-  return useMemo(() => (data ?? []).filter((task) => task.needs_you).length, [data]);
-}
-
-/** Splits a board into Waiting on you and the rest, each in blocking, priority, date, then age order. */
-export function splitAgentTasks(tasks: GlobalTask[]): {
-  waiting: GlobalTask[];
-  open: GlobalTask[];
-  done: GlobalTask[];
-} {
-  const sorted = [...tasks].sort(compareTasks);
-  return {
-    waiting: sorted.filter((task) => task.needs_you),
-    open: sorted.filter((task) => task.state === "in_progress"),
-    done: sorted.filter((task) => task.state === "done"),
-  };
-}
-
-function formatTarget(date: string | null): string | null {
-  if (!date) return null;
-  const parsed = new Date(`${date}T00:00:00`);
-  if (Number.isNaN(parsed.getTime())) return date;
-  return parsed.toLocaleDateString(undefined, { month: "short", day: "numeric" });
-}
-
-function stuckDays(task: GlobalTask): number {
-  return Math.max(2, Math.floor((Date.now() / 1000 - task.updated_at) / DAY_SECONDS));
+  return useMemo(() => (data?.data ?? []).filter((task) => task.needs_you).length, [data]);
 }
 
 /**
- * The Tasks tab in an agent's chat: questions waiting on you at the top, answered in
- * place, then the agent's tasks with their state and latest update. Opening a task shows
+ * The Tasks tab in an agent's chat: the Tasks page's list, filtered to the agent, under its
+ * own Mine / From my projects / All control and the month's activity. Opening a task shows
  * its detail here and focuses the chat on it.
  */
 export function AgentTasksPanel({
@@ -192,15 +150,17 @@ function AgentTaskList({
     if (filter !== "all" || filters.length === 0 || !task.requested_by) return null;
     return task.requested_by === viewerId ? "you" : personName(task.requested_by);
   };
-  const { waiting, open, done } = useMemo(() => splitAgentTasks(data ?? []), [data]);
+  const rows = useMemo(() => data?.data ?? [], [data]);
+  const groups = useMemo(() => groupTasks(rows, "state"), [rows]);
   // Only the agent's own tasks have a cost here; a task from another agent's board is its own,
   // and a ticket working on a task has its cost counted in that task's.
   // Work it handed to other agents is charged to them, so it's listed by who paid.
-  const costOf = (task: GlobalTask): TaskCost | null => {
+  const costOf = (task: GlobalTask): string | null => {
     if (!spend || task.project_id !== projectId) return null;
     const own = spend.tasks.status === "ready" ? (spend.tasks.by_task[task.id] ?? null) : null;
     const paidBy = spend.tasks.via?.[task.id] ?? [];
-    return own == null && paidBy.length === 0 ? null : { own, paidBy };
+    if (own == null && paidBy.length === 0) return null;
+    return [...(own != null ? [formatUsd(own)] : []), ...paidBy.map(paidByLine)].join(" · ");
   };
   const openTask = (task: GlobalTask) => {
     if (conversationId) {
@@ -295,23 +255,7 @@ function AgentTaskList({
           )}
         </section>
       )}
-      {waiting.length > 0 && (
-        <section data-testid="agent-tasks-waiting" className="mb-4">
-          <SectionHeading title="Waiting on you" count={String(waiting.length)} />
-          <div className="flex flex-col gap-2">
-            {waiting.map((task) => (
-              <WaitingCard
-                key={task.id}
-                task={task}
-                requester={requesterOf(task)}
-                viewerId={viewerId}
-                onOpen={openTask}
-              />
-            ))}
-          </div>
-        </section>
-      )}
-      {waiting.length === 0 && open.length === 0 && done.length === 0 ? (
+      {rows.length === 0 ? (
         <div
           data-testid="agent-tasks-empty"
           className="flex flex-col items-center gap-1.5 px-6 pt-48 text-center"
@@ -334,34 +278,13 @@ function AgentTaskList({
           )}
         </div>
       ) : (
-        <section data-testid="agent-tasks-open">
-          <SectionHeading title="Tasks" count={`${open.length} open`} />
-          {open.map((task) => (
-            <TaskItem
-              key={task.id}
-              task={task}
-              cost={costOf(task)}
-              requester={requesterOf(task)}
-              viewerId={viewerId}
-              onOpen={openTask}
-            />
-          ))}
-          {done.length > 0 && (
-            <>
-              <SectionHeading title="Done this week" count={String(done.length)} />
-              {done.map((task) => (
-                <TaskItem
-                  key={task.id}
-                  task={task}
-                  cost={costOf(task)}
-                  requester={requesterOf(task)}
-                  viewerId={viewerId}
-                  onOpen={openTask}
-                />
-              ))}
-            </>
-          )}
-        </section>
+        <TaskList
+          groups={groups}
+          grouping="state"
+          doneDays={AGENT_TASKS_DONE_DAYS}
+          onOpen={openTask}
+          context={{ viewerId, requesterOf, extraOf: costOf }}
+        />
       )}
     </div>
   );
@@ -373,210 +296,5 @@ function SectionHeading({ title, count }: { title: string; count: string }) {
       <span>{title}</span>
       <span>{count}</span>
     </h3>
-  );
-}
-
-function WaitingCard({
-  task,
-  requester,
-  viewerId,
-  onOpen,
-}: {
-  task: GlobalTask;
-  /** Who asked for the task, shown under All. */
-  requester: string | null;
-  viewerId: string | null;
-  onOpen: (task: GlobalTask) => void;
-}) {
-  const target = formatTarget(task.target_date);
-  // A question on one of the task's milestones is answered on that milestone.
-  const milestone = task.ask == null ? (task.waiting_on ?? null) : null;
-  const asked = milestone ? waitingMilestoneTask(task) : task;
-  return (
-    <div
-      role="button"
-      tabIndex={0}
-      data-testid={`agent-task-waiting-${task.id}`}
-      className="cursor-pointer rounded-lg border border-pink-300 bg-pink-50/60 px-3 py-2.5 dark:border-pink-800 dark:bg-pink-950/30"
-      onClick={() => onOpen(task)}
-      onKeyDown={(event) => {
-        if (event.key === "Enter") onOpen(task);
-      }}
-    >
-      <div className="flex items-start gap-2 text-sm font-semibold">
-        <span className="min-w-0 flex-1">
-          {questionForViewer(
-            asked.ask?.question ?? approvalWait(asked) ?? asked.needs_human ?? task.title,
-            viewerId,
-          )}
-        </span>
-        <UrgentMark priority={task.priority} />
-      </div>
-      <div className="mt-0.5 truncate text-xs text-muted-foreground">
-        {[
-          task.title,
-          milestone ? `on “${milestone.title}”` : null,
-          task.via ? `via ${task.via}` : null,
-          requester ? `requested by ${requester}` : null,
-          target ? `due ${target}` : null,
-        ]
-          .filter(Boolean)
-          .join(" · ")}
-      </div>
-      <AnswerInPlace task={asked} />
-    </div>
-  );
-}
-
-/** A task's own cost on this agent, and what other agents paid for its milestones. */
-interface TaskCost {
-  own: number | null;
-  paidBy: PaidByAgent[];
-}
-
-function TaskItem({
-  task,
-  cost,
-  requester,
-  viewerId,
-  onOpen,
-}: {
-  task: GlobalTask;
-  cost: TaskCost | null;
-  /** Who asked for the task, shown under All. */
-  requester: string | null;
-  viewerId: string | null;
-  onOpen: (task: GlobalTask) => void;
-}) {
-  const target = formatTarget(task.target_date);
-  return (
-    <div
-      role="button"
-      tabIndex={0}
-      data-testid={`agent-task-${task.id}`}
-      className="cursor-pointer border-b border-border py-2.5 last:border-b-0 hover:bg-muted/40"
-      onClick={() => onOpen(task)}
-      onKeyDown={(event) => {
-        if (event.key === "Enter") onOpen(task);
-      }}
-    >
-      <div className="flex items-start gap-2 md:items-center">
-        <span
-          className={cn(TASK_LIST_TITLE_CLASS, "flex-1 text-sm font-semibold")}
-          data-testid={`agent-task-title-${task.id}`}
-        >
-          {task.title}
-        </span>
-        <UrgentMark priority={task.priority} />
-      </div>
-      {task.latest_update && (
-        <div className="truncate text-xs text-muted-foreground">
-          {questionForViewer(currentBriefWording(task.latest_update), viewerId, {
-            address: task.ask != null,
-          })}
-        </div>
-      )}
-      <div className="mt-1 flex items-center gap-2 text-xs">
-        <StateChip task={task} />
-        {task.progress && (
-          <span data-testid={`agent-task-progress-${task.id}`} className="text-muted-foreground">
-            {task.progress.done}/{task.progress.total} done
-          </span>
-        )}
-        {task.via && <span className="text-muted-foreground">via {task.via}</span>}
-        {requester && (
-          <span
-            className="truncate text-muted-foreground"
-            data-testid={`agent-task-requester-${task.id}`}
-          >
-            requested by {requester}
-          </span>
-        )}
-        {task.task_project && <ProjectLink task={task} project={task.task_project} />}
-        {target && <span className="text-muted-foreground">{target}</span>}
-        {cost != null && (
-          <span
-            className="ml-auto truncate text-muted-foreground"
-            data-testid={`agent-task-cost-${task.id}`}
-          >
-            {[
-              ...(cost.own != null ? [formatUsd(cost.own)] : []),
-              ...cost.paidBy.map(paidByLine),
-            ].join(" · ")}
-          </span>
-        )}
-      </div>
-    </div>
-  );
-}
-
-/** A task realized through a project links to its page; the nav calls it a project. */
-function ProjectLink({
-  task,
-  project,
-}: {
-  task: GlobalTask;
-  project: { id: string; name: string };
-}) {
-  const navigate = useNavigate();
-  return (
-    <button
-      type="button"
-      data-testid={`agent-task-project-${task.id}`}
-      aria-label={`Open project ${project.name}`}
-      className="font-medium text-brand-accent hover:underline"
-      onClick={(event) => {
-        // The row opens the task; this opens its project instead.
-        event.stopPropagation();
-        navigate(projectHomePath(project.name, project.id));
-      }}
-      onKeyDown={(event) => event.stopPropagation()}
-    >
-      ▦ Project · Open →
-    </button>
-  );
-}
-
-/** The task's state in the requester's words, as its detail shows it; Stuck is a flag beside it. */
-function StateChip({ task }: { task: GlobalTask }) {
-  const listed = listedTaskState(task);
-  const state: TaskState | typeof PAUSED_BUDGET_LABEL =
-    (listed === "In progress" || listed === "Not started") && task.paused === "budget"
-      ? PAUSED_BUDGET_LABEL
-      : listed;
-  const tone =
-    state === "Waiting on you"
-      ? "bg-amber-100 text-amber-800 dark:bg-amber-950/40 dark:text-amber-300"
-      : state === PAUSED_BUDGET_LABEL
-        ? "bg-sky-50 text-sky-800 dark:bg-sky-950/40 dark:text-sky-300"
-        : "bg-muted text-muted-foreground";
-  const handOff = handOffStatus(task);
-  return (
-    <>
-      <span className={cn("rounded px-1.5 py-0.5 font-medium", tone)}>{state}</span>
-      {handOff && (
-        <span
-          className="rounded bg-muted px-1.5 py-0.5 font-medium text-muted-foreground"
-          data-testid={`agent-task-hand-off-${task.id}`}
-        >
-          {handOff}
-        </span>
-      )}
-      {task.stuck && task.stuck_reason ? (
-        <span
-          className="rounded bg-red-50 px-1.5 py-0.5 font-medium text-red-700 dark:bg-red-950/40 dark:text-red-300"
-          data-testid={`agent-task-stuck-${task.id}`}
-        >
-          Stuck: {task.stuck_reason}
-        </span>
-      ) : (
-        task.stuck &&
-        (state === "In progress" || state === "Not started") && (
-          <span className="rounded bg-red-50 px-1.5 py-0.5 font-medium text-red-700 dark:bg-red-950/40 dark:text-red-300">
-            Stuck {stuckDays(task)}d
-          </span>
-        )
-      )}
-    </>
   );
 }

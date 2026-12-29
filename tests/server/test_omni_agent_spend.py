@@ -145,6 +145,37 @@ async def test_a_new_agents_first_chat_counts_toward_its_month(
     assert body["remaining_micros"] == 2_750_000
 
 
+async def test_a_sub_agents_cost_counts_toward_its_parent_chats_agent(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    """Guards that a sub-agent a chat starts, as a native harness's Task tool does, charges
+    the agent whose chat it is: the child row carries no project of its own, while Usage
+    rolls its cost into the chat's."""
+    client = client_for("factory")
+    factory = client._transport.app.state.factory
+    factory.start_beta_hooks()
+    agent_id = await _active_agent(client, db_uri, "Research desk")
+    conversations = SqlAlchemyConversationStore(db_uri)
+    chat = conversations.create_conversation(
+        title="chat", agent_id=IDENTITY_AGENT_ID, project_id=agent_id
+    )
+    child = conversations.create_conversation(
+        kind="sub_agent",
+        title="general-purpose:abc",
+        parent_conversation_id=chat.id,
+        agent_id=IDENTITY_AGENT_ID,
+        sub_agent_name="general-purpose",
+    )
+    stored = conversations.get_conversation(child.id)
+    assert stored is not None
+    factory.cost_delta(chat, None, 0.25)
+    factory.cost_delta(stored, None, 0.5)
+    factory._stores["cost_buffer"].flush()
+
+    assert (await _spend(client, agent_id))["spent_micros"] == 750_000
+
+
 async def test_the_owner_sets_and_removes_the_monthly_limit(
     client_for: Any,  # noqa: F811
     db_uri: str,

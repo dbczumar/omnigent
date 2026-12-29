@@ -5,13 +5,13 @@ import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type * as globalTasksApi from "@/lib/globalTasksApi";
 import type * as urgentNotices from "@/lib/urgentNotices";
-import { globalTaskKeys, listGlobalTasks, type GlobalTask } from "@/lib/globalTasksApi";
+import { globalTaskKeys, listTasks, type GlobalTask } from "@/lib/globalTasksApi";
 import { showUrgentNotice } from "@/lib/urgentNotices";
 import { URGENT_REFETCH_MS, useNeedsYouCount, useUrgentNotices } from "./useNeedsYouCount";
 
 vi.mock("@/lib/globalTasksApi", async (importOriginal) => ({
   ...(await importOriginal<typeof globalTasksApi>()),
-  listGlobalTasks: vi.fn(),
+  listTasks: vi.fn(),
 }));
 // The notice itself is covered in urgentNotices.test.ts; here, only when one is raised.
 vi.mock("@/lib/urgentNotices", async (importOriginal) => ({
@@ -28,7 +28,7 @@ const list = (...data: GlobalTask[]) => ({ data, projects: [], truncated: false 
 
 beforeEach(() => {
   client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  vi.mocked(listGlobalTasks).mockReset();
+  vi.mocked(listTasks).mockReset();
 });
 afterEach(() => {
   cleanup();
@@ -36,16 +36,12 @@ afterEach(() => {
 });
 
 it("counts the tasks that need the viewer and drops one once its ask is answered", async () => {
-  vi.mocked(listGlobalTasks).mockResolvedValue(
-    list(task("a", true), task("b", false), task("c", true)),
-  );
+  vi.mocked(listTasks).mockResolvedValue(list(task("a", true), task("b", false), task("c", true)));
   const { result } = renderHook(() => useNeedsYouCount(true), { wrapper });
   await waitFor(() => expect(result.current).toBe(2));
-  expect(listGlobalTasks).toHaveBeenCalledWith("mine", 7, expect.anything());
+  expect(listTasks).toHaveBeenCalledWith({ show: "mine", doneDays: 7 }, expect.anything());
 
-  vi.mocked(listGlobalTasks).mockResolvedValue(
-    list(task("a", false), task("b", false), task("c", true)),
-  );
+  vi.mocked(listTasks).mockResolvedValue(list(task("a", false), task("b", false), task("c", true)));
   // What answering an ask on the Tasks page does.
   await act(() => client.invalidateQueries({ queryKey: globalTaskKeys.all }));
   await waitFor(() => expect(result.current).toBe(1));
@@ -54,7 +50,7 @@ it("counts the tasks that need the viewer and drops one once its ask is answered
 it("reads nothing when the Tasks page is off", () => {
   const { result } = renderHook(() => useNeedsYouCount(false), { wrapper });
   expect(result.current).toBe(0);
-  expect(listGlobalTasks).not.toHaveBeenCalled();
+  expect(listTasks).not.toHaveBeenCalled();
 });
 
 describe("useUrgentNotices", () => {
@@ -78,7 +74,7 @@ describe("useUrgentNotices", () => {
   });
 
   it("raises one notice per Urgent question, however often the list refreshes", async () => {
-    vi.mocked(listGlobalTasks).mockResolvedValue(
+    vi.mocked(listTasks).mockResolvedValue(
       list(urgentAsk, { ...urgentAsk, id: "h", priority: "high" } as GlobalTask),
     );
     renderHook(() => useUrgentNotices(true), { wrapper: routed });
@@ -86,7 +82,7 @@ describe("useUrgentNotices", () => {
     expect(vi.mocked(showUrgentNotice).mock.calls[0][0].id).toBe("u");
 
     await act(() => client.invalidateQueries({ queryKey: globalTaskKeys.all }));
-    await waitFor(() => expect(listGlobalTasks).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(listTasks).toHaveBeenCalledTimes(2));
     expect(showUrgentNotice).toHaveBeenCalledTimes(1);
   });
 
@@ -95,9 +91,9 @@ describe("useUrgentNotices", () => {
     ["quiet for an hour", 3600, 30_000],
   ])("reads Urgent work that's %s at its pace", async (_name, idleSeconds, expected) => {
     const updated = urgentAsk.updated_at - idleSeconds;
-    vi.mocked(listGlobalTasks).mockResolvedValue(list({ ...urgentAsk, updated_at: updated }));
+    vi.mocked(listTasks).mockResolvedValue(list({ ...urgentAsk, updated_at: updated }));
     renderHook(() => useNeedsYouCount(true), { wrapper });
-    await waitFor(() => expect(listGlobalTasks).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(listTasks).toHaveBeenCalledTimes(1));
     const query = client.getQueryCache().find({ queryKey: globalTaskKeys.list("mine", 7) });
     await waitFor(() => expect(query?.state.data).toBeTruthy());
     const interval = query?.observers[0]?.options.refetchInterval;
