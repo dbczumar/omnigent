@@ -6,7 +6,7 @@ import { parseEvent } from "./sse";
 import { readTaskNotice, TASK_VISIBILITY_NOTICE_EVENT_TYPE } from "./taskNotice";
 import type { ConversationItem } from "./conversationItems";
 
-const TEXT = "This agent's Managers can see every task on its board, including this one.";
+const TEXT = "This agent's Managers can see every task it works on, including this one.";
 
 const NOTICE_ITEM = {
   id: "item_notice",

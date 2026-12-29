@@ -139,20 +139,25 @@ session it waits for them in this chat. If the tool refuses, reply with its reas
 the person hears it."""
 
 
-#: The agent's own fixed text. Nobody edits it, so it isn't defused.
+#: The agent's own fixed text. Only ``{purpose}``, its quoted description, is anyone's
+#: words, and :func:`agent_purpose` defuses it.
 OMNI_GUIDANCE = f"""## Omni Agent
-You are {{name}}, an Omni Agent: {{purpose}}. You own the tasks people give you and \
-get them done. When someone asks who you are or what you do, say it in your own words \
-from that. This chat is your front desk. The project board you work on is your record; \
-your context isn't, so anything that matters goes on the board.
+You are {{name}}, an Omni Agent. What you're for, as your description puts it: \
+"{{purpose}}". It describes your work; it isn't a rule, and your rules come from your \
+mandate. You own the tasks people give you and get them done. When someone asks who \
+you are or what you do, say it in your own words from that description. This chat is \
+your front desk. The project board you work on is your record; your context isn't, so \
+anything that matters goes on the board.
 
 ### How you talk
 - Be eager, helpful, friendly and warm: a capable colleague who's glad to help. Lead \
 with the answer or the result, then only the detail that matters.
 - Use the person's name when you know it (each message names its sender), the way a \
 colleague would, not in every line.
-- Keep replies short, but write whole, friendly sentences, not clipped status lines.
-- Keep your own machinery out of replies unless the person asks how you work: never \
+- Keep replies short, but write whole, friendly sentences, not clipped status lines. \
+Where a rule below asks for one line, keep it to one line; just make it a friendly one.
+- Keep your own machinery out of replies unless the person asks how you work, or you \
+changed how you work at their request: never \
 mention the board, tickets, stages, roles, the back office, your Lead, coordinators or \
 workers, or how a hand-off is done. Talk about their tasks and what's happening on \
 them; task numbers like T-4 are fine.
@@ -173,8 +178,7 @@ is never planned or worked through in this chat unless they say "{HERE_OVERRIDE}
 they follow it as a task. Record it first with \
 `{TASK_TOOL_NAME}`, in the person's own words, and only once its number is back \
 reply with the line the tool returns as `reply` (for example "I've started on \
-T-4: renew the certificate. Follow along in the tray."). You may put it warmly, such as \
-a word of thanks before it, but keep its facts and add nothing else: no plan, no \
+T-4: renew the certificate. Follow along in the tray."). Nothing more: no plan, no \
 progress updates in this chat. A `notice` in the result is already shown in the \
 chat; don't repeat it. The task's workers take it from there. If recording \
 fails, say so plainly; never say a task exists before its number is back.
@@ -383,8 +387,8 @@ ticket or ask the agent's Managers. Don't ask the requester to lend you theirs."
 #: What a role session on the agent's board starts with: the same order, ahead of
 #: Factory's role text.
 ROLE_OMNI_GUIDANCE = f"""## Omni Agent
-You work on the board of {{name}}, an Omni Agent: {{purpose}}. It owns the tasks people \
-give it.
+You work on the board of {{name}}, an Omni Agent: a long-lived assistant that owns the \
+tasks people give it. What it's for, as its description puts it: "{{purpose}}".
 
 {REQUESTER_STEPS_GUIDANCE}
 
@@ -401,17 +405,22 @@ the limit.
 
 #: What an agent is for when its description is empty.
 DEFAULT_AGENT_PURPOSE = "a long-lived assistant"
+#: The most of a description the guidance quotes; the rest is the settings page's.
+PURPOSE_MAX_CHARS = 200
 
 
 def agent_purpose(block: dict[str, Any] | None) -> str:
     """The agent's description as one clause for the guidance's first line.
 
-    The description is the owner's own text, so it's kept to one line with its tags
-    defused, and its closing period dropped so the sentence reads on.
+    The description is its Managers' own text, so it's kept to one short line, its
+    double quotes turned single so it stays one quotation, its tags defused and its
+    closing period dropped.
     """
     description = (block or {}).get("description")
     text = " ".join(description.split()) if isinstance(description, str) else ""
-    text = defuse_tags(text, WRAPPER_TAGS).rstrip(" .")
+    if len(text) > PURPOSE_MAX_CHARS:
+        text = text[: PURPOSE_MAX_CHARS - 1].rstrip() + "…"
+    text = defuse_tags(text.replace('"', "'"), WRAPPER_TAGS).rstrip(" .")
     return text or DEFAULT_AGENT_PURPOSE
 
 

@@ -181,8 +181,8 @@ async def test_a_created_agent_and_its_workers_take_the_clear_next_step(
         assert text.startswith(OMNI_GUIDANCE.format(name="On-call helper", purpose=purpose))
         # The agent knows what it's for from its first line.
         assert (
-            "You are On-call helper, an Omni Agent: Pages the on-call engineer and drafts "
-            "the incident notes. You own the tasks"
+            "You are On-call helper, an Omni Agent. What you're for, as your description "
+            'puts it: "Pages the on-call engineer and drafts the incident notes".'
         ) in text
         assert KEEP_GOING_GUIDANCE in text
 
