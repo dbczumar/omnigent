@@ -4,8 +4,8 @@ A session launches with every provider's text joined (see
 :func:`omnigent.server.session_instructions.current_session_instructions`): Omni's
 guidance, then Factory's notice, the agent's rules (its mandate), a role's
 instructions, its saved working state, the shared memory index, the board guidance,
-the agent's skills and, in a person's chat, that person's preferences: the order in
-which they win when they conflict.
+the agent's skills and the preferences of the person the session works with or for:
+the order in which they win when they conflict.
 All of it is re-read on every launch, so it's measured as a whole against
 :data:`STARTUP_TEXT_BUDGET_TOKENS`.
 """

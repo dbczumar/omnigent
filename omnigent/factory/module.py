@@ -58,7 +58,7 @@ from omnigent.factory.work_rules import (
     work_rules_fingerprint,
 )
 from omnigent.inner._subprocess_lifecycle import to_thread_joined
-from omnigent.omni_agents import MANAGER_ACTS_AS_OWNER_WARNING, runs_as_owner
+from omnigent.omni_agents import MANAGER_ACTS_AS_OWNER_WARNING, agent_block, runs_as_owner
 from omnigent.server.auth import LEVEL_EDIT, LEVEL_MANAGE, LEVEL_READ, canonical_grantee_id
 from omnigent.server.project_text_refresh import refresh_after_project_text_edit
 from omnigent.server.routes._auth_helpers import require_user
@@ -462,6 +462,9 @@ def create_factory_router(access: FactoryAccess) -> APIRouter:
         }
         if level == LEVEL_MANAGE and (warning := _manager_warning(caller.project)):
             granted["warning"] = warning
+        if agent_block(caller.project.config) is not None:
+            # A first share starts the owner's one-time review in their open chat.
+            refresh_after_project_text_edit(request.app, caller.project)
         return granted
 
     @router.get("/projects/{project_id}/factory/shares")
