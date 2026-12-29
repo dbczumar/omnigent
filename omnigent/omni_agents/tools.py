@@ -110,7 +110,10 @@ class TaskRecord(BaseModel):
     details: str = Field(
         default="",
         max_length=_DESCRIPTION_MAX_CHARS,
-        description="Anything more they said: context, constraints, answers to questions.",
+        description=(
+            "Anything more they said: context, constraints, answers to questions, and the "
+            "defaults you assumed for anything they left open."
+        ),
     )
     handed_to: str | None = Field(
         default=None,
@@ -285,7 +288,7 @@ _SCALE_UP_SCHEMA = {
     "description": (
         "Make a task on this agent's board that has grown into a project: its own page, "
         "board and lead, owned by this agent's owner, with the task's outcome as its "
-        "mandate. The task keeps its milestones and links to the project. One way only, "
+        "mandate. The task keeps its sub-tasks and links to the project. One way only, "
         "and calling it again returns the same project. Returns project_id, project_name "
         "and `announcement`: the one line to tell the person, or null when the task "
         "already was a project. Needs Manager access; only works in an Omni Agent's "

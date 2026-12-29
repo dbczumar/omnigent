@@ -2065,6 +2065,38 @@ it.each(["missing", "cached", "refused"])(
   },
 );
 
+it("hides a task's progress posts, landing the unread mark and a link on the entry after", async () => {
+  const server = serve();
+  const progress: TicketEvent = {
+    ...comment(1, ""),
+    kind: "execution",
+    user_id: null,
+    session_id: null,
+    payload: { text: "1 of 2 sub-tasks done.", task_progress: { done: 1, total: 2 } },
+  };
+  server.events.push(progress, comment(2, "Fix is ready for review"));
+  server.ticket.last_position = 2;
+  await resolveIdentity();
+  mount(
+    <>
+      <Link to="?event=1">See progress</Link>
+      <FactoryTicketActivity
+        projectId={PROJECT_ID}
+        ticketId={TICKET_ID}
+        firstUnreadPosition={1}
+        viewerId={OWNER}
+      />
+    </>,
+  );
+  await screen.findByText("Fix is ready for review");
+  expect(screen.queryByText("1 of 2 sub-tasks done.")).toBeNull();
+  expect(screen.queryByText("Work update")).toBeNull();
+  const row = () => document.querySelector('[data-ticket-event-position="2"]');
+  expect(screen.getByTestId("factory-ticket-unread-divider").nextElementSibling).toBe(row());
+  fireEvent.click(screen.getByRole("link", { name: "See progress" }));
+  await waitFor(() => expect(row()).toHaveAttribute("aria-current", "true"));
+});
+
 it("folds edits after intervening notes and preserves the unread marker", async () => {
   vi.useFakeTimers({ shouldAdvanceTime: true });
   vi.setSystemTime(new Date("2026-01-01T12:00:00Z"));

@@ -177,7 +177,7 @@ async def test_agent_task_filters_scope_rows_to_the_caller(server: Any, db_uri: 
     _share(db_uri, shared_project, LEVEL_EDIT)
     alices = await _file(client, board, "Alice's request", AS_ALICE)
     bobs = await _file(client, board, "Bob's request", AS_BOB)
-    # A milestone of a task on a project Bob is on, and one on a project he isn't.
+    # A sub-task of a task on a project Bob is on, and one on a project he isn't.
     shared_task = await _file(client, shared_project, "Launch", AS_ALICE)
     shared_step = await _file(client, board, "Launch step", AS_ALICE)
     await _place(client, shared_project, shared_task, board, shared_step)

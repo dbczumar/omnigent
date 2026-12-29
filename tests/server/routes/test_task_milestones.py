@@ -117,7 +117,7 @@ async def test_a_task_with_three_milestones_on_two_boards_tracks_and_closes(
     assert row["progress"] == {"done": 1, "total": 3, "state": "in_progress"}
     # Milestones show in their task, not as tasks of their own.
     assert row["listed"] == {task}
-    assert row["latest_update"] == "1 of 3 milestones done. Next: “Released”."
+    assert row["latest_update"] == "1 of 3 sub-tasks done. Next: “Released”."
     # Nothing changed, so a second pass writes nothing.
     assert await briefs.reconcile(admin, task) is None
 
@@ -148,13 +148,13 @@ async def test_a_task_with_three_milestones_on_two_boards_tracks_and_closes(
     await briefs.heard(admin, last)
     closed = await _ticket_view(client, admin, task)
     assert closed["stage_id"] == "done"
-    assert closed["latest_update"] == "Done: all 3 milestones finished."
+    assert closed["latest_update"] == "Done: all 3 sub-tasks finished."
     # The close is a write too; hearing it adds nothing to a closed task.
     await briefs.heard(admin, task)
     assert await _briefs(client, admin, task) == [
-        "1 of 3 milestones done. Next: “Released”.",
+        "1 of 3 sub-tasks done. Next: “Released”.",
         "Question on “Released”: Ship on Friday?",
-        "2 of 3 milestones done. Next: “Outcome confirmed”.",
+        "2 of 3 sub-tasks done. Next: “Outcome confirmed”.",
     ]
 
 
@@ -224,7 +224,7 @@ async def test_people_edit_milestones_from_the_task_without_board_access(
         await client.get(f"/v1/projects/{internal}/tickets/{working}/events", headers=AS_ALICE)
     ).json()["data"]
     assert any(
-        event["kind"] == "comment" and "renamed this milestone" in event["payload"]["text"]
+        event["kind"] == "comment" and "renamed this sub-task" in event["payload"]["text"]
         for event in events
     )
     # A milestone on a board that isn't the agent's own is changed by asking the agent.
