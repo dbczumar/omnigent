@@ -199,6 +199,20 @@ async def test_raising_a_running_tickets_priority_wakes_its_worker(board: _Board
     assert "Priority: Urgent\n\n" in turn
     assert priority_pace(1) in turn
 
+    # With other edits, such as a reassignment, the change keeps their path.
+    board.sent.turns.clear()
+    changes = _written(
+        lambda: tickets.update_ticket(
+            board.factory,
+            board.person(project),
+            ticket,
+            priority="low",
+            add_labels=[{"key": "team", "value": "payments"}],
+        )
+    )
+    await board.worker.after_write(changes)
+    assert not any("changed priority" in turn.text for turn in board.sent.turns)
+
     # The worker's own change doesn't echo back to it.
     board.sent.turns.clear()
     changes = _written(

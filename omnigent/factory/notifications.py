@@ -2758,15 +2758,18 @@ class FactoryNotifications:
     def _priority_to_worker(
         self, project: Project, ticket: Ticket, event: TicketEvent, load_roles: _HopRoles
     ) -> _Plan | None:
-        """A priority change wakes the ticket's worker with the new level, as a comment would.
+        """A priority-only change wakes the ticket's worker with the new level, as a comment
+        would.
 
-        A change batched with a stage move keeps the move's own path; whoever picks the
-        ticket up there reads its priority with it.
+        A change made with other edits, such as a stage move or a reassignment, keeps their
+        own path; whoever picks the ticket up there reads its priority with it.
         """
         changes = event.payload.get("changes")
-        if event.kind != "updated" or not isinstance(changes, dict) or "priority" not in changes:
-            return None
-        if "stage_id" in changes:
+        if (
+            event.kind != "updated"
+            or not isinstance(changes, dict)
+            or set(changes) != {"priority"}
+        ):
             return None
         worker_id = self._assignee_session(project, ticket, load_roles())
         if worker_id is None or worker_id == event.actor.session_id:
