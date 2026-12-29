@@ -185,6 +185,11 @@ class TicketWorker:
     review: bool = False
     #: The branch of the worker's own worktree, made when its host folder is a git repo.
     branch_name: str | None = None
+    #: The host and folder of the agent chat that recorded the task, which the worker
+    #: starts on when neither its role nor its board saves a host. Without one, a hosted
+    #: server has nowhere to run the worker.
+    chat_host_id: str | None = None
+    chat_workspace: str | None = None
 
 
 #: How long a worker's start waits to learn whether its host folder is a git repo.
@@ -541,6 +546,7 @@ async def start_identity_session(
     created_identity_id: str | None = None,
     trigger: str | None = None,
     ticket: TicketWorker | None = None,
+    chat_placement: tuple[str, str | None] | None = None,
 ) -> dict[str, Any]:
     trigger = trigger or ("automatic" if caller.source_session_id is not None else "manual")
     with _identity_session_attempt(factory, caller, identity_id, trigger=trigger) as result:
@@ -553,6 +559,7 @@ async def start_identity_session(
                 created_identity_id=created_identity_id,
                 attempt=result,
                 ticket=ticket,
+                chat_placement=chat_placement,
             )
         )
     return result
@@ -576,6 +583,7 @@ async def _authorized_start_identity_session(
     created_identity_id: str | None = None,
     attempt: dict[str, Any],
     ticket: TicketWorker | None = None,
+    chat_placement: tuple[str, str | None] | None = None,
 ) -> dict[str, Any]:
     def is_live_router(*, refresh_project: bool = False) -> bool:
         project = (
@@ -656,6 +664,7 @@ async def _authorized_start_identity_session(
                 if router_start
                 else None,
                 ticket=ticket,
+                chat_placement=chat_placement,
             )
 
 
@@ -1028,11 +1037,15 @@ async def _start_identity_session(
     router_start: bool = False,
     router_check: Callable[[], bool] | None = None,
     ticket: TicketWorker | None = None,
+    chat_placement: tuple[str, str | None] | None = None,
 ) -> dict[str, Any]:
     """Resume the identity's live session, or start one.
 
     With *ticket*, the session is that ticket's own: resumed while it's open, started
     from the role otherwise, and never bound as the role's session.
+
+    *chat_placement* is a host and folder to start on when neither the role nor the board
+    saves a host: the chat that recorded the work, as a ticket's ``chat_host_id`` is.
 
     ``created`` says whether a session started; when two starts race, both report
     the one that won.
@@ -1109,6 +1122,31 @@ async def _start_identity_session(
     # claim, and preparing the session, read the same host's natives again otherwise.
     native_defaults: dict[tuple[str | None, str], tuple[Agent | None, list[str]]] = {}
 
+    def chat_host(identity: ProjectIdentity) -> tuple[str, str | None] | None:
+        """The recording chat's host and folder, for a session whose role and board save none."""
+        if ticket is not None and ticket.chat_host_id is not None:
+            placement = (ticket.chat_host_id, ticket.chat_workspace)
+        else:
+            placement = chat_placement
+        if placement is None:
+            return None
+        if (
+            identity.session_overrides.get("host_id")
+            or project.config.get("host_id")
+            or uses_sandbox_placement(identity.session_overrides, project.config)
+        ):
+            return None
+        host_id, workspace = placement
+        # An offline chat host leaves the start to the owner's other hosts, as before.
+        hosts = request.app.state.host_store
+        if hosts is None or not hosts.is_online(host_id):
+            return None
+        # A folder the role or board saves is kept; only the host comes from the chat.
+        saved_workspace = identity.session_overrides.get("workspace") or project.config.get(
+            "workspace"
+        )
+        return host_id, None if saved_workspace else workspace
+
     def host_native_agent(identity: ProjectIdentity, *, keep_on_miss: bool) -> Agent | None:
         """The native default the identity's host resolves.
 
@@ -1117,7 +1155,8 @@ async def _start_identity_session(
         native default), a connected host that resolves no usable native default
         returns ``None``, and the role keeps its copy; otherwise that refuses too."""
         launch_settings = _role_agent_launch_settings(project, identity)
-        saved_host = launch_settings.get("host_id")
+        fallback = chat_host(identity)
+        saved_host = fallback[0] if fallback is not None else launch_settings.get("host_id")
         sandbox = saved_host == SANDBOX_HOST_CHOICE
         hosts = request.app.state.host_store
         host = None
@@ -1196,6 +1235,11 @@ async def _start_identity_session(
         )
         fields = dict(start.fields)
         project_agents = dict(start.project_agents)
+        fallback = None if managed else chat_host(identity)
+        if fallback is not None:
+            fields["host_id"], workspace = fallback
+            if workspace:
+                fields["workspace"] = workspace
         if managed:
             # A sandbox clones the project's repository; it has no host path or worktree.
             for field in ("workspace", "git"):

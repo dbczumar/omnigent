@@ -568,6 +568,16 @@
   @apply mobile-touch-target;
 }
 
+/* Every control in a ticket's detail is a tap target on a phone. Pills and links inside
+   text (comments, descriptions) stay inline, so lines of prose keep their height. */
+.factory-ticket-touch
+  :is(button, a[href], input:not([type="hidden"]), select, [role="button"], [role="combobox"]):not(
+    :is(p, blockquote, h1, h2, h3, h4, h5, h6, [data-streamdown]) *,
+    [data-streamdown]
+  ) {
+  @apply mobile-touch-target;
+}
+
 .composer-add-menu [role="menuitem"].mobile-touch-target {
   @variant max-md {
     @apply h-7 rounded-md px-2 py-[3px] text-ui leading-4;
@@ -1257,9 +1267,21 @@ html:not(.dark) .conversations-sidebar:not(.is-peek) {
   }
 }
 
-[data-chat-surface] .chat-conversation-content {
+/* Clears the overlaid phone composer. A child box rather than padding: the
+ * stick-to-bottom observer measures the content box only, so a padding change
+ * (the composer shrinking after a send) reads as the reader scrolling up and
+ * drops the follow on the streaming reply. The negative margin cancels the
+ * content's flex gap. */
+.chat-composer-clearance {
+  display: none;
+}
+
+[data-chat-surface] .chat-composer-clearance {
   @variant max-md {
-    padding-bottom: calc(var(--session-composer-height, 0px) + 1.5rem);
+    display: block;
+    flex-shrink: 0;
+    height: var(--session-composer-height, 0px);
+    margin-top: -1rem;
   }
 }
 

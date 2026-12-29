@@ -8101,6 +8101,69 @@ def _log_host_launch_refusal(refusal_code: object) -> None:
     )
 
 
+# Under the picker's 15s ceiling: a slow host only delays an agent session's first launch.
+_AGENT_DEFAULT_MODEL_OPTIONS_TIMEOUT_S = 5.0
+
+
+async def _apply_agent_launch_defaults(
+    conv: Conversation,
+    conversation_store: ConversationStore,
+    harness: str | None,
+    host_registry: HostRegistry,
+    host_conn: HostConnection,
+    *,
+    after_harness_switch: bool = False,
+) -> None:
+    """See :func:`omnigent.omni_agents.launch_defaults.apply_agent_launch_defaults`."""
+    from omnigent.omni_agents.launch_defaults import apply_agent_launch_defaults
+    from omnigent.server.routes._host_model_options import request_host_model_options
+
+    async def model_options(launch_harness: str) -> list[Any]:
+        result = await request_host_model_options(
+            host_registry=host_registry,
+            host_conn=host_conn,
+            harness=launch_harness,
+            timeout_s=_AGENT_DEFAULT_MODEL_OPTIONS_TIMEOUT_S,
+        )
+        models = result.get("models") if result.get("status") == "ok" else None
+        return models if isinstance(models, list) else []
+
+    await apply_agent_launch_defaults(
+        conv,
+        conversation_store,
+        harness,
+        model_options,
+        after_harness_switch=after_harness_switch,
+    )
+
+
+async def apply_agent_defaults_after_harness_switch(
+    session_id: str, conversation_store: ConversationStore, host_registry: HostRegistry | None
+) -> None:
+    """Re-pin an agent's session after a switch dropped its model and effort.
+
+    The switched session keeps its runner, so no first launch would pick the
+    new harness's strongest model.
+    """
+    try:
+        conv = await asyncio.to_thread(conversation_store.get_conversation, session_id)
+        host_conn = (
+            host_registry.get(conv.host_id)
+            if conv is not None and conv.host_id is not None and host_registry is not None
+            else None
+        )
+        if conv is None or host_conn is None:
+            return
+        harness = await asyncio.to_thread(_resolve_harness, conv)
+    except Exception:  # noqa: BLE001
+        # The switch is committed; a missing default must not fail it.
+        _logger.warning("Couldn't read the switched session %s", session_id, exc_info=True)
+        return
+    await _apply_agent_launch_defaults(
+        conv, conversation_store, harness, host_registry, host_conn, after_harness_switch=True
+    )
+
+
 async def _launch_runner_on_host_locked(
     conv: Conversation,
     conversation_store: ConversationStore,
@@ -8124,6 +8187,14 @@ async def _launch_runner_on_host_locked(
     if is_move_claim(conv.runner_id) and not replace_move_claim:
         # The session is moving onto a new sandbox; that launch starts its runner.
         return _move_in_progress_attempt(conv.runner_id or "")
+    # Before anything is bound, so a slow host can't strand a half-made launch.
+    await _apply_agent_launch_defaults(
+        conv,
+        conversation_store,
+        await asyncio.to_thread(_resolve_harness, conv),
+        host_registry,
+        host_conn,
+    )
     await host_registry.admit_launch(host_conn, conv.id)
     if recovery is not None and (
         recovery_allowed is None

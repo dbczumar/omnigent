@@ -2811,8 +2811,8 @@ describe("buildBubbles — slash_command items", () => {
         type: "slash_command",
         ctx: ctx({ itemId: "sc_cmd", responseId: "resp_cmd" }),
         kind: "command",
-        name: "effort",
-        arguments: "high",
+        name: "compact",
+        arguments: "",
         output: null,
       },
     ];
@@ -2820,7 +2820,45 @@ describe("buildBubbles — slash_command items", () => {
     const items = (bubbles[0] as Extract<Bubble, { kind: "assistant" }>).items;
     const slash = items[0] as Extract<RenderItem, { kind: "slash_command" }>;
     expect(slash.slashKind).toBe("command");
-    expect(slash.name).toBe("effort");
+    expect(slash.name).toBe("compact");
+  });
+
+  it("hides the /model and /effort echoes of a setting the composer chip shows", () => {
+    const echo = (itemId: string, name: string, args: string): AnyBlock => ({
+      type: "slash_command",
+      ctx: ctx({ itemId, responseId: "resp_settings" }),
+      kind: "command",
+      name,
+      arguments: args,
+      output: null,
+    });
+    const bubbles = buildBubbles(
+      [
+        echo("sc_model", "model", "workspace.default.claude-opus-5-5"),
+        echo("sc_effort", "effort", "medium"),
+      ],
+      null,
+    );
+    const items = bubbles.flatMap((bubble) => (bubble.kind === "assistant" ? bubble.items : []));
+    expect(items.filter((item) => item.kind === "slash_command")).toEqual([]);
+  });
+
+  it("keeps a /model echo that carries output, so a failed switch stays visible", () => {
+    const bubbles = buildBubbles(
+      [
+        {
+          type: "slash_command",
+          ctx: ctx({ itemId: "sc_model", responseId: "resp_settings" }),
+          kind: "command",
+          name: "model",
+          arguments: "claude-opus-5-5",
+          output: "Model not available",
+        },
+      ],
+      null,
+    );
+    const items = bubbles.flatMap((bubble) => (bubble.kind === "assistant" ? bubble.items : []));
+    expect(items.filter((item) => item.kind === "slash_command")).toHaveLength(1);
   });
 });
 

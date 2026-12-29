@@ -90,7 +90,8 @@ export function FactoryTicketLayout({
       data-testid="factory-ticket-back"
       className={cn(
         "inline-flex shrink-0 items-center gap-0.5 text-sm text-muted-foreground hover:text-foreground",
-        phone && "min-h-10",
+        // It may sit in a phone sheet's header, outside the panel's own tap-target rule.
+        phone && "mobile-touch-target",
       )}
     >
       <ChevronLeftIcon className="size-4" aria-hidden="true" />
@@ -115,7 +116,7 @@ export function FactoryTicketLayout({
       data-testid="factory-ticket-panel"
       data-columns={twoColumns ? "2" : "1"}
       className={cn(
-        "group/ticket flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background outline-none",
+        "group/ticket factory-ticket-touch flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background outline-none",
         !phone && "rounded-[16px] border",
       )}
     >

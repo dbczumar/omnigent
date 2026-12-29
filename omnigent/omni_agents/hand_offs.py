@@ -1,8 +1,10 @@
-"""Where a task an Omni chat handed to another agent stands: waiting to start, or started.
+"""Whether a task an Omni chat recorded has started: handed to another agent, or its own.
 
-The chat labels the task with the receiving thread and itself when it hands the work
-over, and sends the request into that thread as an item with a known id. Any item after
-it means the receiving agent took a turn on it. Nothing else is stored.
+The chat labels a hand-off with the receiving thread and itself, and sends the request
+into that thread as an item with a known id. Any output after it means the receiving
+agent took a turn on it. A task kept for the agent's own workers is labeled with the
+chat only; its back-office worker's own output, or the task leaving its first stage,
+means it started. Nothing else is stored.
 """
 
 from __future__ import annotations
@@ -11,6 +13,7 @@ import hashlib
 import logging
 from typing import TYPE_CHECKING, Any
 
+from omnigent.entities.conversation import NON_CONTENT_ITEM_TYPES
 from omnigent.errors import StaleCursorError
 from omnigent.factory.stall import HANDED_OFF_LABEL
 
@@ -26,6 +29,9 @@ HAND_OFF_THREAD_LABEL = "omni-via-thread"
 HAND_OFF_CHAT_LABEL = "omni-via-chat"
 #: A hand-off whose agent hasn't taken a turn on it this long after it was sent is stalled.
 HAND_OFF_STALL_SECONDS = 5 * 60
+#: A task for the agent's own workers with no worker this long after it's recorded gets
+#: its worker started again.
+OWN_WORK_RETRY_SECONDS = 60
 
 
 def hand_off_item_id(ticket_id: str, thread_id: str) -> str:
@@ -39,6 +45,11 @@ def hand_off_stall_reason(agent: str, waited_seconds: float) -> str:
     return f"{agent} hasn't started it after {max(int(waited_seconds // 60), 1)} min"
 
 
+def own_work_stall_reason(waited_seconds: float) -> str:
+    """Why a task nobody has started on is flagged Stuck, in the person's words."""
+    return f"Work on it hasn't started after {max(int(waited_seconds // 60), 1)} min"
+
+
 def _label(ticket: Ticket, key: str) -> str | None:
     return next(
         (label.get("value") or None for label in ticket.labels if label.get("key") == key), None
@@ -50,8 +61,10 @@ _ITEMS_READ = 20
 
 
 def _agent_wrote(item: Any) -> bool:
-    """An item the thread's own agent produced, not another input queued into it."""
-    return not (item.type == "message" and getattr(item.data, "role", None) == "user")
+    """An item the session's own agent produced: not an input, a notice or an error."""
+    if item.type in NON_CONTENT_ITEM_TYPES:
+        return False
+    return item.type != "message" or getattr(item.data, "role", None) == "assistant"
 
 
 def hand_off_started(store: ConversationStore, ticket_id: str, thread_id: str) -> bool | None:
@@ -71,6 +84,16 @@ def hand_off_started(store: ConversationStore, ticket_id: str, thread_id: str) -
         return None
     # Another chat's hand-off or a re-send lands in the same thread; only a reply counts.
     return any(_agent_wrote(item) for item in after.data)
+
+
+def worker_started(store: ConversationStore, session_id: str) -> bool | None:
+    """Whether a task's worker session has produced anything; ``None`` when unreadable."""
+    try:
+        items = store.list_items(session_id, limit=_ITEMS_READ)
+    except Exception:
+        _logger.warning("Couldn't read worker session %s", session_id, exc_info=True)
+        return None
+    return any(_agent_wrote(item) for item in items.data)
 
 
 def hand_off_view(

@@ -37,24 +37,19 @@ from tests.server.test_omni_agent_scope import _session
 from tests.server.test_omni_agent_sessions import _register
 
 
-def test_reply_names_who_does_it_and_why_in_one_line() -> None:
+def test_reply_names_who_does_it_in_plain_words_in_one_line() -> None:
     assert hand_off_line("T-3", "Fix the export.") == (
-        "Tracking T-3: Fix the export. Progress is in the Tasks tab."
+        "I've started on T-3: Fix the export. Follow along in the tray."
     )
-    assert hand_off_line("T-3", "Fix the export.", why="none fits.") == (
-        "Tracking T-3: Fix the export. My own workers have it (none fits). "
-        "Progress is in the Tasks tab."
-    )
-    line = hand_off_line("T-3", "Fix the export", via="Authoring PRs", why="you named it")
+    line = hand_off_line("T-3", "Fix the export", via="Authoring PRs")
     assert line == (
-        "Tracking T-3: Fix the export. Handing it to Authoring PRs (you named it); "
-        "I'll pass on what it says here."
+        "I've handed T-3 (Fix the export) to Authoring PRs. I'll pass on what it says here."
     )
     assert "\n" not in line
-    assert (
-        hand_off_line("T-3", "Fix", why=".") == "Tracking T-3: Fix. Progress is in the Tasks tab."
+    failed = hand_off_line("T-3", "Fix", via="A", failure="its thread has no machine to run on")
+    assert failed == (
+        "I couldn't hand T-3 (Fix) to A: its thread has no machine to run on. It's marked Stuck."
     )
-    assert "(it fits here)" in hand_off_line("T-3", "Fix", via="A", why=" it fits\n here. ")
 
 
 def test_record_takes_an_agent_and_a_short_reason() -> None:
