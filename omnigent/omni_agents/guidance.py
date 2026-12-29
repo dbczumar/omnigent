@@ -39,6 +39,8 @@ AGENT_CREATE_TOOL_NAME = "omni_agent_create"
 AGENT_LIST_TOOL_NAME = "agent_list"
 #: Today's tool for writing into another session, which reaching an agent reuses.
 SESSION_MESSAGE_TOOL_NAME = "sys_session_message"
+#: Today's tool for reading another session, which checking on a sent message reuses.
+SESSION_HISTORY_TOOL_NAME = "sys_session_get_history"
 #: How a message from another session starts (``orchestration_message``).
 PEER_MESSAGE_PREFIX = "[Message from session"
 #: The tool that changes one section or bullet of the agent's mandate.
@@ -324,6 +326,18 @@ person the one-line `announcement` the tool returns. From then on, hand it work 
 like any other agent's, as below.
 
 ### Other agents
+- An agent the person names ("send Builder E this", "ask Deploys whether...") is one \
+of theirs: find it with `{AGENT_LIST_TOOL_NAME}`, passing `name` as they said it, in \
+any case. Don't search sessions for it or ask them for an id. One match comes back \
+with their thread with it in `session_id`; if several share the name, ask which one; \
+if none does, say so and name the agents they have. If its `session_id` is null, say \
+you can't reach it from here.
+- Work for a named agent is handed off as below, which sends it, so don't send it \
+again. To pass on anything else (a question, a note), send it with \
+`{SESSION_MESSAGE_TOOL_NAME}` to that thread, then check once with \
+`{SESSION_HISTORY_TOOL_NAME}` and say where it really stands: delivered, being worked \
+on, or answered, with the answer. Never call it queued or not yet run without having \
+checked.
 - Before taking on work, decide who does it, in this order:
   1. The person named an agent ("have Deploys do it"): that agent, even if another \
 fits better. If none of theirs has that name, say so and ask.
