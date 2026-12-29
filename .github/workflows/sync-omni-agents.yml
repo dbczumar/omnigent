@@ -62,13 +62,20 @@ jobs:
             [ -n "$conflicted" ] || return 1
             for f in $conflicted; do
               case " $CI_KEEPER_WORKFLOWS " in *" $f "*) ;; *) return 1 ;; esac
+              # Added or deleted on one side: no hunks to choose between.
+              git cat-file -e ":1:$f" 2> /dev/null && git cat-file -e ":3:$f" 2> /dev/null || return 1
             done
             for f in $conflicted; do
               git show ":1:$f" > "$RUNNER_TEMP/base" && git show ":2:$f" > "$RUNNER_TEMP/ours" \
                 && git show ":3:$f" > "$RUNNER_TEMP/theirs" || return 1
               git merge-file --ours "$RUNNER_TEMP/ours" "$RUNNER_TEMP/base" "$RUNNER_TEMP/theirs" || true
               cp "$RUNNER_TEMP/ours" "$f" && git add "$f"
-              echo "Kept ${BRANCH}'s CI triggers in $f." | tee -a "$GITHUB_STEP_SUMMARY"
+              {
+                echo "Kept ${BRANCH}'s side of conflicting hunks in $f. Upstream lines not taken:"
+                echo '```diff'
+                git diff --no-index "$RUNNER_TEMP/theirs" "$f" | tail -n +5 || true
+                echo '```'
+              } | tee -a "$GITHUB_STEP_SUMMARY"
             done
             git commit --no-edit --signoff -m "$1" > /dev/null
           }
@@ -76,6 +83,10 @@ jobs:
           # Fail instead of pushing a merge that dropped the branch's push trigger.
           check_ci_triggers() {
             local f missing=""
+            if ! python3 -c 'import yaml' 2> /dev/null; then
+              echo "Cannot check the CI triggers: python3 has no PyYAML on this runner." | tee -a "$GITHUB_STEP_SUMMARY" > "$RUNNER_TEMP/failure.md"
+              return 1
+            fi
             for f in $CI_KEEPER_WORKFLOWS; do
               python3 - "$f" "$BRANCH" <<'PY' || missing="$missing $f"
           import sys, yaml
