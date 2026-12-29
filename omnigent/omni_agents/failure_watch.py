@@ -64,7 +64,11 @@ from omnigent.mcp_selection import FACTORY_MCP_SERVICE
 from omnigent.omni_agents import agent_block
 from omnigent.omni_agents import budget as omni_budget
 from omnigent.omni_agents.guidance import BUDGET_PAUSED_RULE
-from omnigent.omni_agents.hand_off_delivery import delivery_state, note_delivery
+from omnigent.omni_agents.hand_off_delivery import (
+    DELIVERY_NOTE_KIND,
+    delivery_state,
+    note_delivery,
+)
 from omnigent.omni_agents.hand_offs import (
     HAND_OFF_CHAT_LABEL,
     HAND_OFF_STALL_SECONDS,
@@ -130,6 +134,9 @@ _EVENTS_READ = 50
 SYSTEM_ACTOR_NAME = "failure-watch"
 #: How many paused lines the watch remembers writing; the chat's own dedupe backs it.
 _PAUSED_TOLD_MAX = 10_000
+#: How far back a task's activity is read for its latest delivery line.
+_DELIVERY_LINE_LOOKBACK = 20
+_TAKEN_SUFFIX = " took the request."
 FAILURE_WATCH_AGENT_ID = uuid.uuid5(uuid.NAMESPACE_URL, "omnigent:omni-agents:failure-watch").hex
 #: The payload key whose value marks an event as this watcher's.
 MARKER_KEY = "failure_watch"
@@ -384,6 +391,8 @@ class FailureWatch:
         self._project_after: tuple[int, str] | None = None
         # The tasks whose paused line this watch has written, by month and limit.
         self._paused_told: set[tuple[str, str]] = set()
+        # The hand-offs whose "took the request" line this watch has written.
+        self._took_told: set[str] = set()
         # Projects with a hand-off that hasn't started, until when to look at them closely.
         # The regular pass reaches a project only every few minutes once there are many.
         self._hot: dict[tuple[int, str], float] = {}
@@ -621,6 +630,10 @@ class FailureWatch:
         started, acknowledged = await asyncio.to_thread(
             hand_off_progress, self._conversations, ticket
         )
+        if started is True and not ours:
+            # A request noted queued when sent says so once its thread takes it; a Stuck
+            # flag coming off says it started instead.
+            await self._note_taken(project, ticket, agent)
         theirs = (
             await asyncio.to_thread(self._their_task, agent, thread_id, acknowledged)
             if started is True and acknowledged and not ours
@@ -864,6 +877,41 @@ class FailureWatch:
             )
         except Exception:
             _logger.warning("Failure watch could not note a hand-off's delivery", exc_info=True)
+
+    def _last_delivery_line(self, project: Project, ticket: Ticket) -> str | None:
+        events = self._factory.tickets.list_events(
+            project.id, ticket.id, limit=_DELIVERY_LINE_LOOKBACK, newest_first=True
+        ).items
+        for event in events:
+            marker = event.payload.get(MARKER_KEY)
+            if isinstance(marker, dict) and marker.get("kind") == DELIVERY_NOTE_KIND:
+                text = event.payload.get("text")
+                return text if isinstance(text, str) else None
+        return None
+
+    async def _note_taken(self, project: Project, ticket: Ticket, agent: str) -> None:
+        """Follow a delivery line that left the request waiting with one saying it's taken."""
+        if ticket.id in self._took_told:
+            return
+        try:
+            last = await asyncio.to_thread(self._last_delivery_line, project, ticket)
+            if last is not None and not last.endswith(_TAKEN_SUFFIX):
+                await asyncio.to_thread(
+                    note_delivery,
+                    self._factory,
+                    project,
+                    ticket.id,
+                    f"{agent}'s thread{_TAKEN_SUFFIX}",
+                    actor_name=SYSTEM_ACTOR_NAME,
+                    marker_key=MARKER_KEY,
+                    agent_id=FAILURE_WATCH_AGENT_ID,
+                )
+        except Exception:
+            _logger.warning("Failure watch could not note a hand-off's start", exc_info=True)
+            return
+        if len(self._took_told) >= _PAUSED_TOLD_MAX:
+            self._took_told.clear()
+        self._took_told.add(ticket.id)
 
     async def _resume_thread(self, thread_id: str) -> None:
         """Send a hand-off thread's saved request on, starting its runner if it's gone.

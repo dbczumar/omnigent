@@ -693,6 +693,76 @@ async def test_a_hand_off_that_never_starts_is_flagged_to_the_chat_and_cleared_o
 
 
 @pytest.mark.asyncio
+async def test_a_request_noted_queued_is_followed_by_one_line_once_its_thread_takes_it(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    from omnigent.omni_agents.failure_watch import (
+        FAILURE_WATCH_AGENT_ID,
+        SYSTEM_ACTOR_NAME,
+    )
+    from omnigent.omni_agents.hand_off_delivery import note_delivery
+
+    client = client_for("factory")
+    factory = client._transport.app.state.factory
+    project_id = _agent_project(db_uri)
+    activated = await client.post(f"/v1/omni-agents/{project_id}/activate", headers=HEADERS)
+    assert activated.status_code == 200, activated.text
+    project = factory.project(project_id)
+    conversations = SqlAlchemyConversationStore(db_uri)
+    chat = conversations.create_conversation(
+        title="Omni", agent_id=IDENTITY_AGENT_ID, project_id=project_id
+    )
+    tickets = SqlAlchemyProjectTicketStore(db_uri)
+
+    def hand_off(title: str, sent: str) -> Any:
+        thread = conversations.create_conversation(title="Builder", agent_id=IDENTITY_AGENT_ID)
+        ticket = tickets.create_ticket(
+            project_id,
+            title=title,
+            description="",
+            actor=EventActor(user_id=ALICE),
+            stage_id=_first_stage(db_uri, project_id),
+            labels=[
+                {"key": HANDED_OFF_LABEL, "value": "Builder"},
+                {"key": HAND_OFF_THREAD_LABEL, "value": thread.id},
+                {"key": HAND_OFF_CHAT_LABEL, "value": chat.id},
+            ],
+        )
+        _say(conversations, thread.id, "user", stable_id=hand_off_item_id(ticket.id, thread.id))
+        note_delivery(
+            factory,
+            project,
+            ticket.id,
+            f"Sent to Builder's thread: {sent}.",
+            actor_name=SYSTEM_ACTOR_NAME,
+            marker_key=MARKER_KEY,
+            agent_id=FAILURE_WATCH_AGENT_ID,
+        )
+        # Builder answers moments later.
+        _say(conversations, thread.id, "assistant")
+        return ticket
+
+    queued = hand_off("Draft the release notes", "the request is queued; its runner is offline")
+    taken = hand_off("Draft the changelog", "its thread took the request")
+
+    def texts(ticket: Any) -> list[str]:
+        return [event.payload["text"] for event in _watch_events(tickets, project_id, ticket.id)]
+
+    clock = float(max(queued.created_at, taken.created_at) + HAND_OFF_RETRY_SECONDS)
+    for _ in range(2):
+        # A restarted watch doesn't say it again.
+        watch = FailureWatch(factory, conversations, _RecordingDelivery(), clock=lambda: clock)
+        await watch.check_once()
+        await watch.check_once()
+    assert texts(queued) == [
+        "Sent to Builder's thread: the request is queued; its runner is offline.",
+        "Builder's thread took the request.",
+    ]
+    assert texts(taken) == ["Sent to Builder's thread: its thread took the request."]
+
+
+@pytest.mark.asyncio
 async def test_a_hand_off_whose_agent_failed_names_the_cause_at_once_and_clears_on_a_start(
     client_for: Any,  # noqa: F811
     db_uri: str,
