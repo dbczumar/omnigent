@@ -215,3 +215,15 @@ def test_the_chat_checks_sources_without_a_prompt_and_is_told_to() -> None:
     assert tool in FRONT_LEAD_UNPROMPTED_CLAUDE_TOOLS
     assert f"`{SOURCES_TOOL_NAME}`" in OMNI_GUIDANCE
     assert "stays a draft" in OMNI_GUIDANCE
+
+
+def test_a_catch_up_starts_with_the_sources_and_tidies_the_board_without_asking() -> None:
+    """Guards "Catch me up" reading the owner's sources first, not just the board and inbox."""
+    plate = OMNI_GUIDANCE.split("### What's on their plate", 1)[1].split("\n### ", 1)[0]
+    assert f"`{SOURCES_TOOL_NAME}`, before any board or inbox read" in plate
+    assert "your own tools on this host" in plate
+    assert "signed in as your owner and run without a permission prompt" in plate
+    assert "tidy it without asking" in plate
+    assert "Leave anything another person asked for" in plate
+    board = OMNI_GUIDANCE.split("### Working from the board", 1)[1].split("\n### ", 1)[0]
+    assert board.lstrip().startswith("- Catching your owner up")

@@ -3124,6 +3124,7 @@ async def _persist_external_model_change(
     return True
 
 
+# custom-lint: disable-next=workspace-scoped-cache -- holds task objects, not workspace data
 _detached_auto_restores: set[asyncio.Task[None]] = set()
 
 
@@ -3941,7 +3942,7 @@ async def _persist_approval_card_permission_mode(
             permission_store=permission_store,
             conversation_store=conversation_store,
         )
-    except Exception:
+    except Exception:  # noqa: BLE001
         # The live switch still applies; only its survival across a relaunch is lost.
         _logger.exception("Could not store the card's permission mode for %s", session_id)
 
@@ -13034,13 +13035,21 @@ def _reject_server_reserved_label_seed(
     from omnigent.chrome_browser_desktop_binding import SERVER_OWNED_LABEL_PREFIX
     from omnigent.stores.conversation_store import (
         CHROME_BROWSER_DESKTOP_DEVICE_LABEL_KEY,
+        HARNESS_SETTINGS_LABEL_PREFIX,
         STUCK_LABEL_KEY,
         STUCK_NOTIFIED_LABEL_KEY,
     )
 
     for key in list(labels):
         normalized_key = key.casefold()
-        if normalized_key == STARTUP_LABEL or normalized_key.startswith(f"{STARTUP_LABEL}."):
+        if normalized_key.startswith(HARNESS_SETTINGS_LABEL_PREFIX):
+            # A switch back relaunches with these, and only the owner picks a launch mode.
+            if not at_creation:
+                raise OmnigentError(
+                    "Harness settings memory is server-owned", code=ErrorCode.INVALID_INPUT
+                )
+            del labels[key]
+        elif normalized_key == STARTUP_LABEL or normalized_key.startswith(f"{STARTUP_LABEL}."):
             if not at_creation:
                 raise OmnigentError("Startup state is server-owned", code=ErrorCode.INVALID_INPUT)
             # Native /clear copies its predecessor's snapshot labels.

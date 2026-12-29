@@ -1087,7 +1087,7 @@ describe("leave a shared session", () => {
 describe("select sessions without projects", () => {
   it("selects from the Sessions header while the grouped sidebar hides Projects", () => {
     renderSidebar(undefined, serverInfo({ features: { sidebar_grouping_ui: true } }));
-    expect(screen.queryByRole("button", { name: "Projects", exact: true })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Projects" })).toBeNull();
 
     fireEvent.click(screen.getByRole("button", { name: "Select sessions" }));
     fireEvent.click(screen.getByRole("link", { name: /My Session/ }));

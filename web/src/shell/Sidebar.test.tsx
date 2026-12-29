@@ -7578,7 +7578,7 @@ describe("sidebar_grouping_ui release flag", () => {
   it("keeps the Owner menu open when choosing Others moves it to the Shared header", () => {
     mockConversations(SHARED_AND_OWNED);
     renderGroupingSidebar();
-    expect(screen.queryByRole("button", { name: "Projects", exact: true })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Projects" })).toBeNull();
     const sessions = screen.getByRole("button", { name: "Sessions" }).closest("section")!;
     fireEvent.pointerDown(within(sessions).getByTestId("session-filter"), {
       button: 0,

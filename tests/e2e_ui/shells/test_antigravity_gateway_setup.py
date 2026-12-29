@@ -566,9 +566,7 @@ def test_setup_gateway_reaches_real_agy_through_fresh_local_daemon(
                         card = pending.first
                         expect(card).to_be_visible(timeout=60_000)
                         expect(card).to_contain_text(
-                            "create scheduled task"
-                            if marker == "AGY_RELAY_REVIEW"
-                            else "Antigravity"
+                            "Create automation" if marker == "AGY_RELAY_REVIEW" else "Antigravity"
                         )
                         if marker == "AGY_RELAY_REVIEW":
                             tasks = client.get("/v1/scheduled-tasks")

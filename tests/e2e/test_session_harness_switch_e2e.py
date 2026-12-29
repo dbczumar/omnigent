@@ -214,3 +214,63 @@ def test_switch_claude_code_to_codex_keeps_the_session_and_its_thread(
         assert events[0]["resource"]["to_label"] == "Codex"
     finally:
         client.delete(f"/v1/sessions/{session_id}")
+
+
+def test_switching_back_to_claude_code_restores_its_model_effort_and_auto(
+    stack: tuple[ServerRunner, httpx.Client], mock_llm_server_url: str
+) -> None:
+    runner_stack, client = stack
+    marker = uuid.uuid4().hex[:10]
+    session_id = str(
+        create_native_session(
+            client,
+            runner_stack.base_url,
+            harness="claude",
+            metadata={
+                "workspace": str(runner_stack.workspace),
+                "terminal_launch_args": ["--permission-mode", "auto"],
+            },
+        )["session_id"]
+    )
+    try:
+        bind_session_runner(
+            client.patch, runner_stack.base_url, session_id, runner_stack.runner_id, timeout=180
+        )
+        chosen = client.patch(
+            f"/v1/sessions/{session_id}",
+            json={"model_override": _CLAUDE_MODEL, "reasoning_effort": "medium"},
+        )
+        assert chosen.status_code == 200, chosen.text
+        _run_turn(client, mock_llm_server_url, session_id, f"ON_CLAUDE_{marker}")
+
+        claude_agent_id = _builtin_agent_id(client, "claude-native-ui")
+        codex_agent_id = _builtin_agent_id(client, "codex-native-ui")
+        to_codex = client.post(
+            f"/v1/sessions/{session_id}/switch-harness", json={"agent_id": codex_agent_id}
+        )
+        assert to_codex.status_code == 200, to_codex.text
+        on_codex = session_snapshot(client, session_id)
+        assert on_codex.get("model_override") is None
+        assert not on_codex.get("terminal_launch_args")
+        _run_turn(client, mock_llm_server_url, session_id, f"ON_CODEX_TURN_{marker}")
+
+        back = client.post(
+            f"/v1/sessions/{session_id}/switch-harness", json={"agent_id": claude_agent_id}
+        )
+        assert back.status_code == 200, back.text
+        restored = session_snapshot(client, session_id)
+        assert restored["agent_id"] == claude_agent_id
+        assert restored.get("model_override") == _CLAUDE_MODEL
+        assert restored.get("reasoning_effort") == "medium"
+        assert restored.get("terminal_launch_args") == ["--permission-mode", "auto"]
+
+        back_turn = f"BACK_ON_CLAUDE_TURN_TOKEN_{marker}"
+        _run_turn(client, mock_llm_server_url, session_id, back_turn)
+        claude_requests = _requests_with(mock_llm_server_url, back_turn)
+        assert claude_requests and all("messages" in r for r in claude_requests)
+        assert claude_requests[-1].get("model") == _CLAUDE_MODEL
+        after_turn = session_snapshot(client, session_id)
+        assert after_turn.get("terminal_launch_args") == ["--permission-mode", "auto"]
+        assert after_turn.get("reasoning_effort") == "medium"
+    finally:
+        client.delete(f"/v1/sessions/{session_id}")

@@ -24,7 +24,6 @@ import {
 import { cn } from "@/lib/utils";
 import { questionForViewer } from "@/projectHome/factoryTicketLabels";
 import { formatTargetDate } from "./taskDates";
-import { TASK_LIST_TITLE_CLASS } from "./taskTitle";
 import { TICKET_SECTION_HEADING_CLASS } from "@/projectHome/factoryBoardStyles";
 
 const TITLE_MAX_CHARS = 200;
@@ -243,7 +242,8 @@ function SubtaskRow({
         dragging && "opacity-50",
       )}
     >
-      {/* On a phone the title gets the row's width, with the move buttons wrapping below. */}
+      {/* On a phone the title takes its own line and wraps in full; its date, status and
+          move buttons go on the line below. */}
       <div className="flex min-w-0 flex-wrap items-center gap-x-2 md:flex-nowrap">
         {canMove && (
           <GripVerticalIcon
@@ -260,14 +260,14 @@ function SubtaskRow({
           disabled={milestone.hidden || !onOpen}
           onClick={onOpen ?? undefined}
           className={cn(
-            TASK_LIST_TITLE_CLASS,
-            "flex-1 text-left underline-offset-2 enabled:hover:underline disabled:cursor-default",
+            "min-w-0 flex-1 break-words text-left underline-offset-2 enabled:hover:underline disabled:cursor-default md:truncate",
             status === "dropped" && "text-muted-foreground line-through",
           )}
         >
           {reference && <span className="mr-1 text-muted-foreground">{reference}</span>}
           {title}
         </button>
+        <span aria-hidden="true" className="hidden max-md:block max-md:basis-full" />
         {milestone.target_date && (
           <span className="shrink-0 text-xs text-muted-foreground">
             {formatTargetDate(milestone.target_date)}
@@ -283,8 +283,8 @@ function SubtaskRow({
           {milestone.needs_you ? "Waiting on you" : status ? STATUS_TEXT[status] : "Gone"}
         </span>
         {canMove && (
-          // A phone has no hover, so its move buttons always show, on their own line.
-          <span className="flex shrink-0 items-center opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 max-md:w-full max-md:justify-end max-md:opacity-100">
+          // A phone has no hover, so its move buttons always show.
+          <span className="flex shrink-0 items-center opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 max-md:ml-auto max-md:opacity-100">
             <Button
               variant="ghost"
               size="icon-xs"

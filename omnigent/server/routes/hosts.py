@@ -31,6 +31,7 @@ from fastapi.responses import JSONResponse
 from packaging.version import InvalidVersion, Version
 from pydantic import BaseModel, ConfigDict, Field
 
+from omnigent.build_commit import running_build_commit
 from omnigent.db.utils import now_epoch
 from omnigent.debug_logging import (
     add_audit_attrs,
@@ -819,6 +820,29 @@ class DiskStatus(BaseModel):
     volumes: list[DiskVolumeStatus]
 
 
+def _build_fields(conn: HostConnection | None, server_commit: str | None) -> dict[str, Any]:
+    """Return a host item's ``build_commit`` and ``on_server_build`` fields.
+
+    Both come from the connect handshake held on this replica, so a host whose
+    tunnel another replica holds reads as unknown (``None``), like an older host,
+    and replicas mid-rollout compare against their own commits. Clients use
+    ``on_server_build`` only to rank a default, so either case costs at most a
+    different first pick.
+
+    :param conn: The host's live connection on this replica, if any.
+    :param server_commit: The commit this server runs, or ``None`` when unknown.
+    :returns: ``{"build_commit": ..., "on_server_build": ...}``, where
+        ``on_server_build`` is ``None`` unless both commits are known.
+    """
+    host_commit = conn.hello.build_commit if conn is not None else None
+    on_server_build = (
+        host_commit == server_commit
+        if host_commit is not None and server_commit is not None
+        else None
+    )
+    return {"build_commit": host_commit, "on_server_build": on_server_build}
+
+
 class HostDiskStatusResponse(BaseModel):
     """Host details with an optional, advisory disk report."""
 
@@ -1041,8 +1065,9 @@ def create_hosts_router(
         :param request: The incoming request (for auth).
         :returns: ``{"hosts": [...]}`` with host details — ``host_id``,
             ``name``, ``owner``, ``status``, ``sandbox_provider``,
-            ``configured_harnesses``, and ``gateway_inference`` (``None`` when
-            no connected host has reported it to this replica).
+            ``configured_harnesses``, ``gateway_inference`` (``None`` when
+            no connected host has reported it to this replica), and
+            ``build_commit`` / ``on_server_build`` (see :func:`_build_fields`).
         """
         # require_user: unauthenticated callers 401. user_id is None
         # only when auth is disabled entirely — there the single-user
@@ -1063,6 +1088,7 @@ def create_hosts_router(
             getattr(request.app.state, "host_liveness_ttl_s", None)
         )
         harness_setup_enabled = harness_install_enabled(harness_install_gate)
+        server_commit = await asyncio.to_thread(running_build_commit)
         result: list[dict[str, Any]] = []
         for host in hosts:
             # Status comes from the DB, not host_registry. The registry
@@ -1095,6 +1121,7 @@ def create_hosts_router(
                 "gateway_inference": host_registry.gateway_inference(host.host_id),
                 "interactive_shells": host_registry.interactive_shells(host.host_id),
                 "workspace_file_mentions": conn.hello.workspace_file_mentions if conn else None,
+                **_build_fields(conn, server_commit),
                 # False also when another replica holds the tunnel: unverified.
                 "long_session_messages_supported": bool(
                     conn is not None and CAP_LONG_SESSION_MESSAGES in conn.hello.capabilities
@@ -1151,6 +1178,7 @@ def create_hosts_router(
         )
         conn = host_registry.get(host.host_id)
         harness_setup_enabled = harness_install_enabled(harness_install_gate)
+        server_commit = await asyncio.to_thread(running_build_commit)
         result: dict[str, Any] = {
             "disk_status": _disk_status(host_registry, host.host_id),
             "host_id": host.host_id,
@@ -1166,6 +1194,7 @@ def create_hosts_router(
             "gateway_inference": host_registry.gateway_inference(host.host_id),
             "interactive_shells": host_registry.interactive_shells(host.host_id),
             "workspace_file_mentions": conn.hello.workspace_file_mentions if conn else None,
+            **_build_fields(conn, server_commit),
             "long_session_messages_supported": bool(
                 conn is not None and CAP_LONG_SESSION_MESSAGES in conn.hello.capabilities
             ),
