@@ -101,6 +101,10 @@ export function useSessionTasks(
     sessionWorking,
     paused: pausedLabel(tasks.progress, entries, sessionWorking, undefined, endedWithReply),
     finishedEarlier:
-      messagedSinceMarker && isPlanComplete(tasks.progress, planGraphRevision(entries)),
+      messagedSinceMarker &&
+      (isPlanComplete(tasks.progress, planGraphRevision(entries)) ||
+        // A list that ended with failures finished too: "Finished, 1 failed".
+        (tasks.progress.length > 0 &&
+          tasks.progress.every((item) => item.state === "done" || item.state === "failed"))),
   };
 }
