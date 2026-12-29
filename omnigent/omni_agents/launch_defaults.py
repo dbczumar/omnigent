@@ -213,19 +213,30 @@ def pick_default_model(
         # With every named default out of budget, the harness's own default would
         # be one of them, so the strongest model left runs instead.
         if named or not any(_names_a_default(row) for row in rows if row not in usable):
+            full = [row for row in usable if _is_full(row)]
             # A lightweight default such as Haiku gives way to a full model the host
             # serves with budget left: agents start on the strongest model offered.
-            if not (named and _is_lightweight(max(named, key=_rank)) and _has_full_model(usable)):
-                usable = named
+            if named and not _is_full(max(named, key=_rank)) and full:
+                return _settled_full_model(full)
+            usable = named
     return strongest_model(usable)
 
 
-def _is_lightweight(row: Mapping[str, Any]) -> bool:
-    return not _rank(row)[0]
+def _is_full(row: Mapping[str, Any]) -> bool:
+    return isinstance(row.get("id"), str) and bool(row["id"]) and _rank(row)[0]
 
 
-def _has_full_model(rows: Iterable[Mapping[str, Any]]) -> bool:
-    return any(isinstance(row.get("id"), str) and not _is_lightweight(row) for row in rows)
+def _settled_full_model(rows: list[Mapping[str, Any]]) -> str:
+    """The strongest family's earliest listed version among *rows*.
+
+    No default names any of them, and a version newer than another of its family
+    is one the host's organization hasn't made a default yet (it may bill
+    somewhere a session can't run), so it stays opt-in.
+    """
+    family = max(_rank(row)[1] for row in rows)
+    in_family = [row for row in rows if _rank(row)[1] == family]
+    oldest = min(_rank(row)[2] for row in in_family)
+    return str(max((row for row in in_family if _rank(row)[2] == oldest), key=_rank)["id"])
 
 
 async def _usable_rows(harness: str, model_options: Callable[[str], Any]) -> list[Any]:
