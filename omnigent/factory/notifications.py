@@ -112,6 +112,7 @@ from omnigent.factory.responder import (
     WORKER,
     RelayAuthor,
     comment_turn,
+    priority_turn,
     relay_ask,
     relay_notice_turn,
     relay_turn,
@@ -869,7 +870,11 @@ class FactoryNotifications:
                                         continue
                                     event = replace(event, notification_state=state)
                                 if event.notification_state == NOTIFICATION_DIGEST_PENDING and (
-                                    self._digest_due(event, project)
+                                    self._digest_due(
+                                        event,
+                                        project,
+                                        urgent=await self._wakes_now(project, event),
+                                    )
                                 ):
                                     due.append(event)
                             except Exception as error:  # noqa: BLE001 - Logged by kind; left pending.
@@ -1551,27 +1556,77 @@ class FactoryNotifications:
 
     @staticmethod
     def _digest_window(
-        event: TicketEvent | PendingNotification, project: Project | None = None
+        event: TicketEvent | PendingNotification,
+        project: Project | None = None,
+        *,
+        urgent: bool = False,
     ) -> tuple[int, bool]:
         """The grouping window and whether the event can be delivered immediately.
 
-        On an agent's board, an agent's new ticket or finished ticket wakes the coordinator
-        now (:func:`~omnigent.omni_agents.wakes.coordinator_wake`); without *project*
-        that isn't known, so the event waits out its window.
+        On an agent's board, an agent's new ticket wakes the coordinator now
+        (:func:`~omnigent.omni_agents.wakes.coordinator_wake`), as does an event
+        :meth:`_coordinator_urgent` found *urgent*; without *project* that isn't known,
+        so the event waits out its window.
         """
         person = event.actor.session_id is None and event.actor.agent_id is None
         if person:
             return PERSON_UPDATE_SECONDS, event.kind == "created"
-        immediate = project is not None and wakes_now(
-            coordinator_wake(project, event, factory_settings(project.config))
+        immediate = urgent or (
+            project is not None
+            and wakes_now(coordinator_wake(project, event, factory_settings(project.config)))
         )
         return BACKGROUND_DIGEST_SECONDS, immediate
 
     def _digest_due(
-        self, event: TicketEvent | PendingNotification, project: Project | None = None
+        self,
+        event: TicketEvent | PendingNotification,
+        project: Project | None = None,
+        *,
+        urgent: bool = False,
     ) -> bool:
-        window, immediate = self._digest_window(event, project)
+        window, immediate = self._digest_window(event, project, urgent=urgent)
         return immediate or self._clock() >= (event.created_at // window + 1) * window
+
+    async def _wakes_now(self, project: Project, event: TicketEvent) -> bool:
+        """Whether *event* wakes an agent board's coordinator at once."""
+        if not is_agent_board(project):
+            return False
+        roles = self._pass_roles_for(project)
+        return bool(await asyncio.to_thread(self._coordinator_urgent, project, [event], roles))
+
+    def _coordinator_urgent(
+        self, project: Project, events: Sequence[TicketEvent], load_roles: _HopRoles
+    ) -> set[str]:
+        """The ids of *events* that wake an agent board's coordinator at once.
+
+        Reads each ticket's labels and the project's roles, so it runs on a worker thread,
+        and only for an agent's events still waiting for the digest on an agent's board.
+        """
+        if not is_agent_board(project):
+            return set()
+        settings = factory_settings(project.config)
+        labels: dict[str, list[dict[str, str]]] = {}
+        urgent: set[str] = set()
+        for event in events:
+            person = event.actor.session_id is None and event.actor.agent_id is None
+            if person or event.notification_state != NOTIFICATION_DIGEST_PENDING:
+                continue
+            if event.ticket_id not in labels:
+                ticket = self._runtime.tickets.get_ticket(project.id, event.ticket_id)
+                labels[event.ticket_id] = ticket.labels if ticket is not None else []
+            mentions = event.kind == "comment" and self._mentions_router(
+                project, event, load_roles
+            )
+            wake = coordinator_wake(
+                project,
+                event,
+                settings,
+                ticket_labels=labels[event.ticket_id],
+                mentions_coordinator=mentions,
+            )
+            if wakes_now(wake):
+                urgent.add(event.id)
+        return urgent
 
     @contextlib.contextmanager
     def _planning_unit(self, project: Project) -> Iterator[list[bool]]:
@@ -1591,6 +1646,11 @@ class FactoryNotifications:
         self, project: Project, events: list[TicketEvent], load_roles: _HopRoles | None = None
     ) -> bool:
         load_roles = load_roles or self._pass_roles_for(project)
+        urgent = (
+            await asyncio.to_thread(self._coordinator_urgent, project, events, load_roles)
+            if is_agent_board(project)
+            else set()
+        )
         groups: dict[tuple[str | None, int, int], list[TicketEvent]] = {}
         creation_comments: dict[str, str | None] = {}
         again = False
@@ -1632,7 +1692,7 @@ class FactoryNotifications:
                     await self._settle_all([event], NOTIFICATION_SKIPPED, Decision("expired"))
                     self._forget_batch(self._singleton_retry_key(event))
                 elif (
-                    not self._digest_due(event, project)
+                    not self._digest_due(event, project, urgent=event.id in urgent)
                     or self._clock()
                     < self._retry_at.get(self._singleton_retry_key(event), (0, 0.0))[1]
                 ):
@@ -2733,6 +2793,9 @@ class FactoryNotifications:
         if event.kind == "comment" and event.actor.session_id is None:
             return self._person_comment(project, ticket, event, decision)
         load_roles = load_roles or self._pass_roles_for(project)
+        reprioritized = self._priority_to_worker(project, ticket, event, load_roles)
+        if reprioritized is not None:
+            return reprioritized
         plan = self._review(project, ticket, event, load_roles, decision)
         if (
             isinstance(plan, int)
@@ -2750,6 +2813,32 @@ class FactoryNotifications:
             decision.reason = decision.reason or "routine"
             return NOTIFICATION_SKIPPED
         return plan
+
+    def _priority_to_worker(
+        self, project: Project, ticket: Ticket, event: TicketEvent, load_roles: _HopRoles
+    ) -> _Plan | None:
+        """A priority-only change wakes the ticket's worker with the new level, as a comment
+        would.
+
+        A change made with other edits, such as a stage move or a reassignment, keeps their
+        own path; whoever picks the ticket up there reads its priority with it.
+        """
+        changes = event.payload.get("changes")
+        if (
+            event.kind != "updated"
+            or not isinstance(changes, dict)
+            or set(changes) != {"priority"}
+        ):
+            return None
+        worker_id = self._assignee_session(project, ticket, load_roles())
+        if worker_id is None or worker_id == event.actor.session_id:
+            return None
+        worker = self._project_session(project, worker_id)
+        if worker is None:
+            return None
+        previous = event.payload.get("previous_priority")
+        turn = priority_turn(ticket, str(previous) if isinstance(previous, str) else None)
+        return _Plan([[_Delivery(worker, turn)]])
 
     def _agent_comment_to_worker(
         self, project: Project, ticket: Ticket, event: TicketEvent, load_roles: _HopRoles

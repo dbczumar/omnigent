@@ -1,4 +1,5 @@
-"""An Omni Agent's own tools: record a task, and make another agent.
+"""An Omni Agent's own tools: record a task, make another agent, edit its mandate and
+manage its budget.
 
 :class:`OmniTaskTools` is a Factory tool provider, so its tools are served next to the
 board tools on the same ``omnigent_factory`` MCP service and reach native harnesses
@@ -13,17 +14,21 @@ over the same bridge. Both refuse outside an agent's project.
 - ``agent_list``: the person's other agents, each with what it takes on and the
   person's own thread with it. Naming one gets that thread, made on first use, so a
   chat reaches the agent with ``sys_session_message`` under the usual thread rules.
+- ``omni_share_review_done``: records that the owner's chat showed its one-time review
+  of a newly shared agent (see :mod:`omnigent.omni_agents.preferences`), so it stops.
 - ``omni_mandate_edit``: changes one section or bullet of the agent's mandate (see
   :mod:`omnigent.omni_agents.mandate_edits`) and saves the result through Factory's
   ``mandate_propose`` tool, which on an agent's project writes it at once with the same
   access check, history and Undo as any other change the agent makes to its mandate.
+- ``omni_agent_budget``: this month's spend, and setting or removing the monthly limit,
+  for the agent's owner and Managers, the same people the Settings page lets do it.
 """
 
 from __future__ import annotations
 
 import json
 import logging
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
@@ -31,10 +36,12 @@ from omnigent.errors import ErrorCode, OmnigentError
 from omnigent.factory.project_settings import factory_settings, validate_mandate
 from omnigent.factory.tools import FactoryTools
 from omnigent.inner._subprocess_lifecycle import to_thread_joined
-from omnigent.omni_agents import agent_block
+from omnigent.omni_agents import OMNI_AGENT_CONFIG_KEY, agent_block
+from omnigent.omni_agents import spend as agent_spend
 from omnigent.omni_agents.guidance import (
     AGENT_CREATE_TOOL_NAME,
     AGENT_LIST_TOOL_NAME,
+    BUDGET_TOOL_NAME,
     MANDATE_TOOL_NAME,
     SESSION_MESSAGE_TOOL_NAME,
     TASK_TOOL_NAME,
@@ -46,7 +53,9 @@ from omnigent.omni_agents.mandate_edits import (
     mandate_size,
     over_target_note,
 )
+from omnigent.omni_agents.memory import PREFERENCES_LEAF, SHARE_REVIEWED_FLAG
 from omnigent.omni_agents.notice import record_first_task_notice
+from omnigent.omni_agents.preferences import SHARE_REVIEW_TOOL_NAME, share_review_pending
 from omnigent.omni_agents.scope import (
     TASK_LABEL_KEY,
     agent_project_id,
@@ -106,6 +115,17 @@ _MANDATE_SCHEMA = {
         "and can undo it. Only works in an Omni Agent's sessions."
     ),
     "inputSchema": MandateEdit.model_json_schema(),
+}
+
+
+_SHARE_REVIEW_SCHEMA = {
+    "name": SHARE_REVIEW_TOOL_NAME,
+    "description": (
+        "Record that you showed the owner the one-time review of this newly shared "
+        "agent's mandate and preferences, so it isn't asked again. Only the owner's chat "
+        "may call it, and only while that review is in its instructions."
+    ),
+    "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
 }
 
 
@@ -177,6 +197,33 @@ AGENT_INTAKE = (
 NOT_A_PERSONS_CHAT = f"{AGENT_LIST_TOOL_NAME} only works in a person's chat with an agent"
 UNKNOWN_AGENT = "Agent not found"
 
+
+class BudgetRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    action: Literal["show", "set", "remove"] = Field(
+        default="show",
+        description="`show` this month's spend, `set` the monthly limit, or `remove` it.",
+    )
+    limit_usd: float | None = Field(
+        default=None,
+        gt=0,
+        le=1_000_000,
+        description="The monthly limit in dollars, for `set`.",
+    )
+
+
+_BUDGET_SCHEMA = {
+    "name": BUDGET_TOOL_NAME,
+    "description": (
+        "Show this Omni Agent's spend this month, or set or remove its monthly spend "
+        "limit. Spend is approximate: every session on the agent's board, at known model "
+        "prices. Returns `summary`, the one line to tell the person, plus the amounts in "
+        "micro-dollars. Needs Manager access; only works in an Omni Agent's sessions."
+    ),
+    "inputSchema": BudgetRequest.model_json_schema(),
+}
+
 #: Pages of the creator's shares read when copying its Managers.
 _MANAGER_PAGES = 10
 _SHARE_PAGE = 100
@@ -221,6 +268,35 @@ def _managers(factory: FactoryRuntime, project: Project) -> list[str]:
     raise OmnigentError("This agent has too many Managers to copy", code=ErrorCode.INVALID_INPUT)
 
 
+#: Why an Editor's chat can't change the agent's rules, and what the agent does instead.
+MANAGERS_ONLY_MANDATE = (
+    "Refused: only this agent's Managers can change its rules (its mandate), and the "
+    "person in this chat is {role}. Don't change the rule or work around it. Tell them "
+    "which rule stands in the way and offer to ask one of the agent's Managers. If it's "
+    "how they like things done for them, save it in their preferences instead: "
+    f"`memory_write` at path `{PREFERENCES_LEAF}`."
+)
+
+
+def _mandate_refusal(
+    factory: FactoryRuntime, conversation: Conversation, project: Project
+) -> str | None:
+    """Why *conversation* may not edit the agent's rules, or ``None`` when it may."""
+    from omnigent.factory.access import LEVEL_NAMES
+    from omnigent.omni_agents.automations import agent_level
+
+    scope = front_lead_scope(factory, conversation)
+    if scope is None:
+        return None
+    level = agent_level(factory, project, scope.person) if scope.person else None
+    if level is not None and level >= LEVEL_MANAGE:
+        return None
+    role = {"Editor": "an Editor", "Viewer": "a Viewer"}.get(
+        LEVEL_NAMES.get(level, "") if level is not None else "", "not a Manager"
+    )
+    return MANAGERS_ONLY_MANDATE.format(role=role)
+
+
 class OmniTaskTools:
     """Serves an Omni Agent's own tools to Factory sessions, on agents' projects only.
 
@@ -241,7 +317,14 @@ class OmniTaskTools:
         self._agents = agents
 
     def tools(self) -> list[dict[str, Any]]:
-        return [_SCHEMA, _CREATE_SCHEMA, _MANDATE_SCHEMA, _LIST_SCHEMA]
+        return [
+            _SCHEMA,
+            _CREATE_SCHEMA,
+            _MANDATE_SCHEMA,
+            _BUDGET_SCHEMA,
+            _SHARE_REVIEW_SCHEMA,
+            _LIST_SCHEMA,
+        ]
 
     def _agent_service(self) -> OmniAgentService:
         if self._agents is None:
@@ -270,6 +353,10 @@ class OmniTaskTools:
             return await self._list_agents(conversation, arguments, request)
         if name == MANDATE_TOOL_NAME:
             return await self._edit_mandate(conversation, arguments, actor, request=request)
+        if name == BUDGET_TOOL_NAME:
+            return await self._budget(conversation, arguments, actor, request)
+        if name == SHARE_REVIEW_TOOL_NAME:
+            return await to_thread_joined(self._share_reviewed, conversation, arguments)
         if name != TASK_TOOL_NAME:
             return _error(f"Unknown Omni tool {name!r}")
         try:
@@ -355,6 +442,59 @@ class OmniTaskTools:
 
         announce_projects_changed(creator.user_id)
         return {"result": {"output": json.dumps(receipt)}, "isError": False}
+
+    async def _budget(
+        self,
+        conversation: Conversation,
+        arguments: dict[str, Any],
+        actor: dict[str, str] | None,
+        request: Request | None,
+    ) -> dict[str, Any]:
+        try:
+            spec = BudgetRequest.model_validate(arguments)
+        except ValidationError as exc:
+            return _error(f"Invalid arguments: {exc.errors(include_url=False)}")
+        if spec.action == "set" and spec.limit_usd is None:
+            return _error("limit_usd is required to set the limit")
+        owner = getattr(request.state, "factory_credential_owner", None) if request else None
+        try:
+            caller = await to_thread_joined(self._board_tools._caller, conversation, actor, owner)
+        except OmnigentError as exc:
+            return _error(exc.message)
+        project = caller.project
+        if agent_block(project.config) is None:
+            return _error(f"{BUDGET_TOOL_NAME} only works in an Omni Agent's sessions")
+        # Spend and the limit are for the agent's owner and Managers, as on its Settings page.
+        if caller.level < LEVEL_MANAGE:
+            return _error("The agent's budget needs Manager access to this agent")
+        try:
+            receipt = await to_thread_joined(self._budget_blocking, project, spec)
+        except OmnigentError as exc:
+            return _error(exc.message)
+        return {"result": {"output": json.dumps(receipt)}, "isError": False}
+
+    def _budget_blocking(self, project: Project, spec: BudgetRequest) -> dict[str, Any]:
+        service = self._agent_service()
+        agent = service.get(project.user_id, project.id)
+        if agent is None:
+            raise OmnigentError("This agent wasn't found", code=ErrorCode.NOT_FOUND)
+        if spec.action != "show":
+            limit = (
+                None if spec.action == "remove" else round((spec.limit_usd or 0) * 100) * 10_000
+            )
+            updated = service.set_monthly_limit(project.user_id, project.id, limit)
+            if updated is None:
+                raise OmnigentError("This agent wasn't found", code=ErrorCode.NOT_FOUND)
+            agent = updated
+        view = agent_spend.agent_spend(self._factory, agent)
+        return {
+            "summary": agent_spend.spend_summary(view),
+            "month": view["month"],
+            "spent_micros": view["spent_micros"],
+            "limit_micros": view["limit_micros"],
+            "remaining_micros": view["remaining_micros"],
+            "over_limit": view["over_limit"],
+        }
 
     def _create_blocking(self, creator: Project, spec: AgentCreate) -> dict[str, Any]:
         """Make the agent as the creator's owner, copy its Managers and turn it on."""
@@ -564,6 +704,11 @@ class OmniTaskTools:
         project = await to_thread_joined(self._factory.project, project_id, refresh_gate=False)
         if project is None or agent_block(project.config) is None:
             return _error(f"{MANDATE_TOOL_NAME} only works in an Omni Agent's sessions")
+        # In a person's chat the agent's rules change only for its Managers. Role
+        # sessions keep Factory's path, where a write below Manager is a proposal.
+        refusal = await to_thread_joined(_mandate_refusal, self._factory, conversation, project)
+        if refusal is not None:
+            return _error(refusal)
         for _attempt in range(_MANDATE_WRITE_ATTEMPTS):
             current = _mandate_of(project)
             try:
@@ -605,6 +750,40 @@ class OmniTaskTools:
         if note := over_target_note(updated):
             receipt["note"] = note
         return {"result": {"output": json.dumps(receipt)}, "isError": False}
+
+    def _share_reviewed(
+        self, conversation: Conversation, arguments: dict[str, Any]
+    ) -> dict[str, Any]:
+        if arguments:
+            return _error(f"{SHARE_REVIEW_TOOL_NAME} takes no arguments")
+        project_id = conversation.project_id
+        project = self._factory.project(project_id, refresh_gate=False) if project_id else None
+        if project is None or agent_block(project.config) is None:
+            return _error(f"{SHARE_REVIEW_TOOL_NAME} only works in an Omni Agent's sessions")
+        scope = front_lead_scope(self._factory, conversation)
+        if scope is None or scope.person is None or scope.person != project.user_id:
+            return _error("Refused: only the owner's chat records the share review")
+        if not share_review_pending(self._factory, project):
+            return _error("Refused: no share review is waiting")
+        store = self._factory.project_store
+        if store is None:
+            return _error("This server has no projects, so no agents")
+        # Reread after the share scan, so a config edit made meanwhile isn't undone.
+        current = store.get(project.id, user_id=project.user_id)
+        if current is None or agent_block(current.config) is None:
+            return _error("Refused: the agent couldn't be updated")
+        block = {**(agent_block(current.config) or {}), SHARE_REVIEWED_FLAG: True}
+        updated = store.update(
+            project.id,
+            user_id=project.user_id,
+            config={**current.config, OMNI_AGENT_CONFIG_KEY: block},
+        )
+        if updated is None:
+            return _error("Refused: the agent couldn't be updated")
+        return {
+            "result": {"output": "Recorded. The share review won't be asked again."},
+            "isError": False,
+        }
 
 
 def _intake(agent: OmniAgent) -> str:

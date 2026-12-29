@@ -21,7 +21,7 @@ from __future__ import annotations
 import logging
 import uuid
 from collections.abc import Mapping, Sequence
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from fastapi import HTTPException, Request
 from sqlalchemy.orm import Session
@@ -94,6 +94,9 @@ from omnigent.server.launch_resolver import (
 )
 from omnigent.spec import AgentSpec
 from omnigent.stores.host_store import Host
+
+if TYPE_CHECKING:
+    from omnigent.factory.beta.text_history import RoleState
 
 _logger = logging.getLogger(__name__)
 
@@ -815,6 +818,47 @@ def _refuse_automatic_copy(
         )
 
 
+def _role_in_use(project: Project, identity: ProjectIdentity) -> bool:
+    return identity.id not in retired_identities(factory_settings(project.config))
+
+
+def _record_role(
+    factory: FactoryRuntime,
+    caller: FactoryCaller,
+    identity_id: str,
+    before: RoleState,
+    after: RoleState,
+    project: Project | None = None,
+) -> None:
+    """Keep a role change in an Omni Agent's text history, so a Manager sees and can
+    undo what its sessions changed; other projects keep none."""
+    # Imported here so loading the server app doesn't load the beta package.
+    from omnigent.factory.beta.text_history import keeps_history, record_role_change
+
+    project = project or caller.project
+    if not keeps_history(project):
+        return
+    role = None
+    if caller.source_session_id is not None:
+        try:
+            role_id = factory.session_identity(caller.source_session_id, project.id)
+            acting = factory.identities.get_identity(project.id, role_id) if role_id else None
+            role = acting.name if acting is not None else None
+        except OmnigentError:
+            _logger.warning("Could not read the role that changed role %s", identity_id)
+    record_role_change(
+        factory,
+        project,
+        identity_id,
+        before,
+        after,
+        via="session" if caller.source_session_id is not None else "person",
+        user_id=caller.user_id,
+        session_id=caller.source_session_id,
+        role=role,
+    )
+
+
 def create_identity(
     factory: FactoryRuntime,
     caller: FactoryCaller,
@@ -871,6 +915,15 @@ def create_identity(
         agent_id=agent_id,
         identity_id=identity_id,
         minted_agent=minted,
+    )
+    from omnigent.factory.beta.text_history import ROLE_ABSENT, RoleState
+
+    _record_role(
+        factory,
+        caller,
+        identity.id,
+        ROLE_ABSENT,
+        RoleState(identity.name, identity.instructions, True),
     )
     factory.queue_usage(
         "role.created",
@@ -969,7 +1022,10 @@ def update_identity(
         if isinstance(agent_id, str):
             _refuse_automatic_copy(factory, caller.project, agent_id, current.agent_id, current.id)
 
+    changed: list[tuple[ProjectIdentity, ProjectIdentity]] = []
+
     def record_update(before: ProjectIdentity, after: ProjectIdentity) -> None:
+        changed.append((before, after))
         fields = [
             field
             for field in ("name", "instructions", "agent_id")
@@ -1004,6 +1060,18 @@ def update_identity(
     )
     if identity is None:
         raise _identity_not_found()
+    if changed:
+        from omnigent.factory.beta.text_history import RoleState
+
+        before, after = changed[-1]
+        in_use = _role_in_use(caller.project, after)
+        _record_role(
+            factory,
+            caller,
+            after.id,
+            RoleState(before.name, before.instructions, in_use),
+            RoleState(after.name, after.instructions, in_use),
+        )
     return _view(factory, caller, identity, agents=agents)
 
 
@@ -1053,6 +1121,16 @@ def retire_identity(
     )
     if project is None:
         raise not_found()
+    from omnigent.factory.beta.text_history import RoleState
+
+    _record_role(
+        factory,
+        caller,
+        identity.id,
+        RoleState(identity.name, identity.instructions, _role_in_use(caller.project, identity)),
+        RoleState(identity.name, identity.instructions, False),
+        project,
+    )
     return _view(
         factory,
         caller,
@@ -1092,6 +1170,16 @@ def restore_identity(
     )
     if restored is None:
         raise not_found()
+    from omnigent.factory.beta.text_history import RoleState
+
+    _record_role(
+        factory,
+        caller,
+        identity.id,
+        RoleState(identity.name, identity.instructions, _role_in_use(project, identity)),
+        RoleState(identity.name, identity.instructions, True),
+        restored,
+    )
     return _view(
         factory,
         caller,

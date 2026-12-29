@@ -14,10 +14,12 @@ from omnigent.errors import ErrorCode, OmnigentError
 from omnigent.factory import board_reads, redaction, tickets
 from omnigent.factory.access import not_found, project_access
 from omnigent.factory.instructions import WRAPPER_TAGS, defuse_tags, fenced_data
+from omnigent.factory.priority import PriorityName, priority_level, priority_name
 from omnigent.factory.project_settings import factory_settings
 from omnigent.factory.runtime import FactoryRuntime
 from omnigent.factory.stages import project_stages
 from omnigent.factory.ticket_store import EventActor, parse_id
+from omnigent.omni_agents.escalation import labels_for_new_ticket
 from omnigent.server.auth import LEVEL_EDIT
 
 AUDIT_STREAM = "ticket_intakes"
@@ -30,6 +32,10 @@ class IntakeTicket(BaseModel):
 
     title: str = Field(min_length=1, max_length=tickets.TITLE_MAX_CHARS)
     description: str = Field(default="", max_length=tickets.DESCRIPTION_MAX_CHARS)
+    priority: PriorityName | None = Field(
+        default=None,
+        description="urgent, high, medium or low, when the request makes the level obvious.",
+    )
 
 
 class FileTicket(IntakeTicket):
@@ -223,12 +229,16 @@ def file_ticket(
             f"can be at most {tickets.DESCRIPTION_MAX_CHARS} characters",
             code=ErrorCode.INVALID_INPUT,
         )
+    labels = labels_for_new_ticket(target, [])
     payload: dict[str, Any] = {
         "title": title,
         "description": description,
-        "labels": [],
+        "labels": labels,
         "source": {"project_id": own.id},
     }
+    level = priority_level(arguments.priority) if arguments.priority is not None else 0
+    if level:
+        payload["priority"] = priority_name(level)
     if found:
         payload["redacted"] = found
 
@@ -247,8 +257,10 @@ def file_ticket(
             description=description,
             choose_stage=choose,
             actor=EventActor(user_id=filed_for),
+            labels=labels,
             requested_by=intake_requester(filed_for),
             payload=payload,
+            priority=level,
         )
     # Use the normal created-event path, with its saved author and delivery rules.
     factory.ticket_events_written(ticket, recorded)

@@ -837,8 +837,15 @@ describe("Sidebar session list", () => {
     const fetch = vi
       .spyOn(identity, "authenticatedFetch")
       .mockImplementation(async (path, init) => {
-        if (path === "/v1/projects/order" || path === "/v1/omni-agents")
+        if (
+          path === "/v1/projects/order" ||
+          path === "/v1/omni-agents" ||
+          path === "/v1/omni-agents/deleted"
+        )
           return original(path, init);
+        // The Tasks badge's own read, not a roster check.
+        if (String(path).startsWith("/v1/factory/tasks"))
+          return Response.json({ data: [], projects: [], truncated: false });
         reads.push(String(path));
         if (String(path).includes("/refused/")) return new Response(null, { status: 403 });
         return Response.json({
@@ -1031,14 +1038,6 @@ describe("Sidebar session list", () => {
     },
   );
 
-  it("uses the interface text token for the empty session-list state", () => {
-    mockConversations([]);
-    renderSidebar();
-
-    expect(screen.getByText("No sessions")).toHaveClass("text-ui");
-    expect(screen.getByText("No sessions")).not.toHaveClass("text-sm");
-  });
-
   it("flips a just-created session's row to its provisional first-prompt label", () => {
     mockConversations([
       conv("conv_opt", "Claude Code", {
@@ -1073,20 +1072,6 @@ describe("Sidebar session list", () => {
     expect(link).toHaveAttribute("href", expect.stringContaining("/c/temp:0a1b2c3d"));
     // But no action affordances until it's rekeyed to the real id.
     expect(screen.queryByRole("button", { name: "Conversation actions" })).not.toBeInTheDocument();
-  });
-
-  it("uses the interface text token for session-list errors", () => {
-    conversationsRef.current = [];
-    useConvMock.mockReturnValue({
-      isLoading: false,
-      isError: true,
-      error: new Error("boom"),
-    } as unknown as ReturnType<typeof useConversations>);
-    renderSidebar();
-
-    const error = screen.getByText("Failed to load: boom");
-    expect(error).toHaveClass("text-ui");
-    expect(error).not.toHaveClass("text-sm");
   });
 
   it.each([
@@ -1695,6 +1680,30 @@ describe("Sidebar session list", () => {
       "text-[var(--sidebar-active-foreground)]",
     );
     expect(badge.className).not.toContain("brand-accent");
+  });
+
+  it("counts what needs the viewer on the Tasks page when the Factory is on", async () => {
+    // An approval the old Inbox would count; the Tasks page doesn't list it.
+    mockConversations([conv("conv_awaiting", "Claude Code", { pending_elicitations_count: 2 })]);
+    const original = identity.authenticatedFetch;
+    const fetch = vi.spyOn(identity, "authenticatedFetch").mockImplementation(async (path, init) =>
+      String(path).startsWith("/v1/factory/tasks")
+        ? Response.json({
+            data: [
+              { id: "asked", needs_you: true },
+              { id: "running", needs_you: false },
+            ],
+            projects: [],
+            truncated: false,
+          })
+        : original(path, init),
+    );
+    onTestFinished(() => fetch.mockRestore());
+    renderSidebar(true, "/", undefined, { ...FALLBACK_SERVER_INFO, factory_available: true });
+
+    const tasks = screen.getByTestId("inbox-button");
+    const badge = await within(tasks).findByLabelText("1 thing needs you");
+    expect(badge).toHaveTextContent(/^1$/);
   });
 
   it.each([

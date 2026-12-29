@@ -56,6 +56,7 @@ import { AutomationAgentSuffix, agentManagerLock } from "@/components/scheduled/
 import {
   automationOwnerName,
   isSharedWithViewer,
+  managerActsOn,
   OWNER_ONLY_REASONS,
 } from "@/components/scheduled/ownerOnlyActions";
 import {
@@ -439,6 +440,7 @@ function TaskDetailContent({
     : describeSchedule(task.rrule, task.timezone);
   const readOnly = isSharedWithViewer(task);
   const agentLock = agentManagerLock(task);
+  const managerActs = managerActsOn(task);
   const canShare = canShareAutomation(info, viewerId, task.ownerUserId);
   // As for sessions, a reason such as sharing off disables Share rather than hiding it.
   const shareDisabledReason = automationShareDisabledReason(info, task);
@@ -457,6 +459,7 @@ function TaskDetailContent({
     shareDisabledReason,
     watcherLock: watcher.lock,
     agentLock,
+    managerActs,
   });
   const actionAvailable = (id: AutomationDetailActionId) =>
     automationDetailActionAvailable(actions, id);
@@ -652,7 +655,7 @@ function TaskDetailContent({
             </Button>
           </OwnerOnly>
           <OwnerOnly
-            readOnly={readOnly || agentLock !== null}
+            readOnly={(readOnly && !managerActs) || agentLock !== null}
             watcherRestricted={watcher.restricted}
             label="Delete automation"
             reason={agentLock ?? OWNER_ONLY_REASONS.delete}
@@ -670,7 +673,7 @@ function TaskDetailContent({
           </OwnerOnly>
           {isCommandListed(automationAction(actions, "run-now").availability) && (
             <OwnerOnly
-              readOnly={readOnly || agentLock !== null}
+              readOnly={(readOnly && !managerActs) || agentLock !== null}
               watcherRestricted={watcher.restricted && !watcher.canRun}
               watcherReason={watcher.runBlockedReason}
               label="Run now"
@@ -703,7 +706,7 @@ function TaskDetailContent({
       <div className="mt-3 flex flex-wrap items-center gap-2 text-sm">
         {/* ON = active. handlePauseToggle derives the next state from `paused`. */}
         <OwnerOnly
-          readOnly={readOnly || agentLock !== null}
+          readOnly={(readOnly && !managerActs) || agentLock !== null}
           watcherRestricted={watcher.restricted}
           label={paused ? "Resume automation" : "Pause automation"}
           reason={agentLock ?? (paused ? OWNER_ONLY_REASONS.resume : OWNER_ONLY_REASONS.pause)}

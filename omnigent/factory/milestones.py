@@ -1,0 +1,702 @@
+"""A task's milestones: its ordered child tickets, with its progress and state derived.
+
+A task is a ticket, and its child tickets (see :meth:`place_child`) are its milestones,
+in the parent's order. Nothing about a task is stored apart from the tickets:
+
+- **Progress** is the milestones done out of the total. A dropped milestone (labeled
+  ``dropped-by``, and in a cancelled end stage when its board has one) or one whose
+  ticket is gone doesn't count.
+- **State** is read from the milestones' stages and asks, never written: ``done`` once
+  the task is in an end stage or its last milestone is done; ``waiting`` while a
+  question is open on the task or an unfinished milestone; ``stuck`` while an
+  unfinished milestone is flagged stuck; otherwise ``in_progress``.
+- The last milestone, "outcome confirmed", reaching Done closes the task
+  (:func:`closes`); :mod:`omnigent.omni_agents.task_briefs` makes that move.
+
+People edit milestones from the task, through these functions rather than the board:
+add, rename or date, drop (moved to the board's cancelled stage with a reason, never
+deleted) and reorder. They need Editor on the task's project only. A write to a
+milestone on another project acts with the agent's authority, so it's limited to the
+agent's own boards: the task's project and the agents it created. A milestone on any
+other board is changed by asking the agent.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass, replace
+from typing import Any, Literal
+
+from omnigent.entities import Project
+from omnigent.errors import ErrorCode, OmnigentError
+from omnigent.factory import tickets
+from omnigent.factory.access import FactoryCaller
+from omnigent.factory.asks import Ask, answers, needs_human, open_ask
+from omnigent.factory.assignees import ASSIGNEE_LABEL
+from omnigent.factory.project_settings import factory_settings
+from omnigent.factory.runtime import FactoryRuntime
+from omnigent.factory.stages import CANCELLED, DONE, Stage, Stages, project_stages
+from omnigent.factory.ticket_store import (
+    CHILDREN_MAX,
+    TICKET_PAGE_MAX,
+    TICKET_READ_MAX,
+    Ticket,
+    TicketFamily,
+    TicketRef,
+    TicketStoreError,
+)
+from omnigent.factory.tickets import require_level
+from omnigent.omni_agents import agent_block
+from omnigent.server.auth import LEVEL_EDIT, LEVEL_READ
+from omnigent.util.uuid import parse_uuid as parse_id
+
+#: The label a ticket's optional target date (``YYYY-MM-DD``) is kept in.
+TARGET_DATE_LABEL = "target-date"
+#: The label a milestone a person dropped carries, naming them, so the agent never adds
+#: it back without asking.
+DROPPED_BY_LABEL = "dropped-by"
+STUCK_LABEL = "stuck"
+DROP_REASON_MAX = 500
+
+TaskState = Literal["in_progress", "waiting", "stuck", "done"]
+MilestoneStatus = Literal["not_started", "in_progress", "waiting", "stuck", "done", "dropped"]
+
+
+@dataclass(frozen=True)
+class Milestone:
+    """One child ticket of a task, as the task reads it.
+
+    :param ticket: The child, or ``None`` when its ticket or project is gone.
+    :param editable: Whether a person editing the task may change it here: it's on the
+        task's project or one of the agents that project created.
+    :param hidden: Whether the reader can't see it: it's on another agent's board they
+        can't read, so only its status shows.
+    """
+
+    ref: TicketRef
+    ticket: Ticket | None
+    stage: Stage | None
+    first_stage: bool
+    ask: Ask | None
+    editable: bool
+    project: Project | None = None
+    hidden: bool = False
+
+    @property
+    def status(self) -> MilestoneStatus | None:
+        if self.ticket is None:
+            return None
+        if self.stage is not None and self.stage.is_complete:
+            return "dropped" if self.stage.outcome == CANCELLED else "done"
+        if any(label.get("key") == DROPPED_BY_LABEL for label in self.ticket.labels):
+            return "dropped"
+        if self.ask is not None:
+            return "waiting"
+        if any(label.get("key") == STUCK_LABEL for label in self.ticket.labels):
+            return "stuck"
+        return "not_started" if self.first_stage else "in_progress"
+
+    @property
+    def counted(self) -> bool:
+        return self.status not in (None, "dropped")
+
+
+@dataclass(frozen=True)
+class TaskProgress:
+    """What a task's milestones say about it.
+
+    :param done: Milestones done.
+    :param total: Milestones that count: not dropped, and still there.
+    :param closes: Whether every milestone is done while the task is still open.
+    :param waiting_on: The milestone (or the task itself, as ``None``) whose question is
+        open, first in order.
+    """
+
+    done: int
+    total: int
+    state: TaskState
+    closes: bool
+    question: Ask | None
+    waiting_on: Milestone | None
+    stuck_on: Milestone | None
+    next_up: Milestone | None
+
+    def marker(self) -> dict[str, Any]:
+        """What the brief is written from; a new brief is due only when this changes."""
+        return {
+            "state": self.state,
+            "done": self.done,
+            "total": self.total,
+            "question": None
+            if self.question is None
+            else [
+                self.waiting_on.ref.ticket_id if self.waiting_on is not None else None,
+                self.question.position,
+            ],
+        }
+
+
+def target_date(ticket: Ticket) -> str | None:
+    return next(
+        (
+            label.get("value") or None
+            for label in ticket.labels
+            if label.get("key") == TARGET_DATE_LABEL
+        ),
+        None,
+    )
+
+
+def _internal(task_project: Project, project: Project) -> bool:
+    """Whether *project* is one of the task's agent's own boards."""
+    if project.id == task_project.id:
+        return True
+    block = agent_block(project.config)
+    # A created agent always shares its creator's owner (see global_tasks).
+    return (
+        block is not None
+        and block.get("created_by") == task_project.id
+        and project.user_id == task_project.user_id
+    )
+
+
+def read_milestones(
+    factory: FactoryRuntime,
+    task_project: Project,
+    families: Mapping[str, TicketFamily],
+    readable: Callable[[str], bool] | None = None,
+) -> dict[str, list[Milestone]]:
+    """Each task's milestones, by task id, reading each project's children at once.
+
+    The task's link authorizes reading its agent's own boards: whoever can read the task
+    sees those milestones. A milestone on another agent's board is ``hidden`` unless
+    *readable* says the reader can read that board; without *readable* (the server's
+    own reads) nothing is hidden.
+    """
+    by_project: dict[str, list[str]] = {}
+    for family in families.values():
+        for ref in family.children:
+            by_project.setdefault(ref.project_id, []).append(ref.ticket_id)
+    found: dict[TicketRef, tuple[Ticket, Stages, Project, Ask | None]] = {}
+    for project_id, ticket_ids in by_project.items():
+        project = (
+            task_project
+            if project_id == task_project.id
+            else factory.project(project_id, refresh_gate=False)
+        )
+        if project is None:
+            continue
+        settings = factory_settings(project.config)
+        stages = project_stages(settings)
+        unique = sorted(set(ticket_ids))
+        children: dict[str, Ticket] = {}
+        for start in range(0, len(unique), TICKET_READ_MAX):
+            children.update(
+                factory.tickets.get_tickets(project.id, unique[start : start + TICKET_READ_MAX])
+            )
+        asked = [ticket.id for ticket in children.values() if needs_human(ticket.labels)]
+        asks = {}
+        for start in range(0, len(asked), TICKET_PAGE_MAX):
+            asks.update(
+                factory.tickets.card_asks(project.id, asked[start : start + TICKET_PAGE_MAX])
+            )
+        for ticket in children.values():
+            ask = open_ask(
+                ticket.labels,
+                asks.get(ticket.id),
+                requested_by=ticket.requested_by,
+                owner=project.user_id,
+                stage_id=ticket.stage_id,
+                settings=settings,
+            )
+            found[TicketRef(project.id, ticket.id)] = (ticket, stages, project, ask)
+    milestones: dict[str, list[Milestone]] = {}
+    for task_id, family in families.items():
+        rows = []
+        for ref in family.children:
+            entry = found.get(ref)
+            if entry is None:
+                rows.append(Milestone(ref, None, None, False, None, False))
+                continue
+            ticket, stages, project, ask = entry
+            internal = _internal(task_project, project)
+            rows.append(
+                Milestone(
+                    ref,
+                    ticket,
+                    stages.get(ticket.stage_id),
+                    ticket.stage_id == stages.initial.id,
+                    ask,
+                    internal,
+                    project,
+                    hidden=not internal and readable is not None and not readable(project.id),
+                )
+            )
+        milestones[task_id] = rows
+    return milestones
+
+
+def progress(
+    task_stage: Stage | None, task_ask: Ask | None, milestones: Sequence[Milestone]
+) -> TaskProgress | None:
+    """The task's progress and state, or ``None`` for a ticket without milestones."""
+    counted = [milestone for milestone in milestones if milestone.counted]
+    if not counted:
+        return None
+    done = sum(milestone.status == "done" for milestone in counted)
+    task_complete = task_stage is not None and task_stage.is_complete
+    # The last milestone, "outcome confirmed", is the one that finishes; one moved or
+    # dropped into last place while others are open doesn't finish the task.
+    all_done = done == len(counted)
+    open_ones = [milestone for milestone in counted if milestone.status != "done"]
+    waiting_on = next((m for m in open_ones if m.status == "waiting"), None)
+    stuck_on = next((m for m in open_ones if m.status == "stuck"), None)
+    question = task_ask if task_ask is not None else (waiting_on.ask if waiting_on else None)
+    if task_complete or all_done:
+        state: TaskState = "done"
+    elif question is not None:
+        state = "waiting"
+    elif stuck_on is not None:
+        state = "stuck"
+    else:
+        state = "in_progress"
+    return TaskProgress(
+        done=done,
+        total=len(counted),
+        state=state,
+        closes=all_done and not task_complete,
+        question=question if state == "waiting" else None,
+        waiting_on=waiting_on if state == "waiting" and task_ask is None else None,
+        stuck_on=stuck_on if state == "stuck" else None,
+        next_up=open_ones[0] if open_ones else None,
+    )
+
+
+def brief(progress: TaskProgress) -> str:
+    """The task's one-line brief for *progress*."""
+
+    def title(milestone: Milestone) -> str:
+        assert milestone.ticket is not None
+        # Everyone reading the task reads its brief; another agent's ticket isn't theirs
+        # to name.
+        if not milestone.editable:
+            return "a milestone on another board"
+        return f"“{milestone.ticket.title}”"
+
+    count = f"{progress.done} of {progress.total} milestones done"
+    if progress.state == "done":
+        return f"Done: all {progress.total} milestones finished."
+    if progress.state == "waiting" and progress.question is not None:
+        # Everyone reading the task sees its brief, so it names the question, not who.
+        where = f"Question on {title(progress.waiting_on)}" if progress.waiting_on else "Question"
+        question = (progress.question.question or "waiting for an answer").strip()
+        return f"{where}: {question}"[:500]
+    if progress.state == "stuck" and progress.stuck_on is not None:
+        return f"Stuck on {title(progress.stuck_on)}. {count}."
+    if progress.next_up is not None:
+        return f"{count}. Next: {title(progress.next_up)}."
+    return f"{count}."
+
+
+def done_stage(stages: Stages) -> Stage | None:
+    return next((stage for stage in stages.end_stages if stage.outcome == DONE), None)
+
+
+def dropped_stage(stages: Stages) -> Stage | None:
+    return next((stage for stage in stages.end_stages if stage.outcome == CANCELLED), None)
+
+
+# ── Reading a task ───────────────────────────────────────────────────────────
+
+
+def _task(factory: FactoryRuntime, caller: FactoryCaller, task_id: str) -> Ticket:
+    ticket = factory.tickets.get_ticket(caller.project.id, task_id)
+    if ticket is None:
+        raise OmnigentError("Ticket not found", code=ErrorCode.NOT_FOUND)
+    return ticket
+
+
+def _task_ask(factory: FactoryRuntime, project: Project, ticket: Ticket) -> Ask | None:
+    if needs_human(ticket.labels) is None:
+        return None
+    return open_ask(
+        ticket.labels,
+        factory.tickets.card_asks(project.id, [ticket.id]).get(ticket.id),
+        requested_by=ticket.requested_by,
+        owner=project.user_id,
+        stage_id=ticket.stage_id,
+        settings=factory_settings(project.config),
+    )
+
+
+def milestone_needs(milestone: Milestone, user_id: str | None, levels: Mapping[str, int]) -> bool:
+    """Whether the milestone's open question is the viewer's to answer, by *levels*: the
+    viewer's own level on each project they can read. Answering writes to the
+    milestone's board, so a board they can't reach routes nothing to them."""
+    if milestone.ask is None or milestone.project is None or milestone.status != "waiting":
+        return False
+    level = levels.get(milestone.project.id)
+    if level is None:
+        return False
+    return answers(FactoryCaller(user_id, milestone.project, level), milestone.ask)
+
+
+def _milestone_view(
+    milestone: Milestone, user_id: str | None, levels: Mapping[str, int]
+) -> dict[str, Any]:
+    ticket = milestone.ticket if not milestone.hidden else None
+    ask = milestone.ask if not milestone.hidden else None
+    return {
+        **milestone.ref.view(),
+        "number": ticket.number if ticket else None,
+        "title": ticket.title if ticket else None,
+        "status": milestone.status,
+        "target_date": target_date(ticket) if ticket else None,
+        "question": ask.question if ask is not None else None,
+        "needs_you": milestone_needs(milestone, user_id, levels),
+        "dropped_by": next(
+            (
+                label.get("value") or None
+                for label in (ticket.labels if ticket else [])
+                if label.get("key") == DROPPED_BY_LABEL
+            ),
+            None,
+        ),
+        "editable": milestone.editable,
+        "hidden": milestone.hidden,
+        "updated_at": ticket.updated_at if ticket else None,
+    }
+
+
+def progress_view(progress: TaskProgress | None) -> dict[str, Any] | None:
+    if progress is None:
+        return None
+    return {"done": progress.done, "total": progress.total, "state": progress.state}
+
+
+def task_progress(
+    factory: FactoryRuntime,
+    project: Project,
+    ticket: Ticket,
+    readable: Callable[[str], bool] | None = None,
+) -> tuple[TaskProgress | None, list[Milestone]]:
+    """One task's progress and milestones, read now."""
+    family = factory.tickets.get_family(project.id, ticket.id)
+    children = family.children if family is not None else []
+    if not children:
+        return None, []
+    milestones = read_milestones(
+        factory, project, {ticket.id: TicketFamily(None, children)}, readable
+    )[ticket.id]
+    stages = project_stages(factory_settings(project.config))
+    derived = progress(
+        stages.get(ticket.stage_id), _task_ask(factory, project, ticket), milestones
+    )
+    return derived, milestones
+
+
+def task_milestones(
+    factory: FactoryRuntime, caller: FactoryCaller, task_id: str
+) -> dict[str, Any]:
+    """A task's milestones in order, with its progress and derived state."""
+    require_level(caller, LEVEL_READ)
+    ticket = _task(factory, caller, task_id)
+    levels: dict[str, int | None] = {caller.project.id: caller.level}
+
+    def level_on(project_id: str) -> int | None:
+        if project_id not in levels:
+            try:
+                there = tickets.caller_on(factory, caller, project_id)
+                require_level(there, LEVEL_READ)
+                levels[project_id] = there.level
+            except OmnigentError:
+                levels[project_id] = None
+        return levels[project_id]
+
+    derived, milestones = task_progress(
+        factory, caller.project, ticket, lambda project_id: level_on(project_id) is not None
+    )
+    for milestone in milestones:
+        if milestone.project is not None:
+            level_on(milestone.project.id)
+    readable = {key: value for key, value in levels.items() if value is not None}
+    return {
+        "object": "task.milestones",
+        "task_id": ticket.id,
+        "progress": progress_view(derived),
+        "data": [_milestone_view(milestone, caller.user_id, readable) for milestone in milestones],
+    }
+
+
+# ── Editing milestones ───────────────────────────────────────────────────────
+
+
+def _person(caller: FactoryCaller) -> None:
+    require_level(caller, LEVEL_EDIT)
+    if caller.source_session_id is not None:
+        # Agents edit their tasks' children with the ticket tools and their own access.
+        raise OmnigentError(
+            "Agents change milestones with the ticket tools", code=ErrorCode.FORBIDDEN
+        )
+
+
+def _valid_date(value: str | None) -> str | None:
+    if value is None:
+        return None
+    value = value.strip()
+    if not value:
+        return ""
+    try:
+        dt.date.fromisoformat(value)
+    except ValueError as exc:
+        raise OmnigentError(
+            "target_date must be a day like 2027-01-31", code=ErrorCode.INVALID_INPUT
+        ) from exc
+    if len(value) != 10:
+        raise OmnigentError(
+            "target_date must be a day like 2027-01-31", code=ErrorCode.INVALID_INPUT
+        )
+    return value
+
+
+def _who(caller: FactoryCaller) -> str:
+    return caller.user_id or "someone"
+
+
+def _milestone(
+    factory: FactoryRuntime, caller: FactoryCaller, task: Ticket, child: TicketRef
+) -> tuple[Milestone, Project, FactoryCaller]:
+    """*child* as one of *task*'s milestones the caller may change, with a caller acting
+    with the agent's authority on its project."""
+    family = factory.tickets.get_family(caller.project.id, task.id)
+    if family is None or child not in family.children:
+        raise OmnigentError(
+            "That ticket isn't one of this task's milestones", code=ErrorCode.INVALID_INPUT
+        )
+    milestone = read_milestones(factory, caller.project, {task.id: TicketFamily(None, [child])})[
+        task.id
+    ][0]
+    if milestone.ticket is None:
+        raise OmnigentError("That milestone's ticket is gone", code=ErrorCode.NOT_FOUND)
+    if not milestone.editable:
+        raise OmnigentError(
+            "That milestone is on another agent's board; ask this agent to change it",
+            code=ErrorCode.FORBIDDEN,
+        )
+    project = (
+        caller.project
+        if child.project_id == caller.project.id
+        else factory.project(child.project_id, refresh_gate=False)
+    )
+    if project is None:
+        raise OmnigentError("That milestone's ticket is gone", code=ErrorCode.NOT_FOUND)
+    # The task's link and the person's Editor access on the task authorize this write on
+    # the agent's own board, which the person may have no access to.
+    acting = replace(caller, project=project, level=LEVEL_EDIT)
+    return milestone, project, acting
+
+
+def _ref(project_id: str | None, ticket_id: str, home: str) -> TicketRef:
+    project = parse_id(project_id) if project_id is not None else home
+    ticket = parse_id(ticket_id)
+    if project is None or ticket is None:
+        raise OmnigentError("Ticket not found", code=ErrorCode.NOT_FOUND)
+    return TicketRef(project, ticket)
+
+
+def _note(
+    factory: FactoryRuntime, caller: FactoryCaller, task: Ticket, change: dict[str, Any]
+) -> None:
+    """One timeline line on the task for a milestone change made on its child."""
+    event = factory.tickets.append_event(
+        caller.project.id,
+        task.id,
+        kind="updated",
+        payload={"changes": {"milestone": change}},
+        actor=caller.actor,
+    )
+    if event is not None:
+        factory.ticket_events_written(event, [event])
+
+
+def add_milestone(
+    factory: FactoryRuntime,
+    caller: FactoryCaller,
+    task_id: str,
+    *,
+    title: str,
+    position: int | None = None,
+    target_date: str | None = None,
+) -> dict[str, Any]:
+    """File a milestone on the task's project and place it among the task's milestones.
+
+    It's related to the task too, so a person's chat with the agent reads it as theirs;
+    the agent's team decides who does it.
+    """
+    _person(caller)
+    task = _task(factory, caller, task_id)
+    date = _valid_date(target_date)
+    family = factory.tickets.get_family(caller.project.id, task.id)
+    if family is not None and len(family.children) >= CHILDREN_MAX:
+        # Checked before filing, so a full task doesn't leave a ticket behind.
+        raise OmnigentError(
+            f"A task can have at most {CHILDREN_MAX} milestones", code=ErrorCode.INVALID_INPUT
+        )
+    reference = f"T-{task.number}" if task.number else "its task"
+    created = tickets.create_ticket(
+        factory,
+        caller,
+        title=title,
+        description=f"A milestone of {reference}, “{task.title}”, added from the task.",
+        labels=[{"key": TARGET_DATE_LABEL, "value": date}] if date else (),
+        related_ids=[task.id],
+    )
+    tickets.place_child(factory, caller, task.id, created["id"], position=position)
+    return task_milestones(factory, caller, task.id)
+
+
+def edit_milestone(
+    factory: FactoryRuntime,
+    caller: FactoryCaller,
+    task_id: str,
+    child_ticket_id: str,
+    *,
+    child_project_id: str | None = None,
+    title: str | None = None,
+    target_date: str | None = None,
+) -> dict[str, Any]:
+    """Rename a milestone or set or clear (``""``) its target date.
+
+    A milestone already being worked on, without an open question, also gets a comment
+    saying what changed, which reaches its assignee.
+    """
+    _person(caller)
+    task = _task(factory, caller, task_id)
+    child = _ref(child_project_id, child_ticket_id, caller.project.id)
+    milestone, _project, acting = _milestone(factory, caller, task, child)
+    assert milestone.ticket is not None
+    date = _valid_date(target_date)
+    title = title.strip() if title is not None else None
+    renamed = title if title and title != milestone.ticket.title else None
+    dated = date if date is not None and date != (target_date_of(milestone) or "") else None
+    if renamed is None and dated is None:
+        return task_milestones(factory, caller, task.id)
+    said = []
+    if renamed is not None:
+        said.append(f"renamed this milestone to “{renamed}”")
+    if dated is not None:
+        said.append(f"set its target date to {dated}" if dated else "cleared its target date")
+    # A person's comment on a milestone with an open question would count as their
+    # answer, so a waiting one hears of the change from the task's timeline instead.
+    working = milestone.status in ("in_progress", "stuck")
+    tickets.update_ticket(
+        factory,
+        acting,
+        child.ticket_id,
+        title=renamed,
+        add_labels=[{"key": TARGET_DATE_LABEL, "value": dated}] if dated else (),
+        remove_labels=[TARGET_DATE_LABEL] if dated == "" else (),
+        comment=(f"{_who(caller)} {' and '.join(said)} from the task." if working else None),
+    )
+    change: dict[str, Any] = {"action": "renamed" if renamed else "dated", **child.view()}
+    if renamed is not None:
+        change["title"] = renamed
+    if dated is not None:
+        change["target_date"] = dated or None
+    _note(factory, caller, task, change)
+    return task_milestones(factory, caller, task.id)
+
+
+def target_date_of(milestone: Milestone) -> str | None:
+    return target_date(milestone.ticket) if milestone.ticket is not None else None
+
+
+def drop_milestone(
+    factory: FactoryRuntime,
+    caller: FactoryCaller,
+    task_id: str,
+    child_ticket_id: str,
+    *,
+    child_project_id: str | None = None,
+    reason: str,
+) -> dict[str, Any]:
+    """Drop a milestone with *reason*, never deleting it: move it to its board's cancelled
+    stage, and mark who dropped it so the agent doesn't add it back unasked."""
+    _person(caller)
+    reason = reason.strip()
+    if not reason:
+        raise OmnigentError("Say why the milestone is dropped", code=ErrorCode.INVALID_INPUT)
+    task = _task(factory, caller, task_id)
+    child = _ref(child_project_id, child_ticket_id, caller.project.id)
+    milestone, project, acting = _milestone(factory, caller, task, child)
+    if milestone.status in ("done", "dropped"):
+        raise OmnigentError("That milestone is already finished", code=ErrorCode.INVALID_INPUT)
+    dropped = dropped_stage(project_stages(factory_settings(project.config)))
+    # A board without a cancelled stage keeps the ticket where it is, unassigned so no
+    # worker carries on; its label is what marks it dropped.
+    tickets.update_ticket(
+        factory,
+        acting,
+        child.ticket_id,
+        stage_id=dropped.id if dropped is not None else None,
+        add_labels=[{"key": DROPPED_BY_LABEL, "value": _who(caller)}],
+        remove_labels=[ASSIGNEE_LABEL] if dropped is None else (),
+        comment=f"{_who(caller)} dropped this milestone from the task: {reason}",
+    )
+    _note(factory, caller, task, {"action": "dropped", **child.view(), "reason": reason})
+    return task_milestones(factory, caller, task.id)
+
+
+def move_milestone(
+    factory: FactoryRuntime,
+    caller: FactoryCaller,
+    task_id: str,
+    child_ticket_id: str,
+    *,
+    child_project_id: str | None = None,
+    position: int,
+) -> dict[str, Any]:
+    """Move a milestone to *position* in the task's order. The order is the task's own,
+    so this needs no access to the milestone's board."""
+    _person(caller)
+    task = _task(factory, caller, task_id)
+    child = _ref(child_project_id, child_ticket_id, caller.project.id)
+    family = factory.tickets.get_family(caller.project.id, task.id)
+    if family is None or child not in family.children:
+        raise OmnigentError(
+            "That ticket isn't one of this task's milestones", code=ErrorCode.INVALID_INPUT
+        )
+    try:
+        written = factory.tickets.place_child(
+            TicketRef(caller.project.id, task.id), child, position=position, actor=caller.actor
+        )
+    except TicketStoreError as exc:
+        raise OmnigentError(str(exc), code=ErrorCode.INVALID_INPUT) from exc
+    if written is not None:
+        tickets._announce_family_write(factory, written)
+    return task_milestones(factory, caller, task.id)
+
+
+def milestone_progress(
+    factory: FactoryRuntime,
+    project: Project,
+    tasks: Iterable[Ticket],
+    families: Mapping[str, TicketFamily],
+    asks: Mapping[str, Ask | None],
+) -> tuple[dict[str, TaskProgress | None], dict[str, list[Milestone]]]:
+    """Each task's progress, for a list of a project's tasks read together."""
+    with_children = {
+        ticket_id: family for ticket_id, family in families.items() if family.children
+    }
+    milestones = read_milestones(factory, project, with_children) if with_children else {}
+    stages = project_stages(factory_settings(project.config))
+    return (
+        {
+            ticket.id: progress(
+                stages.get(ticket.stage_id), asks.get(ticket.id), milestones.get(ticket.id, [])
+            )
+            for ticket in tasks
+        },
+        milestones,
+    )

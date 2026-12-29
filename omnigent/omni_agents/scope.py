@@ -8,13 +8,17 @@ they work for:
   to its root session's owner, and the server scopes it to that person. Its board
   reads see only their tasks and those tasks' milestones; it can't message another
   person's thread.
-- **Coordinators and workers** (role sessions and the helpers they start) aren't
-  scoped, since they don't talk to people. A worker may message a person's thread
-  only when it's linked to work that person asked for, so its report reaches only
-  the requester.
+- **Coordinators and workers** (role sessions and the helpers they start) read the
+  whole board, since they don't talk to people. A worker may message a person's
+  thread only when it's linked to work that person asked for, so its report reaches
+  only the requester.
+- A **ticket worker** (the session a role starts for one ticket on an agent's board,
+  and its helpers) also *writes* only to its own ticket and the tickets of the person
+  that ticket is for, and the tickets it files are requested by that person
+  (:func:`worker_scope`, :func:`worker_refusal`, :func:`worker_create_fields`).
 
 Milestones are the tickets that relate to a task (a task's child tickets record it in
-their related tickets until tickets have parents). A ticket is in a person's scope when
+their related tickets until scope follows parent links too). A ticket is in a person's scope when
 it is:
 
 - a task that person requested; or
@@ -32,13 +36,17 @@ a front lead whose owner can't be read sees nothing.
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from omnigent.errors import OmnigentError
 from omnigent.omni_agents import agent_block
+from omnigent.server.auth import LEVEL_EDIT, LEVEL_READ
 from omnigent.stores.conversation_store import PROJECT_IDENTITY_LABEL_KEY
+
+_logger = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
     from omnigent.entities import Conversation
@@ -283,6 +291,10 @@ def refusal(
         file_id = arguments.get(key)
         if isinstance(file_id, str) and file_id and not file_in_scope(factory, scope, file_id):
             return OUT_OF_SCOPE_FILE
+    if tool in CHILD_WRITES:
+        refused = _child_refusal(factory, scope, tool, arguments)
+        if refused is not None:
+            return refused
     session_id = arguments.get("session_id")
     if (
         tool in {"ticket_link_session", "ticket_unlink_session"}
@@ -292,6 +304,67 @@ def refusal(
     ):
         return LINK_OTHER_SESSION
     return None
+
+
+#: Tools that change a ticket's children; the child is checked as well as the parent.
+CHILD_WRITES = frozenset({"ticket_child_place", "ticket_child_remove"})
+#: Tools whose result carries a ticket's ``parent`` and ``children`` links.
+FAMILY_RESULTS = frozenset({"ticket_get", "ticket_children", *CHILD_WRITES})
+
+
+def _person_level(factory: FactoryRuntime, scope: PersonScope, project_id: str) -> int:
+    project = factory.project(project_id, refresh_gate=False)
+    if project is None or scope.person is None:
+        return 0
+    return factory.project_level(project, scope.person) or 0
+
+
+def _child_refusal(
+    factory: FactoryRuntime, scope: PersonScope, tool: str, arguments: Mapping[str, Any]
+) -> str | None:
+    """A child on the agent's project must be in scope; one on another project needs
+    the person's own Editor access there to be added."""
+    from omnigent.factory.ticket_store import parse_id
+
+    child_id = parse_id(arguments.get("child_ticket_id"))
+    if child_id is None:
+        return OUT_OF_SCOPE
+    given = arguments.get("child_project_id")
+    project_id = scope.project_id if given is None else parse_id(given)
+    if project_id is None:
+        return OUT_OF_SCOPE
+    if project_id == parse_id(scope.project_id):
+        return None if ticket_id_in_scope(factory, scope, child_id) else OUT_OF_SCOPE
+    if tool == "ticket_child_place" and _person_level(factory, scope, project_id) < LEVEL_EDIT:
+        return OUT_OF_SCOPE
+    return None
+
+
+def _scoped_family(factory: FactoryRuntime, scope: PersonScope, payload: dict[str, Any]) -> Any:
+    """*payload* with each link's ticket hidden unless the person may read it: in scope on
+    the agent's project, or on a project the person can read themselves."""
+    from omnigent.factory.ticket_store import parse_id
+
+    readable: dict[str, bool] = {}
+
+    def shown(link: Any) -> Any:
+        if not isinstance(link, dict) or link.get("ticket") is None:
+            return link
+        project_id = link.get("project_id")
+        if project_id == parse_id(scope.project_id):
+            visible = ticket_id_in_scope(factory, scope, str(link.get("ticket_id")))
+        else:
+            if project_id not in readable:
+                readable[project_id] = _person_level(factory, scope, str(project_id)) >= LEVEL_READ
+            visible = readable[project_id]
+        return link if visible else {**link, "ticket": None}
+
+    children = payload.get("children")
+    return {
+        **payload,
+        "parent": shown(payload.get("parent")),
+        "children": [shown(link) for link in children] if isinstance(children, list) else children,
+    }
 
 
 #: Tools whose result lists tickets under ``data``; a front lead sees only its own.
@@ -304,6 +377,8 @@ def filter_result(factory: FactoryRuntime, scope: PersonScope, tool: str, payloa
     The cursor is kept, so paging still walks the whole board; a page can come back
     with few or no tickets, as filtered pages already can.
     """
+    if tool in FAMILY_RESULTS and isinstance(payload, dict):
+        return _scoped_family(factory, scope, payload)
     if tool not in FILTERED_LISTINGS or not isinstance(payload, dict):
         return payload
     data = payload.get("data")
@@ -315,9 +390,12 @@ def filter_result(factory: FactoryRuntime, scope: PersonScope, tool: str, payloa
 
 
 def task_requester(
-    factory: FactoryRuntime, project_id: str, conversation: Conversation
+    factory: FactoryRuntime, project_id: str, conversation: Conversation, *, strict: bool = False
 ) -> str | None:
-    """The one person whose tasks the session (or its root) is linked to, else ``None``."""
+    """The one person whose tasks the session (or its root) is linked to, else ``None``.
+
+    With *strict*, also ``None`` when any linked ticket belongs to no person's task.
+    """
     root = _root(factory, conversation)
     candidates = sorted({conversation.id} | ({root.id} if root is not None else set()))
     people: set[str] = set()
@@ -334,11 +412,14 @@ def task_requester(
                 if is_task(ticket)
                 else [related[i] for i in _related_ids(ticket) if i in related]
             )
-            people.update(
+            requesters = {
                 person
                 for task in tasks
                 if is_task(task) and isinstance(person := _field(task, "requested_by"), str)
-            )
+            }
+            if strict and not requesters:
+                return None
+            people |= requesters
         if len(linked) < LINKED_READ_PAGE:
             break
         after = linked[-1]
@@ -403,3 +484,189 @@ def message_refusal(
             break
         after = linked[-1]
     return WORKER_NOT_REQUESTER
+
+
+#: What a ticket worker's refused write says.
+WORKER_OTHER_TICKET = (
+    "A worker can only change its own ticket and the tickets of the person whose work it is"
+)
+
+#: Factory tools that change a ticket or a ticket's files; a ticket worker's calls to
+#: them are checked against its person. Reads stay unscoped.
+WORKER_WRITE_TOOLS = frozenset(
+    {
+        "ticket_create",
+        "ticket_update",
+        "ticket_comment",
+        "ticket_link_session",
+        "ticket_unlink_session",
+        "artifact_save",
+        "link_save",
+        "link_update",
+        "file_comments",
+    }
+)
+
+#: Factory tools a ticket worker can't call at all: reshaping the board moves other
+#: people's tickets, which isn't one ticket's work.
+WORKER_REFUSED_TOOLS = frozenset({"stages_set"})
+
+
+@dataclass(frozen=True)
+class WorkerScope:
+    """What a ticket worker on an agent's board may write to.
+
+    :param ticket_id: The ticket the worker was started for.
+    :param person: Whose work the ticket is; ``person.person`` is ``None`` when the
+        ticket is no one's task and relates to none, which leaves only the own ticket.
+    :param task_id: That person's task: the worker's ticket, or the task it relates to.
+    :param session_ids: The worker's session and its root, which own its unattached files.
+    """
+
+    ticket_id: str
+    person: PersonScope
+    task_id: str | None
+    session_ids: frozenset[str]
+
+
+def _same_id(left: str, right: str) -> bool:
+    from omnigent.factory.identity_store import parse_id
+
+    return (parse_id(left) or left) == (parse_id(right) or right)
+
+
+def worker_scope(factory: FactoryRuntime, conversation: Conversation) -> WorkerScope | None:
+    """The write scope of *conversation* when it's a ticket worker on an agent's board.
+
+    ``None`` for every other session, including the agent's Lead and role sessions not
+    started for one ticket, and on a server without permissions.
+    """
+    from omnigent.factory.ticket_workers import TICKET_WORKER_LABEL_KEY
+
+    if not factory.authenticated:
+        return None
+    project_id = agent_project_id(factory, conversation)
+    if project_id is None or not is_team_session(factory, conversation):
+        return None
+    root = _root(factory, conversation)
+    ticket_id = _labels(conversation).get(TICKET_WORKER_LABEL_KEY) or (
+        _labels(root).get(TICKET_WORKER_LABEL_KEY) if root is not None else None
+    )
+    if not isinstance(ticket_id, str) or not ticket_id:
+        return None
+    sessions = frozenset({conversation.id, *([root.id] if root is not None else [])})
+    ticket = factory.tickets.get_ticket(project_id, ticket_id)
+    task: Any = None
+    if ticket is not None and is_task(ticket):
+        task = ticket
+    elif ticket is not None:
+        related = _read_related(factory, project_id, [ticket])
+        task = next(
+            (
+                found
+                for related_id in _related_ids(ticket)
+                if (found := related.get(related_id)) is not None and is_task(found)
+            ),
+            None,
+        )
+    person = _field(task, "requested_by") if task is not None else None
+    return WorkerScope(
+        ticket_id=ticket_id,
+        person=PersonScope(project_id, person if isinstance(person, str) and person else None),
+        task_id=_field(task, "id") if task is not None else None,
+        session_ids=sessions,
+    )
+
+
+def _worker_may_write_ticket(factory: FactoryRuntime, scope: WorkerScope, ticket_id: str) -> bool:
+    return _same_id(ticket_id, scope.ticket_id) or ticket_id_in_scope(
+        factory, scope.person, ticket_id
+    )
+
+
+def _worker_may_write_file(factory: FactoryRuntime, scope: WorkerScope, file_id: str) -> bool:
+    from omnigent.factory import files
+
+    project_id = scope.person.project_id
+    try:
+        stored = files._scoped_file(factory, project_id, file_id)
+    except OmnigentError:
+        return False
+    view = files.file_view(project_id, stored)
+    ticket_id = view.get("ticket_id")
+    if isinstance(ticket_id, str) and ticket_id:
+        return _worker_may_write_ticket(factory, scope, ticket_id)
+    return view.get("session_id") in scope.session_ids
+
+
+def worker_refusal(
+    factory: FactoryRuntime,
+    scope: WorkerScope,
+    conversation: Conversation,
+    tool: str,
+    arguments: Mapping[str, Any],
+) -> str | None:
+    """Why the ticket worker in *scope* can't make this write, or ``None``.
+
+    Every ticket a write names (subject, source or related) must be the worker's own
+    ticket or one in its person's scope, and every file it changes must be on such a
+    ticket or saved by the worker. A refusal is logged as a warning, since it means
+    the worker was steered at someone else's work.
+    """
+    if tool in WORKER_REFUSED_TOOLS:
+        refused: str | None = "the board"
+    elif tool not in WORKER_WRITE_TOOLS or (
+        tool == "file_comments" and arguments.get("action") == "list"
+    ):
+        return None
+    else:
+        refused = next(
+            (
+                ticket_id
+                for ticket_id in _named_ticket_ids(arguments)
+                if not _worker_may_write_ticket(factory, scope, ticket_id)
+            ),
+            None,
+        )
+    if refused is None:
+        for key in ("file_id", "replace_id"):
+            file_id = arguments.get(key)
+            if (
+                isinstance(file_id, str)
+                and file_id
+                and not _worker_may_write_file(factory, scope, file_id)
+            ):
+                refused = f"file {file_id}"
+                break
+    if refused is None:
+        return None
+    _logger.warning(
+        "Refused %s from ticket worker %s (ticket %s, for %s) on %s outside its person's work",
+        tool,
+        conversation.id,
+        scope.ticket_id,
+        scope.person.person or "no one",
+        refused,
+    )
+    return WORKER_OTHER_TICKET
+
+
+def worker_create_fields(scope: WorkerScope, arguments: Mapping[str, Any]) -> dict[str, Any]:
+    """Fields that make a ticket a worker files requested by its person.
+
+    The new ticket follows up the person's task, so it takes the task's owner as
+    requester and relates to the task, where that person's chat can see it. A source
+    ticket the worker named stays related. Nothing changes when the worker's ticket is
+    no one's task, or the task has no requester to carry over.
+    """
+    if scope.task_id is None or scope.person.person is None:
+        return {}
+    related = [value for value in arguments.get("related_ids") or [] if isinstance(value, str)]
+    source = arguments.get("source_ticket_id")
+    if isinstance(source, str) and source and not _same_id(source, scope.task_id):
+        related.append(source)
+    return {
+        "source_ticket_id": scope.task_id,
+        "follow_up_for": "source_owner",
+        "related_ids": list(dict.fromkeys(related)),
+    }

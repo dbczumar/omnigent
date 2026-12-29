@@ -1,23 +1,28 @@
 """Which ticket events on an Omni Agent's board wake a session at once.
 
-On an agent's board, events wake sessions; the board scanner is only a backstop:
+On an agent's board, events wake sessions; the board scanner is only a backstop.
+The agent's coordinator (the router) is long-lived but light, so only what needs it now
+wakes it at once, and everything else it hears comes in the router's digest, at most
+once every ten minutes:
 
-- a new ticket, even one an agent filed, wakes the agent's coordinator (the router);
-- a ticket moved into an end stage wakes the coordinator, so it hears the worker finished;
-- another session's comment on a ticket wakes the ticket's worker (see
-  ``FactoryNotifications._plan``).
+- **urgent**, delivered at once: a new ticket, even one an agent filed; a question for
+  the coordinator (an ask, or a comment that ``@``-mentions it); a ``needs-human`` raise;
+  and anything on an Urgent ticket (see :func:`is_urgent_ticket`);
+- **routine**, batched into the digest: a ticket moved into an end stage, so the
+  coordinator hears the worker finished, and the other events the digest carries.
 
-Elsewhere an agent's event waits for the router's background digest. Each coordinator wake
-is ``urgent`` or ``routine`` so routine ones can later be batched while urgent ones still
-go out at once; workers are always woken at once.
+Another session's comment on a ticket wakes the ticket's worker at once (see
+``FactoryNotifications._plan``); workers are always woken at once.
 """
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from typing import TYPE_CHECKING, Any, Literal
 
+from omnigent.factory.signoffs import label_values
 from omnigent.factory.stages import project_stages
+from omnigent.factory.stall import NEEDS_HUMAN_LABEL
 from omnigent.omni_agents import agent_block
 
 if TYPE_CHECKING:
@@ -26,30 +31,63 @@ if TYPE_CHECKING:
 
 WakeUrgency = Literal["urgent", "routine"]
 
+#: The label that marks a ticket's priority; ``priority: urgent`` makes it Urgent.
+PRIORITY_LABEL = "priority"
+URGENT_PRIORITY = "urgent"
+
 
 def is_agent_board(project: Project) -> bool:
     """Whether *project* is an Omni Agent's board."""
     return agent_block(project.config) is not None
 
 
+def is_urgent_ticket(labels: Iterable[Mapping[str, Any]]) -> bool:
+    """Whether a ticket with *labels* is Urgent: ``priority: urgent``, or a bare ``urgent``."""
+    values = {key.lower(): value for key, value in label_values(labels).items()}
+    return (
+        values.get(PRIORITY_LABEL, "").strip().lower() == URGENT_PRIORITY
+        or values.get(URGENT_PRIORITY) == ""
+    )
+
+
 def coordinator_wake(
-    project: Project, event: TicketEvent | PendingNotification, settings: Mapping[str, Any]
+    project: Project,
+    event: TicketEvent | PendingNotification,
+    settings: Mapping[str, Any],
+    *,
+    ticket_labels: Iterable[Mapping[str, Any]] | None = None,
+    mentions_coordinator: bool = False,
 ) -> WakeUrgency | None:
     """How urgently an agent's *event* on an agent's board wakes the coordinator, or
     ``None`` when it waits for the digest as it does on other boards.
 
-    *settings* are the project's Factory settings, for its stages.
+    *settings* are the project's Factory settings, for its stages. *ticket_labels* are
+    the ticket's current labels and *mentions_coordinator* whether a comment
+    ``@``-mentions the coordinator; without them only the event itself is read.
     """
     if not is_agent_board(project):
         return None
     if event.kind == "created":
         return "urgent"
+    if ticket_labels is not None and is_urgent_ticket(ticket_labels):
+        return "urgent"
+    # A pending notification carries no payload; only a read event can show its content.
+    payload = getattr(event, "payload", None) or {}
+    if event.kind == "comment":
+        return "urgent" if payload.get("ask") or mentions_coordinator else None
     if event.kind != "updated":
         return None
-    # A pending notification carries no payload; only a read event can show its move.
-    payload = getattr(event, "payload", None) or {}
     changes = payload.get("changes")
-    stage_id = changes.get("stage_id") if isinstance(changes, dict) else None
+    if not isinstance(changes, dict):
+        return None
+    labels = changes.get("labels")
+    if (
+        isinstance(labels, list)
+        and not getattr(event, "label_routine", False)
+        and NEEDS_HUMAN_LABEL in label_values(labels)
+    ):
+        return "urgent"
+    stage_id = changes.get("stage_id")
     if not isinstance(stage_id, str):
         return None
     stage = project_stages(settings).get(stage_id)
@@ -58,4 +96,4 @@ def coordinator_wake(
 
 def wakes_now(urgency: WakeUrgency | None) -> bool:
     """Whether a coordinator wake of *urgency* is delivered now rather than in the digest."""
-    return urgency is not None
+    return urgency == "urgent"

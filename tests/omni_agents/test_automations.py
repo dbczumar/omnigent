@@ -13,6 +13,7 @@ from typing import Any
 import pytest
 
 from omnigent.entities import MessageData, NewConversationItem, ScheduledTask, ScheduledTaskRun
+from omnigent.factory.identity_store import LEAD_IDENTITY_UUID
 from omnigent.omni_agents.automations import (
     RESOLVING_CLAIM_STALE_S,
     agent_run_brief,
@@ -82,6 +83,25 @@ def test_task_line_with_description_files_a_task() -> None:
     assert outcome.line == "Made a task: Rotate the leaked key"
     assert outcome.task_title == "Rotate the leaked key"
     assert outcome.task_description == "It is still live in staging.\nOwner TBD"
+
+
+@pytest.mark.parametrize(
+    ("reply", "priority", "description"),
+    [
+        ("TASK: Fix prod\nPRIORITY: Urgent\nIt is down", 1, "It is down"),
+        ("TASK: Fix prod\npriority: low.\nIt is slow", 4, "It is slow"),
+        ("TASK: Fix prod\nPRIORITY: soon\nIt is down", 0, "PRIORITY: soon\nIt is down"),
+        ("TASK: Fix prod\nIt is down\nPRIORITY: high", 0, "It is down\nPRIORITY: high"),
+    ],
+)
+def test_a_priority_line_right_after_the_task_sets_its_priority(
+    reply: str, priority: int, description: str
+) -> None:
+    """Only a known level, on the line after TASK, is read as the task's priority."""
+    outcome = parse_outcome(reply)
+    assert outcome.task_title == "Fix prod"
+    assert outcome.task_priority == priority
+    assert outcome.task_description == description
 
 
 def test_last_marker_wins() -> None:
@@ -195,6 +215,9 @@ def test_task_outcome_files_a_ticket_on_the_agent_board(
     assert ticket.requested_by == ALICE
     assert ticket.description == "Still live in staging."
     assert {"key": "source", "value": "via Schedule · Triage incidents"} in ticket.labels
+    # Like any ticket on the agent's board, it goes to the Lead and escalates to the owner.
+    assert {"key": "assignee", "value": f"identity:{LEAD_IDENTITY_UUID}"} in ticket.labels
+    assert {"key": "escalates-to", "value": agent_project.user_id} in ticket.labels
 
 
 def test_recording_an_outcome_twice_files_one_ticket(

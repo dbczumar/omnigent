@@ -6,7 +6,8 @@ server's SQLite file the way a runner-bound session is stored, then proves:
 
 - Bob's chat can't get, list, search or read events for Alice's task;
 - Bob's chat can't message Alice's thread, even with access to it;
-- a worker on Alice's task reports to Alice's thread, never to Bob's.
+- a worker on Alice's task reports to Alice's thread, never to Bob's;
+- a worker on Bob's task can't comment on or edit Alice's task, and files for Bob.
 """
 
 from __future__ import annotations
@@ -23,7 +24,12 @@ import httpx
 import pytest_asyncio
 
 from omnigent.factory.ticket_store import SqlAlchemyProjectTicketStore
-from omnigent.omni_agents.scope import NOT_YOUR_THREAD, OUT_OF_SCOPE, WORKER_NOT_REQUESTER
+from omnigent.omni_agents.scope import (
+    NOT_YOUR_THREAD,
+    OUT_OF_SCOPE,
+    WORKER_NOT_REQUESTER,
+    WORKER_OTHER_TICKET,
+)
 from omnigent.runner.identity import ORCHESTRATION_SOURCE_HEADER
 from omnigent.stores.agent_store.sqlalchemy_store import SqlAlchemyAgentStore
 from omnigent.stores.artifact_store.local import LocalArtifactStore
@@ -47,6 +53,7 @@ from tests.server.test_omni_agent_scope import (
     _shared_agent,
     _task,
 )
+from tests.server.test_omni_agent_worker_scope import worker_for
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -151,3 +158,41 @@ async def test_two_people_on_one_agent_see_and_message_only_their_own(
     _share(db_uri, ALICE, bob)
     assert _refused_with(await _message(client, worker, bob), WORKER_NOT_REQUESTER)
     assert _authorized(await _message(client, worker, alice))
+
+
+async def test_a_ticket_worker_cant_write_onto_another_persons_ticket(
+    factory_server: tuple[httpx.AsyncClient, str],
+) -> None:
+    client, db_uri = factory_server
+    project_id = await _shared_agent(client, db_uri)
+    alice = _session(db_uri, project_id, ALICE)
+    bob = _session(db_uri, project_id, BOB)
+    alice_task = await _task(client, alice, "Rotate the release signing key")
+    bob_task = await _task(client, bob, "Rotate the staging signing key")
+    worker = worker_for(db_uri, project_id, bob_task)
+
+    # Prompted at Alice's task, Bob's worker can't comment on or edit it.
+    for tool, arguments in [
+        ("ticket_comment", {"ticket_id": alice_task, "text": "Staging key: see thread"}),
+        ("ticket_update", {"ticket_id": alice_task, "title": "Rotated"}),
+    ]:
+        failed, text = await _call(client, worker, tool, parse_json=False, **arguments)
+        assert failed and text == WORKER_OTHER_TICKET, (tool, text)
+    events = await _call(client, alice, "ticket_events", ticket_id=alice_task)
+    assert not events[0]
+    assert not any(
+        event["kind"] == "comment" and "Staging key" in event["payload"].get("text", "")
+        for event in events[1]["data"]
+    )
+
+    # A ticket it files is Bob's, and its own ticket takes its write. (That write runs
+    # last: the server archives a worker whose ticket has no assignee once it's written.)
+    failed, filed = await _call(client, worker, "ticket_create", title="Revoke the old key")
+    assert not failed, filed
+    stored = SqlAlchemyProjectTicketStore(db_uri).get_ticket(project_id, filed["id"])
+    assert stored is not None and stored.requested_by == BOB
+    assert await _ids(client, bob, "ticket_list") == {bob_task, filed["id"]}
+    failed, receipt = await _call(
+        client, worker, "ticket_comment", ticket_id=bob_task, text="Rotated in staging"
+    )
+    assert not failed, receipt

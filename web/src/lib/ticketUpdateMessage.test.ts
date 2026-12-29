@@ -341,6 +341,21 @@ describe("routed ticket comments", () => {
       "Another reviewer",
       "Fixed in abc.",
     ],
+    [
+      "a comment on an Urgent ticket",
+      `reader@example.com commented on ticket \`${ticketId}\`. You're the ticket's assignee.\n\nPriority: Urgent\n\n${fence("reader@example.com", "Hi")}\n\n${reply}`,
+      "reader@example.com",
+      "Hi",
+    ],
+    [
+      "a relay on a High ticket",
+      relay("the Reviewer", reviewerThen).replace(
+        "in review.\n\n",
+        "in review.\n\nPriority: High\n\n",
+      ),
+      "The Reviewer",
+      "Fixed in abc.",
+    ],
     // A deployment's own session ids, not only the default 32-hex ones.
     [
       "a relay from a session id that isn't hex",
@@ -472,6 +487,17 @@ describe("review handoffs", () => {
       events: [{ ticketId, kind: "review", payload: { stage } }],
       ticketIds: [ticketId],
       review: { stage, title: "Show the release window" },
+    });
+  });
+
+  it("reads a handoff on a Low ticket", () => {
+    const text = handoff("Review", "Hi").replace(
+      "to review.\n\n",
+      "to review.\n\nPriority: Low\n\n",
+    );
+    expect(parseTicketUpdateMessage(text)?.review).toEqual({
+      stage: "Review",
+      title: "Show the release window",
     });
   });
 

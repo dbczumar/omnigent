@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 import type { TicketEvent } from "@/lib/factoryApi";
-import { askingComments, groupTicketEvents, ticketEventFoldKeys } from "./factoryTicketEvents";
+import {
+  askingComments,
+  eventSummary,
+  groupTicketEvents,
+  ticketEventFoldKeys,
+} from "./factoryTicketEvents";
 
 const PERSON = "owner@example.com";
 
@@ -161,6 +166,29 @@ describe("askingComments", () => {
         ["event-1", events[1]],
         ["event-4", events[4]],
       ]),
+    );
+  });
+});
+
+describe("eventSummary", () => {
+  const child = (action: string) =>
+    event(1, "updated", {
+      changes: { children: { action, project_id: "p", ticket_id: "t", position: 0 } },
+    });
+
+  it("says how a parent's children changed", () => {
+    expect(eventSummary(child("added"))).toBe("added a child ticket");
+    expect(eventSummary(child("moved"))).toBe("moved a child ticket");
+    expect(eventSummary(child("removed"))).toBe("removed a child ticket");
+  });
+
+  it("says when a child gains or loses its parent", () => {
+    const parent = { project_id: "p", ticket_id: "t" };
+    expect(eventSummary(event(1, "updated", { changes: { parent } }))).toBe(
+      "made it a child of another ticket",
+    );
+    expect(eventSummary(event(2, "updated", { changes: { parent: null } }))).toBe(
+      "removed it from its parent",
     );
   });
 });

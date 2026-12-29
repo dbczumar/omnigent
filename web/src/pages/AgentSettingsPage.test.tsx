@@ -4,15 +4,18 @@ import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type * as FactoryApi from "@/lib/factoryApi";
 import type * as OmniAgentsApi from "@/lib/omniAgentsApi";
-import type { OmniAgent } from "@/lib/omniAgentsApi";
+import type { OmniAgent, OmniAgentSpend } from "@/lib/omniAgentsApi";
 
 const api = vi.hoisted(() => ({
   getOmniAgent: vi.fn(),
   updateOmniAgent: vi.fn(),
   resetOmni: vi.fn(),
   getOmniAgentThread: vi.fn(),
+  getOmniAgentSpend: vi.fn(),
   readFactorySettings: vi.fn(),
   updateMandate: vi.fn(),
+  getOmniAgentDeletion: vi.fn(),
+  deleteOmniAgent: vi.fn(),
 }));
 
 vi.mock("@/lib/omniAgentsApi", async (importOriginal) => ({
@@ -21,6 +24,9 @@ vi.mock("@/lib/omniAgentsApi", async (importOriginal) => ({
   updateOmniAgent: api.updateOmniAgent,
   resetOmni: api.resetOmni,
   getOmniAgentThread: api.getOmniAgentThread,
+  getOmniAgentSpend: api.getOmniAgentSpend,
+  getOmniAgentDeletion: api.getOmniAgentDeletion,
+  deleteOmniAgent: api.deleteOmniAgent,
 }));
 vi.mock("@/lib/factoryApi", async (importOriginal) => ({
   ...(await importOriginal<typeof FactoryApi>()),
@@ -63,6 +69,23 @@ function agent(overrides: Partial<OmniAgent> = {}): OmniAgent {
   };
 }
 
+function spend(overrides: Partial<OmniAgentSpend> = {}): OmniAgentSpend {
+  return {
+    object: "omni_agent.spend",
+    agent_id: "a1",
+    unit: "micro_usd",
+    month: "2026-12",
+    tracked: true,
+    spent_micros: 312_400_000,
+    approximation_reasons: [],
+    limit_micros: null,
+    remaining_micros: null,
+    over_limit: false,
+    tasks: { status: "ready", days: 90, as_of: 0, by_task: {} },
+    ...overrides,
+  };
+}
+
 function renderPage(id = "a1") {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const invalidate = vi.spyOn(queryClient, "invalidateQueries");
@@ -72,6 +95,7 @@ function renderPage(id = "a1") {
         <Routes>
           <Route path="/agents/:agentId" element={<AgentSettingsPage />} />
           <Route path="/c/:id" element={<div data-testid="chat-page" />} />
+          <Route path="/" element={<div data-testid="home-page" />} />
         </Routes>
       </MemoryRouter>
     </QueryClientProvider>,
@@ -83,6 +107,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   // Where Factory is off, the board's settings route answers 404.
   api.readFactorySettings.mockRejectedValue(Object.assign(new Error("Not found"), { status: 404 }));
+  api.getOmniAgentSpend.mockResolvedValue(spend());
 });
 
 describe("AgentSettingsPage", () => {
@@ -156,6 +181,25 @@ describe("AgentSettingsPage", () => {
     expect(screen.queryByRole("button", { name: "Edit instructions" })).not.toBeInTheDocument();
     expect(screen.queryByTestId("agent-settings-access")).not.toBeInTheDocument();
     expect(screen.queryByTestId("agent-settings-internals")).not.toBeInTheDocument();
+  });
+
+  it("deletes the agent after confirming what goes with it, then leaves the page", async () => {
+    api.getOmniAgent.mockResolvedValue(agent());
+    api.getOmniAgentDeletion.mockResolvedValue({
+      object: "omni_agent.deletion",
+      sessions: 2,
+      automations: 0,
+      agents: [],
+    });
+    api.deleteOmniAgent.mockResolvedValue(agent());
+    renderPage();
+
+    fireEvent.click(await screen.findByTestId("agent-settings-delete"));
+    const summary = await screen.findByTestId("delete-agent-summary");
+    await waitFor(() => expect(summary.textContent).toContain("2 sessions, 0 automations"));
+    fireEvent.click(screen.getByTestId("delete-agent-confirm"));
+    await waitFor(() => expect(api.deleteOmniAgent).toHaveBeenCalledWith("a1"));
+    expect(await screen.findByTestId("home-page")).toBeInTheDocument();
   });
 
   it("gives Omni no sharing and Reset instead of Delete", async () => {
@@ -232,5 +276,86 @@ describe("AgentSettingsPage", () => {
     );
     renderPage();
     expect(await screen.findByText("This agent isn't available to you.")).toBeInTheDocument();
+  });
+
+  it("shows this month's spend with no limit by default", async () => {
+    api.getOmniAgent.mockResolvedValue(agent());
+    renderPage();
+
+    expect(await screen.findByTestId("agent-settings-spend")).toHaveTextContent("$312 this month");
+    expect(screen.getByLabelText("Monthly limit in dollars")).toHaveValue("");
+    expect(screen.queryByTestId("agent-settings-limit-remove")).not.toBeInTheDocument();
+  });
+
+  it("sets a monthly limit in dollars and refreshes the spend", async () => {
+    let stored = agent();
+    api.getOmniAgent.mockImplementation(async () => stored);
+    api.updateOmniAgent.mockImplementation(async (_id: string, patch: Partial<OmniAgent>) => {
+      stored = { ...stored, ...patch };
+      return stored;
+    });
+    api.getOmniAgentSpend.mockImplementation(async () =>
+      spend({ limit_micros: stored.monthly_limit_micros ?? null }),
+    );
+    const { invalidate } = renderPage();
+
+    const field = await screen.findByLabelText("Monthly limit in dollars");
+    fireEvent.change(field, { target: { value: "abc" } });
+    expect(screen.getByText("Enter a dollar amount, like 500.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Save limit" })).toBeDisabled();
+
+    fireEvent.change(field, { target: { value: "$1,500.50" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save limit" }));
+
+    await waitFor(() =>
+      expect(api.updateOmniAgent).toHaveBeenCalledWith("a1", {
+        monthly_limit_micros: 1_500_500_000,
+      }),
+    );
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: ["omni-agents", "a1", "spend"] });
+    await waitFor(() =>
+      expect(screen.getByTestId("agent-settings-spend")).toHaveTextContent(
+        "$312 of $1,501 this month",
+      ),
+    );
+  });
+
+  it("removes the limit", async () => {
+    let stored = agent({ monthly_limit_micros: 500_000_000 });
+    api.getOmniAgent.mockImplementation(async () => stored);
+    api.updateOmniAgent.mockImplementation(async (_id: string, patch: Partial<OmniAgent>) => {
+      stored = { ...stored, ...patch };
+      return stored;
+    });
+    renderPage();
+
+    expect(await screen.findByLabelText("Monthly limit in dollars")).toHaveValue("500");
+    fireEvent.click(screen.getByTestId("agent-settings-limit-remove"));
+
+    await waitFor(() =>
+      expect(api.updateOmniAgent).toHaveBeenCalledWith("a1", { monthly_limit_micros: null }),
+    );
+    await waitFor(() => expect(screen.getByLabelText("Monthly limit in dollars")).toHaveValue(""));
+    expect(screen.queryByTestId("agent-settings-limit-remove")).not.toBeInTheDocument();
+  });
+
+  it("shows an Editor the limit but not the spend, and no way to change it", async () => {
+    api.getOmniAgent.mockResolvedValue(
+      agent({ access: "editor", monthly_limit_micros: 500_000_000 }),
+    );
+    renderPage();
+
+    expect(await screen.findByTestId("agent-settings-limit")).toHaveTextContent("$500");
+    expect(screen.queryByLabelText("Monthly limit in dollars")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("agent-settings-spend")).not.toBeInTheDocument();
+    expect(api.getOmniAgentSpend).not.toHaveBeenCalled();
+  });
+
+  it("says spend isn't tracked before the board is on", async () => {
+    api.getOmniAgent.mockResolvedValue(agent());
+    api.getOmniAgentSpend.mockResolvedValue(spend({ tracked: false, spent_micros: 0 }));
+    renderPage();
+
+    expect(await screen.findByTestId("agent-settings-spend")).toHaveTextContent("Not tracked");
   });
 });

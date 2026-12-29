@@ -7,10 +7,12 @@ import {
   LinkIcon,
   MoreHorizontalIcon,
   PlusIcon,
+  RotateCcwIcon,
   SlidersHorizontalIcon,
   Trash2Icon,
   UserPlusIcon,
 } from "lucide-react";
+import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -29,19 +31,27 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { RadioGroupSegment, RadioGroupSegmented } from "@/components/ui/radio-group";
 import { Textarea } from "@/components/ui/textarea";
-import { useNavigate } from "@/lib/routing";
+import { useNavigate, useParams } from "@/lib/routing";
+import { useOmniAgentThreadId } from "@/hooks/useIsOmniAgentThread";
 import { cn } from "@/lib/utils";
 import {
+  DELETED_OMNI_AGENTS_QUERY_KEY,
   OMNI_AGENTS_QUERY_KEY,
+  canEditOmniAgent,
   createOmniAgent,
   getOmniAgentThread,
+  listDeletedOmniAgents,
   listOmniAgents,
+  omniAgentSettingsPath,
   promoteOmniAgent,
+  restoreOmniAgent,
   type OmniAgent,
 } from "@/lib/omniAgentsApi";
 import starfishIcon from "@/assets/omnigent-starfish-icon.png";
-import { SIDEBAR_HOVER_HIGHLIGHT, SIDEBAR_ROW } from "./sidebarStyles";
+import { DeleteAgentDialog } from "./DeleteAgentDialog";
+import { SIDEBAR_ACTIVE_HIGHLIGHT, SIDEBAR_HOVER_HIGHLIGHT, SIDEBAR_ROW } from "./sidebarStyles";
 
 /** Where a click on an agent goes: its thread, or a new chat in its project. */
 export function agentDestination(agent: OmniAgent, conversationId: string | null): string {
@@ -89,6 +99,7 @@ export function AgentsSection() {
   const navigate = useNavigate();
   const [collapsed, setCollapsed] = useState(false);
   const [creating, setCreating] = useState(false);
+  const [deleting, setDeleting] = useState<OmniAgent | null>(null);
   // Creators the viewer expanded or collapsed by hand; otherwise a creator is open
   // only while one of its agents is still new.
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
@@ -98,6 +109,8 @@ export function AgentsSection() {
     queryFn: ({ signal }) => listOmniAgents(signal),
     staleTime: 30_000,
   });
+  const { conversationId: activeConversationId } = useParams<{ conversationId: string }>();
+  const activeAgentId = useOmniAgentThreadId(activeConversationId ?? null);
 
   const open = async (agent: OmniAgent) => {
     let conversationId: string | null = null;
@@ -113,6 +126,20 @@ export function AgentsSection() {
   const promote = async (agent: OmniAgent) => {
     await promoteOmniAgent(agent.id);
     await queryClient.invalidateQueries({ queryKey: OMNI_AGENTS_QUERY_KEY });
+  };
+
+  const restore = async (agent: OmniAgent) => {
+    try {
+      await restoreOmniAgent(agent.id);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+      return;
+    }
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: OMNI_AGENTS_QUERY_KEY }),
+      queryClient.invalidateQueries({ queryKey: ["projects"] }),
+      queryClient.invalidateQueries({ queryKey: ["conversations"] }),
+    ]);
   };
 
   const tree = nestAgents(agents);
@@ -154,7 +181,9 @@ export function AgentsSection() {
               <li key={agent.id}>
                 <AgentRow
                   agent={agent}
+                  active={agent.id === activeAgentId}
                   onOpen={() => void open(agent)}
+                  onDelete={canEditOmniAgent(agent) ? () => setDeleting(agent) : undefined}
                   caret={
                     children.length > 0
                       ? {
@@ -171,12 +200,14 @@ export function AgentsSection() {
                         <AgentRow
                           agent={child}
                           nested
+                          active={child.id === activeAgentId}
                           onOpen={() => {
                             // Keep the row the viewer just opened in view.
                             setExpanded((e) => ({ ...e, [agent.id]: true }));
                             void open(child);
                           }}
                           onPromote={() => void promote(child)}
+                          onDelete={canEditOmniAgent(child) ? () => setDeleting(child) : undefined}
                         />
                       </li>
                     ))}
@@ -186,6 +217,20 @@ export function AgentsSection() {
             );
           })}
         </ul>
+      )}
+      {!collapsed && <RecentlyDeletedAgents onRestore={(agent) => void restore(agent)} />}
+      {deleting && (
+        <DeleteAgentDialog
+          agent={deleting}
+          open
+          onOpenChange={(next) => !next && setDeleting(null)}
+          onDeleted={() => {
+            const gone = deleting;
+            toast(`Deleted ${gone.name}`, {
+              action: { label: "Undo", onClick: () => void restore(gone) },
+            });
+          }}
+        />
       )}
       <NewAgentDialog
         open={creating}
@@ -199,30 +244,40 @@ export function AgentsSection() {
 function AgentRow({
   agent,
   nested = false,
+  active = false,
   caret,
   onOpen,
   onPromote,
+  onDelete,
 }: {
   agent: OmniAgent;
   nested?: boolean;
+  /** Whether the open chat is this agent's thread. */
+  active?: boolean;
   caret?: { open: boolean; toggle: () => void };
   onOpen: () => void;
   onPromote?: () => void;
+  onDelete?: () => void;
 }) {
   const testId = `sidebar-agent-${agent.builtin ?? agent.id}`;
+  // Omni can't be deleted, only reset from its Settings page, so its row has no menu.
+  const menu = agent.builtin !== "omni";
   return (
     <div className="group/agent relative flex items-center">
       <button
         type="button"
         data-testid={testId}
         title={agent.description || agent.name}
+        aria-current={active ? "page" : undefined}
         onClick={onOpen}
         className={cn(
           SIDEBAR_ROW,
           SIDEBAR_HOVER_HIGHLIGHT,
+          active && SIDEBAR_ACTIVE_HIGHLIGHT,
           "flex w-full items-center border-0 text-left text-foreground transition-colors",
           nested && "pl-7",
-          (caret || onPromote) && "pr-8",
+          (caret || menu) && "pr-8",
+          caret && menu && "pr-14",
         )}
       >
         <AgentIcon agent={agent} />
@@ -240,7 +295,9 @@ function AgentRow({
         <Button
           variant="ghost"
           size="icon"
-          aria-label={caret.open ? `Hide agents ${agent.name} made` : `Show agents ${agent.name} made`}
+          aria-label={
+            caret.open ? `Hide agents ${agent.name} made` : `Show agents ${agent.name} made`
+          }
           aria-expanded={caret.open}
           data-testid={`${testId}-caret`}
           className="absolute top-1/2 right-1 size-6 -translate-y-1/2"
@@ -251,21 +308,34 @@ function AgentRow({
           />
         </Button>
       )}
-      {onPromote && <AgentRowMenu agent={agent} testId={testId} onPromote={onPromote} />}
+      {menu && (
+        <AgentRowMenu
+          agent={agent}
+          testId={testId}
+          besideCaret={Boolean(caret)}
+          onPromote={onPromote}
+          onDelete={onDelete}
+        />
+      )}
     </div>
   );
 }
 
-/** The nested row's "…" menu: the row actions menu, worded for an agent. */
+/** An agent row's "…" menu: the row actions menu, worded for an agent. */
 function AgentRowMenu({
   agent,
   testId,
+  besideCaret,
   onPromote,
+  onDelete,
 }: {
   agent: OmniAgent;
   testId: string;
-  onPromote: () => void;
+  besideCaret: boolean;
+  onPromote?: () => void;
+  onDelete?: () => void;
 }) {
+  const navigate = useNavigate();
   const link = () => `${window.location.origin}${agentDestination(agent, null)}`;
   return (
     <DropdownMenu>
@@ -275,22 +345,30 @@ function AgentRowMenu({
           size="icon"
           aria-label={`${agent.name} actions`}
           data-testid={`${testId}-menu`}
-          className="absolute top-1/2 right-1 size-6 -translate-y-1/2"
+          className={cn(
+            "absolute top-1/2 size-6 -translate-y-1/2",
+            besideCaret ? "right-7" : "right-1",
+          )}
         >
           <MoreHorizontalIcon className="ui-icon" />
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start" className="min-w-44">
-        <DropdownMenuItem data-testid={`${testId}-promote`} onSelect={onPromote}>
-          <ArrowUpToLineIcon />
-          Promote
-        </DropdownMenuItem>
-        {/* Sharing and deleting agents land separately. */}
+        {onPromote && (
+          <DropdownMenuItem data-testid={`${testId}-promote`} onSelect={onPromote}>
+            <ArrowUpToLineIcon />
+            Promote
+          </DropdownMenuItem>
+        )}
+        {/* Sharing lands separately. */}
         <DropdownMenuItem disabled>
           <UserPlusIcon />
           Share…
         </DropdownMenuItem>
-        <DropdownMenuItem disabled>
+        <DropdownMenuItem
+          data-testid={`${testId}-settings`}
+          onSelect={() => navigate(omniAgentSettingsPath(agent.id))}
+        >
           <SlidersHorizontalIcon />
           Agent settings
         </DropdownMenuItem>
@@ -299,13 +377,81 @@ function AgentRowMenu({
           Copy link
         </DropdownMenuItem>
         <DropdownMenuSeparator />
-        <DropdownMenuItem variant="destructive" disabled>
+        <DropdownMenuItem
+          variant="destructive"
+          data-testid={`${testId}-delete`}
+          disabled={!onDelete}
+          onSelect={onDelete}
+        >
           <Trash2Icon />
           Delete agent
         </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
   );
+}
+
+/** Deleted agents the viewer can still restore; hidden while there are none. */
+function RecentlyDeletedAgents({ onRestore }: { onRestore: (agent: OmniAgent) => void }) {
+  const [open, setOpen] = useState(false);
+  const { data: deleted = [] } = useQuery({
+    queryKey: DELETED_OMNI_AGENTS_QUERY_KEY,
+    queryFn: ({ signal }) => listDeletedOmniAgents(signal),
+    staleTime: 30_000,
+  });
+  if (deleted.length === 0) return null;
+  return (
+    <div data-testid="sidebar-agents-deleted">
+      <button
+        type="button"
+        aria-expanded={open}
+        onClick={() => setOpen((o) => !o)}
+        className={cn(
+          SIDEBAR_ROW,
+          SIDEBAR_HOVER_HIGHLIGHT,
+          "flex w-full items-center border-0 text-left text-muted-foreground transition-colors",
+        )}
+      >
+        <Trash2Icon className="ui-icon" />
+        <span className="min-w-0 truncate">Recently deleted</span>
+        <span className="ml-auto shrink-0 text-xs">{deleted.length}</span>
+      </button>
+      {open && (
+        <ul className="flex flex-col">
+          {deleted.map((agent) => (
+            <li
+              key={agent.id}
+              className={cn(SIDEBAR_ROW, "flex items-center pl-7 text-muted-foreground")}
+            >
+              <span className="min-w-0 truncate" title={restoreHint(agent)}>
+                {agent.name}
+              </span>
+              <Button
+                variant="ghost"
+                size="sm"
+                data-testid={`sidebar-agent-${agent.id}-restore`}
+                className="ml-auto h-6 shrink-0 px-2"
+                onClick={() => onRestore(agent)}
+              >
+                <RotateCcwIcon className="ui-icon" />
+                Restore
+              </Button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
+/** "Can be restored until Jan 28", for a deleted agent's row. */
+export function restoreHint(agent: OmniAgent): string {
+  if (!agent.restore_until) return "Can be restored";
+  const until = new Date(agent.restore_until * 1000).toLocaleDateString(undefined, {
+    month: "short",
+    day: "numeric",
+  });
+  return `Can be restored until ${until}`;
 }
 
 function NewAgentDialog({
@@ -369,6 +515,27 @@ function NewAgentDialog({
             onChange={(event) => setName(event.target.value)}
             autoFocus
           />
+          <div className="flex flex-col gap-1.5">
+            <span id="new-agent-owner" className="text-sm font-medium">
+              Owner
+            </span>
+            {/* Service principal owners need their credentials connected first. */}
+            <RadioGroupSegmented aria-labelledby="new-agent-owner" value="me">
+              <RadioGroupSegment value="me" data-testid="new-agent-owner-me">
+                You
+              </RadioGroupSegment>
+              <RadioGroupSegment
+                value="service_principal"
+                disabled
+                data-testid="new-agent-owner-service-principal"
+              >
+                A service principal
+              </RadioGroupSegment>
+            </RadioGroupSegmented>
+            <span className="text-sm text-muted-foreground">
+              It works with your credentials. Service principal owners are coming.
+            </span>
+          </div>
           <Input
             aria-label="Description"
             placeholder="What it's for (optional)"

@@ -24,7 +24,12 @@ export interface GlobalTask {
   canceled: boolean;
   requested_by: string | null;
   owner_id: string | null;
+  /** Who is doing it: the agent whose board it's on, else the assignee's role name or email. */
   agent: string | null;
+  /** The agent's id when the task is on an agent's own board, so it has no project. */
+  agent_id?: string | null;
+  /** `"omni"` when that agent is the built-in Omni. */
+  agent_builtin?: string | null;
   target_date: string | null;
   created_at: number;
   updated_at: number;
@@ -36,6 +41,68 @@ export interface GlobalTask {
   stuck: boolean;
   /** On a creator's board, the name of the agent it made that is doing this task. */
   via?: string | null;
+  /** Its milestones' count and the state they give it; null for a task without any. */
+  progress?: TaskProgress | null;
+  /** The milestone whose question is waiting on the viewer, when one is. */
+  waiting_on?: WaitingMilestone | null;
+}
+
+/** A task's state, read from its milestones' stages and asks; never stored. */
+export type TaskProgressState = "in_progress" | "waiting" | "stuck" | "done";
+
+export interface TaskProgress {
+  done: number;
+  total: number;
+  state: TaskProgressState;
+}
+
+export interface WaitingMilestone {
+  project_id: string;
+  ticket_id: string;
+  number: number | null;
+  title: string;
+  ask: TicketAsk | null;
+  needs_human: string | null;
+}
+
+export type MilestoneStatus =
+  "not_started" | "in_progress" | "waiting" | "stuck" | "done" | "dropped";
+
+/** One of a task's ordered child tickets. A null status is a ticket that's gone. */
+export interface Milestone {
+  project_id: string;
+  ticket_id: string;
+  number: number | null;
+  title: string | null;
+  status: MilestoneStatus | null;
+  target_date: string | null;
+  question: string | null;
+  needs_you: boolean;
+  dropped_by: string | null;
+  /** On another agent's board the viewer can't read: only its status shows. */
+  hidden: boolean;
+  /** On the agent's own boards, so a person can change it from the task. */
+  editable: boolean;
+  updated_at: number | null;
+}
+
+export interface TaskMilestones {
+  task_id: string;
+  progress: TaskProgress | null;
+  data: Milestone[];
+}
+
+/** The task a milestone's question is on, so answering it in place writes to the milestone. */
+export function waitingMilestoneTask(task: GlobalTask): GlobalTask {
+  const milestone = task.waiting_on;
+  if (!milestone) return task;
+  return {
+    ...task,
+    project_id: milestone.project_id,
+    id: milestone.ticket_id,
+    ask: milestone.ask,
+    needs_human: milestone.needs_human,
+  };
 }
 
 export interface GlobalTaskProject {
@@ -44,9 +111,16 @@ export interface GlobalTaskProject {
   can_file: boolean;
 }
 
+/** One of `projects` that is an agent's board, so a task can be handed to that agent. */
+export interface GlobalTaskAgent extends GlobalTaskProject {
+  description: string;
+  builtin: string | null;
+}
+
 export interface GlobalTaskList {
   data: GlobalTask[];
   projects: GlobalTaskProject[];
+  agents?: GlobalTaskAgent[];
   truncated: boolean;
 }
 
@@ -139,9 +213,102 @@ export const agentTaskKeys = {
 };
 
 /** One agent's tasks: every ticket on its admin board, with the asks routed to the caller. */
-export async function listAgentTasks(projectId: string, signal?: AbortSignal): Promise<GlobalTask[]> {
+export async function listAgentTasks(
+  projectId: string,
+  signal?: AbortSignal,
+): Promise<GlobalTask[]> {
   const params = new URLSearchParams({ show: "all", done_days: "7", project: projectId });
   const res = await authenticatedFetch(`/v1/factory/tasks?${params}`, { signal });
   if (!res.ok) throw await apiErrorFromResponse(res);
   return ((await res.json()) as GlobalTaskList).data;
+}
+
+export const taskMilestoneKeys = {
+  task: (projectId: string, ticketId: string) =>
+    ["global-tasks", "milestones", projectId, ticketId] as const,
+};
+
+function milestonesPath(projectId: string, ticketId: string): string {
+  return `/v1/projects/${encodeURIComponent(projectId)}/tickets/${encodeURIComponent(ticketId)}/milestones`;
+}
+
+async function milestoneRequest(
+  path: string,
+  method: string,
+  body?: Record<string, unknown>,
+  signal?: AbortSignal,
+): Promise<TaskMilestones> {
+  const res = await authenticatedFetch(path, {
+    method,
+    signal,
+    ...(body
+      ? { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }
+      : {}),
+  });
+  if (!res.ok) throw await apiErrorFromResponse(res);
+  return (await res.json()) as TaskMilestones;
+}
+
+/** A task's milestones in order, with the progress and state they give it. */
+export function getTaskMilestones(
+  projectId: string,
+  ticketId: string,
+  signal?: AbortSignal,
+): Promise<TaskMilestones> {
+  return milestoneRequest(milestonesPath(projectId, ticketId), "GET", undefined, signal);
+}
+
+/** Which milestone an edit is for. */
+export interface MilestoneTarget {
+  child_ticket_id: string;
+  child_project_id: string;
+}
+
+export function milestoneTarget(milestone: Milestone): MilestoneTarget {
+  return { child_ticket_id: milestone.ticket_id, child_project_id: milestone.project_id };
+}
+
+/** Add a milestone; it's filed on the task's board, and the agent's team decides who does it. */
+export function addMilestone(
+  projectId: string,
+  ticketId: string,
+  milestone: { title: string; position?: number; target_date?: string },
+): Promise<TaskMilestones> {
+  return milestoneRequest(milestonesPath(projectId, ticketId), "POST", milestone);
+}
+
+/** Rename a milestone, or set or clear (`""`) its target date. */
+export function editMilestone(
+  projectId: string,
+  ticketId: string,
+  target: MilestoneTarget,
+  edit: { title?: string; target_date?: string },
+): Promise<TaskMilestones> {
+  return milestoneRequest(milestonesPath(projectId, ticketId), "PATCH", { ...target, ...edit });
+}
+
+/** Drop a milestone with a reason. Its ticket is kept, out of the task's count. */
+export function dropMilestone(
+  projectId: string,
+  ticketId: string,
+  target: MilestoneTarget,
+  reason: string,
+): Promise<TaskMilestones> {
+  return milestoneRequest(`${milestonesPath(projectId, ticketId)}/drop`, "POST", {
+    ...target,
+    reason,
+  });
+}
+
+/** Move a milestone to a position, counting from 0, in the task's order. */
+export function moveMilestone(
+  projectId: string,
+  ticketId: string,
+  target: MilestoneTarget,
+  position: number,
+): Promise<TaskMilestones> {
+  return milestoneRequest(`${milestonesPath(projectId, ticketId)}/move`, "POST", {
+    ...target,
+    position,
+  });
 }

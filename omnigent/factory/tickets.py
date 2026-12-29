@@ -45,7 +45,13 @@ from omnigent.db.envelope_rows import record_unreadable_row
 from omnigent.entities import Project
 from omnigent.errors import ErrorCode, OmnigentError
 from omnigent.factory import redaction
-from omnigent.factory.access import LEVEL_NAMES, FactoryCaller
+from omnigent.factory.access import (
+    LEVEL_NAMES,
+    FactoryCaller,
+    agent_caller,
+    gated_project,
+    project_access,
+)
 from omnigent.factory.asks import (
     ASK_EVENT,
     ASK_MEMBERS_MAX,
@@ -81,7 +87,13 @@ from omnigent.factory.mentions import (
     person_mention_resolver,
     resolved_person_mentions,
 )
-from omnigent.factory.project_settings import factory_settings
+from omnigent.factory.priority import (
+    PRIORITY_URGENT,
+    priority_level,
+    priority_name,
+    priority_title,
+)
+from omnigent.factory.project_settings import factory_enabled, factory_settings
 from omnigent.factory.runtime import FactoryRuntime
 from omnigent.factory.signoffs import (
     APPROVED_LABEL,
@@ -121,11 +133,13 @@ from omnigent.factory.ticket_store import (
     TicketChange,
     TicketEvent,
     TicketEventCapError,
+    TicketFamily,
     TicketFilter,
     TicketNumberConflictError,
     TicketNumberCorruptionError,
     TicketNumberExhaustedError,
     TicketProjectNotFoundError,
+    TicketRef,
     TicketSession,
     TicketStoreError,
     parse_id,
@@ -134,6 +148,7 @@ from omnigent.factory.ticket_store import (
     ticket_filter,
 )
 from omnigent.factory.work_rules import InvalidWorkRules, WorkRules, project_work_rules
+from omnigent.omni_agents import escalation
 from omnigent.server.auth import LEVEL_EDIT, LEVEL_MANAGE, LEVEL_READ
 
 logger = logging.getLogger(__name__)
@@ -240,6 +255,20 @@ def _text(value: str, name: str, max_chars: int) -> str:
     return trimmed
 
 
+def _priority(value: object) -> int:
+    try:
+        return priority_level(value)
+    except ValueError as exc:
+        raise _invalid(str(exc)) from exc
+
+
+def _require_priority_change(caller: FactoryCaller, level: int) -> None:
+    """Changing a ticket's priority is a Manager's call; anyone who edits may raise it to
+    Urgent."""
+    if level != PRIORITY_URGENT:
+        require_level(caller, LEVEL_MANAGE)
+
+
 def _description(value: str) -> str:
     if len(value) > DESCRIPTION_MAX_CHARS:
         raise _invalid(f"The description can be at most {DESCRIPTION_MAX_CHARS} characters")
@@ -273,6 +302,8 @@ def _labels(
             else label
             for label in checked
         ]
+    if escalation.applies(project):
+        checked = escalation.check_stored_labels(factory, project, checked)
     return checked
 
 
@@ -549,6 +580,7 @@ def ticket_view(ticket: Ticket, roles: Roles) -> dict[str, Any]:
         "description": ticket.description,
         "stage_id": ticket.stage_id,
         "labels": shown_labels(ticket.labels, roles),
+        "priority": priority_name(ticket.priority),
         "related_ids": list(ticket.related_ids),
         "latest_update": ticket.latest_update,
         "requested_by": ticket.requested_by,
@@ -684,6 +716,14 @@ def _session_view(link: TicketSession) -> dict[str, Any]:
     }
 
 
+def _escalated(
+    factory: FactoryRuntime, project: Project, views: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """*views* with who each escalates to, on an agent's board."""
+    escalation.with_escalations(factory, project, views)
+    return views
+
+
 def _shown(factory: FactoryRuntime, project: Project, ticket: Ticket) -> dict[str, Any]:
     return ticket_view(ticket, _roles_for(factory, project, [ticket.labels]))
 
@@ -696,8 +736,8 @@ def _with_ask(
     *,
     previous_stage_id: str | None = None,
 ) -> dict[str, Any]:
-    """*ticket* with its open ask, why, who it's routed to and its question, and when it
-    finished (see :func:`completed_at`).
+    """*ticket* with its open ask, why, who it's routed to and its question, when it
+    finished (see :func:`completed_at`), and its parent and ordered children.
 
     Reads the latest ``ask`` event, by index, only while ``needs-human`` is set, and its
     stage moves only while it's in an end stage.
@@ -714,11 +754,13 @@ def _with_ask(
             owner=caller.project.user_id,
             settings=factory_settings(caller.project.config),
         )
-    return {
+    view = {
         **_shown(factory, caller.project, ticket),
         "ask": ask.view(owner=caller.project.user_id) if ask is not None else None,
         "completed_at": completed_at(factory, ticket, _stages(caller.project)),
     }
+    escalation.with_escalations(factory, caller.project, [view])
+    return _with_family(factory, caller, view)
 
 
 # ── Sign-offs and asks ──────────────────────────────────────────────────────
@@ -990,12 +1032,15 @@ def create_ticket(
     external_ref: str | None = None,
     source_ticket_id: str | None = None,
     follow_up_for: str | None = None,
+    priority: str | int | None = None,
 ) -> dict[str, Any]:
     """File a ticket, in the project's initial stage unless *stage_id* names another.
 
-    Filing needs Editor, as do its labels, related tickets and another stage.
+    Filing needs Editor, as do its labels, related tickets and another stage. Whoever
+    files it may give it any *priority*.
     """
     require_level(caller, LEVEL_EDIT)
+    level = _priority(priority) if priority is not None else 0
     factory.require_coordination(caller.source_session_id, "Filing tickets")
     linked: list[tuple[str, dict[str, Any]]] = []
     if external_ref is not None:
@@ -1016,9 +1061,14 @@ def create_ticket(
     description = _scanned(
         caller, "description", _description(description), DESCRIPTION_MAX_CHARS, found
     )
+    if escalation.applies(caller.project):
+        escalation.check_filing(factory, caller, labels)
+        labels = escalation.with_defaults(caller.project, labels)
     validated_labels = _labels(factory, caller.project, labels)
     stored = _scanned_labels(caller, validated_labels, found)
     created: dict[str, Any] = {"title": title, "description": description, "labels": stored}
+    if level:
+        created["priority"] = priority_name(level)
     if found:
         created["redacted"] = found
     related = _related(None, related_ids)
@@ -1112,6 +1162,7 @@ def create_ticket(
             choose_requester=choose_requester if source_id is not None else None,
             payload=created,
             events=events,
+            priority=level,
         )
     # Published as soon as the commit returns, before any read that could still fail.
     factory.ticket_events_written(ticket, recorded)
@@ -1156,9 +1207,12 @@ def update_ticket(
     audience: str | None = None,
     final: bool = False,
     outputs: Sequence[Mapping[str, Any]] = (),
+    priority: str | int | None = None,
 ) -> dict[str, Any]:
     """Edit a ticket's fields, move it, change its labels, post a comment and add its
     outputs (the pull requests its work opened), at once.
+
+    Changing its *priority* needs Manager, except raising it to Urgent.
 
     Label adds and removes apply to the labels as they are when the write commits,
     so concurrent label edits all survive. A final update is valid only when the
@@ -1192,12 +1246,15 @@ def update_ticket(
         if description is not None
         else None
     )
+    if escalation.applies(caller.project):
+        escalation.check_edit(factory, caller, add_labels, {key.strip() for key in remove_labels})
     validated_labels = _labels(factory, caller.project, add_labels)
     added = _scanned_labels(caller, validated_labels, found)
     removed = {key.strip() for key in remove_labels}
     if removed & {label["key"] for label in added}:
         raise _invalid("A label key can't be both added and removed")
     related = _related(ticket_key, related_ids) if related_ids is not None else None
+    new_priority = _priority(priority) if priority is not None else None
     linked = _outputs(caller, outputs)
     answering = comment is not None and _answers_person(factory, caller, ticket_key)
     default = (
@@ -1207,7 +1264,7 @@ def update_ticket(
     )
     comment = _text(comment, "comment", COMMENT_MAX_CHARS) if comment is not None else None
     posted = _comment(caller, comment, audience or default, final) if comment is not None else None
-    requested = (new_title, new_description, stage_id, related, posted)
+    requested = (new_title, new_description, stage_id, related, posted, new_priority)
     if all(value is None for value in requested) and not (added or removed or linked or options):
         return get_ticket(factory, caller, ticket_key)
     reads = _reads(factory, caller, added, removed, ticket_id=ticket_key)
@@ -1237,6 +1294,9 @@ def update_ticket(
         if final:
             _require_complete(target or previous)
         moved_to = target if target is not None and target.id != ticket.stage_id else None
+        reprioritized = new_priority is not None and new_priority != ticket.priority
+        if reprioritized:
+            _require_priority_change(caller, new_priority or 0)
         settled = _settle(
             current,
             current_reads,
@@ -1281,7 +1341,11 @@ def update_ticket(
             )
             if value is not None and value != previous_value
         }
+        if reprioritized:
+            changes["priority"] = priority_name(new_priority or 0)
         payload: dict[str, Any] = {"changes": changes}
+        if reprioritized:
+            payload["previous_priority"] = priority_name(ticket.priority)
         if settled.cleared_by is not None:
             payload["cleared_by"] = settled.cleared_by
         if redacted := _redacted_writes(found, changes):
@@ -1293,7 +1357,12 @@ def update_ticket(
                 payload["previous_stage"] = previous.snapshot()
         summary = _summary(comment_payload, comment)
         if summary is None and changes:
-            summary = f"Moved to {moved_to.name}" if moved_to is not None else "Updated the ticket"
+            if moved_to is not None:
+                summary = f"Moved to {moved_to.name}"
+            elif set(changes) == {"priority"}:
+                summary = f"Priority: {priority_title(new_priority or 0) or 'none'}"
+            else:
+                summary = "Updated the ticket"
         if summary is None and linked:
             summary = "Linked a pull request" if len(linked) == 1 else "Linked pull requests"
         return TicketChange(
@@ -1302,6 +1371,7 @@ def update_ticket(
             stage_id=changes.get("stage_id"),
             labels=labels,
             related_ids=related,
+            priority=new_priority if "priority" in changes else None,
             latest_update=summary,
             payload=payload,
             comment=comment_payload,
@@ -1565,7 +1635,11 @@ def reassign_owner(
         raise _ticket_not_found()
     if result[1]:
         factory.ticket_events_written(result[0], result[1])
-    return ticket_view(result[0], _roles_for(factory, caller.project, [result[0].labels]))
+    return _escalated(
+        factory,
+        caller.project,
+        [ticket_view(result[0], _roles_for(factory, caller.project, [result[0].labels]))],
+    )[0]
 
 
 def owner_candidates(
@@ -1788,11 +1862,22 @@ def get_ticket(factory: FactoryRuntime, caller: FactoryCaller, ticket_id: str) -
         if needs_human(ticket.labels) is not None
         else None
     )
-    return {
+    view = {
         **ticket_view(ticket, _view_roles(caller.project, names, [ticket.labels])),
         "ask": ask.view(owner=caller.project.user_id) if ask is not None else None,
         "completed_at": completed_at(factory, ticket, _stages(caller.project)),
     }
+    escalation.with_escalations(factory, caller.project, [view])
+    return _with_family(factory, caller, view)
+
+
+def _with_family(
+    factory: FactoryRuntime, caller: FactoryCaller, view: dict[str, Any]
+) -> dict[str, Any]:
+    family = factory.tickets.get_family(caller.project.id, view["id"])
+    if family is None:
+        return {**view, "parent": None, "children": []}
+    return {**view, **family_view(factory, caller, family)}
 
 
 _TICKET_NUMBER_REFERENCE = re.compile(r"T-([1-9][0-9]{0,14})", re.IGNORECASE)
@@ -2135,10 +2220,14 @@ def _board_listing(
         else None
     )
     return {
-        "data": [
-            {**ticket_view(ticket, roles), **({"match": hit} if mode == "search" else {})}
-            for ticket, hit in found
-        ],
+        "data": _escalated(
+            factory,
+            caller.project,
+            [
+                {**ticket_view(ticket, roles), **({"match": hit} if mode == "search" else {})}
+                for ticket, hit in found
+            ],
+        ),
         "next_cursor": next_cursor,
     }
 
@@ -2196,9 +2285,14 @@ def list_tickets(
     limit: int = 50,
     completed_since: int | None = None,
     needs: str | None = None,
+    order: str = "newest",
 ) -> dict[str, Any]:
     """One page of the project's tickets, newest first, optionally in one stage and
     either finished since *completed_since* or narrowed by owner or kind.
+
+    With *order* ``"priority"``, one stage's tickets in the order work is taken: Urgent,
+    High, Medium, Low, then those without a priority, each newest first. It needs a
+    *stage_id* and takes no other filter.
 
     With *completed_since*, only tickets that finished at or after it (see
     :func:`completed_at`), each with its ``completed_at``, still newest filed first. A
@@ -2218,6 +2312,17 @@ def list_tickets(
         ``CONFLICT`` where this database can't compare owner ids exactly.
     """
     require_level(caller, LEVEL_READ)
+    if order not in ("newest", "priority"):
+        raise _invalid("order is newest or priority")
+    if order == "priority":
+        return _by_priority(
+            factory,
+            caller,
+            stage_id,
+            after=after,
+            limit=limit,
+            others=(owner, kind, completed_since, needs),
+        )
     selected = _board_filter(caller, needs)
     if completed_since is not None:
         if selected.active:
@@ -2267,9 +2372,42 @@ def list_tickets(
     next_cursor = page.next_cursor
     if next_cursor is not None and fingerprint is not None:
         next_cursor = f"{_FILTER_CURSOR_PREFIX}{fingerprint}.{next_cursor}"
+    views = [ticket_view(ticket, roles) for ticket in page.items]
+    escalation.with_escalations(factory, caller.project, views)
+    return {"data": views, "next_cursor": next_cursor}
+
+
+def _by_priority(
+    factory: FactoryRuntime,
+    caller: FactoryCaller,
+    stage_id: str | None,
+    *,
+    after: str | None,
+    limit: int,
+    others: Sequence[object],
+) -> dict[str, Any]:
+    if stage_id is None:
+        raise _invalid("A priority listing reads one stage: give stage_id")
+    if any(value is not None for value in others):
+        raise _invalid("A priority listing takes no other filter")
+    with _store_errors():
+        query: dict[str, Any] = {
+            "stage_id": stage_id,
+            "after": after,
+            "limit": _page(limit),
+            "by_priority": True,
+        }
+        if get_envelope_cipher(domain=FACTORY_ENVELOPE_DOMAIN) is None:
+            page = factory.tickets.list_tickets(caller.project.id, **query)
+            roles = _roles_for(factory, caller.project, [ticket.labels for ticket in page.items])
+        else:
+            page, names = factory.tickets.list_tickets_with_roles(caller.project.id, **query)
+            roles = _view_roles(caller.project, names, [ticket.labels for ticket in page.items])
     return {
-        "data": [ticket_view(ticket, roles) for ticket in page.items],
-        "next_cursor": next_cursor,
+        "data": _escalated(
+            factory, caller.project, [ticket_view(ticket, roles) for ticket in page.items]
+        ),
+        "next_cursor": page.next_cursor,
     }
 
 
@@ -2387,9 +2525,217 @@ def related_tickets(
     ]
     roles = _roles_for(factory, caller.project, [item.labels for item in related])
     return {
-        "data": [ticket_view(item, roles) for item in related],
+        "data": _escalated(
+            factory, caller.project, [ticket_view(item, roles) for item in related]
+        ),
         "next_cursor": page_ids[-1] if len(candidates) > limit else None,
     }
+
+
+# ── Parent and child tickets ────────────────────────────────────────────────
+
+
+def caller_on(
+    factory: FactoryRuntime, caller: FactoryCaller, project_id: str, *, writing: bool = False
+) -> FactoryCaller:
+    """The same caller's authority on another project, for a link that crosses projects.
+
+    A person needs their own access there. An agent session works from its home project
+    (the one it's filed in): reading needs that project among the target's board
+    readers, and writing needs what filing there needs, the home project's live Lead.
+
+    :raises OmnigentError: ``NOT_FOUND`` when the caller can't reach that project, or
+        ``FORBIDDEN`` when an agent session other than the live Lead writes there.
+    """
+    if project_id == caller.project.id:
+        return caller
+    project, _active = gated_project(factory, project_id)
+    if not factory_enabled(project.config):
+        raise OmnigentError("Project not found", code=ErrorCode.NOT_FOUND)
+    if caller.source_session_id is None:
+        return project_access(factory, project.id, caller.user_id, project=project)
+    from omnigent.factory import board_reads
+
+    source = factory.session_conversation(caller.source_session_id)
+    if source is None or source.project_id is None:
+        raise OmnigentError("Project not found", code=ErrorCode.NOT_FOUND)
+    if source.project_id != project.id:
+        if writing:
+            actor = {} if caller.level_cap is None else {"level_cap": str(caller.level_cap)}
+            board_reads.authorize_lead(factory, source, actor, project.id, reading=False)
+        else:
+            home = factory.project(source.project_id, refresh_gate=False)
+            if home is None:
+                raise OmnigentError("Project not found", code=ErrorCode.NOT_FOUND)
+            board_reads.require_reader(home, project)
+    return agent_caller(
+        factory,
+        project,
+        caller.source_session_id,
+        caller.user_id,
+        caller.level_cap,
+        credential_owner=caller.principal_id,
+    )
+
+
+def _link_target(project_id: str | None, ticket_id: str, home: str) -> TicketRef:
+    parsed_ticket = parse_id(ticket_id)
+    parsed_project = home if project_id is None else parse_id(project_id)
+    if parsed_ticket is None or parsed_project is None:
+        raise _invalid("A child ticket needs a ticket id and, on another project, its project id")
+    return TicketRef(parsed_project, parsed_ticket)
+
+
+#: What an agent sees of a linked ticket on another project: its state, never its text,
+#: which it reads, framed as untrusted, with project_board_read.
+_FOREIGN_LINK_FIELDS = ("id", "project_id", "number", "stage_id", "is_complete", "outcome")
+
+
+def _linked_view(ticket: Ticket, stages: Stages, *, foreign: bool = False) -> dict[str, Any]:
+    stage = stages.get(ticket.stage_id)
+    view = {
+        "id": ticket.id,
+        "project_id": ticket.project_id,
+        "number": ticket.number,
+        "title": ticket.title,
+        "stage_id": ticket.stage_id,
+        "stage_name": stage.name if stage is not None else None,
+        "is_complete": bool(stage and stage.is_complete),
+        "outcome": stage.outcome if stage is not None else None,
+        "latest_update": ticket.latest_update,
+        "requested_by": ticket.requested_by,
+        "updated_at": ticket.updated_at,
+    }
+    return {key: view[key] for key in _FOREIGN_LINK_FIELDS} if foreign else view
+
+
+def _resolve_links(
+    factory: FactoryRuntime, caller: FactoryCaller, refs: Sequence[TicketRef]
+) -> dict[TicketRef, dict[str, Any]]:
+    """Each linked ticket the caller may read, by reference; the rest are left out.
+
+    Each project is checked once and its tickets read in one query.
+    """
+    by_project: dict[str, list[str]] = {}
+    for ref in refs:
+        by_project.setdefault(ref.project_id, []).append(ref.ticket_id)
+    found: dict[TicketRef, dict[str, Any]] = {}
+    for project_id, ticket_ids in by_project.items():
+        try:
+            there = caller_on(factory, caller, project_id)
+            require_level(there, LEVEL_READ)
+        except OmnigentError:
+            continue
+        stages = _stages(there.project)
+        foreign = caller.source_session_id is not None and project_id != caller.project.id
+        for ticket in factory.tickets.get_tickets(project_id, ticket_ids).values():
+            found[TicketRef(ticket.project_id, ticket.id)] = _linked_view(
+                ticket, stages, foreign=foreign
+            )
+    return found
+
+
+def family_view(
+    factory: FactoryRuntime, caller: FactoryCaller, family: TicketFamily
+) -> dict[str, Any]:
+    """A ticket's parent and ordered children as plain data.
+
+    Each link names its project and ticket. Its ``ticket`` is a summary, or null when
+    the caller can't read that project or the ticket is gone, so the order and count
+    stay whole without revealing what's there. An agent sees only the state of a
+    ticket on another project.
+    """
+    refs = [*([family.parent] if family.parent else []), *family.children]
+    found = _resolve_links(factory, caller, refs)
+
+    def link(ref: TicketRef) -> dict[str, Any]:
+        return {**ref.view(), "ticket": found.get(ref)}
+
+    return {
+        "parent": link(family.parent) if family.parent is not None else None,
+        "children": [link(ref) for ref in family.children],
+    }
+
+
+def ticket_family(
+    factory: FactoryRuntime, caller: FactoryCaller, ticket_id: str
+) -> dict[str, Any]:
+    """A ticket's parent and its children, in the parent's order."""
+    require_level(caller, LEVEL_READ)
+    family = factory.tickets.get_family(caller.project.id, ticket_id)
+    if family is None:
+        raise _ticket_not_found()
+    return {"ticket_id": parse_id(ticket_id), **family_view(factory, caller, family)}
+
+
+def place_child(
+    factory: FactoryRuntime,
+    caller: FactoryCaller,
+    ticket_id: str,
+    child_ticket_id: str,
+    *,
+    child_project_id: str | None = None,
+    position: int | None = None,
+) -> dict[str, Any]:
+    """Add a child ticket, from any project, at *position*, or move an existing one there.
+
+    Needs Editor on this project and on the child's. *position* counts from 0; left out,
+    a new child goes last and a moved one moves last.
+    """
+    require_level(caller, LEVEL_EDIT)
+    parent = factory.tickets.get_ticket(caller.project.id, ticket_id)
+    if parent is None:
+        raise _ticket_not_found()
+    child = _link_target(child_project_id, child_ticket_id, caller.project.id)
+    there = caller_on(factory, caller, child.project_id, writing=True)
+    if there.level < LEVEL_EDIT:
+        raise OmnigentError(
+            "Adding a child needs Editor access to the child's project",
+            code=ErrorCode.FORBIDDEN,
+        )
+    with _store_errors():
+        written = factory.tickets.place_child(
+            TicketRef(parent.project_id, parent.id), child, position=position, actor=caller.actor
+        )
+    if written is None:
+        raise _ticket_not_found()
+    _announce_family_write(factory, written)
+    return {"ticket_id": parent.id, **family_view(factory, caller, written.family)}
+
+
+def remove_child(
+    factory: FactoryRuntime,
+    caller: FactoryCaller,
+    ticket_id: str,
+    child_ticket_id: str,
+    *,
+    child_project_id: str | None = None,
+) -> dict[str, Any]:
+    """Take a child out of a ticket's children and clear its link back (Editor).
+
+    The parent's list is its own, so this needs Editor only here: a child whose project
+    the caller can no longer reach can still be removed.
+    """
+    require_level(caller, LEVEL_EDIT)
+    parent = parse_id(ticket_id)
+    if parent is None:
+        raise _ticket_not_found()
+    child = _link_target(child_project_id, child_ticket_id, caller.project.id)
+    with _store_errors():
+        written = factory.tickets.remove_child(
+            TicketRef(caller.project.id, parent), child, actor=caller.actor
+        )
+    if written is None:
+        raise _ticket_not_found()
+    _announce_family_write(factory, written)
+    return {"ticket_id": parent, **family_view(factory, caller, written.family)}
+
+
+def _announce_family_write(factory: FactoryRuntime, written: Any) -> None:
+    if written.parent_events:
+        factory.ticket_events_written(written.parent, written.parent_events)
+    if written.child is not None and written.child_events:
+        factory.ticket_events_written(written.child, written.child_events)
 
 
 def ticket_summary(
@@ -2732,10 +3078,14 @@ def _finished_since(
     )
     roles = _roles_for(factory, caller.project, [ticket.labels for ticket, _ in found])
     return {
-        "data": [
-            {**ticket_view(ticket, roles), "completed_at": finished_at}
-            for ticket, finished_at in found
-        ],
+        "data": _escalated(
+            factory,
+            caller.project,
+            [
+                {**ticket_view(ticket, roles), "completed_at": finished_at}
+                for ticket, finished_at in found
+            ],
+        ),
         "next_cursor": cursor,
     }
 
@@ -2829,6 +3179,10 @@ def search_tickets(
         )
     roles = _roles_for(factory, caller.project, [ticket.labels for ticket, _ in found])
     return {
-        "data": [{**ticket_view(ticket, roles), "match": hit} for ticket, hit in found],
+        "data": _escalated(
+            factory,
+            caller.project,
+            [{**ticket_view(ticket, roles), "match": hit} for ticket, hit in found],
+        ),
         "next_cursor": cursor,
     }

@@ -52,4 +52,16 @@ describe("automationDetailActions", () => {
       "Sharing is off.",
     );
   });
+
+  it("lets a Manager of its agent run, pause, resume and delete it, not edit or share it", () => {
+    const manager = actionsFor({ readOnly: true, managerActs: true, canShare: false });
+    expect(manager.reason("run-now")).toBeUndefined();
+    expect(manager.reason("pause")).toBeUndefined();
+    expect(manager.reason("delete")).toBeUndefined();
+    expect(actionsFor({ readOnly: true, managerActs: true, paused: true }).reason("resume")).toBe(
+      undefined,
+    );
+    expect(manager.reason("edit")).toBe(OWNER_ONLY_REASONS.edit);
+    expect(manager.reason("share")).toBe(OWNER_ONLY_REASONS.share);
+  });
 });

@@ -14,13 +14,13 @@ import {
   type SetStateAction,
 } from "react";
 import { useDraggable } from "@dnd-kit/core";
-import { HandIcon, MessageSquareIcon } from "lucide-react";
+import { BotIcon, HandIcon, MessageSquareIcon } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { Link, useSearchParams } from "@/lib/routing";
 import { cn } from "@/lib/utils";
-import type { FactoryWorkRules, Ticket, TicketLabel } from "@/lib/factoryApi";
+import type { FactoryWorkRules, Ticket, TicketEscalation, TicketLabel } from "@/lib/factoryApi";
 import { SessionUpdatedLabel } from "@/shell/sessionRowMeta";
 import {
   TicketCardActivity,
@@ -34,7 +34,14 @@ import { askAttentionText, askNeedsViewer } from "./factoryTicketDecision";
 import { FactoryAvatar } from "./FactoryAvatar";
 import { CARD_TOOLTIP_GUARDS, TicketLabelChips } from "./FactoryTicketLabelControls";
 import { FactoryTicketNumberLabel } from "./FactoryTicketNumber";
-import { NEEDS_HUMAN_LABEL, labelWithKindName, personName } from "./factoryTicketLabels";
+import {
+  ASSIGNEE_LABEL,
+  ESCALATES_TO_LABEL,
+  NEEDS_HUMAN_LABEL,
+  labelWithKindName,
+  personName,
+  ticketAssignee,
+} from "./factoryTicketLabels";
 import { fitTicketLabels, TICKET_LABEL_MAX_WIDTH_RATIO } from "./factoryTicketLabelFit";
 import { projectTicketPanelSearch } from "./projectHomeNavigation";
 
@@ -289,12 +296,13 @@ export function TicketCard({
         descriptionParts={[
           ticket.number != null && "number",
           Boolean(ticket.owner_id) && "owner",
+          ticket.escalation && "agent",
+          ticket.escalation?.person && "escalation",
           cancelled && "cancelled",
           chipAsk && "ask",
           ticket.labels.some((label) => label.key === "kind") && "kind",
           !chipAsk && ticket.labels.some((label) => label.key === NEEDS_HUMAN_LABEL) && "needs",
-          ticket.labels.some((label) => label.key !== "kind" && label.key !== NEEDS_HUMAN_LABEL) &&
-            "labels",
+          ticket.labels.some((label) => cardChipLabel(ticket, label)) && "labels",
           "updated",
           (ticket.comment_count > 0 || unread) && "comments",
         ].filter((part): part is string => typeof part === "string")}
@@ -362,6 +370,14 @@ export function TicketCard({
             <span id={metadataId("owner")} className="shrink-0" data-slot="ticket-card-owner">
               <TicketOwner ownerId={ticket.owner_id} />
             </span>
+          )}
+          {ticket.escalation && (
+            <TicketAgentAndEscalation
+              ticket={ticket}
+              escalation={ticket.escalation}
+              agentId={metadataId("agent")}
+              escalationId={metadataId("escalation")}
+            />
           )}
         </span>
         <span className="ml-auto flex min-w-0 items-center justify-end gap-2">
@@ -467,9 +483,9 @@ function TicketCardChips({
     const kind = ticket.labels.find((label) => label.key === "kind");
     return [
       ...(kind ? [kind] : []),
-      ...ticket.labels.filter((label) => label.key !== "kind" && label.key !== NEEDS_HUMAN_LABEL),
+      ...ticket.labels.filter((label) => label.key !== "kind" && cardChipLabel(ticket, label)),
     ].map((label) => labelWithKindName(label, kinds));
-  }, [ticket.labels, kinds]);
+  }, [ticket, kinds]);
   const kind = labels[0]?.key === "kind" ? labels[0] : undefined;
   const labelCount = labels.length - (kind ? 1 : 0);
   const needsHuman = ticket.labels.find((label) => label.key === NEEDS_HUMAN_LABEL);
@@ -716,6 +732,70 @@ function TicketCardLabels({ labels }: { labels: TicketLabel[] }) {
         </ul>
       </PopoverContent>
     </Popover>
+  );
+}
+
+/**
+ * Whether *label* shows as a chip. On an agent's board the agent and the person it
+ * escalates to show as icons instead, so their labels don't repeat as chips.
+ */
+function cardChipLabel(ticket: Ticket, label: TicketLabel): boolean {
+  if (label.key === "kind" || label.key === NEEDS_HUMAN_LABEL) return false;
+  return !ticket.escalation || (label.key !== ASSIGNEE_LABEL && label.key !== ESCALATES_TO_LABEL);
+}
+
+/** What the card says about who a ticket escalates to. */
+export function escalationText(escalation: TicketEscalation): string | null {
+  if (!escalation.person) return null;
+  const name = personName(escalation.person);
+  return escalation.has_access
+    ? `Escalates to ${name}`
+    : `Escalates to ${name}, who no longer has access`;
+}
+
+/** On an agent's board: the agent's icon, then the avatar of the person it escalates to. */
+function TicketAgentAndEscalation({
+  ticket,
+  escalation,
+  agentId,
+  escalationId,
+}: {
+  ticket: Ticket;
+  escalation: TicketEscalation;
+  agentId: string;
+  escalationId: string;
+}) {
+  const assignee = ticketAssignee(ticket.labels);
+  const agentLabel = assignee ? `Agent: ${assignee.value}` : "Agent";
+  const text = escalationText(escalation);
+  return (
+    <span className="flex shrink-0 items-center gap-1" data-slot="ticket-card-agent">
+      <span
+        id={agentId}
+        title={agentLabel}
+        data-testid="factory-card-agent-icon"
+        className="inline-flex size-5 items-center justify-center rounded-full bg-muted text-muted-foreground"
+      >
+        <BotIcon aria-hidden className="size-3" />
+        <span className="sr-only">{agentLabel}</span>
+      </span>
+      {escalation.person && text && (
+        <span
+          id={escalationId}
+          title={text}
+          data-testid="factory-card-escalation"
+          data-lost-access={escalation.has_access ? undefined : ""}
+          className="inline-flex items-center gap-1"
+        >
+          <FactoryAvatar
+            name={personName(escalation.person)}
+            colorKey={escalation.person}
+            className={cn(!escalation.has_access && "opacity-50 grayscale")}
+          />
+          {escalation.has_access ? <span className="sr-only">{text}</span> : <span>{text}</span>}
+        </span>
+      )}
+    </span>
   );
 }
 

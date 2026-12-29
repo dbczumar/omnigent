@@ -8,6 +8,10 @@ session is archived when the ticket reaches an end stage, and reopening the tick
 brings the same session back. Nothing queues: every assigned ticket gets its own
 session at once. Memory and the role's instructions carry what lasts between tickets.
 
+The board's coordinator (its router) stays one long-lived session that never works a
+ticket itself. After any ticket write, a coordinator with no live session (never
+started, or archived, closed or deleted) is started and told to rebuild from the board.
+
 Reviewers work the same way. A ticket's first move into review starts a session from
 each of the project's reviewer roles for that ticket. Every later review of it, after
 it's sent back, goes to the same session, so earlier findings stay in context. It
@@ -23,6 +27,7 @@ import asyncio
 import contextvars
 import hashlib
 import logging
+import uuid
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
@@ -35,6 +40,7 @@ from omnigent.factory.identity_store import (
     parse_id,
     reviewer_identities,
 )
+from omnigent.factory.priority import PRIORITY_NONE, priority_pace, priority_title
 from omnigent.factory.project_settings import factory_settings
 from omnigent.factory.stages import project_stages, review_stage
 from omnigent.stores.conversation_store import PROJECT_IDENTITY_LABEL_KEY
@@ -203,21 +209,43 @@ def _reviewer_roles(project: Project) -> tuple[str, ...]:
     )
 
 
-def kickoff_text(number: int, title: str) -> str:
-    """The first turn a ticket's worker gets."""
-    return (
+def _priority_note(priority: int, *, end: str = "\n") -> str:
+    """``Priority: Urgent.`` and its pace, or nothing for a ticket without a priority."""
+    title = priority_title(priority)
+    return f"Priority: {title}. {priority_pace(priority)}{end}" if title is not None else ""
+
+
+def ticket_branch_name(number: int) -> str:
+    """A new branch for one worker of T-*number*, unique so a later worker gets its own."""
+    return f"omni/t-{number}-{uuid.uuid4().hex[:8]}"
+
+
+def kickoff_text(
+    number: int, title: str, branch: str | None = None, *, priority: int = PRIORITY_NONE
+) -> str:
+    """The first turn a ticket's worker gets, with how its priority paces the work and its
+    own *branch* when it has one."""
+    text = (
         f"You're this role's worker for T-{number}: {title}\n"
+        f"{_priority_note(priority)}"
         f"Work only T-{number}, end to end. Read it with ticket_get, move it to the stage "
         "that fits, and post milestones on it. Comments and answers on it come to this "
         "session. It ends when the ticket reaches an end stage, so save anything later "
         "tickets need in memory."
     )
+    if branch:
+        text += (
+            f"\nYou're in your own git worktree on branch `{branch}`, made for T-{number}. "
+            "Commit and push only there."
+        )
+    return text
 
 
-def review_kickoff_text(number: int, title: str) -> str:
+def review_kickoff_text(number: int, title: str, priority: int = PRIORITY_NONE) -> str:
     """The first turn a ticket's reviewer session gets, before the review itself."""
     return (
         f"You're this reviewer role's session for T-{number}: {title}\n"
+        f"{_priority_note(priority)}"
         f"Review only T-{number}. Each review of it comes to this session, including "
         "re-reviews after it's sent back, so keep your findings in mind and check what "
         "changed since. Sign off or send it back as the role's instructions say. It ends "
@@ -225,9 +253,26 @@ def review_kickoff_text(number: int, title: str) -> str:
     )
 
 
-def reopen_text(number: int) -> str:
+def reopen_text(number: int, priority: int = PRIORITY_NONE) -> str:
     """The turn a worker gets when its ticket comes back from an end stage."""
-    return f"T-{number} was reopened. Read its latest comments with ticket_get and continue."
+    return (
+        f"T-{number} was reopened. {_priority_note(priority, end=' ')}"
+        "Read its latest comments with ticket_get and continue."
+    )
+
+
+#: The first turn a coordinator started with no live session gets: the board, not an
+#: old context, says where things stand.
+COORDINATOR_RESTART_TEXT = (
+    "You're this agent's coordinator, started because it had no running session. "
+    "Nothing is lost: the board is the record. Rebuild from it before you act: "
+    "list the open tickets with ticket_list, read the ones waiting on you, and carry on "
+    "from what they say. Don't redo what the board shows is done."
+)
+
+
+#: How long a board waits to start its coordinator again after a start failed.
+COORDINATOR_RETRY_SECONDS = 300.0
 
 
 class TicketWorkers:
@@ -239,6 +284,10 @@ class TicketWorkers:
         self._loop: asyncio.AbstractEventLoop | None = None
         self._tasks: set[asyncio.Task[None]] = set()
         self._locks: dict[tuple[str, str], asyncio.Lock] = {}
+        self._coordinator_locks: dict[tuple[int, str], asyncio.Lock] = {}
+        #: Projects whose coordinator check is in flight, and when a failed start may retry.
+        self._coordinator_checks: set[tuple[int, str]] = set()
+        self._coordinator_retry_at: dict[tuple[int, str], float] = {}
         self._remove: Callable[[], None] | None = None
         self._stopped = False
 
@@ -313,6 +362,8 @@ class TicketWorkers:
             or not await asyncio.to_thread(factory.project_active, project)
         ):
             return None
+        # On its own task, so the ticket's worker never waits on the coordinator's start.
+        self._schedule_coordinator(project)
         ticket = await asyncio.to_thread(factory.tickets.get_ticket, project.id, ticket_id)
         if ticket is None:
             return None
@@ -397,7 +448,7 @@ class TicketWorkers:
                 await self._deliver(
                     project,
                     worker.id,
-                    reopen_text(ticket.number),
+                    reopen_text(ticket.number, ticket.priority),
                     f"reopen:{ticket.next_event_position}",
                 )
             # A reviewer hears again when the ticket next moves into review.
@@ -412,6 +463,93 @@ class TicketWorkers:
             if start
             else None
         )
+
+    def _schedule_coordinator(self, project: Project) -> None:
+        """Check the board's coordinator on a task of its own: one per project at a time,
+        and none while a failed start is backing off."""
+        key = (current_workspace_id(), project.id)
+        loop = asyncio.get_running_loop()
+        if (
+            self._stopped
+            or key in self._coordinator_checks
+            or loop.time() < self._coordinator_retry_at.get(key, 0.0)
+        ):
+            return
+        self._coordinator_checks.add(key)
+        workspace = key[0]
+
+        async def check() -> None:
+            try:
+                with background_scope(workspace):
+                    await self.keep_coordinator(project)
+                self._coordinator_retry_at.pop(key, None)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                self._coordinator_retry_at[key] = loop.time() + COORDINATOR_RETRY_SECONDS
+                _logger.warning("Coordinator for %s failed to start", project.id, exc_info=True)
+            finally:
+                self._coordinator_checks.discard(key)
+
+        task = loop.create_task(check(), context=contextvars.Context())
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+
+    async def keep_coordinator(self, project: Project) -> str | None:
+        """Start the board's coordinator when it has no live session.
+
+        Returns the started session's id, or ``None`` when the coordinator is live or the
+        board has none. One start per project at a time, so a burst of writes starts one.
+        """
+        from omnigent.factory.access import FactoryCaller
+        from omnigent.factory.identity_sessions import start_identity_session
+        from omnigent.factory.identity_store import IDENTITY_PAGE_MAX, effective_router
+        from omnigent.server.auth import LEVEL_MANAGE
+
+        factory = self._factory
+        key = (current_workspace_id(), project.id)
+        lock = self._coordinator_locks.setdefault(key, asyncio.Lock())
+        try:
+            async with lock:
+                roles = (
+                    await asyncio.to_thread(
+                        factory.identities.list_identities, project.id, limit=IDENTITY_PAGE_MAX
+                    )
+                ).items
+                router_id = effective_router(
+                    factory_settings(project.config), [role.id for role in roles]
+                )
+                role = next((role for role in roles if role.id == router_id), None)
+                if role is None:
+                    return None
+                session = await asyncio.to_thread(
+                    factory.project_session,
+                    project,
+                    role.active_session_id,
+                    label_keys=(PROJECT_IDENTITY_LABEL_KEY,),
+                )
+                if (
+                    session is not None
+                    and session.labels.get(PROJECT_IDENTITY_LABEL_KEY) == role.id
+                ):
+                    return None
+                started = await start_identity_session(
+                    _background_request(self._app),
+                    factory,
+                    FactoryCaller(project.user_id, project, LEVEL_MANAGE),
+                    role.id,
+                    trigger="coordinator_restart",
+                )
+                session_id = started["session_id"]
+                if started.get("created") is False:
+                    # It joined a start already under way, such as a person's: not ours to brief.
+                    return None
+                await self._deliver(project, session_id, COORDINATOR_RESTART_TEXT, "coordinator")
+                _logger.info("Started coordinator %s for %s", session_id, project.id)
+                return session_id
+        finally:
+            if not lock.locked() and self._coordinator_locks.get(key) is lock:
+                del self._coordinator_locks[key]
 
     async def _start(
         self, project: Project, ticket: Ticket, role_id: str, *, review: bool = False
@@ -432,14 +570,25 @@ class TicketWorkers:
                 ticket.id,
                 f"{'Review of ' if review else ''}T-{ticket.number}: {ticket.title}",
                 review=review,
+                # A reviewer reads the worker's branch; only a worker writes, on its own.
+                branch_name=None if review else ticket_branch_name(ticket.number),
             ),
         )
         session_id = started["session_id"]
         # Before the link, which is what lets the ticket's activity, such as the review
         # turn, find the session: the kickoff comes first. Also when this start joined
         # one a timed-out attempt left unlinked: the stable id keeps it to one kickoff.
-        kickoff = review_kickoff_text if review else kickoff_text
-        await self._deliver(project, session_id, kickoff(ticket.number, ticket.title), "start")
+        if review:
+            kickoff = review_kickoff_text(ticket.number, ticket.title, ticket.priority)
+        else:
+            started_session = (
+                await asyncio.to_thread(self._factory._sessions.get_conversation, session_id)
+                if self._factory._sessions is not None
+                else None
+            )
+            branch = started_session.git_branch if started_session is not None else None
+            kickoff = kickoff_text(ticket.number, ticket.title, branch, priority=ticket.priority)
+        await self._deliver(project, session_id, kickoff, "start")
         await asyncio.to_thread(
             self._factory.tickets.link_session,
             project.id,
@@ -447,7 +596,16 @@ class TicketWorkers:
             session_id,
             involvement=_REVIEWING if review else _WORKING,
         )
+        self._refresh_agent_sessions(project)
         return session_id
+
+    def _refresh_agent_sessions(self, project: Project) -> None:
+        """Bring a just-linked agent worker its task's person's preferences."""
+        from omnigent.omni_agents import agent_block
+        from omnigent.server.project_text_refresh import refresh_after_project_text_edit
+
+        if agent_block(project.config) is not None:
+            refresh_after_project_text_edit(self._app, project)
 
     async def _deliver(self, project: Project, session_id: str, text: str, key: str) -> None:
         from omnigent.planes.api import TurnDeliveryRequest
@@ -500,6 +658,7 @@ class TicketWorkers:
             worker.id,
             involvement=_REVIEWING if involvement == _REVIEW_ENDED else _WORKING,
         )
+        self._refresh_agent_sessions(project)
 
 
 def _background_request(app: FastAPI) -> Any:

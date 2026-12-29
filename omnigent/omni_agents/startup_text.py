@@ -2,8 +2,10 @@
 
 A session launches with every provider's text joined (see
 :func:`omnigent.server.session_instructions.current_session_instructions`): Omni's
-guidance for the agent's own chat, then Factory's notice, the mandate, a role's
-instructions, its saved working state, the shared memory index and the board guidance.
+guidance, then Factory's notice, the agent's rules (its mandate), a role's
+instructions, its saved working state, the shared memory index, the board guidance,
+the agent's skills and the preferences of the person the session works with or for:
+the order in which they win when they conflict.
 All of it is re-read on every launch, so it's measured as a whole against
 :data:`STARTUP_TEXT_BUDGET_TOKENS`.
 """
@@ -12,10 +14,13 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from omnigent.factory.instructions import AGENT_MANDATE_HEADING
 from omnigent.omni_agents.mandate_edits import estimate_tokens
+from omnigent.omni_agents.preferences import PREFERENCES_HEADING
+from omnigent.omni_agents.skills import SKILLS_HEADING
 
 #: The whole startup text's budget, in estimated tokens. With every part at its usual
-#: largest, the agent's Lead measures about 12,800 and its front lead about 5,600; the
+#: largest, the agent's Lead measures about 13,700 and its front lead about 7,100; the
 #: Lead's board guidance is the largest part.
 STARTUP_TEXT_BUDGET_TOKENS = 16_000
 
@@ -24,12 +29,14 @@ STARTUP_TEXT_BUDGET_TOKENS = 16_000
 _PARTS: tuple[tuple[str, tuple[str, ...], str | None], ...] = (
     ("omni_guidance", ("## Omni Agent\n",), None),
     ("factory_notice", ("## Factory project notice\n",), None),
-    ("mandate", ("## Project mandate\n",), "</project_mandate>"),
+    ("mandate", ("## Project mandate\n", AGENT_MANDATE_HEADING), "</project_mandate>"),
     ("role_instructions", ("## Project identity: ",), "</project_identity_instructions>"),
     ("working_state", ("## Saved role working state\n",), "ROLE_WORKING_STATE>>>"),
     ("memory_index", ("## Shared project memory index\n",), "PROJECT_MEMORY_INDEX>>>"),
     ("start_guidance", ("## Work start guidance\n",), "</project_start_guidance>"),
     ("board_guidance", ("## Lead skill\n", "## Router\n", "## Working on tickets\n"), None),
+    ("skills", (SKILLS_HEADING,), "SKILLS>>>"),
+    ("preferences", (PREFERENCES_HEADING,), "PREFERENCES>>>"),
 )
 
 

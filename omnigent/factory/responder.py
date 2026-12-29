@@ -15,6 +15,14 @@ from typing import Literal
 
 from omnigent.factory.board_scan import SYSTEM_ACTOR
 from omnigent.factory.instructions import fenced_data
+from omnigent.factory.priority import (
+    PRIORITY_NONE,
+    priority_level,
+    priority_line,
+    priority_pace,
+    priority_rank,
+    priority_title,
+)
 from omnigent.factory.ticket_store import (
     BATCH_TEXT_MAX_BYTES,
     TICKET_OWNER_PAYLOAD_KEY,
@@ -88,6 +96,7 @@ def comment_turn(ticket: Ticket, author: str | None, text: str, why: str) -> str
     person = author or "The project owner"
     return (
         f"{person} commented on ticket `{ticket.id}`. {why}\n\n"
+        f"{priority_line(ticket.priority)}"
         f"{fenced('TICKET_COMMENT', f'Ticket comment from {person}', _ticket_text(ticket, text))}"
         f"\n\nOnly you were asked to answer it. {_REPLY}"
     )
@@ -99,11 +108,25 @@ def review_turn(ticket: Ticket, stage_name: str) -> str:
     description = _ticket_text(ticket, ticket.description or "(no description)")
     return (
         f"Ticket `{ticket.id}` entered the review stage, so it's yours to review.\n\n"
+        f"{priority_line(ticket.priority)}"
         f"{fenced('STAGE', 'The stage name as people wrote it', stage_name)}\n\n"
         f"{fenced('TICKET', 'The ticket as people wrote it', description)}\n\n"
         "Read it and its activity with omnigent_factory__ticket_get and "
         "omnigent_factory__ticket_events, review the work it hands over, and post your "
         "findings as one comment with omnigent_factory__ticket_comment."
+    )
+
+
+def priority_turn(ticket: Ticket, previous: str | None) -> str:
+    """The turn a ticket's worker gets when its priority changes."""
+    name = f"T-{ticket.number}" if ticket.number is not None else "Ticket"
+    now = priority_title(ticket.priority) or "none"
+    was = f" from {'none' if previous == 'none' else previous.capitalize()}" if previous else ""
+    return (
+        f"{name} `{ticket.id}` changed priority{was} to {now}.\n\n"
+        f"{priority_line(ticket.priority)}"
+        f"{priority_pace(ticket.priority)} Read it with omnigent_factory__ticket_get and "
+        "carry on at this pace."
     )
 
 
@@ -200,16 +223,39 @@ def _event_line(event: TicketEvent, limit: int) -> str:
     title = changes.get("title", payload.get("title"))
     if isinstance(title, str):
         parts.append(f"title: {_field(title, limit)}")
-    others = sorted(key for key in changes if key not in ("labels", "stage_id", "title"))
+    priority = _event_priority(event)
+    if priority is not None:
+        parts.append(f"priority: {priority_title(priority) or 'none'}")
+    others = sorted(
+        key for key in changes if key not in ("labels", "stage_id", "title", "priority")
+    )
     if others:
         parts.append(f"{', '.join(key.replace('_', ' ') for key in others)} changed")
     return "- " + ("; ".join(parts) if parts else event.kind)
 
 
+def _event_priority(event: TicketEvent) -> int | None:
+    """The priority *event* set: a filed ticket's, or a change's new level."""
+    payload = public_event_payload(event)
+    changes = payload.get("changes")
+    value = changes.get("priority") if isinstance(changes, dict) else None
+    if value is None and event.kind == "created":
+        value = payload.get("priority")
+    try:
+        return priority_level(value) if value is not None else None
+    except ValueError:
+        return None
+
+
 def _digest_body(events: list[TicketEvent], names: Mapping[str, str], limit: int) -> str:
-    """Each ticket's lines in order, with a sender header wherever the sender changes."""
+    """Each ticket's lines in order, with a sender header wherever the sender changes.
+
+    Tickets come in the order to triage them: by the latest priority their events set,
+    Urgent first, then those the events give none.
+    """
     lines_by_ticket: dict[str, list[str]] = {}
     last_header: dict[str, str] = {}
+    levels: dict[str, int] = {}
     for event in events:
         lines = lines_by_ticket.setdefault(event.ticket_id, [])
         header = _sender_header(event, names)
@@ -221,9 +267,15 @@ def _digest_body(events: list[TicketEvent], names: Mapping[str, str], limit: int
             lines.append(header)
             last_header[event.ticket_id] = header
         lines.append(_event_line(event, limit))
+        level = _event_priority(event)
+        if level is not None:
+            levels[event.ticket_id] = level
+    order = sorted(
+        lines_by_ticket,
+        key=lambda ticket_id: priority_rank(levels.get(ticket_id, PRIORITY_NONE)),
+    )
     return "\n".join(
-        "\n".join([f"Ticket `{ticket_id}`", *lines])
-        for ticket_id, lines in lines_by_ticket.items()
+        "\n".join([f"Ticket `{ticket_id}`", *lines_by_ticket[ticket_id]]) for ticket_id in order
     )
 
 
@@ -398,6 +450,7 @@ def relay_turn(
     return (
         f"Session `{author_session_id}`, {RELAY_AUTHORS[author]}, commented on ticket "
         f"`{ticket.id}`, which is in review.\n\n"
+        f"{priority_line(ticket.priority)}"
         f"{fenced('TICKET_COMMENT', source, _ticket_text(ticket, text))}\n\n{_RELAY_THEN[ask]}"
     )
 

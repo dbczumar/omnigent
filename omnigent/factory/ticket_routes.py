@@ -18,13 +18,15 @@ from typing import Annotated, Any, Literal
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Path, Query, Request
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, model_validator
 
-from omnigent.factory import gitlab_status, inbox, sign_off_actions, tickets
+from omnigent.factory import gitlab_status, inbox, milestones, sign_off_actions, tickets
 from omnigent.factory.access import FactoryAccess, FactoryCaller, factory_for, require_project
 from omnigent.factory.module import gate
+from omnigent.factory.priority import PriorityName
 from omnigent.factory.runtime import TicketActivityChange, collect_ticket_writes
 from omnigent.factory.ticket_card_status import enrich_ticket_page, name_linked_sessions
 from omnigent.factory.ticket_outputs import OUTPUT_URL_MAX_CHARS, OUTPUTS_MAX
 from omnigent.factory.ticket_store import (
+    CHILDREN_MAX,
     DELETE_BATCH,
     EVENT_PAGE_MAX,
     FILTER_COUNT_LANES_MAX,
@@ -53,6 +55,10 @@ _CURSOR_MAX_CHARS = 200
 _LANE_CURSOR_MAX_CHARS = 1_400
 _QUERY_MAX_CHARS = 500
 OWNER_FILTER_MAX = 100
+_PRIORITY = (
+    "urgent, high, medium, low or none. Agents set it only when the source makes the level "
+    "obvious, and say why on the ticket."
+)
 _AUDIENCE = (
     "Who it's for. Left out, a person's comment is for the human and an agent's for "
     "agents; a final update is always for the human."
@@ -98,6 +104,7 @@ class TicketCreate(BaseModel):
     stage_id: Id | None = None
     labels: list[Label] = Field(default_factory=list, max_length=tickets.LABELS_MAX)
     related_ids: list[Id] = Field(default_factory=list, max_length=RELATED_IDS_MAX)
+    priority: PriorityName | None = Field(default=None, description=_PRIORITY)
     source_ticket_id: Id | None = Field(
         default=None,
         description=(
@@ -141,6 +148,10 @@ class TicketEdit(BaseModel):
     )
     remove_labels: list[Key] = Field(default_factory=list, max_length=tickets.LABELS_MAX)
     related_ids: list[Id] | None = Field(default=None, max_length=RELATED_IDS_MAX)
+    priority: PriorityName | None = Field(
+        default=None,
+        description=_PRIORITY + " Changing it needs Manager, except raising it to urgent.",
+    )
     comment: str | None = Field(
         default=None,
         min_length=1,
@@ -216,12 +227,69 @@ class SeenMark(BaseModel):
     position: int = Field(ge=0, le=2**31 - 1)
 
 
+_DATE = r"^(\d{4}-\d{2}-\d{2})?$"
+
+
+class MilestoneAdd(BaseModel):
+    """A milestone a person adds to a task from the task."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    title: str = Field(min_length=1, max_length=tickets.TITLE_MAX_CHARS)
+    position: int | None = Field(default=None, ge=0, le=CHILDREN_MAX)
+    target_date: str | None = Field(default=None, pattern=_DATE)
+
+
+class MilestoneRef(BaseModel):
+    """Which of the task's milestones."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    child_ticket_id: Id
+    child_project_id: Id | None = None
+
+
+class MilestoneEdit(MilestoneRef):
+    """A rename, or a new or cleared (``""``) target date."""
+
+    title: str | None = Field(default=None, min_length=1, max_length=tickets.TITLE_MAX_CHARS)
+    target_date: str | None = Field(default=None, pattern=_DATE)
+
+
+class MilestoneDrop(MilestoneRef):
+    reason: str = Field(min_length=1, max_length=milestones.DROP_REASON_MAX)
+
+
+class MilestoneMove(MilestoneRef):
+    position: int = Field(ge=0, le=CHILDREN_MAX)
+
+
 class SessionLink(BaseModel):
     """What a linked session did on the ticket."""
 
     model_config = ConfigDict(extra="forbid")
 
     involvement: str | None = Field(default=None, max_length=tickets.INVOLVEMENT_MAX_CHARS)
+
+
+class ChildPlacement(BaseModel):
+    """Where a child ticket goes in its parent's ordered children."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    child_ticket_id: Id
+    child_project_id: Id | None = Field(
+        default=None, description="The child's project; left out, this project."
+    )
+    position: int | None = Field(
+        default=None,
+        ge=0,
+        le=CHILDREN_MAX,
+        description=(
+            "Where the child goes, counting from 0 and clamped to the list. Left out, a new "
+            "child goes last and an existing one moves last."
+        ),
+    )
 
 
 TicketId = Annotated[str, Path(max_length=_ID_MAX_CHARS)]
@@ -343,6 +411,9 @@ def create_ticket_router(access: FactoryAccess) -> APIRouter:
         FactoryCaller, Depends(gate(access, min_level=LEVEL_MANAGE, human_only=True))
     ]
     editor = Annotated[FactoryCaller, Depends(gate(access, min_level=LEVEL_EDIT))]
+    human_editor = Annotated[
+        FactoryCaller, Depends(gate(access, min_level=LEVEL_EDIT, human_only=True))
+    ]
     tickets_path = "/projects/{project_id}/tickets"
     ticket_path = tickets_path + "/{ticket_id}"
 
@@ -425,8 +496,15 @@ def create_ticket_router(access: FactoryAccess) -> APIRouter:
         after: Cursor = None,
         limit: int = Query(default=TICKET_PAGE, ge=1, le=TICKET_PAGE_MAX),
         completed_since: int | None = Query(default=None, ge=0, le=COMPLETED_SINCE_MAX),
+        order: Literal["newest", "priority"] = Query(
+            default="newest",
+            description="priority lists one stage urgent to low, then unprioritized.",
+        ),
     ) -> dict[str, Any]:
         """The project's tickets, newest first, optionally in one stage.
+
+        ``order=priority`` lists one stage (``stage_id`` required, no other filter) in the
+        order work is taken: urgent, high, medium, low, then no priority, each newest first.
 
         *completed_since* (Unix seconds) keeps tickets that finished at or after it, a
         bounded scan at a time. ``owner`` filters instead: given empty, it selects tickets
@@ -452,6 +530,7 @@ def create_ticket_router(access: FactoryAccess) -> APIRouter:
             limit=limit,
             completed_since=completed_since,
             needs=needs,
+            order=order,
         )
         factory = factory_for(request, caller.project.user_id)
         page = await asyncio.to_thread(enrich_ticket_page, factory, caller, access, page)
@@ -806,6 +885,143 @@ def create_ticket_router(access: FactoryAccess) -> APIRouter:
             request, caller, tickets.related_tickets, ticket_id, after=after, limit=limit
         )
         return _listing(page)
+
+    @router.get(ticket_path + "/children")
+    async def ticket_children(
+        request: Request, ticket_id: TicketId, caller: reader
+    ) -> dict[str, Any]:
+        """A ticket's parent and its children, in the parent's order. A link to a ticket
+        the caller can't read has a null ``ticket``."""
+        return await run(request, caller, tickets.ticket_family, ticket_id)
+
+    @router.put(ticket_path + "/children")
+    async def place_child(
+        request: Request,
+        background: BackgroundTasks,
+        ticket_id: TicketId,
+        body: ChildPlacement,
+        caller: editor,
+    ) -> dict[str, Any]:
+        """Add a child ticket from any project at a position, or move one (Editor here and
+        on the child's project)."""
+        return await run_write(
+            background,
+            request,
+            caller,
+            tickets.place_child,
+            ticket_id,
+            body.child_ticket_id,
+            child_project_id=body.child_project_id,
+            position=body.position,
+        )
+
+    @router.delete(ticket_path + "/children/{child_ticket_id}")
+    async def remove_child(
+        request: Request,
+        background: BackgroundTasks,
+        ticket_id: TicketId,
+        child_ticket_id: TicketId,
+        caller: editor,
+        child_project_id: Annotated[str | None, Query(max_length=_ID_MAX_CHARS)] = None,
+    ) -> dict[str, Any]:
+        """Take a child out of a ticket's children (Editor)."""
+        return await run_write(
+            background,
+            request,
+            caller,
+            tickets.remove_child,
+            ticket_id,
+            child_ticket_id,
+            child_project_id=child_project_id,
+        )
+
+    @router.get(ticket_path + "/milestones")
+    async def task_milestones(
+        request: Request, ticket_id: TicketId, caller: reader
+    ) -> dict[str, Any]:
+        """A task's milestones, its ordered children, with its derived progress and state."""
+        return await run(request, caller, milestones.task_milestones, ticket_id)
+
+    @router.post(ticket_path + "/milestones")
+    async def add_milestone(
+        request: Request,
+        background: BackgroundTasks,
+        ticket_id: TicketId,
+        body: MilestoneAdd,
+        caller: human_editor,
+    ) -> dict[str, Any]:
+        """Add a milestone to a task (Editor, in person)."""
+        return await run_write(
+            background,
+            request,
+            caller,
+            milestones.add_milestone,
+            ticket_id,
+            title=body.title,
+            position=body.position,
+            target_date=body.target_date,
+        )
+
+    @router.patch(ticket_path + "/milestones")
+    async def edit_milestone(
+        request: Request,
+        background: BackgroundTasks,
+        ticket_id: TicketId,
+        body: MilestoneEdit,
+        caller: human_editor,
+    ) -> dict[str, Any]:
+        """Rename a milestone or change its target date (Editor, in person)."""
+        return await run_write(
+            background,
+            request,
+            caller,
+            milestones.edit_milestone,
+            ticket_id,
+            body.child_ticket_id,
+            child_project_id=body.child_project_id,
+            title=body.title,
+            target_date=body.target_date,
+        )
+
+    @router.post(ticket_path + "/milestones/drop")
+    async def drop_milestone(
+        request: Request,
+        background: BackgroundTasks,
+        ticket_id: TicketId,
+        body: MilestoneDrop,
+        caller: human_editor,
+    ) -> dict[str, Any]:
+        """Drop a milestone with a reason; it moves to its board's cancelled stage."""
+        return await run_write(
+            background,
+            request,
+            caller,
+            milestones.drop_milestone,
+            ticket_id,
+            body.child_ticket_id,
+            child_project_id=body.child_project_id,
+            reason=body.reason,
+        )
+
+    @router.post(ticket_path + "/milestones/move")
+    async def move_milestone(
+        request: Request,
+        background: BackgroundTasks,
+        ticket_id: TicketId,
+        body: MilestoneMove,
+        caller: human_editor,
+    ) -> dict[str, Any]:
+        """Move a milestone to a position in the task's order (Editor, in person)."""
+        return await run_write(
+            background,
+            request,
+            caller,
+            milestones.move_milestone,
+            ticket_id,
+            body.child_ticket_id,
+            child_project_id=body.child_project_id,
+            position=body.position,
+        )
 
     @router.post(ticket_path + "/seen")
     async def mark_seen(

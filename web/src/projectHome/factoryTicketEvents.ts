@@ -265,6 +265,26 @@ function joined(phrases: readonly string[]): string {
  * label change, when an earlier entry recorded them; without them the change lists the
  * labels it left.
  */
+/** A person's change to one of a task's milestones, made from the task. */
+function milestonePhrase(change: {
+  action?: unknown;
+  title?: unknown;
+  target_date?: unknown;
+  reason?: unknown;
+}): string {
+  if (change.action === "renamed" && typeof change.title === "string")
+    return `renamed a milestone to “${change.title}”`;
+  if (change.action === "dated")
+    return typeof change.target_date === "string"
+      ? `set a milestone’s target date to ${change.target_date}`
+      : "cleared a milestone’s target date";
+  if (change.action === "dropped")
+    return typeof change.reason === "string"
+      ? `dropped a milestone: ${change.reason}`
+      : "dropped a milestone";
+  return "changed a milestone";
+}
+
 export function eventSummary(event: TicketEvent, labelsBefore?: readonly TicketLabel[]): string {
   const { payload } = event;
   switch (event.kind) {
@@ -313,6 +333,21 @@ export function eventSummary(event: TicketEvent, labelsBefore?: readonly TicketL
         if (clearedBy !== undefined) phrases.push(askEnded(clearedBy));
       }
       if ("related_ids" in fields) phrases.push("changed the related tickets");
+      const child = fields.children as { action?: unknown } | undefined;
+      if (typeof child === "object" && child !== null) {
+        const verb = { added: "added", moved: "moved", removed: "removed" }[String(child.action)];
+        phrases.push(verb ? `${verb} a child ticket` : "changed the child tickets");
+      }
+      const milestone = fields.milestone as
+        { action?: unknown; title?: unknown; target_date?: unknown; reason?: unknown } | undefined;
+      if (typeof milestone === "object" && milestone !== null) {
+        phrases.push(milestonePhrase(milestone));
+      }
+      if ("parent" in fields) {
+        phrases.push(
+          fields.parent ? "made it a child of another ticket" : "removed it from its parent",
+        );
+      }
       return phrases.length > 0 ? joined(phrases) : "updated the ticket";
     }
     default:

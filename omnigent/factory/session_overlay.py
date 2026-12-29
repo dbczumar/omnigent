@@ -28,6 +28,8 @@ from omnigent.stores.conversation_store import (
 
 # Token count a role session auto-compacts at unless its identity or project sets one.
 AUTO_COMPACT_WINDOW_DEFAULT = 250_000
+#: An agent board's coordinator compacts sooner: the board, not its context, is its record.
+COORDINATOR_AUTO_COMPACT_WINDOW = 100_000
 
 _FIELD_FOR_KEY = {
     "model": "model_override",
@@ -179,20 +181,26 @@ def auto_compact_window_value(value: object) -> int:
     return value
 
 
-def identity_launch_labels(launch_settings: Mapping[str, Any]) -> dict[str, str]:
+def identity_launch_labels(
+    launch_settings: Mapping[str, Any], *, coordinator: bool = False
+) -> dict[str, str]:
     """The session labels a role's launch settings set, from the merged role-over-project values.
 
     Every role session gets the auto-compaction window, the default when neither the role
-    nor its project sets one.
+    nor its project sets one; an agent board's *coordinator* defaults to
+    :data:`COORDINATOR_AUTO_COMPACT_WINDOW`.
     """
-    window = auto_compact_window_value(
-        launch_settings.get("auto_compact_window", AUTO_COMPACT_WINDOW_DEFAULT)
-    )
+    default = COORDINATOR_AUTO_COMPACT_WINDOW if coordinator else AUTO_COMPACT_WINDOW_DEFAULT
+    window = auto_compact_window_value(launch_settings.get("auto_compact_window", default))
     return {AUTO_COMPACT_WINDOW_LABEL_KEY: str(window)}
 
 
 def identity_session_launch_window(
-    labels: Mapping[str, Any], project_config: Mapping[str, Any], overrides: Mapping[str, Any]
+    labels: Mapping[str, Any],
+    project_config: Mapping[str, Any],
+    overrides: Mapping[str, Any],
+    *,
+    coordinator: bool = False,
 ) -> int | None:
     """The auto-compaction window an identity session launches with, from the current settings.
 
@@ -204,7 +212,7 @@ def identity_session_launch_window(
         return None
     merged = with_project_defaults(overrides, project_config)
     return auto_compact_window_label_value(
-        identity_launch_labels(merged)[AUTO_COMPACT_WINDOW_LABEL_KEY]
+        identity_launch_labels(merged, coordinator=coordinator)[AUTO_COMPACT_WINDOW_LABEL_KEY]
     )
 
 

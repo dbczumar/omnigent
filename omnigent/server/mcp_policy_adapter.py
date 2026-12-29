@@ -308,6 +308,8 @@ class McpPolicyAdapter:
                 "ticket_comment",
                 "ticket_link_session",
                 "ticket_unlink_session",
+                "ticket_child_place",
+                "ticket_child_remove",
                 "project_ticket_file",
                 "identity_create",
                 "identity_update",

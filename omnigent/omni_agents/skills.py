@@ -267,7 +267,7 @@ def _changed(project_id: str) -> None:
     for callback in listeners:
         try:
             callback(project_id)
-        except Exception:  # noqa: BLE001 - a listener must not undo a saved change
+        except Exception:  # A listener must not undo a saved change.
             # The change is saved; a failed push only waits for the next launch.
             _logger.warning("A skills listener failed", exc_info=True)
 
@@ -516,7 +516,12 @@ def decide_save(
 SKILL_INDEX_MAX_BYTES = 2048
 INDEX_DESCRIPTION_MAX_CHARS = 200
 
-SKILLS_GUIDANCE = """## Skills
+#: The skills section's heading: shared procedures, ranked below the agent's rules.
+SKILLS_HEADING = "## This agent's skills (shared procedures, below its rules)\n"
+
+SKILLS_GUIDANCE = (
+    SKILLS_HEADING
+    + """\
 Skills are this agent's reusable procedures and reference material, shared with \
 everyone who uses it. Each is a folder: SKILL.md (what it's for, then the steps) plus \
 any scripts or reference files.
@@ -531,6 +536,7 @@ read it in full with `omni_skill_read` and follow it.
 - In a person's private chat, a new or changed skill waits for their OK, since \
 everyone will use it. Tell them so in one line.
 - A person's own procedures that aren't for everyone stay as their saved workflows."""
+)
 
 
 def skills_index(skills: list[AgentSkill]) -> str:
