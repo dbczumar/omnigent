@@ -89,6 +89,10 @@ _executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="session-live-s
 # already logged, so repeats of either are suppressed. Unbounded like the
 # in-memory caches these writes mirror; entries live for the process.
 _last_status: WorkspaceScopedCache[str, str] = WorkspaceScopedCache()
+# When each deduped status was last enqueued. Another instance may have stored a
+# different status since, so a repeat is written again once this window passes.
+_last_status_at: WorkspaceScopedCache[str, float] = WorkspaceScopedCache()
+_LIVE_STATUS_DEDUPE_S = 5.0
 
 
 # Only the ordered writer accesses this workspace-scoped state. Eviction is
@@ -144,6 +148,7 @@ def configure(
     _run_succeeded_hooks.clear()
     _turn_ended_hooks.clear()
     _last_status.clear()
+    _last_status_at.clear()
     _last_blocked_on.clear()
     _handoffs.clear()
     _last_liveness_stamp.clear()
@@ -282,8 +287,8 @@ def persist_live_status(session_id: str, status: str) -> None:
     """
     Persist a relay-observed turn status transition.
 
-    Called wherever ``_session_status_cache`` is written. Deduplicated:
-    only an actual transition reaches the database.
+    Called wherever ``_session_status_cache`` is written. Deduplicated: a
+    repeat within a few seconds of the same status doesn't reach the database.
 
     :param session_id: Session/conversation identifier.
     :param status: One of ``idle`` / ``running`` / ``waiting`` / ``failed``.
@@ -307,9 +312,14 @@ def persist_live_status(session_id: str, status: str) -> None:
             )
         _last_status[session_id] = status
         return
-    if _last_status.get(session_id) == status:
+    now = time.monotonic()
+    if (
+        _last_status.get(session_id) == status
+        and now - _last_status_at.get(session_id, float("-inf")) < _LIVE_STATUS_DEDUPE_S
+    ):
         return
     _last_status[session_id] = status
+    _last_status_at[session_id] = now
 
     def _evict() -> None:
         # A dropped write must not leave the dedupe cache asserting this
@@ -321,6 +331,17 @@ def persist_live_status(session_id: str, status: str) -> None:
             _last_status.pop(session_id, None)
 
     submit("live_status", _store.set_session_live_status, session_id, status, on_failure=_evict)
+
+
+def note_live_status_stored_elsewhere(session_id: str, status: str) -> None:
+    """
+    Record a status another instance stored, so this one's next different edge is written.
+
+    :param session_id: Session/conversation identifier, e.g. ``"conv_abc123"``.
+    :param status: The stored status, e.g. ``"idle"``.
+    """
+    _last_status[session_id] = status
+    _last_status_at[session_id] = time.monotonic()
 
 
 def handoff_count(session_id: str) -> int:
@@ -367,6 +388,7 @@ def forget_live_status(session_id: str) -> None:
         _handoffs[session_id] = _handoffs.get(session_id, 0) + 1
         _remove_active_child(session_id)
     _last_status.pop(session_id, None)
+    _last_status_at.pop(session_id, None)
     _last_blocked_on.pop(session_id, None)
 
 
