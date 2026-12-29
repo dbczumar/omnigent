@@ -48,12 +48,17 @@ class TaskRecord(BaseModel):
 _SCHEMA = {
     "name": TASK_TOOL_NAME,
     "description": (
-        "Record a task someone gave this Omni Agent, as one ticket on the agent's board, "
-        "then reply with its number. Returns the ticket's id, number and title. Only works "
-        "in an Omni Agent's sessions."
+        "Record a task someone gave this Omni Agent, as one ticket on the agent's board. "
+        "Returns the ticket's id, number and title, and `reply`: the one hand-off line to "
+        "send back. Only works in an Omni Agent's sessions."
     ),
     "inputSchema": TaskRecord.model_json_schema(),
 }
+
+
+def hand_off_line(reference: str, title: str) -> str:
+    """The chat's whole reply once a task is recorded: its number, its title, where it goes on."""
+    return f"Tracking {reference}: {title.rstrip('.')}. Progress is in the Tasks tab."
 
 
 def _error(text: str) -> dict[str, Any]:
@@ -120,10 +125,13 @@ class OmniTaskTools:
             ticket = None
         if not isinstance(ticket, dict) or "number" not in ticket:
             return created
+        reference = f"T-{ticket['number']}"
+        recorded_title = ticket.get("title", title)
         receipt = {
             "id": ticket.get("id"),
             "number": ticket["number"],
-            "title": ticket.get("title", title),
-            "reference": f"T-{ticket['number']}",
+            "title": recorded_title,
+            "reference": reference,
+            "reply": hand_off_line(reference, recorded_title),
         }
         return {"result": {"output": json.dumps(receipt)}, "isError": False}
