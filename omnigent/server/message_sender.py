@@ -107,12 +107,23 @@ async def session_sender_context(app: Any, conversation: Any) -> bool:
     return await sender_context_enabled(getattr(app.state, "factory", None), conversation)
 
 
+def from_another_session(content: Any) -> bool:
+    """Whether a stored user message is one session's message to another."""
+    from omnigent.server.session_orchestration import PEER_MESSAGE_PREFIX
+
+    if not isinstance(content, list) or not content or not isinstance(content[0], dict):
+        return False
+    text = content[0].get("text")
+    return isinstance(text, str) and text.startswith(PEER_MESSAGE_PREFIX)
+
+
 async def sender_role(factory: Any, conversation: Any, sender: str | None) -> str | None:
     """*sender*'s role on the Omni Agent *conversation* works for, or ``None``.
 
-    Read off the event loop and only where sender context is on, so a session outside
-    an agent reads nothing more. A failed read leaves the role out rather than
-    guessing one.
+    Callers pass only input a person sent: another session's message names the person
+    who drove it, and their role must not vouch for it. Read off the event loop and only
+    where sender context is on, so a session outside an agent reads nothing more. A
+    failed read leaves the role out rather than guessing one.
     """
     if factory is None or not sender or conversation.project_id is None:
         return None

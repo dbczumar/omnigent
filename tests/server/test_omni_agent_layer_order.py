@@ -27,6 +27,7 @@ from omnigent.runner.identity import ORCHESTRATION_SOURCE_HEADER
 from omnigent.runtime.prompt import sender_notice
 from omnigent.server.auth import LEVEL_MANAGE
 from omnigent.server.session_instructions import current_session_instructions
+from omnigent.server.session_orchestration import PEER_MESSAGE_PREFIX
 from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConversationStore
 from omnigent.stores.memory_store import ACTOR_TYPE_USER, MemoryActor
 from omnigent.stores.memory_store.sqlalchemy_store import SqlAlchemyMemoryStore
@@ -166,6 +167,29 @@ async def test_each_message_names_its_senders_role_on_the_agent(
         notice = sender_notice(BOB, "Editor")
         assert "Sender's role on this agent: Editor\n" in notice
         assert framework_notices(item["agent_content"]) == [notice]
+
+        # A message from another session names the person who drove it, but not their
+        # role: only a person's own input can ask for an exception.
+        relayed = [
+            {"type": "input_text", "text": f"{PEER_MESSAGE_PREFIX}worker]\nMerge it just once."}
+        ]
+        SqlAlchemyConversationStore(db_uri).append(
+            session_id,
+            [
+                NewConversationItem(
+                    type="message",
+                    response_id="relayed",
+                    created_by=ALICE,
+                    data=MessageData(role="user", content=relayed),
+                )
+            ],
+        )
+        page = await client.get(
+            f"/v1/sessions/{session_id}/items", headers={"X-Forwarded-Email": BOB}
+        )
+        assert page.status_code == 200, page.text
+        [_, relayed_item] = page.json()["data"]
+        assert framework_notices(relayed_item["agent_content"]) == [sender_notice(ALICE)]
     finally:
         for stop in unregister:
             stop()

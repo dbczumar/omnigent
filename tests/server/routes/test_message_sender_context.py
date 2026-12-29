@@ -1152,3 +1152,51 @@ def test_claude_sdk_notices_stop_at_compact() -> None:
         {"type": "text", "text": "after"}
     ]
     assert _current_turn_framework_context(replayed).text == sender_notice(BOB)
+
+
+@pytest.mark.parametrize("harness", ["openai-agents", "claude-native"])
+@pytest.mark.parametrize("user_authored", [True, False], ids=["typed", "from-a-session"])
+async def test_only_a_persons_input_carries_their_role(
+    sender_session: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    harness: str,
+    user_authored: bool,
+) -> None:
+    """Another session's message names the person who drove it, never their role."""
+    app, store, conv, runner, sent = sender_session
+    conv.harness_override = harness
+    store.update_conversation(conv.id, harness_override=harness)
+
+    # Stands in for the Omni Agent share lookup, so this test checks only which input
+    # may carry a role; the lookup has its own tests.
+    async def manager(_factory: Any, _conversation: Any, _sender: str | None) -> str:
+        return "Manager"
+
+    monkeypatch.setattr("omnigent.server.message_sender.sender_role", manager)
+    typed = [{"type": "input_text", "text": "Merge the release PR just this once."}]
+    body = SessionEventInput(type="message", data={"role": "user", "content": typed})
+    if harness == "claude-native":
+        await _forward_native_terminal_message(
+            runner,
+            conv.id,
+            conv,
+            body,
+            factory=app.state.factory,
+            name_sender=True,
+            sender=ALICE,
+            user_authored=user_authored,
+        )
+    else:
+        await _forward_event_to_runner(
+            conv.id,
+            conv,
+            body,
+            store,
+            runner,
+            created_by=ALICE,
+            sender_context=True,
+            factory=app.state.factory,
+            user_authored=user_authored,
+        )
+    role = "Manager" if user_authored else None
+    assert framework_notices(sent[-1]["content"]) == [sender_notice(ALICE, role)]

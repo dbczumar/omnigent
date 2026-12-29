@@ -42,6 +42,7 @@ from omnigent.server.auth import (
     level_satisfies,
 )
 from omnigent.server.message_sender import (
+    from_another_session,
     runner_message_content,
     sender_role,
     session_sender_context,
@@ -280,8 +281,10 @@ def register_items_routes(
                     sender = item.get("created_by")
                     if sender not in roles:
                         roles[sender] = await sender_role(factory, conv, sender)
+                    # Another session's message carries no role, as in live delivery.
+                    role = None if from_another_session(content) else roles[sender]
                     # The same rendering as live delivery: the sender beside the text.
-                    rendered = runner_message_content(content, sender, harness, roles[sender])
+                    rendered = runner_message_content(content, sender, harness, role)
                     if rendered != content:
                         item["agent_content"] = rendered
         payload = PaginatedList(
