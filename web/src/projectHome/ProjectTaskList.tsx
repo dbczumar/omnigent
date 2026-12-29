@@ -2,7 +2,7 @@ import { ListChecksIcon } from "lucide-react";
 import { useMemo } from "react";
 
 import { useViewerId } from "@/hooks/useViewerId";
-import { type GlobalTask, PROJECT_TASKS_DONE_DAYS, projectTasksScope } from "@/lib/globalTasksApi";
+import { type GlobalTask, projectTasksScope } from "@/lib/globalTasksApi";
 import { useNavigate } from "@/lib/routing";
 import { openGlobalTask } from "@/pages/globalTasks/openGlobalTask";
 import { TaskList, useTaskList } from "@/pages/globalTasks/TaskList";
@@ -39,13 +39,7 @@ export function ProjectTaskList({ projectId }: { projectId: string }) {
             <p className="text-ui font-medium">No tasks yet</p>
           </div>
         ) : (
-          <TaskList
-            groups={groups}
-            grouping="state"
-            doneDays={PROJECT_TASKS_DONE_DAYS}
-            onOpen={open}
-            context={{ viewerId }}
-          />
+          <TaskList groups={groups} grouping="state" onOpen={open} context={{ viewerId }} />
         )}
       </div>
     </div>

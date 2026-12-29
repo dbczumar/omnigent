@@ -126,19 +126,59 @@ export function isOverdue(task: GlobalTask, today: string = localToday()): boole
   return task.state === "in_progress" && !!task.target_date && task.target_date < today;
 }
 
+/** How rows are ordered within each group; the Sort menu's choices. */
+export type TaskSort = "default" | "priority" | "updated" | "created" | "target";
+
+export const DEFAULT_TASK_SORT: TaskSort = "default";
+
+export const TASK_SORT_OPTIONS: { value: TaskSort; label: string; detail?: string }[] = [
+  {
+    value: "default",
+    label: "Default",
+    detail: "What waits on you, then priority, then latest change",
+  },
+  { value: "priority", label: "Priority" },
+  { value: "updated", label: "Last updated" },
+  { value: "created", label: "Date created" },
+  { value: "target", label: "Target date" },
+];
+
+export function isTaskSort(value: unknown): value is TaskSort {
+  return TASK_SORT_OPTIONS.some((option) => option.value === value);
+}
+
+/** A task with no target date sorts after every dated one. */
+const NO_TARGET_DATE = "9999-12-31";
+
 /**
- * Within a group: what waits on you first, then Urgent, High, Medium, Low and none (a
- * stuck task sorts within its level), then the nearest target date, then the oldest.
+ * Within a group. By default: what waits on you, then by priority (Urgent, High, Medium,
+ * Low and none), then the most recently moved. By priority, the same without lifting what
+ * waits on you. By last updated or date created: newest first. By target date: the
+ * nearest first, undated last, then by priority.
  */
-export function compareTasks(a: GlobalTask, b: GlobalTask): number {
-  if (a.needs_you !== b.needs_you) return a.needs_you ? -1 : 1;
+export function compareTasks(
+  a: GlobalTask,
+  b: GlobalTask,
+  sort: TaskSort = DEFAULT_TASK_SORT,
+): number {
+  if (sort === "default" && a.needs_you !== b.needs_you) return a.needs_you ? -1 : 1;
   const byPriority = priorityRank(a.priority) - priorityRank(b.priority);
-  if (byPriority !== 0) return byPriority;
-  if (a.stuck !== b.stuck) return a.stuck ? -1 : 1;
-  const aDate = a.target_date ?? "9999-12-31";
-  const bDate = b.target_date ?? "9999-12-31";
-  if (aDate !== bDate) return aDate < bDate ? -1 : 1;
-  return a.created_at - b.created_at;
+  const byUpdated = b.updated_at - a.updated_at;
+  switch (sort) {
+    case "updated":
+      return byUpdated || byPriority;
+    case "created":
+      return b.created_at - a.created_at || byUpdated;
+    case "target": {
+      const aDate = a.target_date ?? NO_TARGET_DATE;
+      const bDate = b.target_date ?? NO_TARGET_DATE;
+      if (aDate !== bDate) return aDate < bDate ? -1 : 1;
+      return byPriority || byUpdated;
+    }
+    case "default":
+    case "priority":
+      return byPriority || byUpdated;
+  }
 }
 
 export interface TaskGroups {
@@ -149,13 +189,20 @@ export interface TaskGroups {
 
 /**
  * Needs you always comes first, whatever the grouping; then in-progress tasks grouped by
- * state, project or agent; done tasks fold away at the bottom, most recent first.
+ * state, project or agent, each in *sort* order; done tasks fold away at the bottom, the
+ * most recently finished first whatever the sort.
  */
-export function groupTasks(tasks: GlobalTask[], groupBy: GroupBy): TaskGroups {
-  const needsYou = tasks.filter((task) => task.needs_you).sort(compareTasks);
+export function groupTasks(
+  tasks: GlobalTask[],
+  groupBy: GroupBy,
+  sort: TaskSort = DEFAULT_TASK_SORT,
+): TaskGroups {
+  const bySort = (a: GlobalTask, b: GlobalTask) => compareTasks(a, b, sort);
+  const needsYou = tasks.filter((task) => task.needs_you).sort(bySort);
   const rest = tasks.filter((task) => !task.needs_you);
+  // A done task last moved when it finished.
   const done = tasks.filter(inDoneSection).sort((a, b) => b.updated_at - a.updated_at);
-  const inProgress = rest.filter((task) => task.state !== "done").sort(compareTasks);
+  const inProgress = rest.filter((task) => task.state !== "done").sort(bySort);
   if (groupBy === "state") {
     // A flagged task reads as Stuck wherever it shows, so it isn't listed as not started.
     const stuck = inProgress.filter((task) => task.stuck);

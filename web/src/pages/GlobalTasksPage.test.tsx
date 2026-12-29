@@ -220,15 +220,15 @@ describe("GlobalTasksPage", () => {
     expect(list.firstElementChild).toBe(needs);
 
     const done = screen.getByTestId("global-tasks-done");
-    expect(within(done).getByText("Done this week")).toBeTruthy();
+    expect(within(done).getByText("Done")).toBeTruthy();
     // One done and one canceled: the canceled one is listed but not counted as done.
     expect(within(done).getByText("1")).toBeTruthy();
     expect(within(done).queryByText("Old cleanup")).toBeNull();
-    fireEvent.click(within(done).getByRole("button", { name: /Done this week/ }));
+    fireEvent.click(within(done).getByRole("button", { name: /^Done, / }));
     expect(within(done).getByText("Old cleanup")).toBeTruthy();
     expect(within(done).getByText("Canceled")).toBeTruthy();
     expect(fetchMock.mock.calls.map(([path]) => path)).toContain(
-      "/v1/factory/tasks?show=mine&done_days=7",
+      "/v1/factory/tasks?show=mine&done_days=365",
     );
   });
 
@@ -535,9 +535,9 @@ describe("GlobalTasksPage", () => {
       return text;
     };
     expect(await unassigned()).toBe("Unassigned2");
-    await user.click(within(done).getByRole("button", { name: /Done this week/ }));
+    await user.click(within(done).getByRole("button", { name: /^Done, / }));
     expect(await unassigned()).toBe("Unassigned4");
-    await user.click(within(done).getByRole("button", { name: /Done this week/ }));
+    await user.click(within(done).getByRole("button", { name: /^Done, / }));
     expect(await unassigned()).toBe("Unassigned2");
   });
 

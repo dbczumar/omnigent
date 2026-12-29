@@ -20,7 +20,6 @@ import {
   DropdownMenuLabel,
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
-  DropdownMenuSeparator,
   DropdownMenuSub,
   DropdownMenuSubContent,
   DropdownMenuSubTrigger,
@@ -28,7 +27,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { useDocumentTitle } from "@/lib/documentTitle";
-import type { GlobalTask, TaskShow } from "@/lib/globalTasksApi";
+import { type GlobalTask, TASKS_DONE_DAYS, type TaskShow } from "@/lib/globalTasksApi";
 import { useIsMobileViewport } from "@/hooks/useIsMobileViewport";
 import { useViewerId } from "@/hooks/useViewerId";
 import { useNavigate } from "@/lib/routing";
@@ -36,6 +35,7 @@ import { cn } from "@/lib/utils";
 import { type CreatedTask, NewTaskDialog } from "@/pages/globalTasks/NewTaskDialog";
 import { openGlobalTask } from "@/pages/globalTasks/openGlobalTask";
 import { TaskList, useTaskList } from "@/pages/globalTasks/TaskList";
+import { TaskSortMenu, useTaskSort } from "@/pages/globalTasks/TaskSortMenu";
 import {
   applyTaskFilters,
   EMPTY_TASK_FILTERS,
@@ -56,12 +56,6 @@ const FILTER_NAMES: Record<FilterKey, string> = {
   requestedBy: "Requested by",
 };
 
-const DONE_WINDOWS = [
-  { days: 1, label: "Today" },
-  { days: 7, label: "This week" },
-  { days: 30, label: "Past 30 days" },
-] as const;
-
 /** Phone controls are full 44px tap targets; desktop keeps its compact toolbar. */
 const PHONE_TAP_HEIGHT = "max-md:h-11";
 
@@ -71,9 +65,9 @@ export function GlobalTasksPage() {
   const navigate = useNavigate();
   const isMobile = useIsMobileViewport();
   const [show, setShow] = useState<TaskShow>("mine");
-  const [doneDays, setDoneDays] = useState(7);
   const [doneOpen, setDoneOpen] = useState(false);
   const [groupBy, setGroupBy] = useState<GroupBy>("state");
+  const [sort, setSort] = useTaskSort();
   const [filters, setFilters] = useState<TaskFilters>(EMPTY_TASK_FILTERS);
   const [search, setSearch] = useState("");
   const [newOpen, setNewOpen] = useState(false);
@@ -84,7 +78,7 @@ export function GlobalTasksPage() {
   const [retrying, setRetrying] = useState(false);
 
   const viewerId = useViewerId();
-  const tasks = useTaskList({ show, doneDays });
+  const tasks = useTaskList({ show, doneDays: TASKS_DONE_DAYS });
   const rows = useMemo(() => tasks.data?.data ?? [], [tasks.data]);
   const options = useMemo(() => filterOptions(rows, { doneOpen }), [rows, doneOpen]);
   const filtered = useMemo(() => {
@@ -97,8 +91,8 @@ export function GlobalTasksPage() {
   const hasProjects = useMemo(() => rows.some(hasProject), [rows]);
   const grouping: GroupBy = groupBy === "project" && !hasProjects ? "state" : groupBy;
   const groups = useMemo(
-    () => leadWith(groupTasks(filtered, grouping), fresh?.ticket.id),
-    [filtered, grouping, fresh],
+    () => leadWith(groupTasks(filtered, grouping, sort), fresh?.ticket.id),
+    [filtered, grouping, sort, fresh],
   );
   const rowsRef = useRef(rows);
   rowsRef.current = rows;
@@ -309,6 +303,7 @@ export function GlobalTasksPage() {
             ))}
           </DropdownMenuContent>
         </DropdownMenu>
+        <TaskSortMenu sort={sort} onSortChange={setSort} className={PHONE_TAP_HEIGHT} />
 
         <div className="ml-auto">
           <DropdownMenu>
@@ -335,18 +330,6 @@ export function GlobalTasksPage() {
                   <DropdownMenuRadioItem value="project">Project</DropdownMenuRadioItem>
                 )}
                 <DropdownMenuRadioItem value="agent">Agent</DropdownMenuRadioItem>
-              </DropdownMenuRadioGroup>
-              <DropdownMenuSeparator />
-              <DropdownMenuLabel>Show done tasks from</DropdownMenuLabel>
-              <DropdownMenuRadioGroup
-                value={String(doneDays)}
-                onValueChange={(value) => setDoneDays(Number(value))}
-              >
-                {DONE_WINDOWS.map((window) => (
-                  <DropdownMenuRadioItem key={window.days} value={String(window.days)}>
-                    {window.label}
-                  </DropdownMenuRadioItem>
-                ))}
               </DropdownMenuRadioGroup>
             </DropdownMenuContent>
           </DropdownMenu>
@@ -398,7 +381,6 @@ export function GlobalTasksPage() {
       <TaskList
         groups={groups}
         grouping={grouping}
-        doneDays={doneDays}
         doneFold={{ open: doneOpen, onOpenChange: setDoneOpen }}
         lit={lit}
         onOpen={open}

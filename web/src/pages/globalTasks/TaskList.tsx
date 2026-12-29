@@ -46,12 +46,6 @@ export function useTaskList(scope: TaskListScope | null) {
   });
 }
 
-export function doneHeading(days: number): string {
-  if (days === 1) return "Done today";
-  if (days === 7) return "Done this week";
-  return `Done in the past ${days} days`;
-}
-
 function formatUpdated(updatedAt: number): string | null {
   // updated_at is in seconds.
   const parsed = new Date(updatedAt * 1000);
@@ -88,7 +82,6 @@ const NO_ROW_CONTEXT: TaskRowContext = {};
  */
 export function TaskList({
   groups,
-  doneDays,
   lit = null,
   needsYouLead = null,
   onOpen,
@@ -98,7 +91,6 @@ export function TaskList({
   groups: TaskGroups;
   /** How the groups were made; every section heads the same way whatever it is. */
   grouping: GroupBy;
-  doneDays: number;
   /** Other things waiting on the viewer, such as tool approvals, shown first under Needs you. */
   needsYouLead?: { count: number; content: ReactNode } | null;
   /** The row to light up, as a just-filed task. */
@@ -153,10 +145,10 @@ export function TaskList({
             type="button"
             className="mb-3 flex items-center gap-2 text-base font-semibold hover:text-foreground/80"
             aria-expanded={doneOpen}
-            aria-label={`${doneHeading(doneDays)}, ${doneCount}`}
+            aria-label={`Done, ${doneCount}`}
             onClick={() => setDoneOpen(!doneOpen)}
           >
-            {doneHeading(doneDays)}
+            Done
             <span className="font-normal text-muted-foreground">{doneCount}</span>
             {doneOpen ? (
               <ChevronDownIcon className="size-4 text-muted-foreground" />

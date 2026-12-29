@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { useEffect } from "react";
 
-import { type GlobalTask, globalTaskKeys, listTasks } from "@/lib/globalTasksApi";
+import { type GlobalTask, globalTaskKeys, listTasks, TASKS_DONE_DAYS } from "@/lib/globalTasksApi";
 import { useNavigate } from "@/lib/routing";
 import { isUrgent } from "@/lib/ticketPriority";
 import { showUrgentNotice, takeNewUrgentAsks } from "@/lib/urgentNotices";
@@ -22,8 +22,9 @@ function hasActiveUrgent(tasks: readonly GlobalTask[] | undefined): boolean {
 /** The viewer's default Tasks list, read faster while any of its Urgent work is moving. */
 function useMyTasks(enabled: boolean): GlobalTask[] | undefined {
   const query = useQuery({
-    queryKey: globalTaskKeys.list("mine", 7),
-    queryFn: ({ signal }) => listTasks({ show: "mine", doneDays: 7 }, signal),
+    // The Tasks page's own query, so the two share one read.
+    queryKey: globalTaskKeys.list("mine", TASKS_DONE_DAYS),
+    queryFn: ({ signal }) => listTasks({ show: "mine", doneDays: TASKS_DONE_DAYS }, signal),
     refetchInterval: (current) =>
       hasActiveUrgent(current.state.data?.data) ? URGENT_REFETCH_MS : NEEDS_YOU_REFETCH_MS,
     enabled,

@@ -2,12 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { ListChecksIcon } from "lucide-react";
 import { useMemo, useState } from "react";
 
-import {
-  AGENT_TASKS_DONE_DAYS,
-  agentBoardScope,
-  type AgentTaskFilter,
-  type GlobalTask,
-} from "@/lib/globalTasksApi";
+import { agentBoardScope, type AgentTaskFilter, type GlobalTask } from "@/lib/globalTasksApi";
 import {
   canEditOmniAgent,
   formatUsd,
@@ -22,6 +17,7 @@ import { useViewerId } from "@/hooks/useViewerId";
 import { openGlobalTask } from "@/pages/globalTasks/openGlobalTask";
 import { TaskList, useTaskList } from "@/pages/globalTasks/TaskList";
 import { groupTasks } from "@/pages/globalTasks/taskGrouping";
+import { TaskSortMenu, useTaskSort } from "@/pages/globalTasks/TaskSortMenu";
 import { personName } from "@/projectHome/factoryTicketLabels";
 import {
   hideTaskDetail,
@@ -160,7 +156,8 @@ function AgentTaskList({
     return task.requested_by === viewerId ? "you" : personName(task.requested_by);
   };
   const rows = useMemo(() => data?.data ?? [], [data]);
-  const groups = useMemo(() => groupTasks(rows, "state"), [rows]);
+  const [sort, setSort] = useTaskSort();
+  const groups = useMemo(() => groupTasks(rows, "state", sort), [rows, sort]);
   // A tool approval in the agent's own sessions waits on the viewer just like a question.
   const approvals = useAgentSessionApprovals(projectId, rows);
   // Only the agent's own tasks have a cost here; a task from another agent's board is its own,
@@ -194,12 +191,12 @@ function AgentTaskList({
     }
   };
 
-  const filterBar =
+  const filterTabs =
     filters.length > 0 ? (
       <div
         role="group"
         aria-label="Show tasks"
-        className="mb-3 flex gap-1"
+        className="flex gap-1"
         data-testid="agent-task-filters"
       >
         {filters.map((option) => (
@@ -220,6 +217,16 @@ function AgentTaskList({
             {FILTER_LABELS[option]}
           </button>
         ))}
+      </div>
+    ) : null;
+  // Sorting needs rows to sort, so the bar shows it once there are some.
+  const filterBar =
+    filterTabs != null || rows.length > 0 ? (
+      <div className="mb-3 flex items-center gap-2">
+        {filterTabs}
+        {rows.length > 0 && (
+          <TaskSortMenu sort={sort} onSortChange={setSort} className="ml-auto max-md:h-11" />
+        )}
       </div>
     ) : null;
 
@@ -274,7 +281,6 @@ function AgentTaskList({
         <TaskList
           groups={groups}
           grouping="state"
-          doneDays={AGENT_TASKS_DONE_DAYS}
           needsYouLead={
             approvals.count > 0
               ? {

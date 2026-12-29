@@ -82,6 +82,8 @@ const board: GlobalTask[] = [
     number: 3,
     title: "Session export works for large transcripts",
     target_date: "2026-12-29",
+    // Moved most recently, so it leads Waiting on you.
+    updated_at: now - 5,
     needs_you: true,
     needs_human: "OK to merge PR #123?",
     ask: { reason: "question", question: "OK to merge PR #123?", responders: ["me"] },
@@ -573,7 +575,7 @@ describe("AgentTasksPanel", () => {
       String(path).startsWith("/v1/factory/tasks"),
     );
     expect(tasksCalls.map(([path]) => path)).toEqual([
-      "/v1/factory/tasks?done_days=7&project=p-agent&filter=mine",
+      "/v1/factory/tasks?done_days=365&project=p-agent&filter=mine",
     ]);
     const cards = within(waiting).getAllByTestId(/^global-task-/);
     expect(cards[0]).toHaveTextContent("OK to merge PR #123?");
@@ -724,7 +726,7 @@ describe("AgentTasksPanel", () => {
     expect(within(notStarted).getByTestId("global-task-t-waiting")).toBeInTheDocument();
     // Done folds away, as on the Tasks page.
     const done = screen.getByTestId("global-tasks-done");
-    await userEvent.click(within(done).getByRole("button", { name: /Done this week/ }));
+    await userEvent.click(within(done).getByRole("button", { name: /^Done, / }));
     const shipped = within(done).getByTestId("global-task-t-done");
     expect(within(shipped).getByTestId("task-row-state-t-done")).toHaveTextContent(/^Done$/);
     expect(shipped).not.toHaveTextContent("Released");
@@ -934,7 +936,7 @@ describe("AgentTasksPanel", () => {
     await user.click(screen.getByTestId("agent-task-filter-all"));
     expect(await screen.findByTestId("global-task-t-theirs")).toBeInTheDocument();
     expect(fetchMock).toHaveBeenCalledWith(
-      "/v1/factory/tasks?done_days=7&project=p-agent&filter=all",
+      "/v1/factory/tasks?done_days=365&project=p-agent&filter=all",
       expect.anything(),
     );
     expect(screen.getByTestId("task-row-subtitle-t-theirs")).toHaveTextContent(

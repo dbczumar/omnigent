@@ -67,7 +67,6 @@ it("spins only the open tasks a worker has a turn running on", async () => {
         <TaskList
           groups={groupTasks(tasks, "state")}
           grouping="state"
-          doneDays={7}
           doneFold={{ open: true, onOpenChange: () => undefined }}
           onOpen={() => undefined}
         />

@@ -199,9 +199,9 @@ describe("one task list everywhere", () => {
       .map(([path]) => String(path))
       .filter((path) => path.startsWith("/v1/factory/tasks"));
     expect(reads).toEqual([
-      "/v1/factory/tasks?show=mine&done_days=7",
-      "/v1/factory/tasks?done_days=7&project=p-agent&filter=mine",
-      "/v1/factory/tasks?show=all&done_days=7&project=p-build",
+      "/v1/factory/tasks?show=mine&done_days=365",
+      "/v1/factory/tasks?done_days=365&project=p-agent&filter=mine",
+      "/v1/factory/tasks?show=all&done_days=365&project=p-build",
     ]);
   });
 
