@@ -18810,7 +18810,7 @@ async def _handle_mcp_tools_call(
         "sys_scheduled_task_create",
         "sys_scheduled_task_update",
     )
-    if scheduled_change and request is not None and not is_retry:
+    if scheduled_change and request is not None and not is_retry and isinstance(arguments, dict):
         from omnigent.server.routes.scheduled_tasks import unaccepted_overlap_mode_error
 
         # Refuse before review: approving a task the server won't save leaves the
