@@ -12,7 +12,7 @@ import secrets
 import time
 import weakref
 from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Literal, Never, cast, get_args
 
 import httpx
@@ -2490,6 +2490,30 @@ def register_events_routes(
         ):
             raise OmnigentError(
                 "This session is archived; only its owner can send messages to it.",
+                code=ErrorCode.FORBIDDEN,
+            )
+        # A person's message reopens an archived chat through the Undo path, so its
+        # turn runs on a live session and its MCP routes see it as live.
+        if human_input and conv.archived and isinstance(request, Request):
+            unarchive = getattr(request.app.state, "session_unarchive", None)
+            if unarchive is None:
+                raise OmnigentError(
+                    "This session is archived; unarchive it before sending a message.",
+                    code=ErrorCode.FORBIDDEN,
+                )
+            await unarchive(request, session_id)
+            conv = replace(conv, archived=False)
+        # Agents, not people, must not wake an archived chat; its teardown and the
+        # person's remedy stay the only way back.
+        if (
+            starts_turn
+            and conv.archived
+            and not human_input
+            and isinstance(request, Request)
+            and request.headers.get(ORCHESTRATION_SOURCE_HEADER)
+        ):
+            raise OmnigentError(
+                "This session is archived; unarchive it or use another session.",
                 code=ErrorCode.FORBIDDEN,
             )
         # Checked and marked with no await between, so an input and a
