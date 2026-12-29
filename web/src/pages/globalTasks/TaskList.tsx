@@ -34,7 +34,11 @@ import {
   STUCK_GROUP,
   type TaskGroups,
 } from "@/pages/globalTasks/taskGrouping";
-import { briefForViewer, questionForViewer } from "@/projectHome/factoryTicketLabels";
+import {
+  briefForViewer,
+  questionForViewer,
+  splitAskContext,
+} from "@/projectHome/factoryTicketLabels";
 import { projectHomePath } from "@/projectHome/projectHomeNavigation";
 import { currentBriefWording } from "@/shell/agentTasks/taskBriefWording";
 import { listedTaskState } from "@/shell/agentTasks/taskState";
@@ -295,11 +299,18 @@ export function TaskRow({
   // A question on one of the task's milestones is answered on that milestone.
   const milestone = task.ask == null ? (task.waiting_on ?? null) : null;
   const asked = milestone ? waitingMilestoneTask(task) : task;
-  const subtitle = task.needs_you
-    ? questionForViewer(
-        asked.ask?.question ?? approvalWait(asked) ?? asked.needs_human ?? "Waiting on you",
-        viewerId,
+  // An ask's "Waiting: … Meanwhile: …" is context: muted under the question it follows.
+  const asking = task.needs_you
+    ? splitAskContext(
+        questionForViewer(
+          asked.ask?.question ?? approvalWait(asked) ?? asked.needs_human ?? "Waiting on you",
+          viewerId,
+        ),
       )
+    : null;
+  const askContext = asking?.context ?? null;
+  const subtitle = asking
+    ? asking.question
     : task.latest_update &&
       briefForViewer(currentBriefWording(task.latest_update), viewerId, {
         address: task.ask != null,
@@ -368,11 +379,21 @@ export function TaskRow({
           <div
             className={cn(
               "line-clamp-2 text-xs break-words @2xl:line-clamp-none @2xl:truncate",
-              task.needs_you ? "text-pink-700 dark:text-pink-300" : "text-muted-foreground",
+              task.needs_you
+                ? "font-semibold text-pink-700 dark:text-pink-300"
+                : "text-muted-foreground",
             )}
             data-testid={`task-row-subtitle-${task.id}`}
           >
             {subtitle}
+          </div>
+        )}
+        {askContext && (
+          <div
+            className="line-clamp-2 text-xs break-words text-muted-foreground @2xl:line-clamp-1"
+            data-testid={`task-row-ask-context-${task.id}`}
+          >
+            {askContext}
           </div>
         )}
         {hasDetails && (
