@@ -1451,6 +1451,7 @@ def register_events_routes(
     register_role_session_stop: Callable[[Callable[[Request, str, str], Awaitable[None]]], None]
     | None = None,
     register_session_interrupt: Callable[..., None] | None = None,
+    register_session_delete: Callable[..., None] | None = None,
 ) -> None:
     """Register the events, stream, and delete routes on router.
 
@@ -1459,6 +1460,8 @@ def register_events_routes(
         claude-sdk ``/clear`` unsupported.
     :param register_role_session_stop: Receives the ordinary owner Stop lifecycle
         for in-process Factory role replacement.
+    :param register_session_delete: Receives the owner delete, called as
+        ``delete(request, session_id)``, for deleting an agent's sessions with it.
     """
 
     event_router = APIRouter(route_class=_SessionEventBodyLimitRoute)
@@ -6259,3 +6262,6 @@ def register_events_routes(
         except Exception:
             pass
         return ConversationDeleted(id=session_id)
+
+    if register_session_delete is not None:
+        register_session_delete(delete_session)

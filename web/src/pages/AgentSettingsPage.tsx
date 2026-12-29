@@ -22,6 +22,7 @@ import { factoryKeys, updateMandate } from "@/lib/factoryApi";
 import { nativeCodingAgentForHarness } from "@/lib/nativeCodingAgents";
 import { Link, useNavigate, useParams, useSearchParams } from "@/lib/routing";
 import {
+  agentDestination,
   OMNI_AGENTS_QUERY_KEY,
   addOmniAgentToSlack,
   canEditOmniAgent,
@@ -58,9 +59,9 @@ import { AgentShareForm } from "@/projectHome/FactoryShareDialog";
 import { personName } from "@/projectHome/factoryTicketLabels";
 import { projectHomePath } from "@/projectHome/projectHomeNavigation";
 import { readFactorySettings } from "@/projectHome/useFactoryProject";
-import { agentDestination } from "@/shell/AgentsSection";
 import { AgentIcon } from "@/shell/agentLanding/AgentIcon";
 import { DeleteAgentDialog } from "@/shell/DeleteAgentDialog";
+import { useArchiveAgent } from "@/shell/useArchiveAgent";
 import { retryTransientErrors } from "@/lib/queryRetry";
 
 function errorStatus(error: unknown): number | null {
@@ -155,6 +156,7 @@ function AgentSettings({ agent }: { agent: OmniAgent }) {
   const [dialog, setDialog] = useState<"mandate" | "share" | null>(null);
   const [confirmReset, setConfirmReset] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const { archive } = useArchiveAgent();
 
   // Once the agent's board is on, its instructions are the board's mandate, which the
   // agent's own sessions also write; edit it through the mandate editor and its history.
@@ -487,6 +489,17 @@ function AgentSettings({ agent }: { agent: OmniAgent }) {
                 </Button>
               ))}
             {canEdit && !isOmni && (
+              <Button
+                size="sm"
+                className="max-md:h-11"
+                variant="outline"
+                data-testid="agent-settings-archive"
+                onClick={() => void archive(agent).then((done) => done && navigate("/"))}
+              >
+                Archive
+              </Button>
+            )}
+            {isOwner && !isOmni && (
               <Button
                 size="sm"
                 className="max-md:h-11"

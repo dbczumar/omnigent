@@ -2597,6 +2597,19 @@ describe("SettingsPage", () => {
     expect(localStorage.getItem("omnigent:archived-retention-days")).toBe("30");
   });
 
+  it("switches Archived between its Sessions and Agents tabs", async () => {
+    const user = userEvent.setup();
+    mocks.conversations = [conv("conv_archived", { archived: true, title: "Old chat" })];
+    renderPage("/settings/archived");
+
+    expect(screen.getByTestId("archived-tab-sessions")).toHaveAttribute("data-state", "active");
+    await user.click(screen.getByTestId("archived-tab-agents"));
+    expect(await screen.findByRole("heading", { name: "Archived agents" })).toBeInTheDocument();
+    expect(screen.queryByTestId("archived-search")).not.toBeInTheDocument();
+    await user.click(screen.getByTestId("archived-tab-sessions"));
+    expect(screen.getByRole("heading", { name: "Archived sessions" })).toBeInTheDocument();
+  });
+
   it("deletes an archived session after confirming, with no row-click navigation", () => {
     mocks.conversations = [conv("conv_archived", { archived: true, title: "Old chat" })];
     renderPage("/settings/archived");

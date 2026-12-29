@@ -20,6 +20,9 @@ const DELETE_SESSIONS = {
   variants: { one: { before: "Delete ", after: " session" } },
 } as const;
 
+/** The tabs switching Settings › Archived between its two lists. */
+const ARCHIVED_VIEW_CHOICES = ["Sessions", "Agents"];
+
 export const ARCHIVED_SESSIONS_ENTRY = settingsEntry({
   id: "archived-sessions",
   section: "archived",
@@ -40,6 +43,7 @@ export const ARCHIVED_SESSIONS_ENTRY = settingsEntry({
     "find",
   ],
   parts: {
+    view: "Archived view",
     search: "Search archived sessions",
     retention: "Mark archived sessions as expired after",
     projectFilter: "Filter archived sessions by project",
@@ -54,7 +58,10 @@ export const ARCHIVED_SESSIONS_ENTRY = settingsEntry({
     loadMore: "Load more",
     retry: "Retry",
   },
-  partChoices: { retention: ARCHIVED_RETENTION_OPTIONS.map((option) => option.label) },
+  partChoices: {
+    view: ARCHIVED_VIEW_CHOICES,
+    retention: ARCHIVED_RETENTION_OPTIONS.map((option) => option.label),
+  },
   // The selection bar replaces Select while choosing; the rest show only when they apply.
   presence: {
     projectFilter: { states: ["has projects"] },
@@ -98,4 +105,22 @@ export const ARCHIVED_SESSIONS_ENTRY = settingsEntry({
   focus: "retention",
 });
 
-export const ARCHIVED_SETTINGS = [ARCHIVED_SESSIONS_ENTRY] as const;
+export const ARCHIVED_AGENTS_ENTRY = settingsEntry({
+  id: "archived-agents",
+  section: "archived",
+  label: "Archived agents",
+  description: "Unarchive agents or delete them permanently.",
+  keywords: ["archive", "archived", "unarchive", "restore", "delete", "expired", "agent"],
+  parts: { view: "Archived view" },
+  partChoices: { view: ARCHIVED_VIEW_CHOICES },
+  // Each archived agent's own Delete and Unarchive, and the confirmation Delete opens.
+  regions: {
+    agents: {
+      rowActions: { delete: "Delete agent", unarchive: "Unarchive" },
+      rowOverlays: { delete: { rowActions: { cancel: "Cancel", delete: "Delete" } } },
+    },
+  },
+  focus: "view",
+});
+
+export const ARCHIVED_SETTINGS = [ARCHIVED_SESSIONS_ENTRY, ARCHIVED_AGENTS_ENTRY] as const;
