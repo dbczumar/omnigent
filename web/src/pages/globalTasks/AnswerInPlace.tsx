@@ -294,6 +294,8 @@ function AnswerOnTicket({
   });
   // A question is answered with a reply (or one of its offered choices), never approved.
   const isQuestion = task.ask?.reason === "question";
+  // A pull request's sign-off: the app records its current head, and changes take words.
+  const isCommitSignOff = task.ask?.reason === "approved" || task.ask?.reason === "owner-ok";
   const offered = isQuestion ? (task.ask?.options ?? []) : [];
   // More, or longer, answers than fit a row are picked in the task: Reply opens it.
   const fits =
@@ -329,18 +331,33 @@ function AnswerOnTicket({
             disabled={answer.isPending}
             onClick={() => answer.mutate(() => approveTask(task))}
           >
-            Approve
+            {isCommitSignOff ? "Looks good, sign it off" : "Approve"}
           </Button>
-          <Button
-            size="xs"
-            className="mobile-touch-target"
-            variant="outline"
-            componentId="global-tasks.hold"
-            disabled={answer.isPending}
-            onClick={() => answer.mutate(() => holdTask(task))}
-          >
-            Hold
-          </Button>
+          {isCommitSignOff ? (
+            !replying && (
+              <Button
+                size="xs"
+                className="mobile-touch-target"
+                variant="outline"
+                componentId="global-tasks.request-changes"
+                disabled={answer.isPending}
+                onClick={() => setReplying(true)}
+              >
+                I have changes
+              </Button>
+            )
+          ) : (
+            <Button
+              size="xs"
+              className="mobile-touch-target"
+              variant="outline"
+              componentId="global-tasks.hold"
+              disabled={answer.isPending}
+              onClick={() => answer.mutate(() => holdTask(task))}
+            >
+              Hold
+            </Button>
+          )}
         </>
       )}
       {choices.map((choice, index) => (
@@ -359,7 +376,7 @@ function AnswerOnTicket({
           {choice}
         </Button>
       ))}
-      {!replying ? (
+      {isCommitSignOff && !replying ? null : !replying ? (
         <Button
           size="xs"
           className="mobile-touch-target"

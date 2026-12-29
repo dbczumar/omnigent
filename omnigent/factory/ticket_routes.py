@@ -201,7 +201,8 @@ class TicketSignOff(BaseModel):
 
     @model_validator(mode="after")
     def validate_scope(self) -> "TicketSignOff":
-        if (self.sha is not None) != (self.id in ("approved", "owner-ok") and not self.withdraw):
+        # A commit approval without a SHA signs off the pull request's current head.
+        if self.sha is not None and (self.id not in ("approved", "owner-ok") or self.withdraw):
             raise ValueError("Supply a full commit SHA only for commit approvals")
         return self
 
@@ -758,7 +759,15 @@ def create_ticket_router(access: FactoryAccess) -> APIRouter:
         body: TicketSignOff,
         caller: person,
     ) -> dict[str, Any]:
-        """Give a ticket-wide sign-off under the existing label policy; stale views get 409."""
+        """Give a ticket-wide sign-off under the existing label policy; stale views get 409.
+
+        A commit approval sent without a SHA records the head of the ticket's one open
+        GitHub pull request, read now as the person, so nobody has to copy a hash.
+        """
+        if body.id in ("approved", "owner-ok") and not body.withdraw and body.sha is None:
+            body = body.model_copy(
+                update={"sha": await _current_pull_request_head(request, caller, ticket_id)}
+            )
         return await run_write(
             background,
             request,
@@ -767,6 +776,33 @@ def create_ticket_router(access: FactoryAccess) -> APIRouter:
             ticket_id,
             **body.model_dump(),
         )
+
+    async def _current_pull_request_head(
+        request: Request, caller: FactoryCaller, ticket_id: str
+    ) -> str:
+        linked = await run(request, caller, tickets.pull_requests, ticket_id)
+        urls = [
+            pr["url"]
+            for pr in linked["data"]
+            if github_pr_status.is_github_pull_request(pr["url"])
+        ]
+        scope, token = await github_pr_status.viewer_credential(request.app.state, caller.user_id)
+        statuses = await github_pr_status.pull_request_statuses(
+            urls, scope=scope, token=token, checks=False
+        )
+        heads = {
+            status["head_sha"]
+            for status in statuses
+            if status.get("state") == "OPEN" and isinstance(status.get("head_sha"), str)
+        }
+        if len(heads) != 1:
+            raise HTTPException(
+                409,
+                "There's no open pull request to sign off on this task"
+                if not heads
+                else "This task has more than one open pull request, so it isn't clear which to sign off",
+            )
+        return heads.pop()
 
     @router.get(ticket_path + "/pull-requests")
     async def list_pull_requests(
