@@ -60,6 +60,10 @@ def own_work_stall_reason(waited_seconds: float) -> str:
 OWN_WORK_QUIET_SECONDS = 2 * HAND_OFF_STALL_SECONDS
 
 
+#: Why a task whose worker never got a host is flagged Stuck, in the person's words.
+OWN_WORK_NO_HOST_REASON = "No host is available to run it"
+
+
 def own_work_quiet_reason(quiet_seconds: float) -> str:
     """Why a task whose work stopped is flagged Stuck, in the person's words."""
     return f"Work on it stopped {max(int(quiet_seconds // 60), 1)} min ago"
