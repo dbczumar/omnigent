@@ -13,20 +13,20 @@ export interface SwitchHarnessResult {
   sessionId: string;
   agentId: string;
   agentName: string;
-  previousAgentName: string;
+  previousAgentName: string | null;
   harnessLabel: string;
-  previousHarnessLabel: string;
-  itemId: string;
+  previousHarnessLabel: string | null;
+  itemId: string | null;
 }
 
 interface SwitchHarnessWire {
   session_id: string;
   agent_id: string;
   agent_name: string;
-  previous_agent_name: string;
+  previous_agent_name: string | null;
   harness_label: string;
-  previous_harness_label: string;
-  item_id: string;
+  previous_harness_label: string | null;
+  item_id: string | null;
 }
 
 /**
@@ -73,6 +73,7 @@ function nonEmptyString(value: unknown): string | null {
 export function readHarnessSwitch(item: Record<string, unknown>): {
   from: string;
   to: string;
+  carried: boolean;
 } | null {
   // Keyed on the event type alone: the server records this item with its
   // resource_type set to "harness", not the session.
@@ -85,5 +86,6 @@ export function readHarnessSwitch(item: Record<string, unknown>): {
   const from = nonEmptyString(fields.from_label) ?? nonEmptyString(fields.from_agent_name);
   const to = nonEmptyString(fields.to_label) ?? nonEmptyString(fields.to_agent_name);
   if (from === null || to === null) return null;
-  return { from, to };
+  // Older items predate the flag; the server carried the thread for them.
+  return { from, to, carried: fields.carry_history !== false };
 }

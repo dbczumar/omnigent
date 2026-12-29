@@ -1422,6 +1422,7 @@ function parseOutputItem(data: Record<string, unknown>): StreamEvent | null {
       type: "harness_switched",
       from: harnessSwitch.from,
       to: harnessSwitch.to,
+      carried: harnessSwitch.carried,
       itemId,
       responseId,
     } satisfies HarnessSwitched;

@@ -1650,4 +1650,12 @@ describe("HarnessSwitchMarker", () => {
       "Switched from Claude Code to Codex · thread, tasks and memory carried over",
     );
   });
+
+  it("says so when the new harness starts without the thread", () => {
+    render(<HarnessSwitchMarker from="Claude Code" to="Cursor" carried={false} />);
+
+    expect(screen.getByTestId("harness-switch-divider").textContent).toBe(
+      "Switched from Claude Code to Cursor · starts without the earlier thread",
+    );
+  });
 });

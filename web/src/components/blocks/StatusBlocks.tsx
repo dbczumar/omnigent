@@ -1037,7 +1037,15 @@ export function CompactionMarker() {
  * Divider where the session moved to another harness mid-thread. Rules on both
  * sides keep it a break in the transcript, not a message.
  */
-export function HarnessSwitchMarker({ from, to }: { from: string; to: string }) {
+export function HarnessSwitchMarker({
+  from,
+  to,
+  carried = true,
+}: {
+  from: string;
+  to: string;
+  carried?: boolean;
+}) {
   return (
     <div
       className="not-prose flex w-full items-center gap-3 py-2 text-xs text-muted-foreground"
@@ -1045,7 +1053,10 @@ export function HarnessSwitchMarker({ from, to }: { from: string; to: string }) 
     >
       <span aria-hidden="true" className="min-w-0 flex-1 border-t border-border" />
       <span className="min-w-0 text-center break-words">
-        Switched from {from} to {to} · thread, tasks and memory carried over
+        Switched from {from} to {to}
+        {carried
+          ? " · thread, tasks and memory carried over"
+          : " · starts without the earlier thread"}
       </span>
       <span aria-hidden="true" className="min-w-0 flex-1 border-t border-border" />
     </div>

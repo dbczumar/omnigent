@@ -846,6 +846,7 @@ function* processEvent(state: ReducerState, event: StreamEvent): Generator<AnyBl
         ctx: ctx(state, event.itemId || null, event.responseId || null),
         from: event.from,
         to: event.to,
+        carried: event.carried,
       } satisfies HarnessSwitchBlock;
       return;
     }

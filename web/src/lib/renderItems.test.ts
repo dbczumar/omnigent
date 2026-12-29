@@ -4903,6 +4903,7 @@ describe("harness switch divider bubbles", () => {
         ctx: ctx({ itemId: "hs_1", responseId: "harness_switch_abc" }),
         from: "Claude Code",
         to: "Codex",
+        carried: true,
       },
       {
         type: "text_done",
@@ -4925,6 +4926,7 @@ describe("harness switch divider bubbles", () => {
       itemId: "hs_1",
       from: "Claude Code",
       to: "Codex",
+      carried: true,
     });
   });
 
@@ -4949,7 +4951,13 @@ describe("harness switch divider bubbles", () => {
     const bubbles = buildBubbles(itemsToBlocks([item]), null);
 
     expect(bubbles).toEqual([
-      { kind: "harness_switch", itemId: "item_switch", from: "Claude Code", to: "Codex" },
+      {
+        kind: "harness_switch",
+        itemId: "item_switch",
+        from: "Claude Code",
+        to: "Codex",
+        carried: true,
+      },
     ]);
   });
 });

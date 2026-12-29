@@ -770,6 +770,7 @@ describe("parseEvent — response.output_item.done (harness switch)", () => {
       type: "harness_switched",
       from: "Claude Code",
       to: "Codex",
+      carried: true,
       itemId: "item_switch",
       responseId: "harness_switch_abc",
     });

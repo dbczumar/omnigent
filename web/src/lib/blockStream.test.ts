@@ -2230,6 +2230,7 @@ describe("harness switch", () => {
         type: "harness_switched",
         from: "Claude Code",
         to: "Codex",
+        carried: true,
         itemId: "item_switch",
         responseId: "harness_switch_abc",
       },
@@ -2241,6 +2242,7 @@ describe("harness switch", () => {
       type: "harness_switch",
       from: "Claude Code",
       to: "Codex",
+      carried: true,
       ctx: { itemId: "item_switch", responseId: "harness_switch_abc" },
     });
   });

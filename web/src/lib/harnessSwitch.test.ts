@@ -56,7 +56,11 @@ function switchItem(overrides: Record<string, unknown> = {}): Record<string, unk
 
 describe("readHarnessSwitch", () => {
   it("reads the from and to labels from a switch item", () => {
-    expect(readHarnessSwitch(switchItem())).toEqual({ from: "Claude Code", to: "Codex" });
+    expect(readHarnessSwitch(switchItem())).toEqual({
+      from: "Claude Code",
+      to: "Codex",
+      carried: true,
+    });
   });
 
   it("falls back to the agent names when a label is missing", () => {
@@ -68,7 +72,7 @@ describe("readHarnessSwitch", () => {
         to_label: "",
       },
     });
-    expect(readHarnessSwitch(item)).toEqual({ from: "Claude Code", to: "Codex" });
+    expect(readHarnessSwitch(item)).toEqual({ from: "Claude Code", to: "Codex", carried: true });
   });
 
   it("returns null when either side has no name", () => {
@@ -130,5 +134,13 @@ describe("switchSessionHarness", () => {
 
     expect(error).toBeInstanceOf(ApiError);
     expect((error as ApiError).status).toBe(409);
+  });
+});
+
+describe("readHarnessSwitch carry flag", () => {
+  it("reports a switch whose new harness started without the thread", () => {
+    const item = switchItem();
+    (item.resource as Record<string, unknown>).carry_history = false;
+    expect(readHarnessSwitch(item)).toEqual({ from: "Claude Code", to: "Codex", carried: false });
   });
 });

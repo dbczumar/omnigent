@@ -1097,6 +1097,7 @@ describe("harness switch divider", () => {
         ctx: expect.objectContaining({ itemId: "item_switch", responseId: "harness_switch_abc" }),
         from: "Claude Code",
         to: "Codex",
+        carried: true,
       },
     ]);
   });

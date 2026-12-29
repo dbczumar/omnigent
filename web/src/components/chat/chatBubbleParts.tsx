@@ -1142,7 +1142,7 @@ export const BubbleView = memo(
     }
     if (bubble.kind === "compaction") return <CompactionMarker />;
     if (bubble.kind === "harness_switch") {
-      return <HarnessSwitchMarker from={bubble.from} to={bubble.to} />;
+      return <HarnessSwitchMarker from={bubble.from} to={bubble.to} carried={bubble.carried} />;
     }
     if (bubble.kind === "subagent_activity") {
       return <ActivityNotice data={bubble.data} />;

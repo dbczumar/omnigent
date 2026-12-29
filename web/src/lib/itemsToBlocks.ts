@@ -501,9 +501,9 @@ function compactionToBlock(item: CompactionItem): CompactionBlock {
 
 function harnessSwitchToBlock(
   item: ConversationItem,
-  { from, to }: { from: string; to: string },
+  { from, to, carried }: { from: string; to: string; carried: boolean },
 ): HarnessSwitchBlock {
-  return { type: "harness_switch", ctx: ctxFor(item), from, to };
+  return { type: "harness_switch", ctx: ctxFor(item), from, to, carried };
 }
 
 /**

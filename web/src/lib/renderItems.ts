@@ -291,7 +291,7 @@ export type Bubble =
     }
   | { kind: "compaction_loading"; itemId: string; createdAtS?: number }
   | { kind: "compaction"; itemId: string }
-  | { kind: "harness_switch"; itemId: string; from: string; to: string }
+  | { kind: "harness_switch"; itemId: string; from: string; to: string; carried: boolean }
   | { kind: "subagent_activity"; itemId: string; data: Record<string, unknown> }
   | {
       kind: "routing_decision";
@@ -1041,6 +1041,7 @@ function walkBubbles(
         itemId: b.ctx.itemId ?? `harness_switch_${i}`,
         from: b.from,
         to: b.to,
+        carried: b.carried,
       });
       i += 1;
       continue;
@@ -2187,7 +2188,7 @@ export function bubblesEqual(a: Bubble, b: Bubble): boolean {
     return a.itemId === b.itemId;
   }
   if (a.kind === "harness_switch" && b.kind === "harness_switch") {
-    return a.itemId === b.itemId && a.from === b.from && a.to === b.to;
+    return a.itemId === b.itemId && a.from === b.from && a.to === b.to && a.carried === b.carried;
   }
   if (a.kind === "routing_decision" && b.kind === "routing_decision") {
     // Verdict fields are immutable per item, so the id alone identifies it.

@@ -620,6 +620,8 @@ export interface HarnessSwitchBlock {
   from: string;
   /** The harness the thread continues on, e.g. "Codex". */
   to: string;
+  /** Whether the new harness was given the thread; false when it starts fresh. */
+  carried: boolean;
 }
 
 /** A file artifact produced by the agent. */

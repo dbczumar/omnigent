@@ -108,7 +108,7 @@ def harness_display_name(agent_name: str | None) -> str | None:
     return agent_name or None
 
 
-def _old_harness_label_keys(conv: Conversation) -> frozenset[str]:
+def _old_harness_label_keys(conv: Conversation, previous: Agent | None) -> frozenset[str]:
     """Labels that only mean something to the harness being left."""
     from omnigent.mcp_selection import MCP_SELECTION_PREFIX
 
@@ -116,7 +116,12 @@ def _old_harness_label_keys(conv: Conversation) -> frozenset[str]:
         _CLAUDE_NATIVE_PERMISSION_MODE_LABEL_KEY,
         _CLAUDE_NATIVE_LAUNCH_PERMISSION_MODE_LABEL_KEY,
     }
-    keys.update(key for key in conv.labels if key.startswith(MCP_SELECTION_PREFIX))
+    prefixes = [MCP_SELECTION_PREFIX]
+    native = native_coding_agent_for_agent_name(previous.name if previous else None)
+    if native is not None:
+        # e.g. Codex's plan-mode label, Claude Code's permission-mode revision.
+        prefixes.append(f"omnigent.{native.harness.replace('-', '_')}.")
+    keys.update(key for key in conv.labels if key.startswith(tuple(prefixes)))
     return frozenset(keys)
 
 
@@ -129,6 +134,8 @@ def register_harness_switch_routes(
     permission_store: PermissionStore | None = None,
 ) -> None:
     """Register the in-place harness switch route on *router*."""
+    # One switch per session at a time, so two clicks can't both pass validation.
+    switch_locks: dict[str, asyncio.Lock] = {}
 
     async def _wait_until_idle(session_id: str) -> Conversation:
         """Return the session once no turn is running, or refuse after a while."""
@@ -183,6 +190,7 @@ def register_harness_switch_routes(
         target: Agent,
         previous_label: str | None,
         target_label: str,
+        carry_history: bool,
     ) -> str | None:
         """Persist and publish the thread item the divider renders."""
         from omnigent.server.routes import sessions as facade
@@ -198,11 +206,13 @@ def register_harness_switch_routes(
                 "to_agent_id": target.id,
                 "to_agent_name": target.name,
                 "to_label": target_label,
+                "carry_history": carry_history,
             },
         }
+        response_id = f"harness_switch_{uuid.uuid4().hex}"
         item = NewConversationItem(
             type="resource_event",
-            response_id=f"harness_switch_{uuid.uuid4().hex}",
+            response_id=response_id,
             data=parse_item_data("resource_event", item_data),
         )
         item_id: str | None = None
@@ -219,7 +229,13 @@ def register_harness_switch_routes(
             session_id,
             {
                 "type": "response.output_item.done",
-                "item": {"id": item_id, "type": "resource_event", **item_data},
+                "item": {
+                    "id": item_id,
+                    "type": "resource_event",
+                    "response_id": response_id,
+                    "created_at": int(time.time()),
+                    **item_data,
+                },
             },
         )
         return item_id
@@ -251,103 +267,112 @@ def register_harness_switch_routes(
         await _require_access_and_level(
             user_id, session_id, LEVEL_OWNER, permission_store, conversation_store
         )
-        conv = await asyncio.to_thread(conversation_store.get_conversation, session_id)
-        if conv is None:
-            raise OmnigentError(f"Session not found: {session_id!r}", code=ErrorCode.NOT_FOUND)
-        if conv.kind == "sub_agent" or conv.labels.get(SIDE_CHAT_LABEL_KEY):
-            raise OmnigentError(
-                "Only a top-level session can switch its harness.",
-                code=ErrorCode.INVALID_INPUT,
+        # A second switch waits here, then sees the first one's agent and is refused.
+        async with switch_locks.setdefault(session_id, asyncio.Lock()):
+            conv = await asyncio.to_thread(conversation_store.get_conversation, session_id)
+            if conv is None:
+                raise OmnigentError(f"Session not found: {session_id!r}", code=ErrorCode.NOT_FOUND)
+            if conv.kind == "sub_agent" or conv.labels.get(SIDE_CHAT_LABEL_KEY):
+                raise OmnigentError(
+                    "Only a top-level session can switch its harness.",
+                    code=ErrorCode.INVALID_INPUT,
+                )
+            if role_requires_approval(conv.labels):
+                raise OmnigentError(
+                    "A Factory role's session keeps the harness its role sets.",
+                    code=ErrorCode.INVALID_INPUT,
+                )
+            if conv.inference_snapshot is not None:
+                raise OmnigentError(
+                    "This session has a saved harness and provider configuration. "
+                    "Start a new session to use another harness.",
+                    code=ErrorCode.INVALID_INPUT,
+                )
+            target = await asyncio.to_thread(agent_store.get, body.agent_id)
+            if target is None or target.session_id is not None or target.kind != "server":
+                raise OmnigentError(
+                    f"Agent not found or not a built-in harness: {body.agent_id!r}",
+                    code=ErrorCode.NOT_FOUND,
+                )
+            if target.id == conv.agent_id:
+                raise OmnigentError(
+                    "The session already runs this harness.", code=ErrorCode.INVALID_INPUT
+                )
+            previous = (
+                await asyncio.to_thread(agent_store.get, conv.agent_id) if conv.agent_id else None
             )
-        if role_requires_approval(conv.labels):
-            raise OmnigentError(
-                "A Factory role's session keeps the harness its role sets.",
-                code=ErrorCode.INVALID_INPUT,
-            )
-        if conv.inference_snapshot is not None:
-            raise OmnigentError(
-                "This session has a saved harness and provider configuration. "
-                "Start a new session to use another harness.",
-                code=ErrorCode.INVALID_INPUT,
-            )
-        target = await asyncio.to_thread(agent_store.get, body.agent_id)
-        if target is None or target.session_id is not None or target.kind != "server":
-            raise OmnigentError(
-                f"Agent not found or not a built-in harness: {body.agent_id!r}",
-                code=ErrorCode.NOT_FOUND,
-            )
-        if target.id == conv.agent_id:
-            raise OmnigentError(
-                "The session already runs this harness.", code=ErrorCode.INVALID_INPUT
-            )
-        previous = (
-            await asyncio.to_thread(agent_store.get, conv.agent_id) if conv.agent_id else None
-        )
-        if previous is not None and previous.bundle_location == target.bundle_location:
-            raise OmnigentError(
-                "The session already runs this harness.", code=ErrorCode.INVALID_INPUT
-            )
+            if previous is not None and previous.bundle_location == target.bundle_location:
+                raise OmnigentError(
+                    "The session already runs this harness.", code=ErrorCode.INVALID_INPUT
+                )
 
-        conv = await _wait_until_idle(session_id)
-        copy_model_settings = previous is not None and await asyncio.to_thread(
-            _same_provider_family, previous, target
-        )
-        carry_history = await asyncio.to_thread(_agent_carries_native_fork_history, target)
-        presentation_labels = await asyncio.to_thread(_presentation_labels_for_agent, target)
-        try:
-            await asyncio.to_thread(
-                conversation_store.switch_conversation_harness,
+            bound_agent_id = conv.agent_id
+            conv = await _wait_until_idle(session_id)
+            if conv.agent_id != bound_agent_id:
+                raise OmnigentError(
+                    "The session's harness changed while waiting. Pick the harness again.",
+                    code=ErrorCode.CONFLICT,
+                )
+            copy_model_settings = previous is not None and await asyncio.to_thread(
+                _same_provider_family, previous, target
+            )
+            carry_history = await asyncio.to_thread(_agent_carries_native_fork_history, target)
+            presentation_labels = await asyncio.to_thread(_presentation_labels_for_agent, target)
+            try:
+                await asyncio.to_thread(
+                    conversation_store.switch_conversation_harness,
+                    session_id,
+                    target_agent_id=target.id,
+                    copy_model_settings=copy_model_settings,
+                    carry_history_into_native=carry_history,
+                    presentation_labels=presentation_labels,
+                    dropped_label_keys=_old_harness_label_keys(conv, previous),
+                )
+            except ConversationNotFoundError as exc:
+                raise OmnigentError(
+                    f"Session not found: {session_id!r}", code=ErrorCode.NOT_FOUND
+                ) from exc
+
+            _invalidate_runner_backed_snapshot_state(
+                session_id, cancel_inflight=True, drop_model_options=True
+            )
+            _invalidate_runner_init(request, session_id)
+            await _reset_runner(session_id, conv)
+
+            previous_label = harness_display_name(previous.name if previous else None)
+            target_label = harness_display_name(target.name) or target.name
+            facade.session_stream.publish(
                 session_id,
-                target_agent_id=target.id,
-                copy_model_settings=copy_model_settings,
-                carry_history_into_native=carry_history,
-                presentation_labels=presentation_labels,
-                dropped_label_keys=_old_harness_label_keys(conv),
+                SessionAgentChangedEvent(
+                    type="session.agent_changed",
+                    conversation_id=session_id,
+                    agent_id=target.id,
+                    agent_name=target.name,
+                ).model_dump(),
             )
-        except ConversationNotFoundError as exc:
-            raise OmnigentError(
-                f"Session not found: {session_id!r}", code=ErrorCode.NOT_FOUND
-            ) from exc
-
-        _invalidate_runner_backed_snapshot_state(
-            session_id, cancel_inflight=True, drop_model_options=True
-        )
-        _invalidate_runner_init(request, session_id)
-        await _reset_runner(session_id, conv)
-
-        previous_label = harness_display_name(previous.name if previous else None)
-        target_label = harness_display_name(target.name) or target.name
-        facade.session_stream.publish(
-            session_id,
-            SessionAgentChangedEvent(
-                type="session.agent_changed",
-                conversation_id=session_id,
+            item_id = await _record_switch(
+                session_id,
+                previous=previous,
+                target=target,
+                previous_label=previous_label,
+                target_label=target_label,
+                carry_history=carry_history,
+            )
+            _logger.info(
+                "Session harness switched",
+                extra={
+                    "session_id": session_id,
+                    "from_agent": previous.name if previous else None,
+                    "to_agent": target.name,
+                    "carry_history": carry_history,
+                },
+            )
+            return SessionSwitchHarnessResponse(
+                session_id=session_id,
                 agent_id=target.id,
                 agent_name=target.name,
-            ).model_dump(),
-        )
-        item_id = await _record_switch(
-            session_id,
-            previous=previous,
-            target=target,
-            previous_label=previous_label,
-            target_label=target_label,
-        )
-        _logger.info(
-            "Session harness switched",
-            extra={
-                "session_id": session_id,
-                "from_agent": previous.name if previous else None,
-                "to_agent": target.name,
-                "carry_history": carry_history,
-            },
-        )
-        return SessionSwitchHarnessResponse(
-            session_id=session_id,
-            agent_id=target.id,
-            agent_name=target.name,
-            previous_agent_name=previous.name if previous else None,
-            harness_label=target_label,
-            previous_harness_label=previous_label,
-            item_id=item_id,
-        )
+                previous_agent_name=previous.name if previous else None,
+                harness_label=target_label,
+                previous_harness_label=previous_label,
+                item_id=item_id,
+            )

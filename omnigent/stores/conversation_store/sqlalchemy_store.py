@@ -10420,8 +10420,8 @@ class SqlAlchemyConversationStore(ConversationStore):
         Rebind a session in place to another built-in agent (a harness switch).
 
         See :meth:`ConversationStore.switch_conversation_harness`. The
-        conversation phase (agent binding, overrides, labels) commits before
-        the metadata phase (native session id, launch args). No agent row is
+        metadata phase (native session id, launch args) commits before the
+        conversation phase (agent binding, overrides, labels). No agent row is
         created or deleted: built-in agents are shared, so the session binds
         the target directly.
 
@@ -10477,7 +10477,12 @@ class SqlAlchemyConversationStore(ConversationStore):
             row.session_overrides = _encode_session_overrides(overrides)
             row.updated_at = now
             existing = _fetch_labels(ap_sess, conversation_id)
-            present_drop = [key for key in drop_keys if key in existing]
+            present_drop = [
+                key
+                for key in existing
+                if key in drop_keys or key.startswith(_INSTANCE_SCOPED_LABEL_PREFIXES)
+            ]
+            present_drop = [key for key in present_drop if key not in upserts]
             if present_drop:
                 ap_sess.execute(
                     delete(SqlConversationLabel).where(
@@ -10488,12 +10493,6 @@ class SqlAlchemyConversationStore(ConversationStore):
                 )
             if upserts:
                 _upsert_labels(ap_sess, conversation_id, upserts, now)
-
-        run_write_transaction(
-            self._conv_session_immediate,
-            "switch_conversation_harness_conversation",
-            update_ap,
-        )
 
         def update_metadata(session: Session) -> None:
             meta_query = select(SqlConversationMetadata).where(
@@ -10512,10 +10511,18 @@ class SqlAlchemyConversationStore(ConversationStore):
             # its own defaults.
             meta.terminal_launch_args = None
 
+        # Metadata first: clearing the old CLI's resume state is harmless on
+        # its own, so a failure here leaves the session retryable on its old
+        # agent instead of bound to the new one with the old CLI's state.
         run_write_transaction(
             self._session_immediate,
             "switch_conversation_harness_metadata",
             update_metadata,
+        )
+        run_write_transaction(
+            self._conv_session_immediate,
+            "switch_conversation_harness_conversation",
+            update_ap,
         )
         conv = self.get_conversation(conversation_id)
         if conv is None:
