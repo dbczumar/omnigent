@@ -72,6 +72,8 @@ import { isLastingRefusal } from "@/lib/queryRetry";
 import { ApiError } from "@/lib/sessionsApi";
 import { factoryUpdatesSocket } from "@/lib/sessionUpdatesSocket";
 import { useSearchParams } from "@/lib/routing";
+import { cn } from "@/lib/utils";
+import { formatTargetDate } from "@/shell/agentTasks/taskDates";
 import { SessionUpdatedLabel } from "@/shell/sessionRowMeta";
 import { CopyTicketLinkButton, FactoryRelatedTickets } from "./FactoryRelatedTickets";
 import { RoleMentionTextarea } from "./FactoryRoleMentions";
@@ -92,7 +94,14 @@ import {
   TicketLabelChips,
   TicketLabelEditor,
 } from "./FactoryTicketLabelControls";
-import { ASSIGNEE_LABEL, labelWithKindName, personLabel, personName } from "./factoryTicketLabels";
+import {
+  ASSIGNEE_LABEL,
+  ESCALATES_TO_LABEL,
+  TARGET_DATE_LABEL,
+  labelWithKindName,
+  personLabel,
+  personName,
+} from "./factoryTicketLabels";
 import { FactoryTicketLayout } from "./FactoryTicketLayout";
 import { ProjectLinkCreate } from "./ProjectLinks";
 import {
@@ -377,8 +386,16 @@ function FactoryTicketPanelBody({
   }
   const barPrefix = factoryTicketNumberWithFallback(ticket.number, stage?.name ?? ticket.stage_id);
   // The Assignee picker already shows who has the ticket, so the labels row leaves it out.
+  const targetDate = ticket.labels.find((label) => label.key === TARGET_DATE_LABEL)?.value?.trim();
+  const escalationPerson = ticket.escalation?.person;
+  // These show as their own rows; the label editor still edits them.
   const rowLabels = ticket.labels
-    .filter((label) => label.key !== ASSIGNEE_LABEL)
+    .filter(
+      (label) =>
+        label.key !== ASSIGNEE_LABEL &&
+        label.key !== TARGET_DATE_LABEL &&
+        !(ticket.escalation && label.key === ESCALATES_TO_LABEL),
+    )
     .map((label) => labelWithKindName(label, kinds));
   const attachments = (
     <FactoryTicketAttachments
@@ -491,6 +508,35 @@ function FactoryTicketPanelBody({
               />
             </dd>
           </div>
+          {ticket.escalation && escalationPerson && (
+            <div className="flex min-w-0 items-center gap-2 group-data-[columns=2]/ticket:contents">
+              <dt className="text-muted-foreground">Escalates to</dt>
+              <dd
+                data-testid="factory-ticket-escalation"
+                data-lost-access={ticket.escalation.has_access ? undefined : ""}
+                className="inline-flex min-w-0 items-center gap-1 break-words"
+                title={escalationPerson}
+              >
+                <FactoryAvatar
+                  name={personName(escalationPerson)}
+                  colorKey={escalationPerson}
+                  className={cn(!ticket.escalation.has_access && "opacity-50 grayscale")}
+                />
+                <span className="truncate">{personLabel(escalationPerson, viewerId)}</span>
+                {!ticket.escalation.has_access && (
+                  <span className="text-muted-foreground">(no longer has access)</span>
+                )}
+              </dd>
+            </div>
+          )}
+          {targetDate && (
+            <div className="flex min-w-0 items-center gap-2 group-data-[columns=2]/ticket:contents">
+              <dt className="text-muted-foreground">Target date</dt>
+              <dd data-testid="factory-ticket-target-date" title={targetDate}>
+                {formatTargetDate(targetDate)}
+              </dd>
+            </div>
+          )}
           <div className="flex w-full min-w-0 items-center gap-2 group-data-[columns=2]/ticket:contents">
             <FactoryTicketOwner
               projectId={projectId}

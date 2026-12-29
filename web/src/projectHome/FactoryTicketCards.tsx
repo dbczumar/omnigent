@@ -16,11 +16,14 @@ import {
 import { useDraggable } from "@dnd-kit/core";
 import { BotIcon, HandIcon, MessageSquareIcon } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
+import { UrgentMark } from "@/components/TicketPriority";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { Link, useSearchParams } from "@/lib/routing";
+import { isUrgent } from "@/lib/ticketPriority";
 import { cn } from "@/lib/utils";
 import type { FactoryWorkRules, Ticket, TicketEscalation, TicketLabel } from "@/lib/factoryApi";
+import { formatTargetDate } from "@/shell/agentTasks/taskDates";
 import { SessionUpdatedLabel } from "@/shell/sessionRowMeta";
 import {
   TicketCardActivity,
@@ -38,6 +41,7 @@ import {
   ASSIGNEE_LABEL,
   ESCALATES_TO_LABEL,
   NEEDS_HUMAN_LABEL,
+  TARGET_DATE_LABEL,
   labelWithKindName,
   personName,
   ticketAssignee,
@@ -248,6 +252,10 @@ export function TicketCard({
   const statusContext = useCardStatus();
   const needsYou = statusContext.enabled && askNeedsViewer(ticket.ask, statusContext.viewerId);
   const chipAsk = statusContext.enabled ? ticket.ask : undefined;
+  const targetDate = ticket.labels.find((label) => label.key === TARGET_DATE_LABEL)?.value?.trim();
+  // On an agent's board people show only as the person a ticket escalates to.
+  const showOwner = Boolean(ticket.owner_id) && !ticket.escalation;
+  const urgent = isUrgent(ticket.priority);
   const commentLabel = `${ticket.comment_count} ${ticket.comment_count === 1 ? "comment" : "comments"}`;
   useEffect(() => {
     onHover?.(refreshing(ticket));
@@ -295,7 +303,8 @@ export function TicketCard({
         descriptionId={descriptionId}
         descriptionParts={[
           ticket.number != null && "number",
-          Boolean(ticket.owner_id) && "owner",
+          urgent && "urgent",
+          showOwner && "owner",
           ticket.escalation && "agent",
           ticket.escalation?.person && "escalation",
           cancelled && "cancelled",
@@ -304,6 +313,7 @@ export function TicketCard({
           !chipAsk && ticket.labels.some((label) => label.key === NEEDS_HUMAN_LABEL) && "needs",
           ticket.labels.some((label) => cardChipLabel(ticket, label)) && "labels",
           "updated",
+          targetDate && "target",
           (ticket.comment_count > 0 || unread) && "comments",
         ].filter((part): part is string => typeof part === "string")}
         aria-current={selected ? "true" : undefined}
@@ -317,6 +327,11 @@ export function TicketCard({
         <span id={metadataId("number")} className="contents">
           <FactoryTicketNumberLabel number={ticket.number} />
         </span>
+        {urgent && (
+          <span id={metadataId("urgent")} className="contents">
+            <UrgentMark priority={ticket.priority} />
+          </span>
+        )}
         <span id={metadataId("activity")} className="ml-auto inline-flex">
           {!needsYou && <TicketCardActivity status={ticket.card_status} />}
         </span>
@@ -366,7 +381,17 @@ export function TicketCard({
           <span id={metadataId("updated")} className="shrink-0 whitespace-nowrap">
             <SessionUpdatedLabel updatedAt={ticket.updated_at} />
           </span>
-          {ticket.owner_id && (
+          {targetDate && (
+            <span
+              id={metadataId("target")}
+              title={`Target date: ${targetDate}`}
+              data-testid="factory-card-target-date"
+              className="shrink-0 whitespace-nowrap"
+            >
+              Target {formatTargetDate(targetDate)}
+            </span>
+          )}
+          {showOwner && ticket.owner_id && (
             <span id={metadataId("owner")} className="shrink-0" data-slot="ticket-card-owner">
               <TicketOwner ownerId={ticket.owner_id} />
             </span>
@@ -736,11 +761,13 @@ function TicketCardLabels({ labels }: { labels: TicketLabel[] }) {
 }
 
 /**
- * Whether *label* shows as a chip. On an agent's board the agent and the person it
- * escalates to show as icons instead, so their labels don't repeat as chips.
+ * Whether *label* shows as a chip. The target date shows as text, and on an agent's
+ * board the agent and the person it escalates to show as icons, so their labels don't
+ * repeat as chips.
  */
 function cardChipLabel(ticket: Ticket, label: TicketLabel): boolean {
   if (label.key === "kind" || label.key === NEEDS_HUMAN_LABEL) return false;
+  if (label.key === TARGET_DATE_LABEL) return false;
   return !ticket.escalation || (label.key !== ASSIGNEE_LABEL && label.key !== ESCALATES_TO_LABEL);
 }
 

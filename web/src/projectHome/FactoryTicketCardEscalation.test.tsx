@@ -87,3 +87,48 @@ it("keeps an ordinary project's card as it was", () => {
   expect(within(card).queryByTestId("factory-card-agent-icon")).toBeNull();
   expect(card).toHaveTextContent("ann.lee@example.com");
 });
+
+const agentBoardTicket: Ticket = {
+  ...ticket,
+  owner_id: "ann.lee@example.com",
+  labels: [...ticket.labels, { key: "target-date", value: "2027-01-08" }],
+  escalation: {
+    person: "ann.lee@example.com",
+    has_access: true,
+    escalates_to: "ann.lee@example.com",
+  },
+};
+
+it("shows one avatar per person on an agent's board: the agent's icon and who it escalates to", () => {
+  const card = renderCard(agentBoardTicket);
+  expect(within(card).getAllByTestId("factory-avatar")).toHaveLength(1);
+  expect(within(card).getByTestId("factory-card-agent-icon")).toBeInTheDocument();
+  expect(card.querySelector('[data-slot="ticket-card-owner"]')).toBeNull();
+});
+
+it("shows the target date quietly instead of as a label chip", () => {
+  const card = renderCard(agentBoardTicket);
+  const target = within(card).getByTestId("factory-card-target-date");
+  expect(target).toHaveAttribute("title", "Target date: 2027-01-08");
+  expect(target).not.toHaveTextContent("2027");
+  expect(card).not.toHaveTextContent("target-date");
+  expect(card).not.toHaveTextContent("escalates-to");
+});
+
+it("marks an Urgent ticket and no other priority", () => {
+  const urgent = renderCard({ ...agentBoardTicket, priority: "urgent" });
+  expect(within(urgent).getByTestId("urgent-mark")).toHaveTextContent("Urgent");
+  expect(
+    within(urgent).getByTestId("factory-ticket-card").getAttribute("aria-describedby"),
+  ).toMatch(/-urgent\b/);
+});
+
+it("leaves a High ticket unmarked", () => {
+  const high = renderCard({ ...agentBoardTicket, priority: "high" });
+  expect(within(high).queryByTestId("urgent-mark")).toBeNull();
+});
+
+it("keeps the owner's avatar on an ordinary project's card", () => {
+  const card = renderCard({ ...ticket, owner_id: "ann.lee@example.com" });
+  expect(card.querySelector('[data-slot="ticket-card-owner"]')).not.toBeNull();
+});
