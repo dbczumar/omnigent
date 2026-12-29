@@ -21,6 +21,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, model_validator
 from omnigent.factory import gitlab_status, inbox, sign_off_actions, tickets
 from omnigent.factory.access import FactoryAccess, FactoryCaller, factory_for, require_project
 from omnigent.factory.module import gate
+from omnigent.factory.priority import PriorityName
 from omnigent.factory.runtime import TicketActivityChange, collect_ticket_writes
 from omnigent.factory.ticket_card_status import enrich_ticket_page, name_linked_sessions
 from omnigent.factory.ticket_outputs import OUTPUT_URL_MAX_CHARS, OUTPUTS_MAX
@@ -53,6 +54,10 @@ _CURSOR_MAX_CHARS = 200
 _LANE_CURSOR_MAX_CHARS = 1_400
 _QUERY_MAX_CHARS = 500
 OWNER_FILTER_MAX = 100
+_PRIORITY = (
+    "urgent, high, medium, low or none. Agents set it only when the source makes the level "
+    "obvious, and say why on the ticket."
+)
 _AUDIENCE = (
     "Who it's for. Left out, a person's comment is for the human and an agent's for "
     "agents; a final update is always for the human."
@@ -98,6 +103,7 @@ class TicketCreate(BaseModel):
     stage_id: Id | None = None
     labels: list[Label] = Field(default_factory=list, max_length=tickets.LABELS_MAX)
     related_ids: list[Id] = Field(default_factory=list, max_length=RELATED_IDS_MAX)
+    priority: PriorityName | None = Field(default=None, description=_PRIORITY)
     source_ticket_id: Id | None = Field(
         default=None,
         description=(
@@ -141,6 +147,10 @@ class TicketEdit(BaseModel):
     )
     remove_labels: list[Key] = Field(default_factory=list, max_length=tickets.LABELS_MAX)
     related_ids: list[Id] | None = Field(default=None, max_length=RELATED_IDS_MAX)
+    priority: PriorityName | None = Field(
+        default=None,
+        description=_PRIORITY + " Changing it needs Manager, except raising it to urgent.",
+    )
     comment: str | None = Field(
         default=None,
         min_length=1,
@@ -425,8 +435,15 @@ def create_ticket_router(access: FactoryAccess) -> APIRouter:
         after: Cursor = None,
         limit: int = Query(default=TICKET_PAGE, ge=1, le=TICKET_PAGE_MAX),
         completed_since: int | None = Query(default=None, ge=0, le=COMPLETED_SINCE_MAX),
+        order: Literal["newest", "priority"] = Query(
+            default="newest",
+            description="priority lists one stage urgent to low, then unprioritized.",
+        ),
     ) -> dict[str, Any]:
         """The project's tickets, newest first, optionally in one stage.
+
+        ``order=priority`` lists one stage (``stage_id`` required, no other filter) in the
+        order work is taken: urgent, high, medium, low, then no priority, each newest first.
 
         *completed_since* (Unix seconds) keeps tickets that finished at or after it, a
         bounded scan at a time. ``owner`` filters instead: given empty, it selects tickets
@@ -452,6 +469,7 @@ def create_ticket_router(access: FactoryAccess) -> APIRouter:
             limit=limit,
             completed_since=completed_since,
             needs=needs,
+            order=order,
         )
         factory = factory_for(request, caller.project.user_id)
         page = await asyncio.to_thread(enrich_ticket_page, factory, caller, access, page)

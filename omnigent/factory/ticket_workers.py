@@ -25,6 +25,7 @@ from omnigent.db.db_models import current_workspace_id
 from omnigent.factory.assignees import ASSIGNEE_LABEL, assigned_identity
 from omnigent.factory.background import background_scope
 from omnigent.factory.identity_store import LEAD_IDENTITY_UUID, identity_key, parse_id
+from omnigent.factory.priority import PRIORITY_NONE, priority_pace, priority_title
 from omnigent.factory.project_settings import factory_settings
 from omnigent.factory.stages import project_stages
 from omnigent.stores.conversation_store import PROJECT_IDENTITY_LABEL_KEY
@@ -131,10 +132,17 @@ def _ended(project: Project, ticket: Ticket) -> bool:
     return stage is not None and stage.is_complete
 
 
-def kickoff_text(number: int, title: str) -> str:
-    """The first turn a ticket's worker gets."""
+def _priority_note(priority: int, *, end: str = "\n") -> str:
+    """``Priority: Urgent.`` and its pace, or nothing for a ticket without a priority."""
+    title = priority_title(priority)
+    return f"Priority: {title}. {priority_pace(priority)}{end}" if title is not None else ""
+
+
+def kickoff_text(number: int, title: str, priority: int = PRIORITY_NONE) -> str:
+    """The first turn a ticket's worker gets, with how its priority paces the work."""
     return (
         f"You're this role's worker for T-{number}: {title}\n"
+        f"{_priority_note(priority)}"
         f"Work only T-{number}, end to end. Read it with ticket_get, move it to the stage "
         "that fits, and post milestones on it. Comments and answers on it come to this "
         "session. It ends when the ticket reaches an end stage, so save anything later "
@@ -142,9 +150,12 @@ def kickoff_text(number: int, title: str) -> str:
     )
 
 
-def reopen_text(number: int) -> str:
+def reopen_text(number: int, priority: int = PRIORITY_NONE) -> str:
     """The turn a worker gets when its ticket comes back from an end stage."""
-    return f"T-{number} was reopened. Read its latest comments with ticket_get and continue."
+    return (
+        f"T-{number} was reopened. {_priority_note(priority, end=' ')}"
+        "Read its latest comments with ticket_get and continue."
+    )
 
 
 class TicketWorkers:
@@ -263,7 +274,7 @@ class TicketWorkers:
             await self._deliver(
                 project,
                 worker.id,
-                reopen_text(ticket.number),
+                reopen_text(ticket.number, ticket.priority),
                 f"reopen:{ticket.next_event_position}",
             )
             return worker.id
@@ -297,7 +308,10 @@ class TicketWorkers:
         # Also when this start joined one a timed-out attempt left unlinked: the
         # stable id keeps it to one kickoff per session.
         await self._deliver(
-            project, session_id, kickoff_text(ticket.number, ticket.title), "start"
+            project,
+            session_id,
+            kickoff_text(ticket.number, ticket.title, ticket.priority),
+            "start",
         )
         return session_id
 
