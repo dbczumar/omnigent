@@ -99,6 +99,34 @@ jobs:
             return 1
           }
 
+          # Upstream and omni-agents both add migrations, so a clean merge can
+          # still leave two Alembic heads, and then the app can't migrate.
+          check_migration_heads() {
+            local heads
+            heads="$(python3 - omnigent/db/migrations/versions <<'PY'
+          import ast, pathlib, sys
+          revisions, parents = set(), set()
+          for path in pathlib.Path(sys.argv[1]).glob("*.py"):
+              for node in ast.parse(path.read_text()).body:
+                  if isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value is not None:
+                      target = node.targets[0] if isinstance(node, ast.Assign) else node.target
+                      name = getattr(target, "id", "")
+                      if name == "revision":
+                          revisions.add(ast.literal_eval(node.value))
+                      elif name == "down_revision":
+                          value = ast.literal_eval(node.value)
+                          parents.update(value if isinstance(value, (tuple, list)) else [value])
+          print(" ".join(sorted(revisions - parents)))
+          PY
+            )" || return 1
+            [ "$(wc -w <<< "$heads")" -eq 1 ] && return 0
+            {
+              echo "The merge leaves Alembic heads: ${heads:-none}."
+              echo "Merge upstream by hand and add an empty merge revision joining them."
+            } | tee -a "$GITHUB_STEP_SUMMARY" > "$RUNNER_TEMP/failure.md"
+            return 1
+          }
+
           # Retry only for a push race with a PR merged into the branch meanwhile;
           # every attempt is a plain fast-forward push.
           for attempt in 1 2 3; do
@@ -131,6 +159,7 @@ jobs:
               exit 1
             fi
             check_ci_triggers || exit 1
+            check_migration_heads || exit 1
             if git push origin "HEAD:refs/heads/${BRANCH}" 2> "$RUNNER_TEMP/push.err"; then
               echo "Merged ${UPSTREAM_REPO}@${upstream_sha} into ${BRANCH}." | tee -a "$GITHUB_STEP_SUMMARY"
               exit 0
