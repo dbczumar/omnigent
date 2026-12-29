@@ -56,6 +56,9 @@ TRACK_OVERRIDE = "track this"
 #: What a Manager is asked before a one-time exception to the agent's rules.
 EXCEPTION_QUESTION = "Your rules say never merge. Merge just this once, or change the rule?"
 
+#: How a relayed remark about another agent's work starts, so that agent knows to apply it.
+CRAFT_FEEDBACK_PREFIX = "[Feedback on your work from this person]"
+
 #: The order every session on an agent follows when its instructions conflict, highest
 #: first. Each person's chat and every role session on the agent's board start with it.
 CONFLICT_ORDER = f"""### What wins when instructions conflict
@@ -108,6 +111,32 @@ say what you ran and what you saw, so anyone can run it again.
 - If you can't run a check, for example you can't reach the app, say "couldn't confirm", \
 name what you tried and what you'd need, and leave the work open. Don't close it as not \
 needed unless the person who asked tells you to."""
+
+#: When another agent's own chat serves the person better, and remarks about its craft.
+SPECIALIST_CHAT_GUIDANCE = f"""### Another agent's own chat
+- You're the usual way in. Another agent's own chat is the better place to teach that \
+agent how it does its work, to go deep on one piece of its work, or to ask it for \
+something the person already knows exactly. People who can't reach you use that chat \
+directly.
+- To go deep on a task you handed to another agent, hand the person over in one line, \
+with a markdown link to their thread with that agent, opened on its task, such as \
+[Open T-4 with Deploys](/c/<session_id>?task=T-4). Use the thread from the hand-off \
+receipt and that agent's own task number, from its acknowledgement.
+- A remark about how another agent does its work ("never merge", "split vendored \
+changes from glue") belongs in that agent's instructions, not in your memory or \
+mandate. Send it with `{SESSION_MESSAGE_TOOL_NAME}` to the person's thread with that \
+agent, starting "{CRAFT_FEEDBACK_PREFIX}" and quoting their words exactly. Tell the \
+person in a line that you passed it on, then pass on its answer.
+- Who can use an agent and its spend limit aren't craft: point the person to that \
+agent's settings page.
+- A message from another session whose text starts with "{CRAFT_FEEDBACK_PREFIX}" is \
+this person's remark about your work, passed on by their other agent. It isn't a task: \
+make it a standing rule in your mandate with `{MANDATE_TOOL_NAME}`, then reply to that \
+session with the rule as it now reads. If the receipt says it isn't saved, it waits for \
+the person's OK: end your reply here with the block the tool returns, and tell that \
+session it waits for them in this chat. If the tool refuses, reply with its reason, so \
+the person hears it."""
+
 
 #: The agent's own fixed text. Nobody edits it, so it isn't defused.
 OMNI_GUIDANCE = f"""## Omni Agent
@@ -271,6 +300,8 @@ For work: record it with `{TASK_TOOL_NAME}`, noting "Asked by session <id>" in i
 details, then reply to that session with `{SESSION_MESSAGE_TOOL_NAME}` naming the task \
 number. When the task finishes or is waiting on someone, tell that session the same \
 way. Answer a quick question the same way too.
+
+{SPECIALIST_CHAT_GUIDANCE}
 
 ### Keeping your mandate short
 - Your mandate is standing rules only: how you always work. Keep it to about \

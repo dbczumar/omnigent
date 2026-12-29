@@ -188,6 +188,135 @@ async def test_a_task_nobody_has_picked_up_reads_as_not_started(server: Any, db_
     assert rows[finished]["started"] is True
 
 
+@pytest.mark.asyncio
+async def test_a_task_whose_worker_waits_on_an_approval_waits_on_its_requester(
+    server: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    """A permission prompt in a session working a task puts it under Waiting on you for the
+    board's Managers, naming the action; once answered, the task reads as in progress again."""
+    from omnigent.runtime import pending_elicitations
+
+    client, _provider, app = await server("factory")
+    project = await _project(client, db_uri)
+    _share(db_uri, project, LEVEL_EDIT)
+    blocked = await _file(client, project, "Move the buttons", AS_ALICE)
+    working = await _file(client, project, "Write the notes", AS_ALICE)
+    store = SqlAlchemyConversationStore(db_uri)
+    worker = store.create_conversation(
+        title="worker", agent_id=IDENTITY_AGENT_ID, project_id=project
+    )
+    other = store.create_conversation(
+        title="other", agent_id=IDENTITY_AGENT_ID, project_id=project
+    )
+    app.state.factory.tickets.link_session(project, blocked, worker.id)
+    app.state.factory.tickets.link_session(project, working, other.id)
+    pending_elicitations.record_publish(
+        worker.id,
+        {
+            "type": "response.elicitation_request",
+            "elicitation_id": "elicit_1",
+            "params": {
+                "message": "Claude wants to call **Bash**",
+                "tool_name": "Bash",
+                "tool_input": {"command": "git checkout -b move-buttons"},
+            },
+        },
+    )
+    try:
+        rows = {
+            row["id"]: row
+            for row in (await client.get("/v1/factory/tasks", headers=AS_ALICE)).json()["data"]
+        }
+        assert rows[blocked]["needs_you"] is True
+        assert rows[blocked]["approval"] == {
+            "session_id": worker.id,
+            "action": "approve git checkout",
+        }
+        assert rows[working]["approval"] is None
+        assert rows[working]["needs_you"] is False
+        # Bob edits the board but doesn't manage it, so the prompt isn't his to answer.
+        bob = {
+            row["id"]: row
+            for row in (
+                await client.get("/v1/factory/tasks", params={"show": "all"}, headers=AS_BOB)
+            ).json()["data"]
+        }
+        assert bob[blocked]["approval"] is None
+        assert bob[blocked]["needs_you"] is False
+    finally:
+        pending_elicitations.resolve(worker.id, "elicit_1")
+    after = {
+        row["id"]: row
+        for row in (await client.get("/v1/factory/tasks", headers=AS_ALICE)).json()["data"]
+    }
+    assert after[blocked]["approval"] is None
+    assert after[blocked]["needs_you"] is False
+
+
+def _prompt(session_id: str, command: str) -> None:
+    from omnigent.runtime import pending_elicitations
+
+    pending_elicitations.record_publish(
+        session_id,
+        {
+            "type": "response.elicitation_request",
+            "elicitation_id": "elicit_1",
+            "params": {"tool_name": "Bash", "tool_input": {"command": command}},
+        },
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_milestones_approval_waits_on_its_task_unless_an_ask_comes_first(
+    server: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    """A prompt in a milestone's worker stops the task it belongs to as well, and a
+    question on the ticket is shown before the prompt."""
+    from omnigent.runtime import pending_elicitations
+
+    client, _provider, app = await server("factory")
+    board = await _project(client, db_uri)
+    _share(db_uri, board, LEVEL_EDIT)
+    task = await _file(client, board, "Ship the release", AS_ALICE)
+    step = await _file(client, board, "Tag the build", AS_ALICE)
+    await _place(client, board, task, board, step)
+    asked = await _file(client, board, "Pick a name", AS_ALICE)
+    store = SqlAlchemyConversationStore(db_uri)
+    step_worker = store.create_conversation(
+        title="step", agent_id=IDENTITY_AGENT_ID, project_id=board
+    )
+    asked_worker = store.create_conversation(
+        title="asked", agent_id=IDENTITY_AGENT_ID, project_id=board
+    )
+    app.state.factory.tickets.link_session(board, step, step_worker.id)
+    app.state.factory.tickets.link_session(board, asked, asked_worker.id)
+    raised = await client.patch(
+        f"/v1/projects/{board}/tickets/{asked}",
+        json={"add_labels": [{"key": "needs-human", "value": "Which name?"}]},
+        headers=AS_BOB,
+    )
+    assert raised.status_code == 200, raised.text
+    _prompt(step_worker.id, "cd repo && git tag v1")
+    _prompt(asked_worker.id, "rm -rf build")
+    try:
+        listed = await client.get("/v1/factory/tasks", params={"show": "all"}, headers=AS_ALICE)
+        assert listed.status_code == 200, listed.text
+        rows = {row["id"]: row for row in listed.json()["data"]}
+    finally:
+        pending_elicitations.resolve(step_worker.id, "elicit_1")
+        pending_elicitations.resolve(asked_worker.id, "elicit_1")
+    expected = {"session_id": step_worker.id, "action": "approve git tag"}
+    # The list shows the task, not its milestones.
+    assert step not in rows
+    assert rows[task]["approval"] == expected
+    assert rows[task]["needs_you"] is True
+    assert rows[asked]["ask"]["responders"] == [ALICE]
+    assert rows[asked]["approval"] is None
+    assert rows[asked]["needs_you"] is True
+
+
 async def _agent_tasks(client: Any, board: str, task_filter: str, headers: dict[str, str]) -> Any:
     return await client.get(
         "/v1/factory/tasks", params={"project": board, "filter": task_filter}, headers=headers
