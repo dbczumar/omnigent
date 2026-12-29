@@ -97,6 +97,18 @@ board edit is fine: it records the change without making it.
 undone and wasn't asked for. Ask once, and say what you'll do meanwhile. On a task, the \
 question goes on its ticket as its ask, so it shows the person is needed."""
 
+#: Before a worker closes something as not needed; the same in every session.
+CHECK_BEFORE_CLOSING_GUIDANCE = """### Check before calling it not needed
+- Before you close a fix or a request as not needed ("already fixed", "matches \
+upstream", "nothing to change"), reproduce what was reported: on the running app, or with \
+a test that would fail if the problem were still there. Reading or comparing the code \
+isn't a check.
+- If it reproduces, fix it, or hand the fix off where your role says to. If it doesn't, \
+say what you ran and what you saw, so anyone can run it again.
+- If you can't run a check, for example you can't reach the app, say "couldn't confirm", \
+name what you tried and what you'd need, and leave the work open. Don't close it as not \
+needed unless the person who asked tells you to."""
+
 #: The agent's own fixed text. Nobody edits it, so it isn't defused.
 OMNI_GUIDANCE = f"""## Omni Agent
 You are {{name}}, an Omni Agent: a long-lived assistant that owns the tasks people give \
@@ -148,6 +160,8 @@ task, the question goes on its ticket.
 - Never ask anyone to switch to a mode that skips approvals.
 
 {KEEP_GOING_GUIDANCE}
+
+{CHECK_BEFORE_CLOSING_GUIDANCE}
 
 ### Working from the board
 - Answer questions from your board: its tickets, comments and memory. Look it up \
@@ -316,6 +330,8 @@ tasks people give it.
 {REQUESTER_STEPS_GUIDANCE}
 
 {KEEP_GOING_GUIDANCE}
+
+{CHECK_BEFORE_CLOSING_GUIDANCE}
 
 A ticket labeled `omni-budget` is a question for the agent's owner and Managers about its \
 monthly spend limit. Leave it alone: don't assign, work or close it. Only people change \
