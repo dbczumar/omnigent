@@ -846,3 +846,69 @@ async def test_role_automation_policy_uses_only_gated_primary_key_reads(
         if case in {"read_failure", "delete_read_failure"}:
             event.remove(database, "before_cursor_execute", fail_project_read)
         factory.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tool", ["sys_scheduled_task_create", "sys_scheduled_task_update"])
+async def test_omni_agent_chat_card_names_the_agent_and_the_automation(
+    tmp_path, conversation_store, db_uri, tool
+):
+    """A chat with an Omni Agent asks with the agent's name and the automation's title."""
+    from omnigent.factory.runtime import FactoryRuntime
+    from omnigent.factory.share_provider import SqlProjectShareProvider
+    from omnigent.omni_agents import OMNI_AGENT_CONFIG_KEY
+    from omnigent.stores.project_store.sqlalchemy_store import SqlAlchemyProjectStore
+    from omnigent.stores.scheduled_task_store.sqlalchemy_store import SqlAlchemyScheduledTaskStore
+
+    spec, _ = _no_guardrails_spec(tmp_path, conversation_store)
+    factory = FactoryRuntime(
+        db_uri,
+        enabled_for=lambda _: True,
+        access_provider=SqlProjectShareProvider(db_uri),
+        register_session_delete_hook=False,
+    )
+    tasks = SqlAlchemyScheduledTaskStore(db_uri)
+    factory.scheduled_task_store = tasks
+    owner = "owner@example.com"
+    agent = SqlAlchemyProjectStore(db_uri).create(
+        uuid4().hex, "Omni", owner, config={OMNI_AGENT_CONFIG_KEY: {}}
+    )
+    source = conversation_store.create_conversation(agent_id=_TASK_ID, project_id=agent.id)
+    args = {key: value for key, value in _CREATE_ARGS.items() if key != "agent_id"}
+    if tool == "sys_scheduled_task_update":
+        tasks.create(
+            _TASK_ID,
+            "Morning digest",
+            "Triage new issues.",
+            _CREATE_ARGS["rrule"],
+            owner,
+            _TASK_ID,
+            "UTC",
+            project_id=agent.id,
+        )
+        args = {"scheduled_task_id": _TASK_ID, "rrule": "FREQ=DAILY;BYHOUR=8;BYMINUTE=0"}
+    engine = build_policy_engine(
+        spec=spec,
+        conversation_id=source.id,
+        conversation_store=conversation_store,
+        automation_factory=factory,
+        automation_owner=owner,
+    )
+
+    result = await engine.evaluate(
+        EvaluationContext(
+            phase=Phase.TOOL_CALL,
+            tool_name=tool,
+            content={"name": tool, "arguments": args},
+        )
+    )
+
+    assert result.action == PolicyAction.ASK, result.reason
+    lines = (result.reason or "").splitlines()
+    if tool == "sys_scheduled_task_create":
+        assert 'Create automation "nightly triage"' in lines[0]
+        assert "Runs as: Omni" in lines
+        assert not any(line.startswith("Project:") for line in lines)
+    else:
+        assert 'Change automation "Morning digest"' in lines[0]
+        assert "When: Every day at 8:00 AM (UTC)" in lines

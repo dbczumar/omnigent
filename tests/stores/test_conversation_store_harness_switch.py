@@ -8,6 +8,7 @@ from omnigent.stores.conversation_store import (
     FORK_CARRY_HISTORY_LABEL_KEY,
     FORK_SOURCE_EXTERNAL_SESSION_LABEL_KEY,
     STARTUP_FAILURE_LABEL_PREFIX,
+    RestoredHarnessSettings,
 )
 from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConversationStore
 
@@ -104,3 +105,36 @@ def test_same_provider_switch_keeps_model_settings_and_can_clear_carry(
     assert updated.reported_model is None
     assert FORK_CARRY_HISTORY_LABEL_KEY not in updated.labels
     assert WRAPPER_LABEL_KEY not in updated.labels
+
+
+def test_switch_back_applies_the_settings_the_session_had_on_that_harness(
+    conversation_store: SqlAlchemyConversationStore,
+) -> None:
+    session_id = _claude_session(conversation_store)
+    conversation_store.switch_conversation_harness(
+        session_id,
+        target_agent_id=_CODEX_AGENT,
+        copy_model_settings=False,
+        carry_history_into_native=True,
+        presentation_labels={},
+    )
+
+    updated = conversation_store.switch_conversation_harness(
+        session_id,
+        target_agent_id=_CLAUDE_AGENT,
+        copy_model_settings=False,
+        carry_history_into_native=True,
+        presentation_labels={},
+        restored_settings=RestoredHarnessSettings(
+            model_override="claude-opus-4-8",
+            reasoning_effort="medium",
+            terminal_launch_args=["--permission-mode", "auto"],
+        ),
+    )
+
+    assert updated.agent_id == _CLAUDE_AGENT
+    assert updated.model_override == "claude-opus-4-8"
+    assert updated.reasoning_effort == "medium"
+    assert updated.terminal_launch_args == ["--permission-mode", "auto"]
+    assert updated.external_session_id is None
+    assert updated.reported_model is None

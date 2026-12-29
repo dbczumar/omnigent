@@ -566,6 +566,8 @@ export interface TicketEdit {
   remove_labels?: string[];
   /** Only a Manager may change it, except to raise it to Urgent. */
   priority?: TicketPriority;
+  /** A comment posted with the edit. */
+  comment?: string;
 }
 
 /** Query keys: a project's board, and each ticket with its activity, refresh as a whole. */
