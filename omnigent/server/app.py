@@ -7340,6 +7340,16 @@ def create_app(
             session_live_state.touch_runner_liveness([runner_id])
         else:
             session_live_state.clear_runner_liveness(runner_id)
+            from omnigent.server.routes._sessions.orchestration import (
+                _release_send_waits_for_departed_runner,
+            )
+
+            try:
+                await _release_send_waits_for_departed_runner(runner_id, conversation_store)
+            except Exception:  # Never block the offline handling below.
+                _logger.warning(
+                    "Could not release send waits for departed runner %s", runner_id, exc_info=True
+                )
 
         # Replace any pending timer so a rapid drop-reconnect-drop gives
         # each outage a full grace window.
