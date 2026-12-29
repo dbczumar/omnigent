@@ -1,0 +1,421 @@
+"""Automations aimed at an Omni Agent.
+
+An automation targets an agent by naming the agent's admin project as its
+``project_id``: the agent's id is its project's id, and the project carries an
+``omni_agent`` config block. Each run then starts on that project, so it runs as
+the agent, with the agent's guidance and board. The run's brief asks the agent
+to end with one outcome line: a quick match leaves only that line in the run
+history, and a match that needs tracking becomes a ticket on the agent's board,
+filed by the server with the automation's owner as its requester.
+
+Outcomes are kept as labels on the run's session, keyed by run id, so a
+continued session can hold one per run and no schema change is needed.
+"""
+
+from __future__ import annotations
+
+import contextvars
+import importlib.util
+import logging
+import re
+import threading
+import time
+from collections.abc import Callable
+from contextvars import ContextVar
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any
+
+from omnigent.errors import ErrorCode, OmnigentError
+from omnigent.server.scheduled.schedule import trigger_service_name
+
+if TYPE_CHECKING:
+    from omnigent.entities import ScheduledTask, ScheduledTaskRun
+    from omnigent.entities.project import Project
+    from omnigent.factory.runtime import FactoryRuntime
+    from omnigent.stores.conversation_store import ConversationStore
+
+_logger = logging.getLogger(__name__)
+
+OMNI_AGENT_CONFIG_KEY = "omni_agent"
+# Per-run session labels; a run id is 32 hex characters, well inside the 128-char key.
+OUTCOME_LABEL_PREFIX = "omni_agent.outcome:"
+TICKET_LABEL_PREFIX = "omni_agent.ticket:"
+# Claimed before filing, so a second completion edge or a read can't file twice.
+RESOLVING_LABEL_PREFIX = "omni_agent.resolving:"
+SOURCE_TICKET_LABEL_KEY = "source"
+
+_LABEL_VALUE_MAX_CHARS = 256
+_TITLE_MAX_CHARS = 160
+_DESCRIPTION_MAX_CHARS = 3000
+# The transcript can reach the server shortly after the turn's terminal edge.
+_TRANSCRIPT_WAIT_S = 20.0
+_TRANSCRIPT_POLL_S = 1.0
+
+# A fire opens a slot; the session it creates on an agent's project fills it with the
+# brief, which ``run_prompt_text`` appends. A list, so contexts copied from the fire's
+# share the brief filled in after they were copied.
+AGENT_RUN_BRIEF: ContextVar[list[str] | None] = ContextVar("omni_agent_run_brief", default=None)
+
+
+def note_agent_run(project: Project | None, task: ScheduledTask) -> None:
+    """Have this fire's prompt carry the agent brief when *project* is an agent's."""
+    slot = AGENT_RUN_BRIEF.get()
+    if slot is not None and not slot and agent_block(project) is not None:
+        slot.append(agent_run_brief(task))
+
+
+def current_agent_brief() -> str | None:
+    slot = AGENT_RUN_BRIEF.get()
+    return slot[0] if slot else None
+
+
+_OUTCOME_LINE = re.compile(r"^\s*OUTCOME:\s*(?P<text>.+?)\s*$", re.IGNORECASE)
+_TASK_LINE = re.compile(r"^\s*TASK:\s*(?P<text>.+?)\s*$", re.IGNORECASE)
+
+
+def agent_block(project: Project | None) -> dict[str, Any] | None:
+    """The project's ``omni_agent`` block, or ``None`` for an ordinary project."""
+    if project is None:
+        return None
+    block = project.config.get(OMNI_AGENT_CONFIG_KEY)
+    return block if isinstance(block, dict) else None
+
+
+def read_agent_project(
+    factory: FactoryRuntime | None,
+    project_id: str | None,
+    *,
+    owner: str | None,
+) -> Project | None:
+    """The agent project *project_id* names, whoever owns it, or ``None``.
+
+    Agents are Factory projects, so nothing is read unless Factory is on for *owner*.
+    A shared agent's project belongs to its owner, not to whoever aims an
+    automation at it, so the read isn't owner-scoped. A failed read raises, so the
+    Manager check that depends on it fails closed.
+    """
+    if project_id is None or factory is None or not factory.enabled_for(owner):
+        return None
+    project = factory.project(project_id, refresh_gate=False)
+    return project if agent_block(project) is not None else None
+
+
+def agent_level(
+    factory: FactoryRuntime | None, project: Project, user_id: str | None
+) -> int | None:
+    """*user_id*'s level on the agent: Manager for its owner, else its project shares."""
+    from omnigent.factory.access import LEVEL_MANAGE
+
+    if project.user_id == user_id:
+        return LEVEL_MANAGE
+    if factory is None:
+        return None
+    return factory.project_level(project, user_id)
+
+
+def can_manage_agent(
+    factory: FactoryRuntime | None, project: Project, user_id: str | None
+) -> bool:
+    from omnigent.factory.access import LEVEL_MANAGE
+
+    level = agent_level(factory, project, user_id)
+    return level is not None and level >= LEVEL_MANAGE
+
+
+def require_agent_manager(
+    factory: FactoryRuntime | None, project: Project, user_id: str | None, action: str
+) -> None:
+    """Refuse anyone but the agent's Managers, who alone change its automations.
+
+    :param action: What was refused, e.g. ``"edit"``.
+    :raises OmnigentError: ``NOT_FOUND`` for someone without access to the agent,
+        ``FORBIDDEN`` for an Editor or reader.
+    """
+    from omnigent.factory.access import LEVEL_MANAGE
+
+    level = agent_level(factory, project, user_id)
+    if level is None:
+        raise OmnigentError("Project not found", code=ErrorCode.NOT_FOUND)
+    if level < LEVEL_MANAGE:
+        raise OmnigentError(
+            f"Only this agent's Managers can {action} its automations. "
+            "Ask a Manager of the agent to make this change.",
+            code=ErrorCode.FORBIDDEN,
+        )
+
+
+def ensure_agent_active(
+    factory: FactoryRuntime | None, agent_project_id: str, owner_user_id: str | None
+) -> None:
+    """Turn the agent's project on for runs; blocking. A server without Factory has no agents.
+
+    Uses the activation module when this build has it; otherwise the project is used as is.
+    """
+    if factory is None or importlib.util.find_spec("omnigent.omni_agents.activation") is None:
+        return
+    from omnigent.omni_agents import activation
+
+    activation.ensure_agent_active(factory, agent_project_id, owner_user_id)
+
+
+def source_label(task: ScheduledTask) -> str:
+    """Where a task the automation makes came from, e.g. ``"via PagerDuty · Triage incidents"``."""
+    service = trigger_service_name(task.prompt)
+    if service is None:
+        service = "Omnigent" if task.trigger_config is not None else "Schedule"
+    return f"via {service} · {task.name}"[:_LABEL_VALUE_MAX_CHARS]
+
+
+def agent_run_brief(task: ScheduledTask) -> str:
+    """How an agent run reports what it did, appended to the automation's prompt."""
+    return (
+        "<omni-agent-automation>\n"
+        f"You are handling this automation ({task.name!r}) as yourself, the agent. "
+        "Handle what it found. Do not post into anyone's chat with you.\n"
+        "Finish your final reply with exactly one of these:\n"
+        "- If it was quick and nothing needs tracking (a question answered, an alert "
+        "that resolved itself, a change approved as is), one line:\n"
+        "  OUTCOME: <what you did, in one short sentence>\n"
+        "- If it needs follow-up work that should be tracked, a task title line, then "
+        "a short description on the lines after it:\n"
+        "  TASK: <short task title>\n"
+        "  <what needs doing and where it stands>\n"
+        "The server files the task on your board for you; don't file it yourself.\n"
+        "</omni-agent-automation>"
+    )
+
+
+@dataclass(frozen=True)
+class AgentOutcome:
+    """What an agent run reported: a quick ``line``, or a ``task`` to file."""
+
+    line: str
+    task_title: str | None = None
+    task_description: str = ""
+
+
+def parse_outcome(text: str | None) -> AgentOutcome:
+    """Read the outcome the brief asks for from the run's final reply.
+
+    The last ``OUTCOME:`` or ``TASK:`` line wins. A reply with neither is a quick
+    run whose line is the reply's first line.
+    """
+    lines = (text or "").splitlines()
+    for index in range(len(lines) - 1, -1, -1):
+        task = _TASK_LINE.match(lines[index])
+        if task is not None:
+            title = task.group("text")[:_TITLE_MAX_CHARS]
+            description = "\n".join(lines[index + 1 :]).strip()[:_DESCRIPTION_MAX_CHARS]
+            return AgentOutcome(
+                line=f"Made a task: {title}", task_title=title, task_description=description
+            )
+        quick = _OUTCOME_LINE.match(lines[index])
+        if quick is not None:
+            return AgentOutcome(line=_quick_line(quick.group("text")))
+    first = next((line.strip() for line in lines if line.strip()), "")
+    return AgentOutcome(line=_quick_line(first or "Finished"))
+
+
+def has_outcome_line(text: str | None) -> bool:
+    """Whether *text* carries the ``OUTCOME:`` or ``TASK:`` line the brief asks for."""
+    return any(
+        _TASK_LINE.match(line) or _OUTCOME_LINE.match(line) for line in (text or "").splitlines()
+    )
+
+
+def _quick_line(text: str) -> str:
+    text = text.strip()
+    if not text.endswith((".", "!", "?")):
+        text += "."
+    suffix = " No task"
+    return text[: _LABEL_VALUE_MAX_CHARS - len(suffix)] + suffix
+
+
+def outcome_label_keys(run_id: str) -> tuple[str, str, str]:
+    return (
+        OUTCOME_LABEL_PREFIX + run_id,
+        TICKET_LABEL_PREFIX + run_id,
+        RESOLVING_LABEL_PREFIX + run_id,
+    )
+
+
+def _final_reply(conversation_store: ConversationStore, conversation_id: str) -> str | None:
+    from omnigent.server.routes._sessions.helpers import _latest_assistant_text_from_store
+
+    return _latest_assistant_text_from_store(
+        conversation_store, conversation_id, stop_at_user_message=True
+    )
+
+
+def _file_task(
+    factory: FactoryRuntime,
+    project: Project,
+    task: ScheduledTask,
+    outcome: AgentOutcome,
+    conversation_id: str,
+) -> str:
+    """File the run's task on the agent's board; returns the ticket id."""
+    from omnigent.factory.project_settings import factory_settings
+    from omnigent.factory.stages import project_stages
+    from omnigent.factory.ticket_store import EventActor
+
+    assert outcome.task_title is not None
+    stage_id = project_stages(factory_settings(project.config)).initial.id
+    ticket = factory.tickets.create_ticket(
+        project.id,
+        title=outcome.task_title,
+        description=outcome.task_description,
+        actor=EventActor(session_id=conversation_id),
+        stage_id=stage_id,
+        labels=[{"key": SOURCE_TICKET_LABEL_KEY, "value": source_label(task)}],
+        requested_by=task.user_id,
+    )
+    return ticket.id
+
+
+def resolve_run_outcome(
+    *,
+    task: ScheduledTask,
+    run: ScheduledTaskRun,
+    conversation_store: ConversationStore,
+    factory: FactoryRuntime | None,
+    project: Project,
+    wait_s: float = 0.0,
+) -> bool:
+    """Record a finished agent run's outcome on its session, filing its task if it has one.
+
+    :param wait_s: How long to wait for the run's reply to reach the server.
+    :returns: Whether this call recorded the outcome.
+    """
+    conversation_id = run.conversation_id
+    if conversation_id is None:
+        return False
+    outcome_key, ticket_key, resolving_key = outcome_label_keys(run.id)
+    if conversation_store.get_labels(conversation_id, (outcome_key,)):
+        return False
+    if not conversation_store.replace_label_if(
+        conversation_id, resolving_key, expected=None, value=str(int(time.time()))
+    ):
+        return False
+    try:
+        deadline = time.monotonic() + wait_s
+        reply = _final_reply(conversation_store, conversation_id)
+        # A reply without the outcome line may be an intermediate message.
+        while not has_outcome_line(reply) and time.monotonic() < deadline:
+            time.sleep(_TRANSCRIPT_POLL_S)
+            reply = _final_reply(conversation_store, conversation_id)
+        outcome = parse_outcome(reply)
+        labels = {outcome_key: outcome.line}
+        if outcome.task_title is not None:
+            if factory is None:
+                labels[outcome_key] = (
+                    f"Couldn't make a task ({outcome.task_title}): the board is unavailable."
+                )[:_LABEL_VALUE_MAX_CHARS]
+            else:
+                labels[ticket_key] = _file_task(factory, project, task, outcome, conversation_id)
+        conversation_store.set_labels(conversation_id, labels)
+        return True
+    except Exception:
+        _logger.exception("omni agent: could not record run %s's outcome", run.id)
+        conversation_store.delete_label(conversation_id, resolving_key)
+        return False
+
+
+def run_finished_hook(
+    *,
+    get_task: Callable[[str], ScheduledTask | None],
+    conversation_store: ConversationStore,
+    factory_getter: Callable[[], FactoryRuntime | None],
+) -> Callable[[ScheduledTaskRun], None]:
+    """Build the hook the run-completion path calls when a run succeeds.
+
+    It returns at once and records the outcome on a thread, which waits for the
+    run's reply to reach the server.
+    """
+
+    def on_finished(run: ScheduledTaskRun) -> None:
+        task = get_task(run.scheduled_task_id)
+        if task is None or task.project_id is None or run.conversation_id is None:
+            return
+        factory = factory_getter()
+        try:
+            project = read_agent_project(factory, task.project_id, owner=task.user_id)
+        except Exception:
+            _logger.exception("omni agent: could not read project %s", task.project_id)
+            return
+        if project is None:
+            return
+        context = contextvars.copy_context()
+        threading.Thread(
+            target=context.run,
+            args=(
+                lambda: resolve_run_outcome(
+                    task=task,
+                    run=run,
+                    conversation_store=conversation_store,
+                    factory=factory,
+                    project=project,
+                    wait_s=_TRANSCRIPT_WAIT_S,
+                ),
+            ),
+            name=f"omni-agent-outcome-{run.id}",
+            daemon=True,
+        ).start()
+
+    return on_finished
+
+
+def run_outcome_fields(
+    conversation_store: ConversationStore,
+    factory: FactoryRuntime | None,
+    run: ScheduledTaskRun,
+    agent_project_id: str,
+) -> dict[str, Any]:
+    """``agent_outcome`` and ``agent_ticket`` for a run's response."""
+    fields: dict[str, Any] = {"agent_outcome": None, "agent_ticket": None}
+    if run.conversation_id is None:
+        return fields
+    outcome_key, ticket_key, _ = outcome_label_keys(run.id)
+    labels = conversation_store.get_labels(run.conversation_id, (outcome_key, ticket_key))
+    fields["agent_outcome"] = labels.get(outcome_key)
+    ticket_id = labels.get(ticket_key)
+    if ticket_id is None:
+        return fields
+    ticket = None
+    if factory is not None:
+        try:
+            ticket = factory.tickets.get_ticket(agent_project_id, ticket_id)
+        except Exception:
+            _logger.exception("omni agent: could not read ticket %s", ticket_id)
+    fields["agent_ticket"] = {
+        "id": ticket_id,
+        "number": ticket.number if ticket is not None else None,
+        "title": ticket.title if ticket is not None else None,
+        "project_id": agent_project_id,
+    }
+    return fields
+
+
+def task_agent_fields(
+    factory: FactoryRuntime | None, agent_project: Project | None, viewer: str | None
+) -> dict[str, Any]:
+    """``omni_agent_id`` and the resolved ``omni_agent`` for a task's response.
+
+    :param agent_project: The agent the task targets, from :func:`read_agent_project`.
+    """
+    block = agent_block(agent_project)
+    if (
+        agent_project is None
+        or block is None
+        or agent_level(factory, agent_project, viewer) is None
+    ):
+        return {"omni_agent_id": None, "omni_agent": None}
+    return {
+        "omni_agent_id": agent_project.id,
+        "omni_agent": {
+            "id": agent_project.id,
+            "name": agent_project.name,
+            "builtin": block.get("builtin"),
+            "can_manage": can_manage_agent(factory, agent_project, viewer),
+        },
+    }

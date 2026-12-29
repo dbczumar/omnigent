@@ -229,3 +229,18 @@ def test_humanize_mention_markers_stays_linear_on_malformed_markers(text: str) -
 def test_humanize_mention_markers_keeps_a_hint_typed_mid_message() -> None:
     text = "why does [Tagged sessions: read] show up here?"
     assert humanize_mention_markers(text) == text
+
+
+def test_humanize_mention_markers_drops_the_focused_task_hint_after_the_session_hint() -> None:
+    text = (
+        'Ask [Session: "Fix CI" id=s_1 subagent=no]\n\n'
+        "[Tagged sessions: read with sys_session_get_history]\n\n"
+        '[Focused task: T-17 "Ship it" project=p1 ticket=t1; this message is about this task]'
+    )
+    assert humanize_mention_markers(text) == "Ask @Fix CI"
+    assert synthesize_conversation_title([{"type": "input_text", "text": text}]) == "Ask @Fix CI"
+
+
+def test_humanize_mention_markers_keeps_a_task_hint_typed_mid_message() -> None:
+    text = 'why does [Focused task: T-1 "x" project=p ticket=t] show up here?'
+    assert humanize_mention_markers(text) == text

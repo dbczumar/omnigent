@@ -17,6 +17,7 @@ import {
   type ElicitationBlock,
   type ErrorBlock,
   type FileBlock,
+  type HarnessSwitchBlock,
   type NativeToolBlock,
   type PolicyDeniedBlock,
   type ReasoningBlock,
@@ -836,6 +837,17 @@ function* processEvent(state: ReducerState, event: StreamEvent): Generator<AnyBl
         type: "compaction",
         ctx: ctx(state),
       } satisfies CompactionBlock;
+      return;
+    }
+
+    case "harness_switched": {
+      yield {
+        type: "harness_switch",
+        ctx: ctx(state, event.itemId || null, event.responseId || null),
+        from: event.from,
+        to: event.to,
+        carried: event.carried,
+      } satisfies HarnessSwitchBlock;
       return;
     }
 

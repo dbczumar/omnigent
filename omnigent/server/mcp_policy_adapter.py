@@ -303,6 +303,7 @@ class McpPolicyAdapter:
             and params["name"]
             in {
                 "ticket_create",
+                "omni_task_record",
                 "ticket_update",
                 "ticket_comment",
                 "ticket_link_session",
@@ -379,6 +380,7 @@ class McpPolicyAdapter:
                         "ticket_update",
                         "ticket_comment",
                         "project_ticket_file",
+                        "omni_task_record",
                     }:
                         # Preserve verified opener attribution across a changed turn label.
                         from omnigent.factory.notifications import OPENER_PROOF_ACTOR_KEY

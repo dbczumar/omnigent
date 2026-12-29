@@ -5,6 +5,7 @@ import {
   type InlineMention,
 } from "@/lib/composerMentions";
 import { formatLocalReviewComments } from "@/lib/localReviewComments";
+import { type FocusedTaskRef, withTaskFocusHint } from "@/lib/taskFocusHint";
 import {
   appendReplyDraft,
   serializeReplyDraft,
@@ -19,6 +20,8 @@ export interface ComposerSendContext {
   mentions: readonly InlineMention[];
   /** Local review comments attached to the draft. */
   reviewComments: Comment[];
+  /** The task the chat is focused on; its hint goes last, after any session hint. */
+  focusedTask?: FocusedTaskRef | null;
 }
 
 /**
@@ -38,13 +41,13 @@ export function carriesMessageContext(
 /**
  * The message a composer sends: each tag token becomes its marker where it
  * sits, review comments follow the authored text, and a tagged session adds
- * one tool hint at the end. *plainText* is the text sent when there are no
+ * one tool hint at the end, followed by the focused task's hint. *plainText* is the text sent when there are no
  * quotes; with quotes, the draft's own text and quote preambles are used.
  */
 export function buildOutgoingMessage(
   draft: ReplyDraft,
   plainText: string,
-  { mentions, reviewComments }: ComposerSendContext,
+  { mentions, reviewComments, focusedTask }: ComposerSendContext,
 ): { text: string; replyDraft?: StoredReplyDraft } {
   const hasAuthoredText = !!draft.text.trim() || draft.quotes.some((quote) => quote.before.trim());
   const reviewContext =
@@ -63,13 +66,19 @@ export function buildOutgoingMessage(
       },
       { quotes: [], text: reviewContext },
     );
-    outgoing.text = withSessionMentionHint(outgoing.text, tagsSessions);
+    outgoing.text = withTaskFocusHint(
+      withSessionMentionHint(outgoing.text, tagsSessions),
+      focusedTask,
+    );
     return { text: serializeReplyDraft(outgoing), replyDraft: snapshotReplyDraft(outgoing) };
   }
   return {
-    text: withSessionMentionHint(
-      [expand(plainText), reviewContext].filter(Boolean).join("\n\n"),
-      tagsSessions,
+    text: withTaskFocusHint(
+      withSessionMentionHint(
+        [expand(plainText), reviewContext].filter(Boolean).join("\n\n"),
+        tagsSessions,
+      ),
+      focusedTask,
     ),
   };
 }

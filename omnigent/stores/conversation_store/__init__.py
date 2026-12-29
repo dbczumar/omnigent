@@ -3384,6 +3384,36 @@ class ConversationStore(ABC):
         """
         ...
 
+    def switch_conversation_harness(
+        self,
+        conversation_id: str,
+        *,
+        target_agent_id: str,
+        copy_model_settings: bool,
+        carry_history_into_native: bool,
+        presentation_labels: dict[str, str],
+        dropped_label_keys: frozenset[str] = frozenset(),
+    ) -> Conversation:
+        """
+        Rebind a session in place to another built-in agent, keeping its id.
+
+        Items, comments, files, host and workspace stay. The native runtime
+        session id and terminal launch args are cleared, the brain-harness
+        override is dropped, and the target's presentation labels replace
+        the old harness's. The next turn cold-starts the new harness.
+
+        :param conversation_id: Session to switch, e.g. ``"conv_abc123"``.
+        :param target_agent_id: Built-in agent to bind.
+        :param copy_model_settings: Keep the model and effort overrides.
+        :param carry_history_into_native: Rebuild the target CLI's transcript
+            from this session's items on its first launch.
+        :param presentation_labels: Target harness UI/wrapper labels.
+        :param dropped_label_keys: Extra old-harness labels to drop.
+        :returns: The updated :class:`Conversation`.
+        :raises ConversationNotFoundError: If the session does not exist.
+        """
+        raise NotImplementedError
+
     @abstractmethod
     def set_external_session_id(
         self,
