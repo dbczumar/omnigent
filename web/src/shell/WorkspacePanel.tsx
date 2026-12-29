@@ -2132,11 +2132,11 @@ function WorkspacePanelImpl({
   const availablePanels = agentChat
     ? agentPanels
     : tabOrder.filter((tab) => {
-    if (tab === "subagents") return true;
-    if (tab === "github") return pending || showGithubTab;
-    if (tab === "tasks") return showTasksTab;
-    return pending || showFilesPanel;
-  });
+        if (tab === "subagents") return true;
+        if (tab === "github") return pending || showGithubTab;
+        if (tab === "tasks") return showTasksTab;
+        return pending || showFilesPanel;
+      });
   const pinnedTabs = readPinnedWorkspaceTabs();
   const visiblePermanentTabs = agentChat
     ? availablePanels
@@ -2144,9 +2144,7 @@ function WorkspacePanelImpl({
         ...availablePanels.filter((tab) => pinnedTabs.includes(tab)),
         ...(showContentSearch && (pending || showFilesPanel) ? ["content-search" as const] : []),
       ];
-  const unpinnedTabs = agentChat
-    ? []
-    : availablePanels.filter((tab) => !pinnedTabs.includes(tab));
+  const unpinnedTabs = agentChat ? [] : availablePanels.filter((tab) => !pinnedTabs.includes(tab));
   const visibleOpenPanels = openPanels.filter((tab) => unpinnedTabs.includes(tab));
   // Shells close only once the user confirms and their kill succeeds.
   const shellCloseCallbacks = (keys: string[]): ShellCloseCallbacks => ({

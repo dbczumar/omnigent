@@ -228,7 +228,7 @@ def agent_sender_role(factory: FactoryRuntime, project_id: str, user_id: str) ->
             if not is_agent_project(project):
                 return None
             level = agent_level(factory, project, user_id)
-    except Exception:  # noqa: BLE001 - the role is context; a failed read leaves it out
+    except Exception:  # The role is context; a failed read leaves it out.
         _logger.warning("Couldn't read a sender's role on an agent", exc_info=True)
         return None
     return LEVEL_NAMES.get(level) if level is not None else None
