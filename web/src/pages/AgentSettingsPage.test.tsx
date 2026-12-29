@@ -145,7 +145,8 @@ beforeEach(() => {
 
 describe("AgentSettingsPage", () => {
   it("lists Omni's sources for its owner, with how to connect the rest", async () => {
-    api.getOmniAgent.mockResolvedValue(agent({ name: "Omni", builtin: "omni" }));
+    // The route takes the agent's id, which needn't be its project's.
+    api.getOmniAgent.mockResolvedValue(agent({ name: "Omni", builtin: "omni", project_id: "p1" }));
     api.getOmniAgentSources.mockResolvedValue([
       {
         id: "github",
