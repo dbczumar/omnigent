@@ -11,6 +11,8 @@ over the same bridge. Both refuse outside an agent's project.
 - ``omni_agent_create``: a new private agent for a different kind of work. It has the
   creating agent's owner and, copied once at creation, its Managers; it nests under its
   creator, is turned on, and lets its creator's board file work on it.
+- ``omni_share_review_done``: records that the owner's chat showed its one-time review
+  of a newly shared agent (see :mod:`omnigent.omni_agents.preferences`), so it stops.
 - ``omni_mandate_edit``: changes one section or bullet of the agent's mandate (see
   :mod:`omnigent.omni_agents.mandate_edits`) and saves the result through Factory's
   ``mandate_propose`` tool, which on an agent's project writes it at once with the same
@@ -31,7 +33,7 @@ from omnigent.errors import ErrorCode, OmnigentError
 from omnigent.factory.project_settings import factory_settings, validate_mandate
 from omnigent.factory.tools import FactoryTools
 from omnigent.inner._subprocess_lifecycle import to_thread_joined
-from omnigent.omni_agents import agent_block
+from omnigent.omni_agents import OMNI_AGENT_CONFIG_KEY, agent_block
 from omnigent.omni_agents import spend as agent_spend
 from omnigent.omni_agents.guidance import (
     AGENT_CREATE_TOOL_NAME,
@@ -46,7 +48,9 @@ from omnigent.omni_agents.mandate_edits import (
     mandate_size,
     over_target_note,
 )
+from omnigent.omni_agents.memory import PREFERENCES_LEAF, SHARE_REVIEWED_FLAG
 from omnigent.omni_agents.notice import record_first_task_notice
+from omnigent.omni_agents.preferences import SHARE_REVIEW_TOOL_NAME, share_review_pending
 from omnigent.omni_agents.scope import TASK_LABEL_KEY, front_lead_scope
 from omnigent.server.auth import LEVEL_MANAGE
 
@@ -99,6 +103,17 @@ _MANDATE_SCHEMA = {
         "and can undo it. Only works in an Omni Agent's sessions."
     ),
     "inputSchema": MandateEdit.model_json_schema(),
+}
+
+
+_SHARE_REVIEW_SCHEMA = {
+    "name": SHARE_REVIEW_TOOL_NAME,
+    "description": (
+        "Record that you showed the owner the one-time review of this newly shared "
+        "agent's mandate and preferences, so it isn't asked again. Only the owner's chat "
+        "may call it, and only while that review is in its instructions."
+    ),
+    "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
 }
 
 
@@ -209,7 +224,9 @@ def _managers(factory: FactoryRuntime, project: Project) -> list[str]:
 MANAGERS_ONLY_MANDATE = (
     "Refused: only this agent's Managers can change its rules (its mandate), and the "
     "person in this chat is {role}. Don't change the rule or work around it. Tell them "
-    "which rule stands in the way and offer to ask one of the agent's Managers."
+    "which rule stands in the way and offer to ask one of the agent's Managers. If it's "
+    "how they like things done for them, save it in their preferences instead: "
+    f"`memory_write` at path `{PREFERENCES_LEAF}`."
 )
 
 
@@ -252,7 +269,7 @@ class OmniTaskTools:
         self._agents = agents
 
     def tools(self) -> list[dict[str, Any]]:
-        return [_SCHEMA, _CREATE_SCHEMA, _MANDATE_SCHEMA, _BUDGET_SCHEMA]
+        return [_SCHEMA, _CREATE_SCHEMA, _MANDATE_SCHEMA, _BUDGET_SCHEMA, _SHARE_REVIEW_SCHEMA]
 
     def _agent_service(self) -> OmniAgentService:
         if self._agents is None:
@@ -281,6 +298,8 @@ class OmniTaskTools:
             return await self._edit_mandate(conversation, arguments, actor, request=request)
         if name == BUDGET_TOOL_NAME:
             return await self._budget(conversation, arguments, actor, request)
+        if name == SHARE_REVIEW_TOOL_NAME:
+            return await to_thread_joined(self._share_reviewed, conversation, arguments)
         if name != TASK_TOOL_NAME:
             return _error(f"Unknown Omni tool {name!r}")
         try:
@@ -533,3 +552,37 @@ class OmniTaskTools:
         if note := over_target_note(updated):
             receipt["note"] = note
         return {"result": {"output": json.dumps(receipt)}, "isError": False}
+
+    def _share_reviewed(
+        self, conversation: Conversation, arguments: dict[str, Any]
+    ) -> dict[str, Any]:
+        if arguments:
+            return _error(f"{SHARE_REVIEW_TOOL_NAME} takes no arguments")
+        project_id = conversation.project_id
+        project = self._factory.project(project_id, refresh_gate=False) if project_id else None
+        if project is None or agent_block(project.config) is None:
+            return _error(f"{SHARE_REVIEW_TOOL_NAME} only works in an Omni Agent's sessions")
+        scope = front_lead_scope(self._factory, conversation)
+        if scope is None or scope.person is None or scope.person != project.user_id:
+            return _error("Refused: only the owner's chat records the share review")
+        if not share_review_pending(self._factory, project):
+            return _error("Refused: no share review is waiting")
+        store = self._factory.project_store
+        if store is None:
+            return _error("This server has no projects, so no agents")
+        # Reread after the share scan, so a config edit made meanwhile isn't undone.
+        current = store.get(project.id, user_id=project.user_id)
+        if current is None or agent_block(current.config) is None:
+            return _error("Refused: the agent couldn't be updated")
+        block = {**(agent_block(current.config) or {}), SHARE_REVIEWED_FLAG: True}
+        updated = store.update(
+            project.id,
+            user_id=project.user_id,
+            config={**current.config, OMNI_AGENT_CONFIG_KEY: block},
+        )
+        if updated is None:
+            return _error("Refused: the agent couldn't be updated")
+        return {
+            "result": {"output": "Recorded. The share review won't be asked again."},
+            "isError": False,
+        }
