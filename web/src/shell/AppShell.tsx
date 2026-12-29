@@ -193,6 +193,8 @@ import { useResizableInlinePanel } from "@/hooks/useResizableInlinePanel";
 import { useResizableSidebar } from "@/hooks/useResizableSidebar";
 import { ChatHeader } from "./ChatHeader";
 import { FactoryLeadPortrait } from "@/projectHome/FactorySessionIdentity";
+import { AgentAvatar } from "@/components/omniAgents/AgentAvatar";
+import { useOmniAgent } from "./AgentChatTitle";
 import { ProjectHomeHeaderActions, ProjectHomeTitle } from "@/projectHome/ProjectHomeHeader";
 import { useProjectToolsColumnStore } from "@/projectHome/FactoryProjectToolsRail";
 import {
@@ -1102,6 +1104,8 @@ function AppShellImpl() {
   const conversationsLoaded = useLoadedConversationsSelector((loaded) => loaded.rows !== undefined);
   const conversationsLoading = useLoadedConversationsSelector((loaded) => loaded.isLoading);
   const header = useHeaderConversation(headerConversationId, conversationsLoading);
+  // The header names the agent of its thread; the orb on its edge shows that agent too.
+  const headerThreadAgent = useOmniAgent(header.isChildSession ? null : header.agentThreadId);
   const activeConv = useLoadedConversation(serverConversationId) ?? null;
   // What ⌘K commands act on. The level is only authoritative once this route's snapshot loads.
   const commandSession = useCommandSession(serverConversationId, activeConv);
@@ -3970,12 +3974,28 @@ function AppShellImpl() {
                     agentSettingsTo={header.agentSettingsTo}
                     agentThreadId={header.agentThreadId}
                     leadPortrait={
-                      header.leadName && (
+                      headerThreadAgent ? (
                         <FactoryLeadPortrait
-                          name={header.leadName}
+                          name={headerThreadAgent.name}
                           agentName={header.activeSession?.agentName}
                           harness={header.activeSession?.harness}
+                          avatar={
+                            <AgentAvatar
+                              icon={headerThreadAgent.icon}
+                              builtin={headerThreadAgent.builtin}
+                              size={32}
+                              className="size-8"
+                            />
+                          }
                         />
+                      ) : (
+                        header.leadName && (
+                          <FactoryLeadPortrait
+                            name={header.leadName}
+                            agentName={header.activeSession?.agentName}
+                            harness={header.activeSession?.harness}
+                          />
+                        )
                       )
                     }
                     projectReadOnly={header.projectReadOnly}
