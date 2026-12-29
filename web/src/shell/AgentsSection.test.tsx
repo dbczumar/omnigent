@@ -170,6 +170,7 @@ it("offers the agent row actions and Promote moves the agent to the top level", 
   const items = (await screen.findAllByRole("menuitem")).map((item) => item.textContent);
   expect(items).toEqual([
     "Promote",
+    "Rename",
     "Share…",
     "Change icon",
     "Agent settings",
@@ -208,6 +209,33 @@ it("gives every top-level agent a menu whose Agent settings opens its Settings p
   expect(navigate).toHaveBeenCalledWith("/agents/shared");
 });
 
+it("renames an agent from its menu and shows the new name in the nav at once", async () => {
+  const deploys = agent("deploys");
+  api.listOmniAgents.mockResolvedValue([omni, deploys]);
+  api.updateOmniAgent.mockImplementation(async (_id: string, patch: Partial<OmniAgent>) => {
+    api.listOmniAgents.mockResolvedValue([omni, { ...deploys, ...patch }]);
+    return { ...deploys, ...patch };
+  });
+  renderSection();
+
+  fireEvent.pointerDown(await screen.findByTestId("sidebar-agent-deploys-menu"), {
+    button: 0,
+    ctrlKey: false,
+  });
+  fireEvent.click(await screen.findByTestId("sidebar-agent-deploys-rename"));
+  const input = await screen.findByTestId("rename-agent-input");
+  expect(screen.getByText("Rename agent")).toBeTruthy();
+  fireEvent.change(input, { target: { value: "  Releases  " } });
+  fireEvent.submit(input.closest("form")!);
+
+  await waitFor(() =>
+    expect(api.updateOmniAgent).toHaveBeenCalledWith("deploys", { name: "Releases" }),
+  );
+  await waitFor(() =>
+    expect(screen.getByTestId("sidebar-agent-deploys").textContent).toContain("Releases"),
+  );
+});
+
 it("changes an agent's icon from its menu and shows the new one in the nav at once", async () => {
   const deploys = agent("deploys", { icon: "pip" });
   api.listOmniAgents.mockResolvedValue([omni, deploys]);
@@ -223,7 +251,14 @@ it("changes an agent's icon from its menu and shows the new one in the nav at on
     ctrlKey: false,
   });
   const items = (await screen.findAllByRole("menuitem")).map((item) => item.textContent);
-  expect(items).toEqual(["Share…", "Change icon", "Agent settings", "Copy link", "Delete agent"]);
+  expect(items).toEqual([
+    "Rename",
+    "Share…",
+    "Change icon",
+    "Agent settings",
+    "Copy link",
+    "Delete agent",
+  ]);
   fireEvent.click(screen.getByTestId("sidebar-agent-deploys-change-icon"));
   const palette = await screen.findByTestId("sidebar-agent-deploys-icon-palette");
   fireEvent.click(within(palette).getByRole("button", { name: "ducky" }));

@@ -1,4 +1,5 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import type { OmniAgent } from "@/lib/omniAgentsApi";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -1068,6 +1069,28 @@ describe("HeaderConversationMenu in an agent chat", () => {
       "Archive",
       "Delete",
     ]);
+  });
+});
+
+describe("HeaderConversationMenu Rename in an agent chat", () => {
+  const agent = {
+    id: "a1",
+    name: "Trip agent",
+    description: "",
+    access: "owner",
+    owner: "me@example.com",
+    icon: null,
+  } as unknown as OmniAgent;
+
+  it.each([false, true])("renames the agent the chat is with (mobile=%s)", (mobile) => {
+    mocks.isMobile = mobile;
+    renderMenu({ agentChat: true, agentName: agent.name, canShare: false, renameAgent: agent });
+    openMenu();
+    fireEvent.click(screen.getByTestId("header-rename-conversation"));
+
+    const dialog = screen.getByRole("dialog", { name: "Rename agent" });
+    expect(screen.getByTestId("header-rename-conversation-input")).toHaveValue("Trip agent");
+    expect(dialog).toBeInTheDocument();
   });
 });
 

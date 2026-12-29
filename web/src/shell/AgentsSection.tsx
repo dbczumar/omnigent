@@ -5,6 +5,7 @@ import {
   ChevronRightIcon,
   LinkIcon,
   MoreHorizontalIcon,
+  PencilIcon,
   PlusIcon,
   RotateCcwIcon,
   SlidersHorizontalIcon,
@@ -47,6 +48,7 @@ import { Popover, PopoverAnchor, PopoverContent } from "@/components/ui/popover"
 import { AgentShareForm } from "@/projectHome/FactoryShareDialog";
 import { copyLinkWithToast } from "./copyLinkWithToast";
 import { DeleteAgentDialog } from "./DeleteAgentDialog";
+import { RenameAgentDialog } from "./RenameAgentDialog";
 import {
   SIDEBAR_ACTIVE_HIGHLIGHT,
   SIDEBAR_HOVER_HIGHLIGHT,
@@ -107,6 +109,7 @@ export function AgentsSection({ onNavigate }: { onNavigate?: () => void } = {}) 
   const [collapsed, setCollapsed] = useState(false);
   const [deleting, setDeleting] = useState<OmniAgent | null>(null);
   const [sharing, setSharing] = useState<OmniAgent | null>(null);
+  const [renaming, setRenaming] = useState<OmniAgent | null>(null);
   // Creators the viewer expanded or collapsed by hand; otherwise a creator is open
   // only while one of its agents is still new.
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
@@ -222,6 +225,7 @@ export function AgentsSection({ onNavigate }: { onNavigate?: () => void } = {}) 
                   onOpenSettings={() => navigate(omniAgentSettingsPath(agent.id))}
                   onDelete={canEditOmniAgent(agent) ? () => setDeleting(agent) : undefined}
                   onShare={canEditOmniAgent(agent) ? () => setSharing(agent) : undefined}
+                  onRename={canEditOmniAgent(agent) ? () => setRenaming(agent) : undefined}
                   caret={
                     children.length > 0
                       ? {
@@ -249,6 +253,7 @@ export function AgentsSection({ onNavigate }: { onNavigate?: () => void } = {}) 
                           onPromote={() => void promote(child)}
                           onDelete={canEditOmniAgent(child) ? () => setDeleting(child) : undefined}
                           onShare={canEditOmniAgent(child) ? () => setSharing(child) : undefined}
+                          onRename={canEditOmniAgent(child) ? () => setRenaming(child) : undefined}
                         />
                       </li>
                     ))}
@@ -273,6 +278,7 @@ export function AgentsSection({ onNavigate }: { onNavigate?: () => void } = {}) 
                       onOpenSettings={() => navigate(omniAgentSettingsPath(agent.id))}
                       onDelete={canEditOmniAgent(agent) ? () => setDeleting(agent) : undefined}
                       onShare={canEditOmniAgent(agent) ? () => setSharing(agent) : undefined}
+                      onRename={canEditOmniAgent(agent) ? () => setRenaming(agent) : undefined}
                     />
                   </li>
                 ))}
@@ -283,6 +289,13 @@ export function AgentsSection({ onNavigate }: { onNavigate?: () => void } = {}) 
       )}
       {!collapsed && <RecentlyDeletedAgents onRestore={(agent) => void restore(agent)} />}
       {sharing && <AgentShareForm agent={sharing} onClose={() => setSharing(null)} />}
+      {renaming && (
+        <RenameAgentDialog
+          agent={renaming}
+          open
+          onOpenChange={(next) => !next && setRenaming(null)}
+        />
+      )}
       {deleting && (
         <DeleteAgentDialog
           agent={deleting}
@@ -310,6 +323,7 @@ function AgentRow({
   onOpenSettings,
   onPromote,
   onShare,
+  onRename,
   onDelete,
 }: {
   agent: OmniAgent;
@@ -323,6 +337,8 @@ function AgentRow({
   onOpenSettings: () => void;
   onPromote?: () => void;
   onShare?: () => void;
+  /** Absent for Omni, which keeps its name, and when the caller can't edit the agent. */
+  onRename?: () => void;
   onDelete?: () => void;
 }) {
   const testId = `sidebar-agent-${agent.builtin ?? agent.id}`;
@@ -401,6 +417,7 @@ function AgentRow({
           onChangeIcon={canChangeIcon ? () => setPickingIcon(true) : undefined}
           onPromote={onPromote}
           onShare={onShare}
+          onRename={onRename}
           onDelete={onDelete}
         />
       )}
@@ -464,6 +481,7 @@ function AgentRowMenu({
   onChangeIcon,
   onPromote,
   onShare,
+  onRename,
   onDelete,
 }: {
   agent: OmniAgent;
@@ -475,6 +493,7 @@ function AgentRowMenu({
   onPromote?: () => void;
   /** Opens the share dialog; absent when the caller can't share the agent. */
   onShare?: () => void;
+  onRename?: () => void;
   onDelete?: () => void;
 }) {
   const link = () => `${window.location.origin}${agentDestination(agent, null)}`;
@@ -510,6 +529,12 @@ function AgentRowMenu({
           <DropdownMenuItem data-testid={`${testId}-promote`} onSelect={onPromote}>
             <ArrowUpToLineIcon />
             Promote
+          </DropdownMenuItem>
+        )}
+        {onRename && (
+          <DropdownMenuItem data-testid={`${testId}-rename`} onSelect={onRename}>
+            <PencilIcon />
+            Rename
           </DropdownMenuItem>
         )}
         <DropdownMenuItem data-testid={`${testId}-share`} disabled={!onShare} onSelect={onShare}>
