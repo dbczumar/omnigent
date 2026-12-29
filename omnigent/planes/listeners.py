@@ -108,7 +108,11 @@ async def serve(
                 token=transport.token,
                 transport=httpx.AsyncHTTPTransport(uds=transport.internal_socket),
             )
-            app.state.turn_delivery = delivery
+            from omnigent.omni_agents.budget import BudgetGatedDelivery
+
+            app.state.turn_delivery = BudgetGatedDelivery(
+                delivery, lambda: getattr(app.state, "factory", None)
+            )
             peer = wire_ticket_activity_peer(app, transport)
             public_socket = stack.enter_context(unix_listener(transport.project_socket))
             servers.append((_Server(config), [public_socket]))

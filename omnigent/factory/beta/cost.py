@@ -176,6 +176,22 @@ class CostBuffer:
         if not accepted:
             self._drop(1)
 
+    def pending(self, project_id: str, first_day: int, last_day: int) -> int:
+        """Micro-dollars buffered for *project_id* from *first_day* through *last_day*.
+
+        Totals a running flush took aren't counted: they're being written, so a read of
+        the store sees them moments later.
+        """
+        workspace = current_workspace_id()
+        with self._lock:
+            return sum(
+                micros
+                for total, micros in self._totals.items()
+                if total.workspace == workspace
+                and total.project == project_id
+                and first_day <= total.day <= last_day
+            )
+
     def flush(self) -> int:
         """Write every buffered total, and return how many were written.
 
@@ -316,6 +332,12 @@ def record(runtime: "FactoryRuntime", event: "SessionCostDelta") -> None:
     )
     if buffer is not None:
         buffer.add(event)
+
+
+def pending(runtime: "FactoryRuntime", project_id: str, first_day: int, last_day: int) -> int:
+    """This server's unflushed costs for *project_id* in the day range; 0 without a buffer."""
+    buffer = runtime._stores.get("cost_buffer")
+    return buffer.pending(project_id, first_day, last_day) if buffer is not None else 0
 
 
 def spend(

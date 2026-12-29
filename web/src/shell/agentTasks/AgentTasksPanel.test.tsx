@@ -270,6 +270,16 @@ describe("AgentTasksPanel", () => {
     expect(screen.queryByTestId("agent-task-cost-t-own")).not.toBeInTheDocument();
   });
 
+  it("shows Paused · budget on tasks its agent's monthly limit holds back", async () => {
+    renderPanel([
+      task({ id: "t-paused", title: "Ship the spring release", paused: "budget" }),
+      task({ id: "t-done", title: "Cut the branch", state: "done", paused: null }),
+    ]);
+    const paused = await screen.findByTestId("agent-task-t-paused");
+    expect(within(paused).getByText("Paused · budget")).toBeInTheDocument();
+    expect(within(paused).queryByText("Build")).not.toBeInTheDocument();
+  });
+
   it("marks a task an agent it made is doing with that agent's name", async () => {
     renderPanel([
       task({ id: "t-own", title: "Answer the release question" }),
