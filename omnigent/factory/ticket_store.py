@@ -3645,6 +3645,30 @@ class SqlAlchemyProjectTicketStore:
             deleted += self.delete_ticket(project_id, ticket.id)
         return DeleteProgress(deleted=deleted, has_more=page.next_cursor is not None)
 
+    def list_recent_tickets_across(
+        self, project_ids: Sequence[str], *, limit: int = TICKET_PAGE_MAX
+    ) -> list[Ticket]:
+        """The most recently updated tickets across *project_ids*, in one statement.
+
+        Serves the global Tasks list, which would otherwise read one board page per
+        project. Bounded by *limit*, newest update first.
+        """
+        ids = list(dict.fromkeys(_require_id(value, "project") for value in project_ids))
+        if not ids:
+            return []
+        statement = (
+            _ticket_select(include_number=self._ticket_numbers_ready())
+            .where(
+                SqlProjectTicket.workspace_id == current_workspace_id(),
+                SqlProjectTicket.project_id.in_(ids),
+            )
+            .order_by(SqlProjectTicket.updated_at.desc(), SqlProjectTicket.id.desc())
+            .limit(max(1, limit))
+        )
+        with self._session("list_recent_tickets_across") as session:
+            rows = select_envelope_rows(session, statement, SqlProjectTicket)
+        return [_ticket(row) for row in rows]
+
     def count_project_tickets(self, project_id: str, *, limit: int = 5_000) -> int:
         """Count at most *limit* tickets without opening customer payloads."""
         with self._session("count_project_tickets") as session:
