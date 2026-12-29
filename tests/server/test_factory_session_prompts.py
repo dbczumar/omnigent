@@ -760,7 +760,9 @@ async def test_cross_host_child_journey(client_for, db_uri, replicas, request, t
                     for sql in source_statements
                 )
                 request.node.user_properties.append(("source_project_reads", source_project_reads))
-                assert source_project_reads == 1, source_statements
+                # Authorization reads the project once; the Omni Agent scope checks that run
+                # before every Factory tool call read it once each.
+                assert source_project_reads == 3, source_statements
             request.node.user_properties.extend(
                 [
                     ("sql_select", selects),
@@ -770,17 +772,17 @@ async def test_cross_host_child_journey(client_for, db_uri, replicas, request, t
                 ]
             )
             budgets = {
-                "same": (50, 5, 64),
-                "remote": (51, 5, 66),
-                "old-receiver": (36, 0, 44),
-                "lost-receipt": (50, 0, 60),
-                "connect-error": (50, 0, 60),
-                "runner-old": (50, 0, 60),
-                "unavailable": (36, 0, 44),
-                "unavailable-unmarked": (36, 0, 44),
-                "uds": (35, 0, 42),
-                "uds-host-routed": (51, 5, 66),
-                "worst": (230, 35, 274),
+                "same": (52, 5, 64),
+                "remote": (53, 5, 66),
+                "old-receiver": (38, 0, 44),
+                "lost-receipt": (52, 0, 60),
+                "connect-error": (52, 0, 60),
+                "runner-old": (52, 0, 60),
+                "unavailable": (38, 0, 44),
+                "unavailable-unmarked": (38, 0, 44),
+                "uds": (37, 0, 42),
+                "uds-host-routed": (53, 5, 66),
+                "worst": (232, 35, 274),
             }
             if db_uri.startswith("sqlite:") and replicas in budgets:
                 assert all(
