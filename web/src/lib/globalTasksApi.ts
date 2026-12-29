@@ -52,11 +52,11 @@ export interface GlobalTask {
   /** The ticket's `needs-human` label value, while its ask is open. */
   needs_human: string | null;
   mine: boolean;
-  /** Older servers' flag for a stalled task; a stall is now a recovery ask under Needs you. */
   /** When the task last moved, in epoch seconds; older servers send only `updated_at`. */
   last_moved_at?: number | null;
   /** The kind of work, as the agents label it; null until they do. */
   category?: string | null;
+  /** Older servers' flag for a stalled task; a stall is now a recovery ask under Needs you. */
   stuck?: boolean;
   /** Why an older server flagged it, e.g. a hand-off that never reached its agent. */
   stuck_reason?: string | null;

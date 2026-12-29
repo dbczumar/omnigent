@@ -473,6 +473,8 @@ export function TaskRow({
   // A done task's leftover turn isn't work anyone waits on, and a prompt is waiting on you.
   const working = task.state !== "done" && !needsYou && (workingOf?.(task) ?? false);
   const [open, setOpen] = useState(false);
+  // Close once the asks clear, so a later ask on this row doesn't open by itself.
+  if (!needsYou && open) setOpen(false);
   const replyOpen = open && needsYou;
   // The row's question holds still while Reply is open, whatever comes and goes meanwhile.
   const question = useHeldWhile(
@@ -571,7 +573,7 @@ export function TaskRow({
         </span>
         <span className="contents @max-[640px]:col-start-2 @max-[640px]:flex @max-[640px]:items-center @max-[640px]:gap-2">
           <span
-            className="flex min-w-0 @max-[640px]:shrink-0"
+            className="flex min-w-0 @max-[640px]:shrink-0 @max-[640px]:empty:hidden"
             data-testid={`task-row-category-${task.id}`}
           >
             {task.category && (
@@ -581,7 +583,8 @@ export function TaskRow({
             )}
           </span>
           <span
-            className="flex size-[18px] items-center justify-center"
+            // On a narrow list's second line an empty cell takes no room.
+            className="flex size-[18px] items-center justify-center @max-[640px]:empty:hidden"
             title={agentName ?? undefined}
             data-testid={`task-row-agent-${task.id}`}
           >
@@ -605,7 +608,7 @@ export function TaskRow({
       {question != null && (
         <div
           // Under the start of the title: past the icon and the column gap.
-          className="ml-[25px] flex min-w-0 items-center gap-2 @max-[640px]:flex-wrap"
+          className="ml-[25px] flex min-w-0 items-center gap-2 @max-[640px]:flex-col @max-[640px]:items-start"
           data-testid={`task-row-subtitle-${task.id}`}
         >
           <span
@@ -621,7 +624,7 @@ export function TaskRow({
           <Button
             size="xs"
             className={cn(
-              "mobile-touch-target ml-auto shrink-0 bg-primary text-primary-foreground hover:bg-primary/90",
+              "mobile-touch-target ml-auto shrink-0 @max-[640px]:ml-0 bg-primary text-primary-foreground hover:bg-primary/90",
               replyOpen && "ring-2 ring-primary/30",
             )}
             aria-expanded={replyOpen}

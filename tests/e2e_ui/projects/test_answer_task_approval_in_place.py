@@ -93,6 +93,7 @@ def _answer_from_the_row(page: Page, base_url: str, button: str, shot: str) -> s
     assert wait.evaluate("el => el.scrollWidth <= el.clientWidth + 1")
     badge = page.get_by_test_id("inbox-button").get_by_label("1 thing needs you")
     expect(badge).to_have_text("1", timeout=30_000)
+    row.get_by_role("button", name="Reply", exact=True).click()
     answer = row.get_by_role("button", name=button, exact=True)
     expect(answer).to_be_visible(timeout=30_000)
     expect(row.get_by_role("button", name="Review", exact=True)).to_be_visible()
