@@ -348,7 +348,7 @@ def test_rate_limited_project_delete_goes_through_on_its_own(
     existing = httpx.post(
         f"{base_url}/v1/projects", json={"name": f"Existing {uuid4().hex[:6]}"}, timeout=10.0
     )
-    assert existing.status_code in (200, 201), existing.text
+    existing.raise_for_status()
     page.goto(f"{base_url}/c/{session_id}")
     # Fine-pointer layouts reveal this control only while its header is hovered.
     page.get_by_role("button", name="Projects", exact=True).hover()
