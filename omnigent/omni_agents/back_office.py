@@ -39,8 +39,8 @@ BACK_OFFICE_INSTRUCTIONS = (
 
 #: What a task says when its agent has no back office to pick it up.
 BACK_OFFICE_SETUP_FAILED = (
-    "Setup: this agent's back office couldn't be added, so its coordinator will route "
-    "this task instead."
+    "Setup: this agent's usual way of assigning work didn't start, so it will assign "
+    "this task itself."
 )
 
 #: The guidance a back-office session gets on an agent's board.

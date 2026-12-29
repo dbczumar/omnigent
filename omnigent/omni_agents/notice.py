@@ -30,7 +30,7 @@ TASK_VISIBILITY_NOTICE_LABEL_KEY = "omni-task-notice"
 
 TASK_VISIBILITY_NOTICE_TEXT = (
     "Your tasks are private to you in this chat, but this agent's Managers can see "
-    "every task on its board, including this one."
+    "every task it works on, including this one."
 )
 
 
