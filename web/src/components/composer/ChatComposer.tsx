@@ -439,6 +439,10 @@ function usePermissionCompactStart(
     const resizeObserver =
       typeof ResizeObserver === "undefined" ? null : new ResizeObserver(() => measure());
     const measure = () => {
+      // Measure in the collapsed layout the verdict is about; the reads below reflow it
+      // synchronously, so restoring the attribute in this task leaves no visible change.
+      const collapsed = card.dataset.mobileComposer === "collapsed";
+      delete card.dataset.composerCramped;
       const chip = leading.querySelector('[data-composer-action="permission"]');
       if (chip !== observed) {
         if (observed) resizeObserver?.unobserve(observed);
@@ -449,17 +453,15 @@ function usePermissionCompactStart(
       // Not laid out yet (hidden, or jsdom): fall back to the stylesheet's start.
       if (!chip || !(chipRight > 0)) {
         card.style.removeProperty("--composer-permission-compact-start");
-        delete card.dataset.composerCramped;
         return;
       }
       const cardBox = card.getBoundingClientRect();
       const start = Math.ceil(chipRight - cardBox.left + COMPACT_INPUT_GAP_PX);
       card.style.setProperty("--composer-permission-compact-start", `${start}px`);
-      const end = parseFloat(getComputedStyle(card).getPropertyValue("--composer-compact-end")) || 0;
-      if (cardBox.width - start - end < COMPACT_INPUT_MIN_WIDTH_PX) {
+      const end =
+        parseFloat(getComputedStyle(card).getPropertyValue("--composer-compact-end")) || 0;
+      if (collapsed && cardBox.width - start - end < COMPACT_INPUT_MIN_WIDTH_PX) {
         card.dataset.composerCramped = "";
-      } else {
-        delete card.dataset.composerCramped;
       }
     };
     resizeObserver?.observe(card);
