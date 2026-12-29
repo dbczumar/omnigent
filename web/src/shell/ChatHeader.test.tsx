@@ -555,6 +555,44 @@ describe("ChatHeader — conversation breadcrumb", () => {
     );
   });
 
+  it("titles an agent thread on a phone with just the agent's icon and name", () => {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    queryClient.setQueryData(OMNI_AGENTS_QUERY_KEY, [
+      omniAgent({
+        id: "omni-id",
+        name: "Omni",
+        description: "your chief of staff",
+        icon: "starfish",
+        builtin: "omni",
+      }),
+      omniAgent({ id: "pr-id", name: "Authoring PRs", description: "turns fixes into PRs" }),
+    ]);
+    isMobileMock.mockReturnValue(true);
+    renderHeader({
+      queryClient,
+      sidebarOpen: false,
+      conversationId: "thread-1",
+      conversationTitle: "UX Test Capital Query",
+      agentThreadId: "omni-id",
+    });
+    const title = screen.getByTestId("agent-chat-title");
+    expect(title).toHaveTextContent(/^Omni$/);
+    expect(title.querySelector("img")).not.toBeNull();
+    // The name truncates rather than pushing the header's buttons off a narrow screen.
+    expect(within(title).getByText("Omni")).toHaveClass("truncate");
+    expect(screen.queryByText("UX Test Capital Query")).toBeNull();
+    cleanup();
+
+    renderHeader({
+      queryClient,
+      sidebarOpen: false,
+      conversationId: "thread-2",
+      conversationTitle: "Authoring PRs",
+      agentThreadId: "pr-id",
+    });
+    expect(screen.getByTestId("agent-chat-title")).toHaveTextContent(/^Authoring PRs$/);
+  });
+
   it("keeps the sub-agent breadcrumb, not the agent title, inside an agent thread's child", () => {
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     queryClient.setQueryData(OMNI_AGENTS_QUERY_KEY, [omniAgent({ id: "omni-id", name: "Omni" })]);
