@@ -214,9 +214,15 @@ export const SessionHarnessPicker = memo(function SessionHarnessPicker({
     name: nativeAgent?.agentName ?? agentName ?? subAgentName ?? "",
     harness: nativeAgent?.harness ?? sessionHarness,
   };
+  // Until the harness reports, it runs its default model at that model's default effort.
+  const harnessDefaultEffort =
+    runsHarnessDefaultModel && showModels
+      ? (codexModelOptions.find((option) => option.isDefault)?.defaultReasoningEffort ?? null)
+      : null;
   const summary = useSessionConfigSummary({
     sessionId,
     harnessLabel,
+    harnessDefaultEffort,
     showModels,
     showEffort,
     codexModelOptions,
@@ -228,7 +234,10 @@ export const SessionHarnessPicker = memo(function SessionHarnessPicker({
     showModels,
     showEffort,
   });
-  const effortLabel = showEffort && !routingOn ? formatStatusEffortLabel(selectedEffort) : null;
+  const effortLabel =
+    showEffort && !routingOn
+      ? formatStatusEffortLabel(selectedEffort ?? harnessDefaultEffort)
+      : null;
   const label = routingOn
     ? SMART_ROUTING_LABEL
     : modelLabelLoading
@@ -1019,6 +1028,7 @@ function HarnessSwitchChoices({
 function useSessionConfigSummary({
   sessionId,
   harnessLabel,
+  harnessDefaultEffort,
   showModels,
   showEffort,
   codexModelOptions,
@@ -1028,6 +1038,8 @@ function useSessionConfigSummary({
 }: {
   sessionId: string | undefined;
   harnessLabel: string | null;
+  /** The effort the harness's default model runs at, while no effort is chosen. */
+  harnessDefaultEffort: string | null;
   showModels: boolean;
   showEffort: boolean;
   codexModelOptions: readonly NativeModelOption[];
@@ -1050,7 +1062,7 @@ function useSessionConfigSummary({
   // Suppress Effort while routing is on: the router picks the model and its
   // effort per turn, so a pinned effort doesn't apply and would mislead.
   if (showEffort && !routingOn) {
-    const effortValue = formatStatusEffortLabel(selectedEffort);
+    const effortValue = formatStatusEffortLabel(selectedEffort ?? harnessDefaultEffort);
     if (effortValue) rows.push({ label: "Effort", value: effortValue });
   }
   if (!routingOn) {
