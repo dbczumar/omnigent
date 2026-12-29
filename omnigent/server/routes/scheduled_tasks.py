@@ -335,7 +335,7 @@ class TriggerTemplateInput(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    source: Literal["pagerduty", "jira", "github", "linear", "slack", "google_calendar"]
+    source: Literal["pagerduty", "jira", "github", "linear", "slack", "google_calendar", "gmail"]
     event: str = Field(min_length=1, max_length=64)
     scope: str = Field(max_length=2000)
     scope_operator: Literal["is", "in", "contains"] | None = None

@@ -23,7 +23,7 @@ from typing import Any, Literal
 
 from fastapi import APIRouter, Request
 from fastapi.responses import RedirectResponse, Response
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from omnigent.entities import ScheduledTask
 from omnigent.errors import ErrorCode, OmnigentError
@@ -69,11 +69,18 @@ _logger = logging.getLogger(__name__)
 
 
 class CreateOmniAgentRequest(BaseModel):
-    name: str = Field(min_length=1, max_length=120)
+    #: Left out for a person's new agent from their first message, which names itself.
+    name: str | None = Field(default=None, min_length=1, max_length=120)
     description: str | None = Field(default=None, max_length=500)
     instructions: str | None = Field(default=None, max_length=16_000)
     #: The caller's agent that is making this one (agents creating agents).
     created_by: str | None = Field(default=None, min_length=1, max_length=64)
+
+    @model_validator(mode="after")
+    def _agents_name_what_they_make(self) -> CreateOmniAgentRequest:
+        if self.created_by is not None and self.name is None:
+            raise ValueError("An agent making an agent names it")
+        return self
 
 
 class UpdateOmniAgentRequest(BaseModel):
@@ -285,6 +292,11 @@ def create_omni_agents_router(
         request: Request, agent_id: str, body: UpdateOmniAgentRequest
     ) -> dict[str, Any]:
         user_id = require_user(request, auth_provider)
+        # An agent's session acts with its owner's login, so it must not rewrite the rules.
+        if "instructions" in body.model_fields_set and request_from_agent(request):
+            raise OmnigentError(
+                "Only a person can change an agent's instructions", code=ErrorCode.FORBIDDEN
+            )
         previous: list[int | None] = []
         on_board: list[bool] = []
         to_mandate: list[bool] = []
@@ -555,6 +567,8 @@ def create_omni_agents_router(
     async def reset_omni(request: Request) -> dict[str, Any]:
         """Archive the caller's Omni thread and restore Omni's defaults; Omni stays."""
         user_id = require_user(request, auth_provider)
+        if request_from_agent(request):
+            raise OmnigentError("Only a person can reset Omni", code=ErrorCode.FORBIDDEN)
 
         # Refuse before archiving anything if the mandate can't be reset with the rest.
         board_is_on(request, await asyncio.to_thread(service.ensure_omni, user_id))

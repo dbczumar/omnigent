@@ -428,13 +428,20 @@ class AgentSessionScope:
                     ("session mode", session_mode not in ("new", "continue")),
                     ("names a session", session_id is not None or source_session_id is not None),
                     ("no project or agent", not project_id or agent_id is None),
-                    ("project differs", source is None or source.project_id != project_id),
                     ("agent differs", source is None or source.agent_id != agent_id),
                 )
                 if refused
             ),
             None,
         )
+        if (
+            failed is None
+            and source is not None
+            and source.project_id != project_id
+            # Recurring work the agent gave an agent of its own runs there, not as itself.
+            and not self._made_by_chat_agent(project_id, source.project_id)
+        ):
+            failed = "project differs"
         if failed is None:
             assert source is not None
             chat = self._conversations.get_conversation(source.id, label_keys=_CHAT_LABEL_KEYS)
@@ -464,6 +471,23 @@ class AgentSessionScope:
                 origin=origin,
             )
             is None
+        )
+
+    def _made_by_chat_agent(self, project_id: str | None, chat_project_id: str | None) -> bool:
+        """Whether *project_id* is an agent the chat's agent made, with the same owner."""
+        from omnigent.omni_agents import agent_block
+
+        if self._projects is None or not project_id or not chat_project_id:
+            return False
+        found = self._projects.get_for_access([project_id, chat_project_id])
+        made, maker = found.get(project_id), found.get(chat_project_id)
+        if made is None or maker is None or agent_block(maker.config) is None:
+            return False
+        block = agent_block(made.config)
+        return (
+            block is not None
+            and block.get("created_by") == maker.id
+            and made.user_id == maker.user_id
         )
 
     def _relayed_chat(self, origin: Any) -> bool:

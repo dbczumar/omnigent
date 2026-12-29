@@ -20,6 +20,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from typing import TYPE_CHECKING, Any, Literal
 
+from omnigent.factory.priority import PRIORITY_NONE, PRIORITY_URGENT
 from omnigent.factory.signoffs import label_values
 from omnigent.factory.stages import project_stages
 from omnigent.factory.stall import NEEDS_HUMAN_LABEL
@@ -41,8 +42,11 @@ def is_agent_board(project: Project) -> bool:
     return agent_block(project.config) is not None
 
 
-def is_urgent_ticket(labels: Iterable[Mapping[str, Any]]) -> bool:
-    """Whether a ticket with *labels* is Urgent: ``priority: urgent``, or a bare ``urgent``."""
+def is_urgent_ticket(labels: Iterable[Mapping[str, Any]], priority: int = PRIORITY_NONE) -> bool:
+    """Whether a ticket is Urgent: its priority field is Urgent, or, as a fallback for tickets
+    that still carry them, a ``priority: urgent`` or bare ``urgent`` label."""
+    if priority == PRIORITY_URGENT:
+        return True
     values = {key.lower(): value for key, value in label_values(labels).items()}
     return (
         values.get(PRIORITY_LABEL, "").strip().lower() == URGENT_PRIORITY
@@ -56,20 +60,24 @@ def coordinator_wake(
     settings: Mapping[str, Any],
     *,
     ticket_labels: Iterable[Mapping[str, Any]] | None = None,
+    ticket_priority: int | None = None,
     mentions_coordinator: bool = False,
 ) -> WakeUrgency | None:
     """How urgently an agent's *event* on an agent's board wakes the coordinator, or
     ``None`` when it waits for the digest as it does on other boards.
 
     *settings* are the project's Factory settings, for its stages. *ticket_labels* are
-    the ticket's current labels and *mentions_coordinator* whether a comment
-    ``@``-mentions the coordinator; without them only the event itself is read.
+    the ticket's current labels and *ticket_priority* its stored priority level, and
+    *mentions_coordinator* whether a comment ``@``-mentions the coordinator; without them
+    only the event itself is read.
     """
     if not is_agent_board(project):
         return None
     if event.kind == "created":
         return "urgent"
-    if ticket_labels is not None and is_urgent_ticket(ticket_labels):
+    if (ticket_labels is not None or ticket_priority is not None) and is_urgent_ticket(
+        ticket_labels or (), ticket_priority or PRIORITY_NONE
+    ):
         return "urgent"
     # A pending notification carries no payload; only a read event can show its content.
     payload = getattr(event, "payload", None) or {}

@@ -93,8 +93,13 @@ export async function listOmniAgents(signal?: AbortSignal): Promise<OmniAgent[]>
   return body.data;
 }
 
+/** The new-agent chat: nothing is created until its first message is sent. */
+export const NEW_AGENT_PARAM = "new-agent";
+export const NEW_AGENT_CHAT_PATH = `/?${NEW_AGENT_PARAM}=1`;
+
+/** With no name the server names the agent "New agent" and it renames itself on its first turn. */
 export async function createOmniAgent(input: {
-  name: string;
+  name?: string;
   description?: string;
   instructions?: string;
 }): Promise<OmniAgent> {
