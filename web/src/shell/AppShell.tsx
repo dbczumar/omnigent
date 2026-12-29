@@ -1,4 +1,5 @@
 import { onEmbeddedFallback, routedByRelay } from "@/lib/macChrome";
+import { OMNI_AGENT_THREAD_LABEL, omniAgentSettingsPath } from "@/lib/omniAgentsApi";
 import { useRevealChromeBrowserOnMacChrome } from "./useRevealChromeBrowserOnMacChrome";
 import { withBasePath } from "@/lib/basePath";
 import { handOffClaudeDraft } from "@/lib/claudeTerminalDraft";
@@ -586,7 +587,16 @@ function useHeaderConversation(conversationId: string | undefined, conversations
     serverConversationId,
     wrapperLabel:
       activeSession?.labels?.[WRAPPER_LABEL_KEY] ?? activeConv?.labels?.[WRAPPER_LABEL_KEY] ?? null,
+    agentSettingsTo: agentThreadSettingsPath(activeSession?.labels ?? activeConv?.labels),
   };
+}
+
+/** The Settings page of the agent whose thread this is, from the thread's label. */
+export function agentThreadSettingsPath(
+  labels: Record<string, string> | undefined | null,
+): string | undefined {
+  const agentId = labels?.[OMNI_AGENT_THREAD_LABEL];
+  return agentId ? omniAgentSettingsPath(agentId) : undefined;
 }
 
 export function AppShell() {
@@ -3878,6 +3888,7 @@ function AppShellImpl() {
                     projectName={header.projectName}
                     projectIcon={header.projectIcon}
                     projectLinkTo={header.projectLinkTo}
+                    agentSettingsTo={header.agentSettingsTo}
                     leadPortrait={
                       header.leadName && (
                         <FactoryLeadPortrait

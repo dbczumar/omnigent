@@ -96,6 +96,7 @@ function renderHeader(props: {
   conversationTitle?: string | null;
   projectName?: string | null;
   projectLinkTo?: string;
+  agentSettingsTo?: string;
   titleLinkTo?: string;
   boundAgent?: Agent;
   wrapperLabel?: string | null;
@@ -137,6 +138,7 @@ function renderHeader(props: {
             conversationTitle={props.conversationTitle ?? null}
             projectName={props.projectName ?? null}
             projectLinkTo={props.projectLinkTo}
+            agentSettingsTo={props.agentSettingsTo}
             titleLinkTo={props.titleLinkTo}
             boundAgent={props.boundAgent}
             wrapperLabel={props.wrapperLabel ?? null}
@@ -458,6 +460,25 @@ describe("ChatHeader — conversation breadcrumb", () => {
     expect(screen.queryByTestId("header-session-family-switcher")).toBeNull();
     expect(screen.queryByRole("menu")).toBeNull();
     expect(screen.getByRole("button", { name: "Nested agent" })).toBeInTheDocument();
+  });
+
+  it("links an agent thread to its agent's Settings page", () => {
+    renderHeader({
+      sidebarOpen: true,
+      conversationId: "thread-1",
+      conversationTitle: "Chat with Omni",
+      projectName: "Omni",
+      agentSettingsTo: "/agents/a1/settings",
+    });
+    const link = screen.getByTestId("chat-header-agent-settings");
+    expect(link).toHaveAttribute("href", "/agents/a1/settings");
+    fireEvent.click(link);
+    expect(screen.getByLabelText("Current URL")).toHaveTextContent("/agents/a1/settings");
+  });
+
+  it("shows no agent settings link on an ordinary chat", () => {
+    renderHeader({ sidebarOpen: true, conversationId: "c1", conversationTitle: "Plain" });
+    expect(screen.queryByTestId("chat-header-agent-settings")).toBeNull();
   });
 
   it.each([false, true])(
