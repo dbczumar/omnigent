@@ -108,18 +108,23 @@ def strongest_model(options: Iterable[Any]) -> str | None:
     return str(max(rows, key=_rank)["id"])
 
 
+def read_project(project_id: str | None) -> Project | None:
+    """The project with *project_id*, whoever owns it; ``None`` when it can't be read."""
+    reader = _project_reader
+    if project_id is None or reader is None:
+        return None
+    try:
+        return reader(project_id)
+    except Exception:
+        _logger.debug("project read failed for %s", project_id, exc_info=True)
+        return None
+
+
 def is_agent_project_id(project_id: str | None) -> bool:
     """Whether *project_id* is an agent's project; ``False`` when it can't be read."""
     from omnigent.omni_agents.automations import is_agent_project
 
-    reader = _project_reader
-    if project_id is None or reader is None:
-        return False
-    try:
-        return is_agent_project(reader(project_id))
-    except Exception:
-        _logger.debug("project read failed for %s", project_id, exc_info=True)
-        return False
+    return is_agent_project(read_project(project_id))
 
 
 def _is_agent_session(conv: Conversation) -> bool:
