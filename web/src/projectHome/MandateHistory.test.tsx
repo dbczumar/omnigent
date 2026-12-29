@@ -92,7 +92,8 @@ describe("mandate change history", () => {
       />,
     );
     expect(screen.getByText(/Save or cancel your edits/)).toBeTruthy();
-    for (const button of screen.getAllByRole("button")) expect(button).toHaveProperty("disabled", true);
+    for (const button of screen.getAllByRole("button"))
+      expect(button).toHaveProperty("disabled", true);
   });
 
   it("shows nothing before the first change", () => {
