@@ -89,6 +89,9 @@ function doneHeading(days: number): string {
 /** Phone controls are full 44px tap targets; desktop keeps its compact toolbar. */
 const PHONE_TAP_HEIGHT = "max-md:h-11";
 
+/** The desktop agent column fits names up to about this long; longer ones get a tooltip. */
+const AGENT_COLUMN_CHARS = 24;
+
 function formatUpdated(updatedAt: number): string | null {
   // updated_at is in seconds.
   const parsed = new Date(updatedAt * 1000);
@@ -550,8 +553,8 @@ function TaskRow({
   const state = listedTaskState(task);
   const showState = state === "Canceled";
   const target = formatTarget(task.target_date);
-  // A phone has no date column, so a task without a target date shows when it last moved.
-  const phoneDate = target ?? formatUpdated(task.updated_at);
+  // A task without a target date shows when it last moved.
+  const date = target ?? formatUpdated(task.updated_at);
   const owner = task.agent_id ? task.agent : task.project_name;
   return (
     <div
@@ -606,15 +609,15 @@ function TaskRow({
         >
           {task.agent_id && <AgentMark builtin={task.agent_builtin} />}
           {owner && <span className="truncate">{owner}</span>}
-          {owner && phoneDate && <span aria-hidden="true">·</span>}
-          {phoneDate && (
+          {owner && date && <span aria-hidden="true">·</span>}
+          {date && (
             <span
               className={cn(
                 "shrink-0 whitespace-nowrap",
                 target && overdue && "font-medium text-red-700 dark:text-red-300",
               )}
             >
-              {phoneDate}
+              {date}
             </span>
           )}
         </div>
@@ -656,26 +659,39 @@ function TaskRow({
         className="ml-auto hidden shrink-0 items-center gap-3 md:flex"
         data-testid={`task-row-columns-${task.id}`}
       >
-        <span className="flex w-56 items-center gap-1.5 truncate text-xs text-muted-foreground">
-          {/* A task on an agent's own board belongs to the agent, not a project. */}
-          {!task.agent_id && (
-            <>
-              <FolderIcon className="size-3.5 shrink-0" />
-              <span className="truncate">{task.project_name}</span>
-            </>
-          )}
-        </span>
-        <span className="flex w-32 items-center gap-1.5 truncate text-xs">
+        {/* No project, no column: the title takes its width. The agent and date columns are
+            fixed and end the row, so they still line up with the other rows'. */}
+        {hasProject(task) && (
+          <span
+            className="flex w-40 items-center gap-1.5 text-xs text-muted-foreground"
+            data-testid={`task-row-project-${task.id}`}
+          >
+            <FolderIcon className="size-3.5 shrink-0" />
+            <span className="truncate" title={task.project_name}>
+              {task.project_name}
+            </span>
+          </span>
+        )}
+        <span
+          className="flex w-52 items-center gap-1.5 text-xs"
+          data-testid={`task-row-agent-${task.id}`}
+        >
           {task.agent_id && <AgentMark builtin={task.agent_builtin} />}
-          <span className="truncate">{task.agent ?? ""}</span>
+          <span
+            className="truncate"
+            title={task.agent && task.agent.length > AGENT_COLUMN_CHARS ? task.agent : undefined}
+          >
+            {task.agent ?? ""}
+          </span>
         </span>
         <span
           className={cn(
             "w-14 text-right text-xs",
             overdue ? "font-medium text-red-700 dark:text-red-300" : "text-muted-foreground",
           )}
+          data-testid={`task-row-date-${task.id}`}
         >
-          {target ?? ""}
+          {date ?? ""}
         </span>
       </div>
     </div>

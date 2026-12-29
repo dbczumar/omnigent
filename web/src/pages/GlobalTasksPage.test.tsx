@@ -389,8 +389,69 @@ describe("GlobalTasksPage", () => {
         day: "numeric",
       }),
     );
-    // Desktop's date column stays a target date only.
-    expect(screen.getByTestId("task-row-columns-t-undated")).not.toHaveTextContent(/\d/);
+  });
+
+  it("gives a row without a project that column's width, keeping agent and date aligned", async () => {
+    renderPage();
+    const omni = await screen.findByTestId("global-task-t-omni");
+    const late = screen.getByTestId("global-task-t-late");
+    expect(within(omni).queryByTestId("task-row-project-t-omni")).toBeNull();
+    expect(within(late).getByTestId("task-row-project-t-late")).toHaveTextContent("Launch");
+    // Only agent and date are left, so the growing text block takes the rest.
+    const omniColumns = within(omni).getByTestId("task-row-columns-t-omni");
+    const lateColumns = within(late).getByTestId("task-row-columns-t-late");
+    expect(omniColumns.children).toHaveLength(2);
+    expect(omniColumns.previousElementSibling).toHaveClass("flex-1");
+    // Both rows end in the same fixed-width columns, a missing agent included.
+    const working = screen.getByTestId("task-row-columns-t-working");
+    for (const columns of [omniColumns, lateColumns, working]) {
+      expect(columns.children[columns.children.length - 2]).toHaveClass("w-52");
+      expect(columns.lastElementChild).toHaveClass("w-14");
+    }
+  });
+
+  it("adds a tooltip to an agent name only when it is too long for its column", async () => {
+    const fits = "Growth Marketing Manager"; // 24 characters
+    const long = "Growth Marketing Managers"; // 25
+    renderPage({
+      list: {
+        ...listing,
+        data: [
+          task({ id: "t-fits", agent: fits, agent_id: "a-1" }),
+          task({ id: "t-long", number: 2, agent: long, agent_id: "a-2" }),
+        ],
+      },
+    });
+    const fitting = await screen.findByTestId("task-row-agent-t-fits");
+    expect(within(fitting).getByText(fits)).not.toHaveAttribute("title");
+    expect(within(screen.getByTestId("task-row-agent-t-long")).getByText(long)).toHaveAttribute(
+      "title",
+      long,
+    );
+  });
+
+  it("shows the target date on desktop, else when the task last moved, muted", async () => {
+    const short = (date: Date) =>
+      date.toLocaleDateString(undefined, { month: "short", day: "numeric" });
+    const updated_at = Date.UTC(2026, 10, 18, 12) / 1000;
+    renderPage({
+      list: {
+        ...listing,
+        data: [
+          task({ id: "t-dated", target_date: "2099-12-31", updated_at }),
+          task({ id: "t-undated", number: 2, updated_at }),
+          task({ id: "t-late", number: 3, target_date: "2020-01-02", updated_at }),
+        ],
+      },
+    });
+    const dated = await screen.findByTestId("task-row-date-t-dated");
+    expect(dated).toHaveTextContent(short(new Date("2099-12-31T00:00:00")));
+    const undated = screen.getByTestId("task-row-date-t-undated");
+    expect(undated).toHaveTextContent(short(new Date(updated_at * 1000)));
+    expect(undated).toHaveClass("text-muted-foreground");
+    const late = screen.getByTestId("task-row-date-t-late");
+    expect(late).toHaveTextContent(short(new Date("2020-01-02T00:00:00")));
+    expect(late).toHaveClass("text-red-700");
   });
 
   it("makes the toolbar's controls full tap targets on a phone", async () => {
