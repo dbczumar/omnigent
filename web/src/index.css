@@ -747,7 +747,7 @@
     }
 
     /* Add and the mode chip open their menus without leaving the compact layout. */
-    &[data-mobile-composer="collapsed"]:not(
+    &[data-mobile-composer="collapsed"]:not([data-composer-cramped]):not(
         :has(
           [data-state="open"]:not([data-composer-action="add"], [data-composer-action="permission"])
         )
