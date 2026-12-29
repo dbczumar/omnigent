@@ -119,7 +119,7 @@ async def test_a_stalled_hand_off_note_is_a_quiet_system_line_and_the_agent_repl
     }
     workspace = tmp_path / "workspace"
     workspace.mkdir()
-    configure_mock_llm(mock, [{"text": _REPLY}], match="Tell the person now")
+    configure_mock_llm(mock, [{"text": _REPLY}], match="don't say it again")
     with server_runner(tmp_path / "stack", workspace=workspace, server_env=env) as stack:
         stack.start_host(env=env, cwd=workspace)
         with httpx.Client(base_url=stack.base_url, timeout=60, trust_env=False) as owner:
@@ -184,15 +184,24 @@ async def test_a_stalled_hand_off_note_is_a_quiet_system_line_and_the_agent_repl
             assert first_line.endswith(" min]"), first_line
             assert "HANDED_OFF_TASK" not in first_line and _TITLE not in first_line
             # The agent still gets the whole note, and answers the person in its own words.
-            assert _TITLE in body and "Tell the person now" in body, body
+            assert _TITLE in body and "don't say it again" in body, body
             poll_until(
                 lambda: any(
-                    "Tell the person now" in json.dumps(request)
+                    "don't say it again" in json.dumps(request)
                     for request in get_mock_requests(mock)
                 ),
                 timeout_s=120,
             )
             poll_until(lambda: _REPLY in json.dumps(chat_items()), timeout_s=120)
+            # The stall is said once, in the task's stuck line; the web hides the note's
+            # status line for a hand-off, and the agent only asks what to do next.
+            stuck_lines = [
+                item["resource"]["text"]
+                for item in chat_items()
+                if item.get("type") == "resource_event"
+                and item.get("event_type") == "omni.task.outcome_notice"
+            ]
+            assert len(stuck_lines) == 1 and " is stuck: " in stuck_lines[0], stuck_lines
             user_messages = [
                 item
                 for item in chat_items()

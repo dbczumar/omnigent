@@ -126,6 +126,14 @@ function isHiddenSubagentWakeBubble(bubble: Bubble): boolean {
   return parsed?.kind === "subagent_wake" && parsed.body === "";
 }
 
+// A stalled hand-off's task always posts a "T-N is stuck" line in the chat that handed it
+// off, so the failure watch's own status line for it would say the same thing again.
+function isCoveredHandOffNoticeBubble(bubble: Bubble): boolean {
+  if (bubble.kind !== "user" || !bubble.content.every(isTextBlock)) return false;
+  const parsed = parseSystemMessage(extractUserText(bubble.content), { origin: bubble.origin });
+  return parsed?.kind === "watch_notice" && parsed.label.startsWith("Hand-off not started");
+}
+
 /** Whether *bubble* holds the task marker *markerId*, as a notice of its own or beside its work. */
 function bubbleHasMarker(bubble: Bubble, markerId: string): boolean {
   const matches = (data: Record<string, unknown>) => {
@@ -210,7 +218,8 @@ export function buildTranscriptTurns(
 }
 
 /**
- * Keep model-facing sub-agent wake messages out of the visible row geometry.
+ * Keep model-facing sub-agent wakes, and notices a task line already covers, out of the
+ * visible row geometry.
  *
  * :param hideSessionMessages: Also drop messages other sessions sent, when the
  *     reader chose to hide them.
@@ -221,6 +230,7 @@ export function visibleTranscriptBubbles(bubbles: Bubble[], hideSessionMessages 
     const bubble = bubbles[index]!;
     if (
       isHiddenSubagentWakeBubble(bubble) ||
+      isCoveredHandOffNoticeBubble(bubble) ||
       (hideSessionMessages && isSessionMessageBubble(bubble))
     ) {
       visible ??= bubbles.slice(0, index);
