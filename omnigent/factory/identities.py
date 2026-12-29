@@ -1011,7 +1011,11 @@ def update_identity(
             agent_id = own_copy
     agents = _RoleAgents(factory, caller.project, launch_request)
     # An agent's Managers choose its roles' harness, as they choose its workers'.
-    manager_override_keys = frozenset({"harness"}) if caller.acts_as_owner else frozenset()
+    manager_override_keys = (
+        frozenset({"harness"})
+        if caller.acts_as_owner and caller.source_session_id is None
+        else frozenset()
+    )
     sets_harness = isinstance((session_overrides or {}).get("harness"), str)
     if (
         _owner_in_person(caller)
@@ -1024,7 +1028,16 @@ def update_identity(
         current = current or factory.identities.get_identity(caller.project.id, identity_id)
         if current is None:
             raise _identity_not_found()
-        agents.validate(current.name, agent_id, session_overrides, current)
+        proposed = session_overrides
+        if session_overrides is not None and not _owner_in_person(caller):
+            # The store keeps the owner's choices a Manager can't see; check the harness with them.
+            kept = {
+                key: value
+                for key, value in current.session_overrides.items()
+                if key in OWNER_ONLY_OVERRIDE_KEYS and key not in session_overrides
+            }
+            proposed = {**kept, **session_overrides}
+        agents.validate(current.name, agent_id, proposed, current)
         if isinstance(agent_id, str):
             _refuse_automatic_copy(factory, caller.project, agent_id, current.agent_id, current.id)
 

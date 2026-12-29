@@ -1631,7 +1631,16 @@ async def test_an_agents_managers_change_a_roles_harness_and_editors_cannot(
     refused = await client.patch(url, json=mode, headers=AS_BOB)
     assert refused.status_code == 403 and "permission_mode" in refused.text, refused.text
     back = {"session_overrides": {"harness": "claude-native"}}
-    by_agent = await client.patch(url, json=back, headers=_from_agent(db_uri, ALICE))
+    # The owner's own mode, which the Manager can't see, is checked against the new harness.
+    claude_only = {
+        "session_overrides": {"harness": "claude-native", "permission_mode": "acceptEdits"}
+    }
+    assert (await client.patch(url, json=claude_only, headers=AS_ALICE)).status_code == 200
+    mismatched = await client.patch(url, json=harness, headers=AS_BOB)
+    assert mismatched.status_code == 400, mismatched.text
+    stored = await client.get(url, headers=AS_ALICE)
+    assert stored.json()["session_overrides"] == claude_only["session_overrides"]
+    by_agent = await client.patch(url, json=harness, headers=_from_agent(db_uri, ALICE))
     assert by_agent.status_code == 403, by_agent.text
     owned = await client.patch(url, json=back, headers=AS_ALICE)
     assert owned.status_code == 200, owned.text

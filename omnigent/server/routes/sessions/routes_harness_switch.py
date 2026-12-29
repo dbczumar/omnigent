@@ -189,14 +189,17 @@ def _require_agent_manager_for_switch(
 
     :raises OmnigentError: ``FORBIDDEN`` for anyone below Manager on the agent.
     """
-    from omnigent.omni_agents.automations import agent_level, read_agent_project
+    from omnigent.omni_agents.automations import agent_level, is_agent_project
 
     conv = conversation_store.get_conversation(session_id)
     if conv is None or not conv.project_id:
         return
     factory = getattr(request.app.state, "factory", None)
-    project = read_agent_project(factory, conv.project_id, owner=user_id)
-    if project is None:
+    if factory is None:
+        return
+    # Not gated on the caller's own Factory opt-in: a shared agent's Editor needn't have it.
+    project = factory.project(conv.project_id, refresh_gate=False)
+    if not is_agent_project(project):
         return
     level = agent_level(factory, project, user_id)
     if level is None or level < LEVEL_MANAGE:
