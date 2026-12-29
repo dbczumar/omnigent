@@ -1,0 +1,130 @@
+"""Real-server E2E: agents, the built-in Omni, and one thread per person.
+
+Starts a real ``omnigent`` server subprocess and host daemon, then drives the
+``/v1/omni-agents`` API the way the web UI does: list (Omni appears on first
+read), create an agent, start chats in its project with the thread label the
+composer sets, and read the thread back.
+"""
+
+from __future__ import annotations
+
+import time
+from collections.abc import Iterator
+from dataclasses import dataclass
+from pathlib import Path
+
+import httpx
+import pytest
+import yaml
+
+from tests._helpers.host import isolated_host
+from tests._helpers.live_server import isolated_local_server
+
+_THREAD_LABEL = "omni_agent_thread"
+
+
+@dataclass(frozen=True)
+class _Env:
+    client: httpx.Client
+    host_id: str
+    agent_id: str
+    workspace: Path
+
+
+@pytest.fixture(scope="module")
+def env(tmp_path_factory: pytest.TempPathFactory) -> Iterator[_Env]:
+    root = tmp_path_factory.mktemp("omni_agents_e2e")
+    workspace = root / "workspace"
+    workspace.mkdir()
+    agent_yaml = root / "agent.yaml"
+    agent_yaml.write_text(
+        yaml.safe_dump(
+            {
+                "name": "omni-agents-e2e",
+                "prompt": "You are a terse assistant.",
+                "executor": {"harness": "claude-sdk", "model": "claude-sonnet-4-20250514"},
+            }
+        ),
+        encoding="utf-8",
+    )
+    with (
+        isolated_local_server(root / "server", extra_args=["--agent", str(agent_yaml)]) as url,
+        httpx.Client(base_url=url, trust_env=False, timeout=60.0) as client,
+        isolated_host(root / "host", url) as host,
+    ):
+        host.wait_online(client, timeout=45.0, poll_interval=0.2, require_readiness=False)
+        resp = client.get("/v1/agents")
+        assert resp.status_code == 200, resp.text
+        agent_id = next(a["id"] for a in resp.json()["data"] if a["name"] == "omni-agents-e2e")
+        yield _Env(client=client, host_id=host.host_id, agent_id=agent_id, workspace=workspace)
+
+
+def _start_chat(env: _Env, project_id: str, labels: dict[str, str]) -> str:
+    resp = env.client.post(
+        "/v1/sessions",
+        json={
+            "agent_id": env.agent_id,
+            "host_id": env.host_id,
+            "workspace": str(env.workspace),
+            "project_id": project_id,
+            "labels": labels,
+            "initial_items": [],
+        },
+    )
+    assert resp.status_code == 201, resp.text
+    return str(resp.json()["id"])
+
+
+def test_omni_first_then_created_agent_with_one_thread(env: _Env) -> None:
+    client = env.client
+
+    listed = client.get("/v1/omni-agents")
+    assert listed.status_code == 200, listed.text
+    omni = listed.json()["data"][0]
+    assert (omni["name"], omni["builtin"], omni["icon"]) == ("Omni", "omni", "starfish")
+
+    created = client.post(
+        "/v1/omni-agents",
+        json={"name": "Researcher", "description": "digs", "instructions": "Be thorough."},
+    )
+    assert created.status_code == 200, created.text
+    agent = created.json()
+    names = [a["name"] for a in client.get("/v1/omni-agents").json()["data"]]
+    assert names == ["Omni", "Researcher"]
+
+    # The composer resolves the agent's project by name; the sidebar hides it by the flag.
+    projects = {p["name"]: p for p in client.get("/v1/sessions/projects").json()}
+    assert projects["Researcher"]["omni_agent_id"] == agent["id"]
+    assert projects["Omni"]["omni_agent_id"] == omni["id"]
+
+    thread_url = f"/v1/omni-agents/{agent['id']}/thread"
+    assert client.get(thread_url).json()["conversation_id"] is None
+
+    first = _start_chat(env, agent["project_id"], {_THREAD_LABEL: agent["id"]})
+    time.sleep(1.1)  # created_at has one-second resolution on SQLite
+    second = _start_chat(env, agent["project_id"], {_THREAD_LABEL: agent["id"]})
+
+    thread = client.get(thread_url)
+    assert thread.status_code == 200, thread.text
+    assert thread.json()["conversation_id"] == first
+    # Reading the thread never archives a chat the person has open.
+    assert client.get(f"/v1/sessions/{second}").json()["archived"] is False
+
+    # Claiming another chat keeps the existing thread and archives the newcomer.
+    third = _start_chat(env, agent["project_id"], {})
+    claim = client.put(thread_url, json={"conversation_id": third})
+    assert claim.status_code == 200, claim.text
+    assert (claim.json()["conversation_id"], claim.json()["claimed"]) == (first, False)
+    assert client.get(f"/v1/sessions/{third}").json()["archived"] is True
+
+
+def test_reset_omni_archives_its_thread(env: _Env) -> None:
+    client = env.client
+    omni = client.get("/v1/omni-agents/omni").json()
+    chat = _start_chat(env, omni["project_id"], {_THREAD_LABEL: omni["id"]})
+    assert client.get(f"/v1/omni-agents/{omni['id']}/thread").json()["conversation_id"] == chat
+
+    reset = client.post("/v1/omni-agents/omni/reset")
+    assert reset.status_code == 200, reset.text
+    assert client.get(f"/v1/omni-agents/{omni['id']}/thread").json()["conversation_id"] is None
+    assert client.get(f"/v1/sessions/{chat}").json()["archived"] is True
