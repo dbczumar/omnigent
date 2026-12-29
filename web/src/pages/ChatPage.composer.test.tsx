@@ -4104,7 +4104,9 @@ describe("Composer model/effort label", () => {
     expect(screen.queryByTestId("composer-agent-edit")).toBeNull();
     const row = screen.getByTestId("composer-agent-model-opus");
     const harnessRow = menu.getByRole("menuitem", { name: "Harness: Claude Code" });
-    expect(menu.getAllByRole("menuitem")).toEqual([row, harnessRow]);
+    expect(menu.getAllByRole("menuitemcheckbox")).toEqual([row]);
+    expect(row).toHaveAttribute("aria-checked", "true");
+    expect(menu.getAllByRole("menuitem")).toEqual([harnessRow]);
     expect(row).toHaveTextContent("Opus");
     expect(row).toHaveTextContent("xHigh");
     expect(row).toHaveAttribute("data-active", "true");

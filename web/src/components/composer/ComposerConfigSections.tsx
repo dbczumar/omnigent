@@ -60,9 +60,18 @@ function ChoiceWithSubmenu({ choice }: { choice: ComposerConfigChoice }) {
         onClick={() => {
           if (!choice.disabled) choice.onSelect?.();
         }}
+        // Radix opens the flyout on Enter/Space; keep those as "pick this row",
+        // like the checkbox items, and leave ArrowRight to open the flyout.
+        onKeyDown={(event) => {
+          if (event.key !== "Enter" && event.key !== " ") return;
+          event.preventDefault();
+          if (!choice.disabled) choice.onSelect?.();
+        }}
+        // Still a checkable choice for assistive tech, as the plain rows are.
+        role="menuitemcheckbox"
+        aria-checked={choice.checked}
         data-testid={choice.testId}
         data-active={choice.checked ? "true" : undefined}
-        aria-current={choice.checked ? "true" : undefined}
         title={choice.title}
         className={cn(
           "mobile-touch-target text-13 data-disabled:pointer-events-none data-disabled:opacity-50",

@@ -259,6 +259,9 @@ it("lists models first, each with its own Effort flyout, and one Harness row las
   const rows = Array.from(menu.querySelectorAll('[role^="menuitem"]'));
   expect(rows).toEqual([opus, sonnet, harnessRow]);
   expect(opus).toHaveAttribute("data-active", "true");
+  expect(opus).toHaveAttribute("role", "menuitemcheckbox");
+  expect(opus).toHaveAttribute("aria-checked", "true");
+  expect(sonnet).toHaveAttribute("aria-checked", "false");
   expect(opus).toHaveTextContent("High");
   expect(sonnet).not.toHaveAttribute("data-active");
   expect(harnessRow).toHaveTextContent("Claude Code");
@@ -379,4 +382,25 @@ it("keeps the Effort section in the menu when the current model has no row of it
   expect(screen.getByTestId("composer-agent-config-menu")).toContainElement(efforts);
   fireEvent.click(screen.getByTestId("composer-agent-effort-low"));
   await waitFor(() => expect(setEffort).toHaveBeenCalledWith("low"));
+});
+
+it("picks a model with Enter on its row, as the plain rows do", async () => {
+  useChatStore.setState({
+    conversationId: "active",
+    sessionHarness: "claude-native",
+    llmModel: "opus",
+    sessionReasoningEffort: "high",
+  });
+  const store = useChatStore.getState();
+  const setModel = vi.spyOn(store, "setModel").mockResolvedValue(true);
+  const setEffort = vi.spyOn(store, "setEffort").mockResolvedValue();
+  renderDesktopPicker();
+  fireEvent.keyDown(screen.getByTestId("composer-config-gear"), { key: "ArrowDown" });
+
+  fireEvent.keyDown(await screen.findByTestId("composer-agent-model-sonnet"), { key: "Enter" });
+  await waitFor(() =>
+    expect(setModel).toHaveBeenCalledWith("sonnet", { expectConfirmation: true }),
+  );
+  expect(setEffort).not.toHaveBeenCalled();
+  expect(screen.queryByTestId("composer-agent-effort-menu")).toBeNull();
 });
