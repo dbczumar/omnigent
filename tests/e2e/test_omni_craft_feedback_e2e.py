@@ -1,9 +1,19 @@
-"""E2E: a remark to Omni about another agent's craft ends up in that agent's mandate.
+"""E2E: each step of relaying a craft remark from Omni to another agent's mandate.
 
 Runs against a real ``omnigent server`` subprocess, as ``test_omni_specialist_handoff_e2e``
 does: sessions are seeded in its SQLite file and call tools through the MCP gateway a
-native harness uses. Omni passes the remark into the person's thread with the agent, and
-that thread changes its own mandate with the tool its model would call.
+native harness uses, playing the steps the guidance tells each model to take. No model
+runs, so this shows the tools allow the hand-off, not that a model follows the guidance;
+the guidance's wording is covered by ``tests/omni_agents/test_guidance_wording.py``.
+
+The steps:
+1. Omni finds the person's thread with the agent.
+2. Omni's message to that thread is accepted.
+3. That thread changes its own mandate.
+4. Its answer reaches Omni.
+
+The edit writes directly here: the person's own thread runs uncapped. Under forwarded-turn
+caps (Slack or connection input), the same call becomes a proposal the person accepts.
 """
 
 from __future__ import annotations
@@ -28,7 +38,7 @@ async def _mandate(client: httpx.AsyncClient, project_id: str) -> str:
     return str(settings.json()["mandate"] or "")
 
 
-async def test_craft_feedback_given_to_omni_lands_in_the_specialists_mandate(
+async def test_omni_can_relay_a_craft_remark_into_the_specialists_mandate(
     factory_server: tuple[httpx.AsyncClient, str],  # noqa: F811
 ) -> None:
     client, db_uri = factory_server
