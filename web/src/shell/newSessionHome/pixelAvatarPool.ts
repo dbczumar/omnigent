@@ -52,9 +52,11 @@ import { axel } from "@/components/pixelAvatars/avatars/axel";
 import { vixie } from "@/components/pixelAvatars/avatars/vixie";
 import { ruby } from "@/components/pixelAvatars/avatars/ruby";
 
-// Bundle the pool with the Factory section so swaps never request artwork chunks.
-const AVATAR_POOL: PixelAvatarDefinition[] = [
-  otto,
+/**
+ * Every avatar an agent can wear, by the name the server stores as its icon
+ * (`omnigent/server/omni_agents.py` AGENT_ICONS). Otto stays the Factory Lead's.
+ */
+export const AGENT_AVATARS: Readonly<Record<string, PixelAvatarDefinition>> = {
   pip,
   blob,
   squircle,
@@ -106,7 +108,10 @@ const AVATAR_POOL: PixelAvatarDefinition[] = [
   axel,
   vixie,
   ruby,
-];
+};
+
+// Bundle the pool with the Factory section so swaps never request artwork chunks.
+const AVATAR_POOL: PixelAvatarDefinition[] = [otto, ...Object.values(AGENT_AVATARS)];
 
 export function chooseRandomHomeAvatar(excludedSeeds: ReadonlySet<string>) {
   const candidates = AVATAR_POOL.filter((avatar) => !excludedSeeds.has(avatar.seed));

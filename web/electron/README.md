@@ -1513,14 +1513,15 @@ the listener trusts nothing in the request body:
   never steers the main window.
 
 **In the browser.** The first time a conversation link opens in a browser while
-the app is running, the page asks: a toast with an **Open in app** button.
-Accepting turns on **Settings → General → Conversation links → Open
-conversations in the desktop app** (off until then, shown only in a browser)
-and opens that conversation; ignoring the toast leaves it off, and the question
-isn't repeated. From then on the hand-off is automatic. Only the address a tab
-was opened with is handed over, once per tab, so the user can carry on in the
-browser afterwards. A link to a file (`?file=`) or to Canvas stays in the
-browser, because the app would open the plain conversation instead.
+the app is running, the page asks: a toast below the chat header with **Not
+now** and **Open in app** buttons. Accepting turns on **Settings → General →
+Conversation links → Open conversations in the desktop app** (off until then,
+shown only in a browser) and opens that conversation; from then on the hand-off
+is automatic. **Not now** turns it off and ignoring the toast leaves it off;
+either way the question isn't repeated. Only the address a tab was opened with
+is handed over, once per tab, so the user can carry on in the browser
+afterwards. A link to a file (`?file=`) or to Canvas stays in the browser,
+because the app would open the plain conversation instead.
 
 Once the app takes the conversation, it comes to the front and the page is
 replaced by "Opening this conversation in the desktop app" with two buttons:

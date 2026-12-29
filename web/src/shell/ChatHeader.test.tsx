@@ -1713,6 +1713,16 @@ describe("ChatHeader — agent chat Tasks on a phone", () => {
     renderHeader({ sidebarOpen: true, conversationId: "conv_agent", onOpenAgentTasks, pending });
     expect(screen.queryByTestId("mobile-agent-tasks-button")).toBeNull();
   });
+
+  it("leaves a page with no session room for its own actions only on a phone", () => {
+    isMobileMock.mockReturnValue(true);
+    const { unmount } = renderHeader({ sidebarOpen: false, conversationId: null });
+    expect(screen.getByTestId("mobile-header-actions-slot")).toBeInTheDocument();
+    unmount();
+    renderHeader({ sidebarOpen: false, conversationId: "conv_agent", onOpenAgentTasks: () => {} });
+    // In a session the header's own Tasks button stands alone.
+    expect(screen.queryByTestId("mobile-header-actions-slot")).toBeNull();
+  });
 });
 
 describe("ChatHeader — an agent chat's menu and Share", () => {
