@@ -69,7 +69,7 @@ from omnigent.omni_agents.scope import (
     is_team_session,
     message_refusal,
 )
-from omnigent.server.auth import LEVEL_MANAGE, LEVEL_OWNER
+from omnigent.server.auth import LEVEL_EDIT, LEVEL_MANAGE, LEVEL_OWNER
 
 if TYPE_CHECKING:
     from fastapi import Request
@@ -206,8 +206,9 @@ class AgentList(BaseModel):
 _LIST_SCHEMA = {
     "name": AGENT_LIST_TOOL_NAME,
     "description": (
-        "The person's other Omni Agents: id, name, description, `intake` (what it takes "
-        "on and how to ask) and `session_id`, the person's own thread with it, or null "
+        "The person's other Omni Agents, and those shared with them as Editor or Manager: "
+        "id, name, description, `intake` (what it takes on and how to ask), `access` "
+        "(owner, editor or manager) and `session_id`, the person's own thread with it, or null "
         "until they have one. Pass agent_id to get that agent's thread, made on first "
         f"use. Reach the agent by sending its session_id a message with "
         f"{SESSION_MESSAGE_TOOL_NAME}. Only works in a person's chat with an agent."
@@ -685,7 +686,11 @@ class OmniTaskTools:
         permissions: PermissionStore | None,
         hosts: Any,
     ) -> dict[str, Any]:
-        from omnigent.server.omni_agents import OmniAgentThreads
+        from omnigent.server.omni_agents import (
+            OmniAgentThreads,
+            shared_agent,
+            shared_agent_projects,
+        )
 
         factory = self._factory
         person = self._person(conversation)
@@ -695,12 +700,21 @@ class OmniTaskTools:
                 "Session storage is unavailable", code=ErrorCode.RUNNER_UNAVAILABLE
             )
         threads = OmniAgentThreads(conversations, permissions if factory.authenticated else None)
-        # Only the person's own agents: a chat can't be filed on an agent shared with them.
         agents = [
             agent
             for agent in self._agent_service().list(person)
             if agent.id != conversation.project_id
         ]
+        # Shared agents the person may give work to: an Editor or Manager has a thread to
+        # ask in, a Viewer only reads.
+        mine = {agent.id for agent in agents} | {conversation.project_id}
+        agents.extend(
+            agent
+            for project, level in shared_agent_projects(factory, person)
+            if level >= LEVEL_EDIT
+            and (agent := shared_agent(project, level)) is not None
+            and agent.id not in mine
+        )
         if agent_id is not None:
             agents = [agent for agent in agents if agent.id == agent_id]
             if not agents:
@@ -718,6 +732,7 @@ class OmniTaskTools:
                     "name": agent.project.name,
                     "description": agent.description,
                     "intake": _intake(agent),
+                    "access": agent.access,
                     "session_id": self._reachable(conversation, thread),
                 }
             )
