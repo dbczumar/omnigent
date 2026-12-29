@@ -79,10 +79,33 @@ describe("UsageSessionTable model display", () => {
   });
 
   it("shows no model label and no badge when the session has no models", () => {
-    render(<UsageSessionTable sessions={[session({ models: {} })]} />);
+    render(<UsageSessionTable sessions={[session({ models: {}, harness: null })]} />);
     const cell = screen.getByRole("link", { name: "My session" }).closest("td")!;
     expect(within(cell).queryByText(/^\+\d+$/)).toBeNull();
     // Only the session title link renders in the cell.
     expect(cell.textContent).toBe("My session");
+  });
+});
+
+describe("UsageSessionTable phone layout", () => {
+  it("moves the harness from its own column to a line under the title", () => {
+    render(<UsageSessionTable sessions={[session({ otherHarnesses: ["opencode"] })]} />);
+    const cell = screen.getByRole("link", { name: "My session" }).closest("td")!;
+    const phoneLine = within(cell).getByText("claude-code");
+    expect(phoneLine).toHaveClass("md:hidden");
+    expect(within(phoneLine).getByText("+1")).toHaveAttribute("title", "opencode");
+
+    // Desktop keeps the column; only a phone hides it.
+    expect(screen.getByRole("columnheader", { name: "Harness" })).toHaveClass("max-md:hidden");
+    const harnessCell = screen
+      .getAllByRole("cell")
+      .find((c) => c !== cell && c.textContent === "claude-code+1");
+    expect(harnessCell).toHaveClass("max-md:hidden");
+  });
+
+  it("adds no line under the title when the session has no harness", () => {
+    render(<UsageSessionTable sessions={[session({ harness: null })]} />);
+    const cell = screen.getByRole("link", { name: "My session" }).closest("td")!;
+    expect(cell.querySelector(".md\\:hidden")).toBeNull();
   });
 });
