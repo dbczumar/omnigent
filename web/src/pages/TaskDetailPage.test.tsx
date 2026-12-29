@@ -2642,6 +2642,34 @@ describe("run history chart", () => {
 describe("aimed at an agent", () => {
   const omni = { id: "proj_omni", name: "Omni", builtin: "omni", canManage: true };
 
+  it("shows the agent in Configuration in place of the harness, host and launch settings", () => {
+    setTask(
+      task({
+        omniAgentId: "proj_reviewer",
+        omniAgent: { id: "proj_reviewer", name: "Authoring PRs", builtin: null, canManage: true },
+        projectId: "proj_reviewer",
+        sessionMode: "continue",
+        sessionId: "conv_1",
+      }),
+    );
+    renderPage();
+    openConfiguration();
+
+    expect(screen.getByTestId("task-detail-agent")).toHaveTextContent(/^Authoring PRs$/);
+    for (const field of [
+      "task-detail-host",
+      "task-detail-model",
+      "task-detail-effort",
+      "task-detail-permission",
+      "task-detail-workspace",
+      "task-detail-project",
+    ]) {
+      expect(screen.queryByTestId(field)).toBeNull();
+    }
+    expect(screen.getByTestId("task-detail-session-mode")).toBeInTheDocument();
+    expect(screen.queryByText(/saved launch settings/)).toBeNull();
+  });
+
   it("names the agent in the header and says what each run did", () => {
     setTask(task({ omniAgentId: omni.id, omniAgent: omni }));
     setRuns([

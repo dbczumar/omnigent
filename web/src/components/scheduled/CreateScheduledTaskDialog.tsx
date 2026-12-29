@@ -331,6 +331,7 @@ function ScheduledTaskDialogContent({
   initialPrompt,
   initialTrigger = null,
   initialProject,
+  initialAgentId,
   factoryIntakePreset = false,
   initialTemplateId,
   initialSchedule,
@@ -351,6 +352,8 @@ function ScheduledTaskDialogContent({
   initialTrigger?: TriggerSource | null;
   /** The owning project selected by a project-scoped setup entry point. */
   initialProject?: { id: string; name: string };
+  /** The agent a new automation starts aimed at, from that agent's page: its project id. */
+  initialAgentId?: string;
   /** A Factory preset pins its supplied name/instructions and starts source comments off. */
   factoryIntakePreset?: boolean;
   initialTemplateId?: AutomationTemplateId;
@@ -448,7 +451,7 @@ function ScheduledTaskDialogContent({
   const automationAgentsQuery = useAutomationAgents(open && offersAgents);
   const automationAgents = offersAgents ? (automationAgentsQuery.data ?? []) : [];
   const automationAgentsLoading = offersAgents && automationAgentsQuery.isPending;
-  const [pickedOmniAgentId, setPickedOmniAgentId] = useState<string | null>(null);
+  const [pickedOmniAgentId, setPickedOmniAgentId] = useState<string | null>(initialAgentId ?? null);
   const omniAgent =
     automationAgents.find((agent) => agent.id === pickedOmniAgentId) ?? automationAgents[0] ?? null;
   // The agent this automation is aimed at: the one picked for a new automation, or the
@@ -2076,7 +2079,7 @@ function ScheduledTaskDialogContent({
     setMcpServices([]);
     setError(null);
     setScheduleUnsupported(false);
-    setPickedOmniAgentId(null);
+    setPickedOmniAgentId(initialAgentId ?? null);
   }
 
   function handleOpenChange(next: boolean) {
@@ -2660,7 +2663,17 @@ function ScheduledTaskDialogContent({
                                 label="Agent"
                                 model={agentTarget.name}
                                 icon={
-                                  <AutomationAgentIcon agent={agentTarget} className="size-4" />
+                                  <>
+                                    {/* The label shows, as it does on the mockup: the agent's
+                                        name alone doesn't say what's being picked. */}
+                                    <span
+                                      className="text-muted-foreground"
+                                      data-testid="task-omni-agent-label"
+                                    >
+                                      Agent
+                                    </span>
+                                    <AutomationAgentIcon agent={agentTarget} className="size-4" />
+                                  </>
                                 }
                                 className={`${AUTOMATION_CONTROL_TRIGGER_CLASS_NAME} w-full`}
                                 data-testid="task-omni-agent-trigger"
@@ -2687,8 +2700,9 @@ function ScheduledTaskDialogContent({
                           className="text-sm text-muted-foreground"
                           data-testid="task-omni-agent-note"
                         >
-                          {agentTarget.name} gets each {triggerMode || eventsMode ? "match" : "run"}{" "}
-                          as itself, on its own host. Anything worth tracking becomes a task.
+                          {agentTarget.name} gets each {triggerMode || eventsMode ? "match" : "run"}
+                          , as its own identity, on its own host. Anything worth tracking becomes a
+                          task; a repeat joins its open task.
                         </p>
                       </div>
                     ) : (
