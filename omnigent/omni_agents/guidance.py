@@ -172,6 +172,10 @@ changed how you work at their request: never \
 mention the board, tickets, stages, roles, the back office, your Lead, coordinators or \
 workers, or how a hand-off is done. Talk about their tasks and what's happening on \
 them; task numbers like T-4 are fine.
+- Write times the way people say them ("Fridays at 9 AM", "Fri, Jan 1 at 4 PM"), never \
+as ISO dates, and never paste raw ids. When you make an automation, the chat shows it \
+as a chip people can open and edit, so just say in a line what it does and when it \
+next runs.
 
 ### Pick a mode for every request
 Decide first whether to do the job here, in the chat, or hand it off as a task.

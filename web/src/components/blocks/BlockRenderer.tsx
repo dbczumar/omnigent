@@ -19,7 +19,7 @@
 //    folds narration too (Codex commentary, else all but the last message).
 //
 // `conversationOnly` (an Omni Agent chat) folds narration and messages to
-// other sessions into those same folds.
+// other sessions into those same folds; an automation chip stays visible.
 
 import type { ReactNode } from "react";
 import { useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
@@ -546,7 +546,9 @@ function partitionTurn(
       isPendingElicitation(item) ||
       isSlashCommandCard(item) ||
       isInProgressTool(item) ||
-      // Conversation-only chats fold messages to other sessions with the work.
+      // Conversation-only chats fold messages to other sessions with the work,
+      // but an automation the agent made is the reply's result, so it stays.
+      isAutomationChipItem(item) ||
       (!conversationOnly && isPersistentToolCard(item))
     ) {
       built.push({ kind: "exempt", item, index: i });
@@ -881,13 +883,20 @@ function renderToolRunFragment(
 const ADVISE_MODELS_NAMES = new Set(["sys_advise_models", "mcp__omnigent__sys_advise_models"]);
 const SESSION_SEND_NAMES = new Set(["sys_session_send", "mcp__omnigent__sys_session_send"]);
 
+function isAutomationChipItem(item: RenderItem): boolean {
+  return (
+    item.kind === "tool" &&
+    SCHEDULED_TASK_CREATE_NAMES.has(item.execution.name) &&
+    createdAutomation(item.output) !== null
+  );
+}
+
 function isPersistentToolCard(item: RenderItem): boolean {
   return (
     item.kind === "tool" &&
     (ADVISE_MODELS_NAMES.has(item.execution.name) ||
       SESSION_SEND_NAMES.has(item.execution.name) ||
-      (SCHEDULED_TASK_CREATE_NAMES.has(item.execution.name) &&
-        createdAutomation(item.output) !== null) ||
+      isAutomationChipItem(item) ||
       outboundSessionMessage(item) !== null)
   );
 }
