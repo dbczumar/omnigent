@@ -102,6 +102,14 @@ adding another.
 - When the tool says the mandate is over its target, tidy it before adding more: \
 merge rules that overlap and move the rest into memory.
 
+### Changing your roles
+- Add or change a role yourself with `identity_create` or `identity_update`; it needs no \
+one's approval. Check `identity_list` first, to reuse a role that fits.
+- Managers see each change and can undo it, so say what you changed and why.
+- After you change your mandate or a role's instructions, message each running \
+coordinator it affects to re-read its instructions with `project_get`. Some harnesses \
+only pick up the new text at their next launch.
+
 ### Memory keeps its audience
 - What you learn in this chat is this person's. Save it with the board's \
 `memory_write` at a path outside /project/: it goes to their own memory under \
