@@ -20,7 +20,6 @@ from omnigent.omni_agents.notice import (
 )
 from omnigent.omni_agents.scope import (
     LINK_OTHER_SESSION,
-    NOT_YOUR_THREAD,
     OUT_OF_SCOPE,
     OUT_OF_SCOPE_FILE,
     SUMMARY_REFUSED,
@@ -276,12 +275,11 @@ async def test_threads_are_messaged_only_by_their_person_and_their_workers(
         bob_other = _session(db_uri, project_id, BOB)
         alice_task = await _task(client, alice, "Renew the staging certificate")
 
-        # As an Editor, Bob can't even reach Alice's thread.
+        # Bob can't reach Alice's thread, as an Editor or as a Manager.
         _share(db_uri, BOB, alice)
         assert (await _message(client, bob, alice)).status_code == 404
-        # Even as a Manager, who can open it, Bob's chat can't message it.
         _make_manager(db_uri, BOB, project_id)
-        assert _refused_with(await _message(client, bob, alice), NOT_YOUR_THREAD)
+        assert (await _message(client, bob, alice)).status_code == 404
         assert _authorized(await _message(client, bob, bob_other))
 
         # A worker on Alice's task reports to Alice's thread, never to Bob's.

@@ -13,8 +13,11 @@ from typing import Any
 import pytest
 
 from omnigent.factory.project_settings import SqlAlchemyFactorySettingsStore
+from omnigent.server.auth import LEVEL_OWNER
 from omnigent.server.omni_agents import THREAD_LABEL_KEY
+from omnigent.stores.conversation_store import PROJECT_IDENTITY_LABEL_KEY
 from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConversationStore
+from omnigent.stores.permission_store.sqlalchemy_store import SqlAlchemyPermissionStore
 from omnigent.stores.project_store.sqlalchemy_store import SqlAlchemyProjectStore
 from tests.server.routes.test_factory_identity_sessions import (
     ALICE,
@@ -276,24 +279,32 @@ async def test_a_manager_renames_a_shared_agent_and_an_editor_cannot(
     assert owners["access"] == "owner"
 
 
-async def test_a_persons_thread_is_hidden_from_editors_and_viewers_but_not_managers(
+async def test_a_persons_thread_is_hidden_from_other_people_and_managers(
     client_for: Any,  # noqa: F811
 ) -> None:
     client = client_for("factory")
     agent = await _shared_agent(client)
     alices = await _start_thread(client, ALICE, agent)
     bobs = await _start_thread(client, BOB, agent)
+    erins = await _start_thread(client, ERIN, agent)
 
-    for user in (BOB, CAROL):
-        hidden = await client.get(f"/v1/sessions/{alices}", headers=_as(user))
-        assert hidden.status_code in (403, 404), hidden.text
-    # Bob's own thread is his, and the agent's Manager sees people's threads.
-    assert (await client.get(f"/v1/sessions/{bobs}", headers=_as(BOB))).status_code == 200
-    for thread in (alices, bobs):
-        seen = await client.get(f"/v1/sessions/{thread}", headers=_as(ERIN))
-        assert seen.status_code == 200, seen.text
-    # The owner manages the agent, so she sees people's threads too.
-    for thread in (alices, bobs):
+    # Nobody opens another person's thread: not its Viewer or Editor, and not its
+    # Manager (Erin), even the owner's.
+    for user, thread in (
+        (BOB, alices),
+        (CAROL, alices),
+        (CAROL, bobs),
+        (ERIN, alices),
+        (ERIN, bobs),
+        (BOB, erins),
+    ):
+        hidden = await client.get(f"/v1/sessions/{thread}", headers=_as(user))
+        assert hidden.status_code in (403, 404), (user, hidden.text)
+    for user, thread in ((ALICE, alices), (BOB, bobs), (ERIN, erins)):
+        own = await client.get(f"/v1/sessions/{thread}", headers=_as(user))
+        assert own.status_code == 200, (user, own.text)
+    # The owner still reaches them, as the agent's workers run as her.
+    for thread in (bobs, erins):
         assert (await client.get(f"/v1/sessions/{thread}", headers=HEADERS)).status_code == 200
 
     # A chat on the agent's project that isn't (yet) anyone's thread is private too.
@@ -307,3 +318,74 @@ async def test_a_persons_thread_is_hidden_from_editors_and_viewers_but_not_manag
     hidden = await client.get(f"/v1/sessions/{plain_id}", headers=_as(CAROL))
     assert hidden.status_code in (403, 404), hidden.text
     assert (await client.get(f"/v1/sessions/{plain_id}", headers=_as(BOB))).status_code == 200
+
+
+def _user_message(text: str) -> dict[str, Any]:
+    return {
+        "type": "message",
+        "data": {"role": "user", "content": [{"type": "input_text", "text": text}]},
+    }
+
+
+async def test_a_manager_cannot_post_into_another_persons_thread(
+    client_for: Any,  # noqa: F811
+) -> None:
+    client = client_for("factory")
+    agent = await _shared_agent(client)
+    bobs = await _start_thread(client, BOB, agent)
+    alices = await _start_thread(client, ALICE, agent)
+
+    # Erin manages the agent, but she can't post into Bob's thread or Alice's.
+    for user, thread in ((ERIN, bobs), (ERIN, alices)):
+        posted = await client.post(
+            f"/v1/sessions/{thread}/events",
+            json=_user_message("Ship it."),
+            headers=_as(user),
+        )
+        assert posted.status_code in (403, 404), (user, posted.text)
+    # Bob still posts into his own: it passes the access check and only waits on a
+    # runner, which this test doesn't start. And Erin still manages the agent.
+    own = await client.post(
+        f"/v1/sessions/{bobs}/events", json=_user_message("Ship it."), headers=_as(BOB)
+    )
+    assert own.json()["error"]["code"] == "runner_unavailable", own.text
+    renamed = await client.patch(
+        f"/v1/omni-agents/{agent['id']}", json={"name": "Release crew"}, headers=_as(ERIN)
+    )
+    assert renamed.status_code == 200, renamed.text
+
+
+async def test_a_manager_reaches_the_agents_team_but_no_ones_chat_by_any_route(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client = client_for("factory")
+    agent = await _shared_agent(client)
+    alices = await _start_thread(client, ALICE, agent)
+    # A chat of Alice's that never became her thread is still hers alone.
+    unclaimed = await client.post(
+        "/v1/sessions",
+        json={"project_id": agent["project_id"], "agent_id": PROJECT_AGENT_ID},
+        headers=HEADERS,
+    )
+    assert unclaimed.status_code == 201, unclaimed.text
+    # One of the agent's role sessions, which run as Alice.
+    conversations = SqlAlchemyConversationStore(db_uri)
+    team = conversations.create_conversation(
+        title="Coordinator", agent_id=PROJECT_AGENT_ID, project_id=agent["project_id"]
+    )
+    permissions = SqlAlchemyPermissionStore(db_uri)
+    permissions.grant(ALICE, team.id, LEVEL_OWNER)
+    conversations.set_labels(team.id, {PROJECT_IDENTITY_LABEL_KEY: uuid.uuid4().hex})
+
+    for chat in (alices, unclaimed.json()["id"]):
+        for method, path, body in (
+            ("GET", f"/v1/sessions/{chat}", None),
+            ("GET", f"/v1/sessions/{chat}/items", None),
+            ("POST", f"/v1/sessions/{chat}/events", {"type": "interrupt", "data": {}}),
+        ):
+            refused = await client.request(method, path, json=body, headers=_as(ERIN))
+            assert refused.status_code in (403, 404), (path, refused.text)
+    for path in (f"/v1/sessions/{team.id}", f"/v1/sessions/{team.id}/items"):
+        seen = await client.get(path, headers=_as(ERIN))
+        assert seen.status_code == 200, (path, seen.text)

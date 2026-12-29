@@ -18,6 +18,7 @@ from tests.server.routes.test_factory_identity_sessions import ALICE, IDENTITY_A
 from tests.server.routes.test_factory_routes import BOB
 
 STRANGER = "dave@example.com"
+MANAGER = "erin@example.com"
 
 
 def _as(user: str) -> dict[str, str]:
@@ -133,3 +134,49 @@ async def test_a_shared_agent_shows_for_both_people_with_a_thread_each(
     assert agent["id"] not in {row["id"] for row in after}
     gone = await client.get(f"/v1/omni-agents/{agent['id']}/thread", headers=_as(BOB))
     assert gone.status_code == 404
+
+
+async def test_a_manager_cannot_post_into_an_editors_thread(
+    factory_server: tuple[httpx.AsyncClient, str],  # noqa: F811
+) -> None:
+    client, _ = factory_server
+    created = await client.post(
+        "/v1/omni-agents",
+        json={"name": "Deploy desk", "instructions": "Keep deploys moving."},
+        headers=_as(ALICE),
+    )
+    assert created.status_code == 200, created.text
+    agent = created.json()
+    opened = await client.get(f"/v1/omni-agents/{agent['id']}/thread", headers=_as(ALICE))
+    assert opened.status_code == 200, opened.text
+    for user, level in ((BOB, "editor"), (MANAGER, "manager")):
+        granted = await client.put(
+            f"/v1/projects/{agent['project_id']}/factory/shares/{user}",
+            headers=_as(ALICE),
+            json={"level": level},
+        )
+        assert granted.status_code == 200, granted.text
+    bobs = await _start_thread(client, BOB, agent)
+    alices = await _start_thread(client, ALICE, agent)
+    message = {
+        "type": "message",
+        "data": {"role": "user", "content": [{"type": "input_text", "text": "Ship it."}]},
+    }
+
+    # The Manager can neither open nor post into Bob's thread, nor the owner's.
+    for thread in (bobs, alices):
+        read = await client.get(f"/v1/sessions/{thread}", headers=_as(MANAGER))
+        assert read.status_code in (403, 404), read.text
+        posted = await client.post(
+            f"/v1/sessions/{thread}/events", json=message, headers=_as(MANAGER)
+        )
+        assert posted.status_code in (403, 404), posted.text
+    # Bob's own post passes the access check; it only waits on a runner, which this
+    # server has none of.
+    own = await client.post(f"/v1/sessions/{bobs}/events", json=message, headers=_as(BOB))
+    assert own.json()["error"]["code"] == "runner_unavailable", own.text
+    # The Manager still manages the agent.
+    renamed = await client.patch(
+        f"/v1/omni-agents/{agent['id']}", json={"name": "Deploy crew"}, headers=_as(MANAGER)
+    )
+    assert renamed.status_code == 200, renamed.text

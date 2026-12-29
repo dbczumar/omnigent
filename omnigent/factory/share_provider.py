@@ -13,7 +13,7 @@ owner-only access and turning it back on restores the grants.
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import and_, delete, select
 from sqlalchemy.orm import Session
@@ -25,6 +25,7 @@ from omnigent.db.db_models import (
     SqlProject,
     SqlProjectIdentity,
     SqlProjectShare,
+    SqlSessionPermission,
     current_workspace_id,
 )
 from omnigent.db.keyset import keyset_after
@@ -44,6 +45,7 @@ from omnigent.factory.project_settings import (
 from omnigent.factory.seen import seen_key
 from omnigent.factory.ticket_store import DELETE_BATCH
 from omnigent.omni_agents import is_agent_config
+from omnigent.stores.conversation_store import PROJECT_IDENTITY_LABEL_KEY
 from omnigent.stores.project_store import APPROVAL_MEMBERSHIP
 from omnigent.stores.project_store.access import (
     GRANTABLE_LEVELS,
@@ -54,6 +56,9 @@ from omnigent.stores.project_store.access import (
     session_level_via_project,
 )
 from omnigent.stores.project_store.sqlalchemy_store import decode_config, encode_config
+
+if TYPE_CHECKING:
+    from omnigent.stores.conversation_store import ConversationStore
 
 SHARE_PAGE_MAX = 100
 _USER_ID_MAX_CHARS = 128
@@ -160,7 +165,11 @@ class SqlProjectShareProvider:
     :param storage_location: SQLAlchemy database URI, e.g. ``"sqlite:///omnigent.db"``.
     """
 
-    def __init__(self, storage_location: str) -> None:
+    def __init__(
+        self, storage_location: str, *, conversations: ConversationStore | None = None
+    ) -> None:
+        # Reads the labels that tell an agent's internal sessions from people's threads.
+        self._conversations = conversations
         self._settings = SqlAlchemyFactorySettingsStore(storage_location)
         self._engine = get_or_create_engine(storage_location)
         self._session = make_named_managed_session_maker(
@@ -416,6 +425,8 @@ class SqlProjectShareProvider:
         sessions: Mapping[str, Conversation] | None = None,
     ) -> dict[str, int]:
         """Levels on sessions filed in projects that have turned Factory on."""
+        # An agent's internal sessions are told by labels this reads itself, since the
+        # supplied rows may not carry them.
         del sessions
         ids = _batch(session_ids)
         if not ids:
@@ -452,8 +463,16 @@ class SqlProjectShareProvider:
         turned_on = self._settings.projects_turned_on(
             {project_id: decode_config(config) for _, project_id, _, config, _, _ in rows}
         )
+        agent_projects = {
+            project_id
+            for _, project_id, _, config, _, _ in rows
+            if is_agent_config(decode_config(config))
+        }
+        agent_sessions = [row[0] for row in rows if row[1] in agent_projects]
+        session_owners = self._session_owners(agent_sessions)
+        internal = self._internal_sessions(agent_sessions)
         levels: dict[str, int] = {}
-        for session_id, project_id, owner_id, config, stored, grantee in rows:
+        for session_id, project_id, owner_id, _config, stored, grantee in rows:
             if owner_id == user_id:
                 project_level = LEVEL_MANAGE if project_id in turned_on else None
             else:
@@ -465,15 +484,55 @@ class SqlProjectShareProvider:
                 )
             if (
                 project_level is not None
-                and project_level < LEVEL_MANAGE
-                and is_agent_config(decode_config(config))
+                and project_id in agent_projects
+                and not _reaches_agent_session(
+                    project_level,
+                    user_id,
+                    owner_id,
+                    session_owners.get(session_id),
+                    internal=session_id in internal,
+                )
             ):
-                # An agent's chats are each person's own: its Viewers and Editors reach
-                # only theirs, by owning them. Its Managers act as owner and see them all.
                 continue
             if (level := session_level_via_project(project_level)) is not None:
                 levels[session_id] = level
         return levels
+
+    def _session_owners(self, session_ids: Sequence[str]) -> dict[str, str | None]:
+        """Each session's owner, from its owner grant."""
+        from omnigent.server.auth import LEVEL_OWNER
+
+        if not session_ids:
+            return {}
+        stmt = select(SqlSessionPermission.conversation_id, SqlSessionPermission.user_id).where(
+            SqlSessionPermission.workspace_id == current_workspace_id(),
+            SqlSessionPermission.conversation_id.in_(session_ids),
+            SqlSessionPermission.level == LEVEL_OWNER,
+        )
+        with self._session("select_agent_session_owners") as session:
+            rows = session.execute(stmt).all()
+        owners: dict[str, str | None] = {}
+        for session_id, owner in rows:
+            # A session with two owners belongs to neither, so nobody reaches it this way.
+            owners[session_id] = owner if session_id not in owners else None
+        return owners
+
+    def _internal_sessions(self, session_ids: Sequence[str]) -> set[str]:
+        """The sessions among *session_ids* that are an agent's own: role sessions, not
+        anyone's thread. Read from the store, since callers may not have loaded labels."""
+        from omnigent.server.omni_agents import THREAD_LABEL_KEY
+
+        if not session_ids or self._conversations is None:
+            return set()
+        found = self._conversations.get_conversations(
+            list(session_ids), label_keys=(PROJECT_IDENTITY_LABEL_KEY, THREAD_LABEL_KEY)
+        )
+        return {
+            session_id
+            for session_id, conversation in found.items()
+            if PROJECT_IDENTITY_LABEL_KEY in conversation.labels
+            and THREAD_LABEL_KEY not in conversation.labels
+        }
 
     def on_project_created(self, project: Project) -> None:
         del project
@@ -538,3 +597,24 @@ class SqlProjectShareProvider:
                 "Only the project owner or a manager can share it", code=ErrorCode.FORBIDDEN
             )
         return row
+
+
+def _reaches_agent_session(
+    project_level: int,
+    user_id: str,
+    project_owner: str,
+    session_owner: str | None,
+    *,
+    internal: bool,
+) -> bool:
+    """Whether a level on an agent's project reaches one of the agent's sessions.
+
+    Each person's chats with an agent are their own. Viewers and Editors reach only
+    sessions they own, by owning them. Managers reach the agent's internal sessions (its
+    role sessions, which run as the owner), and no one's chats, the owner's included.
+    The owner reaches them all, since the agent's workers run as the owner and report
+    into their requesters' threads.
+    """
+    if user_id == project_owner:
+        return True
+    return project_level >= LEVEL_MANAGE and session_owner == project_owner and internal
