@@ -16551,9 +16551,10 @@ describe("NewChatLandingScreen agent landing", () => {
         : landingFetch!(input, init)) as typeof authenticatedFetch);
     renderLanding({}, "/?project=Omni");
     const tasks = await screen.findByTestId("agent-landing-tasks");
-    expect(await within(tasks).findByTestId("agent-tasks-empty")).toHaveTextContent(
-      "Ask Omni for something and it shows up here.",
-    );
+    // The panel is lazy-loaded, and a cold worker can take past the default second to import it.
+    expect(
+      await within(tasks).findByTestId("agent-tasks-empty", {}, { timeout: 10_000 }),
+    ).toHaveTextContent("Ask Omni for something and it shows up here.");
     expect(
       authenticatedFetchMock.mock.calls.some(([path]) =>
         String(path).startsWith("/v1/factory/tasks?show=all&done_days=7&project=omni_proj"),

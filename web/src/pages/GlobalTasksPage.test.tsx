@@ -218,6 +218,21 @@ describe("GlobalTasksPage", () => {
     );
   });
 
+  it("names the empty target date field, but keeps a half-typed date visible", async () => {
+    renderPage();
+    await screen.findByTestId("global-tasks-needs-you");
+    await userEvent.click(screen.getByTestId("global-tasks-new"));
+    const dialog = await screen.findByTestId("new-task-dialog");
+    const field = within(dialog).getByLabelText("Target date (optional)");
+    expect(within(dialog).getByText("Target date (optional)")).toBeTruthy();
+    expect(field.className).toContain("text-transparent");
+    // jsdom has no partial date entry; the browser reports one as badInput with an empty value.
+    Object.defineProperty(field, "validity", { value: { badInput: true }, configurable: true });
+    fireEvent.blur(field);
+    expect(within(dialog).queryByText("Target date (optional)")).toBeNull();
+    expect(field.className).not.toContain("text-transparent");
+  });
+
   it("files a new task on a project found by search, with its target date", async () => {
     renderPage();
     await screen.findByTestId("global-tasks-needs-you");

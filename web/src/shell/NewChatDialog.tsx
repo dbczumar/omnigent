@@ -9239,7 +9239,7 @@ function NewChatLandingContent({
 
                     {/* An agent's thread is a chat with the agent, not a coding session, so
                 it has no permission mode to pick. */}
-                    {landingAgent === null && (
+                    {landingAgentId === null && (
                       <SessionControlPortal sessionId={null} slot="permission">
                         {noExecutionTargetSelected ? (
                           <ComposerPermissionPicker

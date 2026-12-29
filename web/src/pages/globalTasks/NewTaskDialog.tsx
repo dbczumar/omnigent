@@ -70,6 +70,7 @@ export function NewTaskDialog({
   const [picking, setPicking] = useState(false);
   const [search, setSearch] = useState("");
   const [targetDate, setTargetDate] = useState("");
+  const [targetDatePartial, setTargetDatePartial] = useState(false);
   const [description, setDescription] = useState("");
   const chosenAgent = fileableAgents.find((agent) => agent.id === assignee);
   const chosenProject = fileableProjects.find((project) => project.id === assignee);
@@ -203,11 +204,16 @@ export function NewTaskDialog({
               data-testid="new-task-target-date"
               className={cn(
                 "peer min-w-0 flex-1 bg-transparent outline-none",
-                !targetDate && "text-transparent focus:text-foreground",
+                !targetDate && !targetDatePartial && "text-transparent focus:text-foreground",
               )}
-              onChange={(event) => setTargetDate(event.target.value)}
+              onChange={(event) => {
+                setTargetDate(event.target.value);
+                setTargetDatePartial(false);
+              }}
+              // A half-typed date still reads as "", so keep it visible rather than covered.
+              onBlur={(event) => setTargetDatePartial(event.currentTarget.validity.badInput)}
             />
-            {!targetDate && (
+            {!targetDate && !targetDatePartial && (
               <span
                 aria-hidden
                 className="pointer-events-none absolute left-9 text-muted-foreground peer-focus:hidden"
