@@ -66,6 +66,9 @@ export interface GlobalTask {
   sub_tasks?: GlobalTask[];
   /** The milestone whose question is waiting on the viewer, when one is. */
   waiting_on?: WaitingMilestone | null;
+  /** Every milestone whose question is waiting on the viewer, in the task's order; older
+   * servers send only `waiting_on`. */
+  waiting_on_all?: WaitingMilestone[];
   /** A permission prompt a session working it is stopped on; older servers omit it. */
   approval?: TaskApproval | null;
 }
@@ -209,17 +212,31 @@ export interface TaskMilestones {
   data: Milestone[];
 }
 
-/** The task a milestone's question is on, so answering it in place writes to the milestone. */
-export function waitingMilestoneTask(task: GlobalTask): GlobalTask {
-  const milestone = task.waiting_on;
-  if (!milestone) return task;
-  return {
-    ...task,
-    project_id: milestone.project_id,
-    id: milestone.ticket_id,
-    ask: milestone.ask,
-    needs_human: milestone.needs_human,
-  };
+/**
+ * Each open question on a task, as the ticket that asks it: the task's own first, then
+ * its milestones' in the task's order. Keyed by that ticket, each keeps its place while
+ * the others come and go.
+ */
+export function taskAsks(task: GlobalTask): GlobalTask[] {
+  const milestones = task.waiting_on_all ?? (task.waiting_on ? [task.waiting_on] : []);
+  const own = task.ask != null || task.approval != null || milestones.length === 0;
+  return [
+    ...(own ? [task] : []),
+    // Answering writes to the milestone. The task's own prompt stays on the task's entry.
+    ...milestones.map((milestone) => ({
+      ...task,
+      project_id: milestone.project_id,
+      id: milestone.ticket_id,
+      ask: milestone.ask,
+      needs_human: milestone.needs_human,
+      approval: null,
+    })),
+  ];
+}
+
+/** The key of the ticket a question is asked on. */
+export function askKey(asked: Pick<GlobalTask, "project_id" | "id">): string {
+  return `${asked.project_id}:${asked.id}`;
 }
 
 /** What a task waiting for its agent's monthly limit to free up shows. */
