@@ -1,7 +1,5 @@
 // An agent's entry wherever people find or pick agents: who owns and manages it.
 
-import type { ReactNode } from "react";
-import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card";
 import { useViewerId } from "@/hooks/useViewerId";
 import type { OmniAgent } from "@/lib/omniAgentsApi";
 import { personLabel } from "@/projectHome/factoryTicketLabels";
@@ -55,48 +53,5 @@ export function AgentEntryLine({
     >
       {line}
     </span>
-  );
-}
-
-/** The agent's entry, shown when its nav row is hovered or focused. */
-export function AgentEntryHoverCard({
-  agent,
-  testId,
-  children,
-}: {
-  agent: Pick<OmniAgent, "name" | "description"> & AgentEntryFields;
-  testId: string;
-  children: ReactNode;
-}) {
-  const viewerId = useViewerId();
-  const { owner, managers } = agentPeople(agent, viewerId);
-  return (
-    <HoverCard openDelay={400} closeDelay={100}>
-      <HoverCardTrigger asChild>{children}</HoverCardTrigger>
-      <HoverCardContent side="right" align="start" className="w-72" data-testid={testId}>
-        <div className="flex flex-col gap-1.5">
-          <div className="font-medium text-foreground">{agent.name}</div>
-          {agent.description && (
-            <p className="line-clamp-3 text-muted-foreground">{agent.description}</p>
-          )}
-          {agent.builtin !== "omni" && (owner || managers) && (
-            <dl className="grid grid-cols-[auto_1fr] gap-x-2 gap-y-0.5 text-xs">
-              {owner && (
-                <>
-                  <dt className="text-muted-foreground">Owner</dt>
-                  <dd className="min-w-0 truncate">{owner}</dd>
-                </>
-              )}
-              {managers && (
-                <>
-                  <dt className="text-muted-foreground">Managers</dt>
-                  <dd className="min-w-0 truncate">{managers}</dd>
-                </>
-              )}
-            </dl>
-          )}
-        </div>
-      </HoverCardContent>
-    </HoverCard>
   );
 }

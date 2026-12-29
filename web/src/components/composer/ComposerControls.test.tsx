@@ -480,3 +480,19 @@ describe("workspace bar label collapse", () => {
     expect(bar).toHaveAttribute("data-labels", "collapsed");
   });
 });
+
+describe("model chip while loading", () => {
+  it("holds the model name's place instead of showing only a spinner and the effort", () => {
+    render(<ComposerHarnessTrigger label="Configure session" model="" effort="Medium" loading />);
+    expect(screen.getByTestId("composer-model-loading")).toBeInTheDocument();
+    expect(screen.getByTestId("composer-model-placeholder")).toBeInTheDocument();
+  });
+
+  it("shows no placeholder once the name is known", () => {
+    render(
+      <ComposerHarnessTrigger label="Configure session" model="Opus 5.5" effort="Medium" loading />,
+    );
+    expect(screen.queryByTestId("composer-model-placeholder")).toBeNull();
+    expect(screen.getByTestId("composer-agent-model-value")).toHaveTextContent("Opus 5.5");
+  });
+});

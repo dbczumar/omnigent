@@ -171,6 +171,52 @@ class TestBudgetExhaustedSkip:
         assert await default_model("claude-native", rows, host_id="host-a") == DEFAULT_OPUS
 
 
+class TestUnresponsiveSkip:
+    @pytest.fixture(autouse=True)
+    def _forget(self) -> Any:
+        launch_defaults._unresponsive.clear()
+        yield
+        launch_defaults._unresponsive.clear()
+
+    async def test_default_model_skips_a_model_that_never_answered_on_that_host(self) -> None:
+        async def rows(_harness: str) -> list[dict[str, Any]]:
+            return MANAGED_ROWS
+
+        launch_defaults.note_model_unresponsive("host-a", "claude-native", DEFAULT_OPUS.upper())
+        assert await default_model("claude-native", rows, host_id="host-a") == NEWER_OPUS
+        # Another host has its own record of the model.
+        assert await default_model("claude-native", rows, host_id="host-b") == DEFAULT_OPUS
+
+    async def test_the_skip_expires_after_thirty_minutes(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        now = [1000.0]
+        monkeypatch.setattr(launch_defaults.time, "monotonic", lambda: now[0])
+
+        async def rows(_harness: str) -> list[dict[str, Any]]:
+            return MANAGED_ROWS
+
+        assert launch_defaults.UNRESPONSIVE_SKIP_S == 30 * 60
+        launch_defaults.note_model_unresponsive("host-a", "claude-native", DEFAULT_OPUS)
+        now[0] += launch_defaults.UNRESPONSIVE_SKIP_S - 1
+        assert await default_model("claude-native", rows, host_id="host-a") == NEWER_OPUS
+        now[0] += 2
+        assert await default_model("claude-native", rows, host_id="host-a") == DEFAULT_OPUS
+
+    async def test_an_unresponsive_model_is_skipped_by_the_pick_it_runs_as(self) -> None:
+        async def rows(_harness: str) -> list[dict[str, Any]]:
+            return CLAUDE_ROWS
+
+        launch_defaults.note_model_unresponsive("host-a", "claude-native", "claude-opus-5-5")
+        assert await default_model("claude-native", rows, host_id="host-a") == "sonnet"
+
+    def test_nothing_is_recorded_without_a_host_harness_or_model(self) -> None:
+        launch_defaults.note_model_unresponsive(None, "claude-native", DEFAULT_OPUS)
+        launch_defaults.note_model_unresponsive("host-a", None, DEFAULT_OPUS)
+        launch_defaults.note_model_unresponsive("host-a", "claude-native", None)
+        assert launch_defaults._unresponsive == {}
+
+
 class TestStrongestModel:
     def test_the_strongest_family_beats_the_harness_default(self) -> None:
         assert strongest_model(CLAUDE_ROWS) == "opus"
@@ -1441,3 +1487,68 @@ async def test_a_prefixed_row_runs_the_model_the_chat_answered_on() -> None:
     run = _Store(_Conv(id="run"))
     await _apply(run, _host_with_a_lightweight_default)
     assert run.conv.model_override == DEFAULT_OPUS
+
+
+@pytest.mark.parametrize(
+    ("failure_source", "from_runner", "skipped"),
+    [
+        ("claude_unserved_model", True, True),
+        ("claude_hook", True, False),
+        # A person can't steer the host's launches by posting the same report.
+        ("claude_unserved_model", False, False),
+    ],
+)
+async def test_a_turn_failed_on_an_unserved_model_skips_it_on_the_host(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    tmp_path: Path,
+    failure_source: str,
+    from_runner: bool,
+    skipped: bool,
+) -> None:
+    from omnigent.runner.identity import RUNNER_TUNNEL_TOKEN_HEADER, token_bound_runner_id
+    from omnigent.server.auth import LEVEL_OWNER
+    from omnigent.stores.permission_store.sqlalchemy_store import SqlAlchemyPermissionStore
+
+    launch_defaults._unresponsive.clear()
+    client = client_for("factory")
+    app, project_id, _role_id, _turns = await _board(client, db_uri, agent=True)
+    workspace = tmp_path / "work"
+    workspace.mkdir()
+    store = SqlAlchemyConversationStore(db_uri)
+    token = "unserved-model-runner-token"
+    try:
+        async with _claude_host(app, db_uri, rows=MANAGED_ROWS) as (host_id, _launched):
+            conv = store.create_conversation(
+                title="Chat",
+                agent_id=NATIVE_AGENT_ID,
+                host_id=host_id,
+                workspace=str(workspace),
+                project_id=project_id,
+                runner_id=token_bound_runner_id(token),
+            )
+            store.update_conversation_with_changes(conv.id, model_override="opus")
+            SqlAlchemyPermissionStore(db_uri).grant(ALICE, conv.id, LEVEL_OWNER)
+            headers = {"X-Forwarded-Email": ALICE}
+            if from_runner:
+                headers[RUNNER_TUNNEL_TOKEN_HEADER] = token
+            status = await client.post(
+                f"/v1/sessions/{conv.id}/events",
+                headers=headers,
+                json={
+                    "type": "external_session_status",
+                    "data": {
+                        "status": "failed",
+                        "failure_detail": "The model isn't available.",
+                        "failure_context": {
+                            "failure_source": failure_source,
+                            "native_model": NEWER_OPUS,
+                        },
+                    },
+                },
+            )
+            assert status.status_code == 202, status.text
+            skip = launch_defaults._skipped_models(host_id, "claude-native")
+            assert skip == ({NEWER_OPUS.lower()} if skipped else frozenset())
+    finally:
+        launch_defaults._unresponsive.clear()

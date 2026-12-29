@@ -14,6 +14,7 @@ Nothing new is stored.
 from __future__ import annotations
 
 import asyncio
+import copy
 import logging
 from typing import Annotated, Any, Literal
 
@@ -164,6 +165,9 @@ def _task_row(
         "updated_at": ticket.updated_at,
         "ask": ask.view(owner=project.user_id) if ask is not None else None,
         "needs_you": needs_you,
+        # Whether the viewer answers the task's own ask or prompt. A waiting sub-task also
+        # makes the row need them (``needs_you``), but its question isn't this one.
+        "ask_needs_you": needs_you,
         "needs_human": needs_human(ticket.labels),
         "mine": mine,
         # Flagged with its reason (a hand-off that never arrived), or quiet too long.
@@ -261,29 +265,101 @@ def _with_progress(
     or stall counts as the task's."""
     row["progress"] = progress_view(progress)
     row["waiting_on"] = None
+    row["waiting_on_all"] = []
     if progress is None:
         return
     # Its milestones are planned work, so the task is under way.
     row["started"] = True
     if row["state"] != "done":
-        waiting = next(
-            (milestone for milestone in milestones if milestone_needs(milestone, user_id, levels)),
-            None,
-        )
-        if waiting is not None and waiting.ticket is not None:
+        # Every waiting milestone, in the task's own order, so each question keeps its place.
+        waiting = [
+            {
+                **milestone.ref.view(),
+                "number": milestone.ticket.number,
+                "title": milestone.ticket.title,
+                "ask": milestone.ask.view(owner=milestone.project.user_id)
+                if milestone.ask is not None and milestone.project is not None
+                else None,
+                "needs_human": needs_human(milestone.ticket.labels),
+            }
+            for milestone in milestones
+            if milestone.ticket is not None and milestone_needs(milestone, user_id, levels)
+        ]
+        if waiting:
             row["needs_you"] = True
             row["mine"] = True
-            row["waiting_on"] = {
-                **waiting.ref.view(),
-                "number": waiting.ticket.number,
-                "title": waiting.ticket.title,
-                "ask": waiting.ask.view(owner=waiting.project.user_id)
-                if waiting.ask is not None and waiting.project is not None
-                else None,
-                "needs_human": needs_human(waiting.ticket.labels),
-            }
+            row["waiting_on"] = waiting[0]
+            row["waiting_on_all"] = waiting
         if progress.state == "stuck":
             row["stuck"] = True
+
+
+def _sub_task_rows(
+    milestones: list[Milestone],
+    built: dict[tuple[str, str], dict[str, Any]],
+    levels: dict[str, int],
+    user_id: str | None,
+    now: int,
+    settings: dict[str, dict[str, Any]],
+    stages: dict[str, Stages],
+    roles: dict[str, Roles],
+) -> list[dict[str, Any]]:
+    """A task's sub-tasks as rows of the list, in the task's order, from what's read.
+
+    One level deep: a sub-task's own sub-tasks show in it, not here. A sub-task the list
+    read is its own row; another is built from the milestone read, without its sessions,
+    prompts or budget.
+    """
+    rows: list[dict[str, Any]] = []
+    for milestone in milestones:
+        ticket, project = milestone.ticket, milestone.project
+        # The milestones were read without a visibility check, so this gate is what keeps
+        # a board the viewer can't read out; its sub-tasks still count in the progress.
+        if ticket is None or project is None or project.id not in levels:
+            continue
+        listed = built.get((project.id, ticket.id))
+        if listed is not None:
+            rows.append(
+                copy.deepcopy({key: value for key, value in listed.items() if key != "sub_tasks"})
+            )
+            continue
+        board = settings.get(project.id)
+        if board is None:
+            board = factory_settings(project.config)
+        row = _task_row(
+            ticket,
+            project,
+            levels[project.id],
+            stages.get(project.id) or project_stages(board),
+            board,
+            None,
+            user_id,
+            now,
+            roles.get(project.id),
+            False,
+        )
+        ask = milestone.ask
+        row["ask"] = ask.view(owner=project.user_id) if ask is not None else None
+        # The same test as a listed row's: the ask is one the viewer answers.
+        row["needs_you"] = ask is not None and answers(
+            FactoryCaller(user_id, project, levels[project.id]), ask
+        )
+        row["ask_needs_you"] = row["needs_you"]
+        row["mine"] = row["mine"] or row["needs_you"]
+        if project.id not in roles and names_a_role(ticket.labels):
+            # Its board's roles weren't read, so a raw role id isn't shown as its agent.
+            row["agent"] = None
+        row.update(
+            via=None,
+            hand_off=None,
+            task_project=None,
+            progress=None,
+            waiting_on=None,
+            approval=None,
+            paused=None,
+        )
+        rows.append(row)
+    return rows
 
 
 def _builtin(block: dict[str, Any] | None) -> str | None:
@@ -538,6 +614,7 @@ def list_tasks(
         row["approval"] = approval
         if approval is not None:
             row["needs_you"] = True
+            row["ask_needs_you"] = True
             row["mine"] = True
         row["paused"] = paused_reason(
             ticket,
@@ -566,6 +643,7 @@ def list_tasks(
             # A milestone's worker stopped on a prompt stops its task too.
             task_row["approval"] = approval
             task_row["needs_you"] = True
+            task_row["ask_needs_you"] = True
 
     def from_my_projects(ticket: Ticket) -> bool:
         parent = families[(ticket.project_id, ticket.id)].parent
@@ -614,6 +692,18 @@ def list_tasks(
         elif key not in emitted:
             continue
         rows.append(built[key])
+    # After every row is final, so a sub-task reads as it would listed on its own.
+    for row in rows:
+        row["sub_tasks"] = _sub_task_rows(
+            milestones.get((row["project_id"], row["id"]), []),
+            built,
+            levels,
+            user_id,
+            now,
+            settings,
+            stages,
+            roles,
+        )
     listed = [
         (project, level)
         for project, level in projects.values()

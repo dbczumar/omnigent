@@ -367,6 +367,8 @@ export function buildPendingBubbles(
       // which show no timestamp rather than a re-stamped render time.
       ...(p.createdAtS !== undefined ? { createdAtS: p.createdAtS } : {}),
       ...(p.uploadFailure !== undefined ? { uploadFailure: p.uploadFailure } : {}),
+      // A saved app note stays the app's note while it waits, as it does once delivered.
+      ...(p.origin !== undefined ? { origin: p.origin } : {}),
     };
   });
 }

@@ -142,8 +142,20 @@ function renderPanel(
         status: 200,
       });
     }
-    if (url === "/v1/omni-agents/p-deploys/thread") {
-      return new Response(JSON.stringify({ conversation_id: "conv_deploys" }), { status: 200 });
+    const taskChat = /^\/v1\/omni-agents\/([^/]+)\/tasks\/([^/]+)\/chat$/.exec(url);
+    if (taskChat) {
+      const chatId = taskChats[taskChat[2]!];
+      // A task the viewer can't chat about reads as missing.
+      if (chatId === undefined)
+        return new Response(JSON.stringify({ detail: "Not found" }), { status: 404 });
+      return new Response(
+        JSON.stringify({
+          agent_id: taskChat[1],
+          ticket_id: taskChat[2],
+          conversation_id: chatId,
+        }),
+        { status: 200 },
+      );
     }
     if (url === "/v1/projects/p-agent/waiting-sessions") {
       const data = agentSessions.map((entry) => entry.row);
@@ -189,9 +201,12 @@ function Location() {
 
 // The agent's own sessions, each with the prompts its snapshot lists as waiting.
 let agentSessions: { row: Record<string, unknown>; pending: unknown[] }[] = [];
+// The viewer's chat about each task they can chat about, null before its first open.
+let taskChats: Record<string, string | null> = {};
 
 afterEach(() => {
   agentSessions = [];
+  taskChats = {};
   fetchMock.mockReset();
   resetTaskFocusForTesting();
 });
@@ -542,7 +557,7 @@ describe("AgentTasksPanel", () => {
       }),
     ]);
     const row = await screen.findByTestId("global-task-t-big");
-    const link = within(row).getByRole("button", { name: "Open project New build" });
+    const link = within(row).getByRole("button", { name: "Project · Open: New build" });
     expect(link).toHaveTextContent("▦ Project · Open →");
     expect(screen.getByTestId("global-task-t-own")).not.toHaveTextContent("Project");
     await userEvent.click(link);
@@ -801,10 +816,10 @@ describe("AgentTasksPanel", () => {
     );
   });
 
-  it("opens a task in the panel and focuses the chat on it, staying in the chat", async () => {
+  it("opens a task the viewer can't chat about in the panel, staying in the chat", async () => {
     renderPanel();
     await userEvent.click(await screen.findByTestId("global-task-t-work"));
-    expect(screen.getByTestId("task-detail")).toHaveTextContent("Detail of t-work");
+    expect(await screen.findByTestId("task-detail")).toHaveTextContent("Detail of t-work");
     expect(screen.queryByTestId("global-tasks-list")).toBeNull();
     expect(screen.getByLabelText("Location")).toHaveTextContent(/^\/$/);
     expect(getFocusedTask("conv_1")).toEqual({
@@ -819,18 +834,73 @@ describe("AgentTasksPanel", () => {
     expect(getFocusedTask("conv_1")?.ticketId).toBe("t-work");
   });
 
+  it("opens a task in the viewer's chat about it, with its detail beside it", async () => {
+    taskChats = { "t-work": "conv_task" };
+    renderPanel();
+    await userEvent.click(await screen.findByTestId("global-task-t-work"));
+    await waitFor(() =>
+      expect(screen.getByLabelText("Location")).toHaveTextContent("/c/conv_task"),
+    );
+    expect(getFocusedTask("conv_task")?.ticketId).toBe("t-work");
+    expect(getFocusedTask("conv_1")).toBeNull();
+  });
+
+  it("starts the viewer's chat about a task on its first open", async () => {
+    taskChats = { "t-work": null };
+    renderPanel();
+    await userEvent.click(await screen.findByTestId("global-task-t-work"));
+    await waitFor(() =>
+      expect(screen.getByLabelText("Search")).toHaveTextContent(
+        "?project=Omni&agent=p-agent&task-chat=t-work",
+      ),
+    );
+  });
+
+  it("opens a task's detail in place from its own chat", async () => {
+    taskChats = { "t-work": "conv_1" };
+    renderPanel();
+    await userEvent.click(await screen.findByTestId("global-task-t-work"));
+    expect(await screen.findByTestId("task-detail")).toHaveTextContent("Detail of t-work");
+    expect(screen.getByLabelText("Location")).toHaveTextContent(/^\/$/);
+  });
+
   it("opens a waiting question's task the same way", async () => {
     renderPanel();
     const card = await screen.findByTestId("global-task-t-later");
     await userEvent.click(within(card).getAllByText("Pick a date for the review sync")[0]!);
-    expect(screen.getByTestId("task-detail")).toHaveTextContent("Detail of t-later");
+    expect(await screen.findByTestId("task-detail")).toHaveTextContent("Detail of t-later");
     expect(getFocusedTask("conv_1")?.ticketId).toBe("t-later");
   });
 
-  it("without a chat, opens the task on its board", async () => {
+  it("without a chat, starts the viewer's chat about the task on its first open", async () => {
+    taskChats = { "t-work": null };
     renderPanel(board, null);
     await userEvent.click(await screen.findByTestId("global-task-t-work"));
-    expect(screen.getByLabelText("Location")).toHaveTextContent("/projects/p-agent/T-1");
+    await waitFor(() =>
+      expect(screen.getByLabelText("Search")).toHaveTextContent(
+        "?project=Omni&agent=p-agent&task-chat=t-work",
+      ),
+    );
+    // The board stays internal.
+    expect(screen.getByLabelText("Location")).toHaveTextContent(/^\/$/);
+  });
+
+  it("without a chat, opens the viewer's existing chat about the task", async () => {
+    taskChats = { "t-work": "conv_omni" };
+    renderPanel(board, null);
+    await userEvent.click(await screen.findByTestId("global-task-t-work"));
+    await waitFor(() =>
+      expect(screen.getByLabelText("Location")).toHaveTextContent("/c/conv_omni"),
+    );
+    expect(getFocusedTask("conv_omni")?.ticketId).toBe("t-work");
+  });
+
+  it("without a chat it can read, opens the task on its board", async () => {
+    renderPanel(board, null);
+    await userEvent.click(await screen.findByTestId("global-task-t-work"));
+    await waitFor(() =>
+      expect(screen.getByLabelText("Location")).toHaveTextContent("/projects/p-agent/T-1"),
+    );
   });
 
   it("keeps a task's milestone and count off its row, and answers a milestone's question there", async () => {
@@ -938,7 +1008,8 @@ describe("AgentTasksPanel", () => {
     expect(screen.getByTestId("global-task-t-handed")).not.toHaveTextContent("requested by");
   });
 
-  it("opens a task another agent owns in the viewer's thread with that agent", async () => {
+  it("opens a task another agent owns in the viewer's chat with that agent about it", async () => {
+    taskChats = { "t-handed": "conv_deploys" };
     const handed = task({
       id: "t-handed",
       project_id: "p-deploys",

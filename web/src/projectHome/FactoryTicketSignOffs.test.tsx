@@ -460,7 +460,7 @@ it("shows each approval once and withdraws the owner's decision with the current
   ]);
 });
 
-it("requires the full reviewed commit for a delegated technical approval", async () => {
+it("signs off a technical approval without asking for a commit", async () => {
   const writes: unknown[] = [];
   const row = {
     ...approval,
@@ -475,14 +475,13 @@ it("requires the full reviewed commit for a delegated technical approval", async
     return [200, { ...initial, approvals: [row], pending: [row] }];
   });
   const button = await screen.findByRole("button", { name: "Approve Technical review" });
-  expect(button).toBeDisabled();
-  const sha = "b".repeat(40);
-  fireEvent.change(screen.getByLabelText("Technical review commit SHA"), {
-    target: { value: sha },
-  });
+  expect(button).toBeEnabled();
+  expect(screen.queryByRole("textbox")).toBeNull();
+  expect(screen.getByText("Signs off the pull request's current head.")).toBeVisible();
   fireEvent.click(button);
   await screen.findByText("Approval recorded.");
-  expect(writes).toEqual([{ key: "approved", sha, snapshot: initial.snapshot }]);
+  // The server reads the pull request's head, so the app never sends one.
+  expect(writes).toEqual([{ key: "approved", snapshot: initial.snapshot }]);
 });
 
 it("drops a recorded decision on a membership update at the same ticket position", async () => {

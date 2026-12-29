@@ -152,7 +152,6 @@ import {
   WalletIcon,
   WorkflowIcon,
   XIcon,
-  type LucideIcon,
 } from "lucide-react";
 import {
   DndContext,
@@ -221,6 +220,13 @@ import {
   ContextMenuTrigger,
 } from "@/components/ui/context-menu";
 import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card";
+import {
+  SESSION_CARD_LINE_CLASS,
+  SESSION_CARD_SURFACE_CLASS,
+  SESSION_CARD_TITLE_CLASS,
+  SessionCardDetail,
+  SessionCardDetailsBlock,
+} from "@/components/sessionCard/SessionCard";
 import {
   DropdownMenu,
   DropdownMenuCheckboxItem,
@@ -389,9 +395,11 @@ import {
 import { isTextEntry } from "@/lib/hotkeys";
 import {
   type SessionFilter,
+  readSidebarAgentSessions,
   readSidebarArchived,
   readSidebarOwnerFilter,
   resolveSidebarOwnerFilter,
+  writeSidebarAgentSessions,
   writeSidebarArchived,
   writeSidebarOwnerFilter,
   type SidebarOwnerFilter,
@@ -460,6 +468,7 @@ import {
   writeLegacyPinnedConversationIds,
   isOwnedByViewer,
   isSharedAutomationRun,
+  isStartedByAgent,
   sessionBelongsToProject,
   sessionInSidebarFolder,
   sessionsListAcceptsDrop,
@@ -1066,6 +1075,7 @@ function SidebarImpl({
   const multiUser = sidebarData.sharedAvailable;
   const [savedOwner, setSavedOwner] = useState(() => readSidebarOwnerFilter(multiUser));
   const [savedArchived, setSavedArchived] = useState(readSidebarArchived);
+  const [showAgentSessions, setShowAgentSessions] = useState(readSidebarAgentSessions);
 
   // The composer can temporarily hide both filters without changing either preference.
   const [temporaryMine, setTemporaryMine] = useState(false);
@@ -1145,6 +1155,14 @@ function SidebarImpl({
       setTemporaryMine(false);
       setSavedArchived(show);
       writeSidebarArchived(show);
+    },
+    [selectionMode, exitSelectionMode],
+  );
+  const changeAgentSessions = useCallback(
+    (show: boolean) => {
+      if (selectionMode) exitSelectionMode();
+      setShowAgentSessions(show);
+      writeSidebarAgentSessions(show);
     },
     [selectionMode, exitSelectionMode],
   );
@@ -2286,6 +2304,8 @@ function SidebarImpl({
                       ownerFilter={ownerFilter}
                       onOwnerFilterChange={changeOwnerFilter}
                       onArchivedChange={changeArchived}
+                      showAgentSessions={showAgentSessions}
+                      onAgentSessionsChange={changeAgentSessions}
                       multiUser={multiUser}
                       pinnedConversationIds={pinnedConversationIds}
                       pinnedConversations={pinnedFamilyRows}
@@ -3157,6 +3177,9 @@ interface ConversationListProps {
   ownerFilter: SidebarOwnerFilter;
   onOwnerFilterChange: (value: SidebarOwnerFilter) => void;
   onArchivedChange: (value: boolean) => void;
+  /** Whether the Sessions list includes sessions agents started. */
+  showAgentSessions: boolean;
+  onAgentSessionsChange: (value: boolean) => void;
   /** Multi-user server; gates the "Shared" filter option. */
   multiUser: boolean;
   pinnedConversationIds: string[];
@@ -3210,6 +3233,8 @@ function ConversationList({
   ownerFilter,
   onOwnerFilterChange,
   onArchivedChange,
+  showAgentSessions,
+  onAgentSessionsChange,
   multiUser,
   pinnedConversationIds,
   pinnedConversations,
@@ -3267,6 +3292,7 @@ function ConversationList({
   // keeps its default layout and ignores any stored choice.
   const groupingUi = isFeatureEnabled(serverInfo, "sidebar_grouping_ui");
   const [filterMenuState, setFilterMenuState] = useState(FILTER_MENU_CLOSED);
+  const [projectsFilterMenuState, setProjectsFilterMenuState] = useState(FILTER_MENU_CLOSED);
   const {
     view,
     updateView: saveView,
@@ -3299,6 +3325,8 @@ function ConversationList({
         multiUser,
         archived: activeTab === "archived",
         onArchivedChange,
+        agentSessions: showAgentSessions,
+        onAgentSessionsChange,
         view: groupingUi ? view : null,
         onFilterChange: onOwnerFilterChange,
         onViewChange: updateView,
@@ -3311,6 +3339,8 @@ function ConversationList({
       view,
       onOwnerFilterChange,
       onArchivedChange,
+      showAgentSessions,
+      onAgentSessionsChange,
       updateView,
     ],
   );
@@ -3686,13 +3716,23 @@ function ConversationList({
 
     // The remainder — not pinned, not filed — splits into Shared (other owners')
     // and Sessions (the viewer's own).
+    const familiesWithPersonSessions = new Set(
+      tabScoped.flatMap((c) => (c.family && !isStartedByAgent(c) ? [c.family.id] : [])),
+    );
     const allOrdered = sortConversations(
       tabScoped.filter(
         (c) =>
           !pinnedIdSet.has(c.id) &&
           !filedIds.has(c.id) &&
           // Agent threads live in the Agents section, but stay findable once archived.
-          !(activeTab !== "archived" && c.project_id && agentProjectIds.has(c.project_id)),
+          !(activeTab !== "archived" && c.project_id && agentProjectIds.has(c.project_id)) &&
+          // Sessions agents started stay reachable from their ticket and search, list
+          // while open, and keep their place in a family a person's session leads to.
+          (showAgentSessions ||
+            c.id === activeId ||
+            c.id === activeRootSessionId ||
+            !isStartedByAgent(c) ||
+            (c.family != null && familiesWithPersonSessions.has(c.family.id))),
       ),
       activeOverride,
       frozenKeys,
@@ -3782,6 +3822,8 @@ function ConversationList({
     frozenStatus,
     projects,
     agentProjectIds,
+    showAgentSessions,
+    activeId,
     projectOrder.data?.sort_mode,
     activeTab,
     ownerFilter,
@@ -3814,7 +3856,7 @@ function ConversationList({
   );
   const displayPagination = useSidebarDisplayPagination(
     listRows,
-    JSON.stringify([activeTab, searchQuery, view.grouping, sortBy]),
+    JSON.stringify([activeTab, searchQuery, view.grouping, sortBy, showAgentSessions]),
     activeTab === "shared"
       ? (config.sharedDisplayPageSize ?? config.displayPageSize)
       : config.displayPageSize,
@@ -4815,24 +4857,37 @@ function ConversationList({
   // A unified selection puts "Select sessions" on the Projects header instead.
   const sessionsHeaderActions =
     !selectionMode && selectEntry.sessionsHeaderButton ? selectSessionsButton : undefined;
+  const filterMenuToggles = viewChoices.show.filter(
+    (toggle) => toggle.field === "archived" || toggle.field === "agent-sessions",
+  );
   const sessionsFilterMenu = (
     <SessionFilterMenu
       owners={viewChoices.display}
-      archived={activeTab === "archived"}
-      onArchivedChange={onArchivedChange}
+      toggles={filterMenuToggles}
       view={groupingUi ? view : null}
       onViewChange={updateView}
       openState={filterMenuState}
       onOpenStateChange={setFilterMenuState}
     />
   );
-  const sessionsPersistentActions = (withFilter: boolean) =>
-    sessionsNewSession || withFilter ? (
-      <>
-        {sessionsNewSession}
-        {withFilter && sessionsFilterMenu}
-      </>
-    ) : undefined;
+  // Owner, grouping and Archived reshape the folders too, so Projects offers the same menu.
+  const projectsFilterMenu = groupingUi ? (
+    <SessionFilterMenu
+      owners={viewChoices.display}
+      toggles={filterMenuToggles}
+      view={view}
+      onViewChange={updateView}
+      openState={projectsFilterMenuState}
+      onOpenStateChange={setProjectsFilterMenuState}
+      testId="projects-session-filter"
+    />
+  ) : undefined;
+  const sessionsPersistentActions = (
+    <>
+      {sessionsNewSession}
+      {sessionsFilterMenu}
+    </>
+  );
 
   // Archived sessions are surfaced on the Settings page, not here, so they
   // don't count toward the sidebar's empty-state threshold. Each project
@@ -5050,16 +5105,14 @@ function ConversationList({
                       </PinOrderContext.Provider>
                     </PinDropZone>
                   )}
-                  {/* Projects: one collapsible folder per project. With sidebar_grouping_ui on
-              it holds the one filter menu; Shared and grouped views hide it, and the
-              first list section takes its place. */}
+                  {/* Projects: one collapsible folder per project. */}
                   {activeTab !== "archived" && <AgentsSection onNavigate={onAgentNavigate} />}
                   {!grouped && hasProjects && (
                     <SectionGroup
                       title="Projects"
                       collapsed={effectiveCollapsedSections.includes("Projects")}
                       onToggleCollapsed={() => effectiveToggleSectionCollapsed("Projects")}
-                      persistentHeaderAction={groupingUi ? sessionsFilterMenu : undefined}
+                      persistentHeaderAction={projectsFilterMenu}
                       afterHeader={
                         projectsSelecting ? (
                           <BulkActionBar
@@ -5243,9 +5296,7 @@ function ConversationList({
                       afterHeader={sharedListOnly ? sessionsBulkBar : undefined}
                       headerAction={sharedListOnly ? sessionsHeaderActions : undefined}
                       persistentHeaderAction={
-                        sharedListOnly
-                          ? sessionsPersistentActions(!(groupingUi && !grouped && hasProjects))
-                          : undefined
+                        sharedListOnly ? sessionsPersistentActions : undefined
                       }
                       headerStatus={sharedListOnly ? importStatus : undefined}
                       {...sessionRowProps}
@@ -5294,7 +5345,7 @@ function ConversationList({
                               headerAction={index === 0 ? sessionsHeaderActions : undefined}
                               headerStatus={index === 0 ? importStatus : undefined}
                               persistentHeaderAction={
-                                index === 0 ? sessionsPersistentActions(true) : undefined
+                                index === 0 ? sessionsPersistentActions : undefined
                               }
                               reorderGroup={reorderable ? group.title : undefined}
                               {...sessionRowProps}
@@ -5313,9 +5364,7 @@ function ConversationList({
                           afterHeader={sessionsBulkBar}
                           headerAction={sessionsHeaderActions}
                           headerStatus={importStatus}
-                          persistentHeaderAction={sessionsPersistentActions(
-                            !(groupingUi && !grouped && hasProjects),
-                          )}
+                          persistentHeaderAction={sessionsPersistentActions}
                           reorderGroup={reorderable ? "Sessions" : undefined}
                           {...sessionRowProps}
                         />
@@ -5812,21 +5861,22 @@ function FilterMenuSub({
 // Memoized: the list owner re-renders on every row update, which never changes the menu.
 const SessionFilterMenu = memo(function SessionFilterMenu({
   owners,
-  archived,
-  onArchivedChange,
+  toggles,
   view,
   onViewChange,
   openState,
   onOpenStateChange,
+  testId = "session-filter",
 }: {
   owners: SidebarViewChoices["display"];
-  archived: boolean;
-  onArchivedChange: (value: boolean) => void;
+  /** Archived, then sessions agents started. */
+  toggles: SidebarViewChoices["show"];
   /** Null while the sidebar_grouping_ui release flag is off: only Owner and archived sessions are offered. */
   view: SidebarViewPreferences | null;
   onViewChange: (patch: Partial<SidebarViewPreferences>) => void;
   openState: FilterMenuOpenState;
   onOpenStateChange: Dispatch<SetStateAction<FilterMenuOpenState>>;
+  testId?: string;
 }) {
   const triggerLabel = view === null ? "Filter sessions" : "Group, sort, and filter sessions";
   const isMobile = useIsMobileViewport();
@@ -5867,36 +5917,39 @@ const SessionFilterMenu = memo(function SessionFilterMenu({
       </DropdownMenuRadioGroup>
     </FilterMenuSub>
   );
-  const archivedOption = !pageShown && (
-    <DropdownMenuItem
-      role="menuitemcheckbox"
-      aria-checked={archived}
-      data-testid="session-filter-archived"
-      className="mobile-touch-target justify-between gap-4"
-      onSelect={(event) => {
-        event.preventDefault();
-        onArchivedChange(!archived);
-      }}
-    >
-      Archived
-      <span
-        aria-hidden
-        className={cn(
-          "inline-flex h-3.5 w-6 shrink-0 items-center rounded-full border border-transparent transition-colors",
-          archived ? "bg-primary" : "bg-input",
-        )}
+  const switchOptions =
+    !pageShown &&
+    toggles.map((toggle) => (
+      <DropdownMenuItem
+        key={toggle.id}
+        role="menuitemcheckbox"
+        aria-checked={toggle.shown}
+        data-testid={`session-filter-${toggle.field}`}
+        className="mobile-touch-target justify-between gap-4"
+        onSelect={(event) => {
+          event.preventDefault();
+          toggle.toggle();
+        }}
       >
+        {toggle.menuLabel}
         <span
+          aria-hidden
           className={cn(
-            "size-3 rounded-full bg-background shadow-sm transition-transform",
-            archived
-              ? "translate-x-2.5 dark:bg-primary-foreground"
-              : "translate-x-0 dark:bg-foreground",
+            "inline-flex h-3.5 w-6 shrink-0 items-center rounded-full border border-transparent transition-colors",
+            toggle.shown ? "bg-primary" : "bg-input",
           )}
-        />
-      </span>
-    </DropdownMenuItem>
-  );
+        >
+          <span
+            className={cn(
+              "size-3 rounded-full bg-background shadow-sm transition-transform",
+              toggle.shown
+                ? "translate-x-2.5 dark:bg-primary-foreground"
+                : "translate-x-0 dark:bg-foreground",
+            )}
+          />
+        </span>
+      </DropdownMenuItem>
+    ));
   return (
     <DropdownMenu
       open={openState.open}
@@ -5912,7 +5965,7 @@ const SessionFilterMenu = memo(function SessionFilterMenu({
                 variant="ghost"
                 size="icon-xs"
                 aria-label={triggerLabel}
-                data-testid="session-filter"
+                data-testid={testId}
                 className="text-muted-foreground mobile-touch-target"
                 onClick={(event) => event.stopPropagation()}
               >
@@ -5929,7 +5982,7 @@ const SessionFilterMenu = memo(function SessionFilterMenu({
         // Remove with the sidebar_grouping_ui flag (review by 0.19.0).
         <DropdownMenuContent align="end" className="min-w-44 [&_[role=menuitemradio]]:text-ui">
           {ownerOptionsMenu}
-          {archivedOption}
+          {switchOptions}
         </DropdownMenuContent>
       ) : (
         <DropdownMenuContent align="end" className="min-w-56">
@@ -6004,7 +6057,7 @@ const SessionFilterMenu = memo(function SessionFilterMenu({
               </DropdownMenuCheckboxItem>
             ))}
           </FilterMenuSub>
-          {archivedOption}
+          {switchOptions}
         </DropdownMenuContent>
       )}
     </DropdownMenu>
@@ -7214,40 +7267,12 @@ function SessionSharedHint({ sharing }: { sharing: SessionSharing }) {
   );
 }
 
-// A row's second line: the "Show" project, environment, repo and branch, each omitted when empty.
-// A label-left, value-right line in the session tooltip's details block. A
-// `suffix` stays visible when a long value truncates.
-function SessionTooltipDetail({
-  label,
-  icon: Icon,
-  testId,
-  suffix,
-  children,
-}: {
-  label: string;
-  icon: LucideIcon;
-  testId: string;
-  suffix?: ReactNode;
-  children: ReactNode;
-}) {
-  return (
-    <div data-testid={testId} className="flex items-center justify-between gap-3 text-sm">
-      <span className="shrink-0 text-muted-foreground">{label}</span>
-      <span className="flex min-w-0 items-center gap-1.5">
-        <Icon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
-        <span className="truncate">{children}</span>
-        {suffix && <span className="shrink-0 text-muted-foreground">{suffix}</span>}
-      </span>
-    </div>
-  );
-}
-
 // The session that started this one. The card mounts on open, so each opening
 // rechecks access; a creator the viewer can't read is never named.
 function SessionCreatorDetail({ sessionId }: { sessionId: string }) {
   const { settled, creator } = useSessionCreator(sessionId);
   return (
-    <SessionTooltipDetail
+    <SessionCardDetail
       label="Created by"
       icon={BotIcon}
       testId="session-tooltip-creator"
@@ -7258,13 +7283,8 @@ function SessionCreatorDetail({ sessionId }: { sessionId: string }) {
       ) : (
         <span className="text-muted-foreground">{settled ? "Another session" : "…"}</span>
       )}
-    </SessionTooltipDetail>
+    </SessionCardDetail>
   );
-}
-
-// The divider-topped group holding a session card's label/value rows.
-function SessionTooltipDetailsBlock({ children }: { children: ReactNode }) {
-  return <div className="mt-2.5 flex flex-col gap-1 border-t border-border pt-2.5">{children}</div>;
 }
 
 // An absolute http(s) URL, as the link will open it. Without `//` the browser would resolve a
@@ -7409,25 +7429,25 @@ function SessionTooltipDetails({
     return null;
   }
   return (
-    <SessionTooltipDetailsBlock>
+    <SessionCardDetailsBlock>
       {shownFamilyDetail}
       {creatorId !== null && <SessionCreatorDetail sessionId={creatorId} />}
       {createdBy !== null && (
-        <SessionTooltipDetail
+        <SessionCardDetail
           label={creatorId === null ? "Created by" : "Owner"}
           icon={UserRoundIcon}
           testId="session-tooltip-owner"
         >
           {createdBy}
-        </SessionTooltipDetail>
+        </SessionCardDetail>
       )}
       {repo !== null && (
-        <SessionTooltipDetail label="Repo" icon={FolderGit2Icon} testId="session-tooltip-repo">
+        <SessionCardDetail label="Repo" icon={FolderGit2Icon} testId="session-tooltip-repo">
           <SessionTooltipLink href={repoUrl}>{repo}</SessionTooltipLink>
-        </SessionTooltipDetail>
+        </SessionCardDetail>
       )}
       {prNumber !== null && (
-        <SessionTooltipDetail
+        <SessionCardDetail
           label="PR"
           icon={prStatus?.Icon ?? GitPullRequestIcon}
           testId="session-tooltip-pr"
@@ -7441,10 +7461,10 @@ function SessionTooltipDetails({
           )}
           {prStatus ? ` · ${prStatus.label}` : ""}
           {asOf ? ` (as of ${asOf})` : ""}
-        </SessionTooltipDetail>
+        </SessionCardDetail>
       )}
       {branch !== null && (
-        <SessionTooltipDetail
+        <SessionCardDetail
           label="Branch"
           icon={GitBranchIcon}
           testId="session-tooltip-branch"
@@ -7459,9 +7479,9 @@ function SessionTooltipDetails({
           }
         >
           <SessionTooltipLink href={branchUrl}>{branch}</SessionTooltipLink>
-        </SessionTooltipDetail>
+        </SessionCardDetail>
       )}
-    </SessionTooltipDetailsBlock>
+    </SessionCardDetailsBlock>
   );
 }
 
@@ -7475,24 +7495,20 @@ function SessionFamilyDetail({
 }) {
   if (nestedCount) {
     return (
-      <SessionTooltipDetail
+      <SessionCardDetail
         label="Nested sessions"
         icon={ListChevronsUpDownIcon}
         testId="session-tooltip-family"
       >
         {nestedCount}
-      </SessionTooltipDetail>
+      </SessionCardDetail>
     );
   }
   if (parentTitle === undefined) return null;
   return (
-    <SessionTooltipDetail
-      label="Nested in"
-      icon={CornerDownRightIcon}
-      testId="session-tooltip-family"
-    >
+    <SessionCardDetail label="Nested in" icon={CornerDownRightIcon} testId="session-tooltip-family">
       {parentTitle}
-    </SessionTooltipDetail>
+    </SessionCardDetail>
   );
 }
 
@@ -7590,7 +7606,7 @@ function LegacySessionTooltipContent({
           <span className="truncate">{conversation.git_branch}</span>
         </p>
       )}
-      {familyDetail && <SessionTooltipDetailsBlock>{familyDetail}</SessionTooltipDetailsBlock>}
+      {familyDetail && <SessionCardDetailsBlock>{familyDetail}</SessionCardDetailsBlock>}
       {shared !== null && <SessionSharedHint sharing={shared} />}
       {hasError && <SessionErrorHint />}
     </SessionDetailsSurface>
@@ -7638,12 +7654,10 @@ function SessionTooltipContent({
       testId="session-tooltip-content"
       // Mirror PinnedProjectFlyoutContent's compact HoverCard look: title and a
       // muted "updated · harness · environment" line, then label/value rows.
-      className="menu-surface flex w-72 max-w-[calc(100vw-2rem)] flex-col items-stretch rounded-lg p-2.5 text-sm text-popover-foreground whitespace-normal shadow-menu ring-0"
+      className={SESSION_CARD_SURFACE_CLASS}
     >
-      <p className="sidebar-compact-text line-clamp-3 font-medium">
-        {conversation.title ?? conversation.id}
-      </p>
-      <p className="mt-1 flex items-center gap-1.5 text-sm text-muted-foreground">
+      <p className={SESSION_CARD_TITLE_CLASS}>{conversation.title ?? conversation.id}</p>
+      <p className={SESSION_CARD_LINE_CLASS}>
         <span className="shrink-0">{relativeTime(conversation.updated_at * 1000)}</span>
         <span aria-hidden>·</span>
         <SessionHarnessIcon conversation={conversation} testId="session-tooltip-harness" />
@@ -9191,7 +9205,7 @@ function PinnedProjectFlyoutContent({
           <span className="truncate">{gitBranch}</span>
         </p>
       )}
-      {familyDetail && <SessionTooltipDetailsBlock>{familyDetail}</SessionTooltipDetailsBlock>}
+      {familyDetail && <SessionCardDetailsBlock>{familyDetail}</SessionCardDetailsBlock>}
       {shared !== null && <SessionSharedHint sharing={shared} />}
       {hasError && <SessionErrorHint />}
     </SessionDetailsSurface>

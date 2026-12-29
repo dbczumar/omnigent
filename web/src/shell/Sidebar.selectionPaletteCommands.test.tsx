@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
+import { writeSidebarAgentSessions } from "@/lib/sessionFilterPreferences";
 import { useLocation } from "react-router-dom";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi, onTestFinished } from "vitest";
 
 import {
   isCommandAvailable,
@@ -206,6 +207,9 @@ describe("Sidebar selection in ⌘K", () => {
   });
 
   it("archives all but a Factory role's current sessions, and offers nothing for only those", async () => {
+    // Agent-started sessions only list with the menu's switch on.
+    writeSidebarAgentSessions(true);
+    onTestFinished(() => writeSidebarAgentSessions(false));
     const labels = { "omnigent.project_identity_id": "reviewer-role" };
     const page = conversationPage([{ ...ROWS[0], labels }, { ...ROWS[1], labels }, ROWS[2]]);
     vi.mocked(useConversations).mockImplementation(() => page);

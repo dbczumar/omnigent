@@ -28,6 +28,7 @@ from omnigent.omni_agents.hand_offs import (
     HAND_OFF_CHAT_LABEL,
     HAND_OFF_THREAD_LABEL,
     STUCK_VIA_LABEL,
+    URGENT_ASK_LABEL,
     hand_off_acknowledgement,
     open_hand_offs,
 )
@@ -63,6 +64,8 @@ _COUNT_BRIEF = re.compile(
 _BOARD_SUMMARY = re.compile(
     r"^(Moved to .+|Priority: .+|Updated the ticket|Linked (a pull request|pull requests))$"
 )
+#: The note the board's own Cancel writes; the line's verb already says it was cancelled.
+_REQUESTER_CANCEL = re.compile(r"^canceled by its requester(?:\s*:\s*|\.?\s*$)", re.IGNORECASE)
 #: A leading "Done" the line's own verb already says.
 _DONE_PREFIX = re.compile(r"^done(?:\s*[:.!,-]\s*|\s*$)", re.IGNORECASE)
 
@@ -99,9 +102,14 @@ def outcome_line(
 _CLIP = "…"
 
 
+#: A markdown link; the line renders as plain text, so only its words are kept.
+_MARKDOWN_LINK = re.compile(r"\[([^\[\]\n]+)\]\([^()\s]*\)")
+
+
 def _one_line(text: str) -> str:
     """*text* on one line, with any wrapper tag it carries defused and no trailing stop."""
-    flat = " ".join(defuse_tags(text, WRAPPER_TAGS).split()).rstrip(" .")
+    plain = _MARKDOWN_LINK.sub(r"\1", text)
+    flat = " ".join(defuse_tags(plain, WRAPPER_TAGS).split()).rstrip(" .")
     if len(flat) <= _REASON_CHARS:
         return flat
     return flat[: _REASON_CHARS - 1].rstrip(" .,;:") + _CLIP
@@ -167,7 +175,7 @@ def _final_update(
     """
     text = _own_update(factory, project, ticket)
     if outcome != "done":
-        return _DONE_PREFIX.sub("", text)
+        return _DONE_PREFIX.sub("", _REQUESTER_CANCEL.sub("", text))
     if not text:
         stages = project_stages(factory_settings(project.config))
         family = factory.tickets.get_family(project.id, ticket.id)
@@ -536,20 +544,23 @@ def _post_stuck(factory: FactoryRuntime, project: Project, ticket: Ticket) -> No
     if stuck is None or chat is None:
         return
     chat_id, part_of = chat
+    # The reason stands for the flag, so a label edit that leaves it stuck posts once. An
+    # Urgent task's early ask repeats its reason on a later failure, so its cycle tells them apart.
+    cycle = _label(ticket, URGENT_ASK_LABEL)
+    flag = f"{stuck}:{cycle}" if cycle else stuck
     _write_line(
         factory,
         project,
         chat_id,
         ticket,
         outcome_line(f"T-{ticket.number}", "stuck", stuck, part_of=part_of),
-        # The reason stands for the flag, so a label edit that leaves it stuck posts once.
-        outcome_item_id(ticket.id, f"stuck:{stuck}"),
+        outcome_item_id(ticket.id, f"stuck:{flag}"),
         outcome="stuck",
     )
     if part_of is None:
         # The chat that handed it over would otherwise only hear "filed it" and wait.
         _post_to_asker(
-            factory, project, ticket, chat_id, "stuck", stuck, f"asked-stuck:{ticket.id}:{stuck}"
+            factory, project, ticket, chat_id, "stuck", stuck, f"asked-stuck:{ticket.id}:{flag}"
         )
 
 

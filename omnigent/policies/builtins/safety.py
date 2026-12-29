@@ -946,11 +946,8 @@ def _trigger_template_error(args: dict[str, object]) -> str | None:
 
 def _trigger_template_link_back_line(template: dict[object, object]) -> str:
     """Whether each started session's link is posted back where the item is seen."""
-    from omnigent.server.scheduled.trigger_templates import default_link_back
-
-    link_back = template.get("link_back")
-    if link_back is None:
-        link_back = default_link_back(str(template.get("source")), str(template.get("event")))
+    # Matches trigger_template_config: an agent's watch posts only when asked to.
+    link_back = template.get("link_back") is True
     service = _TRIGGER_TEMPLATE_SERVICES.get(str(template.get("source")), "the service")
     if template.get("source") == "slack":
         # Slack sessions answer in the message's thread whether or not they link back.

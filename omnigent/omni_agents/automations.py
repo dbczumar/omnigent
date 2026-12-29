@@ -336,6 +336,15 @@ def agent_run_brief(task: ScheduledTask, *, match: str | None = None) -> str:
         f"{AGENT_RUN_BRIEF_MARKER}\n"
         f"You are handling this automation ({task.name!r}) as yourself, the agent. "
         "Handle what it found. Do not post into anyone's chat with you.\n"
+        # Runs go unattended, so an unrequested post would go out unseen.
+        "Investigating is read-only: post to an outside service as the owner (a note, comment, "
+        "reply, message, issue or pull request) only if the person asked for that post. "
+        "Otherwise leave it out, and if a post would help, ask the owner one plain question in "
+        "your reply.\n"
+        # MCP servers can still be connecting a minute or more into a run.
+        "Before you conclude that a service has no tools here, search for them with tool search "
+        "if your harness has it. If its MCP server is still connecting, wait and check again, for "
+        "up to two minutes in all; only then say the service is unreachable.\n"
         + scope
         + "Finish your final reply with exactly one of these:\n"
         "- If it was quick and nothing needs tracking (a question answered, an alert "
@@ -352,7 +361,9 @@ def agent_run_brief(task: ScheduledTask, *, match: str | None = None) -> str:
         "thread, an issue or a pull request), name it on a line before the OUTCOME or TASK "
         "line:\n"
         "  THREAD: <its id or link>\n"
-        "A repeat of it is then added to the open task instead of making a new one.\n"
+        "A repeat of it is then added to the open task instead of making a new one. "
+        "Without a THREAD line, a task with the same title as this automation's open one "
+        "is added to that one.\n"
         "</omni-agent-automation>"
     )
 
@@ -457,10 +468,26 @@ def _same_thread(left: str, right: str) -> bool:
     return left.casefold() == right.casefold()
 
 
+def _same_title(left: str, right: str) -> bool:
+    def plain(title: str) -> str:
+        return " ".join(title.split()).rstrip(" .").casefold()
+
+    return plain(left) == plain(right)
+
+
 def open_thread_ticket(
-    factory: FactoryRuntime, project: Project, task: ScheduledTask, thread: str
+    factory: FactoryRuntime,
+    project: Project,
+    task: ScheduledTask,
+    thread: str | None,
+    *,
+    title: str | None = None,
 ) -> Ticket | None:
     """The open task *task* made on the agent's board for *thread*, or ``None``.
+
+    Without a *thread*, it's the open task with no thread that has the same *title*, so
+    a run that keeps reporting the same problem, such as a sign-in it can't get past,
+    adds to one task instead of filing another each time.
 
     Only the automation's owner requests what it files, so their open tasks are read; the
     source label tells this automation's from their others'. A task in an end stage is
@@ -484,8 +511,15 @@ def open_thread_ticket(
         )
         for ticket in page.items:  # newest first
             labels = {label["key"]: label.get("value", "") for label in ticket.labels}
-            if labels.get(SOURCE_TICKET_LABEL_KEY) == source and _same_thread(
-                labels.get(THREAD_TICKET_LABEL_KEY, ""), thread
+            if labels.get(SOURCE_TICKET_LABEL_KEY) != source:
+                continue
+            if thread is not None:
+                if _same_thread(labels.get(THREAD_TICKET_LABEL_KEY, ""), thread):
+                    return ticket
+            elif (
+                title is not None
+                and THREAD_TICKET_LABEL_KEY not in labels
+                and _same_title(ticket.title, title)
             ):
                 return ticket
         read += len(page.items)
@@ -633,7 +667,9 @@ def resolve_run_outcome(
         outcome = parse_outcome(reply)
         labels = {outcome_key: outcome.line}
         thread = run_thread(run, reply)
-        open_task = _find_open_task(factory, project, task, thread)
+        # Each item a check listed is its own problem, whatever its run calls it.
+        title = outcome.task_title if source is None else None
+        open_task = _find_open_task(factory, project, task, thread, title)
         if open_task is not None and _added_to_task(
             factory,
             project,
@@ -666,16 +702,21 @@ def resolve_run_outcome(
 
 
 def _find_open_task(
-    factory: FactoryRuntime | None, project: Project, task: ScheduledTask, thread: str | None
+    factory: FactoryRuntime | None,
+    project: Project,
+    task: ScheduledTask,
+    thread: str | None,
+    title: str | None,
 ) -> Ticket | None:
-    """The open task a repeat of *thread* adds to; a failed read files a new one instead."""
-    if factory is None or thread is None:
+    """The open task a repeat of *thread*, or of a threadless *title*, adds to; a failed
+    read files a new one instead."""
+    if factory is None or (thread is None and title is None):
         return None
     try:
-        return open_thread_ticket(factory, project, task, thread)
+        return open_thread_ticket(factory, project, task, thread, title=title)
     except Exception:
         _logger.warning(
-            "omni agent: couldn't look for task %s's open task on a thread", task.id, exc_info=True
+            "omni agent: couldn't look for task %s's open task", task.id, exc_info=True
         )
         return None
 
