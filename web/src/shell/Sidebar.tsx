@@ -2767,7 +2767,6 @@ function ProjectFolder({
         loading={display.isLoadingMore || (!shared && query.isFetchingNextPage)}
         marker={hiddenMarker}
         onShowMore={showMore}
-        alignTitleWithFamilies={collapsedFamilies !== EVERY_SESSION_FAMILY_COLLAPSED}
       />
     );
   }
@@ -3097,13 +3096,10 @@ function ProjectShowMoreRow({
   loading,
   marker,
   onShowMore,
-  alignTitleWithFamilies = false,
 }: {
   loading: boolean;
   marker: SessionState | null;
   onShowMore: () => unknown;
-  /** Start the label at the session titles' edge past the family icon gutter. */
-  alignTitleWithFamilies?: boolean;
 }) {
   return (
     <div className="pl-6">
@@ -3119,7 +3115,6 @@ function ProjectShowMoreRow({
           SIDEBAR_ROW,
           "relative flex w-full cursor-pointer items-center text-left text-muted-foreground transition-colors aria-disabled:cursor-default",
           SIDEBAR_HOVER_HIGHLIGHT,
-          alignTitleWithFamilies && "pl-8",
         )}
       >
         {loading ? (
@@ -6337,7 +6332,6 @@ function ConversationSection({
       familyParentId={familyParentId(conv)}
       familyExpanded={familyExpandedState(conv)}
       familyMenuCount={familyMenuCount(conv) || undefined}
-      alignTitleWithFamilies={!headsOnly}
       onToggleFamily={() => onToggleFamily(conv.family!.id)}
       isActive={isRowActive(conv)}
       inActiveGrid={gridMembers.has(conv.id)}
@@ -7081,7 +7075,9 @@ export function ConversationMenuItems({
           always-dead row; Leave is the action that row should have offered all
           along, so it reuses the slot, the trash icon, and the destructive
           styling rather than adding a button beneath it. Single-user mode has no
-          sharing, so it keeps the plain owner Delete. */}
+          sharing, so it keeps the plain owner Delete. Leave shows only when the
+          server advertises it; until then, or where grants come from outside the
+          server, the owner-only Delete comes back, greyed with its reason like Archive. */}
       {isOwner || isSingleUser ? (
         <C.Item
           className="mobile-touch-target"
@@ -7092,6 +7088,25 @@ export function ConversationMenuItems({
           <Trash2Icon className="size-3.5" />
           Delete
         </C.Item>
+      ) : info === "loading" || info.session_leave_enabled !== true ? (
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <div>
+              <C.Item
+                className="mobile-touch-target"
+                data-testid="delete-conversation"
+                variant="destructive"
+                disabled
+              >
+                <Trash2Icon className="size-3.5" />
+                Delete
+              </C.Item>
+            </div>
+          </TooltipTrigger>
+          <TooltipContent side="left">
+            Only the session owner can delete this session
+          </TooltipContent>
+        </Tooltip>
       ) : (
         <C.Item
           className="mobile-touch-target"
@@ -7603,7 +7618,6 @@ function ConversationRowImpl({
   conversation,
   familyIndented = false,
   familyExpanded,
-  alignTitleWithFamilies = false,
   familyNestedCount,
   familyMenuCount,
   familyParentTitle,
@@ -7632,8 +7646,6 @@ function ConversationRowImpl({
   placement?: VirtualRowPlacement;
   familyIndented?: boolean;
   familyExpanded?: boolean;
-  /** Reserve the family icon's gutter so every title lines up with nested titles. */
-  alignTitleWithFamilies?: boolean;
   /** Loaded nested sessions under this family parent, for its tooltip. */
   familyNestedCount?: number;
   /** Nested sessions reached from the session title menu, badged on their hidden family's head. */
@@ -8143,9 +8155,7 @@ function ConversationRowImpl({
       <li ref={setPlacedRowRef} className={cn(familyIndented && "ml-6")} {...placementProps}>
         <SidebarEditRow
           // Same gutter as the row's title: pl-7 + the input's px-1 match the row's pl-8.
-          className={cn(
-            (familyExpanded !== undefined || (alignTitleWithFamilies && !familyIndented)) && "pl-7",
-          )}
+          className={familyExpanded !== undefined ? "pl-7" : undefined}
           // Prefer the just-committed name so a rename reopened before the
           // prop catches up starts from what the row shows.
           initialTitle={pendingTitle ?? conversation.title ?? ""}
@@ -8322,9 +8332,7 @@ function ConversationRowImpl({
           "w-full",
           // Touch reaches the row menu by long press.
           "mobile-touch-target",
-          // Aligns the parent title with its nested rows' titles (ml-6 + px-2); other
-          // top-level rows keep the same gutter so every title starts at one edge.
-          (familyExpanded !== undefined || (alignTitleWithFamilies && !familyIndented)) && "pl-8",
+          familyExpanded !== undefined && "pl-8",
           // Mobile drops the pin + kebab (see the trailing controls below), so it
           // reserves only what the badge needs — the same width desktop uses at
           // rest, before hover reveals the controls.
@@ -9004,7 +9012,6 @@ const ConversationRow = memo(ConversationRowImpl, (prev, next) => {
   return (
     prev.familyIndented === next.familyIndented &&
     prev.familyExpanded === next.familyExpanded &&
-    prev.alignTitleWithFamilies === next.alignTitleWithFamilies &&
     prev.familyNestedCount === next.familyNestedCount &&
     prev.familyMenuCount === next.familyMenuCount &&
     prev.familyParentTitle === next.familyParentTitle &&
