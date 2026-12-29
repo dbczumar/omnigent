@@ -1,9 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render, screen } from "@testing-library/react";
 import {
+  HeaderTitlePortal,
+  HeaderTitleSlot,
   MobileHeaderControlsProvider,
-  MobileHeaderTitlePortal,
-  MobileHeaderTitleSlot,
 } from "./MobileHeaderControlsSlot";
 
 const isMobile = vi.hoisted(() => ({ value: true }));
@@ -18,26 +18,27 @@ function renderHeaderAndPage() {
   render(
     <MobileHeaderControlsProvider>
       <header>
-        <MobileHeaderTitleSlot />
+        <HeaderTitleSlot />
       </header>
       <main>
-        <MobileHeaderTitlePortal>
+        <HeaderTitlePortal>
           <span>Trip agent</span>
-        </MobileHeaderTitlePortal>
+        </HeaderTitlePortal>
       </main>
     </MobileHeaderControlsProvider>,
   );
 }
 
-describe("MobileHeaderTitlePortal", () => {
+describe("HeaderTitlePortal", () => {
   it("names the page in the phone header", () => {
     renderHeaderAndPage();
-    expect(screen.getByTestId("mobile-header-title-slot")).toHaveTextContent("Trip agent");
+    expect(screen.getByTestId("header-title-slot")).toHaveTextContent("Trip agent");
   });
 
-  it("renders nothing on desktop", () => {
+  // An agent's landing has no chat header yet, so the page names it on desktop too.
+  it("names the page in the desktop header", () => {
     isMobile.value = false;
     renderHeaderAndPage();
-    expect(screen.queryByText("Trip agent")).toBeNull();
+    expect(screen.getByTestId("header-title-slot")).toHaveTextContent("Trip agent");
   });
 });

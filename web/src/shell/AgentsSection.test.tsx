@@ -6,6 +6,7 @@ import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import type * as RoutingModule from "@/lib/routing";
 import type { OmniAgent } from "@/lib/omniAgentsApi";
 import { Toaster } from "@/components/ui/sonner";
+import { AgentAvatar } from "@/components/omniAgents/AgentAvatar";
 import { AgentsSection, nestAgents } from "./AgentsSection";
 
 const navigate = vi.fn();
@@ -24,6 +25,7 @@ const api = vi.hoisted(() => ({
   deleteOmniAgent: vi.fn(),
   restoreOmniAgent: vi.fn(),
   getOmniAgentsWorking: vi.fn(),
+  updateOmniAgent: vi.fn(),
 }));
 vi.mock("@/lib/omniAgentsApi", async (importOriginal) => ({
   ...(await importOriginal<object>()),
@@ -166,7 +168,14 @@ it("offers the agent row actions and Promote moves the agent to the top level", 
     ctrlKey: false,
   });
   const items = (await screen.findAllByRole("menuitem")).map((item) => item.textContent);
-  expect(items).toEqual(["Promote", "Share…", "Agent settings", "Copy link", "Delete agent"]);
+  expect(items).toEqual([
+    "Promote",
+    "Share…",
+    "Change icon",
+    "Agent settings",
+    "Copy link",
+    "Delete agent",
+  ]);
 
   fireEvent.click(screen.getByTestId("sidebar-agent-deploys-promote"));
   await waitFor(() => expect(api.promoteOmniAgent).toHaveBeenCalledWith("deploys"));
@@ -197,6 +206,41 @@ it("gives every top-level agent a menu whose Agent settings opens its Settings p
   );
   fireEvent.click(screen.getByTestId("sidebar-agent-shared-settings"));
   expect(navigate).toHaveBeenCalledWith("/agents/shared");
+});
+
+it("changes an agent's icon from its menu and shows the new one in the nav at once", async () => {
+  const deploys = agent("deploys", { icon: "pip" });
+  api.listOmniAgents.mockResolvedValue([omni, deploys]);
+  api.updateOmniAgent.mockImplementation(async (_id: string, patch: Partial<OmniAgent>) => {
+    // Later list reads see the saved icon, as after a reload.
+    api.listOmniAgents.mockResolvedValue([omni, { ...deploys, ...patch }]);
+    return { ...deploys, ...patch };
+  });
+  renderSection();
+
+  fireEvent.pointerDown(await screen.findByTestId("sidebar-agent-deploys-menu"), {
+    button: 0,
+    ctrlKey: false,
+  });
+  const items = (await screen.findAllByRole("menuitem")).map((item) => item.textContent);
+  expect(items).toEqual(["Share…", "Change icon", "Agent settings", "Copy link", "Delete agent"]);
+  fireEvent.click(screen.getByTestId("sidebar-agent-deploys-change-icon"));
+  const palette = await screen.findByTestId("sidebar-agent-deploys-icon-palette");
+  fireEvent.click(within(palette).getByRole("button", { name: "ducky" }));
+
+  await waitFor(() =>
+    expect(api.updateOmniAgent).toHaveBeenCalledWith("deploys", { icon: "ducky" }),
+  );
+  await waitFor(() =>
+    expect(screen.queryByTestId("sidebar-agent-deploys-icon-palette")).toBeNull(),
+  );
+  // The nav row draws the picked avatar.
+  const ducky = render(<AgentAvatar icon="ducky" size={16} className="size-4" />).container;
+  await waitFor(() =>
+    expect(screen.getByTestId("sidebar-agent-deploys").querySelector("svg")?.outerHTML).toBe(
+      ducky.querySelector("svg")?.outerHTML,
+    ),
+  );
 });
 
 it("highlights the agent whose thread is open", async () => {

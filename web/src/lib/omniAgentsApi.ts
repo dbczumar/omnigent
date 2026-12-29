@@ -163,6 +163,10 @@ export async function createOmniAgent(input: {
   name?: string;
   description?: string;
   instructions?: string;
+  /** A name the person typed before the first message, which the agent keeps. */
+  chosen_name?: string;
+  /** An avatar the person picked before the first message, kept the same way. */
+  icon?: string;
 }): Promise<OmniAgent> {
   return json(
     await authenticatedFetch(BASE, {
@@ -242,6 +246,7 @@ export async function updateOmniAgent(
     name?: string;
     description?: string;
     instructions?: string;
+    icon?: string;
     /** Micro-dollars; null removes the limit. */
     monthly_limit_micros?: number | null;
   },

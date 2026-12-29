@@ -223,6 +223,153 @@ async def test_introduce_refuses_an_unknown_icon_a_taken_name_and_omni(
             stop()
 
 
+@pytest.mark.asyncio
+async def test_a_name_and_icon_picked_before_the_first_message_survive_its_introduction(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client = client_for("factory")
+    unregister = _register(client)
+    try:
+        created = await client.post(
+            "/v1/omni-agents",
+            headers=HEADERS,
+            json={"chosen_name": "Pager Pal", "icon": "ducky"},
+        )
+        assert created.status_code == 200, created.text
+        made = created.json()
+        assert (made["name"], made["icon"], made["unnamed"]) == ("Pager Pal", "ducky", True)
+        agent_id = made["id"]
+        activated = await client.post(f"/v1/omni-agents/{agent_id}/activate", headers=HEADERS)
+        assert activated.status_code == 200, activated.text
+        thread = _agent_in(db_uri, agent_id)
+        # It still writes its description and rules, told to keep what the person picked.
+        launch = _launch(db_uri, thread)
+        assert launch.startswith(NEW_AGENT_GUIDANCE)
+        assert 'already named you "Pager Pal"' in launch
+        assert "pass `ducky` as `icon`" in launch
+
+        failed, receipt = await _call(
+            client,
+            thread,
+            INTRODUCE_TOOL_NAME,
+            name="Alert Triage",
+            icon="rivet",
+            description="Watches PagerDuty alerts.",
+            instructions=SEED,
+        )
+        assert not failed, receipt
+        assert (receipt["name"], receipt["icon"]) == ("Pager Pal", "ducky")
+        agent = (await client.get(f"/v1/omni-agents/{agent_id}", headers=HEADERS)).json()
+        assert (agent["name"], agent["icon"], agent["unnamed"]) == ("Pager Pal", "ducky", False)
+        assert agent["description"] == "Watches PagerDuty alerts."
+        assert agent["instructions"] == SEED
+        assert "already named you" not in _launch(db_uri, thread)
+
+        # Once introduced, asking it to rename itself works as before.
+        failed, receipt = await _call(
+            client,
+            thread,
+            INTRODUCE_TOOL_NAME,
+            name="Pager Watch",
+            icon="rivet",
+            description="Watches PagerDuty alerts.",
+        )
+        assert not failed and (receipt["name"], receipt["icon"]) == ("Pager Watch", "rivet")
+
+        # Only the icon picked: the agent still names itself.
+        icon_only = await client.post("/v1/omni-agents", headers=HEADERS, json={"icon": "boo"})
+        assert icon_only.status_code == 200, icon_only.text
+        assert (icon_only.json()["name"], icon_only.json()["icon"]) == ("New agent", "boo")
+        other_id = icon_only.json()["id"]
+        activated = await client.post(f"/v1/omni-agents/{other_id}/activate", headers=HEADERS)
+        assert activated.status_code == 200, activated.text
+        other = _agent_in(db_uri, other_id)
+        failed, receipt = await _call(
+            client,
+            other,
+            INTRODUCE_TOOL_NAME,
+            name="Deploy Watch",
+            icon="rivet",
+            description="Watches deploys.",
+        )
+        assert not failed and (receipt["name"], receipt["icon"]) == ("Deploy Watch", "boo")
+
+        # Renamed in its settings before its first turn ends: that turn keeps the name.
+        later = await client.post("/v1/omni-agents", headers=HEADERS, json={})
+        assert later.status_code == 200, later.text
+        later_id = later.json()["id"]
+        renamed = await client.patch(
+            f"/v1/omni-agents/{later_id}", headers=HEADERS, json={"name": "Build Buddy"}
+        )
+        assert renamed.status_code == 200, renamed.text
+        activated = await client.post(f"/v1/omni-agents/{later_id}/activate", headers=HEADERS)
+        assert activated.status_code == 200, activated.text
+        failed, receipt = await _call(
+            client,
+            _agent_in(db_uri, later_id),
+            INTRODUCE_TOOL_NAME,
+            name="Build Watch",
+            icon="rivet",
+            description="Watches builds.",
+        )
+        assert not failed and (receipt["name"], receipt["icon"]) == ("Build Buddy", "rivet")
+    finally:
+        for stop in unregister:
+            stop()
+
+
+@pytest.mark.asyncio
+async def test_a_picked_icon_or_name_is_checked_when_the_agent_is_made(
+    client_for: Any,  # noqa: F811
+) -> None:
+    client = client_for("factory")
+    taken = await client.post("/v1/omni-agents", headers=HEADERS, json={"name": "Deploys"})
+    assert taken.status_code == 200, taken.text
+    for body in (
+        {"icon": "starfish"},
+        {"icon": "not-an-icon"},
+        {"name": "A", "chosen_name": "B"},
+    ):
+        refused = await client.post("/v1/omni-agents", headers=HEADERS, json=body)
+        assert refused.status_code in (400, 422), (body, refused.text)
+    clash = await client.post("/v1/omni-agents", headers=HEADERS, json={"chosen_name": "Deploys"})
+    assert clash.status_code == 409 and "already have an agent named" in clash.text, clash.text
+    names = [
+        a["name"] for a in (await client.get("/v1/omni-agents", headers=HEADERS)).json()["data"]
+    ]
+    assert "New agent" not in names
+
+
+@pytest.mark.asyncio
+async def test_an_agents_icon_changes_from_its_settings_and_omni_keeps_the_starfish(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client = client_for("factory")
+    agent_id = (
+        await client.post("/v1/omni-agents", headers=HEADERS, json={"name": "Deploys"})
+    ).json()["id"]
+    changed = await client.patch(
+        f"/v1/omni-agents/{agent_id}", headers=HEADERS, json={"icon": "pogo"}
+    )
+    assert changed.status_code == 200 and changed.json()["icon"] == "pogo", changed.text
+    reread = (await client.get(f"/v1/omni-agents/{agent_id}", headers=HEADERS)).json()
+    assert (reread["icon"], reread["name"]) == ("pogo", "Deploys")
+    listed = (await client.get("/v1/omni-agents", headers=HEADERS)).json()["data"]
+    assert next(a for a in listed if a["id"] == agent_id)["icon"] == "pogo"
+    refused = await client.patch(
+        f"/v1/omni-agents/{agent_id}", headers=HEADERS, json={"icon": "starfish"}
+    )
+    assert refused.status_code in (400, 422), refused.text
+    # Listing set Omni up, so it reads from the list.
+    omni_id = next(a["id"] for a in listed if a["builtin"] == "omni")
+    refused = await client.patch(
+        f"/v1/omni-agents/{omni_id}", headers=HEADERS, json={"icon": "pogo"}
+    )
+    assert refused.status_code in (400, 422), refused.text
+
+
 def test_naming_itself_never_stops_the_chat_on_a_permission_prompt() -> None:
     assert any(
         name.endswith(f"__{INTRODUCE_TOOL_NAME}") for name in FRONT_LEAD_UNPROMPTED_CLAUDE_TOOLS
