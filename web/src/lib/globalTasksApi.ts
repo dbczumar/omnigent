@@ -218,16 +218,21 @@ export async function holdTask(task: GlobalTask): Promise<unknown> {
   return res.json();
 }
 
+/** Whose tasks an agent's panel lists; "all" is for the agent's owner and Managers. */
+export type AgentTaskFilter = "mine" | "projects" | "all";
+
 export const agentTaskKeys = {
-  board: (projectId: string) => ["global-tasks", "board", projectId] as const,
+  board: (projectId: string, filter: AgentTaskFilter = "mine") =>
+    ["global-tasks", "board", projectId, filter] as const,
 };
 
-/** One agent's tasks: every ticket on its admin board, with the asks routed to the caller. */
+/** One agent's tasks under *filter*, with the asks routed to the caller under any filter. */
 export async function listAgentTasks(
   projectId: string,
+  filter: AgentTaskFilter = "mine",
   signal?: AbortSignal,
 ): Promise<GlobalTask[]> {
-  const params = new URLSearchParams({ show: "all", done_days: "7", project: projectId });
+  const params = new URLSearchParams({ done_days: "7", project: projectId, filter });
   const res = await authenticatedFetch(`/v1/factory/tasks?${params}`, { signal });
   if (!res.ok) throw await apiErrorFromResponse(res);
   return ((await res.json()) as GlobalTaskList).data;
