@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import shlex
+import shutil
 import subprocess
 import time
 from pathlib import Path
@@ -16,7 +17,7 @@ from omnigent.inner.codex_executor import (
 )
 from tests._helpers.live_server import isolated_process_env
 
-_UNITY_GATEWAY_HELPER = Path("/usr/local/bin/ug")
+_UNITY_GATEWAY_HELPER = shutil.which("ug")
 
 
 def _login_processes_under(home: Path) -> list[int]:
@@ -36,9 +37,7 @@ def _login_processes_under(home: Path) -> list[int]:
 
 
 def test_isolated_env_replaces_sign_in_with_a_failing_command(tmp_path: Path) -> None:
-    env = isolated_process_env(
-        tmp_path, {}, {"PATH": os.environ["PATH"], "DATABRICKS_BEARER_COMMAND": "real-broker"}
-    )
+    env = isolated_process_env(tmp_path, {}, {"PATH": os.environ["PATH"]})
 
     assert env["DATABRICKS_BEARER_COMMAND"] == ISOLATED_RUNTIME_BEARER_COMMAND
     result = subprocess.run(
@@ -59,8 +58,24 @@ def test_isolated_env_keeps_an_explicit_bearer_command(tmp_path: Path) -> None:
     assert env["DATABRICKS_BEARER_COMMAND"] == "broker"
 
 
+@pytest.mark.parametrize("name", ["DATABRICKS_BEARER", "DATABRICKS_CONFIG_PROFILE"])
+def test_isolated_env_leaves_a_tests_own_sign_in_alone(tmp_path: Path, name: str) -> None:
+    env = isolated_process_env(tmp_path, {name: "value"}, {})
+
+    assert "DATABRICKS_BEARER_COMMAND" not in env
+
+
+def test_isolated_env_leaves_a_seeded_profile_alone(tmp_path: Path) -> None:
+    (tmp_path / ".databrickscfg").write_text("[DEFAULT]\n")
+
+    env = isolated_process_env(tmp_path, {}, {})
+
+    assert "DATABRICKS_BEARER_COMMAND" not in env
+
+
 @pytest.mark.skipif(
-    not _UNITY_GATEWAY_HELPER.exists(), reason="needs the machine-managed Unity Gateway helper"
+    _UNITY_GATEWAY_HELPER is None or not Path("/proc").is_dir(),
+    reason="needs the Unity Gateway helper and /proc",
 )
 def test_browser_login_helper_fails_fast_without_a_login(tmp_path: Path) -> None:
     home = tmp_path / "home"
@@ -71,7 +86,7 @@ def test_browser_login_helper_fails_fast_without_a_login(tmp_path: Path) -> None
     # The same argv the machine-managed Codex provider runs for a token.
     result = subprocess.run(
         [
-            str(_UNITY_GATEWAY_HELPER),
+            _UNITY_GATEWAY_HELPER,
             "auth-token",
             "--host",
             "https://example.invalid",

@@ -129,14 +129,15 @@ config, identity or process-log keys.
 
 These helpers also set `DATABRICKS_BEARER_COMMAND` to
 `ISOLATED_RUNTIME_BEARER_COMMAND` (in `omnigent/inner/codex_executor.py`), a command
-that fails with one line. Machine-managed Unity Gateway config
-(`/etc/codex/requirements.toml`, Claude managed settings) runs
-`ug auth-token --browser-login` whatever HOME is. Under a scrubbed HOME that would start
-an interactive `databricks auth login` that outlives the test. ug runs this command
-instead and fails closed. Native Codex passes `DATABRICKS_BEARER_COMMAND` through only
-with exactly this value, so a hand-rolled `env -i` rig that skips these helpers must set
-it to that constant's value. To give a test real sign-in, pass `DATABRICKS_BEARER` in
-`env`.
+that fails with one line. A machine-managed Codex config under `/etc/codex` may send
+model auth to `ug auth-token --browser-login`, whatever HOME is. Under a scrubbed HOME
+that would start an interactive `databricks auth login` that outlives the test. ug runs
+this command instead and fails closed. By default native Codex passes
+`DATABRICKS_BEARER_COMMAND` through only with this value, so a hand-rolled `env -i` rig
+that skips these helpers must set it to that constant's value. The helpers leave it
+unset when the test brings its own sign-in: a `DATABRICKS_BEARER`,
+`DATABRICKS_CONFIG_FILE` or `DATABRICKS_CONFIG_PROFILE` override, or a `.databrickscfg`
+already in the home.
 
 For a standalone server, `with isolated_local_server(root, env=server_env) as
 base_url:` owns startup/readiness/cleanup. It defaults to single-user header auth;

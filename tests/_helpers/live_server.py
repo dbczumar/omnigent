@@ -128,6 +128,12 @@ def local_server_env(
     return env
 
 
+#: Overrides that mean the test supplies its own Databricks sign-in.
+_SIGN_IN_OVERRIDES = frozenset(
+    {"DATABRICKS_BEARER", "DATABRICKS_CONFIG_FILE", "DATABRICKS_CONFIG_PROFILE"}
+)
+
+
 def isolated_process_env(
     home: Path, overrides: Mapping[str, str | None], base_env: Mapping[str, str] | None
 ) -> dict[str, str]:
@@ -151,8 +157,11 @@ def isolated_process_env(
         OMNIGENT_LOCAL_SINGLE_USER="1",
         OMNIGENT_DISABLE_CATALOG_LOOKUP="1",
         OMNIGENT_DISABLE_TELEMETRY="1",
-        DATABRICKS_BEARER_COMMAND=ISOLATED_RUNTIME_BEARER_COMMAND,
     )
+    # ug runs this before any saved login, so leave it off when the test brings its own.
+    brings_sign_in = _SIGN_IN_OVERRIDES & overrides.keys() or (home / ".databrickscfg").exists()
+    if not brings_sign_in:
+        env["DATABRICKS_BEARER_COMMAND"] = ISOLATED_RUNTIME_BEARER_COMMAND
     for name, value in overrides.items():
         if value is None:
             env.pop(name, None)

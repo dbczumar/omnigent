@@ -769,8 +769,8 @@ async def _create_subprocess_exec(
 #: Machine-managed Unity Gateway Codex config runs ``ug auth-token --browser-login``,
 #: which under a HOME with no login starts an interactive ``databricks auth login``.
 #: ug runs ``DATABRICKS_BEARER_COMMAND`` instead of signing in and fails closed, so an
-#: isolated test runtime sets it to this. Only this exact value reaches Codex: a live
-#: host's real bearer command stays a host secret.
+#: isolated test runtime sets it to this. By default only this exact value reaches
+#: Codex: a live host's real bearer command stays a host secret.
 ISOLATED_RUNTIME_SIGN_IN_MESSAGE = (
     "isolated test runtime: Databricks sign-in is disabled; "
     "pass DATABRICKS_BEARER in env to supply a token"
