@@ -86,7 +86,9 @@ describe("taskGrouping", () => {
       ["In progress", ["working"]],
       ["Not started", ["waiting"]],
     ]);
-    const options = filterOptions([task("never-started", { started: false, stuck: true })]);
+    const options = filterOptions([task("never-started", { started: false, stuck: true })], {
+      doneOpen: false,
+    });
     expect(options.state.map((option) => option.label)).toEqual(["Stuck"]);
   });
 
