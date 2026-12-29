@@ -13882,3 +13882,84 @@ async def test_uncertain_loop_activation_is_reported_and_can_be_stopped(
     stopped = await auth_client.delete(url, params={"origin": "loop"}, headers=_headers())
     assert stopped.json() == {"timer_id": timer_id, "status": "cancelled"}
     assert tasks.get(timer_id) is None
+
+
+@pytest.mark.parametrize("auth_app", [True], indirect=True)
+async def test_rejecting_an_automation_card_denies_the_retry_and_creates_nothing(
+    auth_app: FastAPI, auth_client: httpx.AsyncClient, db_uri: str
+) -> None:
+    from omnigent.native.permission_modes import PERMISSION_LAUNCH_ARGS
+    from omnigent.server.routes._sessions.common import (
+        _CLAUDE_NATIVE_LAUNCH_PERMISSION_MODE_LABEL_KEY,
+    )
+
+    auth_app.state.feature_flags = resolve_feature_flags({"OMNIGENT_FEATURES": "automations_v2"})
+    source = _owned_session(
+        db_uri,
+        harness_override="claude-native",
+        terminal_launch_args=PERMISSION_LAUNCH_ARGS["claude-native"]["default"],
+    )
+    token = "scheduled-reject-token"
+    conversations = SqlAlchemyConversationStore(db_uri)
+    conversations.set_runner_id(source, token_bound_runner_id(token))
+    headers = {
+        **_headers(),
+        ORCHESTRATION_SOURCE_HEADER: source,
+        RUNNER_TUNNEL_TOKEN_HEADER: token,
+    }
+    conversations.set_labels(source, {_CLAUDE_NATIVE_LAUNCH_PERMISSION_MODE_LABEL_KEY: "default"})
+    params = {
+        "name": "sys_scheduled_task_create",
+        "arguments": _create_body(permission_mode="default"),
+    }
+
+    async def call(rpc_id: int, extra: dict[str, object]) -> dict[str, object]:
+        response = await asyncio.wait_for(
+            auth_client.post(
+                f"/v1/sessions/{source}/mcp",
+                headers=headers,
+                json={
+                    "jsonrpc": "2.0",
+                    "id": rpc_id,
+                    "method": "tools/call",
+                    "params": {**params, **extra},
+                },
+            ),
+            timeout=5,
+        )
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    first = await call(1, {})
+    assert "result" in first, first
+    asked = first["result"]
+    assert asked["resultType"] == "input_required", asked
+    (elicitation_id,) = asked["inputRequests"]
+    shown = await auth_client.get(f"/v1/sessions/{source}", headers=_headers())
+    assert [card["elicitation_id"] for card in shown.json()["pending_elicitations"]] == [
+        elicitation_id
+    ], shown.json()
+
+    # The card's Reject resolves the request before the harness retries the call.
+    rejected = await auth_client.post(
+        f"/v1/sessions/{source}/elicitations/{elicitation_id}/resolve",
+        headers=_headers(),
+        json={"action": "decline"},
+    )
+    assert rejected.status_code == 202, rejected.text
+
+    retried = await call(
+        2,
+        {
+            "requestState": asked["requestState"],
+            "inputResponses": {elicitation_id: {"action": "decline"}},
+        },
+    )
+    assert retried["error"] == {"code": -32000, "message": "Tool call denied by user"}
+    listed = await auth_client.get("/v1/scheduled-tasks", headers=_headers())
+    assert listed.status_code == 200, listed.text
+    assert listed.json()["scheduled_tasks"] == []
+    snapshot = await auth_client.get(f"/v1/sessions/{source}", headers=_headers())
+    assert snapshot.status_code == 200, snapshot.text
+    # Nothing is left pending, so the chat's composer takes the next message.
+    assert snapshot.json()["pending_elicitations"] == [], snapshot.json()
