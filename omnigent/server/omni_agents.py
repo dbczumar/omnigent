@@ -63,6 +63,11 @@ THREAD_LABEL_KEY = "omni_agent_thread"
 #: Project members read per page while looking for a thread.
 THREAD_SCAN_PAGE = 256
 NAME_MAX_CHARS = 120
+#: What an agent made from a person's first message is called until it names itself.
+NEW_AGENT_NAME = "New agent"
+#: Its block key, set until the agent names itself in its first turn.
+UNNAMED_KEY = "unnamed"
+_NEW_AGENT_NAME_ATTEMPTS = 20
 DESCRIPTION_MAX_CHARS = 500
 INSTRUCTIONS_MAX_CHARS = 16_000
 #: Pages of shared projects read while listing the agents shared with someone.
@@ -148,6 +153,8 @@ class OmniAgent:
     promoted: bool = False
     #: Its owner has opened it, so it's no longer marked new.
     opened: bool = False
+    #: Made from a person's first message and not yet named by its own first turn.
+    unnamed: bool = False
     #: The caller's access: ``"owner"``, or what the agent's shares give them.
     access: str = "owner"
     #: The optional monthly spend limit, in micro-dollars; ``None`` means no limit.
@@ -227,6 +234,7 @@ class OmniAgent:
             created_by=created_by if isinstance(created_by, str) and created_by else None,
             promoted=block.get("promoted") is True,
             opened=block.get("opened") is True,
+            unnamed=block.get(UNNAMED_KEY) is True,
             monthly_limit_micros=limit if type(limit) is int and limit > 0 else None,
             deleted=deleted if isinstance(deleted := block.get("deleted"), dict) else None,
             transfer=_pending_transfer(block.get(TRANSFER_KEY)),
@@ -255,6 +263,7 @@ class OmniAgent:
             "promoted": self.promoted,
             "parent_id": self.parent_id,
             "is_new": self.is_new,
+            "unnamed": self.unnamed,
             "access": self.access,
             "shared": self.shared,
             "monthly_limit_micros": self.monthly_limit_micros,
@@ -450,18 +459,27 @@ class OmniAgentService:
         self,
         user_id: str | None,
         *,
-        name: str,
+        name: str | None,
         description: str | None = None,
         instructions: str | None = None,
         created_by: str | None = None,
     ) -> OmniAgent:
-        """Create an agent; *created_by* names the caller's agent that made it, if one did."""
+        """Create an agent; *created_by* names the caller's agent that made it, if one did.
+
+        Without *name* it's a person's new agent from their first message: it gets a free
+        "New agent" name until its first turn names it.
+        """
         creator = None
         if created_by is not None:
             creator = self.get(user_id, created_by)
             if creator is None:
                 raise OmnigentError("The creating agent wasn't found", code=ErrorCode.NOT_FOUND)
-        clean_name = _clean(name, field="name", max_chars=NAME_MAX_CHARS, required=True)
+        unnamed = name is None
+        clean_name = (
+            self._free_new_agent_name(user_id)
+            if name is None
+            else _clean(name, field="name", max_chars=NAME_MAX_CHARS, required=True)
+        )
         config: dict[str, Any] = {
             OMNI_AGENT_CONFIG_KEY: _block(
                 description=_clean(
@@ -478,6 +496,8 @@ class OmniAgentService:
             config[OMNI_AGENT_CONFIG_KEY].update(
                 {"created_by": creator.id, "promoted": False, "opened": False}
             )
+        if unnamed:
+            config[OMNI_AGENT_CONFIG_KEY][UNNAMED_KEY] = True
         project_id = uuid.uuid4().hex
         # Kept apart from the owner's other agents while the pool lasts.
         config[OMNI_AGENT_CONFIG_KEY]["icon"] = pick_icon(
@@ -485,6 +505,11 @@ class OmniAgentService:
         )
         # Its own folder, so files another agent's chat wrote (CLAUDE.md, skills) stay out.
         config["workspace"] = agent_folder(clean_name, project_id)
+        if unnamed:
+            project = self._create_unnamed(project_id, clean_name, user_id, config)
+            created = OmniAgent.from_project(project)
+            assert created is not None
+            return created
         try:
             project = self._projects.create(project_id, clean_name, user_id, config)
         except OmnigentError as exc:
@@ -570,6 +595,58 @@ class OmniAgentService:
                 self._rename_project(owner_id, agent, _deleted_project_name(name, agent.id))
                 return True
         return False
+
+    def _free_new_agent_name(self, owner_id: str | None, after: str | None = None) -> str:
+        """The first of "New agent", "New agent 2", … no project of the owner's has.
+
+        Agents share their names with the owner's plain projects. With *after*, the search
+        starts past that placeholder.
+        """
+        taken = {project.name for project in self._projects.list(user_id=owner_id)}
+        number = 1
+        if after is not None:
+            suffix = after.removeprefix(NEW_AGENT_NAME).strip()
+            number = (int(suffix) if suffix.isdigit() else 1) + 1
+        while (name := NEW_AGENT_NAME if number == 1 else f"{NEW_AGENT_NAME} {number}") in taken:
+            number += 1
+        return name
+
+    def _create_unnamed(
+        self, project_id: str, name: str, user_id: str | None, config: dict[str, Any]
+    ) -> Project:
+        """Create under the first free placeholder, moving on when a concurrent create takes it."""
+        for _ in range(_NEW_AGENT_NAME_ATTEMPTS):
+            config["workspace"] = agent_folder(name, project_id)
+            try:
+                return self._projects.create(project_id, name, user_id, config)
+            except OmnigentError as exc:
+                if exc.code != ErrorCode.ALREADY_EXISTS:
+                    raise
+            name = self._free_new_agent_name(user_id, after=name)
+        raise OmnigentError(
+            "Couldn't find a free name for the new agent; try again",
+            code=ErrorCode.ALREADY_EXISTS,
+        )
+
+    def introduce(
+        self,
+        user_id: str | None,
+        agent_id: str,
+        *,
+        name: str,
+        icon: str,
+        description: str,
+    ) -> OmniAgent | None:
+        """Set the name, icon and description an agent chose for itself, as *user_id*.
+
+        Its first naming also ends its "New agent" placeholder.
+        """
+        if icon not in AGENT_ICONS:
+            raise OmnigentError(f"Unknown icon {icon!r}", code=ErrorCode.INVALID_INPUT)
+        agent = self.update(user_id, agent_id, name=name, description=description)
+        if agent is None:
+            return None
+        return self._set_flags(user_id, agent, icon=icon, **{UNNAMED_KEY: None})
 
     def _name_in_use(self, owner_id: str | None, name: str) -> OmnigentError:
         if any(agent.deleted is None and agent.name == name for agent in self.owned(owner_id)):

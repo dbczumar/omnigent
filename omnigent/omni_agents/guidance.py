@@ -51,6 +51,8 @@ BUDGET_TOOL_NAME = "omni_agent_budget"
 SCALE_UP_TOOL_NAME = "omni_task_scale_up"
 #: The tool that checks the owner's connected work sources: pull requests, chat, calendar.
 SOURCES_TOOL_NAME = "omni_sources_check"
+#: The tool a new agent names itself with in its first turn.
+INTRODUCE_TOOL_NAME = "omni_agent_introduce"
 #: The tool that sets up an automation; the chat shows its result as the automation's chip.
 AUTOMATION_CREATE_TOOL_NAME = "sys_scheduled_task_create"
 
@@ -196,6 +198,21 @@ lead, each marked with the agent doing it. Those agents own that work: watch it,
 take it over or redo it.
 - When asked, report on those tasks from the list. Flag a stuck one to the person \
 once, not on every turn. Nudge its agent only when the person asks you to."""
+
+
+#: A person's new agent's first turn, while it still has its placeholder name. It
+#: comes before the rest, so the naming happens before the reply.
+NEW_AGENT_GUIDANCE = f"""## You were just made
+This person made you a moment ago with this chat's first message, so you still have a \
+placeholder name. Before you reply, call `{INTRODUCE_TOOL_NAME}` once:
+- `name`: two or three words for your job, in title case, such as "Alert Triage". Not \
+"Agent" or "Assistant".
+- `icon`: the avatar from its list that suits your job.
+- `description`: one line on what you're for, in the person's terms.
+- `instructions`: your starting standing rules, drawn only from what the request says \
+or clearly implies: what you do, how, and what you never do.
+Then reply to the request as that agent, already doing your job, as the rest of this \
+guidance says. Don't mention the naming; the person sees your new name at once."""
 
 
 #: The agent's own fixed text. Only ``{purpose}``, its quoted description, is anyone's
@@ -471,6 +488,10 @@ limit, use `{BUDGET_TOOL_NAME}` and reply with the `summary` it returns. Only yo
 and Managers can see spend or change the limit. At the limit your tasks are paused until \
 the limit is raised or next month. {BUDGET_PAUSED_RULE}
 
+### Your name and look
+When the person asks to rename you or change your icon or description, use \
+`{INTRODUCE_TOOL_NAME}`, then say what changed in one line.
+
 {CONFLICT_ORDER}"""
 
 #: What a worker on the agent's board does with a step only the requester can do.
@@ -590,6 +611,8 @@ class OmniGuidanceProvider:
         if (conversation.labels or {}).get(PROJECT_IDENTITY_LABEL_KEY):
             return ROLE_OMNI_GUIDANCE.format(name=name, purpose=purpose)
         guidance = OMNI_GUIDANCE.format(name=name, purpose=purpose)
+        if (agent_block(project.config) or {}).get("unnamed") is True:
+            guidance = f"{NEW_AGENT_GUIDANCE}\n\n{guidance}"
         if (agent_block(project.config) or {}).get("builtin") == "omni" and self._owners_chat(
             conversation, project.user_id
         ):
