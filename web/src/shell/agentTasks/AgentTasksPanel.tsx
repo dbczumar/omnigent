@@ -6,6 +6,7 @@ import {
   agentTaskKeys,
   type GlobalTask,
   listAgentTasks,
+  PAUSED_BUDGET_LABEL,
   waitingMilestoneTask,
 } from "@/lib/globalTasksApi";
 import {
@@ -328,12 +329,14 @@ function StateChip({ task }: { task: GlobalTask }) {
     ? ["Waiting on you", "bg-amber-100 text-amber-800 dark:bg-amber-950/40 dark:text-amber-300"]
     : task.state === "done"
       ? [task.canceled ? "Canceled" : "Done", "bg-muted text-muted-foreground"]
-      : task.stuck
-        ? [
-            `Stuck ${stuckDays(task)}d`,
-            "bg-red-50 text-red-700 dark:bg-red-950/40 dark:text-red-300",
-          ]
-        : // A task with milestones reads as in progress, never as one board's stage.
-          [task.progress ? "In progress" : task.stage.name, "bg-muted text-muted-foreground"];
+      : task.paused === "budget"
+        ? [PAUSED_BUDGET_LABEL, "bg-sky-50 text-sky-800 dark:bg-sky-950/40 dark:text-sky-300"]
+        : task.stuck
+          ? [
+              `Stuck ${stuckDays(task)}d`,
+              "bg-red-50 text-red-700 dark:bg-red-950/40 dark:text-red-300",
+            ]
+          : // A task with milestones reads as in progress, never as one board's stage.
+            [task.progress ? "In progress" : task.stage.name, "bg-muted text-muted-foreground"];
   return <span className={cn("rounded px-1.5 py-0.5 font-medium", tone)}>{label}</span>;
 }

@@ -617,6 +617,12 @@ async def _authorized_start_identity_session(
         raise OmnigentError(
             "Only the project owner can start an identity's session", code=ErrorCode.FORBIDDEN
         )
+    # An agent at its monthly limit starts no team session until budget frees up.
+    from omnigent.omni_agents.budget import start_refusal
+
+    refusal = await asyncio.to_thread(start_refusal, factory, caller.project)
+    if refusal is not None:
+        raise OmnigentError(refusal, code=ErrorCode.FORBIDDEN)
     # The role transport owns the shared create flight and its borrowed candidates.
     scope = (
         await asyncio.to_thread(request.app.state.factory_owner_scope, caller.project.user_id)

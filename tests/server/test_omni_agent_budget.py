@@ -1,0 +1,401 @@
+"""An agent at its monthly limit: one heads-up near it, its team paused at it, and resuming."""
+
+from __future__ import annotations
+
+import asyncio
+import time
+from collections.abc import AsyncIterator
+from typing import Any
+
+import pytest
+import pytest_asyncio
+
+from omnigent.factory import agent_spend
+from omnigent.factory.runtime import SessionTurnEnd
+from omnigent.factory.ticket_store import Ticket
+from omnigent.omni_agents import budget as omni_budget
+from omnigent.omni_agents.guidance import BUDGET_TOOL_NAME
+from omnigent.omni_agents.scope import TASK_LABEL_KEY
+from omnigent.planes.api import TurnDeliveryRequest
+from omnigent.runner.identity import ORCHESTRATION_SOURCE_HEADER
+from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConversationStore
+from tests.server.routes.test_factory_identity_sessions import (
+    ALICE,
+    HEADERS,
+    client_for,  # noqa: F401
+)
+from tests.server.test_factory_tools import _call
+from tests.server.test_omni_agent_create import BOB, _omni_with_team
+from tests.server.test_omni_agent_scope import _session
+from tests.server.test_omni_agent_sessions import _register
+
+LIMIT = 1_000_000
+
+
+def _ticket(number: int, **fields: Any) -> Ticket:
+    values: dict[str, Any] = {
+        "project_id": "p",
+        "id": f"t{number}",
+        "title": f"T{number}",
+        "description": "",
+        "stage_id": "todo",
+        "labels": [],
+        "related_ids": [],
+        "number": number,
+        "created_at": number,
+        "updated_at": number,
+        "requested_by": "a@example.com",
+        "priority": 0,
+        "latest_update": "",
+        "comment_count": 0,
+        "next_event_position": 1,
+    }
+    values.update(fields)
+    return Ticket(
+        **{key: value for key, value in values.items() if key in Ticket.__dataclass_fields__}
+    )
+
+
+def test_budget_is_near_at_80_percent_and_at_it_at_the_limit() -> None:
+    assert not omni_budget.Budget("2026-12", LIMIT, 799_999).near_limit
+    assert omni_budget.Budget("2026-12", LIMIT, 800_000).near_limit
+    assert not omni_budget.Budget("2026-12", LIMIT, 999_999).at_limit
+    assert omni_budget.Budget("2026-12", LIMIT, 1_000_000).at_limit
+    unlimited = omni_budget.Budget("2026-12", None, 10**12)
+    assert not unlimited.near_limit and not unlimited.at_limit
+
+
+def test_paused_work_resumes_urgent_first_then_by_date_and_age_taking_turns() -> None:
+    """Guards the resume order: priority (Urgent first, none last), then earliest target
+    date, then oldest, with requesters taking turns at each priority."""
+    tickets = [
+        _ticket(1, requested_by="a"),
+        _ticket(2, requested_by="a"),
+        _ticket(3, requested_by="a"),
+        _ticket(4, requested_by="b"),
+        _ticket(5, requested_by="b", priority=1),
+        _ticket(6, requested_by="a", priority=1),
+        _ticket(7, requested_by="c", labels=[{"key": "target-date", "value": "2027-01-02"}]),
+        _ticket(8, requested_by="c", priority=4),
+    ]
+    order = [ticket.number for ticket in omni_budget.resume_order(tickets)]
+    # Urgent (5, 6) first, oldest first; then Low (8); then none: the dated ticket first,
+    # and a, b and a again rather than all of a's before b's.
+    assert order == [5, 6, 8, 7, 1, 4, 2, 3]
+
+
+@pytest_asyncio.fixture
+async def agent(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> AsyncIterator[Any]:
+    """Alice's Omni with a $1 limit, Bob as a Manager, and a running budget watch."""
+    monkeypatch.setattr(agent_spend, "refresh_if_stale", lambda *_args, **_kwargs: False)
+    client = client_for("factory")
+    app = client._transport.app
+    factory = app.state.factory
+    factory.start_beta_hooks()
+    omni_id = await _omni_with_team(client, db_uri)
+    limited = await client.patch(
+        f"/v1/omni-agents/{omni_id}", json={"monthly_limit_micros": LIMIT}, headers=HEADERS
+    )
+    assert limited.status_code == 200, limited.text
+    unregister = _register(client)
+    watch = omni_budget.BudgetWatch(app, factory)
+    watch.start()
+    omni_budget.install(watch)
+    stopped: list[str] = []
+
+    async def stop(_request: Any, session_id: str, _user_id: str, **_kwargs: Any) -> None:
+        stopped.append(session_id)
+
+    app.state.role_session_stop = stop
+    try:
+        yield type(
+            "Agent",
+            (),
+            {
+                "client": client,
+                "app": app,
+                "factory": factory,
+                "id": omni_id,
+                "watch": watch,
+                "stopped": stopped,
+                "db_uri": db_uri,
+            },
+        )
+    finally:
+        omni_budget.install(None)
+        await watch.stop()
+        for undo in unregister:
+            undo()
+        omni_budget.forget(omni_id)
+
+
+def _spend(agent: Any, conversation_id: str, usd: float) -> None:
+    conversation = SqlAlchemyConversationStore(agent.db_uri).get_conversation(conversation_id)
+    assert conversation is not None
+    agent.factory.cost_delta(conversation, None, usd)
+
+
+def _turn_end(agent: Any, session_id: str) -> None:
+    conversation = SqlAlchemyConversationStore(agent.db_uri).get_conversation(session_id)
+    assert conversation is not None
+    agent.watch._turn_ended(SessionTurnEnd(conversation, ALICE, "completed"))
+
+
+async def _settle(agent: Any) -> None:
+    """Let the watch's background work finish."""
+    for _ in range(200):
+        if not agent.watch._tasks:
+            return
+        await asyncio.sleep(0.02)
+    raise AssertionError("budget work didn't finish")
+
+
+def _items(agent: Any) -> list[Ticket]:
+    project = agent.factory.project(agent.id, refresh_gate=False)
+    return omni_budget._budget_items(agent.factory, project, every_stage=True)
+
+
+async def _file(agent: Any, title: str, **fields: Any) -> str:
+    created = await agent.client.post(
+        f"/v1/projects/{agent.id}/tickets",
+        json={"title": title, "labels": [{"key": TASK_LABEL_KEY}], **fields},
+        headers=HEADERS,
+    )
+    assert created.status_code == 200, created.text
+    return created.json()["id"]
+
+
+async def _tasks(agent: Any) -> dict[str, dict[str, Any]]:
+    listed = await agent.client.get(
+        f"/v1/factory/tasks?show=all&project={agent.id}", headers=HEADERS
+    )
+    assert listed.status_code == 200, listed.text
+    return {row["id"]: row for row in listed.json()["data"]}
+
+
+@pytest.mark.asyncio
+async def test_crossing_80_percent_files_one_question_for_the_owner_and_managers(
+    agent: Any,
+) -> None:
+    """Guards that the heads-up is filed once a month and limit, buffered spend counts, and
+    it waits on the owner and Managers with the two choices."""
+    worker = _session(agent.db_uri, agent.id, ALICE, role=True)[ORCHESTRATION_SOURCE_HEADER]
+    _spend(agent, worker, 0.5)
+    _turn_end(agent, worker)
+    assert _items(agent) == []
+
+    # Unflushed spend counts: the buffer isn't written yet.
+    _spend(agent, worker, 0.35)
+    _turn_end(agent, worker)
+    _turn_end(agent, worker)
+    (item,) = _items(agent)
+    assert {
+        "key": omni_budget.BUDGET_LABEL,
+        "value": f"{time.strftime('%Y-%m', time.gmtime())}:{LIMIT}",
+    } in item.labels
+    rows = await _tasks(agent)
+    row = rows[item.id]
+    assert row["needs_you"] is True
+    assert row["ask"]["options"] == [omni_budget.RAISE_OPTION, omni_budget.WAIT_OPTION]
+    assert set(row["ask"]["responders"]) == {ALICE, BOB}
+    assert "$0.85 of its $1 monthly limit" in row["ask"]["question"]
+    # Not at the limit yet: nothing paused, nothing stopped.
+    assert agent.stopped == []
+    assert row["paused"] is None
+
+    # A Manager's answer closes it.
+    answered = await agent.client.post(
+        f"/v1/projects/{agent.id}/tickets/{item.id}/comments",
+        json={"text": omni_budget.WAIT_OPTION},
+        headers=HEADERS,
+    )
+    assert answered.status_code == 200, answered.text
+    await _settle(agent)
+    closed = agent.factory.tickets.get_ticket(agent.id, item.id)
+    assert closed is not None and closed.stage_id != item.stage_id
+    # And it isn't raised again this month at this limit.
+    _turn_end(agent, worker)
+    assert len(_items(agent)) == 1
+
+
+@pytest.mark.asyncio
+async def test_at_the_limit_the_team_pauses_and_chat_keeps_answering(agent: Any) -> None:
+    """Guards the pause: a team session is stopped after its turn, no role session starts,
+    no Factory turn reaches the team, open tasks show paused, and the person's chat still
+    gets turns and can raise the limit, which the team's own sessions can't."""
+    factory = agent.factory
+    running = await _file(agent, "Ship the spring release")
+    worker_headers = _session(agent.db_uri, agent.id, ALICE, role=True)
+    worker = worker_headers[ORCHESTRATION_SOURCE_HEADER]
+    helper = _session(agent.db_uri, agent.id, ALICE, parent=worker)[ORCHESTRATION_SOURCE_HEADER]
+    chat_headers = _session(agent.db_uri, agent.id, ALICE)
+    chat = chat_headers[ORCHESTRATION_SOURCE_HEADER]
+
+    _spend(agent, worker, 1.2)
+    # The chat's turn ending stops nothing.
+    _turn_end(agent, chat)
+    await _settle(agent)
+    assert agent.stopped == []
+    _turn_end(agent, worker)
+    _turn_end(agent, helper)
+    await _settle(agent)
+    assert agent.stopped == [worker, helper]
+
+    project = factory.project(agent.id, refresh_gate=False)
+    assert omni_budget.start_refusal(factory, project) == omni_budget.AT_LIMIT_MESSAGE
+    assert omni_budget.holds_delivery(factory, agent.id, worker)
+    assert omni_budget.holds_delivery(factory, agent.id, helper)
+    assert not omni_budget.holds_delivery(factory, agent.id, chat)
+
+    delivered: list[str] = []
+
+    class Inner:
+        async def deliver(self, session_id: str, _request: TurnDeliveryRequest) -> bool:
+            delivered.append(session_id)
+            return True
+
+    gated = omni_budget.BudgetGatedDelivery(Inner(), lambda: factory)
+    for session_id in (worker, chat):
+        await gated.deliver(
+            session_id,
+            TurnDeliveryRequest(
+                workspace_id=0, project_id=agent.id, stable_id="0" * 32, text="hi", user_id=ALICE
+            ),
+        )
+    assert delivered == [chat]
+
+    new = await _file(agent, "Write the changelog", priority="urgent")
+    rows = await _tasks(agent)
+    assert rows[running]["paused"] == "budget"
+    assert rows[new]["paused"] == "budget"
+
+    # The team's own session runs as the owner but can't change the limit.
+    failed, text = await _call(
+        agent.client, worker_headers, BUDGET_TOOL_NAME, parse_json=False, action="set", limit_usd=5
+    )
+    assert failed and "only a person" in text
+    # Showing spend is fine; its view reads flushed spend, as the Settings page does.
+    factory._stores["cost_buffer"].flush()
+    failed, shown = await _call(agent.client, worker_headers, BUDGET_TOOL_NAME)
+    assert not failed and shown["over_limit"] is True
+
+    # Raising the limit in chat resumes the work: Urgent first, each worker told to carry on.
+    resumed: list[list[str]] = []
+    real_resume = agent.watch.resume
+
+    async def resume(project: Any, budget: Any, *, reason: str) -> list[str]:
+        order = await real_resume(project, budget, reason=reason)
+        resumed.append(order)
+        return order
+
+    agent.watch.resume = resume
+    failed, raised = await _call(
+        agent.client, chat_headers, BUDGET_TOOL_NAME, action="set", limit_usd=5
+    )
+    assert not failed, raised
+    await _settle(agent)
+    assert resumed == [[new, running]]
+    assert not omni_budget.holds_delivery(factory, agent.id, worker)
+    rows = await _tasks(agent)
+    assert rows[running]["paused"] is None and rows[new]["paused"] is None
+
+
+@pytest.mark.asyncio
+async def test_raising_the_limit_on_settings_resumes_and_closes_the_question(agent: Any) -> None:
+    """Guards that the Settings page's limit change resumes paused work and closes the
+    month's heads-up, and that a change that didn't free budget resumes nothing."""
+    worker = _session(agent.db_uri, agent.id, ALICE, role=True)[ORCHESTRATION_SOURCE_HEADER]
+    await _file(agent, "Ship the spring release")
+    _spend(agent, worker, 1.5)
+    _turn_end(agent, worker)
+    await _settle(agent)
+    (item,) = _items(agent)
+
+    calls: list[str] = []
+
+    async def resume(_project: Any, _budget: Any, *, reason: str) -> list[str]:
+        calls.append(reason)
+        return []
+
+    agent.watch.resume = resume
+    still_low = await agent.client.patch(
+        f"/v1/omni-agents/{agent.id}", json={"monthly_limit_micros": 1_200_000}, headers=HEADERS
+    )
+    assert still_low.status_code == 200
+    await _settle(agent)
+    assert calls == []
+
+    raised = await agent.client.patch(
+        f"/v1/omni-agents/{agent.id}", json={"monthly_limit_micros": 10_000_000}, headers=HEADERS
+    )
+    assert raised.status_code == 200
+    await _settle(agent)
+    assert calls == ["the limit was raised"]
+    closed = agent.factory.tickets.get_ticket(agent.id, item.id)
+    assert closed is not None and closed.stage_id != item.stage_id
+
+
+@pytest.mark.asyncio
+async def test_a_new_month_resumes_what_last_months_limit_paused(
+    agent: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Guards the periodic check: held while at the limit, and once the month turns, the
+    work last month's limit paused resumes once."""
+    project = agent.factory.project(agent.id, refresh_gate=False)
+    calls: list[str] = []
+
+    async def resume(_project: Any, _budget: Any, *, reason: str) -> list[str]:
+        calls.append(reason)
+        return []
+
+    agent.watch.resume = resume
+    worker = _session(agent.db_uri, agent.id, ALICE, role=True)[ORCHESTRATION_SOURCE_HEADER]
+    _spend(agent, worker, 1.5)
+    omni_budget.forget(agent.id)
+    assert await agent.watch.check_project(project) is True
+
+    # Next month: nothing spent yet, and last month reached the limit.
+    monkeypatch.setattr(
+        omni_budget, "read_budget", lambda *_a, **_k: omni_budget.Budget("2027-01", LIMIT, 0)
+    )
+    monkeypatch.setattr(omni_budget, "previous_month_at_limit", lambda *_a, **_k: True)
+    assert await agent.watch.check_project(project) is False
+    assert await agent.watch.check_project(project) is False
+    assert calls == ["a new month started"]
+
+
+@pytest.mark.asyncio
+async def test_a_raised_limit_brings_back_a_stopped_worker(agent: Any) -> None:
+    """Guards resume itself: each open ticket's worker is reconciled and told to carry on,
+    with a stable id so a repeated resume doesn't repeat the message, and the heads-up
+    isn't treated as work."""
+    running = await _file(agent, "Ship the spring release")
+    worker = _session(agent.db_uri, agent.id, ALICE, role=True)[ORCHESTRATION_SOURCE_HEADER]
+    _spend(agent, worker, 1.5)
+    _turn_end(agent, worker)
+    await _settle(agent)
+
+    class Workers:
+        async def reconcile(self, _project_id: str, ticket_id: str) -> str | None:
+            return worker if ticket_id == running else None
+
+    sent: list[tuple[str, str, str]] = []
+
+    class Delivery:
+        async def deliver(self, session_id: str, request: TurnDeliveryRequest) -> bool:
+            sent.append((session_id, request.stable_id, request.text))
+            return True
+
+    agent.app.state.ticket_workers = Workers()
+    agent.app.state.turn_delivery = Delivery()
+    project = agent.factory.project(agent.id, refresh_gate=False)
+    freed = omni_budget.Budget("2026-12", 10_000_000, 1_500_000)
+    order = await agent.watch.resume(project, freed, reason="the limit was raised")
+    again = await agent.watch.resume(project, freed, reason="the limit was raised")
+    assert order == again == [running]
+    assert len(sent) == 2 and sent[0][:2] == sent[1][:2]
+    assert sent[0][0] == worker and "carry on" in sent[0][2]

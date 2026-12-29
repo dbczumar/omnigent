@@ -42,6 +42,8 @@ export interface GlobalTask {
   needs_human: string | null;
   mine: boolean;
   stuck: boolean;
+  /** `"budget"` while the agent doing it is at its monthly spend limit. */
+  paused?: "budget" | null;
   /** On a creator's board, the name of the agent it made that is doing this task. */
   via?: string | null;
   /** Its milestones' count and the state they give it; null for a task without any. */
@@ -107,6 +109,9 @@ export function waitingMilestoneTask(task: GlobalTask): GlobalTask {
     needs_human: milestone.needs_human,
   };
 }
+
+/** What a task waiting for its agent's monthly limit to free up shows. */
+export const PAUSED_BUDGET_LABEL = "Paused · budget";
 
 export interface GlobalTaskProject {
   id: string;

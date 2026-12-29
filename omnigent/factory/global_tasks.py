@@ -2,7 +2,8 @@
 
 A task is a ticket. Its state is read from the board it's on: Done in an end stage
 (cancelled ones are labeled so), In progress in any active stage. An open ask the
-caller can answer puts it in "Needs you". A task's child tickets are its milestones
+caller can answer puts it in "Needs you", and an open task on an agent at its monthly
+limit is paused for the budget. A task's child tickets are its milestones
 (:mod:`omnigent.factory.milestones`): they show in it rather than as tasks, its
 progress counts them, and a question on one the caller answers is the task's.
 Nothing new is stored.
@@ -303,6 +304,14 @@ def list_tasks(
     )
     levels = {project.id: level for project, level in visible}
     built: dict[tuple[str, str], dict[str, Any]] = {}
+    from omnigent.omni_agents.budget import limit_of, paused_reason, read_budget
+
+    # Agents at their monthly limit hold their open tasks; one spend read per agent.
+    budgets = {
+        key: read_budget(factory, project)
+        for key, (project, _) in projects.items()
+        if limit_of(project) is not None
+    }
     done_since = now - max(done_days, 0) * DAY_SECONDS
     for ticket in tickets:
         project, level = projects[ticket.project_id]
@@ -324,6 +333,12 @@ def list_tasks(
             milestones.get((ticket.project_id, ticket.id), []),
             user_id,
             levels,
+        )
+        row["paused"] = paused_reason(
+            ticket,
+            done=row["state"] == "done",
+            waiting=row["needs_human"] is not None,
+            budget=budgets.get(ticket.project_id),
         )
         built[(ticket.project_id, ticket.id)] = row
     # A milestone that's the viewer's makes its task theirs too.

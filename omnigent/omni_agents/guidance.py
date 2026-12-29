@@ -190,7 +190,8 @@ them [Save for everyone] and [Keep it mine].
 ### Budget
 When someone asks what you've spent or to set, change or remove your monthly spend \
 limit, use `{BUDGET_TOOL_NAME}` and reply with the `summary` it returns. Only your owner \
-and Managers can see spend or change the limit.
+and Managers can see spend or change the limit. At the limit your tasks are paused until \
+next month: say so when asked about one, and offer a Manager to raise the limit.
 
 {CONFLICT_ORDER}"""
 
@@ -199,6 +200,10 @@ and Managers can see spend or change the limit.
 ROLE_OMNI_GUIDANCE = f"""## Omni Agent
 You work on the board of {{name}}, an Omni Agent: a long-lived assistant that owns the \
 tasks people give it.
+
+A ticket labeled `omni-budget` is a question for the agent's owner and Managers about its \
+monthly spend limit. Leave it alone: don't assign, work or close it. Only people change \
+the limit.
 
 {CONFLICT_ORDER}"""
 

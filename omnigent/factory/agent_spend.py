@@ -397,3 +397,12 @@ def spend_summary(view: dict[str, Any]) -> str:
     if view["over_limit"]:
         line += " (at or over the limit)"
     return line
+
+
+def unflushed_spend(factory: FactoryRuntime, project_id: str, *, now: float) -> int:
+    """This month's cost on *project_id* still in the cost buffer, which a limit counts
+    before the buffer is next written."""
+    from omnigent.factory.beta import cost
+
+    _, first_day, today = month_window(now)
+    return cost.pending(factory, project_id, first_day, today)
