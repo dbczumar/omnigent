@@ -9,6 +9,7 @@ task and tells the chat. Once the worker writes again, the flag comes off.
 from __future__ import annotations
 
 import json
+import re
 import time
 from pathlib import Path
 from typing import Any
@@ -189,8 +190,8 @@ async def test_a_task_whose_worker_went_quiet_is_flagged_and_cleared_once_it_wri
             # The watch checks once a minute.
             poll_until(lambda: stuck() is not None and notes(), timeout_s=180)
             reason = stuck()
-            assert reason is not None and reason.startswith("Work on it stopped 1"), reason
-            assert reason.endswith(" min ago"), reason
+            assert reason is not None, reason
+            assert re.fullmatch(r"Work on it stopped \d+ min ago", reason), reason
             [note] = notes()
             text = "".join(
                 block["text"] for block in note["content"] if block.get("type") == "input_text"

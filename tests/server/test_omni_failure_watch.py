@@ -24,7 +24,12 @@ from omnigent.factory.identity_store import (
 from omnigent.factory.project_settings import factory_settings
 from omnigent.factory.stages import project_stages
 from omnigent.factory.stall import HANDED_OFF_LABEL
-from omnigent.factory.ticket_store import EventActor, SqlAlchemyProjectTicketStore, TicketEvent
+from omnigent.factory.ticket_store import (
+    EventActor,
+    SqlAlchemyProjectTicketStore,
+    TicketEvent,
+    TicketRef,
+)
 from omnigent.factory.ticket_workers import TICKET_WORKER_LABEL_KEY
 from omnigent.omni_agents.failure_watch import (
     MARKER_KEY,
@@ -681,6 +686,40 @@ async def test_own_work_whose_worker_went_quiet_is_flagged_to_the_chat_and_clear
     flagged = tickets.get_ticket(project_id, asked.id)
     assert flagged is not None and STUCK_LABEL not in [label["key"] for label in flagged.labels]
     assert not any("Pick the region" in request.text for _, request in delivery.sent)
+
+    # Nor is one that filed the work as children: it waits on them.
+    routed = tickets.create_ticket(
+        project_id,
+        title="Route the migration",
+        description="",
+        actor=EventActor(user_id=ALICE),
+        stage_id=_first_stage(db_uri, project_id),
+        labels=[
+            {"key": TASK_LABEL_KEY, "value": ""},
+            {"key": "assignee", "value": identity_assignee(BACK_OFFICE_IDENTITY_UUID)},
+            {"key": HAND_OFF_CHAT_LABEL, "value": chat.id},
+        ],
+    )
+    child = tickets.create_ticket(
+        project_id,
+        title="Run the migration",
+        description="",
+        actor=EventActor(user_id=ALICE),
+        stage_id=_first_stage(db_uri, project_id),
+    )
+    assert tickets.place_child(
+        TicketRef(project_id, routed.id),
+        TicketRef(project_id, child.id),
+        position=None,
+        actor=EventActor(user_id=ALICE),
+    )
+    routing = _ticket_worker(db_uri, project_id, routed.id, BACK_OFFICE_IDENTITY_UUID)
+    _say(conversations, routing, "assistant")
+    clock[0] = time.time() + OWN_WORK_QUIET_SECONDS + 60
+    await watch.check_once()
+    placed = tickets.get_ticket(project_id, routed.id)
+    assert placed is not None and STUCK_LABEL not in [label["key"] for label in placed.labels]
+    assert not any("Route the migration" in request.text for _, request in delivery.sent)
 
 
 @pytest.mark.asyncio

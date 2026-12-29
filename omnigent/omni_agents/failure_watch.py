@@ -527,12 +527,15 @@ class FailureWatch:
                 started = False
             else:
                 started = await asyncio.to_thread(worker_started, self._conversations, worker.id)
-                if started and not _waits_on_someone(ticket):
+                if started and await self._may_go_quiet(project, ticket, worker):
                     # A worker that died mid-call writes nothing more, and the task sits.
                     last = await asyncio.to_thread(
                         worker_last_active, self._conversations, worker.id
                     )
-                    if last is not None and self._clock() - last >= OWN_WORK_QUIET_SECONDS:
+                    if last is None:
+                        # Unreadable: leave the task as it is until a pass can read it.
+                        return
+                    if self._clock() - last >= OWN_WORK_QUIET_SECONDS:
                         quiet = self._clock() - last
             if started is False:
                 # No worker, or one with no output yet: a failed start is only logged, so
@@ -585,6 +588,19 @@ class FailureWatch:
             ),
             seed="omni-own-work-stalled",
         )
+
+    async def _may_go_quiet(self, project: Project, ticket: Ticket, worker: Any) -> bool:
+        """Whether a quiet worker means its task stopped, not that it's busy or waiting.
+
+        A long tool call writes nothing until it returns, but its runner stays fresh; a
+        worker that filed the work as children waits on them.
+        """
+        if _waits_on_someone(ticket):
+            return False
+        if _agent_state(worker, int(self._clock())) in ("running", "waiting for approval"):
+            return False
+        family = await asyncio.to_thread(self._factory.tickets.get_family, project.id, ticket.id)
+        return family is None or not family.children
 
     async def _start_flag(
         self,
