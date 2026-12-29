@@ -2794,3 +2794,57 @@ it("shows a comment on an agent's task as one line in the agent's chat", async (
   );
   client.clear();
 });
+
+describe("AssistantBubble actions row mid-turn", () => {
+  const toolItem = {
+    kind: "tool" as const,
+    itemId: "fc_live",
+    execution: {
+      name: "tool_1",
+      arguments: {},
+      argsSummary: "",
+      callId: "c_live",
+      agentName: "omni",
+      executedBy: "server" as const,
+      output: "ok",
+    },
+    output: "ok",
+    state: "output-available" as const,
+    startedAt: null,
+    duration: undefined,
+  };
+
+  function renderLiveBubble(items: Extract<Bubble, { kind: "assistant" }>["items"]) {
+    useChatStore.setState({ sessionStatus: "running" });
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <BubbleView
+          bubble={{
+            kind: "assistant",
+            responseId: "resp_live",
+            stableId: "live",
+            lifecycle: "streaming",
+            error: null,
+            items,
+            createdAtS: 1_700_000_000,
+          }}
+          isLastAssistant
+        />
+      </QueryClientProvider>,
+    );
+  }
+
+  it("shows no actions or time under tool lines with no prose yet", () => {
+    renderLiveBubble([toolItem]);
+    expect(screen.queryByTestId("message-timestamp")).toBeNull();
+    expect(screen.queryByRole("button", { name: "More actions" })).toBeNull();
+  });
+
+  it("shows the row once the turn has prose", () => {
+    renderLiveBubble([
+      toolItem,
+      { kind: "text", itemId: "t_live", text: "Found it.", final: false },
+    ]);
+    expect(screen.getByTestId("message-timestamp")).toBeInTheDocument();
+  });
+});
