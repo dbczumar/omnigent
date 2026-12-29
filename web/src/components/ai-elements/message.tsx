@@ -684,6 +684,14 @@ function ChatCodeBlockWrapToggle({ wrap, onToggle }: { wrap: boolean; onToggle: 
   );
 }
 
+// A block this short is read at a glance, so the phone layout drops its line
+// numbers and inner frame (see `.chat-code-short` in index.css).
+const SHORT_CODE_MAX_LINES = 15;
+
+function isShortCode(code: string): boolean {
+  return code.replace(/\n+$/, "").split("\n").length <= SHORT_CODE_MAX_LINES;
+}
+
 export function ChatCodeBlockPre({
   children,
   [UNCLOSED_FENCE_PROP]: unclosedFence,
@@ -731,6 +739,7 @@ export function ChatCodeBlockPre({
       className={cn(
         "chat-code-block relative",
         wrap && "chat-code-wrap",
+        isShortCode(code) && "chat-code-short",
         showShellAction && "[&_[data-streamdown=code-block-header]]:pr-32",
       )}
     >
