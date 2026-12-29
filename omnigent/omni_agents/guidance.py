@@ -511,6 +511,15 @@ class OmniGuidanceProvider:
         """Only sessions in a project, while Factory may be on. Reads nothing."""
         return bool(conversation.project_id) and self._runtime.may_be_enabled()
 
+    def _owners_chat(self, conversation: Conversation, owner: str) -> bool:
+        """Whether *conversation* chats for its agent's owner, whose Omni lists every task."""
+        from omnigent.omni_agents.scope import front_lead_scope
+
+        with background_scope(current_workspace_id()):
+            scope = front_lead_scope(self._runtime, conversation)
+        # Without a scope one person uses the server and owns every agent.
+        return scope is None or scope.person == owner
+
     def current_instructions(self, conversation: Conversation) -> str | None:
         if not self.applies(conversation):
             return None
@@ -526,6 +535,8 @@ class OmniGuidanceProvider:
         if (conversation.labels or {}).get(PROJECT_IDENTITY_LABEL_KEY):
             return ROLE_OMNI_GUIDANCE.format(name=name, purpose=purpose)
         guidance = OMNI_GUIDANCE.format(name=name, purpose=purpose)
-        if (agent_block(project.config) or {}).get("builtin") == "omni":
+        if (agent_block(project.config) or {}).get("builtin") == "omni" and self._owners_chat(
+            conversation, project.user_id
+        ):
             guidance = f"{guidance}\n\n{CENTRAL_LIST_GUIDANCE}"
         return guidance
