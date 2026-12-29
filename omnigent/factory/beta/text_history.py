@@ -13,6 +13,7 @@ import asyncio
 import logging
 import time
 import uuid
+from collections.abc import Callable
 from typing import TYPE_CHECKING, Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, Query, Request
@@ -29,6 +30,8 @@ from omnigent.server.auth import LEVEL_MANAGE
 from omnigent.server.project_text_refresh import refresh_after_project_text_edit
 
 if TYPE_CHECKING:
+    from sqlalchemy.orm import Session
+
     from omnigent.entities import Project
     from omnigent.factory.runtime import FactoryRuntime
 
@@ -57,6 +60,25 @@ def mandate_of(project: "Project") -> str:
     """The project's mandate as stored, empty when it has none."""
     mandate = factory_settings(project.config).get("mandate")
     return mandate if isinstance(mandate, str) else ""
+
+
+def capture_replaced(
+    authorize: Callable[["Project", "Session"], None] | None = None,
+) -> tuple[Callable[["Project", "Session"], None], list[str]]:
+    """An ``authorize`` callback for ``settings.update`` that keeps the mandate the write
+    replaces, read under the project's row lock, so a write racing it can't make the
+    recorded change start from the wrong text. Wraps *authorize* when given.
+
+    :returns: The callback, and the list whose last item is the replaced mandate.
+    """
+    replaced: list[str] = []
+
+    def check(project: "Project", session: "Session") -> None:
+        if authorize is not None:
+            authorize(project, session)
+        replaced.append(mandate_of(project))
+
+    return check, replaced
 
 
 def _key(subject: str, at_ns: int) -> str:
@@ -187,19 +209,20 @@ def add_routes(router: APIRouter, gate: BetaGate) -> None:
             ):
                 raise OmnigentError("Revision not found", code=ErrorCode.NOT_FOUND)
             text = validate_mandate(doc.payload["text"])
-            current = runtime.project(project_id) or caller.project
+            authorize, replaced = capture_replaced()
             project = runtime.settings.update(
                 project_id,
                 actor_user_id=caller.user_id,
                 actor_level=caller.level,
                 changes={"mandate": text},
+                authorize=authorize,
             )
             if project is None:
                 raise OmnigentError("Project not found", code=ErrorCode.NOT_FOUND)
             key = record_change(
                 runtime,
                 project,
-                mandate_of(current),
+                replaced[-1],
                 mandate_of(project),
                 via="restore",
                 user_id=caller.user_id,

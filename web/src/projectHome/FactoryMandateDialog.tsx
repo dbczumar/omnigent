@@ -167,7 +167,9 @@ export function FactoryMandateDialog({
           revisions.length > 0 && (
             <MandateHistory
               revisions={revisions}
-              current={loaded.mandate}
+              // The history refetches while the dialog is open, so its newest
+              // version tracks a write the agent made after the dialog loaded.
+              current={revisions[0]?.text ?? loaded.mandate}
               canRestore={loaded.canEdit}
               restoring={restore.isPending}
               blocked={dirty}

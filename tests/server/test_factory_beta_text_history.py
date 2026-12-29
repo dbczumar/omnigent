@@ -9,6 +9,8 @@ import pytest
 from omnigent.factory.beta import text_history
 from omnigent.factory.share_provider import SqlProjectShareProvider
 from omnigent.server.auth import LEVEL_EDIT, LEVEL_MANAGE
+from omnigent.server.routes._sessions.common import _TURN_LEVEL_CAP_LABEL
+from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConversationStore
 from omnigent.stores.project_store.sqlalchemy_store import SqlAlchemyProjectStore
 from tests.server.test_factory_beta import ALICE, BOB
 from tests.server.test_factory_beta import make as beta_make
@@ -169,3 +171,56 @@ async def test_a_full_history_drops_its_oldest_revision(make: Any, db_uri: str) 
     assert revisions[0].payload["text"] == "Version 100"
     # The baseline and the first version made room for the newest two.
     assert revisions[-1].payload["text"] == "Version 1"
+
+
+async def test_an_editor_level_turn_on_an_agents_project_only_proposes(
+    make: Any, db_uri: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Writing at once takes a Manager's level; a turn capped at Editor, as forwarded
+    input is, still proposes, and the mandate stays as it was."""
+    app, client, project, session_id = await make("factory", opted_in=True)
+    _mark_agent(db_uri, project)
+    pushed = _refreshes(monkeypatch)
+    SqlAlchemyConversationStore(db_uri).set_labels(
+        session_id, {_TURN_LEVEL_CAP_LABEL: str(LEVEL_EDIT)}
+    )
+    output = await _tool_propose(client, session_id, "Rewrite everything.")
+    assert "data for review" in output
+    assert _mandate(db_uri, project) == ""
+    assert len(app.state.factory.beta.list_docs(project, "mandate_proposal").items) == 1
+    assert (await client.get(_history_path(project))).json()["items"] == []
+    assert pushed == []
+
+
+async def test_writing_the_same_mandate_pushes_nothing(
+    make: Any, db_uri: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app, client, project, session_id = await make("factory", opted_in=True)
+    _mark_agent(db_uri, project)
+    app.state.factory.settings.update(project, actor_user_id=None, changes={"mandate": "Same."})
+    pushed = _refreshes(monkeypatch)
+    assert "nothing changed" in await _tool_propose(client, session_id, "Same.")
+    assert pushed == []
+    assert (await client.get(_history_path(project))).json()["items"] == []
+
+
+async def test_a_write_racing_the_agents_records_the_text_it_really_replaced(
+    make: Any, db_uri: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The replaced text is read under the row lock, so undo returns to what was live."""
+    app, client, project, session_id = await make("factory", opted_in=True)
+    _mark_agent(db_uri, project)
+    _refreshes(monkeypatch)
+    runtime = app.state.factory
+    lookup = runtime.session_identity
+
+    def racing_lookup(*args: Any, **kwargs: Any) -> Any:
+        # Lands after the tool read the project and before its write.
+        runtime.settings.update(project, actor_user_id=None, changes={"mandate": "Racing."})
+        return lookup(*args, **kwargs)
+
+    monkeypatch.setattr(runtime, "session_identity", racing_lookup)
+    await _tool_propose(client, session_id, "The agent's.")
+    newest, replaced = (await client.get(_history_path(project))).json()["items"]
+    assert newest["text"] == "The agent's."
+    assert (replaced["text"], replaced["via"]) == ("Racing.", "baseline")
