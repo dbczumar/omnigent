@@ -32,6 +32,7 @@ export const AGENT_BOOKKEEPING_LABELS: ReadonlySet<string> = new Set([
   HANDED_TO_LABEL,
   "omni-via-thread",
   "omni-via-chat",
+  "omni-asked-by",
 ]);
 /** Prefix of a requester outside the project, such as an imported pull request's author. */
 const OUTSIDE_REQUESTER_PREFIX = "github:";

@@ -253,3 +253,41 @@ async def test_a_done_task_with_milestones_open_says_so_and_keeps_counting(
     row = await _task_row(client, board, task)
     assert row["progress"]["done"] == 2
     assert row["latest_update"] == written
+
+
+async def test_a_task_its_sub_tasks_closed_says_what_they_delivered(
+    server: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    """Guards that a task its sub-tasks closed reads what they delivered, in the list and its
+    detail, not a count of them; a sub-task that only moved adds nothing."""
+    from omnigent.planes.project_records import EventActor, TicketChange
+
+    client, _provider, app = await server("factory")
+    board = await _project(client, db_uri)
+    _agent_board(db_uri, board)
+    briefs = TaskBriefs(app.state.factory)
+    task = await _ticket(client, board, "Write a poem", stage_id="in_progress")
+    poem = await _ticket(client, board, "Draft it", stage_id="in_progress")
+    moved = await _ticket(client, board, "Check it", stage_id="done")
+    for child in (poem, moved):
+        await _place(client, board, task, child)
+    app.state.factory.tickets.edit_ticket(
+        board,
+        poem,
+        actor=EventActor(user_id=ALICE),
+        edit=lambda _p, _locked, _latest: TicketChange(
+            stage_id="done",
+            latest_update="Done: wrote the two-line poem.",
+            payload={"changes": {"stage_id": "done"}},
+        ),
+    )
+    await briefs.heard(board, task)
+
+    assert await _stage(client, board, task) == "done"
+    assert (await _task_row(client, board, task))["latest_update"] == "wrote the two-line poem"
+    read = await client.get(f"/v1/projects/{board}/tickets/{task}", headers=AS_ALICE)
+    assert read.json()["latest_update"] == "wrote the two-line poem"
+    # Heard again, it stays as it is.
+    await briefs.heard(board, task)
+    assert (await _task_row(client, board, task))["latest_update"] == "wrote the two-line poem"

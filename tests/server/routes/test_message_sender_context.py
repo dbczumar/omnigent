@@ -36,7 +36,11 @@ from omnigent.runtime.prompt import (
     sender_notice,
 )
 from omnigent.server.feature_flags import resolve_feature_flags
-from omnigent.server.message_sender import runner_message_content, session_sender_context
+from omnigent.server.message_sender import (
+    runner_message_content,
+    sender_today,
+    session_sender_context,
+)
 from omnigent.server.routes._sessions.orchestration import (
     _dispatch_session_event_to_runner_impl,
     _forward_event_to_runner,
@@ -1200,3 +1204,98 @@ async def test_only_a_persons_input_carries_their_role(
         )
     role = "Manager" if user_authored else None
     assert framework_notices(sent[-1]["content"]) == [sender_notice(ALICE, role)]
+
+
+@pytest.mark.parametrize("harness", ["claude-native", "openai-agents"])
+@pytest.mark.parametrize("saved", ["Asia/Tokyo", None], ids=["saved-zone", "no-zone"])
+async def test_an_agents_chat_gets_todays_date_in_the_persons_time_zone(
+    sender_session: Any, db_uri: str, harness: str, saved: str | None
+) -> None:
+    """Each message in an agent's chat carries today's date, so "next Monday" resolves."""
+    from datetime import UTC, datetime
+    from zoneinfo import ZoneInfo
+
+    from omnigent.omni_agents.person_time import PERSON_TIMEZONE_LABEL_KEY, today_notice
+    from tests.server.test_omni_agent_sessions import _agent_project
+
+    app, store, conv, runner, sent = sender_session
+    project_id = _agent_project(db_uri)
+    _set_opt_in(db_uri, project_id, enabled=True)
+    store.set_conversation_project(conv.id, project_id)
+    if saved is not None:
+        store.set_labels(conv.id, {PERSON_TIMEZONE_LABEL_KEY: saved})
+    store.update_conversation(conv.id, harness_override=harness)
+    conv = store.get_conversation(conv.id)
+    assert conv is not None
+    typed = [{"type": "input_text", "text": "Draft a checklist for next Monday."}]
+    body = SessionEventInput(type="message", data={"role": "user", "content": typed})
+    await _dispatch_session_event_to_runner_impl(
+        conv.id,
+        conv,
+        body,
+        store,
+        runner,
+        agent_name=None,
+        file_store=None,
+        artifact_store=None,
+        created_by=ALICE,
+        native_terminal_ready=True,
+        sender_context=True,
+        factory=app.state.factory,
+        factory_live=True,
+    )
+    [notice] = framework_notices(sent[-1]["content"])
+    sender, today = notice.rsplit("\n", 1)
+    assert sender == sender_notice(ALICE)
+    local = datetime.now(UTC).astimezone(ZoneInfo(saved or "UTC"))
+    assert today.startswith(f"Today is {local:%A, %B} {local.day}, {local.year}; the time is ")
+    assert today.endswith(today_notice(saved).split(" ", 12)[-1])
+    if saved:
+        assert f" in {saved}, the person's time zone." in today
+    else:
+        assert " in UTC; the person's time zone isn't known." in today
+    if harness == "openai-agents":
+        # The stored message stays as typed; Claude Code's is stored from its transcript.
+        [stored] = store.list_items(conv.id, type="message").data
+        assert stored.data.content == typed
+
+
+def test_today_reads_the_calendar_day_in_the_persons_time_zone() -> None:
+    from datetime import UTC, datetime
+
+    from omnigent.omni_agents.person_time import today_notice
+
+    # 20:00 UTC on Tuesday, Dec 29, 2026 is already Wednesday in Tokyo.
+    instant = datetime(2026, 12, 29, 20, 0, tzinfo=UTC)
+    assert today_notice("America/Los_Angeles", instant).startswith(
+        "Today is Tuesday, December 29, 2026; the time is 12:00 in America/Los_Angeles"
+    )
+    assert today_notice("Asia/Tokyo", instant).startswith(
+        "Today is Wednesday, December 30, 2026; the time is 05:00 in Asia/Tokyo"
+    )
+
+
+def test_only_a_valid_new_time_zone_is_kept_on_the_thread(db_uri: str) -> None:
+    from omnigent.omni_agents.person_time import PERSON_TIMEZONE_LABEL_KEY, remember_timezone
+
+    store = SqlAlchemyConversationStore(db_uri)
+    thread = _seed_session(db_uri, ALICE)
+    for header in (None, "", "Not/AZone", "America"):
+        remember_timezone(store, thread, header)
+    assert store.get_labels(thread, (PERSON_TIMEZONE_LABEL_KEY,)) == {}
+    remember_timezone(store, thread, "Europe/Paris")
+    remember_timezone(store, thread, "Bogus/Zone")
+    assert store.get_labels(thread, (PERSON_TIMEZONE_LABEL_KEY,)) == {
+        PERSON_TIMEZONE_LABEL_KEY: "Europe/Paris"
+    }
+
+
+def test_a_failed_project_read_leaves_todays_date_out() -> None:
+    class _FailingFactory:
+        def project(self, *_args: Any, **_kwargs: Any) -> Any:
+            raise RuntimeError("projects store unavailable")
+
+    class _Conversation:
+        project_id = "proj-1"
+
+    assert sender_today(_FailingFactory(), _Conversation()) is None

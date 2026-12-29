@@ -12,6 +12,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import re
+from collections.abc import Iterator
 from typing import TYPE_CHECKING, Any
 
 from omnigent.entities.conversation import NON_CONTENT_ITEM_TYPES
@@ -19,6 +20,8 @@ from omnigent.errors import StaleCursorError
 from omnigent.factory.stall import HANDED_OFF_LABEL
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
+
     from omnigent.planes.project_records import Ticket
     from omnigent.stores.conversation_store import ConversationStore
 
@@ -28,6 +31,8 @@ _logger = logging.getLogger(__name__)
 HAND_OFF_THREAD_LABEL = "omni-via-thread"
 #: The chat that handed it off, which hears when it doesn't start.
 HAND_OFF_CHAT_LABEL = "omni-via-chat"
+#: On a task one agent's thread recorded for another agent's chat: that asking chat.
+ASKED_BY_LABEL = "omni-asked-by"
 #: A hand-off whose agent hasn't taken a turn on it this long after it was sent is stalled.
 HAND_OFF_STALL_SECONDS = 5 * 60
 #: A task for the agent's own workers with no worker this long after it's recorded gets
@@ -109,8 +114,112 @@ def _message_text(item: Any) -> str:
     return "".join(block.get("text") or "" for block in content if isinstance(block, dict))
 
 
+#: Ever finer ways to split a reply, so one that answers several hand-offs at once pairs
+#: each request's number with the agent's own: by line, by sentence, then by clause.
+_REPLY_SPLITS = (
+    re.compile(r"\n+"),
+    re.compile(r"\n+|;|(?<=[.!?])\s+"),
+    re.compile(r"\n+|[;,\u00b7|]|(?<=[.!?])\s+"),
+)
+
+
+def _numbers(text: str) -> list[int]:
+    return [int(n) for n in _TASK_NUMBER.findall(text)]
+
+
+def _their_number(body: str, number: int, requested: set[int] | frozenset[int]) -> int | None:
+    """The agent's own task number for request *number*, when its reply pairs them clearly.
+
+    The request's number is quoted back beside the agent's. A reply answering several
+    hand-offs names several pairs, so only a part naming *number*, none of the chat's other
+    *requested* numbers, and exactly one other number counts; ``None`` when no part does,
+    rather than show another task's number.
+    """
+    siblings = set(requested) - {number}
+    for parts in ([body], *(split.split(body) for split in _REPLY_SPLITS)):
+        others = {
+            n
+            for part in parts
+            if number in (named := set(_numbers(part))) and not named & siblings
+            for n in named
+            if n != number
+        }
+        if len(others) == 1:
+            return others.pop()
+    return None
+
+
+#: How far back a reply's batch of requests can start when the agent hasn't replied before.
+_REQUESTS_WINDOW_SECONDS = 60 * 60
+
+_REQUEST_NUMBER = re.compile(r"recorded this as T-(\d+) and handed it to you")
+
+
+def _batch_numbers(
+    store: ConversationStore,
+    thread_id: str,
+    chat_id: str,
+    request_item_id: str,
+    after: int,
+    until: int,
+) -> set[int] | None:
+    """The chat's task numbers in the hand-off requests a reply at *until* can be answering.
+
+    Those the chat sent into *thread_id* after *after*, the agent's previous reply, and by
+    *until*: an earlier one was answered already, and a later one's number may equal one of
+    the agent's own. Read outward from this hand-off's own request item, so a thread busy
+    since doesn't push the batch out of reach.
+
+    :returns: The numbers, or ``None`` when the thread can't be read that far.
+    """
+    header = f"{_PEER_MESSAGE_PREFIX}{chat_id}]"
+    found: set[int] = set()
+    for order in ("desc", "asc"):
+        cursor = request_item_id
+        for _ in range(_CHAT_MESSAGE_PAGES):
+            try:
+                page = store.list_items(
+                    thread_id, limit=_CHAT_MESSAGES_PAGE, after=cursor, order=order, type="message"
+                )
+            except Exception:
+                _logger.warning("Couldn't read hand-off thread %s", thread_id, exc_info=True)
+                return None
+            past = False
+            for item in page.data:
+                if not after < item.created_at <= until:
+                    past = True
+                    break
+                text = _message_text(item)
+                if getattr(item.data, "role", None) == "user" and text.startswith(header):
+                    found.update(int(n) for n in _REQUEST_NUMBER.findall(text))
+            if past or not page.data or not page.has_more:
+                break
+            cursor = page.data[-1].id
+        else:
+            return None
+    return found
+
+
+def _chat_messages(store: ConversationStore, chat_id: str) -> Iterator[Any]:
+    """The chat's messages, newest first; raises when the chat can't be read."""
+    older_than: str | None = None
+    for _ in range(_CHAT_MESSAGE_PAGES):
+        page = store.list_items(
+            chat_id, limit=_CHAT_MESSAGES_PAGE, after=older_than, order="desc", type="message"
+        )
+        yield from page.data
+        if not page.data or not page.has_more:
+            return
+        older_than = page.data[-1].id
+
+
 def hand_off_acknowledgement(
-    store: ConversationStore, chat_id: str, thread_id: str, since: int, number: int | None
+    store: ConversationStore,
+    chat_id: str,
+    thread_id: str,
+    ticket_id: str,
+    since: int,
+    number: int | None,
 ) -> str | None:
     """What the receiving agent's acknowledgement in the handing chat says, if one came.
 
@@ -124,37 +233,43 @@ def hand_off_acknowledgement(
     if number is None:
         return None
     header = f"{_PEER_MESSAGE_PREFIX}{thread_id}]"
-    older_than: str | None = None
-    for _ in range(_CHAT_MESSAGE_PAGES):
-        try:
-            page = store.list_items(
-                chat_id,
-                limit=_CHAT_MESSAGES_PAGE,
-                after=older_than,
-                order="desc",
-                type="message",
-            )
-        except Exception:
-            _logger.warning("Couldn't read hand-off chat %s", chat_id, exc_info=True)
-            return None
-        for item in page.data:
-            if item.created_at < since:
-                return None
-            if getattr(item.data, "role", None) != "user":
-                continue
-            text = _message_text(item)
-            if not text.startswith(header):
-                continue
-            numbers = [int(n) for n in _TASK_NUMBER.findall(text[len(header) :])]
-            if number not in numbers:
-                continue
-            # The request's own number is quoted back; theirs is the other one.
-            theirs = [n for n in numbers if n != number]
-            return f"T-{theirs[-1]}" if theirs else ""
-        if not page.data or not page.has_more:
-            return None
-        older_than = page.data[-1].id
-    return None
+    # The thread's messages into the chat, newest first, back to the earliest a batch with
+    # this hand-off can start. Its acknowledgement is the first after the hand-off naming its
+    # number: a later one may name it only because it equals one of the agent's own.
+    replies: list[Any] = []
+    try:
+        for item in _chat_messages(store, chat_id):
+            if item.created_at < since - _REQUESTS_WINDOW_SECONDS:
+                break
+            if getattr(item.data, "role", None) == "user" and _message_text(item).startswith(
+                header
+            ):
+                replies.append(item)
+    except Exception:
+        _logger.warning("Couldn't read hand-off chat %s", chat_id, exc_info=True)
+        return None
+    answers = [
+        i
+        for i, item in enumerate(replies)
+        if item.created_at >= since and number in _numbers(_message_text(item)[len(header) :])
+    ]
+    if not answers:
+        return None
+    reply = replies[answers[-1]]
+    earlier = replies[answers[-1] + 1 :]
+    previous = earlier[0].created_at if earlier else since - _REQUESTS_WINDOW_SECONDS
+    requested = _batch_numbers(
+        store,
+        thread_id,
+        chat_id,
+        hand_off_item_id(ticket_id, thread_id),
+        previous,
+        reply.created_at,
+    )
+    if requested is None:
+        return ""
+    theirs = _their_number(_message_text(reply)[len(header) :], number, requested)
+    return f"T-{theirs}" if theirs is not None else ""
 
 
 def worker_started(store: ConversationStore, session_id: str) -> bool | None:
@@ -191,7 +306,9 @@ def hand_off_progress(store: ConversationStore, ticket: Ticket) -> tuple[bool | 
     started = hand_off_started(store, ticket.id, thread_id)
     chat_id = _label(ticket, HAND_OFF_CHAT_LABEL)
     acknowledged = (
-        hand_off_acknowledgement(store, chat_id, thread_id, ticket.created_at, ticket.number)
+        hand_off_acknowledgement(
+            store, chat_id, thread_id, ticket.id, ticket.created_at, ticket.number
+        )
         if chat_id is not None
         else None
     )
@@ -236,21 +353,26 @@ def open_hand_off(factory: Any, chat: Any, agent_project_id: str) -> Ticket | No
     handed it off and the agent's thread it went to. It is what lets the agent's sessions
     report back to that one chat, and only while the task is open there.
     """
+    return next(open_hand_offs(factory, chat, agent_project_id), None)
+
+
+def open_hand_offs(factory: Any, chat: Any, agent_project_id: str) -> Iterator[Ticket]:
+    """Each open task *chat* handed to the agent whose board is *agent_project_id*."""
     from omnigent.factory.stages import project_stages
     from omnigent.planes.project_records import factory_settings
 
     if not chat.project_id or chat.project_id == agent_project_id:
-        return None
+        return
     project = factory.project(chat.project_id, refresh_gate=False)
     if project is None:
-        return None
+        return
     open_stages = [
         stage.id
         for stage in project_stages(factory_settings(project.config)).stages
         if not stage.is_complete
     ]
     if not open_stages:
-        return None
+        return
     threads: dict[str, bool] = {}
     after: str | None = None
     for _ in range(_HAND_OFF_PAGES):
@@ -265,8 +387,7 @@ def open_hand_off(factory: Any, chat: Any, agent_project_id: str) -> Ticket | No
             # Labels are writable from the board; the request the server put in the agent's
             # thread is what proves this chat handed the task to that agent.
             if threads[thread_id] and _hand_off_delivered(factory, ticket.id, thread_id):
-                return ticket
+                yield ticket
         after = page.next_cursor
         if after is None:
-            return None
-    return None
+            return
