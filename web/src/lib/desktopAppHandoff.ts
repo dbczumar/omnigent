@@ -16,6 +16,9 @@ const OFFERED_KEY = "omnigent:open-in-desktop-app-offered";
 /** Set once this tab handed its conversation over, so a reload stays in the browser. */
 const HANDED_OVER_KEY = "omnigent:open-in-desktop-app-done";
 
+/** The toaster that shows the offer, placed below the chat header (AppShellOverlays). */
+export const DESKTOP_APP_OFFER_TOASTER_ID = "desktop-app-offer";
+
 /** Long enough for an app on this machine to answer, short enough to go unnoticed. */
 const AUTOMATIC_TIMEOUT_MS = 1500;
 /** The browser may be asking the user for permission while this request waits. */
@@ -239,7 +242,8 @@ function announceOpened(conversationId: string): void {
 /**
  * Ask whether conversations should open in the desktop app. Accepting turns
  * the preference on and opens this one; the browser's own permission prompt,
- * where it has one, follows the click.
+ * where it has one, follows the click. "Not now" turns the preference off, so
+ * this browser isn't asked again until the user turns it on in Settings.
  */
 function offerDesktopApp(conversationId: string, browserWillAsk: boolean): void {
   toast("Open conversations in the Omnigent desktop app?", {
@@ -248,6 +252,8 @@ function offerDesktopApp(conversationId: string, browserWillAsk: boolean): void 
       : "Links you open in this browser will move to the app when it's running.",
     duration: 20_000,
     testId: "desktop-app-handoff-offer",
+    toasterId: DESKTOP_APP_OFFER_TOASTER_ID,
+    cancel: { label: "Not now", onClick: () => writeOpenInDesktopApp(false) },
     action: {
       label: "Open in app",
       onClick: () => {
