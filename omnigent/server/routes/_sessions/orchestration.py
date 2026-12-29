@@ -15247,6 +15247,7 @@ def configure_subagent_block_notifier(
         loop=loop,
     )
 
+    from omnigent.server.activity_measures import observe_prompt
     from omnigent.server.child_questions import child_question_observer
 
     observe_question = child_question_observer()
@@ -15255,6 +15256,7 @@ def configure_subagent_block_notifier(
         observe_question(conversation_id, event)
         notifier.observe(conversation_id, event)
         session_triggers.observe_elicitation(conversation_id, event)
+        observe_prompt(conversation_id, event)
 
     previous_observer = _pending_elicitations.set_elicitation_observer(_observe)
 

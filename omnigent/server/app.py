@@ -3600,6 +3600,9 @@ def create_app(
             runner_router,
             agent_store=agent_store,
         )
+        from omnigent.server.activity_measures import install_activity_measures
+
+        _uninstall_activity_measures = install_activity_measures(app_inst.state.factory)
 
         from omnigent.runner.resource_registry import (
             SessionResourceRegistry,
@@ -4135,6 +4138,7 @@ def create_app(
                 await host_session_recoverer.shutdown()
             await background_title_coordinator.shutdown()
             _uninstall_subagent_block_notifier()
+            _uninstall_activity_measures()
             set_resource_registry(None)
             set_runner_ws_factory(None)
             set_runner_direct_attach_resolver(None)
