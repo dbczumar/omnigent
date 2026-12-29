@@ -683,11 +683,16 @@ def create_omni_agents_router(
         )
         if isinstance(allowed, str):
             return {"status": "refused", "message": allowed}
-        if user_id is None:  # tag_access only grants an agent to a signed-in caller.
-            return {"status": "refused", "message": slack_tags.NOT_SHARED}
         await asyncio.to_thread(activate, request, user_id, allowed)
         return await slack_tags.record_tag(
-            factory, threads, allowed, user_id, body.text, body.thread_url, request
+            factory,
+            threads,
+            allowed,
+            # pyrefly: ignore[bad-argument-type]  # no-auth servers tag the builtin Omni as None
+            user_id,
+            body.text,
+            body.thread_url,
+            request,
         )
 
     @router.get("/omni-agents/{agent_id}/slack/tasks/{ticket_id}")
@@ -698,8 +703,9 @@ def create_omni_agents_router(
 
         def read() -> dict[str, Any]:
             allowed = slack_tags.tag_access(factory, service, user_id, agent_id, owner_name)
-            if isinstance(allowed, str) or user_id is None:
+            if isinstance(allowed, str):
                 raise _not_found()
+            # pyrefly: ignore[bad-argument-type]  # no-auth servers tag the builtin Omni as None
             return slack_tags.tag_status(factory, allowed, user_id, ticket_id)
 
         return await asyncio.to_thread(read)
