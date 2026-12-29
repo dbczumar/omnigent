@@ -104,6 +104,7 @@ from omnigent.factory.work_rules import (
     validate_work_rules,
     work_rules_fingerprint,
 )
+from omnigent.omni_agents import is_agent_config
 from omnigent.server.auth import LEVEL_EDIT, LEVEL_MANAGE
 from omnigent.stores.project_store import (
     APPROVAL_MEMBERSHIP,
@@ -457,7 +458,7 @@ def _require_allowed(
     """Refuse unless the actor owns the project or holds each key's level in it.
 
     The owner is the locked row's ``user_id``, never a level: a Manager holds MANAGE
-    too, but can't change an owner-only key.
+    too, but can't change an owner-only key, except on an Omni Agent's project.
     """
     if row.user_id == actor_user_id:
         return
@@ -468,7 +469,9 @@ def _require_allowed(
             "Only a signed-in person can change these settings", code=ErrorCode.FORBIDDEN
         )
     owner_only = sorted(key for key in keys if key not in NON_OWNER_SETTINGS)
-    if owner_only:
+    # An Omni Agent's Managers equal its owner here: no setting is its identity.
+    agent_manager_is_owner = is_agent_config(decode_config(row.config))
+    if owner_only and not agent_manager_is_owner:
         raise OmnigentError(
             f"Only the project owner can change {', '.join(owner_only)}",
             code=ErrorCode.FORBIDDEN,
@@ -477,7 +480,7 @@ def _require_allowed(
     if (
         actor_level is None
         or actor_level not in GRANTABLE_LEVELS
-        or not all(actor_level >= NON_OWNER_SETTINGS[key] for key in keys)
+        or not all(actor_level >= NON_OWNER_SETTINGS.get(key, LEVEL_MANAGE) for key in keys)
     ):
         raise OmnigentError(
             f"You don't have access to change {', '.join(sorted(keys))}",
