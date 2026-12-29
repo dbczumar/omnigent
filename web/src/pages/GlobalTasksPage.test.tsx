@@ -932,6 +932,32 @@ describe("GlobalTasksPage", () => {
     );
   });
 
+  it("announces a search's result to screen readers in a live region already on the page", async () => {
+    renderPage();
+    await screen.findByTestId("global-task-t-working");
+    // The region must exist before the change, or screen readers miss it.
+    const status = screen.getByTestId("global-tasks-status");
+    expect(status).toHaveAttribute("role", "status");
+    expect(status).toHaveAttribute("aria-live", "polite");
+    expect(status).toHaveTextContent("");
+    const search = screen.getByTestId("global-tasks-search");
+
+    await userEvent.type(search, "LAUNCH");
+    expect(screen.getByTestId("global-tasks-status")).toBe(status);
+    expect(status).toHaveTextContent("1 task matches.");
+    expect(within(status).getByText("1 task matches.")).toHaveClass("sr-only");
+
+    await userEvent.type(search, " zzz");
+    expect(within(status).getByTestId("global-tasks-empty")).toHaveTextContent(
+      "No tasks match your search.",
+    );
+    expect(search).toHaveFocus();
+
+    await userEvent.clear(search);
+    expect(await screen.findByTestId("global-task-t-asked")).toBeInTheDocument();
+    expect(status).toHaveTextContent("");
+  });
+
   it("still flags a stalled task that is also waiting on you", async () => {
     renderPage({
       list: {
