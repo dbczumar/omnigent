@@ -213,6 +213,16 @@ describe("automation chip undo", () => {
     expect(screen.getByRole("status")).not.toHaveTextContent("Removed");
   });
 
+  it("makes Edit and Undo full-size phone tap targets, apart", () => {
+    render(withProviders(<BlockRenderer items={chipItem} sessionStatus="idle" />));
+    const edit = screen.getByRole("link", { name: "Edit" });
+    const undo = screen.getByRole("button", { name: UNDO });
+    expect(edit).toHaveClass("mobile-touch-target");
+    expect(undo).toHaveClass("mobile-touch-target");
+    expect(edit.parentElement).toBe(undo.parentElement);
+    expect(edit.parentElement).toHaveClass("gap-2");
+  });
+
   it("keeps Undo and Edit when the delete fails", async () => {
     vi.mocked(deleteScheduledTask).mockRejectedValue(new ScheduledTaskApiError("no", 500, null));
     render(withProviders(<BlockRenderer items={chipItem} sessionStatus="idle" />));

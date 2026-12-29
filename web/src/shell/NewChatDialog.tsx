@@ -7,10 +7,18 @@ import {
   canChatWithOmniAgent,
   createOmniAgent,
   listOmniAgents,
+  claimOmniAgentTaskChat,
+  getOmniAgentTaskChat,
   NEW_AGENT_PARAM,
   OMNI_AGENT_THREAD_LABEL,
   OMNI_AGENTS_QUERY_KEY,
+  TASK_CHAT_PARAM,
 } from "@/lib/omniAgentsApi";
+import { getTicket } from "@/lib/factoryApi";
+import { type FocusedTaskRef, withTaskFocusHint } from "@/lib/taskFocusHint";
+import { openTask as focusTask, showTaskDetail } from "@/store/taskFocus";
+import { openTasksTab } from "@/store/sessionTasksActions";
+import { ComposerTray } from "@/components/composer/ComposerTrayFrame";
 import { PROMPT_APPEND_PARAM, SPACE_START_PARAM } from "@/spaces/host/spacePages";
 import { landingDrafts } from "./landingDrafts";
 import { NewSessionFactory, NewSessionGreeting } from "./newSessionHome/NewSessionHome";
@@ -136,6 +144,7 @@ import {
   FolderIcon,
   FolderOpenIcon,
   ListChecksIcon,
+  ListTodoIcon,
   PlusIcon,
   ShuffleIcon,
   WandSparklesIcon,
@@ -2826,6 +2835,46 @@ function NewChatLandingContent({
   const resolvedProject: ProjectSummary | undefined = sharedAgent
     ? { id: sharedAgent.project_id, name: sharedAgent.name, omni_agent_id: sharedAgent.id }
     : ownedProject;
+  // A task's first open lands here to start the viewer's chat about it (`?task-chat=`).
+  const taskChatTicketId = projectParam !== "" ? searchParams.get(TASK_CHAT_PARAM) || null : null;
+  // Only for the agent the link names: a same-named project of the viewer's isn't it.
+  const linkedAgentId = searchParams.get("agent") || null;
+  const taskChatAgentId =
+    taskChatTicketId &&
+    resolvedProject?.omni_agent_id &&
+    (linkedAgentId === null || linkedAgentId === resolvedProject.omni_agent_id)
+      ? resolvedProject.omni_agent_id
+      : null;
+  // Back to this landing (history, another tab, a reload) after the chat was started opens
+  // that chat, so a message isn't sent into a chat the claim would then archive.
+  const { data: existingTaskChat } = useQuery({
+    queryKey: ["task-chat-landing-existing", taskChatAgentId, taskChatTicketId],
+    queryFn: () => getOmniAgentTaskChat(taskChatAgentId!, taskChatTicketId!),
+    enabled: taskChatAgentId !== null,
+    staleTime: 0,
+    refetchOnMount: "always",
+    retry: false,
+  });
+  const existingTaskChatId = existingTaskChat?.conversation_id ?? null;
+  useEffect(() => {
+    if (existingTaskChatId)
+      navigate(`/c/${encodeURIComponent(existingTaskChatId)}`, { replace: true });
+  }, [existingTaskChatId, navigate]);
+  const { data: taskChatTicket } = useQuery({
+    queryKey: ["task-chat-landing", resolvedProject?.id, taskChatTicketId],
+    queryFn: () => getTicket(resolvedProject!.id, taskChatTicketId!),
+    enabled: taskChatAgentId !== null,
+    staleTime: 30_000,
+  });
+  const taskChatTask: FocusedTaskRef | null =
+    taskChatAgentId !== null && taskChatTicket && resolvedProject
+      ? {
+          projectId: resolvedProject.id,
+          ticketId: taskChatTicket.id,
+          number: taskChatTicket.number ?? null,
+          title: taskChatTicket.title,
+        }
+      : null;
   const configProjectId = projectParam !== "" ? (resolvedProject?.id ?? null) : null;
   const { data: storedProjectConfig, isLoading: projectConfigLoading } =
     useProjectConfig(configProjectId);
@@ -6818,9 +6867,12 @@ function NewChatLandingContent({
   );
   /** The prompt as the agent receives it, each tag replaced by its marker. */
   const outgoingPrompt = () =>
-    withSessionMentionHint(
-      expandMentionTokens(sanitizeInitialPrompt(message), taggedMentions),
-      taggedMentions.some((m) => m.marker.startsWith("[Session: ")),
+    withTaskFocusHint(
+      withSessionMentionHint(
+        expandMentionTokens(sanitizeInitialPrompt(message), taggedMentions),
+        taggedMentions.some((m) => m.marker.startsWith("[Session: ")),
+      ),
+      taskChatTask,
     );
   const highlight = useComposerHighlight({
     value: message,
@@ -7798,9 +7850,13 @@ function NewChatLandingContent({
         workspaceTrimmed === storedProjectConfig.workspace;
       const createLabels: Record<string, string> = { ...baseLabels, ...composerContextLabels };
       // A new chat in an agent's project becomes the viewer's thread with it; the
-      // server keeps the oldest if one already existed. Sibling/nested sessions aren't threads.
+      // server keeps the oldest if one already existed. Sibling/nested sessions aren't threads,
+      // and neither is a chat about one task, which is claimed for it once created.
+      const claimsTaskChat =
+        !siblingSource && taskChatAgentId !== null && createProjectId === resolvedProject?.id;
       if (
         !siblingSource &&
+        !claimsTaskChat &&
         resolvedProject?.omni_agent_id &&
         createProjectId === resolvedProject.id
       )
@@ -8265,6 +8321,32 @@ function NewChatLandingContent({
       // Scope the recall entry to the new session id so ArrowUp surfaces it in
       // the freshly-opened chat. Sanitized text so recall reproduces what was sent.
       appendPromptHistoryEntry(initialPrompt, data.id);
+      if (claimsTaskChat && taskChatTicketId) {
+        const chatId = data.id;
+        const task = taskChatTask;
+        if (task) {
+          focusTask(chatId, task);
+          showTaskDetail(chatId);
+          openTasksTab(chatId);
+        }
+        // Another tab may have started the task's chat first; that one is kept and opened.
+        void claimOmniAgentTaskChat(taskChatAgentId!, taskChatTicketId, chatId)
+          .then(({ conversation_id: winner }) => {
+            // The server labels the chat as it claims it, after the chat's first reads.
+            void queryClient.invalidateQueries({ queryKey: ["session", chatId] });
+            void queryClient.invalidateQueries({ queryKey: ["conversations"] });
+            if (!winner || winner === chatId) return;
+            if (task) {
+              focusTask(winner, task);
+              showTaskDetail(winner);
+              openTasksTab(winner);
+            }
+            navigate(sessionLocation(winner));
+          })
+          .catch(() => {
+            // Unclaimed, it stays an ordinary chat with the agent.
+          });
+      }
       // The session was created — drop any draft a detour back to this
       // screen stashed, so the next visit starts clean.
       if (submittedLinkedPrompt !== null) {
@@ -9252,6 +9334,23 @@ function NewChatLandingContent({
           }
           data-testid="new-chat-landing-composer-surface"
         >
+          {taskChatTask ? (
+            <ComposerTray
+              data-testid="composer-task-tray"
+              icon={<ListTodoIcon className="size-3.5 shrink-0" aria-hidden="true" />}
+            >
+              <span className="flex min-w-0 items-baseline gap-1">
+                <span className="shrink-0 whitespace-nowrap">
+                  {taskChatTask.number
+                    ? `Chatting about T-${taskChatTask.number} ·`
+                    : "Chatting about task"}
+                </span>
+                <span className="min-w-0 truncate font-semibold" title={taskChatTask.title}>
+                  {taskChatTask.title}
+                </span>
+              </span>
+            </ComposerTray>
+          ) : null}
           {!isMobileViewport && workspaceControls}
           <form
             onSubmit={(e) => {
