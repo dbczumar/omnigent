@@ -8,6 +8,7 @@ import {
   useInfiniteQuery,
   useIsMutating,
   useMutation,
+  useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
 import { InfoIcon, Trash2Icon } from "lucide-react";
@@ -41,9 +42,11 @@ import {
   writeErrorMessage,
 } from "@/lib/factoryApi";
 import { getCurrentUserId, subscribeIdentity } from "@/lib/identity";
+import { retryTransientErrors } from "@/lib/queryRetry";
+import type { OmniAgent } from "@/lib/omniAgentsApi";
 import type { UserSuggestion } from "@/lib/host";
 import { ApiError } from "@/lib/sessionsApi";
-import { FACTORY_SHARED_PROJECT_KEY } from "./useFactoryProject";
+import { FACTORY_SHARED_PROJECT_KEY, readFactorySettings } from "./useFactoryProject";
 import { FactoryAccessRow } from "./FactoryAccessRow";
 
 export const FACTORY_SHARE_LEVEL_LABELS: Record<FactoryShareLevel, string> = {
@@ -74,12 +77,21 @@ export function FactoryShareDialog({
   projectName,
   owner,
   onClose,
+  warning,
+  defaultLevel = "viewer",
+  unavailable,
 }: {
   projectId: string;
   projectName: string;
   /** Whether the caller owns the project, from their own project listing. */
   owner: boolean;
   onClose: () => void;
+  /** One line under the description, e.g. what sharing an agent lets people do. */
+  warning?: string;
+  /** The level a new share starts at. */
+  defaultLevel?: FactoryShareLevel;
+  /** Why the project can't be shared yet; shown instead of the form. */
+  unavailable?: string;
 }) {
   const queryClient = useQueryClient();
   const userFieldId = useId();
@@ -109,6 +121,7 @@ export function FactoryShareDialog({
     },
     initialPageParam: null as string | null,
     getNextPageParam: (page) => page.next_cursor,
+    enabled: unavailable === undefined,
     retry: false,
   });
   const listed = shares.data?.pages.flatMap((page) => page.data) ?? [];
@@ -130,7 +143,7 @@ export function FactoryShareDialog({
     ]);
     return previousSuggestions.current;
   }, [shares.data, newUserId, userSearch.suggestions]);
-  const [newLevel, setNewLevel] = useState<FactoryShareLevel>("viewer");
+  const [newLevel, setNewLevel] = useState<FactoryShareLevel>(defaultLevel);
   const grantableLevels = shares.data?.pages[0]?.grantable_levels ?? FACTORY_SHARE_LEVELS;
   const selectedNewLevel = grantableLevels.includes(newLevel) ? newLevel : grantableLevels[0];
   const sharingUnavailable = grantableLevels.length === 0;
@@ -234,9 +247,19 @@ export function FactoryShareDialog({
         Viewers can read the board. Editors can also file, edit, comment on and move tickets.
         Managers can also manage the team and who has access. Some settings stay with the owner.
       </DialogDescription>
+      {warning && (
+        <p className="text-sm font-medium text-foreground" data-testid="factory-share-warning">
+          {warning}
+        </p>
+      )}
     </DialogHeader>
   );
-  if (shares.data === undefined && sharingUnsupported(shares.error)) {
+  const notice =
+    unavailable ??
+    (shares.data === undefined && sharingUnsupported(shares.error)
+      ? "This server can’t share Factory projects yet. Update Omnigent to manage who has access here."
+      : undefined);
+  if (notice !== undefined) {
     return (
       <Dialog open onOpenChange={(next) => !next && !busy && onClose()}>
         <DialogContent
@@ -246,8 +269,7 @@ export function FactoryShareDialog({
         >
           {header}
           <p role="status" className="text-sm text-muted-foreground">
-            This server can’t share Factory projects yet. Update Omnigent to manage who has access
-            here.
+            {notice}
           </p>
         </DialogContent>
       </Dialog>
@@ -315,7 +337,7 @@ export function FactoryShareDialog({
           <p className="text-sm text-muted-foreground">
             Only read-only sharing is available for this project.
           </p>
-        ) : managerWarning && selectedNewLevel === "manager" ? (
+        ) : managerWarning && !warning && selectedNewLevel === "manager" ? (
           <p className="text-sm text-muted-foreground" role="note">
             {managerWarning}
           </p>
@@ -513,5 +535,42 @@ function LevelOptions({
         </SelectItem>
       ))}
     </SelectContent>
+  );
+}
+
+/** The line an agent's share form shows while its work runs with the sharer's own access. */
+export const ACTS_AS_YOU_WARNING = "They'll be able to act as you.";
+
+/**
+ * Share… for a created agent: the project share form on the agent's project. People it's
+ * shared with start at Editor, who chat with it; nothing about the agent moves.
+ */
+export function AgentShareForm({ agent, onClose }: { agent: OmniAgent; onClose: () => void }) {
+  const owner = agent.access === undefined || agent.access === "owner";
+  // Its work runs with its owner's access unless the owner set another identity.
+  const runsAsSharer = owner && (agent.identity ?? agent.owner) === agent.owner;
+  // Shares live on the agent's board, which its first chat turns on.
+  const board = useQuery({
+    queryKey: factoryKeys.settings(agent.project_id),
+    queryFn: () => readFactorySettings(agent.project_id),
+    retry: retryTransientErrors,
+  });
+  const notStarted =
+    (board.isSuccess && board.data.enabled !== true) ||
+    (board.error instanceof ApiError && board.error.status === 404);
+  return (
+    <FactoryShareDialog
+      projectId={agent.project_id}
+      projectName={agent.name}
+      owner={owner}
+      onClose={onClose}
+      warning={runsAsSharer ? ACTS_AS_YOU_WARNING : undefined}
+      defaultLevel="editor"
+      unavailable={
+        notStarted
+          ? `Open a chat with ${agent.name} first. You can share it once it has started.`
+          : undefined
+      }
+    />
   );
 }
