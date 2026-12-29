@@ -19,7 +19,7 @@ import asyncio
 import logging
 from collections.abc import AsyncIterator, Callable, Iterator, Mapping
 from contextlib import ExitStack, asynccontextmanager, contextmanager, nullcontext
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from typing import Annotated, Any, NamedTuple
 from weakref import WeakValueDictionary
 
@@ -175,6 +175,14 @@ def _identity_lifecycle_lock(project_id: str, identity_id: str) -> _IdentityLife
     return lock
 
 
+@dataclass(frozen=True)
+class TicketWorker:
+    """A start for one ticket's own session from the role, never the role's own session."""
+
+    ticket_id: str
+    title: str
+
+
 async def wait_for_local_role_starts(project_id: str, identity_id: str) -> None:
     """Let local starts adopt their session before a background sandbox handoff."""
     lifecycle = _identity_lifecycle_locks.get(_identity_lifecycle_key(project_id, identity_id))
@@ -302,6 +310,8 @@ async def _adopt_role_session(
     identity_id: str,
     expected: str | None,
     started: RoleSessionReply,
+    *,
+    bind: bool = True,
 ) -> RoleSessionReply:
     async def discard_candidate() -> None:
         if not started.joined:
@@ -319,7 +329,9 @@ async def _adopt_role_session(
 
     try:
         bound = (
-            started.bound
+            True
+            if not bind
+            else started.bound
             if isinstance(started, LocalRoleSessionReply)
             else await bind_role_session(
                 factory, project_id, identity_id, expected, started.session_id
@@ -478,6 +490,7 @@ async def start_identity_session(
     *,
     created_identity_id: str | None = None,
     trigger: str | None = None,
+    ticket: TicketWorker | None = None,
 ) -> dict[str, Any]:
     trigger = trigger or ("automatic" if caller.source_session_id is not None else "manual")
     with _identity_session_attempt(factory, caller, identity_id, trigger=trigger) as result:
@@ -489,6 +502,7 @@ async def start_identity_session(
                 identity_id,
                 created_identity_id=created_identity_id,
                 attempt=result,
+                ticket=ticket,
             )
         )
     return result
@@ -502,6 +516,7 @@ async def _authorized_start_identity_session(
     *,
     created_identity_id: str | None = None,
     attempt: dict[str, Any],
+    ticket: TicketWorker | None = None,
 ) -> dict[str, Any]:
     def is_live_router(*, refresh_project: bool = False) -> bool:
         project = (
@@ -580,6 +595,7 @@ async def _authorized_start_identity_session(
                 router_check=(lambda: is_live_router(refresh_project=True))
                 if router_start
                 else None,
+                ticket=ticket,
             )
 
 
@@ -949,8 +965,12 @@ async def _start_identity_session(
     starter_authority: RoleSessionAuthority | None = None,
     router_start: bool = False,
     router_check: Callable[[], bool] | None = None,
+    ticket: TicketWorker | None = None,
 ) -> dict[str, Any]:
     """Resume the identity's live session, or start one.
+
+    With *ticket*, the session is that ticket's own: resumed while it's open, started
+    from the role otherwise, and never bound as the role's session.
 
     ``created`` says whether a session started; when two starts race, both report
     the one that won.
@@ -975,6 +995,13 @@ async def _start_identity_session(
         factory.require_coordination, caller.source_session_id, "Starting identity sessions"
     )
     project = caller.project
+
+    def current_session_id(identity: ProjectIdentity) -> str | None:
+        if ticket is None:
+            return identity.active_session_id
+        from omnigent.factory.ticket_workers import ticket_worker_id
+
+        return ticket_worker_id(factory, project, ticket.ticket_id, identity.id)
 
     async def require_starter_access() -> None:
         if router_check is not None and not await asyncio.to_thread(router_check):
@@ -1195,9 +1222,10 @@ async def _start_identity_session(
         )
 
     def resolve_settings(prepared: IdentityStart | None = None) -> _RoleSettings | None:
+        current = current_session_id(snapshot)
         existing = (
-            factory._sessions.get_conversation(snapshot.active_session_id)
-            if factory._sessions is not None and snapshot.active_session_id is not None
+            factory._sessions.get_conversation(current)
+            if factory._sessions is not None and current is not None
             else None
         )
         if existing is not None and resumable(existing, snapshot.id):
@@ -1263,15 +1291,14 @@ async def _start_identity_session(
             source_session_id=caller.source_session_id,
             from_agent=caller.source_session_id is not None,
         )
+        own_session_id = current_session_id(identity)
         existing = (
-            factory._sessions.get_conversation(identity.active_session_id)
-            if factory._sessions is not None and identity.active_session_id is not None
+            factory._sessions.get_conversation(own_session_id)
+            if factory._sessions is not None and own_session_id is not None
             else None
         )
         if existing is not None and resumable(existing, identity.id):
-            return identity.active_session_id, RoleSessionReply(
-                session_id=existing.id, joined=True
-            )
+            return own_session_id, RoleSessionReply(session_id=existing.id, joined=True)
         if factory._project_store is not None:
             current = factory._project_store.get(project.id, user_id=project.user_id)
             if current is None or current.config != project.config:
@@ -1298,7 +1325,7 @@ async def _start_identity_session(
         from omnigent.factory.role_launch import require_role_launch_flags
 
         require_role_launch_flags(project.config.get("terminal_launch_args"))
-        expected = identity.active_session_id
+        expected = own_session_id
         return expected, RoleSessionRequest(
             workspace_id=current_workspace_id(),
             project_id=project.id,
@@ -1309,6 +1336,7 @@ async def _start_identity_session(
                 {
                     **fields,
                     "agent_revision": (agent.bundle_location, agent.version) if agent else None,
+                    **({"ticket_worker": ticket.ticket_id} if ticket is not None else {}),
                 },
                 generated_worktree="git" in fields
                 and with_project_defaults(identity.session_overrides, project.config).get(
@@ -1317,8 +1345,9 @@ async def _start_identity_session(
                 is True,
             ),
             user_id=caller.principal_id,
-            title=identity.name,
+            title=identity.name if ticket is None else f"{identity.name} · {ticket.title}",
             fields=fields,
+            ticket_id=ticket.ticket_id if ticket is not None else None,
             identity_source=caller.source_session_id,
             stopped_session_id=expected
             if fields.get("host_type") == "managed"
@@ -1337,7 +1366,11 @@ async def _start_identity_session(
             starter_authority=starter_authority,
         )
 
-    attempt["session_id"] = snapshot.active_session_id
+    attempt["session_id"] = (
+        snapshot.active_session_id
+        if ticket is None
+        else await asyncio.to_thread(current_session_id, snapshot)
+    )
     # Captured now: a late finisher reports after the attempt has returned.
     trigger = attempt.get("_trigger", "automatic")
     expected, create_request = await asyncio.to_thread(
@@ -1362,7 +1395,7 @@ async def _start_identity_session(
                 )
     else:
         await require_starter_access()
-        if local and create_request.fields.get("host_type") == "managed":
+        if local and ticket is None and create_request.fields.get("host_type") == "managed":
             create_request = LocalManagedRoleSessionRequest(
                 **dict(create_request), expected_session_id=expected
             )
@@ -1409,7 +1442,13 @@ async def _start_identity_session(
                 ready = ready.model_copy(update={"joined": True})
             candidate = ready.session_id
             ready = await _adopt_role_session(
-                factory, role_sessions, project.id, snapshot.id, expected, ready
+                factory,
+                role_sessions,
+                project.id,
+                snapshot.id,
+                expected,
+                ready,
+                bind=ticket is None,
             )
             if factory.claim_role_start_report(factory.role_start_report(key), succeeded=True):
                 factory.record_identity_session_started(
@@ -1454,7 +1493,13 @@ async def _start_identity_session(
             ) as adoption:
                 adoption["_report"] = joining
                 adopted = await _adopt_role_session(
-                    factory, role_sessions, project.id, snapshot.id, expected, reply
+                    factory,
+                    role_sessions,
+                    project.id,
+                    snapshot.id,
+                    expected,
+                    reply,
+                    bind=ticket is None,
                 )
                 adoption["session_id"] = adopted.session_id
                 adoption["_resumed"] = (
@@ -1479,7 +1524,11 @@ async def _start_identity_session(
         "session_id": started.session_id,
         "created": not started.joined,
     }
-    if snapshot.active_session_id and snapshot.active_session_id != started.session_id:
+    if (
+        ticket is None
+        and snapshot.active_session_id
+        and snapshot.active_session_id != started.session_id
+    ):
         result["previous_session_id"] = snapshot.active_session_id
         result["session_notice"] = (
             "Started a new session because the previous session is no longer resumable."

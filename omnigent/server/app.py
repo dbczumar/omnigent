@@ -86,6 +86,7 @@ from omnigent.factory.session_ids import UUID_SESSION_IDS
 from omnigent.factory.share_provider import SqlProjectShareProvider
 from omnigent.factory.sharing_policy import SharingPolicyProvider
 from omnigent.factory.ticket_activity_forward import TicketActivityForwarder
+from omnigent.factory.ticket_workers import TicketWorkers
 from omnigent.factory.tools import FactoryTools
 from omnigent.harness_plugins import (
     NativeHarnessProvider,
@@ -3825,6 +3826,12 @@ def create_app(
         factory_notifications = build_factory_notifications()
         if factory_notifications is not None:
             factory_notifications.start(turn_end_enabled=factory_background_open)
+        ticket_workers = (
+            TicketWorkers(app, app.state.factory) if app.state.factory is not None else None
+        )
+        if ticket_workers is not None:
+            ticket_workers.start()
+        app.state.ticket_workers = ticket_workers
         from omnigent.factory.stuck_tool_calls import StuckToolCallCheck
         from omnigent.server.routes._sessions.common import running_session_ids
 
@@ -3866,6 +3873,8 @@ def create_app(
                 if conversation_store is not None:
                     conversation_store.stuck_tool_call_cleanup_enabled = None
                 await stuck_tool_calls.stop()
+            if ticket_workers is not None:
+                await ticket_workers.stop()
             if factory_notifications is not None:
                 await factory_notifications.stop()
             if unregister_factory_instructions is not None:
