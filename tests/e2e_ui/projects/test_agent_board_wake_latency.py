@@ -1,9 +1,10 @@
 """A ticket an agent files on an Omni Agent's board starts the coordinator's turn in seconds.
 
-Runs through the real server and runner: a session on the board files the ticket with the
-Factory ``ticket_create`` tool, and the test times how long the coordinator (the Lead's
-session) takes to get the notice and answer it. Before events woke sessions, an agent's
-new ticket waited out the router's ten-minute background digest.
+Runs through the real server and runner: a person's chat on the board records a task with
+``omni_task_record``, which files it through Factory's ``ticket_create``. The test times how
+long the coordinator (the Lead's session) takes to get the notice and answer it. Before
+events woke sessions, an agent's new ticket waited out the router's ten-minute background
+digest.
 
 Needs a server with Factory on: run with ``OMNIGENT_FEATURES=factory``.
 """
@@ -79,7 +80,7 @@ def _bind_coordinator(db_uri: str, project_id: str, session_id: str) -> None:
 
 
 def _file_ticket(base_url: str, session_id: str, title: str) -> dict[str, Any]:
-    """File a ticket from *session_id* through the Factory MCP endpoint its runner uses."""
+    """Record a task from *session_id* through the Factory MCP endpoint its runner uses."""
     response = httpx.post(
         f"{base_url}/v1/factory/mcp",
         headers={
@@ -91,7 +92,7 @@ def _file_ticket(base_url: str, session_id: str, title: str) -> dict[str, Any]:
             "jsonrpc": "2.0",
             "id": 1,
             "method": "tools/call",
-            "params": {"name": "ticket_create", "arguments": {"title": title}},
+            "params": {"name": "omni_task_record", "arguments": {"title": title}},
         },
         timeout=30,
     )
