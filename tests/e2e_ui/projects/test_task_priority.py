@@ -36,11 +36,15 @@ window.Notification = class {
 """
 
 
-@pytest.fixture(scope="module")
+@pytest.fixture
 def board_server(
     built_spa: None, tmp_path_factory: pytest.TempPathFactory
 ) -> Iterator[tuple[str, str]]:
-    """A server with project boards on; yields its URL and database URI."""
+    """A server with project boards on; yields its URL and database URI.
+
+    One per attempt: the inbox lists every project's tasks, and a rerun must not see
+    the tasks and noticed questions of the attempt before it.
+    """
     root: Path = tmp_path_factory.mktemp("task_priority_server")
     with isolated_local_server(
         root,
@@ -86,11 +90,12 @@ def test_an_urgent_task_sorts_first_is_marked_and_its_question_notifies_once(
     page: Page, board_server: tuple[str, str]
 ) -> None:
     base_url, db_uri = board_server
+    project_name = f"ops-{uuid.uuid4().hex[:6]}"
     project_id = str(
         _post(
             base_url,
             "/v1/projects",
-            {"name": f"ops-{uuid.uuid4().hex[:6]}", "config": {"host_type": "managed"}},
+            {"name": project_name, "config": {"host_type": "managed"}},
         )["id"]
     )
     httpx.put(
@@ -111,6 +116,12 @@ def test_an_urgent_task_sorts_first_is_marked_and_its_question_notifies_once(
     page.get_by_test_id("global-tasks-new").click()
     dialog = page.get_by_test_id("new-task-dialog")
     dialog.get_by_label("Task title").fill("Checkout is down")
+    # Assign to leads with the agents; file this one on the Low task's project.
+    dialog.get_by_test_id("new-task-assign").click()
+    page.get_by_test_id("new-task-assign-options").get_by_role(
+        "group", name="Projects"
+    ).get_by_text(project_name, exact=True).click()
+    expect(dialog.get_by_test_id("new-task-assign")).to_contain_text(project_name)
     dialog.get_by_label("Priority").click()
     page.get_by_role("option", name="Urgent", exact=True).click()
     dialog.get_by_role("button", name="Create task").click()

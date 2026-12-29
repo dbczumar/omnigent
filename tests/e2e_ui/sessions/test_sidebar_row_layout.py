@@ -279,7 +279,7 @@ def test_collapsing_sessions_keeps_the_sidebar_row_width(
     launch_browser: Callable[..., Browser],
     live_server: str,
 ) -> None:
-    """Toggling Sessions in and out of overflow leaves the other rows' width alone.
+    """Toggling Sessions in and out of overflow leaves the sidebar rows' width alone.
 
     The list's scrollbar gutter stays reserved when the content fits, so the
     scrollbar appearing or disappearing cannot reflow the rows.
@@ -297,17 +297,19 @@ def test_collapsing_sessions_keeps_the_sidebar_row_width(
         seeded_rows = page.get_by_role("link", name=re.compile(rf"^{re.escape(prefix)}-\d+"))
         expect(seeded_rows.first).to_be_visible(timeout=30_000)
         assert _list_overflows(page)
-        expanded_width = _section_width(page, "Projects")
+        # Sessions is the one section shown whatever else the server holds; Projects
+        # appears only once a project exists.
+        expanded_width = _section_width(page, "Sessions")
 
         sessions.click()
         expect(sessions).to_have_attribute("aria-expanded", "false")
         assert not _list_overflows(page)
-        assert _section_width(page, "Projects") == expanded_width
+        assert _section_width(page, "Sessions") == expanded_width
 
         sessions.click()
         expect(sessions).to_have_attribute("aria-expanded", "true")
         assert _list_overflows(page)
-        assert _section_width(page, "Projects") == expanded_width
+        assert _section_width(page, "Sessions") == expanded_width
     finally:
         browser.close()
         for session_id in session_ids:
