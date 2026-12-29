@@ -42,6 +42,7 @@ from omnigent.factory.stall import WAITING_LABEL
 from omnigent.factory.tools import FactoryTools
 from omnigent.inner._subprocess_lifecycle import to_thread_joined
 from omnigent.omni_agents import OMNI_AGENT_CONFIG_KEY, agent_block
+from omnigent.omni_agents import board_sources as omni_board_sources
 from omnigent.omni_agents import budget as omni_budget
 from omnigent.omni_agents import sources as omni_sources
 from omnigent.omni_agents.back_office import BACK_OFFICE_SETUP_FAILED, ensure_back_office
@@ -847,23 +848,45 @@ class OmniTaskTools:
     ) -> dict[str, Any]:
         if request is None:
             return _error(f"{SOURCES_TOOL_NAME} needs the server's connections")
+        omni_board_sources.mark_checked(conversation.id)
+        receipt = await self.sources_receipt(conversation, actor, request)
+        if isinstance(receipt, str):
+            return _error(receipt)
+        return {"result": {"output": json.dumps(receipt)}, "isError": False}
+
+    async def sources_receipt(
+        self, conversation: Conversation, actor: dict[str, str] | None, request: Request
+    ) -> dict[str, Any] | str:
+        """The owner's sources check, or why this session can't run it."""
+        project = await self.sources_project(conversation, actor, request)
+        if isinstance(project, str):
+            return project
+        return await self.read_sources(project, request)
+
+    async def read_sources(self, project: Project, request: Request) -> dict[str, Any]:
+        """What the owner of *project* has connected and waiting, as the tool returns it."""
+        sources = await omni_sources.owner_sources(
+            request.app.state, project.user_id, read_items=True
+        )
+        return {"summary": omni_sources.sources_summary(sources), "sources": sources}
+
+    async def sources_project(
+        self, conversation: Conversation, actor: dict[str, str] | None, request: Request
+    ) -> Project | str:
+        """The agent whose owner this turn speaks for, or why it can't check sources."""
         owner = getattr(request.state, "factory_credential_owner", None)
         try:
             caller = await to_thread_joined(self._board_tools._caller, conversation, actor, owner)
         except OmnigentError as exc:
-            return _error(exc.message)
+            return exc.message
         project = caller.project
         if agent_block(project.config) is None:
-            return _error(f"{SOURCES_TOOL_NAME} only works in an Omni Agent's sessions")
+            return f"{SOURCES_TOOL_NAME} only works in an Omni Agent's sessions"
         # The sources read as the owner's own accounts, so only the owner's chats and runs
         # see them.
         if not caller.is_owner:
-            return _error("Only the agent's owner can check their sources")
-        sources = await omni_sources.owner_sources(
-            request.app.state, project.user_id, read_items=True
-        )
-        receipt = {"summary": omni_sources.sources_summary(sources), "sources": sources}
-        return {"result": {"output": json.dumps(receipt)}, "isError": False}
+            return "Only the agent's owner can check their sources"
+        return project
 
     def _budget_blocking(
         self, project: Project, spec: BudgetRequest
