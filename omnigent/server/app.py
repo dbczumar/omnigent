@@ -4017,6 +4017,8 @@ def create_app(
             and conversation_store is not None
             else None
         )
+        # A hand-off's chat tells it about the request it just sent.
+        app.state.failure_watch = failure_watch
         if failure_watch is not None:
             failure_watch.start()
         # Startup is done; uvicorn starts serving once this lifespan yields.
