@@ -44,6 +44,7 @@ from omnigent.factory.identity_store import (
 from omnigent.factory.priority import PRIORITY_NONE, priority_pace, priority_title
 from omnigent.factory.project_settings import factory_settings
 from omnigent.factory.stages import project_stages, review_stage
+from omnigent.factory.stall import HANDED_OFF_LABEL
 from omnigent.stores.conversation_store import PROJECT_IDENTITY_LABEL_KEY
 
 if TYPE_CHECKING:
@@ -381,6 +382,13 @@ class TicketWorkers:
             return None
         role_id = _assigned_role(ticket)
         if role_id is not None and identity_key(role_id) == LEAD_IDENTITY_UUID:
+            role_id = None
+        # Another agent does a handed-off task, so routing it here would file it twice.
+        if (
+            role_id is not None
+            and identity_key(role_id) == BACK_OFFICE_IDENTITY_UUID
+            and any(label.get("key") == HANDED_OFF_LABEL for label in ticket.labels)
+        ):
             role_id = None
         ended = _ended(project, ticket)
         # A reviewer role that's also the assignee reviews from a session of its own.
