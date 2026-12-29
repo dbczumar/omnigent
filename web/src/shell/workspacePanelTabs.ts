@@ -10,6 +10,7 @@ import {
   FolderTreeIcon,
   GitPullRequestIcon,
   ListChecksIcon,
+  ListTodoIcon,
   type LucideIcon,
   SearchIcon,
 } from "lucide-react";
@@ -35,6 +36,8 @@ export interface WorkspacePanelTabContext {
    * session's plan, so it keeps the name Tasks.
    */
   agentChat?: boolean;
+  /** Whether an agent chat has a plan, shown in a Plan tab beside its Tasks. */
+  showPlanTab?: boolean;
   /** Questions on an agent chat's board waiting on the viewer, counted on its Tasks tab. */
   tasksWaiting?: number;
   showContentSearch: boolean;
@@ -113,6 +116,11 @@ export const WORKSPACE_PANEL_TABS: Record<WorkspacePanelTab, WorkspacePanelTabDe
             className: cn(TAB_BADGE_BASE, "bg-pink-600 font-semibold text-white"),
           }
         : null,
+  },
+  plan: {
+    label: PLAN_TAB_LABEL,
+    icon: ListTodoIcon,
+    shown: ({ agentChat = false, showPlanTab = false }) => agentChat && showPlanTab,
   },
   subagents: {
     label: "Agents",

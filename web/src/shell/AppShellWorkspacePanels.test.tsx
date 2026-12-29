@@ -76,6 +76,14 @@ describe("AppShellWorkspacePanels — phone Tasks sheet", () => {
     expect(setTasksPanelOpen).toHaveBeenCalledWith(false);
   });
 
+  it("shows an agent chat's own plan in the sheet when its Plan is opened", () => {
+    renderPanels({ agentBoardId: "proj_agent", tasksSheetShowsPlan: true });
+    const sheet = screen.getByTestId("tasks-panel-drawer");
+    expect(within(sheet).getByText("Plan")).toBeInTheDocument();
+    expect(within(sheet).getByTestId("session-tasks-panel")).toBeInTheDocument();
+    expect(within(sheet).queryByTestId("agent-tasks-panel")).toBeNull();
+  });
+
   it("keeps the session's Plan sheet outside agent chats", () => {
     renderPanels({ agentBoardId: null });
     const sheet = screen.getByTestId("tasks-panel-drawer");

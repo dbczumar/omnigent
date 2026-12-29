@@ -26,6 +26,14 @@ export interface FilterOption {
   count: number;
 }
 
+/** Whether a task is on a project's board; an agent's own board isn't a project. */
+export function hasProject(task: GlobalTask): boolean {
+  return !task.agent_id && !!task.project_id;
+}
+
+/** The Group by Project heading for agent tasks, which have no project. */
+export const NO_PROJECT_GROUP_TITLE = "No project (agent tasks)";
+
 function filterValue(task: GlobalTask, key: FilterKey): string {
   switch (key) {
     case "project":
@@ -148,14 +156,24 @@ export function groupTasks(tasks: GlobalTask[], groupBy: GroupBy): TaskGroups {
   const byKey = new Map<string, { key: string; title: string; tasks: GlobalTask[] }>();
   for (const task of inProgress) {
     const key = groupBy === "project" ? filterValue(task, "project") : filterValue(task, "agent");
-    const title = groupBy === "project" ? filterLabel(task, "project") : filterLabel(task, "agent");
+    const title =
+      groupBy !== "project"
+        ? filterLabel(task, "agent")
+        : key === NO_PROJECT
+          ? NO_PROJECT_GROUP_TITLE
+          : filterLabel(task, "project");
     const group = byKey.get(key) ?? { key, title, tasks: [] };
     group.tasks.push(task);
     byKey.set(key, group);
   }
   return {
     needsYou,
-    active: [...byKey.values()].sort((a, b) => a.title.localeCompare(b.title)),
+    // Agent tasks, with no project, come after the projects.
+    active: [...byKey.values()].sort(
+      (a, b) =>
+        Number(a.key === NO_PROJECT) - Number(b.key === NO_PROJECT) ||
+        a.title.localeCompare(b.title),
+    ),
     done,
   };
 }

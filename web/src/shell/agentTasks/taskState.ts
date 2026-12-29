@@ -6,10 +6,24 @@ export type TaskState =
   "Not started" | "In progress" | "Done" | "Canceled" | "Waiting on you" | "Stuck";
 
 /**
- * A task's state. A task with milestones also reads from them: a question on one that's
- * the viewer's to answer is waiting on them, and a stalled one makes it stuck.
+ * A task's state, the one mapping from its board stage that the Tasks page, an agent's
+ * Tasks panel and the task's detail all use. A task with milestones also reads from them:
+ * a question on one that's the viewer's to answer is waiting on them, and a stalled one
+ * makes it stuck. *started* is the Tasks list's word on whether anyone has picked it up;
+ * `false` reads as Not started, never as work under way.
  */
 export function taskState(
+  ticket: Pick<Ticket, "ask" | "completed_at">,
+  stage: FactoryStage | undefined,
+  viewerId: string | null,
+  milestones?: TaskMilestonesData,
+  started?: boolean,
+): TaskState {
+  const state = stageState(ticket, stage, viewerId, milestones);
+  return state === "In progress" && started === false ? "Not started" : state;
+}
+
+function stageState(
   ticket: Pick<Ticket, "ask" | "completed_at">,
   stage: FactoryStage | undefined,
   viewerId: string | null,
@@ -35,7 +49,5 @@ export function listedTaskState(
   task: Pick<GlobalTask, "needs_you" | "stage" | "started">,
 ): TaskState {
   if (task.needs_you) return "Waiting on you";
-  const state = taskState({ ask: null, completed_at: null }, task.stage, null);
-  // Nobody has picked it up yet, so it mustn't read as work under way.
-  return state === "In progress" && task.started === false ? "Not started" : state;
+  return taskState({ ask: null, completed_at: null }, task.stage, null, undefined, task.started);
 }

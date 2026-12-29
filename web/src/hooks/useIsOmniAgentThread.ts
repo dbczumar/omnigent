@@ -1,6 +1,10 @@
 import { QueryClient, QueryClientContext, skipToken, useQuery } from "@tanstack/react-query";
 import { useContext } from "react";
-import { OMNI_AGENT_THREAD_LABEL } from "@/lib/omniAgentsApi";
+import {
+  OMNI_AGENT_THREAD_LABEL,
+  OMNI_AGENTS_QUERY_KEY,
+  type OmniAgent,
+} from "@/lib/omniAgentsApi";
 import type { Session } from "@/lib/types";
 
 // Read by isolated renders with no QueryClientProvider; it never fetches.
@@ -20,4 +24,15 @@ export function useOmniAgentThreadId(conversationId: string | null): string | nu
 /** Whether the chat is an Omni Agent thread, from the cached session snapshot (no fetch). */
 export function useIsOmniAgentThread(conversationId: string | null): boolean {
   return useOmniAgentThreadId(conversationId) !== null;
+}
+
+/** The name of the agent whose thread the chat is, from the cached agent list; else null. */
+export function useOmniAgentName(conversationId: string | null): string | null {
+  const queryClient = useContext(QueryClientContext) ?? NO_QUERY_CLIENT;
+  const agentId = useOmniAgentThreadId(conversationId);
+  const { data } = useQuery<OmniAgent[]>(
+    { queryKey: OMNI_AGENTS_QUERY_KEY, queryFn: skipToken, enabled: agentId !== null },
+    queryClient,
+  );
+  return (agentId && data?.find((agent) => agent.id === agentId)?.name) || null;
 }

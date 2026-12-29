@@ -484,6 +484,7 @@ import { useTerminalFirst } from "./TerminalFirstContext";
 import { useForkDialog } from "./ForkDialogContext";
 import { bindConversationForTest, useChatStore } from "@/store/chatStore";
 import {
+  openPlanTab,
   openTasksTab,
   showTasksTabBesideChat,
   useSessionTasksActions,
@@ -4532,6 +4533,43 @@ describe("Right workspace card visibility", () => {
 
     await waitFor(() => expect(workspaceRail()).toBeInTheDocument());
     expect(screen.getByRole("tab", { name: "Tasks" })).toHaveAttribute("aria-selected", "true");
+    expect(useSessionTasksActions.getState().tasksTabToOpen).toBeNull();
+  });
+
+  it("opens an agent thread's Plan for its plan, and its Tasks for the agent's board", async () => {
+    writeWorkspacePanelDefault("collapsed");
+    bindSessionWithTasks();
+    mockConversations([
+      {
+        id: "conv_agent",
+        permission_level: 4,
+        project_id: "p-agent",
+        labels: { [OMNI_AGENT_THREAD_LABEL]: "p-agent" },
+      },
+    ]);
+    bindConversationForTest("conv_agent", {
+      todos: [{ content: "Write the notes", status: "in_progress", activeForm: "Writing" }],
+    });
+    useSessionMock.mockReturnValue({
+      session: sessionSnapshot({
+        id: "conv_agent",
+        projectId: "p-agent",
+        labels: { [OMNI_AGENT_THREAD_LABEL]: "p-agent" },
+      }),
+      isLoading: false,
+      error: null,
+    });
+    renderShell("/c/conv_agent", serverInfo({ session_journal: false }));
+    await tasksSettled();
+
+    act(() => openPlanTab("conv_agent"));
+    await waitFor(() =>
+      expect(screen.getByRole("tab", { name: "Plan" })).toHaveAttribute("aria-selected", "true"),
+    );
+    act(() => openTasksTab("conv_agent"));
+    await waitFor(() =>
+      expect(screen.getByRole("tab", { name: "Tasks" })).toHaveAttribute("aria-selected", "true"),
+    );
     expect(useSessionTasksActions.getState().tasksTabToOpen).toBeNull();
   });
 

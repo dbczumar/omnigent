@@ -178,6 +178,7 @@ import { useProjectKanbanEnabled } from "@/lib/projectKanbanPreferences";
 import { isCurrentServerLocal } from "@/lib/serverOrigin";
 import { holdsInitialDraft, isTempConvId, useChatStore } from "@/store/chatStore";
 import { openTasksTab, useSessionTasksActions } from "@/store/sessionTasksActions";
+import { useSessionTasks } from "@/hooks/useSessionTasks";
 import { openTask as focusTask, showTaskDetail, takeNextAgentThreadFocus } from "@/store/taskFocus";
 import { useCanStartSideChat } from "@/hooks/usePermissions";
 import { supportsSideChat } from "@/lib/sideChat";
@@ -971,6 +972,7 @@ function AppShellImpl() {
   const [githubPanelOpen, setGithubPanelOpen] = useState(false);
   const [contentSearchPanelOpen, setContentSearchPanelOpen] = useState(false);
   const [tasksPanelOpen, setTasksPanelOpen] = useState(false);
+  const [tasksSheetShowsPlan, setTasksSheetShowsPlan] = useState(false);
   const [sideChatsPanelOpen, setSideChatsPanelOpen] = useState(false);
   // The right "Workspace" rail (WorkspacePanel) remembers its open/closed
   // state per session. A brand-new session (no saved `open`) follows the
@@ -1176,6 +1178,13 @@ function AppShellImpl() {
   const agentThreadLabel = sessionLabels[OMNI_AGENT_THREAD_LABEL];
   const agentBoardId = agentThreadLabel ? (activeSession?.projectId ?? agentThreadLabel) : null;
   const agentFilesOpen = openFiles.length > 0;
+  // An agent chat's own plan shows in a Plan tab beside the agent's Tasks.
+  const agentChatTasks = useSessionTasks(
+    agentBoardId !== null ? conversationId : undefined,
+    agentBoardId !== null,
+  );
+  const agentPlanShown =
+    agentBoardId !== null && !agentChatTasks.loading && agentChatTasks.progress.length > 0;
   const agentTasksWaiting = useAgentTasksWaitingCount(agentBoardId);
   // An agent's thread is read beside its Tasks panel, so it opens there until the person
   // closes it. Its labels can arrive after the session does, hence an effect.
@@ -1469,6 +1478,7 @@ function AppShellImpl() {
             changes: false,
             github: false,
             tasks: true,
+            plan: agentPlanShown,
             browser: supportsBrowser(),
             "chrome-browser": isFeatureEnabled(serverInfo, "chrome_browser"),
             subagents: false,
@@ -1489,6 +1499,8 @@ function AppShellImpl() {
               (isFeatureEnabled(serverInfo, "workflows") &&
                 serverInfo !== "loading" &&
                 serverInfo.session_journal === true),
+            // A session's own plan is its "tasks" tab.
+            plan: false,
             // Browser soft tabs: available only when the shell hosts the embedded
             // WebContentsView. Plain web and older desktop builds hide the "+"
             // option entirely so they never surface a dead tab whose calls no-op.
@@ -1501,7 +1513,7 @@ function AppShellImpl() {
             // rail's tab strip (see WorkspacePanel's TerminalTabsStrip / "+"
             // menu). Mobile keeps a shells drawer (see ``showShellsTab`` below).
           } as const),
-    [showFilesPanel, serverInfo, hasNativeTasks, agentBoardId, agentFilesOpen],
+    [showFilesPanel, serverInfo, hasNativeTasks, agentBoardId, agentFilesOpen, agentPlanShown],
   );
   // Whether the rail has anything at all to show. When false the workspace
   // card doesn't mount and the header hides its collapse toggle — a
@@ -2846,18 +2858,28 @@ function AppShellImpl() {
     // A request made before navigating here waits for the session: an agent thread's Tasks
     // tab only appears once its labels load.
     if (!railTabsAvailable.tasks && activeSession == null && activeConv == null) return;
-    const requestedBy = useSessionTasksActions.getState().tasksTabRequestedBy;
-    useSessionTasksActions.setState({ tasksTabToOpen: null, tasksTabRequestedBy: "click" });
+    const { tasksTabRequestedBy: requestedBy, tasksTabShowsPlan: wantsPlan } =
+      useSessionTasksActions.getState();
+    // An agent chat shows its plan in its Plan tab; the agent's first plan waits for it to load.
+    const agentPlan = agentBoardId !== null && wantsPlan && !tabsModeRef.current;
+    if (agentPlan && !agentPlanShown && requestedBy === "first-plan") return;
+    useSessionTasksActions.setState({
+      tasksTabToOpen: null,
+      tasksTabRequestedBy: "click",
+      tasksTabShowsPlan: false,
+    });
     if (!railTabsAvailable.tasks) return;
+    const planTab = agentPlan && agentPlanShown;
     if (isMobileViewport()) {
       // Only a click opens the phone drawer; automatic requests would cover the chat.
       if (requestedBy !== "click") return;
       if (!tabsModeRef.current) {
-        openTasksPanel();
+        if (planTab) openPlanPanel();
+        else openTasksPanel();
         return;
       }
     }
-    selectRightRailTab("tasks");
+    selectRightRailTab(planTab ? "plan" : "tasks");
     if (tabsModeRef.current) revealTabsSidebar();
     else setRightPanelOpenAnimated(true);
   });
@@ -3252,7 +3274,14 @@ function AppShellImpl() {
     setGithubPanelOpen(false); // close mobile github drawer
     setSideChatsPanelOpen(false); // close mobile side-chats drawer
     setContentSearchPanelOpen(false); // close mobile content-search drawer
+    setTasksSheetShowsPlan(false);
     setTasksPanelOpen(true);
+  }
+
+  // An agent chat's Plan opens in the same sheet as its Tasks.
+  function openPlanPanel() {
+    openTasksPanel();
+    setTasksSheetShowsPlan(true);
   }
 
   // Mobile FAB → "Content search" opens the desktop rail's Content search tab
@@ -3883,6 +3912,8 @@ function AppShellImpl() {
                 data-workspace-panel-animate={rightPanelVisibilityAnimating || undefined}
                 // A session's chat floats as one pane; the panes view floats its own cards.
                 data-main-view={mainColumnView}
+                // Beside a docked sidebar the header has no clearance, so it stays see-through.
+                data-page-chrome={headerConversationId || headerClearanceHidden ? undefined : ""}
                 className={cn(
                   "relative flex min-h-0 min-w-0 flex-1",
                   panelOpen && !terminalFirst && "md:hidden",
@@ -4023,9 +4054,17 @@ function AppShellImpl() {
                         ? () => showTabsPage("subagents")
                         : openSubagentsPanel,
                       onOpenGithub: tabsSidebar ? () => showTabsPage("github") : openGithubPanel,
-                      // Agent chats open Tasks from their own header button instead.
-                      showTasks: railTabsAvailable.tasks && agentBoardId === null,
-                      onOpenTasks: tabsSidebar ? () => showTabsPage("tasks") : openTasksPanel,
+                      // Agent chats open Tasks from their own header button; this entry is
+                      // their Plan.
+                      showTasks:
+                        agentBoardId === null
+                          ? railTabsAvailable.tasks
+                          : agentPlanShown && !tabsSidebar,
+                      onOpenTasks: tabsSidebar
+                        ? () => showTabsPage("tasks")
+                        : agentBoardId === null
+                          ? openTasksPanel
+                          : openPlanPanel,
                       showContentSearch: railTabsAvailable["content-search"],
                       onOpenContentSearch: tabsSidebar
                         ? () => showTabsPage("content-search")
@@ -4187,6 +4226,7 @@ function AppShellImpl() {
                     showTasksTab={railTabsAvailable.tasks}
                     agentBoardId={agentBoardId}
                     agentFilesOpen={agentFilesOpen}
+                    agentPlanShown={agentPlanShown}
                     showContentSearch={railTabsAvailable["content-search"]}
                     showBrowserTab={railTabsAvailable.browser}
                     showChromeBrowser={railTabsAvailable["chrome-browser"]}
@@ -4296,6 +4336,7 @@ function AppShellImpl() {
                 setMobileFileTarget={setMobileFileTarget}
                 structurallyReadOnly={structurallyReadOnly}
                 agentBoardId={agentBoardId}
+                tasksSheetShowsPlan={tasksSheetShowsPlan}
               />
             </GridWorkspace>
           </div>

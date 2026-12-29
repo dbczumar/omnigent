@@ -1,13 +1,15 @@
 // One task opened from an agent chat: a task is a ticket, so this is the board's ticket panel,
 // without the board around it. Closing goes back to the chat's tasks.
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ChevronLeftIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { canEditBoard, factoryKeys, getFactorySettings } from "@/lib/factoryApi";
+import { agentTaskKeys, type GlobalTask, listAgentTasks } from "@/lib/globalTasksApi";
 import type { FocusedTaskRef } from "@/lib/taskFocusHint";
 import { FactoryTicketPanel } from "@/projectHome/FactoryTicketPanel";
 import { projectHomePath } from "@/projectHome/projectHomeNavigation";
 import { useBoardAgent } from "./useBoardAgent";
+import { listedTaskState } from "./taskState";
 
 export { formatTargetDate } from "./taskDates";
 export { type TaskState, taskState } from "./taskState";
@@ -32,6 +34,23 @@ export function TaskDetail({
     queryFn: () => getFactorySettings(projectId),
   });
   const agent = useBoardAgent(projectId);
+  // The task's row in the agent's Tasks list, under whichever filter listed it, so the
+  // detail's state reads the same as the row it was opened from. Keeping the default list
+  // loaded (as its waiting count does) covers a task opened from elsewhere.
+  const queryClient = useQueryClient();
+  const mine = useQuery({
+    queryKey: agentTaskKeys.board(projectId),
+    queryFn: ({ signal }) => listAgentTasks(projectId, "mine", signal),
+    enabled: !!agent,
+  });
+  const listedTask = [
+    mine.data,
+    ...queryClient
+      .getQueriesData<GlobalTask[]>({ queryKey: ["global-tasks", "board", projectId] })
+      .map(([, data]) => data),
+  ]
+    .flatMap((tasks) => tasks ?? [])
+    .find((task) => task.id === ticketId);
   // Waiting on the agent too keeps the panel from showing the board's roles first, then Omni.
   if (!settings.data || agent === undefined) {
     return (
@@ -72,6 +91,7 @@ export function TaskDetail({
         ownerHandoffsAvailable={settings.data.ticket_owner_handoffs === true}
         permissionLevel={level}
         agent={agent}
+        listedState={listedTask && listedTaskState(listedTask)}
         onOpenTicket={onOpenTask}
         boardHref={projectHomePath(agent?.name ?? "", projectId)}
         expanded={false}
