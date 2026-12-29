@@ -374,7 +374,7 @@ TRIGGER_TEMPLATE_INSTRUCTIONS_MAX_CHARS = 2000
 TRIGGER_TEMPLATE_EXAMPLE = (
     '{"source": "pagerduty", "event": "triggered", "scope": "Omnigent", '
     '"scope_operator": "contains", "conditions": [{"field": "urgency", "operator": "is", '
-    '"value": "high"}], "instructions": "Investigate the incident and post what you find."}'
+    '"value": "high"}], "instructions": "Investigate the incident and report what you find."}'
 )
 
 _TRIGGER_TEMPLATE_KEYS = (
