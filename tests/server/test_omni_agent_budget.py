@@ -370,8 +370,8 @@ async def test_removing_the_limit_resumes_paused_work(agent: Any) -> None:
 
 @pytest.mark.asyncio
 async def test_a_new_limit_still_near_replaces_the_heads_up(agent: Any) -> None:
-    """Guards that a heads-up quoting an old limit closes when the limit changes, and the
-    next turn asks once about the new one."""
+    """Guards that a heads-up quoting an old limit closes when the limit changes, the change
+    asks once about the new one, and the next turn doesn't ask again."""
     worker = _session(agent.db_uri, agent.id, ALICE, role=True)[ORCHESTRATION_SOURCE_HEADER]
     _spend(agent, worker, 0.85)
     _turn_end(agent, worker)
@@ -383,15 +383,72 @@ async def test_a_new_limit_still_near_replaces_the_heads_up(agent: Any) -> None:
     assert raised.status_code == 200, raised.text
     await _settle(agent)
     project = agent.factory.project(agent.id, refresh_gate=False)
-    assert omni_budget._budget_items(agent.factory, project, every_stage=False) == []
-    _turn_end(agent, worker)
-    await _settle(agent)
     (second,) = omni_budget._budget_items(agent.factory, project, every_stage=False)
     assert second.id != first.id
+    _turn_end(agent, worker)
+    await _settle(agent)
+    assert omni_budget._budget_items(agent.factory, project, every_stage=False) == [second]
     assert {
         "key": omni_budget.BUDGET_LABEL,
         "value": f"{time.strftime('%Y-%m', time.gmtime())}:1050000",
     } in second.labels
+
+
+@pytest.mark.asyncio
+async def test_a_limit_set_below_spend_raises_the_heads_up_once(agent: Any) -> None:
+    """Guards that a Manager lowering the limit past 80% of this month's spend is asked at
+    once, without waiting for another turn, and that the next turn doesn't ask again."""
+    raised = await agent.client.patch(
+        f"/v1/omni-agents/{agent.id}", json={"monthly_limit_micros": 10_000_000}, headers=HEADERS
+    )
+    assert raised.status_code == 200, raised.text
+    worker = _session(agent.db_uri, agent.id, ALICE, role=True)[ORCHESTRATION_SOURCE_HEADER]
+    _spend(agent, worker, 0.85)
+    _turn_end(agent, worker)
+    await _settle(agent)
+    assert _items(agent) == []
+
+    lowered = await agent.client.patch(
+        f"/v1/omni-agents/{agent.id}", json={"monthly_limit_micros": LIMIT}, headers=HEADERS
+    )
+    assert lowered.status_code == 200, lowered.text
+    await _settle(agent)
+    (item,) = _items(agent)
+    assert {
+        "key": omni_budget.BUDGET_LABEL,
+        "value": f"{time.strftime('%Y-%m', time.gmtime())}:{LIMIT}",
+    } in item.labels
+    rows = await _tasks(agent)
+    assert rows[item.id]["needs_you"] is True
+    _turn_end(agent, worker)
+    await _settle(agent)
+    assert len(_items(agent)) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_limit_set_at_or_below_spend_asks_and_pauses(agent: Any) -> None:
+    """Guards that a limit already used up still raises the one heads-up, and the
+    agent's open tasks show paused."""
+    raised = await agent.client.patch(
+        f"/v1/omni-agents/{agent.id}", json={"monthly_limit_micros": 10_000_000}, headers=HEADERS
+    )
+    assert raised.status_code == 200, raised.text
+    worker = _session(agent.db_uri, agent.id, ALICE, role=True)[ORCHESTRATION_SOURCE_HEADER]
+    task = await _file(agent, "Ship the spring release")
+    _spend(agent, worker, 1.5)
+    _turn_end(agent, worker)
+    await _settle(agent)
+    assert _items(agent) == []
+
+    lowered = await agent.client.patch(
+        f"/v1/omni-agents/{agent.id}", json={"monthly_limit_micros": LIMIT}, headers=HEADERS
+    )
+    assert lowered.status_code == 200, lowered.text
+    await _settle(agent)
+    (item,) = _items(agent)
+    rows = await _tasks(agent)
+    assert rows[item.id]["needs_you"] is True
+    assert rows[task]["paused"] == "budget"
 
 
 @pytest.mark.asyncio

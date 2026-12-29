@@ -602,7 +602,7 @@ class BudgetWatch:
         self._submit(lambda: self.limit_changed(project, previous_limit))
 
     async def limit_changed(self, project: Project, previous_limit: int | None) -> None:
-        """After a Manager sets or removes the limit: close the heads-up, resume work."""
+        """After a Manager sets or removes the limit: re-ask if near, resume freed work."""
         factory = self._factory
         forget(project.id)
         budget = await asyncio.to_thread(read_budget, factory, project, fresh=True)
@@ -616,6 +616,13 @@ class BudgetWatch:
             "The monthly limit changed, so this is done.",
             keep=budget.key if budget.near_limit else None,
         )
+        if budget.near_limit:
+            # A limit set below what's already spent would otherwise wait for the next
+            # turn to ask, and an agent at it has no next turn.
+            try:
+                await asyncio.to_thread(self._ensure_current_item, project.id, budget)
+            except Exception:
+                _logger.warning("Couldn't file the budget heads-up", exc_info=True)
         if budget.at_limit:
             return
         spent = budget.spent_micros
@@ -625,6 +632,13 @@ class BudgetWatch:
             spent = await asyncio.to_thread(month_spent, factory, project, now=time.time())
         if previous_limit is not None and spent >= previous_limit:
             await self.resume(project, budget, reason="the limit was raised")
+
+    def _ensure_current_item(self, project_id: str, budget: Budget) -> None:
+        """File *budget*'s heads-up unless a later change already replaced its limit."""
+        current = self._factory.project(project_id, refresh_gate=False)
+        if current is None or limit_of(current) != budget.limit_micros:
+            return
+        ensure_item(self._factory, current, budget)
 
     async def check_project(self, project: Project) -> bool:
         """For a periodic pass: whether *project*'s team is held at its limit.

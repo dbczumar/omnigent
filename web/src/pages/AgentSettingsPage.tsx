@@ -28,6 +28,7 @@ import {
   getOmniAgentSpend,
   getOmniAgentThread,
   getWorkerHarness,
+  limitStatus,
   omniAgentSpendQueryKey,
   parseUsdInput,
   resetOmni,
@@ -505,6 +506,7 @@ function BudgetSettings({
   const [draft, setDraft] = useServerField(limit == null ? "" : String(limit / 1_000_000));
   const parsed = parseUsdInput(draft);
   const invalid = draft.trim() !== "" && parsed === null;
+  const status = spend.data?.tracked ? limitStatus(spend.data) : null;
 
   return (
     <SettingsGroup title="Budget" testId="agent-settings-budget">
@@ -571,6 +573,19 @@ function BudgetSettings({
                 </Button>
               )}
             </div>
+            {status === "at" && (
+              <p className="text-sm text-destructive" data-testid="agent-settings-at-limit">
+                The limit is reached, so new work is paused: no new sessions start and running ones
+                stop after their current turn. Chat still answers. Raising or removing the limit
+                resumes the paused tasks, most urgent first; otherwise they resume next month.
+              </p>
+            )}
+            {status === "near" && (
+              <p className="text-sm text-muted-foreground" data-testid="agent-settings-near-limit">
+                Over 80% of the limit is used. Once it's reached, new work pauses until next month
+                or until the limit is raised.
+              </p>
+            )}
             <span className="text-sm text-muted-foreground">
               {invalid
                 ? "Enter a dollar amount, like 500."

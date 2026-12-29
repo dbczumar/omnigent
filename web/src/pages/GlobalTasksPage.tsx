@@ -433,7 +433,7 @@ function TaskRow({ task, onOpen }: { task: GlobalTask; onOpen: (task: GlobalTask
       {task.needs_you && <AnswerInPlace task={task} inline />}
       {task.paused === "budget" && (
         <span
-          className="rounded bg-sky-50 px-1.5 py-0.5 text-xs font-semibold text-sky-800 dark:bg-sky-950/40 dark:text-sky-300"
+          className="shrink-0 whitespace-nowrap rounded bg-sky-50 px-1.5 py-0.5 text-xs font-semibold text-sky-800 dark:bg-sky-950/40 dark:text-sky-300"
           data-testid={`global-task-paused-${task.id}`}
         >
           {PAUSED_BUDGET_LABEL}

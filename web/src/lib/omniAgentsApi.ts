@@ -329,6 +329,18 @@ export function spendSummary(spend: Pick<OmniAgentSpend, "spent_micros" | "limit
     : `${spent} of ${formatUsd(spend.limit_micros)} this month`;
 }
 
+/** Share of the limit at which the agent's owner and Managers are asked (server: `NEAR_LIMIT_PERCENT`). */
+const NEAR_LIMIT_PERCENT = 80;
+
+/** Whether this month's spend is at the limit, past the heads-up share of it, or neither. */
+export function limitStatus(
+  spend: Pick<OmniAgentSpend, "spent_micros" | "limit_micros" | "over_limit">,
+): "at" | "near" | null {
+  if (spend.limit_micros == null) return null;
+  if (spend.over_limit) return "at";
+  return spend.spent_micros * 100 >= spend.limit_micros * NEAR_LIMIT_PERCENT ? "near" : null;
+}
+
 /** Dollars typed in a field to micro-dollars, or null when it isn't a positive amount. */
 export function parseUsdInput(text: string): number | null {
   const cleaned = text.trim().replace(/^\$/, "").replaceAll(",", "");
