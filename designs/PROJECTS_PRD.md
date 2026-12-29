@@ -438,7 +438,7 @@ user's memberships would be their own private metadata.
 - **Phase 4 — Label consolidation (deferred, optional):** one-off backfill of
   `omni_project` label-projects into `projects` rows, then (only if ever)
   retiring the label path. Not required for the feature — dual-read makes it
-  opportunistic cleanup, not a milestone (§12, §13).
+  opportunistic cleanup, not a goal of its own (§12, §13).
 
 ## 12. Implementation status / TODO
 
@@ -616,7 +616,7 @@ can start whenever its trigger lands.
     (`fetchAllArchivedProjectNames`) derives its options from the `omni_project`
     label. Last step, if ever; do only after the backfill has run and telemetry
     shows no client still writes labels. Keeping the label path is cheap, so
-    treat retirement as opportunistic cleanup, not a milestone.
+    treat retirement as opportunistic cleanup, not a goal of its own.
 
 ## 13. Backwards compatibility (mixed server / client versions)
 
@@ -647,7 +647,7 @@ during a rollout, the design keeps every change additive:
   `project_id` *or* the `omni_project` label. This keeps old web clients (which
   still write labels) working indefinitely with no forced upgrade, and means the
   label path can stay in place — retiring it is an optional, deferred cleanup
-  (§12), not a milestone. The backfill (§12) migrates existing label data into
+  (§12), not a goal of its own. The backfill (§12) migrates existing label data into
   rows for a clean single source of truth, but because of dual-read it is not a
   correctness prerequisite. Only if the label path is ever removed must clients
   first have shipped the `project_id` path.

@@ -9,6 +9,7 @@ import {
   approvalWait,
   askKey,
   type GlobalTask,
+  type RecoveryAsk,
   globalTaskKeys,
   handOffStatus,
   listTasks,
@@ -23,8 +24,10 @@ import {
   type GroupBy,
   hasProject,
   isOverdue,
+  recoveryKey,
   type TaskGroups,
 } from "@/pages/globalTasks/taskGrouping";
+import { RecoveryAnswers, recoveryAskKey } from "@/pages/globalTasks/RecoveryAnswers";
 import {
   briefForViewer,
   questionForViewer,
@@ -78,6 +81,8 @@ export interface TaskRowContext {
   listAgentId?: string | null;
   /** Whether a worker on the task has a turn running; the list reads it for its rows. */
   workingOf?: (task: GlobalTask) => boolean;
+  /** The question a stalled task is answered through; the list reads it for its rows. */
+  recoveryOf?: (task: GlobalTask) => RecoveryAsk | null;
 }
 
 const NO_ROW_CONTEXT: TaskRowContext = {};
@@ -114,8 +119,9 @@ export function TaskList({
     () => ({
       ...hostContext,
       workingOf: (task: GlobalTask) => taskWorking(task.project_id, task.id),
+      recoveryOf: (task: GlobalTask) => groups.recoveries.get(recoveryKey(task)) ?? null,
     }),
-    [hostContext, taskWorking],
+    [hostContext, taskWorking, groups.recoveries],
   );
   const [ownDoneOpen, setOwnDoneOpen] = useState(false);
   const { open: doneOpen, onOpenChange: setDoneOpen } = doneFold ?? {
@@ -224,17 +230,6 @@ const PILL_CLASS = "shrink-0 whitespace-nowrap rounded-full px-1.5 py-0.5 text-[
 const MUTED_PILL_CLASS = "bg-muted text-muted-foreground";
 const NEEDS_YOU_PILL_CLASS = "bg-pink-50 text-pink-700 dark:bg-pink-950/40 dark:text-pink-300";
 
-const DAY_SECONDS = 24 * 60 * 60;
-
-/** "Stuck 2d" once a stuck task has sat a day or more since it last moved. */
-function stuckLabel(updatedAt: number): string {
-  if (!updatedAt) return "Stuck";
-  const seconds = Math.max(0, Date.now() / 1000 - updatedAt);
-  if (seconds >= DAY_SECONDS) return `Stuck ${Math.floor(seconds / DAY_SECONDS)}d`;
-  if (seconds >= 3600) return `Stuck ${Math.floor(seconds / 3600)}h`;
-  return `Stuck ${Math.max(1, Math.floor(seconds / 60))}m`;
-}
-
 /** An ask's question alone: the sentence that asks it, without the lead-up or what follows. */
 export function shortQuestion(text: string): string {
   const flat = text.replace(/\s+/g, " ").trim();
@@ -321,25 +316,21 @@ function AskItem({
   viewerId,
   showQuestion,
   onOpenTask,
-  onReplyingChange,
+  onHold,
 }: {
   asked: GlobalTask;
   viewerId: string | null;
   showQuestion: boolean;
   onOpenTask: () => void;
-  onReplyingChange: (replying: boolean) => void;
+  /** Told the question this item holds while its reply is open, and null once it isn't. */
+  onHold: (key: string, question: string | null) => void;
 }) {
+  const key = askKey(asked);
   const [replying, setReplying] = useState(false);
   const question = useHeldWhile(askQuestion(asked, viewerId), replying);
-  const onReplying = useCallback(
-    (open: boolean) => {
-      setReplying(open);
-      onReplyingChange(open);
-    },
-    [onReplyingChange],
-  );
-  // A question answered elsewhere leaves with its reply, which no longer holds the row.
-  useEffect(() => () => onReplyingChange(false), [onReplyingChange]);
+  useEffect(() => onHold(key, replying ? question : null), [key, replying, question, onHold]);
+  // A question answered elsewhere leaves with its reply, which no longer holds anything.
+  useEffect(() => () => onHold(key, null), [key, onHold]);
   return (
     <>
       {showQuestion && (
@@ -350,7 +341,7 @@ function AskItem({
           {question}
         </span>
       )}
-      <AnswerInPlace task={asked} onOpenTask={onOpenTask} onReplyingChange={onReplying} />
+      <AnswerInPlace task={asked} onOpenTask={onOpenTask} onReplyingChange={setReplying} />
     </>
   );
 }
@@ -366,19 +357,46 @@ export function TaskRow({
   onOpen: (task: GlobalTask) => void;
   context?: TaskRowContext;
 }) {
-  const { viewerId = null, requesterOf, extraOf, listAgentId = null, workingOf } = context;
+  const {
+    viewerId = null,
+    requesterOf,
+    extraOf,
+    listAgentId = null,
+    workingOf,
+    recoveryOf,
+  } = context;
+  // A stall waits on the requester: its question, and its answers, are the row's.
+  const recovery = task.state === "done" ? null : (recoveryOf?.(task) ?? null);
+  const needsYou = task.needs_you || recovery != null;
   // A done task's leftover turn isn't work anyone waits on, and a prompt is waiting on you.
-  const working = task.state !== "done" && !task.needs_you && (workingOf?.(task) ?? false);
-  // Each question is answered on the ticket that asks it: the task, or one of its milestones.
-  const asks = task.needs_you ? taskAsks(task) : [];
-  const [replying, setReplying] = useState(false);
+  const working = task.state !== "done" && !needsYou && (workingOf?.(task) ?? false);
+  // Each question is answered on the ticket that asks it: the task, or one of its sub-tasks.
+  const asks = task.needs_you && !recovery ? taskAsks(task) : [];
+  // Each open reply's question, by the ticket that asks it. Kept per question, so another
+  // question coming or going can't release it.
+  const [heldQuestions, setHeldQuestions] = useState<ReadonlyMap<string, string>>(new Map());
+  const holdQuestion = useCallback((key: string, held: string | null) => {
+    setHeldQuestions((prev) => {
+      if (held == null ? !prev.has(key) : prev.get(key) === held) return prev;
+      const next = new Map(prev);
+      if (held == null) next.delete(key);
+      else next.set(key, held);
+      return next;
+    });
+  }, []);
   // One question shows on the row's gray line, and holds still while a reply to it is open.
-  const single = useHeldWhile(
-    asks.length === 1 ? askQuestion(asks[0], viewerId) : null,
-    replying && asks.length === 1,
-  );
-  const question = asks.length > 1 ? `${asks.length} questions` : asks.length === 1 ? single : null;
-  // Why a task is stuck says more than its last update did.
+  const single =
+    asks.length === 1
+      ? (heldQuestions.get(askKey(asks[0])) ?? askQuestion(asks[0], viewerId))
+      : null;
+  const question = recovery
+    ? recovery.question
+    : asks.length > 1
+      ? `${asks.length} questions`
+      : asks.length === 1
+        ? single
+        : null;
+  // An older server's reason for a stall says more than the last update did.
   const update =
     question ??
     handOffStatus(task) ??
@@ -389,10 +407,9 @@ export function TaskRow({
           address: task.ask != null,
         }));
   const overdue = isOverdue(task);
-  const state = listedTaskState(task);
+  const state = listedTaskState({ ...task, needs_you: needsYou });
   // In progress is every open row's default, so only the other states get a pill.
-  const pill =
-    state === "In progress" ? null : state === "Stuck" ? stuckLabel(task.updated_at) : state;
+  const pill = state === "In progress" ? null : state;
   const target = formatTarget(task.target_date);
   // A task without a target date shows when it last moved.
   const date = target ?? formatUpdated(task.updated_at);
@@ -406,7 +423,7 @@ export function TaskRow({
   const project =
     hasProject(task) && task.project_name !== shownOwner && !onListAgent ? task.project_name : null;
   // One gray line: the question alone, or what's happening, who, and when. The rest
-  // (milestones, progress, the task's own project) is on the task.
+  // (sub-tasks, progress, the task's own project) is on the task.
   const requester = requesterOf?.(task) ?? null;
   const line = question
     ? [question]
@@ -456,21 +473,10 @@ export function TaskRow({
         <span className="contents" data-testid={`task-row-flags-${task.id}`}>
           {pill && (
             <span
-              className={cn(PILL_CLASS, task.needs_you ? NEEDS_YOU_PILL_CLASS : MUTED_PILL_CLASS)}
-              title={task.stuck && !task.needs_you ? (task.stuck_reason ?? undefined) : undefined}
-              data-testid={`task-row-${task.stuck && !task.needs_you ? "stuck" : "state"}-${task.id}`}
+              className={cn(PILL_CLASS, needsYou ? NEEDS_YOU_PILL_CLASS : MUTED_PILL_CLASS)}
+              data-testid={`task-row-state-${task.id}`}
             >
               {pill}
-            </span>
-          )}
-          {/* Waiting on you outranks Stuck, but a stalled task still says so. */}
-          {task.stuck && task.needs_you && (
-            <span
-              className={cn(PILL_CLASS, MUTED_PILL_CLASS)}
-              title={task.stuck_reason ?? undefined}
-              data-testid={`task-row-stuck-${task.id}`}
-            >
-              {stuckLabel(task.updated_at)}
             </span>
           )}
           {task.paused === "budget" && (
@@ -517,6 +523,9 @@ export function TaskRow({
           )}
         </div>
       )}
+      {recovery && (
+        <RecoveryAnswers key={recoveryAskKey(recovery)} taskId={task.id} ask={recovery} />
+      )}
       {/* Each question keeps its place, keyed by the ticket that asks it, so a reply
           stays with the question it was opened on as the others come and go. */}
       {asks.map((asked) => (
@@ -526,7 +535,7 @@ export function TaskRow({
           viewerId={viewerId}
           showQuestion={asks.length > 1}
           onOpenTask={() => onOpen(task)}
-          onReplyingChange={setReplying}
+          onHold={holdQuestion}
         />
       ))}
     </div>

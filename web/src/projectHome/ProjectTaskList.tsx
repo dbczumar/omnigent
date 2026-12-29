@@ -16,7 +16,7 @@ export function ProjectTaskList({ projectId }: { projectId: string }) {
   const navigate = useNavigate();
   const viewerId = useViewerId();
   const { data, error, isLoading } = useTaskList(projectTasksScope(projectId));
-  const groups = useMemo(() => groupTasks(data?.data ?? [], "state"), [data]);
+  const groups = useMemo(() => groupTasks(data?.data ?? [], "state", data?.recovery_asks), [data]);
   const open = (task: GlobalTask) => void openGlobalTask(task, navigate);
   return (
     <div

@@ -4,7 +4,7 @@
  * The New Chat "Set up" dialog renders the steps this returns. The step
  * descriptors are authored by the server (``/v1/harnesses`` → ``setup_steps``)
  * so the UI can't drift from the real install/login commands; this module just
- * marks each step done/todo from the host's readiness map. Later milestones
+ * marks each step done/todo from the host's readiness map. Later phases
  * (API key, gateway) add step kinds server-side and appear here for free.
  */
 

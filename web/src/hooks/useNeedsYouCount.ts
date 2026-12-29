@@ -1,8 +1,14 @@
 import { useQuery } from "@tanstack/react-query";
 import { useEffect } from "react";
 
-import { type GlobalTask, globalTaskKeys, listTasks } from "@/lib/globalTasksApi";
+import {
+  type GlobalTask,
+  type GlobalTaskList,
+  globalTaskKeys,
+  listTasks,
+} from "@/lib/globalTasksApi";
 import { useNavigate } from "@/lib/routing";
+import { needsYouItemCount } from "@/pages/globalTasks/taskGrouping";
 import { isUrgent } from "@/lib/ticketPriority";
 import { showUrgentNotice, takeNewUrgentAsks } from "@/lib/urgentNotices";
 
@@ -20,7 +26,7 @@ function hasActiveUrgent(tasks: readonly GlobalTask[] | undefined): boolean {
 }
 
 /** The viewer's default Tasks list, read faster while any of its Urgent work is moving. */
-function useMyTasks(enabled: boolean): GlobalTask[] | undefined {
+function useMyTaskList(enabled: boolean): GlobalTaskList | undefined {
   const query = useQuery({
     queryKey: globalTaskKeys.list("mine", 7),
     queryFn: ({ signal }) => listTasks({ show: "mine", doneDays: 7 }, signal),
@@ -28,7 +34,11 @@ function useMyTasks(enabled: boolean): GlobalTask[] | undefined {
       hasActiveUrgent(current.state.data?.data) ? URGENT_REFETCH_MS : NEEDS_YOU_REFETCH_MS,
     enabled,
   });
-  return enabled ? query.data?.data : undefined;
+  return enabled ? query.data : undefined;
+}
+
+function useMyTasks(enabled: boolean): GlobalTask[] | undefined {
+  return useMyTaskList(enabled)?.data;
 }
 
 /**
@@ -36,10 +46,12 @@ function useMyTasks(enabled: boolean): GlobalTask[] | undefined {
  *
  * Reads the page's default list under the same key, so the nav and the page share one
  * request and an answered ask (which invalidates every Tasks list) updates both.
- * Every ask the viewer answers is in "mine", so the default list holds them all.
+ * Every ask the viewer answers is in "mine", so the default list holds them all. A task
+ * stalled for a cause is its own row, so each one counts.
  */
 export function useNeedsYouCount(enabled: boolean): number {
-  return useMyTasks(enabled)?.filter((task) => task.needs_you).length ?? 0;
+  const list = useMyTaskList(enabled);
+  return list ? needsYouItemCount(list.data, list.recovery_asks) : 0;
 }
 
 /** One immediate notice for each Urgent question waiting on the viewer, from the same list. */

@@ -2700,7 +2700,7 @@ export function PullRequestPanel({
             <PullRequestPanelDetails
               key={`${conversationId}:${selected ?? ""}`}
               requestedPrUrl={selected}
-              onTimingMilestone={markTiming}
+              onTimingCheckpoint={markTiming}
               layout={pageLayout}
               preview={
                 tabsMode?.kind === "pull" &&
@@ -2938,7 +2938,7 @@ export function PullRequestPanelDetails({
   selectedCommit,
   onSelectCommit,
   onOpenInNewTab,
-  onTimingMilestone,
+  onTimingCheckpoint,
   layout,
   preview,
   requestedPrUrl,
@@ -2954,7 +2954,7 @@ export function PullRequestPanelDetails({
   /** The shown PR as its list knows it, which a page layout lays out while the details read. */
   preview?: PullRequestPreview;
   /** Adds this view's header and diff to the panel's load timing. */
-  onTimingMilestone?: PullRequestTimingMark;
+  onTimingCheckpoint?: PullRequestTimingMark;
   active: boolean;
   /** The selected PR as the server stored it, passed while the host is offline. */
   storedPr?: PullRequestAssociation;
@@ -3495,23 +3495,23 @@ export function PullRequestPanelDetails({
   const headerVisible = panelState.kind === "ready";
   const diffSettled = hasPr && !prDiff.isLoading && (prDiff.data !== undefined || !!prDiff.error);
   useEffect(() => {
-    if (headerVisible) onTimingMilestone?.("header");
-  }, [headerVisible, onTimingMilestone]);
+    if (headerVisible) onTimingCheckpoint?.("header");
+  }, [headerVisible, onTimingCheckpoint]);
   useEffect(() => {
-    if (diffSettled) onTimingMilestone?.("diff");
-  }, [diffSettled, onTimingMilestone]);
+    if (diffSettled) onTimingCheckpoint?.("diff");
+  }, [diffSettled, onTimingCheckpoint]);
   // Where a cold diff's time goes: asking for the patch, reading it, and showing it in Changes.
   const patchRequested = hasPr && prDiff.fetchStatus === "fetching";
   useEffect(() => {
-    if (patchRequested) onTimingMilestone?.("patchRequested");
-  }, [patchRequested, onTimingMilestone]);
+    if (patchRequested) onTimingCheckpoint?.("patchRequested");
+  }, [patchRequested, onTimingCheckpoint]);
   const changesShown = active && activeTab === "changes";
   useEffect(() => {
-    onTimingMilestone?.(changesShown ? "changesShown" : "changesHidden");
-  }, [changesShown, onTimingMilestone]);
+    onTimingCheckpoint?.(changesShown ? "changesShown" : "changesHidden");
+  }, [changesShown, onTimingCheckpoint]);
   useEffect(() => {
-    if (changesShown && diffSettled) onTimingMilestone?.("diffShown");
-  }, [changesShown, diffSettled, onTimingMilestone]);
+    if (changesShown && diffSettled) onTimingCheckpoint?.("diffShown");
+  }, [changesShown, diffSettled, onTimingCheckpoint]);
 
   // The Commits tab's navigation in ⌘K and on the open commit's header, from one definition.
   const commitList = commits.data?.commits;

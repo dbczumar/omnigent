@@ -9,11 +9,12 @@ import contextlib
 import itertools
 import json
 import secrets
+import threading
 import time
 import weakref
 from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
 from dataclasses import dataclass, replace
-from typing import Any, Literal, Never, cast, get_args
+from typing import TYPE_CHECKING, Any, Literal, Never, cast, get_args
 
 import httpx
 from fastapi import (
@@ -229,6 +230,7 @@ from omnigent.server.routes._sessions.common import (
     _session_active_response_cache,
     _session_last_applied_intake,
     _session_mcp_startup_cache,
+    _session_recovery_turn_ends,
     _session_sandbox_status_cache,
     _session_status_cache,
     get_server_runner_router,
@@ -431,6 +433,9 @@ from omnigent.util.session_lifecycle import (
     title_without_closed_marker,
 )
 
+if TYPE_CHECKING:
+    from omnigent.server.host_session_recovery import HostSessionRecoverer
+
 # custom-lint: disable-next=workspace-scoped-cache -- lock; collision only serializes
 _retry_recovery_locks: weakref.WeakValueDictionary[str, asyncio.Lock] = (
     weakref.WeakValueDictionary()
@@ -477,6 +482,39 @@ _MAX_SIDE_CHAT_SOURCE_DEPTH = 16
 # Continuations a budget fallback started, kept referenced until they finish.
 # custom-lint: disable-next=workspace-scoped-cache -- set of Task objects
 _BUDGET_FALLBACK_CONTINUATIONS: set[asyncio.Task[None]] = set()
+# Orders a turn's recovery start against turn ends that land while its mirror is written.
+_RECOVERY_TURN_ORDER_LOCK = threading.Lock()
+
+
+def _record_recovery_turn_end(
+    recoverer: HostSessionRecoverer,
+    session_id: str,
+    runner_id: str | None,
+    response_id: str | None,
+    *,
+    finished: bool,
+) -> None:
+    """Record a turn's status for host recovery, counting finished ones against mirrors."""
+    with _RECOVERY_TURN_ORDER_LOCK:
+        if finished:
+            _session_recovery_turn_ends[session_id] = (
+                _session_recovery_turn_ends.get(session_id, 0) + 1
+            )
+        recoverer.record_turn(session_id, runner_id, response_id, finished=finished)
+
+
+def _record_recovery_turn_start(
+    recoverer: HostSessionRecoverer,
+    session_id: str,
+    runner_id: str,
+    response_id: str,
+    turn_ends_seen: int,
+) -> None:
+    """Open a turn for host recovery unless a turn ended after its mirror arrived."""
+    with _RECOVERY_TURN_ORDER_LOCK:
+        if _session_recovery_turn_ends.get(session_id, 0) != turn_ends_seen:
+            return
+        recoverer.record_turn(session_id, runner_id, response_id, finished=False)
 
 
 def _plain_budget_bubble(body: SessionEventInput, conv: Conversation | None) -> None:
@@ -3982,13 +4020,22 @@ def register_events_routes(
             _plain_budget_bubble(body, conv)
             recoverer = getattr(request.app.state, "host_session_recoverer", None)
 
+            # A turn end that lands while this mirror is written means its turn is over.
+            turn_ends_seen = _session_recovery_turn_ends.get(session_id, 0)
+
             async def _turn_input(response_id: str) -> None:
                 # Claude's running state comes from its status file, which names no turn,
                 # so its prompt's mirror is the turn start host recovery can resume.
                 if recoverer is None or conv is None or not conv.runner_id:
                     return
-                # A mirror that lands after its turn ended must not reopen it.
-                if _session_status_cache.get(session_id, conv.live_status) != "running":
+                # The mirror and the running edge come from separate forwarder loops, so
+                # the forwarder says whether the prompt's turn is still open. Without its
+                # word, a mirror that lands after its turn ended must not reopen it.
+                turn_open = body.data.get("turn_open")
+                if turn_open is False or (
+                    turn_open is not True
+                    and _session_status_cache.get(session_id, conv.live_status) != "running"
+                ):
                     return
                 harness = await asyncio.to_thread(
                     _native_pane_harness, conv, agent_store=agent_store, agent_cache=agent_cache
@@ -3996,7 +4043,12 @@ def register_events_routes(
                 if harness != "claude-native":
                     return
                 await asyncio.to_thread(
-                    recoverer.record_turn, session_id, conv.runner_id, response_id, finished=False
+                    _record_recovery_turn_start,
+                    recoverer,
+                    session_id,
+                    conv.runner_id,
+                    response_id,
+                    turn_ends_seen,
                 )
 
             item_id = await _persist_external_conversation_item(
@@ -4321,7 +4373,8 @@ def register_events_routes(
                 # under, so it ends whichever turn is open.
                 claude_turn_end = recovery_terminal and harness == "claude-native"
                 await asyncio.to_thread(
-                    recoverer.record_turn,
+                    _record_recovery_turn_end,
+                    recoverer,
                     session_id,
                     conv.runner_id,
                     None if claude_turn_end else response_id,

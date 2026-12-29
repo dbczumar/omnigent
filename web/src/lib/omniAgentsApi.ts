@@ -130,6 +130,7 @@ export async function claimOmniAgentTaskChat(
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ conversation_id: conversationId }),
         retryRateLimited: true,
+        replaces: `omni-agent:${agentId}:task-chat:${ticketId}`,
       },
     ),
   );
@@ -162,6 +163,10 @@ export async function createOmniAgent(input: {
   name?: string;
   description?: string;
   instructions?: string;
+  /** A name the person typed before the first message, which the agent keeps. */
+  chosen_name?: string;
+  /** An avatar the person picked before the first message, kept the same way. */
+  icon?: string;
 }): Promise<OmniAgent> {
   return json(
     await authenticatedFetch(BASE, {
@@ -241,6 +246,7 @@ export async function updateOmniAgent(
     name?: string;
     description?: string;
     instructions?: string;
+    icon?: string;
     /** Micro-dollars; null removes the limit. */
     monthly_limit_micros?: number | null;
   },
@@ -371,7 +377,7 @@ export interface OmniAgentSpend {
     /** The rest of the month, which no task's sessions spent; with the tasks it adds up to
      * `spent_micros`. */
     coordination_micros?: number;
-    /** By task: what other agents paid for its milestones on their boards. */
+    /** By task: what other agents paid for its sub-tasks on their boards. */
     via?: Record<string, PaidByAgent[]>;
     refreshing?: boolean;
   };

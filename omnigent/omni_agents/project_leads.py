@@ -7,7 +7,7 @@ progress comes back as messages to the project's live Lead, which moves its own 
 
 - ``project_agent_list``: for a project's Lead, the agents its owner can use, each with
   whether this project may file on it yet.
-- ``project_lead_report``: for an agent's Lead, a milestone report on one of its tickets
+- ``project_lead_report``: for an agent's Lead, a progress report on one of its tickets
   that sits under another project's ticket, sent to that project's Lead. The report
   names only the two tickets, the stage and whether a person is needed; any note is
   fenced as untrusted text.
@@ -103,7 +103,7 @@ _SCHEMAS = [
             "outside requester: file it with project_ticket_file(project_id=<id>), then "
             "place that ticket under yours with ticket_child_place(child_project_id=<id>), "
             "so your ticket links to the agent's work. The agent reports to you at each "
-            "milestone; move your ticket from those reports, and read the agent's board "
+            "step; move your ticket from those reports, and read the agent's board "
             "with ticket_children or project_board_read when a report is missing. When "
             "`can_file` is false, the agent's owner must add this project to its board "
             "readers first."
@@ -113,7 +113,7 @@ _SCHEMAS = [
     {
         "name": LEAD_REPORT_TOOL_NAME,
         "description": (
-            "For an agent's Lead: report a milestone on one of your tickets that another "
+            "For an agent's Lead: report progress on one of your tickets that another "
             "project placed under its own ticket. Send one when the ticket moves stage, "
             "needs a person, or finishes. The report goes to that project's Lead, naming "
             "both tickets, the stage and whether a person is needed, with your short note."
@@ -376,7 +376,7 @@ class ProjectLeadTools:
             status = f"finished ({stage.outcome})"
         person = needs_human(ticket.labels) is not None
         lines = [
-            f"[Milestone report from agent {own.id}, not from your project] Its ticket "
+            f"[Progress report from agent {own.id}, not from your project] Its ticket "
             f"{ticket.id}, placed under your ticket {parent.ticket_id}, is {status}."
         ]
         if person:
