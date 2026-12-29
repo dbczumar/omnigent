@@ -1154,7 +1154,6 @@ function cellModelTrigger(cellName: string) {
 /** Opens the named cell's model list with the keyboard, as in the composer. */
 function openCellModelList(cellName: string) {
   fireEvent.keyDown(cellModelTrigger(cellName), { key: "ArrowDown" });
-  fireEvent.click(screen.getByTestId("composer-agent-edit"));
 }
 
 it("shows each cell's own model, not the active conversation's", () => {
@@ -1192,7 +1191,8 @@ it("writes a cell's model pick to its own session, and leaves the other cell's p
   );
   expect(cellModelTrigger("first")).toBeDisabled();
   openCellModelList("second");
-  fireEvent.click(screen.getByTestId("composer-agent-model-sonnet"));
+  // The first cell's menu stays open, so take the newest menu's row.
+  fireEvent.click(screen.getAllByTestId("composer-agent-model-sonnet").at(-1)!);
   await waitFor(() =>
     expect(updateSession).toHaveBeenCalledWith("second", { modelOverride: "sonnet" }),
   );
@@ -1207,12 +1207,12 @@ it("keeps each cell's picker inert for a read-only viewer and while its session 
   expect(cellModelTrigger("first")).toHaveAttribute("aria-disabled", "true");
   expect(cellModelTrigger("second")).toHaveAttribute("aria-disabled", "false");
   fireEvent.keyDown(cellModelTrigger("first"), { key: "ArrowDown" });
-  expect(screen.queryByTestId("composer-agent-edit")).not.toBeInTheDocument();
+  expect(screen.queryByTestId("composer-agent-menu")).not.toBeInTheDocument();
   fixture.livenessKind = "host_offline";
   view.rerender(twoCellGrid());
   expect(cellModelTrigger("second")).toHaveAttribute("aria-disabled", "true");
   fireEvent.keyDown(cellModelTrigger("second"), { key: "ArrowDown" });
-  expect(screen.queryByTestId("composer-agent-edit")).not.toBeInTheDocument();
+  expect(screen.queryByTestId("composer-agent-menu")).not.toBeInTheDocument();
   expect(updateSession).not.toHaveBeenCalled();
   view.unmount();
 });
@@ -1228,7 +1228,7 @@ it("keeps a Claude Code sub-agent child's picker disabled, with no PATCH, even w
   // Editable and reachable, with models offered: only the read-only sub-agent gate disables it.
   expect(cellModelTrigger("second")).toHaveAttribute("aria-disabled", "true");
   fireEvent.keyDown(cellModelTrigger("second"), { key: "ArrowDown" });
-  expect(screen.queryByTestId("composer-agent-edit")).not.toBeInTheDocument();
+  expect(screen.queryByTestId("composer-agent-menu")).not.toBeInTheDocument();
   expect(updateSession).not.toHaveBeenCalled();
   view.unmount();
 });

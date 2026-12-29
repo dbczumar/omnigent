@@ -75,6 +75,9 @@ from omnigent.factory.ticket_routes import (
 from omnigent.factory.ticket_store import EVENT_PAGE_MAX, TICKET_PAGE_MAX
 from omnigent.factory.work_rules import project_work_rules
 from omnigent.inner._subprocess_lifecycle import to_thread_joined
+from omnigent.omni_agents.scope import filter_result as filter_scoped_result
+from omnigent.omni_agents.scope import front_lead_scope
+from omnigent.omni_agents.scope import refusal as scope_refusal
 from omnigent.planes.api import (
     SessionPromptAnswer,
     TicketCommentRequest,
@@ -1342,6 +1345,19 @@ class FactoryTools:
             return _error(exc.message)
         assert parsed is not None
         try:
+            scope = await to_thread_joined(front_lead_scope, self._factory, conversation)
+            if scope is not None:
+                refused = await to_thread_joined(
+                    scope_refusal, self._factory, scope, name, parsed.model_dump()
+                )
+                if refused is not None:
+                    return _error(refused)
+        except OmnigentError as exc:
+            return _error(exc.message)
+        except Exception:
+            _logger.exception("Could not check a Factory tool call's person scope")
+            return _error(f"{name} failed; try again")
+        try:
             if isinstance(parsed, SessionPromptAnswer):
                 if request is None:
                     raise OmnigentError("A runner request is required", code=ErrorCode.FORBIDDEN)
@@ -1406,6 +1422,10 @@ class FactoryTools:
             payload = await tool.run(
                 _Call(self._factory, caller, conversation, request, opener), parsed
             )
+            if scope is not None:
+                payload = await to_thread_joined(
+                    filter_scoped_result, self._factory, scope, name, payload
+                )
         except OmnigentError as exc:
             return _error(exc.message)
         except Exception:

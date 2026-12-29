@@ -1,0 +1,130 @@
+import type { GlobalTask } from "@/lib/globalTasksApi";
+
+export type FilterKey = "project" | "agent" | "state" | "requestedBy";
+export type TaskFilters = Record<FilterKey, string[]>;
+export type GroupBy = "state" | "project" | "agent";
+
+export const EMPTY_TASK_FILTERS: TaskFilters = {
+  project: [],
+  agent: [],
+  state: [],
+  requestedBy: [],
+};
+
+/** The Project filter's value for tasks on no project's board (reserved for agent boards). */
+export const NO_PROJECT = "__no_project__";
+const NO_AGENT = "__no_agent__";
+
+export interface FilterOption {
+  value: string;
+  label: string;
+  count: number;
+}
+
+function filterValue(task: GlobalTask, key: FilterKey): string {
+  switch (key) {
+    case "project":
+      return task.project_id || NO_PROJECT;
+    case "agent":
+      return task.agent ?? NO_AGENT;
+    case "state":
+      return task.state;
+    case "requestedBy":
+      return task.requested_by ?? "";
+  }
+}
+
+function filterLabel(task: GlobalTask, key: FilterKey): string {
+  switch (key) {
+    case "project":
+      return task.project_name || "No project";
+    case "agent":
+      return task.agent ?? "Unassigned";
+    case "state":
+      return task.state === "done" ? "Done" : "In progress";
+    case "requestedBy":
+      return task.requested_by ?? "Unknown";
+  }
+}
+
+/** Each filter's choices with how many listed tasks carry them; Project always offers "No project". */
+export function filterOptions(tasks: GlobalTask[]): Record<FilterKey, FilterOption[]> {
+  const result = {} as Record<FilterKey, FilterOption[]>;
+  for (const key of ["project", "agent", "state", "requestedBy"] as FilterKey[]) {
+    const seen = new Map<string, FilterOption>();
+    for (const task of tasks) {
+      const value = filterValue(task, key);
+      const option = seen.get(value) ?? { value, label: filterLabel(task, key), count: 0 };
+      option.count += 1;
+      seen.set(value, option);
+    }
+    if (key === "project" && !seen.has(NO_PROJECT)) {
+      seen.set(NO_PROJECT, { value: NO_PROJECT, label: "No project", count: 0 });
+    }
+    result[key] = [...seen.values()].sort(
+      (a, b) =>
+        Number(a.value === NO_PROJECT) - Number(b.value === NO_PROJECT) ||
+        a.label.localeCompare(b.label),
+    );
+  }
+  return result;
+}
+
+/** Tasks matching every filter that has a value; values within one filter are alternatives. */
+export function applyTaskFilters(tasks: GlobalTask[], filters: TaskFilters): GlobalTask[] {
+  const active = (Object.keys(filters) as FilterKey[]).filter((key) => filters[key].length > 0);
+  return tasks.filter((task) =>
+    active.every((key) => filters[key].includes(filterValue(task, key))),
+  );
+}
+
+/** Within a group: what blocks first, then the nearest target date, then the oldest. */
+export function compareTasks(a: GlobalTask, b: GlobalTask): number {
+  if (a.needs_you !== b.needs_you) return a.needs_you ? -1 : 1;
+  if (a.stuck !== b.stuck) return a.stuck ? -1 : 1;
+  const aDate = a.target_date ?? "9999-12-31";
+  const bDate = b.target_date ?? "9999-12-31";
+  if (aDate !== bDate) return aDate < bDate ? -1 : 1;
+  return a.created_at - b.created_at;
+}
+
+export interface TaskGroups {
+  needsYou: GlobalTask[];
+  active: { key: string; title: string; tasks: GlobalTask[] }[];
+  done: GlobalTask[];
+}
+
+/**
+ * Needs you always comes first, whatever the grouping; then in-progress tasks grouped by
+ * state, project or agent; done tasks fold away at the bottom, most recent first.
+ */
+export function groupTasks(tasks: GlobalTask[], groupBy: GroupBy): TaskGroups {
+  const needsYou = tasks.filter((task) => task.needs_you).sort(compareTasks);
+  const rest = tasks.filter((task) => !task.needs_you);
+  const done = rest
+    .filter((task) => task.state === "done")
+    .sort((a, b) => b.updated_at - a.updated_at);
+  const inProgress = rest.filter((task) => task.state !== "done").sort(compareTasks);
+  if (groupBy === "state") {
+    return {
+      needsYou,
+      active: inProgress.length
+        ? [{ key: "in-progress", title: "In progress", tasks: inProgress }]
+        : [],
+      done,
+    };
+  }
+  const byKey = new Map<string, { key: string; title: string; tasks: GlobalTask[] }>();
+  for (const task of inProgress) {
+    const key = groupBy === "project" ? filterValue(task, "project") : filterValue(task, "agent");
+    const title = groupBy === "project" ? filterLabel(task, "project") : filterLabel(task, "agent");
+    const group = byKey.get(key) ?? { key, title, tasks: [] };
+    group.tasks.push(task);
+    byKey.set(key, group);
+  }
+  return {
+    needsYou,
+    active: [...byKey.values()].sort((a, b) => a.title.localeCompare(b.title)),
+    done,
+  };
+}

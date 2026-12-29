@@ -560,12 +560,12 @@ def _session_model_rows(page: Page, rig: ClaudeParityRig) -> list[dict[str, str]
         gear = page.get_by_test_id("composer-config-gear")
         expect(gear).to_be_visible(timeout=30_000)
         with contextlib.suppress(AssertionError, PlaywrightError):
-            if not page.get_by_test_id("composer-agent-edit").is_visible():
+            if not page.get_by_test_id("composer-agent-config-menu").is_visible():
                 gear.click()
-            page.get_by_test_id("composer-agent-edit").click(timeout=5_000)
         page.wait_for_timeout(500)
         rows: list[dict[str, str]] = []
-        for option in page.locator('[role="menuitemcheckbox"][data-model-id]').all():
+        # Desktop model rows with an Effort flyout are submenu triggers marked data-active.
+        for option in page.locator('[data-testid="composer-agent-models"] [data-model-id]').all():
             text = " ".join((option.inner_text() or "").split())
             if text.endswith("(current)"):
                 continue
@@ -573,7 +573,8 @@ def _session_model_rows(page: Page, rig: ClaudeParityRig) -> list[dict[str, str]
                 {
                     "id": option.get_attribute("data-model-id") or "",
                     "text": text,
-                    "checked": option.get_attribute("aria-checked") or "",
+                    "checked": option.get_attribute("aria-checked")
+                    or ("true" if option.get_attribute("data-active") == "true" else ""),
                 }
             )
         if rows:
