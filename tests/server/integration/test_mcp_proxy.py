@@ -279,14 +279,14 @@ _VALID_TASK = {
         ),
         (
             {"name": "sys_scheduled_task_create", "arguments": _VALID_TASK},
-            "Agent wants to create scheduled task 'nightly triage'",
+            'Create automation "nightly triage"',
         ),
         (
             {
                 "name": "sys_scheduled_task_update",
                 "arguments": {**_VALID_TASK, "scheduled_task_id": "sched_0123456789abcdef"},
             },
-            "Agent wants to update scheduled task sched_0123456789abcdef",
+            'Change automation sched_0123456789abcdef, renaming it "nightly triage"',
         ),
     ],
     ids=["terminal", "watch", "reminder", "task-create", "task-update"],
@@ -339,7 +339,7 @@ async def test_the_pi_ask_path_runs_a_bridged_tool_only_after_its_guard_asks(
         # One guard asked: merged ASKs would join their reasons into this card.
         message = card_request["params"]["message"]
         assert card in message
-        assert message.count("Approve?") == 1, message
+        assert message.count(card) == 1, message
         assert executions == []
         retry = {
             **launch,
@@ -478,7 +478,7 @@ async def test_the_pi_ask_path_runs_sys_call_async_whose_inner_call_asks_once(
 
 
 _WATCH_CARD = "Agent wants to attach a background watcher to this session"
-_TASK_CARD = "Agent wants to create scheduled task 'nightly triage'"
+_TASK_CARD = 'Create automation "nightly triage"'
 _WATCH_CALL = {"name": "sys_watch_set", "arguments": {"command": "git status"}}
 _TASK_CALL = {"name": "sys_scheduled_task_create", "arguments": _VALID_TASK}
 
