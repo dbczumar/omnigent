@@ -1,4 +1,4 @@
-// Tests for the scheduled-task DETAIL page (`/tasks/:taskId`): header + prompt
+// Tests for the scheduled-task DETAIL page (`/automations/:taskId`): header + prompt
 // + configuration + run-history rendering from mocked hooks, the header actions
 // (Run now fires the mutation + shows a toast, delete navigates back, edit and
 // share open their dialogs),
@@ -982,7 +982,7 @@ describe("header actions", () => {
         "st_1",
         expect.objectContaining({ onSuccess: expect.any(Function) }),
       );
-      expect(navigate).toHaveBeenCalledWith("/tasks");
+      expect(navigate).toHaveBeenCalledWith("/automations");
     },
   );
 
@@ -1023,7 +1023,7 @@ describe("sharing", () => {
 
   function renderSharingPage(
     info: ServerInfo,
-    entry = "/tasks/st_1",
+    entry = "/automations/st_1",
     overrides: Partial<ScheduledTask> = {},
   ) {
     setTask(task({ ownerUserId: "alice@example.com", sessionMode: "continue", ...overrides }));
@@ -1051,7 +1051,7 @@ describe("sharing", () => {
     ["from an older server", {}],
   ])("opens the share dialog for this automation (%s)", (_label, overrides) => {
     vi.mocked(useViewerId).mockReturnValue("alice@example.com");
-    renderSharingPage(sharingInfo, "/tasks/st_1", overrides);
+    renderSharingPage(sharingInfo, "/automations/st_1", overrides);
     expect(screen.queryByTestId("share-dialog-open")).toBeNull();
 
     fireEvent.click(screen.getByRole("button", { name: "Share automation" }));
@@ -1065,7 +1065,7 @@ describe("sharing", () => {
 
   it("opens the share dialog from a session's link and replaces the request on close", () => {
     vi.mocked(useViewerId).mockReturnValue("alice@example.com");
-    renderSharingPage(sharingInfo, "/tasks/st_1?share=1");
+    renderSharingPage(sharingInfo, "/automations/st_1?share=1");
 
     expect(screen.getByTestId("share-dialog-open")).toHaveAttribute("data-automation-id", "st_1");
     fireEvent.click(screen.getByRole("button", { name: "Close share" }));
@@ -1082,7 +1082,7 @@ describe("sharing", () => {
     ["the automation is legacy", sharingInfo, "alice@example.com", { shareable: false }],
   ])("ignores the link's request when %s", (_label, info, viewerId, overrides) => {
     vi.mocked(useViewerId).mockReturnValue(viewerId);
-    renderSharingPage(info, "/tasks/st_1?share=1", overrides);
+    renderSharingPage(info, "/automations/st_1?share=1", overrides);
     expect(screen.queryByTestId("share-dialog-open")).toBeNull();
   });
 
@@ -1097,7 +1097,7 @@ describe("sharing", () => {
     vi.mocked(useViewerId).mockReturnValue("alice@example.com");
     renderSharingPage(
       { ...sharingInfo, ...(sharingMode && { sharing_mode: sharingMode }) },
-      "/tasks/st_1",
+      "/automations/st_1",
       { shareable },
     );
 
@@ -1128,14 +1128,14 @@ describe("an automation shared with the viewer", () => {
       ...overrides,
     });
 
-  function renderShared(data: ScheduledTask, entry = "/tasks/st_1") {
+  function renderShared(data: ScheduledTask, entry = "/automations/st_1") {
     vi.mocked(useViewerId).mockReturnValue("bob@example.com");
     setTask(data);
     render(<CapabilitiesProvider info={sharingInfo}>{pageTree([entry])}</CapabilitiesProvider>);
   }
 
   it("names its owner and shows every change disabled with why", () => {
-    renderShared(sharedTask(), "/tasks/st_1?share=1");
+    renderShared(sharedTask(), "/automations/st_1?share=1");
     expect(screen.getByTestId("task-detail-owner")).toHaveTextContent("Shared by Alice");
     const controls: [string, string][] = [
       ["Share automation", "Only the automation's owner can share it."],

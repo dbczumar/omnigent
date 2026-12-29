@@ -441,6 +441,7 @@ describe("quick pin/unpin hover button", () => {
   });
 
   it("tints the new-project icon selector with the active theme accent", () => {
+    mocks.projects = ["Sprint 42"];
     renderSidebar();
     fireEvent.click(screen.getByTestId("new-project"));
 
@@ -469,15 +470,13 @@ describe("quick pin/unpin hover button", () => {
     );
   });
 
-  it("hides the Projects list-actions kebab when there are no projects", () => {
-    // With no projects, the kebab has nothing to offer (no expand/collapse, no
-    // sessions to select) and would open empty — so it's hidden entirely,
-    // leaving just the "New project" button.
+  it("shows no Projects section until there are projects", () => {
     mocks.projects = [];
     renderSidebar();
 
+    expect(screen.queryByText("Projects")).toBeNull();
+    expect(screen.queryByTestId("new-project")).toBeNull();
     expect(screen.queryByTestId("project-list-actions")).toBeNull();
-    expect(screen.getByTestId("new-project")).toBeInTheDocument();
   });
 
   it("toggles the pin without opening the kebab menu, moving the row under Pinned", () => {

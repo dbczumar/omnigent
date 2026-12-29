@@ -1614,6 +1614,31 @@ async def test_a_shared_project_in_the_list_opens_no_factory_settings(
 
 
 @pytest.mark.asyncio
+async def test_a_shared_viewer_reads_the_lead_and_target_date_the_owner_set(
+    server: Any, db_uri: str
+) -> None:
+    """Every viewer's header names the same lead; the owner's session defaults stay theirs."""
+    client, _provider, _ = await server("factory")
+    project_id = await _project(client, db_uri)
+    own = await client.get(f"/v1/projects/{project_id}", headers=AS_ALICE)
+    assert own.status_code == 200, own.text
+    config = {**own.json()["config"], "lead": "carol@example.com", "target_date": "2027-01-31"}
+    saved = await client.patch(
+        f"/v1/projects/{project_id}", json={"config": config}, headers=AS_ALICE
+    )
+    assert saved.status_code == 200, saved.text
+    _share(db_uri, project_id, LEVEL_READ)
+
+    read = await client.get(f"/v1/projects/{project_id}", headers=AS_BOB)
+    assert read.status_code == 200, read.text
+    assert read.json()["shared"] is True
+    assert read.json()["config"] == {"lead": "carol@example.com", "target_date": "2027-01-31"}
+    listed = await client.get("/v1/projects", headers=AS_BOB)
+    shared = [item for item in listed.json()["shared_projects"] if item["id"] == project_id]
+    assert shared and shared[0]["config"] == read.json()["config"]
+
+
+@pytest.mark.asyncio
 async def test_turn_end_gate_and_usage_record_need_no_key_call(
     server: Any, db_uri: str, key_service: _CountingKeyService
 ) -> None:

@@ -239,7 +239,9 @@ def _board_costs(
     return costs
 
 
-def refreshable_boards(factory: FactoryRuntime, view: dict[str, Any], reader: str) -> list[str]:
+def refreshable_boards(
+    factory: FactoryRuntime, view: dict[str, Any], reader: str | None
+) -> list[str]:
     """The boards in *view*'s ``via`` that *reader* may refresh: Editor there, as Factory's
     own refresh route requires."""
     from omnigent.server.auth import LEVEL_EDIT

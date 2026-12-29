@@ -44,7 +44,7 @@ def create_omni_skill_router(auth_provider: AuthProvider | None) -> APIRouter:
     """Build the skill routes; mount them under ``/v1``."""
     router = APIRouter(include_in_schema=False)
 
-    def _caller(request: Request, agent_id: str, level: int) -> tuple[Any, Any, str]:
+    def _caller(request: Request, agent_id: str, level: int) -> tuple[Any, Any, str | None]:
         user_id = require_user(request, auth_provider)
         factory = getattr(request.app.state, "factory", None)
         if factory is None:

@@ -149,7 +149,7 @@ runs' sessions in their own Omnigent Automation folder.
   Without automation pages (`automations_v2` off) the name opens the automations
   list instead.
 - **Shared with me:** as someone an automation is shared with, open Automations
-  and the Shared with me tab, or follow `/tasks?view=shared`. Select a card to
+  and the Shared with me tab, or follow `/automations?view=shared`. Select a card to
   open its read-only page.
 - **Sidebar folder:** as that person, select Me in the sidebar's Owner menu
   (alone or with Others) and expand Omnigent Automation.

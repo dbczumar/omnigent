@@ -1665,21 +1665,14 @@ describe("Sidebar session list", () => {
     expect(within(primaryNav).queryByTestId("toggle-selection-mode")).toBeNull();
   });
 
-  it("paints the Inbox count with the shared active treatment while Inbox is inactive", () => {
-    // Off the /inbox route the badge is the only carrier of the count's
-    // treatment, so it wears the same --sidebar-active wash and foreground as
-    // a selected session row.
+  it("shows the Tasks count as a pink pill beside Tasks", () => {
     mockConversations([conv("conv_awaiting", "Claude Code", { pending_elicitations_count: 2 })]);
     renderSidebar();
 
     const inbox = screen.getByTestId("inbox-button");
-    expect(inbox).not.toHaveClass("bg-[var(--sidebar-active)]");
     const badge = within(inbox).getByLabelText("2 things need you");
-    expect(badge).toHaveClass(
-      "bg-[var(--sidebar-active)]",
-      "text-[var(--sidebar-active-foreground)]",
-    );
-    expect(badge.className).not.toContain("brand-accent");
+    expect(badge).toHaveClass("rounded-full", "bg-pink-600", "text-white");
+    expect(badge).not.toHaveClass("ml-auto");
   });
 
   it("counts what needs the viewer on the Tasks page when the Factory is on", async () => {
@@ -1809,21 +1802,14 @@ describe("Sidebar session list", () => {
     ).toHaveTextContent("1");
   });
 
-  it("lets the active Inbox row show through the count badge", () => {
-    // On /inbox the row itself paints the translucent --sidebar-active wash.
-    // The badge keeps the shared active foreground but stays transparent so
-    // the wash is not double-composited into a darker fill.
+  it("keeps the Tasks count pink on the active Tasks row", () => {
     mockConversations([conv("conv_awaiting", "Claude Code", { pending_elicitations_count: 2 })]);
     renderSidebar(true, "/inbox");
 
     const inbox = screen.getByTestId("inbox-button");
-    expect(inbox).toHaveClass(
-      "bg-[var(--sidebar-active)]",
-      "text-[var(--sidebar-active-foreground)]",
-    );
+    expect(inbox).toHaveClass("bg-[var(--sidebar-active)]");
     const badge = within(inbox).getByLabelText("2 things need you");
-    expect(badge).toHaveClass("bg-transparent", "text-[var(--sidebar-active-foreground)]");
-    expect(badge).not.toHaveClass("bg-[var(--sidebar-active)]");
+    expect(badge).toHaveClass("bg-pink-600", "text-white");
   });
 
   it("hides Usage navigation while the release feature is off", () => {
@@ -1950,14 +1936,14 @@ describe("Sidebar session list", () => {
     expect(within(sessionsSection!).queryByRole("link", { name: "New session" })).toBeNull();
   });
 
-  it("renders the 'Automations' nav row directly under 'Tasks' and routes to /tasks", () => {
+  it("renders the 'Automations' nav row directly under 'Tasks' and routes to /automations", () => {
     mockConversations(THREE_TYPE_CONVERSATIONS);
     renderSidebar(true, "/", undefined, AUTOMATIONS_INFO);
 
     const scheduled = screen.getByTestId("scheduled-tasks-nav");
-    // Full-width nav ROW (a link), labeled "Automations", pointing at /tasks —
+    // Full-width nav ROW (a link), labeled "Automations", pointing at /automations —
     // not the old top-right icon button.
-    expect(scheduled).toHaveAttribute("href", "/tasks");
+    expect(scheduled).toHaveAttribute("href", "/automations");
     expect(scheduled).toHaveTextContent("Automations");
     // The removed icon-button version must be gone.
     expect(screen.queryByTestId("scheduled-tasks-button")).toBeNull();
@@ -2003,9 +1989,9 @@ describe("Sidebar session list", () => {
     expect(screen.getByTestId("new-chat-button")).toBeInTheDocument();
   });
 
-  it("marks the 'Automations' nav row active when on /tasks", () => {
+  it("marks the 'Automations' nav row active when on /automations", () => {
     mockConversations(THREE_TYPE_CONVERSATIONS);
-    renderSidebar(true, "/tasks", undefined, AUTOMATIONS_INFO);
+    renderSidebar(true, "/automations", undefined, AUTOMATIONS_INFO);
 
     // Active/selected state uses the SAME shared active-highlight as the sibling
     // nav rows (New session / Inbox) — the `--sidebar-active` pill, not an
@@ -2067,9 +2053,9 @@ describe("Sidebar session list", () => {
     expect(screen.getByTestId("new-chat-button")).not.toHaveAttribute("aria-current");
   });
 
-  it("marks Automations active (not New session) on /tasks/:taskId (detail route)", () => {
+  it("marks Automations active (not New session) on /automations/:taskId (detail route)", () => {
     mockConversations(THREE_TYPE_CONVERSATIONS);
-    renderSidebar(true, "/tasks/task_abc123", undefined, AUTOMATIONS_INFO);
+    renderSidebar(true, "/automations/task_abc123", undefined, AUTOMATIONS_INFO);
 
     // Automations is highlighted on the detail route — same pill as the list page.
     expect(screen.getByTestId("scheduled-tasks-nav").className).toContain(
@@ -2506,7 +2492,7 @@ describe("Sidebar Edit sidebar", () => {
     ).toEqual(["Automations", "Edit sidebar…"]);
     expect(within(menu).getByRole("menuitem", { name: "Automations" })).toHaveAttribute(
       "href",
-      "/tasks",
+      "/automations",
     );
   });
 
@@ -3731,7 +3717,8 @@ describe("Sidebar tabs", () => {
       expect(screen.getByText("Projects")).toBeInTheDocument();
 
       showSharedTab();
-      expect(screen.getByText("Projects")).toBeInTheDocument();
+      // No shared project has loaded, so the section shows for the failed load's Retry.
+      expect(await screen.findByText("Projects")).toBeInTheDocument();
       expect(screen.queryByText("Alpha")).toBeNull();
       expect(screen.getByText("conv_shared")).toBeInTheDocument();
       const initialRetry = await screen.findByRole("button", { name: "Retry shared projects" });
@@ -7334,6 +7321,8 @@ describe("sidebar_grouping_ui release flag", () => {
 
   it("puts the filter and Select on the Projects header, leaving New session on Sessions", () => {
     mockConversations(THREE_TYPE_CONVERSATIONS);
+    // The Projects section, which carries the filter, shows once there is a project.
+    projectsMock.push("Alpha");
     renderGroupingSidebar();
 
     expect(

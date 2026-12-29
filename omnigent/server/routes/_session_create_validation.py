@@ -102,6 +102,7 @@ async def resolve_project_session_create(
     project_store: ProjectStore | None,
     launchable_sandbox_providers: Collection[str] = (),
     factory: FactoryRuntime | None = None,
+    shared_agents: FactoryRuntime | None = None,
     source_session_id: str | None = None,
     from_agent: bool = False,
 ) -> ProjectCreateResolution:
@@ -118,7 +119,8 @@ async def resolve_project_session_create(
     and the project's defaults. Elsewhere the field is ignored, as before.
     *source_session_id* (the verified agent session a server route starts an
     identity's session for) and *from_agent* (whether a runner sent the request)
-    decide which identities it may start.
+    decide which identities it may start. *shared_agents* lets a create path that
+    starts no identity sessions still file into an agent shared with the caller.
     """
     fields_set = set(body.model_fields_set)
     project_id = getattr(body, "project_id", None)
@@ -134,7 +136,9 @@ async def resolve_project_session_create(
     project = await asyncio.to_thread(project_store.get, project_id, user_id=user_id)
     shared_agent = False
     if project is None:
-        project = await asyncio.to_thread(_shared_agent_project, factory, project_id, user_id)
+        project = await asyncio.to_thread(
+            _shared_agent_project, factory or shared_agents, project_id, user_id
+        )
         shared_agent = project is not None
     if project is None:
         raise OmnigentError("Project not found", code=ErrorCode.NOT_FOUND)

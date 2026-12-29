@@ -3000,6 +3000,7 @@ def create_scheduled_tasks_router(
         ):
             return JSONResponse({"scheduled_tasks": [], "next_cursor": None})
         assert permission_store is not None
+        project: Project | None = None
         if project_id is not None:
             project = await asyncio.to_thread(
                 readable_automation_project, request, project_id, owner
@@ -3007,7 +3008,7 @@ def create_scheduled_tasks_router(
             if project is None:
                 raise OmnigentError("Project not found", code=ErrorCode.NOT_FOUND)
         agent_page = None
-        if project_id is not None and omni_agent_automations.is_agent_project(project):
+        if project is not None and omni_agent_automations.is_agent_project(project):
             # An agent's Managers see every automation aimed at it, whoever made it.
             if not await asyncio.to_thread(
                 omni_agent_automations.can_manage_agent, request.app.state.factory, project, owner
@@ -3030,7 +3031,7 @@ def create_scheduled_tasks_router(
         if agent_page is not None:
             loaded = agent_page
             task_ids = list(loaded)
-        elif project_id is not None:
+        elif project is not None:
             if project.user_id == owner:
                 return JSONResponse({"scheduled_tasks": [], "next_cursor": None})
             project_cursor = None
@@ -3045,16 +3046,18 @@ def create_scheduled_tasks_router(
                     status_code=422, detail="Invalid project automations cursor"
                 ) from exc
 
+            listed = project
+
             def read_project_page() -> tuple[dict[str, ScheduledTask], str | None]:
-                with request.app.state.factory_owner_scope(project.user_id):
+                with request.app.state.factory_owner_scope(listed.user_id):
                     candidates, continuation, _ = store.list_owner_page(
-                        project.user_id, after=project_cursor, limit=limit, kinds=("automation",)
+                        listed.user_id, after=project_cursor, limit=limit, kinds=("automation",)
                     )
                     loaded = {
                         task.id: task
                         for task in candidates
-                        if task.project_id == project.id
-                        and owns_scheduled_task(task, project.user_id)
+                        if task.project_id == listed.id
+                        and owns_scheduled_task(task, listed.user_id)
                         and project_automation_read_allowed(request, task)
                     }
                 return loaded, f"{continuation[0]}:{continuation[1]}" if continuation else None

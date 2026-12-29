@@ -6,6 +6,19 @@
 import { authenticatedFetch } from "./identity";
 import { apiErrorFromResponse } from "./apiError";
 
+/** An agent's results since the start of the month; a count with `_more` set is a floor. */
+export interface OmniAgentActivity {
+  /** Null when merged PRs can't be counted, such as without a GitHub sign-in. */
+  merged_prs: number | null;
+  merged_prs_more: boolean;
+  tasks_done: number;
+  tasks_done_more: boolean;
+  /** The month's start, in epoch seconds. */
+  since: number;
+  /** The counts in words, such as "7 PRs merged · 12 tasks done". */
+  summary: string;
+}
+
 export interface OmniAgent {
   object: "omni_agent";
   id: string;
@@ -35,6 +48,8 @@ export interface OmniAgent {
   is_new?: boolean;
   /** The monthly spend limit in micro-dollars, or null for no limit. */
   monthly_limit_micros?: number | null;
+  /** What the agent got done this month, or null when its board can't be read. */
+  activity?: OmniAgentActivity | null;
   /** When the agent was deleted, for one in the recently deleted list. */
   deleted_at?: number | null;
   /** Last moment a deleted agent can be restored. */
@@ -306,4 +321,49 @@ export async function listDeletedOmniAgents(signal?: AbortSignal): Promise<OmniA
     await authenticatedFetch(`${BASE}/deleted`, { signal }),
   );
   return body.data;
+}
+
+/** A harness the agent's workers can run on (server: `agent_worker_harness._view`). */
+export interface WorkerHarnessOption {
+  harness: string;
+  name: string;
+  /** Whether the agent's host can start it; null when unknown or not shown to the caller. */
+  ready: boolean | null;
+}
+
+export interface WorkerHarnessSetting {
+  object: "omni_agent.worker_harness";
+  agent_id: string;
+  worker_harness: string;
+  is_default: boolean;
+  options: WorkerHarnessOption[];
+}
+
+export function workerHarnessQueryKey(projectId: string) {
+  return [...OMNI_AGENTS_QUERY_KEY, projectId, "worker-harness"] as const;
+}
+
+function workerHarnessPath(projectId: string): string {
+  return `/v1/projects/${encodeURIComponent(projectId)}/worker-harness`;
+}
+
+export async function getWorkerHarness(
+  projectId: string,
+  signal?: AbortSignal,
+): Promise<WorkerHarnessSetting> {
+  return json(await authenticatedFetch(workerHarnessPath(projectId), { signal }));
+}
+
+/** Managers only; only workers started afterwards use it. */
+export async function setWorkerHarness(
+  projectId: string,
+  harness: string,
+): Promise<WorkerHarnessSetting> {
+  return json(
+    await authenticatedFetch(workerHarnessPath(projectId), {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ harness }),
+    }),
+  );
 }

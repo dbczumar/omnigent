@@ -443,7 +443,8 @@ class OmniAgentService:
             config={**current.config, OMNI_AGENT_CONFIG_KEY: block},
         )
         updated = OmniAgent.from_project(project) if project is not None else None
-        return updated or agent
+        # The project alone reads as its owner's; a Manager's write still answers as theirs.
+        return replace(updated, access=agent.access) if updated is not None else agent
 
     def promote(self, user_id: str | None, agent_id: str) -> OmniAgent | None:
         """Move an agent another agent made to the top level of the nav; nothing else changes."""

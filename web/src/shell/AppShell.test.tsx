@@ -35,6 +35,7 @@ import type * as ResumeSandboxCommandModule from "@/shell/resumeSandboxCommand";
 import type * as ClaudeTerminalDraftModule from "@/lib/claudeTerminalDraft";
 import type * as UseTerminalsModule from "@/hooks/useTerminals";
 import type { TerminalInfo } from "@/lib/terminals";
+import { OMNI_AGENT_THREAD_LABEL } from "@/lib/omniAgentsApi";
 import type * as UsePullRequestsModule from "@/hooks/usePullRequests";
 import type * as UseChildSessionsModule from "@/hooks/useChildSessions";
 import type * as UseSessionModule from "@/hooks/useSession";
@@ -4345,7 +4346,7 @@ describe("Session overview", () => {
 
 describe("Right workspace card visibility", () => {
   it.each([true, false, undefined])(
-    "preserves a pinned Tasks tab with native to-dos on workflows=%s",
+    "preserves a pinned Plan tab with native to-dos on workflows=%s",
     (workflows) => {
       mockConversations([{ id: "conv_tasks", permission_level: null }]);
       useChatStore.setState({
@@ -4363,7 +4364,7 @@ describe("Right workspace card visibility", () => {
         }),
       );
 
-      expect(screen.getByRole("tab", { name: "Tasks" })).toHaveAttribute("aria-selected", "true");
+      expect(screen.getByRole("tab", { name: "Plan" })).toHaveAttribute("aria-selected", "true");
     },
   );
 
@@ -4422,7 +4423,7 @@ describe("Right workspace card visibility", () => {
         fireEvent.click(screen.getByRole("button", { name: "Expand right panel" }));
       }
       expect(screen.getByRole("tab", { name: "Changes" })).toHaveAttribute("aria-selected", "true");
-      expect(screen.getByRole("tab", { name: "Tasks" })).toHaveAttribute("aria-selected", "false");
+      expect(screen.getByRole("tab", { name: "Plan" })).toHaveAttribute("aria-selected", "false");
       expect(readSessionWorkspaceState("conv_tasks").rightRailTab).toBe("changes");
     },
   );
@@ -4457,7 +4458,7 @@ describe("Right workspace card visibility", () => {
   it.each([
     ["the agent's first plan", () => showTasksTabBesideChat("conv_tasks")],
     ["a click", () => openTasksTab("conv_tasks")],
-  ])("opens a collapsed rail on the Tasks tab for %s", async (_, requestTasksTab) => {
+  ])("opens a collapsed rail on the Plan tab for %s", async (_, requestTasksTab) => {
     writeWorkspacePanelDefault("collapsed");
     bindSessionWithTasks();
     renderShell("/c/conv_tasks", serverInfo());
@@ -4467,10 +4468,10 @@ describe("Right workspace card visibility", () => {
     act(requestTasksTab);
 
     expect(workspaceRail()).toBeInTheDocument();
-    expect(screen.getByRole("tab", { name: "Tasks" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("tab", { name: "Plan" })).toHaveAttribute("aria-selected", "true");
   });
 
-  it("opens a collapsed rail on the Tasks tab for a click that navigates to its session", async () => {
+  it("opens a collapsed rail on the Plan tab for a click that navigates to its session", async () => {
     writeWorkspacePanelDefault("collapsed");
     bindSessionWithTasks();
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -4485,7 +4486,36 @@ describe("Right workspace card visibility", () => {
     fireEvent.click(link);
 
     await waitFor(() => expect(workspaceRail()).toBeInTheDocument());
+    expect(screen.getByRole("tab", { name: "Plan" })).toHaveAttribute("aria-selected", "true");
+  });
+
+  it("keeps a Tasks tab request for an agent thread until the thread loads", async () => {
+    writeWorkspacePanelDefault("collapsed");
+    // Its desktop viewport, without its session's own tasks.
+    bindSessionWithTasks();
+    bindConversationForTest(null);
+    mockConversations([]);
+    useSessionMock.mockReturnValue({ session: null, isLoading: true, error: null });
+    act(() => openTasksTab("conv_agent"));
+    renderShell("/c/conv_agent", serverInfo({ session_journal: false }), { rerenderable: true });
+    await tasksSettled();
+    expect(useSessionTasksActions.getState().tasksTabToOpen).toBe("conv_agent");
+    expect(workspaceRail()).toBeNull();
+
+    useSessionMock.mockReturnValue({
+      session: sessionSnapshot({
+        id: "conv_agent",
+        projectId: "p-agent",
+        labels: { [OMNI_AGENT_THREAD_LABEL]: "p-agent" },
+      }),
+      isLoading: false,
+      error: null,
+    });
+    fireEvent.click(screen.getByTestId("rerender-shell"));
+
+    await waitFor(() => expect(workspaceRail()).toBeInTheDocument());
     expect(screen.getByRole("tab", { name: "Tasks" })).toHaveAttribute("aria-selected", "true");
+    expect(useSessionTasksActions.getState().tasksTabToOpen).toBeNull();
   });
 
   it.each([

@@ -7,6 +7,7 @@ import {
   shouldShowModelPicker,
 } from "@/lib/composerCapabilities";
 import {
+  shouldShowPermissionModeControl,
   shouldShowCodexApprovalModeControl,
   shouldShowCodexPlanModeControl,
   shouldShowGoalControl,
@@ -252,6 +253,22 @@ describe("shouldShowCodexApprovalModeControl", () => {
       false,
     );
     expect(shouldShowCodexApprovalModeControl(null)).toBe(false);
+  });
+});
+
+describe("an agent's thread", () => {
+  it("shows no permission or approval mode, whatever its harness", () => {
+    const thread = { omni_agent_thread: "omni" };
+    expect(
+      shouldShowPermissionModeControl({
+        labels: { "omnigent.wrapper": "claude-code-native-ui", ...thread },
+      }),
+    ).toBe(false);
+    expect(
+      shouldShowCodexApprovalModeControl({
+        labels: { "omnigent.wrapper": "codex-native-ui", ...thread },
+      }),
+    ).toBe(false);
   });
 });
 

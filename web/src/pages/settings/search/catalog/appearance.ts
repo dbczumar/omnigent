@@ -221,14 +221,14 @@ export const WORKSPACE_TABS_ENTRY = settingsEntry({
     "changes",
     "pull requests",
     "agents",
-    "tasks",
+    "plan",
   ],
   parts: {
     pinFiles: "Pin Files",
     pinChanges: "Pin Changes",
     pinPullRequests: "Pin Pull Requests",
     pinAgents: "Pin Agents",
-    pinTasks: "Pin Tasks",
+    pinTasks: "Pin Plan",
   },
   focus: "pinFiles",
 });
@@ -240,7 +240,7 @@ export const DEFAULT_WORKSPACE_TAB_ENTRY = settingsEntry({
   description:
     "Open this tab first, including in existing chats after reopening or refreshing. Later choices are remembered; file links still open their target.",
   keywords: ["workspace", "tab", "default", "first"],
-  choices: ["Files", "Changes", "Pull Requests", "Agents", "Tasks"],
+  choices: ["Files", "Changes", "Pull Requests", "Agents", "Plan"],
   // Shown only while a tab is pinned; until then, its reveal goes to the pins.
   revealedBy: "workspace-tabs",
 });

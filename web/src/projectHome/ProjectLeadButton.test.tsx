@@ -29,6 +29,8 @@ vi.mock("./useFactoryLead", () => ({
     lead: mocks.leads[projectId],
     refetch: projectId === "alpha" ? mocks.refetchAlpha : mocks.refetchBeta,
   }),
+  // These Leads already have sessions, so Chat never starts one here.
+  useStartFactoryLead: () => ({ mutateAsync: vi.fn() }),
 }));
 
 function LocationProbe() {

@@ -42,7 +42,9 @@ import {
   HarnessPickerSubContent,
 } from "@/components/composer/HarnessPicker";
 import {
+  lazy,
   type ReactNode,
+  Suspense,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -126,6 +128,7 @@ import {
   FolderGit2Icon,
   FolderIcon,
   FolderOpenIcon,
+  ListChecksIcon,
   PlusIcon,
   ShuffleIcon,
   WandSparklesIcon,
@@ -514,6 +517,11 @@ import {
   newSessionLocation,
   peekNewSessionHandoff,
 } from "@/lib/newSessionHandoff";
+
+// The panel's task detail reaches back into this module, so it loads on demand.
+const AgentTasksPanel = lazy(() =>
+  import("./agentTasks/AgentTasksPanel").then((m) => ({ default: m.AgentTasksPanel })),
+);
 
 // Short picker-row blurbs — the spec descriptions are long paragraphs that
 // truncate badly in the dropdown; other dialogs keep the server values.
@@ -8624,7 +8632,7 @@ function NewChatLandingContent({
     </footer>
   ) : null;
 
-  return (
+  const landing = (
     // The full-page home scrolls as one column; project and floating composers
     // keep their existing placement.
     <div
@@ -9253,38 +9261,44 @@ function NewChatLandingContent({
                       </DropdownMenu>
                     </MobileHeaderControlPortal>
 
-                    <SessionControlPortal sessionId={null} slot="permission">
-                      {noExecutionTargetSelected ? (
-                        <ComposerPermissionPicker
-                          label="Permission mode"
-                          value="No host selected"
-                          harness={permissionHarness}
-                          disabled
-                          iconOnly
-                          options={directModeOptions}
-                          onSelect={selectDirectMode}
-                          testIdPrefix="new-chat-landing"
-                        />
-                      ) : pickerLoading && !interactiveWhileLoading && cachedPermission === null ? (
-                        <NewChatPickerLoading
-                          label="Loading permissions"
-                          testId="new-chat-landing-permission-loading"
-                        />
-                      ) : visiblePermissionRow ? (
-                        <ComposerPermissionPicker
-                          label={visiblePermissionRow.label}
-                          value={visiblePermissionRow.value}
-                          harness={smartRoutingHarnessSelected ? null : permissionHarness}
-                          selectedValue={selectedDirectMode}
-                          loading={pickerLoading}
-                          interactiveWhileLoading={interactiveWhileLoading}
-                          disabled={homeProjectSaved}
-                          options={permissionOptions}
-                          onSelect={selectPermissionOption}
-                          testIdPrefix="new-chat-landing"
-                        />
-                      ) : null}
-                    </SessionControlPortal>
+                    {/* An agent's thread is a chat with the agent, not a coding session, so
+                it has no permission mode to pick. */}
+                    {landingAgentId === null && (
+                      <SessionControlPortal sessionId={null} slot="permission">
+                        {noExecutionTargetSelected ? (
+                          <ComposerPermissionPicker
+                            label="Permission mode"
+                            value="No host selected"
+                            harness={permissionHarness}
+                            disabled
+                            iconOnly
+                            options={directModeOptions}
+                            onSelect={selectDirectMode}
+                            testIdPrefix="new-chat-landing"
+                          />
+                        ) : pickerLoading &&
+                          !interactiveWhileLoading &&
+                          cachedPermission === null ? (
+                          <NewChatPickerLoading
+                            label="Loading permissions"
+                            testId="new-chat-landing-permission-loading"
+                          />
+                        ) : visiblePermissionRow ? (
+                          <ComposerPermissionPicker
+                            label={visiblePermissionRow.label}
+                            value={visiblePermissionRow.value}
+                            harness={smartRoutingHarnessSelected ? null : permissionHarness}
+                            selectedValue={selectedDirectMode}
+                            loading={pickerLoading}
+                            interactiveWhileLoading={interactiveWhileLoading}
+                            disabled={homeProjectSaved}
+                            options={permissionOptions}
+                            onSelect={selectPermissionOption}
+                            testIdPrefix="new-chat-landing"
+                          />
+                        ) : null}
+                      </SessionControlPortal>
+                    )}
                     {codexPlanModeSelectable && codexPlanMode && (
                       <span
                         data-testid="new-chat-landing-plan-mode"
@@ -9863,6 +9877,28 @@ function NewChatLandingContent({
             : undefined
         }
       />
+    </div>
+  );
+  // An agent's page reads beside its Tasks, as its thread does, before the thread exists.
+  if (landingAgent === null || isMobileViewport) return landing;
+  return (
+    <div className="flex min-h-0 flex-1">
+      {landing}
+      <aside
+        aria-label="Tasks"
+        data-testid="agent-landing-tasks"
+        className="flex w-[360px] shrink-0 flex-col border-l border-border"
+      >
+        <div className="flex h-12 shrink-0 items-center gap-1.5 border-b border-border px-4 text-ui font-medium">
+          <ListChecksIcon className="ui-icon" aria-hidden />
+          Tasks
+        </div>
+        <div className="min-h-0 flex-1 overflow-y-auto">
+          <Suspense fallback={null}>
+            <AgentTasksPanel projectId={landingAgent.project_id} conversationId={null} />
+          </Suspense>
+        </div>
+      </aside>
     </div>
   );
 }

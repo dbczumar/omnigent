@@ -7,9 +7,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { GlobalTask } from "@/lib/globalTasksApi";
 import { authenticatedFetch } from "@/lib/identity";
 import { getFocusedTask, resetTaskFocusForTesting } from "@/store/taskFocus";
-import { AgentTasksPanel, splitAgentTasks } from "./AgentTasksPanel";
+import { AgentTasksPanel, agentTaskFilters, splitAgentTasks } from "./AgentTasksPanel";
 
 vi.mock("@/lib/identity", () => ({ authenticatedFetch: vi.fn() }));
+vi.mock("@/hooks/useViewerId", () => ({ useViewerId: () => "me@example.com" }));
 // The detail reads a ticket's full record from other endpoints and has its own tests; here it
 // only needs to say which task the panel opened and offer the way back.
 vi.mock("./TaskDetail", () => ({
@@ -108,9 +109,10 @@ function spendBody(overrides: Record<string, unknown> = {}) {
 }
 
 function renderPanel(
-  rows: GlobalTask[] = board,
+  rows: GlobalTask[] | ((filter: string | null) => GlobalTask[]) = board,
   conversationId: string | null = "conv_1",
   spend?: object,
+  agent: Record<string, unknown> = {},
 ) {
   fetchMock.mockImplementation(async (path, init) => {
     const url = String(path);
@@ -120,8 +122,18 @@ function renderPanel(
         ? new Response(JSON.stringify(spend), { status: 200 })
         : new Response(JSON.stringify({ detail: "Not found" }), { status: 404 });
     }
+    if (url === "/v1/omni-agents") {
+      return new Response(
+        JSON.stringify({
+          data: [{ id: "p-agent", project_id: "p-agent", name: "Omni", ...agent }],
+        }),
+        { status: 200 },
+      );
+    }
     if (url.startsWith("/v1/factory/tasks?")) {
-      return new Response(JSON.stringify({ data: rows, projects: [], truncated: false }), {
+      const filter = new URLSearchParams(url.split("?")[1]).get("filter");
+      const data = typeof rows === "function" ? rows(filter) : rows;
+      return new Response(JSON.stringify({ data, projects: [], truncated: false }), {
         status: 200,
       });
     }
@@ -301,9 +313,12 @@ describe("AgentTasksPanel", () => {
   it("reads only the agent's board and lists Waiting on you above its tasks", async () => {
     renderPanel();
     const waiting = await screen.findByTestId("agent-tasks-waiting");
-    expect(fetchMock.mock.calls[0][0]).toBe(
-      "/v1/factory/tasks?show=all&done_days=7&project=p-agent",
+    const tasksCalls = fetchMock.mock.calls.filter(([path]) =>
+      String(path).startsWith("/v1/factory/tasks"),
     );
+    expect(tasksCalls.map(([path]) => path)).toEqual([
+      "/v1/factory/tasks?done_days=7&project=p-agent&filter=mine",
+    ]);
     const cards = within(waiting).getAllByRole("button", { name: /OK to merge|Pick a date/ });
     expect(cards[0]).toHaveTextContent("OK to merge PR #123?");
     expect(within(waiting).getByText("Waiting on you")).toBeInTheDocument();
@@ -311,6 +326,37 @@ describe("AgentTasksPanel", () => {
     expect(within(tasks).getByText("Both PRs in review.")).toBeInTheDocument();
     expect(within(tasks).getByText("4 open")).toBeInTheDocument();
     expect(within(tasks).getByText("Stuck 3d")).toBeInTheDocument();
+  });
+
+  it("labels each task with its state, not its board stage", async () => {
+    renderPanel([
+      ...board,
+      task({
+        id: "t-done",
+        number: 5,
+        title: "Shipped",
+        state: "done",
+        stage: { id: "done", name: "Released", is_complete: true, outcome: "done" },
+      }),
+    ]);
+    const work = await screen.findByTestId("agent-task-t-work");
+    expect(work).toHaveTextContent("In progress");
+    expect(work).not.toHaveTextContent("Build");
+    expect(screen.getByTestId("agent-task-t-merge")).toHaveTextContent("Waiting on you");
+    const stuck = screen.getByTestId("agent-task-t-stuck");
+    expect(stuck).toHaveTextContent("In progress");
+    expect(stuck).toHaveTextContent("Stuck 3d");
+    const done = await screen.findByTestId("agent-task-t-done");
+    expect(done).toHaveTextContent("Done");
+    expect(done).not.toHaveTextContent("Released");
+  });
+
+  it("asks the person to give the agent its first task when its board is empty", async () => {
+    renderPanel([]);
+    const empty = await screen.findByTestId("agent-tasks-empty");
+    expect(empty).toHaveTextContent("No tasks yet");
+    await waitFor(() => expect(empty).toHaveTextContent("Ask Omni for something"));
+    expect(screen.queryByTestId("agent-tasks-open")).toBeNull();
   });
 
   it("answers a question in place by commenting on its ticket", async () => {
@@ -417,5 +463,113 @@ describe("AgentTasksPanel", () => {
         ),
       ).toBe(true),
     );
+  });
+  it("lists only the viewer's requests by default, and others' under All with who asked", async () => {
+    const theirs = task({
+      id: "t-theirs",
+      title: "Their request",
+      requested_by: "sam.lee@example.com",
+    });
+    const mine = task({ id: "t-mine", title: "My request" });
+    renderPanel((filter) => (filter === "all" ? [mine, theirs] : [mine]), "conv_1", undefined, {
+      access: "manager",
+    });
+    const user = userEvent.setup();
+    expect(await screen.findByTestId("agent-task-t-mine")).toBeInTheDocument();
+    expect(screen.queryByTestId("agent-task-t-theirs")).not.toBeInTheDocument();
+    expect(screen.getByTestId("agent-task-filter-mine")).toHaveAttribute("aria-pressed", "true");
+    expect(screen.queryByTestId("agent-task-requester-t-mine")).not.toBeInTheDocument();
+
+    await user.click(screen.getByTestId("agent-task-filter-all"));
+    expect(await screen.findByTestId("agent-task-t-theirs")).toBeInTheDocument();
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/v1/factory/tasks?done_days=7&project=p-agent&filter=all",
+      expect.anything(),
+    );
+    expect(screen.getByTestId("agent-task-requester-t-theirs")).toHaveTextContent(
+      "requested by Sam Lee",
+    );
+    expect(screen.getByTestId("agent-task-requester-t-mine")).toHaveTextContent("requested by you");
+  });
+
+  it("lists milestones from the viewer's projects under From my projects", async () => {
+    const step = task({ id: "t-step", title: "A milestone", requested_by: "sam@example.com" });
+    renderPanel((filter) => (filter === "projects" ? [step] : []), "conv_1", undefined, {
+      access: "editor",
+    });
+    const user = userEvent.setup();
+    expect(await screen.findByText("No tasks yet")).toBeInTheDocument();
+    await user.click(screen.getByTestId("agent-task-filter-projects"));
+    expect(await screen.findByTestId("agent-task-t-step")).toBeInTheDocument();
+    expect(screen.queryByTestId("agent-task-requester-t-step")).not.toBeInTheDocument();
+  });
+
+  it("offers All only to the owner and Managers, and Omni no filters", () => {
+    const agent = { id: "a", project_id: "a", name: "Docs", builtin: null } as const;
+    const names = (access: string, builtin: string | null = null) =>
+      agentTaskFilters({ ...agent, builtin, access } as never);
+    expect(names("owner")).toEqual(["mine", "projects", "all"]);
+    expect(names("manager")).toEqual(["mine", "projects", "all"]);
+    expect(names("editor")).toEqual(["mine", "projects"]);
+    expect(names("viewer")).toEqual(["mine", "projects"]);
+    expect(names("owner", "omni")).toEqual([]);
+  });
+
+  it("shows an Editor every filter but All", async () => {
+    renderPanel(board, "conv_1", undefined, { access: "editor" });
+    expect(await screen.findByTestId("agent-task-filter-projects")).toBeInTheDocument();
+    expect(screen.queryByTestId("agent-task-filter-all")).not.toBeInTheDocument();
+  });
+
+  it("shows all of Omni's tasks, with no filter control or who asked", async () => {
+    const handed = task({ id: "t-handed", via: "Deploys", requested_by: "sam@example.com" });
+    renderPanel((filter) => (filter === "all" ? [...board, handed] : board), "conv_1", undefined, {
+      access: "owner",
+      builtin: "omni",
+    });
+    expect(await screen.findByTestId("agent-task-t-handed")).toBeInTheDocument();
+    expect(screen.queryByTestId("agent-task-filters")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("agent-task-requester-t-handed")).not.toBeInTheDocument();
+  });
+
+  it("keeps the picked filter after opening a task and coming back", async () => {
+    renderPanel(board, "conv_1", undefined, { access: "manager" });
+    const user = userEvent.setup();
+    await user.click(await screen.findByTestId("agent-task-filter-all"));
+    await user.click(await screen.findByTestId("agent-task-t-work"));
+    await user.click(await screen.findByRole("button", { name: "Tasks" }));
+    expect(await screen.findByTestId("agent-task-filter-all")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+  });
+
+  it("shows the month's results beside its spend for the owner and Managers", async () => {
+    const activity = {
+      merged_prs: 7,
+      merged_prs_more: false,
+      tasks_done: 12,
+      tasks_done_more: false,
+      since: now - 3600,
+      summary: "7 PRs merged · 12 tasks done",
+    };
+    renderPanel(board, "conv_1", spendBody(), { access: "manager", activity });
+    const section = await screen.findByTestId("agent-activity");
+    expect(within(section).getByText("Activity")).toBeInTheDocument();
+    expect(within(section).getByTestId("agent-activity-summary")).toHaveTextContent(
+      "7 PRs merged · 12 tasks done",
+    );
+    expect(await within(section).findByTestId("agent-spend")).toHaveTextContent(
+      "$312 of $500 this month",
+    );
+  });
+
+  it("shows an Editor no Activity", async () => {
+    renderPanel(board, "conv_1", undefined, {
+      access: "editor",
+      activity: { summary: "7 PRs merged · 12 tasks done" },
+    });
+    expect(await screen.findByTestId("agent-tasks-waiting")).toBeInTheDocument();
+    expect(screen.queryByTestId("agent-activity")).not.toBeInTheDocument();
   });
 });

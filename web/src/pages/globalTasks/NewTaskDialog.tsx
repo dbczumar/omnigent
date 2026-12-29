@@ -29,6 +29,7 @@ import {
   type GlobalTaskProject,
   globalTaskKeys,
 } from "@/lib/globalTasksApi";
+import { cn } from "@/lib/utils";
 import { AgentMark } from "@/pages/globalTasks/AgentMark";
 import type { TicketPriority } from "@/lib/ticketPriority";
 import { requestUrgentNoticePermission } from "@/lib/urgentNotices";
@@ -73,6 +74,7 @@ export function NewTaskDialog({
   const [picking, setPicking] = useState(false);
   const [search, setSearch] = useState("");
   const [targetDate, setTargetDate] = useState("");
+  const [targetDatePartial, setTargetDatePartial] = useState(false);
   const [description, setDescription] = useState("");
   const [priority, setPriority] = useState<TicketPriority>("none");
   const chosenAgent = fileableAgents.find((agent) => agent.id === assignee);
@@ -197,17 +199,34 @@ export function NewTaskDialog({
               </Command>
             </PopoverContent>
           </Popover>
-          <label className="flex h-9 items-center gap-2 rounded-md border border-input px-3 text-sm">
+          <label className="relative flex h-9 items-center gap-2 rounded-md border border-input px-3 text-sm">
             <CalendarIcon className="size-4 text-muted-foreground" />
-            <span className="sr-only">Target date (optional)</span>
+            {/* An empty date field shows the browser's "mm/dd/yyyy"; it reads as the field's name
+                instead until it's focused or filled. */}
             <input
               type="date"
               value={targetDate}
               aria-label="Target date (optional)"
               data-testid="new-task-target-date"
-              className="min-w-0 flex-1 bg-transparent outline-none"
-              onChange={(event) => setTargetDate(event.target.value)}
+              className={cn(
+                "peer min-w-0 flex-1 bg-transparent outline-none",
+                !targetDate && !targetDatePartial && "text-transparent focus:text-foreground",
+              )}
+              onChange={(event) => {
+                setTargetDate(event.target.value);
+                setTargetDatePartial(false);
+              }}
+              // A half-typed date still reads as "", so keep it visible rather than covered.
+              onBlur={(event) => setTargetDatePartial(event.currentTarget.validity.badInput)}
             />
+            {!targetDate && !targetDatePartial && (
+              <span
+                aria-hidden
+                className="pointer-events-none absolute left-9 text-muted-foreground peer-focus:hidden"
+              >
+                Target date (optional)
+              </span>
+            )}
           </label>
           <PrioritySelect
             value={priority}

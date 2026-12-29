@@ -1176,6 +1176,13 @@ function AppShellImpl() {
   const agentBoardId = agentThreadLabel ? (activeSession?.projectId ?? agentThreadLabel) : null;
   const agentFilesOpen = openFiles.length > 0;
   const agentTasksWaiting = useAgentTasksWaitingCount(agentBoardId);
+  // An agent's thread is read beside its Tasks panel, so it opens there until the person
+  // closes it. Its labels can arrive after the session does, hence an effect.
+  useEffect(() => {
+    if (!conversationId || agentBoardId === null || isMobileViewport()) return;
+    if (readSessionWorkspaceState(conversationId).open !== undefined) return;
+    setRightPanelOpenImmediately(true);
+  }, [conversationId, agentBoardId, setRightPanelOpenImmediately]);
   const structurallyReadOnly = readOnlyReasonForSessionLabels(activeSession, activeConv) !== null;
   // Structurally read-only sessions show their panes read-only, whatever the viewer's level.
   const contentPermissionLevel = structurallyReadOnly ? LEVEL_READ : permissionLevel;
@@ -2825,6 +2832,9 @@ function AppShellImpl() {
   const tasksTabToOpen = useSessionTasksActions((state) => state.tasksTabToOpen);
   useEffect(() => {
     if (tasksTabToOpen === null || tasksTabToOpen !== conversationId) return;
+    // A request made before navigating here waits for the session: an agent thread's Tasks
+    // tab only appears once its labels load.
+    if (!railTabsAvailable.tasks && activeSession == null && activeConv == null) return;
     const requestedBy = useSessionTasksActions.getState().tasksTabRequestedBy;
     useSessionTasksActions.setState({ tasksTabToOpen: null, tasksTabRequestedBy: "click" });
     if (!railTabsAvailable.tasks) return;

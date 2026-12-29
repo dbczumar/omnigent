@@ -1,5 +1,11 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { Link, Outlet, MemoryRouter, useNavigate } from "react-router-dom";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import {
+  Link,
+  Outlet,
+  MemoryRouter,
+  useLocation as useRouterLocation,
+  useNavigate,
+} from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FALLBACK_SERVER_INFO } from "@/lib/capabilities";
 import { PROJECT_KANBAN_BOARD_STORAGE_KEY } from "@/lib/projectKanbanPreferences";
@@ -158,10 +164,10 @@ describe("chunk load recovery", () => {
   });
 
   it.each([
-    { path: "/tasks", basename: undefined, needsSetup: false },
-    { path: "/tasks/templates", basename: undefined, needsSetup: false },
-    { path: "/mount/tasks/templates", basename: "/mount", needsSetup: false },
-    { path: "/mount/tasks", basename: "/mount", needsSetup: false },
+    { path: "/automations", basename: undefined, needsSetup: false },
+    { path: "/automations/templates", basename: undefined, needsSetup: false },
+    { path: "/mount/automations/templates", basename: "/mount", needsSetup: false },
+    { path: "/mount/automations", basename: "/mount", needsSetup: false },
     { path: "/setup", basename: undefined, needsSetup: true },
   ])("recovers from a failed page at $path", async ({ path, basename, needsSetup }) => {
     render(
@@ -202,8 +208,8 @@ describe("ordinary page render failures", () => {
   });
 
   it.each([
-    { path: "/tasks", basename: undefined, needsSetup: false },
-    { path: "/mount/tasks", basename: "/mount", needsSetup: false },
+    { path: "/automations", basename: undefined, needsSetup: false },
+    { path: "/mount/automations", basename: "/mount", needsSetup: false },
     { path: "/setup", basename: undefined, needsSetup: true },
   ])("offers recovery at $path without reloading", async ({ path, basename, needsSetup }) => {
     vi.mocked(useOmnigentPageView).mockClear();
@@ -231,8 +237,8 @@ describe("ordinary page render failures", () => {
   });
 
   it.each([
-    { path: "/tasks", basename: undefined },
-    { path: "/mount/tasks", basename: "/mount" },
+    { path: "/automations", basename: undefined },
+    { path: "/mount/automations", basename: "/mount" },
   ])(
     "resets an ordinary page failure when the pathname changes at $path",
     async ({ path, basename }) => {
@@ -489,7 +495,7 @@ describe("Usage release feature route", () => {
 });
 
 describe("Automation routes", () => {
-  it.each(["/tasks", "/tasks/templates", "/tasks/st_1"])(
+  it.each(["/automations", "/automations/templates", "/automations/st_1"])(
     "blocks %s when automations are disabled",
     async (path) => {
       renderRoute(
@@ -508,25 +514,49 @@ describe("Automation routes", () => {
   );
 
   it("waits for server info before loading automations", () => {
-    renderRoute("/tasks", {}, "loading");
+    renderRoute("/automations", {}, "loading");
     expect(screen.getByRole("status", { name: "Loading" })).toBeInTheDocument();
     expect(screen.queryByText("not found")).toBeNull();
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
-  it("does not register /tasks/:taskId while automations_v2 is off", async () => {
-    renderRoute("/tasks/st_1");
+  it("does not register /automations/:taskId while automations_v2 is off", async () => {
+    renderRoute("/automations/st_1");
     expect(await screen.findByText("not found")).toBeInTheDocument();
     expect(screen.queryByText("task detail page")).toBeNull();
   });
 
-  it("registers /tasks/:taskId while automations_v2 is on", async () => {
-    renderRoute("/tasks/st_1", { automations_v2: true });
+  it("registers /automations/:taskId while automations_v2 is on", async () => {
+    renderRoute("/automations/st_1", { automations_v2: true });
     expect(await screen.findByText("task detail page")).toBeInTheDocument();
   });
-  it("registers /tasks/:taskId while Factory is on and automations_v2 is off", async () => {
-    renderRoute("/tasks/st_1", { factory: true, automations_v2: false });
+  it("registers /automations/:taskId while Factory is on and automations_v2 is off", async () => {
+    renderRoute("/automations/st_1", { factory: true, automations_v2: false });
     expect(await screen.findByText("task detail page")).toBeInTheDocument();
+    expect(screen.queryByText("not found")).toBeNull();
+  });
+
+  it.each([
+    { from: "/tasks", to: "/automations" },
+    { from: "/tasks?view=shared#top", to: "/automations?view=shared#top" },
+    { from: "/tasks/templates", to: "/automations/templates" },
+    { from: "/tasks/st_1", to: "/automations/st_1" },
+    { from: "/tasks/st%2F1", to: "/automations/st%2F1" },
+    { from: "/mount/tasks/st_1", to: "/mount/automations/st_1", basename: "/mount" },
+  ])("sends the old $from link to $to", async ({ from, to, basename }) => {
+    function Where() {
+      const { pathname, search, hash } = useRouterLocation();
+      return <output data-testid="where">{pathname + search + hash}</output>;
+    }
+    render(
+      <CapabilitiesProvider info={{ ...FALLBACK_SERVER_INFO, features: { automations_v2: true } }}>
+        <MemoryRouter initialEntries={[from]}>
+          <Where />
+          <App basename={basename} />
+        </MemoryRouter>
+      </CapabilitiesProvider>,
+    );
+    await waitFor(() => expect(screen.getByTestId("where").textContent).toBe(to));
     expect(screen.queryByText("not found")).toBeNull();
   });
 });

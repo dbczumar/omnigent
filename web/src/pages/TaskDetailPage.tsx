@@ -1,6 +1,6 @@
 /**
- * Scheduled-task DETAIL page (`/tasks/:taskId`) — opened by clicking a task
- * card on the `/tasks` list. Shows the task's header (title + share / edit /
+ * Scheduled-task DETAIL page (`/automations/:taskId`) — opened by clicking a task
+ * card on the `/automations` list. Shows the task's header (title + share / edit /
  * delete / Run now), a status line (pause-resume toggle + Active/Paused pill + the
  * human-readable schedule + relative next-run), the Prompt, a Configuration
  * block with saved launch settings, and the run history: a chart of runs per
@@ -530,7 +530,7 @@ function TaskDetailContent({
     // Optimistic navigation: on success return to the list (the row is already
     // gone from the invalidated list cache).
     deleteMutation.mutate(task!.id, {
-      onSuccess: () => navigate("/tasks"),
+      onSuccess: () => navigate("/automations"),
       onError: (err) => showScheduledTaskActionFailed("delete the automation", err),
     });
   }
@@ -987,7 +987,7 @@ function OwnerOnly({
 function BackLink() {
   return (
     <Link
-      to="/tasks"
+      to="/automations"
       data-testid="task-detail-back"
       className="inline-flex items-center gap-1 text-sm text-muted-foreground transition-colors hover:text-foreground"
     >

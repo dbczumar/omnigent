@@ -321,9 +321,10 @@ def _restore_role(
     if identity is None:
         raise OmnigentError("That role no longer exists", code=ErrorCode.NOT_FOUND)
     project = caller.project
+    retiring = identity.id
 
     def in_use(of: "Project") -> bool:
-        return identity.id not in retired_identities(factory_settings(of.config))
+        return retiring not in retired_identities(factory_settings(of.config))
 
     before = RoleState(identity.name, identity.instructions, in_use(project))
     if before.present and not wanted.present:

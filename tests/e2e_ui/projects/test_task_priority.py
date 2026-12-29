@@ -135,7 +135,7 @@ def test_an_urgent_task_sorts_first_is_marked_and_its_question_notifies_once(
     )
     page.wait_for_function("window.__notices.length > 0", timeout=30_000)
     # Several refreshes later there's still the one notice, and none for the Low question.
-    page.wait_for_timeout(12_000)
+    page.wait_for_timeout(12_000)  # custom-lint: disable=sleep-then-assert -- no extra notice
     assert _notices(page) == [
         {"title": "Urgent: Checkout is down", "body": "Roll back or patch forward?"}
     ]

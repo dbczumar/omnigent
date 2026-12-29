@@ -2291,10 +2291,11 @@ class SqlAlchemyProjectTicketStore:
             child to where it already is writes nothing and records no events.
         :raises TicketStoreError: For a refused placement.
         """
-        parent = self._ref(parent.project_id, parent.ticket_id)
-        child = self._ref(child.project_id, child.ticket_id)
-        if parent is None or child is None:
+        found_parent = self._ref(parent.project_id, parent.ticket_id)
+        found_child = self._ref(child.project_id, child.ticket_id)
+        if found_parent is None or found_child is None:
             return None
+        parent, child = found_parent, found_child
         if parent == child:
             raise TicketStoreError("A ticket can't be its own child")
         if position is not None and position < 0:
@@ -2393,10 +2394,11 @@ class SqlAlchemyProjectTicketStore:
         :returns: What was written, or ``None`` when the parent is missing.
         :raises TicketStoreError: When *child* isn't one of *parent*'s children.
         """
-        parent = self._ref(parent.project_id, parent.ticket_id)
-        child = self._ref(child.project_id, child.ticket_id)
-        if parent is None or child is None:
+        found_parent = self._ref(parent.project_id, parent.ticket_id)
+        found_child = self._ref(child.project_id, child.ticket_id)
+        if found_parent is None or found_child is None:
             return None
+        parent, child = found_parent, found_child
         _check_actor(actor, self._session_ids)
         numbers_ready = self._ticket_numbers_ready()
 

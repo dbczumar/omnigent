@@ -959,7 +959,7 @@ export function WorkingIndicator() {
   // but the agent isn't thinking: show the static terminal glyph, not a spinner.
   // The main composer's pill announces the count; side chats have no pill.
   if (isBackgroundTasksOnly(bgCount, blockedOn, agentWorking) && !stopRequested) {
-    const label = `${bgCount} background task${bgCount === 1 ? "" : "s"} running`;
+    const label = `${bgCount} background command${bgCount === 1 ? "" : "s"} running`;
     return (
       <>
         {scopedConversationId && (

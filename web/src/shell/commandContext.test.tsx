@@ -70,7 +70,7 @@ describe("commandViewForPath", () => {
     ["/c/conv_1", "session"],
     ["/", "new-session"],
     ["/inbox", "inbox"],
-    ["/tasks/task_1", "automations"],
+    ["/automations/task_1", "automations"],
     ["/settings/appearance", "settings"],
     ["/members", "other"],
     ["/inboxes", "other"],

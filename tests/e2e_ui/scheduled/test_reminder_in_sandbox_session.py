@@ -297,7 +297,7 @@ def test_a_reminder_set_in_a_sandbox_session_wakes_that_sandbox(
     httpx.post(f"{rig.server}/__test/host/stop", timeout=20, trust_env=False).raise_for_status()
     _poll(f"{rig.server}/v1/hosts/{sandbox}", lambda host: host["status"] == "offline")
 
-    page.goto(f"{rig.ui}/tasks/{reminder['id']}")
+    page.goto(f"{rig.ui}/automations/{reminder['id']}")
     run_now = page.get_by_test_id("task-detail-run-now")
     expect(run_now).to_be_enabled(timeout=30_000)
     _hold(page)

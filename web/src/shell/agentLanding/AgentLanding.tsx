@@ -129,7 +129,8 @@ export function AgentNeedsHost({
         {agentName} needs a computer to work on
       </h1>
       <p className="agent-landing-intro text-ui">
-        Run this on the machine you want {agentName} to use. It picks it up as soon as it's online.
+        Run this on the machine you want {agentName} to use. {agentName} picks it up as soon as it's
+        online.
       </p>
       <div className="agent-landing-connect">{instructions}</div>
       <p className="agent-landing-waiting text-sm" role="status">

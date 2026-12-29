@@ -3164,6 +3164,7 @@ def register_core_routes(
             user_id=user_id,
             project_store=project_store,
             launchable_sandbox_providers=server_sandbox_providers(request),
+            shared_agents=getattr(request.app.state, "factory", None),
         )
         parsed_metadata = project_resolution.body
         await _check_initial_input(request, parsed_metadata.initial_input)

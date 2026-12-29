@@ -79,7 +79,7 @@ export function inboxCardActions(entry: InboxEntry, context: InboxCardContext): 
           label: `Open automation ${name}`,
           keywords: ["inbox", "automation", "failed", item.taskName],
           availability: AVAILABLE,
-          href: context.taskDetailsEnabled ? `/tasks/${item.taskId}` : "/tasks",
+          href: context.taskDetailsEnabled ? `/automations/${item.taskId}` : "/automations",
           entry,
         },
         {

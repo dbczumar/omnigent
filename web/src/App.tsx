@@ -222,6 +222,14 @@ function AppRedirect({ to }: { to: string }) {
   return null;
 }
 
+/** `/tasks/<id>` and `/tasks/templates` to the same page under `/automations`. */
+function LegacyAutomationRedirect({ prefix }: { prefix: string }) {
+  const { pathname } = useLocation();
+  // Slice the raw path so an encoded id stays encoded.
+  const rest = pathname.slice(`${prefix}/tasks/`.length);
+  return <AppRedirect to={`${prefix}/automations/${rest}`} />;
+}
+
 interface AppProps {
   /**
    * Mount prefix when embedded (e.g. `/ml/omnigent-embed`). The route table
@@ -398,13 +406,13 @@ function AppRoutes({ basename }: AppProps) {
               )
             }
           >
-            <Route path={`${prefix}/tasks`} element={<TasksPage />} />
+            <Route path={`${prefix}/automations`} element={<TasksPage />} />
             <Route
-              path={`${prefix}/tasks/templates`}
+              path={`${prefix}/automations/templates`}
               element={<TasksPage key="templates" templatesOnly />}
             />
             <Route
-              path={`${prefix}/tasks/:taskId`}
+              path={`${prefix}/automations/:taskId`}
               element={
                 <FeatureGatedPage
                   feature={isFeatureEnabled(info, "automations_v2") ? "automations_v2" : "factory"}
@@ -414,6 +422,12 @@ function AppRoutes({ basename }: AppProps) {
               }
             />
           </Route>
+          {/* Automations lived at /tasks; keep old bookmarks and chips working. */}
+          <Route path={`${prefix}/tasks`} element={<AppRedirect to={`${prefix}/automations`} />} />
+          <Route
+            path={`${prefix}/tasks/:taskId`}
+            element={<LegacyAutomationRedirect prefix={prefix} />}
+          />
           <Route
             path={`${prefix}/workflows`}
             element={

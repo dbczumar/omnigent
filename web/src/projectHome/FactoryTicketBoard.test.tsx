@@ -16015,3 +16015,55 @@ describe("Config contents", () => {
   it("hides a manager's refused Config without rereading on navigation", () =>
     checkRules({ level: LEVEL_MANAGE, owner: false }, "refusal"));
 });
+
+describe("Factory ticket escalation and target date rows", () => {
+  it.each([
+    { has_access: true, extra: null },
+    { has_access: false, extra: "(no longer has access)" },
+  ])(
+    "names who it escalates to and the target date in rows, not as label chips (access $has_access)",
+    async ({ has_access, extra }) => {
+      const labels = [
+        { key: "escalates-to", value: "ann.lee@example.com" },
+        { key: "target-date", value: "2027-01-08" },
+        { key: "area", value: "billing" },
+      ];
+      const shown = ticket({
+        labels,
+        escalation: {
+          person: "ann.lee@example.com",
+          has_access,
+          escalates_to: has_access ? "ann.lee@example.com" : "owner@example.com",
+        },
+      });
+      serve({
+        owned: true,
+        level: LEVEL_EDIT,
+        override: (method, path, _body, url) => {
+          if (method !== "GET") return undefined;
+          if (path === `/v1/projects/${PROJECT_ID}/tickets/${TICKET_ID}`) return [200, shown];
+          if (
+            path === `/v1/projects/${PROJECT_ID}/tickets` &&
+            url.searchParams.get("stage_id") === "open"
+          )
+            return [200, { object: "list", data: [shown], next_cursor: null }];
+          return undefined;
+        },
+      });
+      renderHome(true);
+      const panel = await openTicketCard();
+      const details = await within(panel).findByRole("region", { name: "Ticket details" });
+      const escalation = await within(details).findByTestId("factory-ticket-escalation");
+      expect(escalation).toHaveTextContent("Ann Lee");
+      if (extra) expect(escalation).toHaveTextContent(extra);
+      else expect(escalation).not.toHaveAttribute("data-lost-access");
+      const target = within(details).getByTestId("factory-ticket-target-date");
+      expect(target).toHaveAttribute("title", "2027-01-08");
+      expect(target).not.toHaveTextContent("2027");
+      const labelsRow = within(details).getByTestId("factory-ticket-labels");
+      expect(labelsRow).toHaveTextContent("area: billing");
+      expect(labelsRow).not.toHaveTextContent("escalates-to");
+      expect(labelsRow).not.toHaveTextContent("target-date");
+    },
+  );
+});

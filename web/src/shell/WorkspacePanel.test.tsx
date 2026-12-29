@@ -580,6 +580,18 @@ describe("WorkspacePanel surface presentation", () => {
           { status: 200, headers: { "Content-Type": "application/json" } },
         );
       }
+      // The panel also reads the agent's spend: answer as the server does with no factory.
+      if (String(path).endsWith("/spend")) {
+        return new Response(
+          JSON.stringify({
+            object: "omni_agent.spend",
+            tracked: false,
+            spent_micros: 0,
+            tasks: { status: "untracked", by_task: {}, via: {} },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
       return new Response("{}", { status: 200 });
     });
     writePinnedWorkspaceTabs(["files", "changes", "github", "subagents"]);

@@ -1959,7 +1959,7 @@ describe("WorkflowDetailPage", () => {
         return;
       }
       expect(link).toHaveTextContent("Scheduled · Nightly triage");
-      expect(link).toHaveAttribute("href", `/tasks/${automationId}`);
+      expect(link).toHaveAttribute("href", `/automations/${automationId}`);
     },
   );
 

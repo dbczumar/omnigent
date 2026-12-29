@@ -64,7 +64,7 @@ export function AutomationChip({ automation }: { automation: CreatedAutomation }
         <span className="truncate text-muted-foreground">· {automation.schedule}</span>
       ) : null}
       <Link
-        to={`/tasks/${encodeURIComponent(automation.id)}`}
+        to={`/automations/${encodeURIComponent(automation.id)}`}
         className="shrink-0 text-primary hover:underline"
       >
         Edit
