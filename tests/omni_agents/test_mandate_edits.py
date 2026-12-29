@@ -11,7 +11,7 @@ import pytest
 from omnigent.errors import OmnigentError
 from omnigent.factory.project_settings import FACTORY_CONFIG_KEY, PROJECT_MANDATE_MAX_BYTES
 from omnigent.omni_agents import OMNI_AGENT_CONFIG_KEY
-from omnigent.omni_agents.guidance import MANDATE_TOOL_NAME, OMNI_GUIDANCE
+from omnigent.omni_agents.guidance import DEFAULT_AGENT_PURPOSE, MANDATE_TOOL_NAME, OMNI_GUIDANCE
 from omnigent.omni_agents.mandate_edits import (
     MANDATE_TARGET_BYTES,
     MANDATE_TARGET_TOKENS,
@@ -111,7 +111,7 @@ def test_over_target_signal_and_hard_limit() -> None:
 
 
 def test_guidance_keeps_the_mandate_to_standing_rules() -> None:
-    text = OMNI_GUIDANCE.format(name="Omni")
+    text = OMNI_GUIDANCE.format(name="Omni", purpose=DEFAULT_AGENT_PURPOSE)
     section = text[text.index("### Keeping your mandate short") :]
     assert f"about {MANDATE_TARGET_TOKENS:,} tokens" in section
     assert "standing rules only" in section

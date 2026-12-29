@@ -58,7 +58,9 @@ def _post(base_url: str, path: str, body: dict[str, object]) -> dict[str, object
     return resp.json()
 
 
-def _agent_thread_with_ask(base_url: str, db_uri: str, question: str) -> tuple[str, str, str]:
+def _agent_thread_with_ask(
+    base_url: str, db_uri: str, question: str, options: tuple[str, ...] = ()
+) -> tuple[str, str, str]:
     """An agent thread whose board has an open ticket and one asking the viewer *question*.
 
     Returns the session id, the board id and the asked ticket's id.
@@ -83,7 +85,7 @@ def _agent_thread_with_ask(base_url: str, db_uri: str, question: str) -> tuple[s
         actor=EventActor(user_id=me, session_id=uuid.uuid4().hex),
         edit=lambda _project, ticket, _event: TicketChange(
             labels=[*ticket.labels, {"key": "needs-human", "value": "merge ok"}],
-            events=[(ASK_EVENT, Ask(QUESTION, (me,), question).payload())],
+            events=[(ASK_EVENT, Ask(QUESTION, (me,), question, options=options).payload())],
         ),
     )
 
@@ -115,10 +117,10 @@ def test_agent_chat_opens_on_tasks_and_answers_an_ask_in_place(
     expect(tasks_tab).to_have_attribute("aria-selected", "true")
     for name in ("Files", "Changes", "Pull Requests"):
         expect(page.get_by_role("tab", name=name, exact=True)).to_have_count(0)
-    waiting = page.get_by_test_id("agent-tasks-waiting")
+    waiting = page.get_by_test_id("global-tasks-needs-you")
     expect(waiting.get_by_text(question)).to_be_visible()
     expect(
-        page.get_by_test_id("agent-tasks-open").get_by_text("Timer wake-ups are never lost")
+        page.get_by_test_id("global-tasks-list").get_by_text("Timer wake-ups are never lost")
     ).to_be_visible()
     if shots := os.environ.get("AGENT_TASKS_SCREENSHOT_DIR"):
         page.screenshot(path=str(Path(shots) / "agent-tasks-tab.png"))
@@ -155,9 +157,9 @@ def test_phone_agent_chat_opens_tasks_from_the_header_in_one_tap(
     tasks.tap()
     sheet = page.get_by_test_id("tasks-panel-drawer")
     expect(sheet).to_have_attribute("data-state", "open")
-    expect(sheet.get_by_test_id("agent-tasks-waiting").get_by_text(question)).to_be_visible()
+    expect(sheet.get_by_test_id("global-tasks-needs-you").get_by_text(question)).to_be_visible()
     expect(
-        sheet.get_by_test_id("agent-tasks-open").get_by_text("Timer wake-ups are never lost")
+        sheet.get_by_test_id("global-tasks-list").get_by_text("Timer wake-ups are never lost")
     ).to_be_visible()
     # Full screen once the slide-in transition settles.
     page.wait_for_function(
@@ -175,3 +177,64 @@ def test_phone_agent_chat_opens_tasks_from_the_header_in_one_tap(
     # The sheet slides off-screen and goes inert rather than unmounting.
     expect(sheet).to_have_attribute("data-state", "closed")
     expect(tasks).to_be_visible()
+
+
+#: Near the longest choice an ask may offer, as a whole sentence.
+_LONG_CHOICE = (
+    "Leave the milestones open; I'll describe them in the thread once the release notes "
+    "are drafted and checked"
+)
+
+
+@pytest.mark.parametrize(
+    "viewport",
+    [
+        pytest.param({"width": 1440, "height": 900}, id="desktop"),
+        pytest.param({"width": 390, "height": 844}, id="phone"),
+    ],
+)
+@pytest.mark.timeout(300)
+def test_a_long_answer_choice_wraps_inside_the_tasks_panel(
+    page: Page, board_server: tuple[str, str], viewport: dict[str, int]
+) -> None:
+    base_url, db_uri = board_server
+    page.set_viewport_size(viewport)
+    session_id, _board, _asked_id = _agent_thread_with_ask(
+        base_url, db_uri, "Which milestones should stay open?", options=("Red", _LONG_CHOICE)
+    )
+
+    page.goto(f"{base_url}/c/{session_id}")
+    if viewport["width"] < 768:
+        tasks = page.get_by_role("button", name="Tasks, 1 waiting on you")
+        expect(tasks).to_be_visible(timeout=60_000)
+        tasks.click()
+        scope = page.get_by_test_id("tasks-panel-drawer")
+        expect(scope).to_have_attribute("data-state", "open")
+        # Measure once the slide-in transition settles.
+        page.wait_for_function(
+            """() => Math.abs(document.querySelector('[data-testid="tasks-panel-drawer"]')
+              .getBoundingClientRect().left) < 1"""
+        )
+    else:
+        scope = page
+    waiting = scope.get_by_test_id("global-tasks-needs-you")
+    choice = waiting.get_by_role("button", name=_LONG_CHOICE, exact=True)
+    expect(choice).to_be_visible(timeout=60_000)
+
+    list_box = scope.get_by_test_id("global-tasks-list").bounding_box()
+    assert list_box is not None
+    for button in waiting.get_by_role("button").all():
+        box = button.bounding_box()
+        assert box is not None
+        label = button.inner_text()
+        assert box["x"] >= list_box["x"] - 0.5, f"{label!r} starts left of the list"
+        assert box["x"] + box["width"] <= list_box["x"] + list_box["width"] + 0.5, (
+            f"{label!r} runs past the list's right edge"
+        )
+    # It wraps onto more lines rather than being cut.
+    choice_box = choice.bounding_box()
+    assert choice_box is not None and choice_box["height"] > 30
+    assert choice.evaluate("el => el.scrollWidth <= el.clientWidth")
+    if shots := os.environ.get("AGENT_TASKS_SCREENSHOT_DIR"):
+        name = "desktop" if viewport["width"] >= 768 else "phone"
+        page.screenshot(path=str(Path(shots) / f"tasks-long-choice-{name}.png"))

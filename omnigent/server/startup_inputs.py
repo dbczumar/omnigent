@@ -22,6 +22,7 @@ from starlette.datastructures import Headers
 from omnigent.db.account_authority import account_authority_scope
 from omnigent.db.db_models import LABEL_VALUE_MAX_LEN, current_workspace_id, workspace_scope
 from omnigent.entities.conversation import (
+    FAILURE_WATCH_ORIGIN,
     Conversation,
     ConversationItem,
     ErrorData,
@@ -571,11 +572,15 @@ async def deliver_turn_result(
     :returns: The accepted state, False to drop, or None to retry later.
     """
     factory_delivery = factory_delivery and _feature_enabled(app, Feature.FACTORY_DIGEST_WRITES)
+    # The failure watch's notes are the app's own status, which chats show as a quiet line.
+    origin = FAILURE_WATCH_ORIGIN if automatic == FAILURE_WATCH_ORIGIN else None
     candidate = NewConversationItem(
         type="message",
         response_id=PENDING_INPUT_RESPONSE_ID,
         created_by=user_id,
-        data=MessageData(role="user", content=[{"type": "input_text", "text": text}]),
+        data=MessageData(
+            role="user", content=[{"type": "input_text", "text": text}], origin=origin
+        ),
     )
     local = inputs.drains_here(app, conv)
     held = False
@@ -638,6 +643,7 @@ async def deliver_turn_result(
             "role": "user",
             "stable_id": stable_id,
             "content": [{"type": "input_text", "text": text}],
+            **({"origin": origin} if origin is not None else {}),
         },
     )
     try:

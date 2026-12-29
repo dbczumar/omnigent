@@ -179,6 +179,20 @@ export function eventBody(event: TicketEvent): string | null {
   return null;
 }
 
+/**
+ * The board stall scanner's entry on an Omni Agent's own board, in the agent's words: how long
+ * the task has gone without progress. Null for any other entry.
+ */
+export function agentScanNote(event: TicketEvent, agentName: string): string | null {
+  if (event.payload.system_actor !== "board-stall-scanner") return null;
+  const text = typeof event.payload.text === "string" ? event.payload.text : "";
+  const stalled = /stalled for (\d+) minutes/.exec(text);
+  if (!stalled) return `${agentName} is checking on it.`;
+  const minutes = Number(stalled[1]);
+  const age = minutes < 60 ? `${minutes} min` : `${Math.floor(minutes / 60)}h`;
+  return `No progress for ${age}. ${agentName} is checking on it.`;
+}
+
 /** "Final update" for an agent's closing summary, "Work update" for its progress reports. */
 export function eventTag(event: TicketEvent): string | null {
   if (event.payload.final === true) return "Final update";

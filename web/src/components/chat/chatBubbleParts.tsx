@@ -11,31 +11,33 @@ import {
   useEffect,
   useId,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type MouseEvent as ReactMouseEvent,
 } from "react";
 import {
   ArrowUpIcon,
+  BotIcon,
   CheckIcon,
   ChevronRightIcon,
   ChevronUpIcon,
   CopyIcon,
   CornerDownRightIcon,
   FileTextIcon,
+  InfoIcon,
   Link2Icon,
   Loader2Icon,
   MessageSquarePlusIcon,
   PencilIcon,
   RepeatIcon,
-  SplitIcon,
   SquareTerminalIcon,
   XIcon,
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import { LOOP_TIMER_ORIGIN } from "@/lib/sessionTimersApi";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { userColor, userColorTint, userInitials } from "@/lib/userBadge";
 import {
   Message,
@@ -76,9 +78,12 @@ import { parseTicketUpdateMessage } from "@/lib/ticketUpdateMessage";
 import {
   isSystemUserContent,
   parseSystemMessage,
+  stripAgentRunBrief,
   stripAutomationContext,
 } from "@/lib/systemMessage";
 import { Button } from "@/components/ui/button";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { splitTurnSettings, type TurnSettings } from "./turnSettings";
 import { BrandLogo } from "@/components/BrandLogo";
 import { RunningDot } from "@/components/RunningDot";
 import { formatDuration, formatMessageTimestamp } from "@/lib/relativeTime";
@@ -112,6 +117,7 @@ import {
 } from "@/lib/renderItems";
 import { isCommandListed } from "@/store/paletteCommands";
 import { forkFromResponseAvailability, userMessageLinkId } from "./messageActions";
+import { ReplyActionsMenu } from "./ReplyActionsMenu";
 import { SideChatAnchorLink, useSideChatAnchors } from "./sideChatAnchors";
 import { getCurrentAuthorId, getCurrentUserId } from "@/lib/identity";
 import { TERMINAL_PROMPT_BLOCKED_ON } from "@/lib/events";
@@ -141,7 +147,6 @@ import { isSessionScopedDecision, showsRoutingDecisionChip } from "@/lib/routing
 import { useWorkingLabelTick } from "@/hooks/useWorkingLabelTick";
 import { useForkDialog } from "@/shell/ForkDialogContext";
 import { useTerminalFirst } from "@/shell/TerminalFirstContext";
-import { DisabledActionTooltip } from "@/components/DisabledActionTooltip";
 import { ImageAttachmentPlaceholder, InlineImage, SessionImage } from "@/components/SessionImage";
 import { FailedAttachment, PendingAttachment } from "./PendingAttachment";
 import { UndeliveredMessageNotice } from "@/components/chat/UndeliveredMessageNotice";
@@ -153,7 +158,11 @@ import { codexAsyncQuestionReplyText } from "@/lib/codexAsyncQuestionReply";
 import { showToast } from "@/components/ui/toast";
 import { useIsMobileViewport } from "@/hooks/useIsMobileViewport";
 import { useFoldAssistantNarration } from "@/lib/foldNarrationPreferences";
-import { useIsOmniAgentThread, useOmniAgentName } from "@/hooks/useIsOmniAgentThread";
+import {
+  useIsOmniAgentThread,
+  useOmniAgentName,
+  useOmniAgentThreadAgent,
+} from "@/hooks/useIsOmniAgentThread";
 import { useServerInfo } from "@/lib/CapabilitiesContext";
 import { isFeatureEnabled } from "@/lib/capabilities";
 import { usePeerSessionMessageDisplay } from "@/lib/peerSessionMessagePreferences";
@@ -176,13 +185,15 @@ export const SessionSharedContext = createContext(false);
 
 /** A user message's raw text, minus runtime context and any sender prefix. */
 function userMessageBody(content: MessageContentBlock[]): string {
-  const text = stripAutomationContext(joinTextBlocks(content));
+  const text = stripAgentRunBrief(stripAutomationContext(joinTextBlocks(content)));
   return codexAsyncQuestionReplyText(splitSessionMessageOrigin(text)?.body ?? text);
 }
 
 /** The sending session of a user message another session sent, or null. */
 export function userMessageOrigin(content: MessageContentBlock[]): SessionMessageOrigin | null {
-  return splitSessionMessageOrigin(stripAutomationContext(joinTextBlocks(content)));
+  return splitSessionMessageOrigin(
+    stripAgentRunBrief(stripAutomationContext(joinTextBlocks(content))),
+  );
 }
 
 /** A user message's text for reading and copying: mention markers become ``@name``. */
@@ -918,6 +929,8 @@ export function WorkingIndicator() {
     hasPendingOwnElicitation(s.blocks, s.conversationId),
   );
   const rootAgentWorking = useAgentTurnActive();
+  const rootConversationId = useChatStore((s) => s.conversationId);
+  const threadAgent = useOmniAgentThreadAgent(scopedConversationId ?? rootConversationId);
   const terminalFirst = useTerminalFirst();
   const bgCount = scopedConversationId ? scopedState.backgroundTaskCount : rootBgCount;
   const blockedOn = scopedConversationId ? scopedState.blockedOn : rootBlockedOn;
@@ -999,10 +1012,31 @@ export function WorkingIndicator() {
       <Message from="assistant" data-testid="working-indicator" aria-hidden="true">
         <MessageContent>
           <div className="flex items-center gap-1.5 py-0.5">
-            <BrandLogo variant="icon" className="otto-working h-4 w-auto shrink-0" />
-            <Shimmer className="text-sm" duration={1.5}>
-              {label}
-            </Shimmer>
+            {threadAgent && threadAgent.icon !== "starfish" ? (
+              // A created agent's chat shows that agent working, not Omni.
+              <BotIcon
+                data-testid="working-indicator-agent-icon"
+                className={cn(
+                  "size-4 shrink-0 text-muted-foreground",
+                  !blockedOn && "otto-working",
+                )}
+              />
+            ) : (
+              <BrandLogo
+                variant="icon"
+                className={cn("h-4 w-auto shrink-0", !blockedOn && "otto-working")}
+              />
+            )}
+            {blockedOn && !stopRequested ? (
+              // A block waits on the person, so it reads as steady text, not a fading shimmer.
+              <span className="text-sm text-foreground" data-testid="working-indicator-blocked">
+                {label}
+              </span>
+            ) : (
+              <Shimmer className="text-sm" duration={1.5}>
+                {label}
+              </Shimmer>
+            )}
           </div>
         </MessageContent>
       </Message>
@@ -1278,10 +1312,10 @@ function DesignRequestCard({ request }: { request: DesignRequest }) {
 }
 
 /**
- * Copy a deep link to this message (``?message=<id>`` on the session URL).
+ * Copy a deep link to a user message (``?message=<id>`` on the session URL).
  * Same confirmation UX as {@link useCopyMessage}.
  *
- * @param messageId - Stable id stamped on the bubble (user itemId / assistant responseId).
+ * @param messageId - The user message's item id; null before it is sent.
  */
 function useCopyMessageLink(messageId: string | null): {
   isLinkCopied: boolean;
@@ -1317,6 +1351,7 @@ function useMessageActionVisibility(persistentOnMobile = false, persistentOnDesk
   const isMobile = useIsMobileViewport();
   const actionsId = useId();
   const [actionsRevealed, setActionsRevealed] = useState<boolean | null>(null);
+  const pressDismissesMenu = useRef(false);
   const actionsVisible = isMobile ? (actionsRevealed ?? persistentOnMobile) : persistentOnDesktop;
   const toggleVisibility = () => setActionsRevealed((visible) => !(visible ?? persistentOnMobile));
 
@@ -1334,6 +1369,13 @@ function useMessageActionVisibility(persistentOnMobile = false, persistentOnDesk
         {actionsVisible ? "Hide message actions" : "Show message actions"}
       </button>
     ) : null,
+    // Read as the press starts: the menu has closed by the time its click arrives.
+    trackMenuDismissal: isMobile
+      ? () => {
+          pressDismissesMenu.current =
+            document.getElementById(actionsId)?.querySelector('[aria-expanded="true"]') != null;
+        }
+      : undefined,
     toggleActions: isMobile
       ? (event: ReactMouseEvent<HTMLDivElement>) => {
           if (
@@ -1341,6 +1383,8 @@ function useMessageActionVisibility(persistentOnMobile = false, persistentOnDesk
             event.target.closest("a, button, input, textarea, select, [role=button]")
           )
             return;
+          // A tap that dismisses the row's open menu leaves the row shown.
+          if (pressDismissesMenu.current) return;
           toggleVisibility();
         }
       : undefined,
@@ -1532,7 +1576,7 @@ function UserBubble({
   // the content is a pure system marker, swap in a muted centered indicator.
   // Another session's message is never one: it keeps its sender attribution.
   if (!origin && images.length === 0 && fileChips.length === 0) {
-    const parsed = parseSystemMessage(text);
+    const parsed = parseSystemMessage(text, { origin: bubble.origin });
     if (parsed) return <SystemMessageView message={parsed} />;
   }
   if (ticketUpdate) {
@@ -1796,6 +1840,69 @@ function UserBubble({
   );
 }
 
+/**
+ * The reply's info: the model and effort its turn switched to. Shown in a
+ * popover so a long model id wraps in full instead of truncating in the body.
+ */
+function TurnSettingsInfo({ settings }: { settings: TurnSettings }) {
+  return (
+    <Popover>
+      {/* Same hover tooltip as the sibling message actions. */}
+      <TooltipProvider>
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <PopoverTrigger asChild>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-xxs"
+                aria-label="Message info"
+                data-testid="message-info"
+                className="mobile-touch-target mobile-app:min-w-11! mobile-app:[&_svg]:size-4! text-muted-foreground hover:text-foreground"
+              >
+                <InfoIcon size={14} />
+              </Button>
+            </PopoverTrigger>
+          </TooltipTrigger>
+          <TooltipContent>
+            <p>Message info</p>
+          </TooltipContent>
+        </Tooltip>
+      </TooltipProvider>
+      <PopoverContent
+        align="start"
+        className="w-auto max-w-[min(32rem,calc(100vw-2rem))] p-3 text-sm"
+        data-testid="message-info-content"
+        // The popover is portaled but React still bubbles its clicks to the
+        // message, whose tap toggles the action row on phones.
+        onClick={(event) => event.stopPropagation()}
+      >
+        <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1">
+          {settings.model && (
+            <>
+              <dt className="text-muted-foreground">Model</dt>
+              <dd
+                className="font-mono text-xs leading-5 [overflow-wrap:anywhere]"
+                data-testid="message-info-model"
+              >
+                {settings.model}
+              </dd>
+            </>
+          )}
+          {settings.effort && (
+            <>
+              <dt className="text-muted-foreground">Effort</dt>
+              <dd className="[overflow-wrap:anywhere]" data-testid="message-info-effort">
+                {settings.effort}
+              </dd>
+            </>
+          )}
+        </dl>
+      </PopoverContent>
+    </Popover>
+  );
+}
+
 function AssistantBubble({
   bubble,
   isLastAssistant = false,
@@ -1809,8 +1916,13 @@ function AssistantBubble({
   actionsPersistent?: boolean;
   recoveryDisabled?: boolean;
 }) {
-  const { toggleActions, visibilityClassName, visibilityToggle, actionsId } =
+  const { toggleActions, trackMenuDismissal, visibilityClassName, visibilityToggle, actionsId } =
     useMessageActionVisibility(isLastAssistant, actionsPersistent);
+  // `/model` and `/effort` receipts leave the reply body; the info popover shows them.
+  const { items, settings: turnSettings } = useMemo(
+    () => splitTurnSettings(bubble.items),
+    [bubble.items],
+  );
   // The walker only emits an assistant bubble when at least one assistant-side
   // block exists. The "Working…" shimmer for the empty-items / streaming gap
   // is rendered at the page level, not inside this component.
@@ -1825,6 +1937,8 @@ function AssistantBubble({
   const conversationId = scopedConversationId ?? activeConversationId;
   const rootSessionStatus = useChatStore((s) => s.sessionStatus);
   const rootHasPendingElicitation = useChatStore((s) => hasPendingElicitationBlock(s.blocks));
+  // When this tab saw the latest turn end; its reply can still be on the way.
+  const rootTurnEndedAt = useChatStore((s) => s.activeResponse?.completedAt ?? null);
   const sessionStatus = scopedConversationId ? scopedState.sessionStatus : rootSessionStatus;
   // A pending blocking elicitation means the turn is parked awaiting the user — still in
   // flight even when its lifecycle or the session status reads settled.
@@ -1832,11 +1946,7 @@ function AssistantBubble({
     ? hasPendingElicitationBlock(scopedState.blocks)
     : rootHasPendingElicitation;
   // Getter computes the markdown lazily at click time.
-  const { isCopied, handleCopy } = useCopyMessage(
-    () => collectBubbleMarkdown(bubble.items),
-    copyMarkdown,
-  );
-  const { isLinkCopied, handleCopyLink } = useCopyMessageLink(bubble.responseId);
+  const { isCopied, handleCopy } = useCopyMessage(() => collectBubbleMarkdown(items), copyMarkdown);
   const flashing = useChatStore((s) => s.flashItemId === bubble.responseId);
   const foldNarration = useFoldAssistantNarration();
   // An Omni Agent thread shows only the conversation; its work folds away.
@@ -1924,15 +2034,15 @@ function AssistantBubble({
   );
   const agentName = useOmniAgentName(conversationId);
 
-  if (bubble.items.length === 0) return null;
+  if (items.length === 0 && !turnSettings) return null;
 
-  const markdownText = collectBubbleMarkdown(bubble.items);
+  const markdownText = collectBubbleMarkdown(items);
   const ts = formatBubbleTimestamp(bubble.createdAtS);
 
   // The bubble collapses to nothing but the "Worked for" row — its text all
   // sits inside the fold, and its answer lands in a later bubble.
   const foldOnly = rendersOnlyWorkedFold({
-    items: bubble.items,
+    items: items,
     sessionStatus,
     turnLifecycle: bubble.lifecycle,
     continued: bubble.continued,
@@ -1955,44 +2065,47 @@ function AssistantBubble({
     sessionStatus !== "running" &&
     sessionStatus !== "launching" &&
     sessionStatus !== "waiting" &&
-    !bubble.items.some((item) => item.kind === "error") &&
-    turnEndedWithoutReply(bubble.items);
+    !items.some((item) => item.kind === "error") &&
+    turnEndedWithoutReply(items);
 
   // Elicitation cards want full chat-column width to match the composer.
-  const hasElicitation = bubble.items.some((it) => it.kind === "elicitation");
+  const hasElicitation = items.some((it) => it.kind === "elicitation");
   const isWide =
     hasElicitation ||
-    containsMarkdownTable(bubble.items) ||
-    containsDisplayMath(bubble.items) ||
-    containsMermaidDiagram(bubble.items);
+    containsMarkdownTable(items) ||
+    containsDisplayMath(items) ||
+    containsMermaidDiagram(items);
   // An error banner's dashed rule spans the full chat column.
-  const hasError = bubble.items.some((it) => it.kind === "error");
+  const hasError = items.some((it) => it.kind === "error");
   // A bubble carrying an error but no prose stands alone as a thread-level
   // element — the hover footer belongs to assistant text, not to the error.
   const errorOnly = hasError && !markdownText;
+  // Mid-turn, a bubble with no prose yet would show a row of actions and a time with nothing
+  // to act on. Background work alone doesn't count: its turn is over.
+  const liveWithoutProse =
+    !markdownText &&
+    (bubble.lifecycle === "streaming" || (isLastAssistant && sessionStatus === "running"));
   // A bubble whose items are all errors (e.g. an undelivered-message notice) is a
   // thread-level card, not an assistant reply, so it takes the "error" role; a
   // failed turn that still produced tool or reasoning output keeps the assistant role.
-  const errorNotice = hasError && bubble.items.every((it) => it.kind === "error");
+  const errorNotice = hasError && items.every((it) => it.kind === "error");
   const spansFullColumn = isWide || hasError;
-  const hasSubagentNotice = bubble.items.some((it) => it.kind === "subagent_activity");
+  const hasSubagentNotice = items.some((it) => it.kind === "subagent_activity");
   // Shrink-wrapped to a short reply, tool rows would cut their titles off mid-column.
-  const hasToolRows = bubble.items.some((it) => it.kind === "tool" || it.kind === "native_tool");
+  const hasToolRows = items.some((it) => it.kind === "tool" || it.kind === "native_tool");
   // Keep a simple trailing notice after the footer so it ends the visible row.
   const detachTrailingNotices =
     !foldOnly &&
     bubble.lifecycle !== "cancelled" &&
     !!markdownText &&
-    bubble.items.at(-1)?.kind === "subagent_activity" &&
-    bubble.items.every((item) => item.kind === "text" || item.kind === "subagent_activity");
+    items.at(-1)?.kind === "subagent_activity" &&
+    items.every((item) => item.kind === "text" || item.kind === "subagent_activity");
   const trailingNoticeStart = detachTrailingNotices
-    ? bubble.items.findLastIndex((item) => item.kind === "text") + 1
-    : bubble.items.length;
+    ? items.findLastIndex((item) => item.kind === "text") + 1
+    : items.length;
   const mainItems =
-    trailingNoticeStart === bubble.items.length
-      ? bubble.items
-      : bubble.items.slice(0, trailingNoticeStart);
-  const trailingNotices = bubble.items.slice(trailingNoticeStart);
+    trailingNoticeStart === items.length ? items : items.slice(0, trailingNoticeStart);
+  const trailingNotices = items.slice(trailingNoticeStart);
 
   return (
     <>
@@ -2002,37 +2115,41 @@ function AssistantBubble({
         data-role={errorNotice ? "error" : "assistant"}
         data-response-stable-id={bubble.stableId}
         data-message-id={bubble.responseId}
+        onPointerDownCapture={trackMenuDismissal}
         onClick={toggleActions}
         className={cn(
           "mobile-app:gap-0",
           spansFullColumn ? "max-w-full" : "max-w-[var(--chat-prose-width)]",
         )}
       >
-        {/* Fold-only rows and notices fill the prose width so their hairlines stay visible. */}
-        <MessageContent
-          className={cn(
-            // The final code card has its own margin inside the custom pre wrapper.
-            "mobile-app:[&_.message-markdown>.chat-code-block:last-child>[data-streamdown=code-block]]:mb-0",
-            (spansFullColumn || foldOnly || hasSubagentNotice || hasToolRows) && "w-full",
-            flashing && "animate-message-highlight rounded-lg",
-          )}
-        >
-          <BlockRenderer
-            items={mainItems}
-            sessionStatus={sessionStatus}
-            turnLifecycle={bubble.lifecycle}
-            workedForS={bubble.workedForS}
-            continued={bubble.continued}
-            isLastAssistant={isLastAssistant}
-            hasPendingElicitation={hasPendingElicitation}
-            lastActivityAtS={bubble.lastActivityAtS}
-            showsWorking={showsWorking}
-            defaultExpanded={bubble.defaultExpanded}
-            foldNarration={foldNarration}
-            conversationOnly={conversationOnly}
-            onRetryError={recoveryDisabled ? undefined : handleRetryError}
-          />
-        </MessageContent>
+        {/* Fold-only rows and notices fill the prose width so their hairlines stay visible.
+            A turn that only switched model or effort has no body left; its info sits in the actions. */}
+        {mainItems.length > 0 && (
+          <MessageContent
+            className={cn(
+              // The final code card has its own margin inside the custom pre wrapper.
+              "mobile-app:[&_.message-markdown>.chat-code-block:last-child>[data-streamdown=code-block]]:mb-0",
+              (spansFullColumn || foldOnly || hasSubagentNotice || hasToolRows) && "w-full",
+              flashing && "animate-message-highlight rounded-lg",
+            )}
+          >
+            <BlockRenderer
+              items={mainItems}
+              sessionStatus={sessionStatus}
+              turnLifecycle={bubble.lifecycle}
+              workedForS={bubble.workedForS}
+              continued={bubble.continued}
+              isLastAssistant={isLastAssistant}
+              hasPendingElicitation={hasPendingElicitation}
+              lastActivityAtS={bubble.lastActivityAtS}
+              showsWorking={showsWorking}
+              defaultExpanded={bubble.defaultExpanded}
+              foldNarration={foldNarration}
+              conversationOnly={conversationOnly}
+              onRetryError={recoveryDisabled ? undefined : handleRetryError}
+            />
+          </MessageContent>
+        )}
         {stoppedEarly && (
           <TurnStoppedNotice
             agentName={agentName}
@@ -2040,23 +2157,25 @@ function AssistantBubble({
             onContinue={recoveryDisabled ? undefined : () => continueTurn()}
           />
         )}
-        {conversationOnly && isLastAssistant && !bubble.continued && !stoppedEarly && (
-          <TurnQuietNotice
-            items={mainItems}
-            lifecycle={bubble.lifecycle}
-            // A turn parked on the person's answer isn't stuck, so it gets no quiet line.
-            live={
-              !hasPendingElicitation &&
-              isTurnPossiblyLive({
+        {/* A turn parked on the person's answer is neither stuck nor over, so it gets no line. */}
+        {conversationOnly &&
+          isLastAssistant &&
+          !bubble.continued &&
+          !stoppedEarly &&
+          !hasPendingElicitation && (
+            <TurnQuietNotice
+              items={mainItems}
+              lifecycle={bubble.lifecycle}
+              endedAt={scopedConversationId ? null : rootTurnEndedAt}
+              live={isTurnPossiblyLive({
                 sessionStatus,
                 turnLifecycle: bubble.lifecycle,
                 isLastAssistant,
                 hasPendingElicitation,
                 showsWorking,
-              })
-            }
-          />
-        )}
+              })}
+            />
+          )}
         {bubble.lifecycle === "cancelled" && (
           <p
             className="mt-1 flex items-center gap-1 text-sm text-muted-foreground"
@@ -2066,8 +2185,8 @@ function AssistantBubble({
             <span>Interrupted</span>
           </p>
         )}
-        {/* Skip fold-only and error-only bubbles. Order: actions, then timestamp. */}
-        {!foldOnly && !errorOnly && (
+        {/* Skip fold-only, error-only and live prose-less bubbles. Order: actions, then timestamp. */}
+        {!foldOnly && !errorOnly && !liveWithoutProse && (
           <>
             {visibilityToggle}
             <div
@@ -2075,6 +2194,8 @@ function AssistantBubble({
               className={cn(
                 "flex mobile-app:flex-wrap items-center gap-3 mobile-app:py-0",
                 visibilityClassName,
+                // The open menu takes hover and focus off the message; keep its trigger shown.
+                "md:has-[[aria-expanded=true]]:opacity-100",
               )}
             >
               <MessageActions>
@@ -2082,35 +2203,12 @@ function AssistantBubble({
                   <MessageAction
                     tooltip="Copy"
                     size="icon-xxs"
-                    className="max-md:size-8"
+                    className="mobile-app:min-w-11!"
                     onClick={handleCopy}
                     componentId="chat.message.copy_assistant"
                   >
                     {isCopied ? <CheckIcon size={14} /> : <CopyIcon size={14} />}
                   </MessageAction>
-                )}
-                {/* Fork from this response: clone the session with history
-                    truncated after this turn. Hidden while streaming and when
-                    the session can't be forked. */}
-                {forkDialog && isCommandListed(forkAvailability) && (
-                  <DisabledActionTooltip reason={forkDialog.disabledReason} label="Fork from here">
-                    <MessageAction
-                      tooltip={forkDialog.disabledReason ? undefined : "Fork from here"}
-                      label="Fork from here"
-                      disabled={!!forkDialog.disabledReason}
-                      size="icon-xxs"
-                      data-testid="fork-from-response"
-                      onClick={() =>
-                        forkDialog.openForkDialog({
-                          sourceSessionId: scopedConversationId ?? undefined,
-                          upToResponseId: bubble.responseId,
-                        })
-                      }
-                      componentId="chat.message.fork"
-                    >
-                      <SplitIcon size={14} />
-                    </MessageAction>
-                  </DisabledActionTooltip>
                 )}
                 {/* Side chat from this response: a private fork whose transcript
                     ends here, opened in the Workspace rail. */}
@@ -2119,6 +2217,7 @@ function AssistantBubble({
                     tooltip="Side chat from here"
                     label="Side chat from here"
                     size="icon-xxs"
+                    className="mobile-app:min-w-11!"
                     data-testid="side-chat-from-response"
                     onClick={() => void startSideChatFromHere(bubble.responseId)}
                     componentId="chat.message.side_chat"
@@ -2126,14 +2225,23 @@ function AssistantBubble({
                     <MessageSquarePlusIcon size={14} />
                   </MessageAction>
                 )}
-                <MessageAction
-                  tooltip={isLinkCopied ? "Copied!" : "Copy link"}
-                  size="icon-xxs"
-                  data-testid="copy-message-link"
-                  onClick={handleCopyLink}
-                >
-                  {isLinkCopied ? <CheckIcon size={14} /> : <Link2Icon size={14} />}
-                </MessageAction>
+                {/* Forking clones the session with history truncated after this turn. */}
+                <ReplyActionsMenu
+                  responseId={bubble.responseId}
+                  fork={
+                    forkDialog && isCommandListed(forkAvailability)
+                      ? {
+                          disabledReason: forkDialog.disabledReason,
+                          open: () =>
+                            forkDialog.openForkDialog({
+                              sourceSessionId: scopedConversationId ?? undefined,
+                              upToResponseId: bubble.responseId,
+                            }),
+                        }
+                      : undefined
+                  }
+                />
+                {turnSettings && <TurnSettingsInfo settings={turnSettings} />}
               </MessageActions>
               {ts && (
                 <span
@@ -2146,6 +2254,13 @@ function AssistantBubble({
             </div>
             <SideChatAnchorLink links={sideChatLinks} />
           </>
+        )}
+        {/* Fold-only, error-only and live prose-less bubbles have no action row; their
+            model and effort still need a home once the receipts leave the body. */}
+        {(foldOnly || errorOnly || liveWithoutProse) && turnSettings && (
+          <div className="flex items-center" data-testid="message-info-row">
+            <TurnSettingsInfo settings={turnSettings} />
+          </div>
         )}
         {trailingNotices.map((notice, index) =>
           notice.kind === "subagent_activity" ? (

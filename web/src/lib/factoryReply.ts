@@ -101,19 +101,26 @@ function newestReply(blocks: readonly AnyBlock[]): readonly AnyBlock[] {
 }
 
 /**
- * The last block that isn't a turn marker, when it's finished text, or `null`. A native
- * harness's live preview isn't finished until its message posts and replaces it.
+ * Whether a block is text the model finished. A native harness's live preview isn't finished
+ * until its message posts and replaces it.
+ */
+export function isFinishedText(block: AnyBlock): block is TextDone {
+  return (
+    block.type === "text_done" &&
+    block.interrupted !== true &&
+    block.previewInterrupted !== true &&
+    block.ctx.itemId?.startsWith(LIVE_ITEM_PREFIX) !== true
+  );
+}
+
+/**
+ * The last block that isn't a turn marker, when it's finished text, or `null`.
  */
 function endingText(blocks: readonly AnyBlock[]): TextDone | null {
   for (let index = blocks.length - 1; index >= 0; index--) {
     const block = blocks[index]!;
     if (isPastReplyEnd(block)) continue;
-    const finished =
-      block.type === "text_done" &&
-      block.interrupted !== true &&
-      block.previewInterrupted !== true &&
-      block.ctx.itemId?.startsWith(LIVE_ITEM_PREFIX) !== true;
-    return finished ? block : null;
+    return isFinishedText(block) ? block : null;
   }
   return null;
 }

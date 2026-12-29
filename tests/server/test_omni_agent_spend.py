@@ -3,13 +3,11 @@
 from __future__ import annotations
 
 import time
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 from omnigent.factory import agent_spend
-from omnigent.factory.beta import attribution_snapshot
 from omnigent.factory.share_provider import SqlProjectShareProvider
 from omnigent.omni_agents.guidance import BUDGET_TOOL_NAME
 from omnigent.omni_agents.scope import TASK_LABEL_KEY
@@ -58,10 +56,9 @@ async def test_sessions_on_the_agent_add_up_to_its_month_and_its_tasks(
     db_uri: str,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Guards that every session on an agent's project counts toward its monthly spend, and
-    that a task's cost is its own sessions' plus those of the tickets working on it."""
-    # The test builds the attribution itself, so reads don't start a rebuild of their own.
-    monkeypatch.setattr(agent_spend, "refresh_if_stale", lambda *_args, **_kwargs: False)
+    """Guards that every session on an agent's project counts toward its monthly spend, that
+    a task's cost is its own sessions' plus those of the tickets working on it, and that
+    what no ticket's session spent is Coordination, so the two add up to the month."""
     client = client_for("factory")
     factory = client._transport.app.state.factory
     factory.start_beta_hooks()
@@ -96,14 +93,12 @@ async def test_sessions_on_the_agent_add_up_to_its_month_and_its_tasks(
     assert body["spent_micros"] == 4_500_000
     assert body["month"] == time.strftime("%Y-%m", time.gmtime())
     assert body["limit_micros"] is None and body["remaining_micros"] is None
-    assert body["tasks"]["status"] == "not_calculated"
-
-    assert agent_spend.refresh_task_costs(factory, agent_id)
-    tasks = (await _spend(client, agent_id))["tasks"]
+    tasks = body["tasks"]
     assert tasks["status"] == "ready"
     # The task carries its lead's cost and its work ticket's worker; the unlinked chat
-    # belongs to no task.
+    # belongs to no task, so it's Coordination.
     assert tasks["by_task"] == {task: 3_250_000, other: 1_000_000}
+    assert tasks["coordination_micros"] == 250_000
 
 
 async def test_a_new_agents_first_chat_counts_toward_its_month(
@@ -145,6 +140,37 @@ async def test_a_new_agents_first_chat_counts_toward_its_month(
     assert body["remaining_micros"] == 2_750_000
 
 
+async def test_a_sub_agents_cost_counts_toward_its_parent_chats_agent(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    """Guards that a sub-agent a chat starts, as a native harness's Task tool does, charges
+    the agent whose chat it is: the child row carries no project of its own, while Usage
+    rolls its cost into the chat's."""
+    client = client_for("factory")
+    factory = client._transport.app.state.factory
+    factory.start_beta_hooks()
+    agent_id = await _active_agent(client, db_uri, "Research desk")
+    conversations = SqlAlchemyConversationStore(db_uri)
+    chat = conversations.create_conversation(
+        title="chat", agent_id=IDENTITY_AGENT_ID, project_id=agent_id
+    )
+    child = conversations.create_conversation(
+        kind="sub_agent",
+        title="general-purpose:abc",
+        parent_conversation_id=chat.id,
+        agent_id=IDENTITY_AGENT_ID,
+        sub_agent_name="general-purpose",
+    )
+    stored = conversations.get_conversation(child.id)
+    assert stored is not None
+    factory.cost_delta(chat, None, 0.25)
+    factory.cost_delta(stored, None, 0.5)
+    factory._stores["cost_buffer"].flush()
+
+    assert (await _spend(client, agent_id))["spent_micros"] == 750_000
+
+
 async def test_the_owner_sets_and_removes_the_monthly_limit(
     client_for: Any,  # noqa: F811
     db_uri: str,
@@ -152,7 +178,6 @@ async def test_the_owner_sets_and_removes_the_monthly_limit(
 ) -> None:
     """Guards that the limit is optional, set in micro-dollars, kept across other edits, and
     compared with this month's spend."""
-    monkeypatch.setattr(agent_spend, "refresh_if_stale", lambda *_args, **_kwargs: False)
     client = client_for("factory")
     factory = client._transport.app.state.factory
     factory.start_beta_hooks()
@@ -205,33 +230,68 @@ async def test_the_owner_sets_and_removes_the_monthly_limit(
     assert (await _spend(client, agent_id))["over_limit"] is False
 
 
-async def test_reading_spend_rebuilds_a_missing_task_cost_snapshot(
+async def test_a_tasks_cost_is_charged_when_spent_and_never_shrinks(
     client_for: Any,  # noqa: F811
     db_uri: str,
 ) -> None:
-    """Guards that the owner's first look at spend starts the task-cost rebuild, once."""
-    import threading
-
+    """Guards that each cost is charged to the tickets its session is linked to when it's
+    spent: a session on two tasks splits its cost between them without counting it twice,
+    a lead that touches every ticket but is linked to none is Coordination, and later work
+    and links never take cost away from a task."""
     client = client_for("factory")
     factory = client._transport.app.state.factory
     factory.start_beta_hooks()
-    agent_id = await _active_agent(client, db_uri, "Rebuilds")
-    task = await _file(client, agent_id, "A task", labels=[{"key": TASK_LABEL_KEY}])
-    worker = SqlAlchemyConversationStore(db_uri).create_conversation(
-        title="worker", agent_id=IDENTITY_AGENT_ID, project_id=agent_id
-    )
-    factory.tickets.link_session(agent_id, task, worker.id)
-    factory.cost_delta(worker, None, 0.5)
+    agent_id = await _active_agent(client, db_uri, "Two tasks")
+    first = await _file(client, agent_id, "Draft the notes", labels=[{"key": TASK_LABEL_KEY}])
+    second = await _file(client, agent_id, "Fix the build", labels=[{"key": TASK_LABEL_KEY}])
+    conversations = SqlAlchemyConversationStore(db_uri)
+
+    def session(title: str) -> Any:
+        return conversations.create_conversation(
+            title=title, agent_id=IDENTITY_AGENT_ID, project_id=agent_id
+        )
+
+    lead, writer, builder = session("lead"), session("writer"), session("builder")
+    factory.tickets.link_session(agent_id, first, writer.id)
+    factory.tickets.link_session(agent_id, second, builder.id)
+    # The lead comments on both tasks without being linked to either.
+    for ticket in (first, second):
+        commented = await client.post(
+            f"/v1/projects/{agent_id}/tickets/{ticket}/comments",
+            json={"text": "On it"},
+            headers=HEADERS,
+        )
+        assert commented.status_code == 200, commented.text
+    for conversation, usd in ((lead, 4.0), (writer, 1.0), (builder, 3.0)):
+        factory.cost_delta(conversation, None, usd)
     factory._stores["cost_buffer"].flush()
 
-    assert (await _spend(client, agent_id))["tasks"]["refreshing"] is True
-    for thread in threading.enumerate():
-        if thread.name == "omni-agent-task-costs":
-            thread.join(timeout=30)
-    tasks = (await _spend(client, agent_id))["tasks"]
-    assert tasks["by_task"] == {task: 500_000}
-    # A fresh snapshot isn't rebuilt on the next read.
-    assert tasks["refreshing"] is False
+    body = await _spend(client, agent_id)
+    tasks = body["tasks"]
+    # Unrelated tasks cost what their own sessions spent, not an even share of the lead's.
+    assert tasks["by_task"] == {first: 1_000_000, second: 3_000_000}
+    assert tasks["coordination_micros"] == 4_000_000
+    assert sum(tasks["by_task"].values()) + tasks["coordination_micros"] == body["spent_micros"]
+
+    # A session linked to both tasks splits its cost; the writer's link going away and a
+    # new task arriving don't take back what was charged.
+    both = session("both")
+    factory.tickets.link_session(agent_id, first, both.id)
+    factory.tickets.link_session(agent_id, second, both.id)
+    factory.tickets.unlink_session(agent_id, first, writer.id)
+    third = await _file(client, agent_id, "Plan the launch", labels=[{"key": TASK_LABEL_KEY}])
+    factory.tickets.link_session(agent_id, third, lead.id)
+    factory.cost_delta(both, None, 0.5)
+    factory.cost_delta(writer, None, 2.0)
+    factory._stores["cost_buffer"].flush()
+
+    body = await _spend(client, agent_id)
+    tasks = body["tasks"]
+    assert tasks["by_task"] == {first: 1_250_000, second: 3_250_000}
+    # The writer, now linked to nothing, spent on coordinating.
+    assert tasks["coordination_micros"] == 6_000_000
+    assert body["spent_micros"] == 10_500_000
+    assert sum(tasks["by_task"].values()) + tasks["coordination_micros"] == body["spent_micros"]
 
 
 async def test_the_chat_shows_spend_and_sets_the_limit_for_managers_only(
@@ -241,7 +301,6 @@ async def test_the_chat_shows_spend_and_sets_the_limit_for_managers_only(
 ) -> None:
     """Guards that an agent's chat sets the same limit the Settings page shows, and that
     an Editor can neither see spend nor change the limit."""
-    monkeypatch.setattr(agent_spend, "refresh_if_stale", lambda *_args, **_kwargs: False)
     client = client_for("factory")
     factory = client._transport.app.state.factory
     factory.start_beta_hooks()
@@ -294,7 +353,6 @@ async def test_spend_and_its_limit_are_for_the_owner_and_managers_only(
 ) -> None:
     """Guards that a Manager reads the agent's spend and limit, and an Editor, who still
     reads the agent, gets neither."""
-    monkeypatch.setattr(agent_spend, "refresh_if_stale", lambda *_args, **_kwargs: False)
     client = client_for("factory")
     client._transport.app.state.factory.start_beta_hooks()
     agent_id = await _active_agent(client, db_uri, "Shared desk")
@@ -347,32 +405,6 @@ async def test_month_window_starts_on_the_first_utc_day() -> None:
     month, first, today = agent_spend.month_window(1_798_545_600)
     assert month == "2026-12"
     assert today - first == 28
-
-
-def test_task_costs_restart_once_when_the_snapshot_changes_mid_read(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Guards that a rebuild swapping the snapshot between pages doesn't hide task costs."""
-    task = SimpleNamespace(labels=[{"key": TASK_LABEL_KEY}], related_ids=[])
-    factory = SimpleNamespace(
-        beta_open=lambda _project_id: True,
-        tickets=SimpleNamespace(get_tickets=lambda _project_id, ids: dict.fromkeys(ids, task)),
-    )
-    pages = {
-        None: {"items": [{"ticket_id": "a", "micros": 1}], "next_cursor": "a", "as_of": 1},
-        "a": {"items": [{"ticket_id": "b", "micros": 2}], "next_cursor": None, "as_of": 1},
-    }
-    failures = iter([True])
-
-    def read(*_args: Any, after: str | None, **_kwargs: Any) -> dict[str, Any]:
-        if after is not None and next(failures, False):
-            raise attribution_snapshot.SnapshotUnavailable("changed; restart from page 1")
-        return pages[after]
-
-    monkeypatch.setattr(attribution_snapshot, "read_snapshot", read)
-    costs = agent_spend.task_costs(factory, "p")
-    assert costs["status"] == "ready"
-    assert costs["by_task"] == {"a": 1, "b": 2}
 
 
 def test_format_usd_matches_the_web_ui() -> None:

@@ -1,0 +1,90 @@
+"""The web hides agent_run_brief from the chat by matching its fixed lines.
+
+web/src/lib/systemMessage.ts repeats those lines; this keeps the two in step.
+"""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+from typing import Any
+
+from omnigent.entities import ScheduledTask
+from omnigent.omni_agents.automations import agent_run_brief
+from tests.server.test_factory_beta import ALICE
+
+WEB_SYSTEM_MESSAGE = Path(__file__).resolve().parents[2] / "web/src/lib/systemMessage.ts"
+
+TRIGGER_PROMPT = (
+    '<!-- omnigent-trigger v1 {"service":"pagerduty"} -->\n'
+    "This automation watches PagerDuty and starts one Omnigent session per new item.\n"
+    "Handle it."
+)
+
+INTRO = [
+    "<omni-agent-automation>\n",
+    "You are handling this automation (",
+    ") as yourself, the agent. Handle what it found. Do not post into anyone's chat with you.\n",
+]
+TRIGGER_SCOPE = [
+    "If this check finds more than one separate item, don't handle them here: "
+    "list each on its own line,\n",
+    "  MATCH: <the item's id or link and a short summary>\n",
+    "and end there. Each item then runs on its own. Otherwise:\n",
+]
+MATCH_SCOPE = [
+    "An earlier check of this automation found several items; this run handles only this one:\n  ",
+    "\nDon't check for other items, and don't list items with MATCH lines.\n",
+]
+CLOSING = [
+    "Finish your final reply with exactly one of these:\n",
+    "- If it was quick and nothing needs tracking (a question answered, an alert that "
+    "resolved itself, a change approved as is), one line:\n",
+    "  OUTCOME: <what you did, in one short sentence>\n",
+    "- If it needs follow-up work that should be tracked, a task title line, then a short "
+    "description on the lines after it:\n",
+    "  TASK: <short task title>\n",
+    "  PRIORITY: <urgent, high, medium or low>, a line to add only when what it found makes "
+    "the level obvious, such as an outage\n",
+    "  <what needs doing and where it stands>\n",
+    "The server files the task on your board for you; don't file it yourself.\n",
+    "</omni-agent-automation>",
+]
+
+
+def _task(**overrides: Any) -> ScheduledTask:
+    fields: dict[str, Any] = {
+        "id": "a" * 32,
+        "name": "Triage incidents",
+        "prompt": "Check the queue.",
+        "rrule": "FREQ=DAILY",
+        "user_id": ALICE,
+        "agent_id": "agent",
+        "timezone": "UTC",
+        "created_at": 0,
+    }
+    fields.update(overrides)
+    return ScheduledTask(**fields)
+
+
+def test_each_brief_variant_has_the_fixed_lines_the_web_matches() -> None:
+    trigger = _task(prompt=TRIGGER_PROMPT, session_mode="continue", session_id="s")
+    schedule_brief = agent_run_brief(_task())
+    trigger_brief = agent_run_brief(trigger)
+    match_brief = agent_run_brief(trigger, match="INC-7 checkout is down")
+
+    for brief in (schedule_brief, trigger_brief, match_brief):
+        for line in INTRO[:1] + INTRO[2:] + CLOSING:
+            assert line in brief, line
+    assert INTRO[1] in schedule_brief and INTRO[1] in match_brief
+    for line in TRIGGER_SCOPE:
+        assert line in trigger_brief
+        assert line not in match_brief and line not in schedule_brief
+    for line in MATCH_SCOPE:
+        assert line in match_brief
+        assert line not in trigger_brief and line not in schedule_brief
+
+    # The web source joins its string literals with `+`; compare against the joined text.
+    web_source = re.sub(r'"\s*\+\s*"', "", WEB_SYSTEM_MESSAGE.read_text())
+    for line in INTRO + TRIGGER_SCOPE + MATCH_SCOPE + CLOSING:
+        assert line.replace("\n", "\\n") in web_source, line

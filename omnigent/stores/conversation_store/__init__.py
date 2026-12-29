@@ -584,6 +584,28 @@ _INSTANCE_SCOPED_LABEL_KEYS = frozenset(
 )
 _INSTANCE_SCOPED_LABEL_PREFIXES = (STARTUP_FAILURE_LABEL_PREFIX,)
 
+
+#: Prefix of the server-owned labels holding what a session last used on each
+#: harness it left, keyed by the built-in agent's name, so switching back restores it.
+HARNESS_SETTINGS_LABEL_PREFIX = "omnigent.harness_settings."
+
+
+@dataclass(frozen=True)
+class RestoredHarnessSettings:
+    """
+    Settings a session gets back when it switches to a harness it used before.
+
+    :param model_override: The model it ran there, e.g. ``"claude-opus-4-8"``.
+    :param reasoning_effort: The effort it ran there, e.g. ``"medium"``.
+    :param terminal_launch_args: Launch flags carrying its permission mode
+        there, e.g. ``["--permission-mode", "auto"]``.
+    """
+
+    model_override: str | None = None
+    reasoning_effort: str | None = None
+    terminal_launch_args: list[str] | None = None
+
+
 # Source identity belongs only to the original imported session, and a fork is
 # born unarchived so it must not inherit its parent's archive time. The sandbox
 # repository records what THIS session's sandbox was built from and a relaunch
@@ -2876,6 +2898,21 @@ class ConversationStore(ABC):
         """
         ...
 
+    def list_stored_waiting_session_ids(self, project_id: str, limit: int = 500) -> list[str]:
+        """
+        Return runner-bound sessions of a project whose stored pending count is above zero.
+
+        The stored count mirrors prompts parked on whichever replica holds the
+        runner's tunnel, so another replica can find them. A store without that
+        mirror has none to report.
+
+        :param project_id: The project's id, e.g. ``"proj_abc123"``.
+        :param limit: Most ids to return.
+        :returns: Session ids, e.g. ``["conv_abc"]``, in no particular order.
+        """
+        del project_id, limit
+        return []
+
     @abstractmethod
     def set_background_work_running(
         self,
@@ -3395,6 +3432,7 @@ class ConversationStore(ABC):
         carry_history_into_native: bool,
         presentation_labels: dict[str, str],
         dropped_label_keys: frozenset[str] = frozenset(),
+        restored_settings: RestoredHarnessSettings | None = None,
     ) -> Conversation:
         """
         Rebind a session in place to another built-in agent, keeping its id.
@@ -3411,6 +3449,9 @@ class ConversationStore(ABC):
             from this session's items on its first launch.
         :param presentation_labels: Target harness UI/wrapper labels.
         :param dropped_label_keys: Extra old-harness labels to drop.
+        :param restored_settings: What the session last used on the target
+            harness, applied in place of the cleared model, effort and launch
+            args; ``None`` starts the target on its defaults.
         :returns: The updated :class:`Conversation`.
         :raises ConversationNotFoundError: If the session does not exist.
         """

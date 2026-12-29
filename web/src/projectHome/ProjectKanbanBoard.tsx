@@ -183,6 +183,7 @@ export function ProjectKanbanBoard({
   selectedSessionId = null,
   onCloseQuickView,
   overlayClearance,
+  newSessionAction,
 }: {
   projectName: string;
   /** Shows only cards with a session whose title or id contains it. */
@@ -195,6 +196,8 @@ export function ProjectKanbanBoard({
   onCloseQuickView?: () => void;
   /** Room below each lane's last card, so it can scroll clear of an overlay such as the composer. */
   overlayClearance?: string;
+  /** Starts the first session of an empty project; left out for someone who can't. */
+  newSessionAction?: ReactNode;
 }) {
   const viewerId = useViewerId();
   const isMobile = useIsMobileViewport();
@@ -246,6 +249,26 @@ export function ProjectKanbanBoard({
         <Button variant="outline" size="sm" onClick={() => void query.refetch()}>
           Try again
         </Button>
+      </div>
+    );
+  }
+
+  // More pages may still hold this project's own sessions, so only a finished list is empty.
+  if (rows.length === 0 && !query.hasNextPage) {
+    return (
+      <div
+        data-testid="project-empty"
+        className="flex min-h-0 flex-1 flex-col items-center justify-center-safe gap-4 overflow-y-auto px-6 py-10 text-center"
+        style={{ paddingBottom: overlayClearance }}
+      >
+        <div className="flex max-w-sm flex-col gap-1">
+          <h2 className="text-base font-medium">No sessions here</h2>
+          <p className="text-muted-foreground text-pretty">
+            This project’s active sessions show up here, grouped by what needs your attention,
+            what’s working and what’s done.
+          </p>
+        </div>
+        {newSessionAction}
       </div>
     );
   }

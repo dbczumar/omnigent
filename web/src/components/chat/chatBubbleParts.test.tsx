@@ -13,7 +13,7 @@ import {
 import { buildBubbles, type Bubble } from "@/lib/renderItems";
 import { itemsToBlocks } from "@/lib/itemsToBlocks";
 import type { ConversationItem } from "@/lib/conversationItems";
-import type { PendingInput } from "@/lib/types";
+import type { PendingInput, SessionStatus } from "@/lib/types";
 import { SESSION_MENTION_HINT } from "@/lib/composerMentions";
 import { PEER_SESSION_MESSAGES_STORAGE_KEY } from "@/lib/peerSessionMessagePreferences";
 import { formatLocalReviewComments } from "@/lib/localReviewComments";
@@ -761,7 +761,7 @@ describe("Mermaid diagram width", () => {
   });
 });
 
-describe("AssistantBubble fork source", () => {
+describe("AssistantBubble actions menu", () => {
   const bubble: Extract<Bubble, { kind: "assistant" }> = {
     kind: "assistant",
     responseId: "resp_side_reply",
@@ -769,61 +769,132 @@ describe("AssistantBubble fork source", () => {
     lifecycle: "completed",
     error: null,
     items: [{ kind: "text", itemId: "side_text", text: "Side reply", final: true }],
+    createdAtS: 1_700_000_000,
   };
 
-  it("disables the message fork without hiding its explanation", () => {
+  function renderReply({
+    fork = { canFork: true },
+    scope = null,
+    lifecycle = "completed",
+  }: {
+    fork?: { canFork: boolean; disabledReason?: string };
+    scope?: string | null;
+    lifecycle?: typeof bubble.lifecycle;
+  } = {}) {
     const openForkDialog = vi.fn();
     render(
       <QueryClientProvider client={new QueryClient()}>
-        <ForkDialogContextProvider
-          value={{
-            canFork: true,
-            disabledReason: "Forking this sandbox session is not supported yet.",
-            openForkDialog,
-          }}
-        >
-          <BubbleView bubble={bubble} isLastAssistant={false} />
-        </ForkDialogContextProvider>
-      </QueryClientProvider>,
-    );
-    const fork = screen.getByTestId("fork-from-response");
-    expect(fork).toBeDisabled();
-    expect(fork.parentElement).toHaveAttribute("tabindex", "0");
-    fireEvent.click(fork);
-    fireEvent.keyDown(fork.parentElement!, { key: "Enter" });
-    expect(openForkDialog).not.toHaveBeenCalled();
-  });
-
-  it.each([
-    {
-      name: "side chat",
-      scope: "conv_side_child",
-      expected: {
-        sourceSessionId: "conv_side_child",
-        upToResponseId: "resp_side_reply",
-      },
-    },
-    {
-      name: "main chat",
-      scope: null,
-      expected: { sourceSessionId: undefined, upToResponseId: "resp_side_reply" },
-    },
-  ])("opens from the $name session", ({ scope, expected }) => {
-    const openForkDialog = vi.fn();
-    render(
-      <QueryClientProvider client={new QueryClient()}>
-        <ForkDialogContextProvider value={{ canFork: true, openForkDialog }}>
+        <ForkDialogContextProvider value={{ ...fork, openForkDialog }}>
           <ConversationScopeContext.Provider value={scope}>
-            <BubbleView bubble={bubble} isLastAssistant={false} />
+            <BubbleView bubble={{ ...bubble, lifecycle }} isLastAssistant={false} />
           </ConversationScopeContext.Provider>
         </ForkDialogContextProvider>
       </QueryClientProvider>,
     );
+    return { openForkDialog };
+  }
 
-    fireEvent.click(screen.getByTestId("fork-from-response"));
+  const openMenu = () => userEvent.click(screen.getByRole("button", { name: "More actions" }));
 
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it("keeps Copy and the time on the row, and Fork and Copy link in the menu", async () => {
+    renderReply();
+    const row = screen.getByTestId("message-timestamp").parentElement!;
+    expect(
+      within(row)
+        .getAllByRole("button")
+        .map((button) => button.textContent),
+    ).toEqual(["Copy", ""]);
+    expect(screen.queryByTestId("fork-from-response")).toBeNull();
+    expect(screen.queryByTestId("copy-message-link")).toBeNull();
+
+    await openMenu();
+    expect(screen.getAllByRole("menuitem").map((item) => item.textContent)).toEqual([
+      "Fork from here",
+      "Copy link",
+    ]);
+  });
+
+  it("lists a disabled fork with its reason and never opens it", async () => {
+    const disabledReason = "Forking this sandbox session is not supported yet.";
+    const { openForkDialog } = renderReply({ fork: { canFork: true, disabledReason } });
+    await openMenu();
+    const fork = screen.getByRole("menuitem", { name: "Fork from here" });
+    expect(fork).toHaveAttribute("aria-disabled", "true");
+    expect(fork).toHaveAccessibleDescription(disabledReason);
+    fireEvent.click(fork);
+    fireEvent.keyDown(fork, { key: "Enter" });
+    expect(openForkDialog).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { name: "the session can't be forked", fork: { canFork: false } },
+    { name: "the reply is still streaming", lifecycle: "streaming" as const },
+  ])("leaves Fork out while $name", async ({ name: _name, ...options }) => {
+    renderReply(options);
+    await openMenu();
+    expect(screen.getByRole("menuitem", { name: "Copy link" })).toBeInTheDocument();
+    expect(screen.queryByRole("menuitem", { name: "Fork from here" })).toBeNull();
+  });
+
+  it.each([
+    { name: "side chat", scope: "conv_side_child", sourceSessionId: "conv_side_child" },
+    { name: "main chat", scope: null, sourceSessionId: undefined },
+  ])("forks from the $name session", async ({ scope, sourceSessionId }) => {
+    const { openForkDialog } = renderReply({ scope });
+    await openMenu();
+    fireEvent.click(screen.getByRole("menuitem", { name: "Fork from here" }));
+    expect(openForkDialog).toHaveBeenCalledExactlyOnceWith({
+      sourceSessionId,
+      upToResponseId: "resp_side_reply",
+    });
+  });
+
+  it.each([
+    { result: "Link copied", copies: true },
+    { result: "Couldn't copy the link", copies: false },
+  ])("says '$result' after Copy link", async ({ result, copies }) => {
+    const writeText = copies
+      ? vi.fn().mockResolvedValue(undefined)
+      : vi.fn().mockRejectedValue(new Error("denied"));
+    vi.stubGlobal("navigator", { clipboard: { writeText } });
+    vi.stubGlobal("location", { href: "https://app.example/c/conv_1" });
+    if (!copies) vi.spyOn(console, "warn").mockImplementation(() => {});
+    const toasts: ReactNode[] = [];
+    const onToast = (event: Event) => toasts.push((event as CustomEvent).detail.content);
+    window.addEventListener("omnigent:toast", onToast);
+    try {
+      renderReply();
+      await openMenu();
+      fireEvent.click(screen.getByRole("menuitem", { name: "Copy link" }));
+      await waitFor(() => expect(toasts).toHaveLength(1));
+      expect(writeText).toHaveBeenCalledWith(
+        "https://app.example/c/conv_1?message=resp_side_reply",
+      );
+      render(<div>{toasts[0]}</div>);
+      expect(screen.getByText(result)).toBeInTheDocument();
+    } finally {
+      window.removeEventListener("omnigent:toast", onToast);
+    }
+  });
+
+  it("keeps a phone's action row shown after a menu choice", async () => {
+    vi.stubGlobal("matchMedia", (query: string) => ({
+      matches: true,
+      media: query,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    }));
+    const { openForkDialog } = renderReply();
+    fireEvent.click(screen.getByRole("button", { name: "Show message actions" }));
+    await openMenu();
+    fireEvent.click(screen.getByRole("menuitem", { name: "Fork from here" }));
     expect(openForkDialog).toHaveBeenCalledOnce();
-    expect(openForkDialog).toHaveBeenCalledWith(expected);
+    expect(screen.getByText("Hide message actions")).toBeInTheDocument();
   });
 });
 
@@ -1046,6 +1117,48 @@ describe("UserBubble messages from another session", () => {
     renderOriginBubble(client, "[Message from session s_src]\n[System: build finished]");
     expect(screen.getByTestId("message-origin").textContent).toBe("From@Casual greeting");
     expect(screen.getByText("[System: build finished]")).toBeInTheDocument();
+  });
+
+  it("names a reply from an agent's thread by the agent, not the chat title", () => {
+    const client = new QueryClient();
+    client.setQueryData(["session", "s_agent"], {
+      title: "Plan the launch checklist",
+      parentSessionId: null,
+      labels: { omni_agent_thread: "ag_builder" },
+    });
+    client.setQueryData(
+      ["omni-agents"],
+      [{ id: "ag_builder", name: "Builder E", project_id: "p_b" }],
+    );
+    renderOriginBubble(client, "[Message from session s_agent]\nAll set");
+    expect(screen.getByTestId("message-origin").textContent).toBe("From@Builder E");
+  });
+
+  it("keeps a subagent's own title inside an agent's project", () => {
+    const client = new QueryClient();
+    client.setQueryData(["session", "s_worker"], {
+      title: "Lint pass",
+      parentSessionId: "s_parent",
+      projectId: "p_b",
+    });
+    client.setQueryData(
+      ["omni-agents"],
+      [{ id: "ag_builder", name: "Builder E", project_id: "p_b" }],
+    );
+    renderOriginBubble(client, "[Message from session s_worker]\nDone");
+    expect(screen.getByTestId("message-origin").textContent).toBe("From@Lint pass");
+  });
+
+  it("keeps the chat title when the sender's agent isn't in the agents list", () => {
+    const client = new QueryClient();
+    client.setQueryData(["session", "s_agent"], {
+      title: "Plan the launch checklist",
+      parentSessionId: null,
+      labels: { omni_agent_thread: "ag_other" },
+    });
+    client.setQueryData(["omni-agents"], []);
+    renderOriginBubble(client, "[Message from session s_agent]\nAll set");
+    expect(screen.getByTestId("message-origin").textContent).toBe("From@Plan the launch checklist");
   });
 
   it("collapses a message from another session to its first line until expanded", () => {
@@ -2669,6 +2782,21 @@ describe("AssistantBubble in an Omni Agent thread", () => {
     );
     expect(screen.queryByText("This turn ended without a reply.") !== null).toBe(noticeShown);
   });
+
+  it("says nothing about a reply-less turn while an approval waits on the person", () => {
+    useChatStore.setState({ sessionStatus: "idle", blocks: [questionCard()] });
+    const client = new QueryClient();
+    client.setQueryData(["session", "conv_retry"], {
+      projectId: null,
+      labels: { omni_agent_thread: "agent_1" },
+    });
+    render(
+      <QueryClientProvider client={client}>
+        <BubbleView bubble={{ ...bubble, items: [bubble.items[1]!] }} isLastAssistant />
+      </QueryClientProvider>,
+    );
+    expect(screen.queryByTestId("turn-quiet-notice")).toBeNull();
+  });
 });
 
 it("shows a comment on an agent's task as one line in the agent's chat", async () => {
@@ -2722,4 +2850,79 @@ it("shows a comment on an agent's task as one line in the agent's chat", async (
     /TICKET_COMMENT|omnigent_factory__|bbbbbbbb|Untrusted/,
   );
   client.clear();
+});
+
+describe("AssistantBubble actions row mid-turn", () => {
+  const toolItem = {
+    kind: "tool" as const,
+    itemId: "fc_live",
+    execution: {
+      name: "tool_1",
+      arguments: {},
+      argsSummary: "",
+      callId: "c_live",
+      agentName: "omni",
+      executedBy: "server" as const,
+      output: "ok",
+    },
+    output: "ok",
+    state: "output-available" as const,
+    startedAt: null,
+    duration: undefined,
+  };
+
+  function renderLiveBubble(
+    items: Extract<Bubble, { kind: "assistant" }>["items"],
+    {
+      lifecycle = "streaming",
+      sessionStatus = "running",
+      showsWorking = false,
+    }: {
+      lifecycle?: Extract<Bubble, { kind: "assistant" }>["lifecycle"];
+      sessionStatus?: SessionStatus;
+      showsWorking?: boolean;
+    } = {},
+  ) {
+    useChatStore.setState({ sessionStatus });
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <BubbleView
+          bubble={{
+            kind: "assistant",
+            responseId: "resp_live",
+            stableId: "live",
+            lifecycle,
+            error: null,
+            items,
+            createdAtS: 1_700_000_000,
+          }}
+          isLastAssistant
+          showsWorking={showsWorking}
+        />
+      </QueryClientProvider>,
+    );
+  }
+
+  it("shows no actions or time under tool lines with no prose yet", () => {
+    renderLiveBubble([toolItem]);
+    expect(screen.queryByTestId("message-timestamp")).toBeNull();
+    expect(screen.queryByRole("button", { name: "More actions" })).toBeNull();
+  });
+
+  it("shows the row once the turn has prose", () => {
+    renderLiveBubble([
+      toolItem,
+      { kind: "text", itemId: "t_live", text: "Found it.", final: false },
+    ]);
+    expect(screen.getByTestId("message-timestamp")).toBeInTheDocument();
+  });
+
+  it("shows the row on a finished turn whose background work is still running", () => {
+    renderLiveBubble([toolItem], {
+      lifecycle: "completed",
+      sessionStatus: "idle",
+      showsWorking: true,
+    });
+    expect(screen.getByTestId("message-timestamp")).toBeInTheDocument();
+  });
 });

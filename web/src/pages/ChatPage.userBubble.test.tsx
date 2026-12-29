@@ -244,6 +244,30 @@ describe("UserBubble system messages", () => {
     expect(screen.getByText("build finished")).toBeInTheDocument();
   });
 
+  it("shows a stalled hand-off note as a quiet line, never the person's own message", () => {
+    const note =
+      "[System: Hand-off not started after 7 min]\nBuilder hasn't started T-3 7 min after " +
+      "this chat handed it over, so it's flagged Stuck.\n\n<<<HANDED_OFF_TASK\nShip it\n" +
+      "HANDED_OFF_TASK>>>\n\nTell the person now, in a line or two.";
+    renderBubble(userBubble(note, { createdBy: "owner@example.com", origin: "failure_watch" }));
+    const marker = screen.getByTestId("system-message");
+    expect(marker).toHaveAttribute("data-system-kind", "watch_notice");
+    expect(marker).toHaveTextContent("System: Hand-off not started after 7 min");
+    expect(screen.queryByRole("button")).toBeNull();
+    expect(screen.queryByTestId("message-bubble")).toBeNull();
+    expect(screen.queryByText(/HANDED_OFF_TASK|Tell the person/)).toBeNull();
+  });
+
+  it("keeps a typed or pasted copy of a stalled hand-off note as the person's own bubble", () => {
+    renderBubble(
+      userBubble("[System: Hand-off not started after 7 min]\nPlease look at this.", {
+        createdBy: "owner@example.com",
+      }),
+    );
+    expect(screen.queryByTestId("system-message")).toBeNull();
+    expect(screen.getByTestId("message-bubble")).toHaveTextContent("Please look at this.");
+  });
+
   it("renders a steering interrupt as a muted marker and its uploads as their own bubble", () => {
     // The two items a mid-tool-use steer produces, once the pending-input
     // drain stops handing the uploads to the marker: Claude's own interrupt
@@ -828,7 +852,7 @@ describe("UserBubble copy-link button", () => {
   });
 });
 
-describe("AssistantBubble copy-link button", () => {
+describe("AssistantBubble copy link", () => {
   afterEach(() => {
     vi.unstubAllGlobals();
   });
@@ -845,7 +869,8 @@ describe("AssistantBubble copy-link button", () => {
       "data-message-id",
       "codex_turn_123",
     );
-    fireEvent.click(screen.getByRole("button", { name: "Copy link" }));
+    await userEvent.click(screen.getByRole("button", { name: "More actions" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Copy link" }));
     await waitFor(() =>
       expect(writeText).toHaveBeenCalledWith("https://app.example/c/conv_1?message=codex_turn_123"),
     );

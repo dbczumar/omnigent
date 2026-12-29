@@ -1565,6 +1565,10 @@ function ScheduledTaskDialogContent({
     triggerMode || isTemplateTriggerType(triggerType) || editedTriggerSource !== null;
   // A trigger's schedule is set for it, and an event trigger has none.
   const scheduleHidden = usesTriggerSchedule || eventsMode;
+  // Editing a plain schedule keeps its trigger, so only the type picker hides.
+  const triggerTypeShown =
+    (!isEdit && !fromSession) ||
+    (editingTriggerSource !== null && editedTriggerSource !== null && triggersSupported);
   // A trigger polls again within minutes, which a retry would rarely beat.
   const retriesShown = retriesSupported && !usesTriggerSchedule;
   // A trigger has its own check for a busy polling session.
@@ -1882,10 +1886,9 @@ function ScheduledTaskDialogContent({
   const missingInstructions =
     !startsFromSession &&
     (effectivePrompt.trim() === "" || (trigger === null && withWorkflow(prompt).trim() === ""));
-  // The schedule's control sits in the top row, under Advanced, or (for a trigger) is
-  // hidden behind a replace note below the instructions.
-  const scheduleInTopRow = !scheduleHidden && !isEdit && fromSession === null;
-  const scheduleInAdvanced = !scheduleHidden && (isEdit || fromSession !== null);
+  // The schedule's control sits in the top row, or (for a trigger) is hidden behind a
+  // replace note below the instructions.
+  const scheduleInTopRow = !scheduleHidden;
   // With event triggers off, a saved trigger shows and keeps its saved events, and an edit made
   // before the feature turned off isn't sent, so other changes still save.
   const eventTriggerFrozen = !curationPending && !eventTriggersSupported;
@@ -1936,7 +1939,6 @@ function ScheduledTaskDialogContent({
     mcpBlockedReason,
     (mcpAuthorizing || mcpSigningIn !== null) && "Finishing MCP sign-in…",
     policyRegistryBlockedReason,
-    scheduleInAdvanced && scheduleReason,
     workspaceWithoutHost && "Pick a host before pinning a workspace.",
     costLimitInvalid && "Enter a cost limit greater than zero, or leave it blank.",
     pollingBlockedReason,
@@ -1948,10 +1950,7 @@ function ScheduledTaskDialogContent({
   // Problems that disable Save but whose explanation or fix lives under Advanced settings.
   const advancedBlocksSubmit =
     !curationPending &&
-    ((!scheduleHidden &&
-      (endingInvalid ||
-        ((isEdit || fromSession !== null) &&
-          (!recurrenceValid || scheduleUnsupported || unsupportedByScheduler)))) ||
+    ((!scheduleHidden && endingInvalid) ||
       workspaceWithoutHost ||
       costLimitInvalid ||
       Boolean(pollingBlockedReason) ||
@@ -2372,11 +2371,11 @@ function ScheduledTaskDialogContent({
           <Input
             id="task-name"
             value={name}
-            placeholder="Name your automation"
+            placeholder="Automation name"
             aria-label="Automation title"
             aria-required
             data-testid="task-name-input"
-            className="h-9 px-3 font-heading text-[1.25em] font-[600] md:text-[1.25em]"
+            className="h-9 px-3 font-heading text-[1.25em] font-[600] text-ellipsis md:text-[1.25em]"
             onChange={(event) => setName(event.target.value)}
           />
           <DialogDescription className="sr-only">
@@ -2426,72 +2425,75 @@ function ScheduledTaskDialogContent({
             >
               {({ recurrenceFields, endingFields }) => (
                 <div className="grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-6">
-                  {((!isEdit && !fromSession) ||
-                    (editingTriggerSource !== null &&
-                      editedTriggerSource !== null &&
-                      triggersSupported)) && (
+                  {(triggerTypeShown || !scheduleHidden) && (
                     <div className="contents">
                       <div className="contents">
-                        <Select
-                          value={editedTriggerSource ?? triggerType}
-                          onValueChange={(value) => {
-                            if (editedTriggerSource !== null) {
-                              handleEditTriggerSourceChange(value as TriggerSource);
-                            } else {
-                              handleTriggerTypeChange(value as AutomationTriggerType);
-                            }
-                          }}
-                          onOpenChange={handleSelectOpenChange}
-                          disabled={curationPending || mutationPending}
-                          componentId="tasks.scheduled.trigger_type"
-                        >
-                          <Tooltip>
-                            <TooltipTrigger asChild>
-                              <span
-                                className={`inline-flex w-full ${
-                                  scheduleHidden ? "sm:col-span-6" : "sm:col-span-3"
-                                }`}
-                              >
-                                <SelectTrigger
-                                  id="task-trigger-type"
-                                  aria-label="Trigger type"
-                                  data-testid="task-trigger-type"
-                                  className="h-9! w-full"
+                        {triggerTypeShown && (
+                          <Select
+                            value={editedTriggerSource ?? triggerType}
+                            onValueChange={(value) => {
+                              if (editedTriggerSource !== null) {
+                                handleEditTriggerSourceChange(value as TriggerSource);
+                              } else {
+                                handleTriggerTypeChange(value as AutomationTriggerType);
+                              }
+                            }}
+                            onOpenChange={handleSelectOpenChange}
+                            disabled={curationPending || mutationPending}
+                            componentId="tasks.scheduled.trigger_type"
+                          >
+                            <Tooltip>
+                              <TooltipTrigger asChild>
+                                <span
+                                  className={`inline-flex w-full ${
+                                    scheduleHidden ? "sm:col-span-6" : "sm:col-span-3"
+                                  }`}
                                 >
-                                  <SelectValue />
-                                </SelectTrigger>
-                              </span>
-                            </TooltipTrigger>
-                            <TooltipContent>Trigger type</TooltipContent>
-                          </Tooltip>
-                          <SelectContent position="popper" align="start">
-                            <PickerSectionHeader>Trigger type</PickerSectionHeader>
-                            {(editedTriggerSource !== null
-                              ? TRIGGER_SOURCES
-                              : AUTOMATION_TRIGGER_TYPES.filter(
-                                  (type) => type !== "omnigent_events" || eventTriggersSupported,
-                                )
-                            ).map((type) => (
-                              <SelectItem
-                                key={type}
-                                value={type}
-                                disabled={
-                                  editedTriggerSource === null &&
-                                  isTemplateTriggerType(type) &&
-                                  !triggersSupported
-                                }
-                                data-testid={`task-trigger-type-${type}`}
-                              >
-                                <TriggerTypeOption type={type} />
-                              </SelectItem>
-                            ))}
-                          </SelectContent>
-                        </Select>
+                                  <SelectTrigger
+                                    id="task-trigger-type"
+                                    aria-label="Trigger type"
+                                    data-testid="task-trigger-type"
+                                    className="h-9! w-full"
+                                  >
+                                    <SelectValue />
+                                  </SelectTrigger>
+                                </span>
+                              </TooltipTrigger>
+                              <TooltipContent>Trigger type</TooltipContent>
+                            </Tooltip>
+                            <SelectContent position="popper" align="start">
+                              <PickerSectionHeader>Trigger type</PickerSectionHeader>
+                              {(editedTriggerSource !== null
+                                ? TRIGGER_SOURCES
+                                : AUTOMATION_TRIGGER_TYPES.filter(
+                                    (type) => type !== "omnigent_events" || eventTriggersSupported,
+                                  )
+                              ).map((type) => (
+                                <SelectItem
+                                  key={type}
+                                  value={type}
+                                  disabled={
+                                    editedTriggerSource === null &&
+                                    isTemplateTriggerType(type) &&
+                                    !triggersSupported
+                                  }
+                                  data-testid={`task-trigger-type-${type}`}
+                                >
+                                  <TriggerTypeOption type={type} />
+                                </SelectItem>
+                              ))}
+                            </SelectContent>
+                          </Select>
+                        )}
                         {!scheduleHidden && (
                           <Popover open={scheduleMenuOpen} onOpenChange={changeScheduleMenuOpen}>
                             <Tooltip>
                               <TooltipTrigger asChild>
-                                <span className="inline-flex w-full sm:col-span-3">
+                                <span
+                                  className={`inline-flex w-full ${
+                                    triggerTypeShown ? "sm:col-span-3" : "sm:col-span-6"
+                                  }`}
+                                >
                                   <PopoverTrigger asChild>
                                     <ComposerHarnessTrigger
                                       label="Schedule"
@@ -2529,7 +2531,7 @@ function ScheduledTaskDialogContent({
                           </Popover>
                         )}
                       </div>
-                      {!isEdit && !curationPending && !triggersSupported && (
+                      {triggerTypeShown && !isEdit && !curationPending && !triggersSupported && (
                         <p className="text-sm text-muted-foreground sm:col-span-6">
                           Integration triggers aren't available on this server.
                         </p>
@@ -2926,7 +2928,7 @@ function ScheduledTaskDialogContent({
                       className="sm:col-span-6"
                     >
                       <CollapsibleTrigger
-                        className="group flex w-full cursor-pointer items-center justify-start gap-2 rounded-sm text-left text-ui font-medium outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50"
+                        className="group mobile-touch-target flex w-full cursor-pointer items-center justify-start gap-2 rounded-sm text-left text-ui font-medium outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50"
                         data-testid="task-advanced-settings-trigger"
                       >
                         <span>
@@ -3120,47 +3122,6 @@ function ScheduledTaskDialogContent({
                                   {mcpBlockedReason}
                                 </p>
                               )}
-                            </div>
-                          )}
-
-                          {!scheduleHidden && (isEdit || fromSession !== null) && (
-                            <div className="flex min-h-9 items-center justify-between gap-4 py-px">
-                              <span className="text-ui text-muted-foreground">Schedule</span>
-                              <Popover
-                                open={scheduleMenuOpen}
-                                onOpenChange={changeScheduleMenuOpen}
-                              >
-                                <PopoverTrigger asChild>
-                                  <ComposerHarnessTrigger
-                                    label="Schedule"
-                                    model={scheduleSummary}
-                                    icon={<ClockIcon className="size-4 shrink-0" />}
-                                    className={AUTOMATION_ADVANCED_CONTROL_TRIGGER_CLASS_NAME}
-                                    data-testid="task-schedule-trigger"
-                                  />
-                                </PopoverTrigger>
-                                <PopoverContent
-                                  align="end"
-                                  className="menu-surface w-[max(var(--radix-popover-trigger-width),20rem)] max-w-[calc(100vw-2rem)] gap-0 p-0 ring-0"
-                                  onPointerDownOutside={keepParentPopoverOpenForNestedMenu}
-                                  onFocusOutside={keepParentPopoverOpenOnFocus}
-                                  onInteractOutside={keepParentPopoverOpenForNestedMenu}
-                                >
-                                  {recurrenceFields}
-                                  {scheduleUnsupported && (
-                                    <p className="px-4 pb-3 text-sm text-destructive" role="alert">
-                                      This schedule can&apos;t be edited in this form yet. Choose a
-                                      frequency to replace it.
-                                    </p>
-                                  )}
-                                  {unsupportedByScheduler && (
-                                    <p className="px-4 pb-3 text-sm text-destructive" role="alert">
-                                      This server does not support custom schedules or occurrence
-                                      limits. Choose a supported frequency to replace this schedule.
-                                    </p>
-                                  )}
-                                </PopoverContent>
-                              </Popover>
                             </div>
                           )}
 
@@ -3616,6 +3577,7 @@ function ScheduledTaskDialogContent({
         <DialogFooter className="mx-0 mb-0 shrink-0 rounded-none border-t-0 bg-transparent px-6 py-4 sm:justify-end">
           <Button
             variant="outline"
+            className="mobile-touch-target"
             onClick={() => handleOpenChange(false)}
             componentId="tasks.scheduled.cancel"
           >
@@ -3628,6 +3590,7 @@ function ScheduledTaskDialogContent({
             delayDuration={0}
           >
             <Button
+              className="mobile-touch-target"
               onClick={handleSubmit}
               loading={mutationPending}
               disabled={!canSubmit}

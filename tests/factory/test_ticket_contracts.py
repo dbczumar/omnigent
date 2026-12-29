@@ -1789,6 +1789,38 @@ def test_card_agent_interpretation(
 
 
 @pytest.mark.parametrize(
+    "live_status, background_counts, expected",
+    [
+        # Background work outliving a turn still reads as running for an open ticket.
+        ("idle", True, "running"),
+        # A finished ticket's leftover shell shows the session's own state.
+        ("idle", False, "idle"),
+        # A turn that is really running is never hidden by the finished-ticket rule.
+        ("running", False, "running"),
+    ],
+)
+def test_card_background_work_counts_only_while_the_ticket_is_open(
+    live_status, background_counts, expected
+):
+    from omnigent.entities import Conversation
+    from omnigent.factory.ticket_card_status import _agent_state
+
+    now = 2000000000
+    session = Conversation(
+        id="session",
+        created_at=now - 3600,
+        updated_at=now - 60,
+        root_conversation_id="session",
+        title="Builder",
+        runner_id="runner",
+        runner_last_seen=now,
+        live_status=live_status,
+        background_work_running=True,
+    )
+    assert _agent_state(session, now, background_counts=background_counts) == expected
+
+
+@pytest.mark.parametrize(
     "options, expected",
     [
         (["Use token=example", "Other"], ["Use token=[REDACTED]", "Other"]),

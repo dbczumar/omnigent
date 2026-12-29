@@ -14,6 +14,7 @@ import pytest
 
 from omnigent.factory.ticket_store import SqlAlchemyProjectTicketStore
 from omnigent.omni_agents.guidance import (
+    DEFAULT_AGENT_PURPOSE,
     HERE_OVERRIDE,
     OMNI_GUIDANCE,
     TASK_TOOL_NAME,
@@ -31,7 +32,7 @@ from tests.server.routes.test_factory_identity_sessions import (
 from tests.server.test_factory_tools import _call
 from tests.server.test_omni_agent_sessions import _agent_project, _register
 
-GUIDANCE = OMNI_GUIDANCE.format(name="Omni")
+GUIDANCE = OMNI_GUIDANCE.format(name="Omni", purpose=DEFAULT_AGENT_PURPOSE)
 
 
 def test_guidance_names_both_modes_and_what_sends_work_to_each() -> None:

@@ -636,6 +636,7 @@ export function ChatHeader({
         workspaceItems={isMobile ? workspaceItems : null}
         agentChat={agentChat}
         agentName={threadAgent?.name ?? null}
+        agentSettingsTo={isMobile && !isChildSession ? agentSettingsTo : null}
       />
     ) : null;
   // Slack-style "Move to…" shortcut on the breadcrumb's folder tag: click it to
@@ -773,6 +774,10 @@ export function ChatHeader({
             Canvas
           </Button>
         )}
+        {/* A phone's breadcrumb only carries a Back link, so an agent's thread names its agent here. */}
+        {isMobile && conversationId && threadAgent && !titleLinkTo && (
+          <AgentChatTitle agent={threadAgent} compact />
+        )}
         {/* Conversation breadcrumb (see ConversationBreadcrumb). Empty on the
             landing composer. A resolved title is enough; so is titleLinkTo —
             a child must keep its climb-out while the parent title loads.
@@ -802,8 +807,15 @@ export function ChatHeader({
         {isMobile && !conversationId && !hasPageTitle && !settingsMode && <MobileHeaderTitleSlot />}
       </div>
 
-      <MobileHeaderButtonGroup className="flex items-center gap-2 max-md:empty:hidden md:group-has-[[data-factory-project-header]]/project-header:shrink-0">
-        {!pending && conversationId && !isChildSession && agentSettingsTo && (
+      <MobileHeaderButtonGroup
+        className={cn(
+          "flex items-center gap-2 max-md:empty:hidden md:group-has-[[data-factory-project-header]]/project-header:shrink-0",
+          // An agent's bar is full; tighter gaps leave its name room.
+          isMobile && agentChat && "gap-1",
+        )}
+      >
+        {/* A phone's bar leaves room for the agent's name; the "…" menu carries Settings. */}
+        {!pending && conversationId && !isChildSession && agentSettingsTo && !isMobile && (
           <MobileHeaderLink
             to={agentSettingsTo}
             variant="ghost"
@@ -1095,10 +1107,11 @@ export function ChatHeader({
             onClick={onOpenAgentTasks}
             componentId="chat.header.mobile_agent_tasks"
             data-testid="mobile-agent-tasks-button"
-            className="h-11 shrink-0 gap-1.5 rounded-full border-none bg-transparent px-3 text-ui font-medium shadow-none hover:bg-transparent"
+            className="h-11 shrink-0 gap-1.5 rounded-full border-none bg-transparent px-2 text-ui font-medium shadow-none hover:bg-transparent"
           >
             <ListChecksIcon className="size-5" />
-            Tasks
+            {/* A count leaves the agent's name no room beside the word; the label carries it. */}
+            {rightPanelWaiting === 0 && "Tasks"}
             {rightPanelWaiting > 0 && (
               <span
                 data-testid="mobile-agent-tasks-waiting"

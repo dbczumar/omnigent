@@ -32,12 +32,17 @@ export function FactoryTicketAttachments({
   canEdit,
   openedAt,
   level = canEdit ? LEVEL_EDIT : LEVEL_READ,
+  title = "Attachments",
+  emptyText = "No attachments loaded.",
 }: {
   projectId: string;
   ticketId: string;
   canEdit: boolean;
   openedAt?: number;
   level?: number;
+  /** In an agent's chat, a task's attachments are the files its agent made. */
+  title?: string;
+  emptyText?: string;
 }) {
   const [fileDialog, setFileDialog] = useState<{ id: string; action: ProjectFileAction } | null>(
     null,
@@ -56,8 +61,8 @@ export function FactoryTicketAttachments({
       );
   if (factoryFilesUnsupported(attachments.error)) return null;
   return (
-    <section aria-label="Attachments" className="flex flex-col gap-3">
-      <h3 className={TICKET_SECTION_HEADING_CLASS}>Attachments</h3>
+    <section aria-label={title} className="flex flex-col gap-3">
+      <h3 className={TICKET_SECTION_HEADING_CLASS}>{title}</h3>
       {entries.length > 0 && (
         <ul className="divide-y rounded-lg border group-data-[columns=2]/ticket:[&_li>button:first-child]:grid group-data-[columns=2]/ticket:[&_li>button:first-child]:grid-cols-[auto_auto_minmax(0,1fr)] group-data-[columns=2]/ticket:[&_li>button:first-child]:gap-x-3 group-data-[columns=2]/ticket:[&_li>button:first-child]:gap-y-0.5 group-data-[columns=2]/ticket:[&_li>button:first-child>svg]:row-span-2 group-data-[columns=2]/ticket:[&_li>button:first-child>span]:col-start-2 group-data-[columns=2]/ticket:[&_li>button:first-child>span:first-of-type]:col-span-2 group-data-[columns=2]/ticket:[&_li>button:first-child>span:last-child]:col-start-3 group-data-[columns=2]/ticket:[&_li>button:first-child>span]:truncate group-data-[columns=2]/ticket:[&_li>button:first-child>span]:text-left">
           {entries.map((entry) =>
@@ -79,7 +84,7 @@ export function FactoryTicketAttachments({
         </ul>
       )}
       {!attachments.isPending && !attachments.isError && entries.length === 0 && (
-        <p className="text-sm text-muted-foreground">No attachments loaded.</p>
+        <p className="text-sm text-muted-foreground">{emptyText}</p>
       )}
       <FilePages query={attachments} label="attachments" />
       {canEdit && !accessLost && (

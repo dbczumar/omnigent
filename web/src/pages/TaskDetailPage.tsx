@@ -26,6 +26,7 @@ import {
   MessageSquareIcon,
   PencilIcon,
   PlayIcon,
+  RefreshCwIcon,
   ShareIcon,
   Trash2Icon,
   TriangleAlertIcon,
@@ -119,6 +120,7 @@ import {
   formatNextRunAt,
   formatRunDuration,
   formatRunTimestamp,
+  isHostDropRunFailure,
 } from "@/lib/scheduleText";
 import { describeOmnigentEventTrigger } from "@/lib/omnigentEventTriggers";
 import { useServerInfo } from "@/lib/CapabilitiesContext";
@@ -481,6 +483,10 @@ function TaskDetailContent({
   const actionAvailable = (id: AutomationDetailActionId) =>
     automationDetailActionAvailable(actions, id);
   const shareAvailability = automationAction(actions, "share").availability;
+  // Retry starts a run the same way Run now does, so it is offered only where Run now is.
+  const runNowAvailable =
+    isCommandListed(automationAction(actions, "run-now").availability) &&
+    actionAvailable("run-now");
 
   function handlePauseToggle() {
     if (!actionAvailable(paused ? "resume" : "pause")) return;
@@ -563,6 +569,7 @@ function TaskDetailContent({
         pullRequests={
           runPullRequestsEnabled ? runPullRequests.get(run.id)?.pullRequests : undefined
         }
+        onRetry={runNowAvailable && run.id === runs?.[0]?.id ? handleRunNow : undefined}
       />
     );
   }
@@ -740,13 +747,19 @@ function TaskDetailContent({
           label={paused ? "Resume automation" : "Pause automation"}
           reason={agentLock ?? (paused ? OWNER_ONLY_REASONS.resume : OWNER_ONLY_REASONS.pause)}
         >
-          <Switch
-            aria-label={paused ? "Resume automation" : "Pause automation"}
-            data-testid="task-detail-pause-toggle"
-            checked={!paused}
-            disabled={!actionAvailable(paused ? "resume" : "pause")}
-            onCheckedChange={handlePauseToggle}
-          />
+          {/* The label widens the tap area on phones; a tap on it toggles the switch. */}
+          <label
+            data-testid="task-detail-pause-hit-area"
+            className="mobile-touch-target inline-flex cursor-pointer items-center justify-center"
+          >
+            <Switch
+              aria-label={paused ? "Resume automation" : "Pause automation"}
+              data-testid="task-detail-pause-toggle"
+              checked={!paused}
+              disabled={!actionAvailable(paused ? "resume" : "pause")}
+              onCheckedChange={handlePauseToggle}
+            />
+          </label>
         </OwnerOnly>
         <span
           data-testid="task-detail-state-pill"
@@ -1167,6 +1180,7 @@ function RunRow({
   showCost,
   steps,
   pullRequests,
+  onRetry,
 }: {
   run: ScheduledTaskRun;
   now: Date;
@@ -1177,6 +1191,8 @@ function RunRow({
   steps?: ScheduledTaskRunSteps;
   /** The PRs the run created or worked on. */
   pullRequests?: readonly ScheduledTaskRunPullRequest[];
+  /** Starts a new run, when the viewer may run the automation now and this run is the latest. */
+  onRetry?: () => void;
 }) {
   const timestamp = formatRunTimestamp(run.firedAt ?? run.scheduledAt, now);
   // A workflow run's tasks, as the workflow's page shows them.
@@ -1194,9 +1210,11 @@ function RunRow({
   const sessionId = run.conversationId;
   const showTasks = progress.length > 0 && sessionId != null;
   const showPullRequests = (pullRequests?.length ?? 0) > 0;
-  // The PR summary and task buttons are controls of their own, so they sit over
-  // the row's link rather than in it.
-  const overlaid = showTasks || showPullRequests;
+  // Only a run whose host dropped under it is worth retrying as it stands.
+  const showRetry = onRetry !== undefined && isHostDropRunFailure(run.errorCode);
+  // The PR summary, task and retry buttons are controls of their own, so they sit
+  // over the row's link rather than in it.
+  const overlaid = showTasks || showPullRequests || showRetry;
   // The run's first line leaves room for the PR summary over its right end.
   const summaryRef = useRef<HTMLSpanElement>(null);
   const [summaryWidth, setSummaryWidth] = useState(0);
@@ -1245,10 +1263,22 @@ function RunRow({
   const buttonPadding = ["", "pr-11", "pr-18", "pr-25", "pr-32", "pr-39", "pr-46"][
     1 + (workflowId ? 1 : 0) + controlWidth
   ];
+  // Room on the row's link for the buttons over its right end. Retry is a text
+  // button, so it takes about as much width as the task buttons plus its label.
+  const linkPadding = showTasks
+    ? showRetry
+      ? "pr-56"
+      : buttonPadding
+    : showRetry
+      ? "pr-24"
+      : undefined;
   const duration = formatRunDuration(run.firedAt, run.finishedAt);
   // Unread only applies to a succeeded run that produced a conversation.
   const unread = useRunUnread(run);
   const failure = isUnsuccessfulRun(run) ? describeRunFailure(run.errorCode, run.status) : null;
+  // The reason already says a host dropped, so the server's raw error text is left out.
+  const showErrorDetail =
+    failure !== null && !!run.errorDetail && !isHostDropRunFailure(run.errorCode);
   const showSessionActivity = steps === undefined || steps.isCurrent;
   const inFlightLabel =
     IN_FLIGHT_RUN_LABELS[run.status] ??
@@ -1325,7 +1355,7 @@ function RunRow({
             {failure.reason}
           </span>
         )}
-        {failure && run.errorDetail && (
+        {showErrorDetail && (
           <span
             className="text-xs break-words text-muted-foreground [overflow-wrap:anywhere]"
             data-testid="run-failure-detail"
@@ -1365,9 +1395,7 @@ function RunRow({
           className={cn(
             commonClassName,
             "cursor-pointer focus-visible:outline-none",
-            showTasks
-              ? buttonPadding
-              : !overlaid && "transition-colors hover:bg-muted focus-visible:bg-muted",
+            linkPadding ?? (!overlaid && "transition-colors hover:bg-muted focus-visible:bg-muted"),
           )}
         >
           {body}
@@ -1409,6 +1437,19 @@ function RunRow({
               />
             </>
           )}
+          {showRetry && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="ml-1 bg-background"
+              data-testid="run-retry"
+              onClick={() => onRetry()}
+            >
+              <RefreshCwIcon className="size-4" />
+              Retry
+            </Button>
+          )}
         </div>
       )}
       {graphOpen && showTasks && steps && (
@@ -1435,8 +1476,8 @@ function RunRow({
 
 /**
  * What an agent's run did with its match: a quick one says so and made no task; one
- * worth tracking links the task it made. Sits outside the row's session link, so the
- * task link isn't nested in it.
+ * worth tracking links the task it made, and a repeat links the open task it added to.
+ * Sits outside the row's session link, so the task link isn't nested in it.
  */
 function RunAgentOutcome({ run }: { run: ScheduledTaskRun }) {
   const outcome = run.agentOutcome?.trim() || null;
@@ -1450,7 +1491,7 @@ function RunAgentOutcome({ run }: { run: ScheduledTaskRun }) {
     >
       {ticket ? (
         <>
-          Made a task:{" "}
+          {ticket.added ? "Added to" : "Made a task:"}{" "}
           <Link
             to={factoryTicketPath(ticket.projectId, `T-${ticket.number}`)}
             className="text-primary hover:underline"

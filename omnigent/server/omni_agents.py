@@ -22,20 +22,26 @@ like the owner does; Omni is never shared.
 from __future__ import annotations
 
 import builtins
+import logging
 import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
+from omnigent.db.envelope import EnvelopeCipherUnavailableError, EnvelopeDecodeError
 from omnigent.db.utils import now_epoch
 from omnigent.entities import Conversation, Project
 from omnigent.errors import ErrorCode, OmnigentError
 from omnigent.omni_agents import EARLIER_IDENTITIES_KEY, agent_name
+from omnigent.omni_agents.folders import agent_folder
+from omnigent.planes.project_records import factory_enabled, factory_settings
 from omnigent.server.auth import LEVEL_EDIT, LEVEL_MANAGE, LEVEL_READ
 from omnigent.server.routes._auth_helpers import get_session_owner_id
 from omnigent.stores.conversation_store import ConversationStore
 from omnigent.stores.permission_store import PermissionStore
 from omnigent.stores.project_store import ProjectStore
+
+_logger = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
     from omnigent.factory.runtime import FactoryRuntime
@@ -167,7 +173,7 @@ class OmniAgent:
         if block is None:
             return None
         description = block.get("description")
-        instructions = block.get("instructions")
+        instructions = _instructions(project, block)
         builtin = block.get("builtin")
         identity = block.get("identity")
         worker_harness = block.get("worker_harness")
@@ -298,6 +304,18 @@ def shared_agent(project: Project, level: int) -> OmniAgent | None:
     return replace(agent, access=access, created_by=None, promoted=False)
 
 
+def _instructions(project: Project, block: dict[str, Any]) -> object:
+    """Once the agent's board is on, its instructions are the board's mandate, which its
+    workers read and its own chats edit; the block keeps only the seed."""
+    if factory_enabled(project.config):
+        try:
+            return factory_settings(project.config).get("mandate", "")
+        except (EnvelopeCipherUnavailableError, EnvelopeDecodeError):
+            # One unreadable board mustn't take down every agent read and listing.
+            _logger.warning("Showing agent %s's seed: its board can't be opened", project.id)
+    return block.get("instructions")
+
+
 def _clean(value: str | None, *, field: str, max_chars: int, required: bool = False) -> str:
     text = (value or "").strip()
     if required and not text:
@@ -308,6 +326,11 @@ def _clean(value: str | None, *, field: str, max_chars: int, required: bool = Fa
             code=ErrorCode.INVALID_INPUT,
         )
     return text
+
+
+def _stored_instructions(block: dict[str, Any]) -> str:
+    value = block.get("instructions")
+    return value if isinstance(value, str) else ""
 
 
 def _block(
@@ -399,7 +422,7 @@ class OmniAgentService:
             if creator is None:
                 raise OmnigentError("The creating agent wasn't found", code=ErrorCode.NOT_FOUND)
         clean_name = _clean(name, field="name", max_chars=NAME_MAX_CHARS, required=True)
-        config = {
+        config: dict[str, Any] = {
             OMNI_AGENT_CONFIG_KEY: _block(
                 description=_clean(
                     description, field="description", max_chars=DESCRIPTION_MAX_CHARS
@@ -415,15 +438,18 @@ class OmniAgentService:
             config[OMNI_AGENT_CONFIG_KEY].update(
                 {"created_by": creator.id, "promoted": False, "opened": False}
             )
+        project_id = uuid.uuid4().hex
+        # Its own folder, so files another agent's chat wrote (CLAUDE.md, skills) stay out.
+        config["workspace"] = agent_folder(clean_name, project_id)
         try:
-            project = self._projects.create(uuid.uuid4().hex, clean_name, user_id, config)
+            project = self._projects.create(project_id, clean_name, user_id, config)
         except OmnigentError as exc:
             if exc.code != ErrorCode.ALREADY_EXISTS:
                 raise
             # Agents deleted before names were freed on delete still hold theirs.
             if not self._free_deleted_name(user_id, clean_name):
                 raise self._name_in_use(user_id, clean_name) from exc
-            project = self._projects.create(uuid.uuid4().hex, clean_name, user_id, config)
+            project = self._projects.create(project_id, clean_name, user_id, config)
         created = OmniAgent.from_project(project)
         assert created is not None
         return created
@@ -576,13 +602,15 @@ class OmniAgentService:
         if name is not None and agent.builtin == OMNI_BUILTIN:
             raise OmnigentError("Omni can't be renamed", code=ErrorCode.INVALID_INPUT)
         # Keep keys other features store in the block (e.g. the worker harness).
+        stored = agent_block(agent.project) or {}
         block = {
-            **(agent_block(agent.project) or {}),
+            **stored,
             **_block(
                 description=agent.description
                 if description is None
                 else _clean(description, field="description", max_chars=DESCRIPTION_MAX_CHARS),
-                instructions=agent.instructions
+                # Not agent.instructions: once the board is on that is the sealed mandate.
+                instructions=_stored_instructions(stored)
                 if instructions is None
                 else _clean(instructions, field="instructions", max_chars=INSTRUCTIONS_MAX_CHARS),
                 builtin=agent.builtin,

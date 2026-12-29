@@ -3,7 +3,11 @@ import { describe, expect, it } from "vitest";
 import remarkGfm from "remark-gfm";
 import remarkParse from "remark-parse";
 import { unified } from "unified";
-import { remarkFactoryTicketReferences, ticketReferenceFromHref } from "./factoryTicketReferences";
+import {
+  boardTicketFromHref,
+  remarkFactoryTicketReferences,
+  ticketReferenceFromHref,
+} from "./factoryTicketReferences";
 
 interface Node {
   type: string;
@@ -85,5 +89,23 @@ describe("Factory ticket references", () => {
         .map((node) => (node.type === "link" ? node.children?.[0]?.value : node.value))
         .join(""),
     ).toBe(value);
+  });
+});
+
+describe("board ticket links", () => {
+  it.each<[string | undefined, { projectId: string; ticketId: string } | null]>([
+    ["/projects/Payments?projectId=p1&ticket=t1", { projectId: "p1", ticketId: "t1" }],
+    ["/projects/Payments?projectId=p1&ticket=t1&event=3#x", { projectId: "p1", ticketId: "t1" }],
+    [
+      "https://host.example/app/projects/Payments?projectId=p1&ticket=t1",
+      { projectId: "p1", ticketId: "t1" },
+    ],
+    ["/projects/Payments?projectId=p1", null],
+    ["/projects/Payments?ticket=t1", null],
+    ["/c/chat-a?ticket=t1&projectId=p1", null],
+    ["https://example.com/?projectId=p1&ticket=t1", null],
+    [undefined, null],
+  ])("reads %s", (href, expected) => {
+    expect(boardTicketFromHref(href)).toEqual(expected);
   });
 });

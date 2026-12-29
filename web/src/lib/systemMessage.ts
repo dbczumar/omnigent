@@ -58,6 +58,7 @@ export type SystemMessageKind =
   | "subagent_wake"
   | "interrupted"
   | "reminder"
+  | "watch_notice"
   | "generic";
 
 export interface ParsedSystemMessage {
@@ -92,6 +93,15 @@ const TITLED_REMINDER_RE = /^\[Reminder: (.+) — set for (\d{4}-\d{2}-\d{2} \d{
 const SUBAGENT_WAKE_RE =
   /^sub-agent .+ finished \((completed|failed|cancelled)\) — (?:\d+ )?results? waiting in inbox\. Call sys_read_inbox to collect\.$/;
 
+/** Origin the server alone stamps on its failure watch's notes; see FAILURE_WATCH_ORIGIN. */
+export const FAILURE_WATCH_ORIGIN = "failure_watch";
+
+// The failure watch's notes to an agent about a stalled task or worker. The body is the
+// agent's instructions and fenced task data, not something the person should read. The text
+// alone never makes one: a typed or pasted copy stays the person's own message.
+const WATCH_NOTICE_RE =
+  /^(?:(?:Hand-off not started|Task not started) after \d+ min|Session restarted|Worker down)$/;
+
 // Claude Code's background-task wake, re-labelled by the client from the raw
 // `<task-notification>` block the CLI injects (see `claudeTaskNotificationMarker`).
 const BACKGROUND_TASK_RE = /^background task (\S+) (completed|failed|cancelled|finished)$/;
@@ -103,7 +113,10 @@ const TASK_KIND_LABEL: Record<string, string> = {
   client_tool: "Client tool",
 };
 
-export function parseSystemMessage(text: string): ParsedSystemMessage | null {
+export function parseSystemMessage(
+  text: string,
+  options: { origin?: string } = {},
+): ParsedSystemMessage | null {
   const newlineIdx = text.indexOf("\n");
   const firstLine = newlineIdx === -1 ? text : text.slice(0, newlineIdx);
   const body = newlineIdx === -1 ? "" : text.slice(newlineIdx + 1);
@@ -188,6 +201,11 @@ export function parseSystemMessage(text: string): ParsedSystemMessage | null {
       label: "Sub-agent result ready",
       body,
     };
+  }
+  if (WATCH_NOTICE_RE.test(inner)) {
+    return options.origin === FAILURE_WATCH_ORIGIN
+      ? { kind: "watch_notice", label: inner, body: "" }
+      : null;
   }
   // Known prefix, unknown pattern — still treat as a system marker so new
   // producers get the muted styling without an web change.
@@ -355,4 +373,94 @@ export function stripAutomationContext(text: string): string {
     if (opening) return head.slice(0, -opening[0].length);
   }
   return text;
+}
+
+// Must match agent_run_brief in omni_agents/automations.py. Its fixed lines are checked
+// against that source by tests/omni_agents/test_agent_run_brief_sync.py.
+const BRIEF_OPEN = "\n\n<omni-agent-automation>\nYou are handling this automation (";
+const BRIEF_INTRO_TAIL =
+  ") as yourself, the agent. Handle what it found. Do not post into anyone's chat with you.\n";
+const TRIGGER_SCOPE =
+  "If this check finds more than one separate item, don't handle them here: list each on its own line,\n" +
+  "  MATCH: <the item's id or link and a short summary>\n" +
+  "and end there. Each item then runs on its own. Otherwise:\n";
+const MATCH_SCOPE_HEAD =
+  "An earlier check of this automation found several items; this run handles only this one:\n  ";
+const MATCH_SCOPE_TAIL = "\nDon't check for other items, and don't list items with MATCH lines.\n";
+const BRIEF_CLOSE =
+  "Finish your final reply with exactly one of these:\n" +
+  "- If it was quick and nothing needs tracking (a question answered, an alert that resolved itself, a change approved as is), one line:\n" +
+  "  OUTCOME: <what you did, in one short sentence>\n" +
+  "- If it needs follow-up work that should be tracked, a task title line, then a short description on the lines after it:\n" +
+  "  TASK: <short task title>\n" +
+  "  PRIORITY: <urgent, high, medium or low>, a line to add only when what it found makes the level obvious, such as an outage\n" +
+  "  <what needs doing and where it stands>\n" +
+  "The server files the task on your board for you; don't file it yourself.\n" +
+  "</omni-agent-automation>";
+
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+// The whole brief must end the message; a lookalike block with any other line stays visible.
+const AGENT_RUN_BRIEF_RE = new RegExp(
+  `${escapeRegExp(BRIEF_OPEN)}[^\\n]+${escapeRegExp(BRIEF_INTRO_TAIL)}` +
+    `(?:${escapeRegExp(TRIGGER_SCOPE)}|${escapeRegExp(MATCH_SCOPE_HEAD)}[^\\n]+${escapeRegExp(MATCH_SCOPE_TAIL)}|)` +
+    `${escapeRegExp(BRIEF_CLOSE)}$`,
+);
+
+/** Hide the canonical agent-run brief at the end of a user message; other text stays visible. */
+export function stripAgentRunBrief(text: string): string {
+  const trimmed = text.trimEnd();
+  const found = AGENT_RUN_BRIEF_RE.exec(trimmed);
+  return found ? trimmed.slice(0, found.index) : text;
+}
+
+const TRAILER_OUTCOME_RE = /^\s*OUTCOME:\s*(.+?)\s*$/i;
+const TRAILER_TASK_RE = /^\s*TASK:\s*(.+?)\s*$/i;
+const TRAILER_MATCH_RE = /^\s*MATCH:\s*(.+?)\s*$/i;
+
+function lastLineIndex(lines: string[], pattern: RegExp): number {
+  for (let index = lines.length - 1; index >= 0; index -= 1) {
+    if (pattern.test(lines[index]!)) return index;
+  }
+  return -1;
+}
+
+/**
+ * A run's reply without the machine trailer the agent brief asked for. Mirrors
+ * parse_outcome: the later of a TASK or OUTCOME line wins; a TASK trailer runs to the end,
+ * and trailing MATCH lines from a trigger check are dropped. If nothing is left, the
+ * outcome sentence (or "Made a task: …") stands in for the reply.
+ */
+export function stripAgentRunTrailer(reply: string): string {
+  let lines = reply.split("\n");
+  const task = lastLineIndex(lines, TRAILER_TASK_RE);
+  // The brief asks for OUTCOME as the reply's last line; an earlier one is the agent's prose.
+  const lastOutcome = lastLineIndex(lines, TRAILER_OUTCOME_RE);
+  const outcome =
+    lastOutcome >= 0 && lines.slice(lastOutcome + 1).every((line) => line.trim() === "")
+      ? lastOutcome
+      : -1;
+  let taskTitle: string | null = null;
+  let outcomeSentence: string | null = null;
+  if (task >= 0 && task > outcome) {
+    taskTitle = TRAILER_TASK_RE.exec(lines[task]!)![1]!;
+    lines = lines.slice(0, task);
+  } else if (outcome >= 0) {
+    outcomeSentence = TRAILER_OUTCOME_RE.exec(lines[outcome]!)![1]!;
+    lines.splice(outcome, 1);
+  }
+  const matches: string[] = [];
+  let end = lines.length;
+  while (end > 0 && (lines[end - 1]!.trim() === "" || TRAILER_MATCH_RE.test(lines[end - 1]!))) {
+    const match = TRAILER_MATCH_RE.exec(lines[end - 1]!);
+    if (match) matches.unshift(match[1]!);
+    end -= 1;
+  }
+  const kept = (matches.length > 0 ? lines.slice(0, end) : lines).join("\n").trimEnd();
+  if (kept !== "") return kept;
+  if (taskTitle !== null) return `Made a task: ${taskTitle}`;
+  if (outcomeSentence !== null) return outcomeSentence;
+  return matches.join("\n");
 }

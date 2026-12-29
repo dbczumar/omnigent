@@ -87,9 +87,14 @@ export const UNOWNED_CONTROLS: Readonly<Record<string, { count: number; reason: 
       "Credential card's button; its control is passed in as a prop, which the guard can't read.",
   },
   "src/shell/CliCommandBlock.tsx › CliCommandBlock › Button": {
+    count: 2,
+    reason:
+      "Copy buttons of the CLI command block (block and one-line layouts) the session import panel shows; not in the upstream Settings catalog.",
+  },
+  "src/shell/CliCommandBlock.tsx › CliCommandBlock › code": {
     count: 1,
     reason:
-      "Copy button of the CLI command block the session import panel shows; not in the upstream Settings catalog.",
+      "Focusable one-line command that scrolls sideways in the CLI command block; not in the upstream Settings catalog.",
   },
   "src/shell/CliCommandBlock.tsx › InlineCliCode › button": {
     count: 1,

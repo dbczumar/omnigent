@@ -31,6 +31,7 @@ from fastapi.responses import JSONResponse
 from packaging.version import InvalidVersion, Version
 from pydantic import BaseModel, ConfigDict, Field
 
+from omnigent.build_commit import running_build_commit
 from omnigent.db.utils import now_epoch
 from omnigent.debug_logging import (
     add_audit_attrs,
@@ -819,6 +820,29 @@ class DiskStatus(BaseModel):
     volumes: list[DiskVolumeStatus]
 
 
+def _build_fields(conn: HostConnection | None, server_commit: str | None) -> dict[str, Any]:
+    """Return a host item's ``build_commit`` and ``on_server_build`` fields.
+
+    Both come from the connect handshake held on this replica, so a host whose
+    tunnel another replica holds reads as unknown (``None``), like an older host,
+    and replicas mid-rollout compare against their own commits. Clients use
+    ``on_server_build`` only to rank a default, so either case costs at most a
+    different first pick.
+
+    :param conn: The host's live connection on this replica, if any.
+    :param server_commit: The commit this server runs, or ``None`` when unknown.
+    :returns: ``{"build_commit": ..., "on_server_build": ...}``, where
+        ``on_server_build`` is ``None`` unless both commits are known.
+    """
+    host_commit = conn.hello.build_commit if conn is not None else None
+    on_server_build = (
+        host_commit == server_commit
+        if host_commit is not None and server_commit is not None
+        else None
+    )
+    return {"build_commit": host_commit, "on_server_build": on_server_build}
+
+
 class HostDiskStatusResponse(BaseModel):
     """Host details with an optional, advisory disk report."""
 
@@ -1041,8 +1065,9 @@ def create_hosts_router(
         :param request: The incoming request (for auth).
         :returns: ``{"hosts": [...]}`` with host details — ``host_id``,
             ``name``, ``owner``, ``status``, ``sandbox_provider``,
-            ``configured_harnesses``, and ``gateway_inference`` (``None`` when
-            no connected host has reported it to this replica).
+            ``configured_harnesses``, ``gateway_inference`` (``None`` when
+            no connected host has reported it to this replica), and
+            ``build_commit`` / ``on_server_build`` (see :func:`_build_fields`).
         """
         # require_user: unauthenticated callers 401. user_id is None
         # only when auth is disabled entirely — there the single-user
@@ -1063,6 +1088,7 @@ def create_hosts_router(
             getattr(request.app.state, "host_liveness_ttl_s", None)
         )
         harness_setup_enabled = harness_install_enabled(harness_install_gate)
+        server_commit = await asyncio.to_thread(running_build_commit)
         result: list[dict[str, Any]] = []
         for host in hosts:
             # Status comes from the DB, not host_registry. The registry
@@ -1095,6 +1121,7 @@ def create_hosts_router(
                 "gateway_inference": host_registry.gateway_inference(host.host_id),
                 "interactive_shells": host_registry.interactive_shells(host.host_id),
                 "workspace_file_mentions": conn.hello.workspace_file_mentions if conn else None,
+                **_build_fields(conn, server_commit),
                 # False also when another replica holds the tunnel: unverified.
                 "long_session_messages_supported": bool(
                     conn is not None and CAP_LONG_SESSION_MESSAGES in conn.hello.capabilities
@@ -1151,6 +1178,7 @@ def create_hosts_router(
         )
         conn = host_registry.get(host.host_id)
         harness_setup_enabled = harness_install_enabled(harness_install_gate)
+        server_commit = await asyncio.to_thread(running_build_commit)
         result: dict[str, Any] = {
             "disk_status": _disk_status(host_registry, host.host_id),
             "host_id": host.host_id,
@@ -1166,6 +1194,7 @@ def create_hosts_router(
             "gateway_inference": host_registry.gateway_inference(host.host_id),
             "interactive_shells": host_registry.interactive_shells(host.host_id),
             "workspace_file_mentions": conn.hello.workspace_file_mentions if conn else None,
+            **_build_fields(conn, server_commit),
             "long_session_messages_supported": bool(
                 conn is not None and CAP_LONG_SESSION_MESSAGES in conn.hello.capabilities
             ),
@@ -1256,6 +1285,112 @@ def create_hosts_router(
             ),
             error=error if isinstance(error, str) and error else None,
         )
+
+    @router.get("/hosts/{host_id}/harnesses/{harness}/agent-defaults")
+    async def get_host_agent_defaults(
+        request: Request,
+        host_id: str,
+        harness: str,
+        project_id: str,
+    ) -> dict[str, str | None]:
+        """The model and effort a new chat in an agent's project starts on, on this host.
+
+        The same choice the first launch makes, so the composer can show it
+        before the session exists. Both are ``None`` for a project of the
+        caller's own that isn't an agent's.
+
+        :param project_id: The project the chat is filed in.
+        :raises HTTPException: as ``model-options``, and 404 unless the caller
+            owns the project or it is an agent shared with them, the same as
+            for an unknown id.
+        """
+        from omnigent.omni_agents.automations import is_agent_project
+        from omnigent.omni_agents.launch_defaults import (
+            default_effort,
+            default_model,
+            read_project,
+        )
+        from omnigent.server.omni_agents import shared_agent_projects
+
+        user_id = require_user(request, auth_provider)
+        host = await asyncio.to_thread(host_store.get_host, host_id)
+        if host is None:
+            raise HTTPException(status_code=404, detail="host not found")
+        if user_id is not None and host.user_id != user_id:
+            raise HTTPException(status_code=403, detail="not your host")
+        conn = host_registry.get(host.host_id)
+        if conn is None:
+            raise _host_absent_error(host)
+        canonical = canonicalize_harness(harness) or harness
+        project = await asyncio.to_thread(read_project, project_id)
+        owned = user_id is None or (project is not None and project.user_id == user_id)
+        # Looked up for unknown ids too, so a forbidden id costs what an unknown one does.
+        shared = owned or bool(
+            await asyncio.to_thread(
+                shared_agent_projects,
+                getattr(request.app.state, "factory", None),
+                user_id,
+                [project_id],
+            )
+        )
+        readable = project is not None and shared
+        if not readable:
+            raise HTTPException(status_code=404, detail="project not found")
+        if not is_agent_project(project):
+            return {"model": None, "effort": None}
+        _require_harness_setup_support(conn, "pre-launch model listing")
+
+        async def model_options(launch_harness: str) -> list[Any]:
+            result = await _proxy_model_options(
+                host_registry=host_registry, host_conn=conn, harness=launch_harness
+            )
+            models = result.get("models") if result.get("status") == "ok" else None
+            return models if isinstance(models, list) else []
+
+        return {
+            "model": await default_model(canonical, model_options),
+            "effort": default_effort(canonical),
+        }
+
+    @router.get("/hosts/{host_id}/harnesses/{harness}/chat-defaults")
+    async def get_host_chat_defaults(
+        request: Request,
+        host_id: str,
+        harness: str,
+    ) -> dict[str, str | None]:
+        """The model and effort a plain new chat starts on, on this host, when nobody picked.
+
+        The strongest model the host offers for *harness*, at Medium when the harness
+        takes it: the same ranking an agent's first chat uses. The new-session page
+        sends both pinned at create, so the chip shows what the first turn runs.
+
+        :raises HTTPException: as ``model-options``.
+        """
+        from omnigent.omni_agents.launch_defaults import default_effort, default_model
+
+        user_id = require_user(request, auth_provider)
+        host = await asyncio.to_thread(host_store.get_host, host_id)
+        if host is None:
+            raise HTTPException(status_code=404, detail="host not found")
+        if user_id is not None and host.user_id != user_id:
+            raise HTTPException(status_code=403, detail="not your host")
+        conn = host_registry.get(host.host_id)
+        if conn is None:
+            raise _host_absent_error(host)
+        canonical = canonicalize_harness(harness) or harness
+        _require_harness_setup_support(conn, "pre-launch model listing")
+
+        async def model_options(launch_harness: str) -> list[Any]:
+            result = await _proxy_model_options(
+                host_registry=host_registry, host_conn=conn, harness=launch_harness
+            )
+            models = result.get("models") if result.get("status") == "ok" else None
+            return models if isinstance(models, list) else []
+
+        return {
+            "model": await default_model(canonical, model_options),
+            "effort": default_effort(canonical),
+        }
 
     @router.post("/hosts/{host_id}/runners")
     async def launch_runner(

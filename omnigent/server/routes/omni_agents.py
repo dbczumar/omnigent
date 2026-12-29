@@ -26,6 +26,7 @@ from omnigent.entities import ScheduledTask
 from omnigent.errors import ErrorCode, OmnigentError
 from omnigent.factory import agent_spend
 from omnigent.factory.access import LEVEL_MANAGE
+from omnigent.factory.mandate_write import replace_mandate
 from omnigent.omni_agents import budget as omni_budget
 from omnigent.omni_agents import check_in as omni_check_in
 from omnigent.omni_agents import sources as omni_sources
@@ -33,10 +34,12 @@ from omnigent.omni_agents.activation import ensure_agent_active
 from omnigent.omni_agents.automations import agent_level
 from omnigent.omni_agents.deletion import AgentDeletion
 from omnigent.omni_agents.entries import entry_details
+from omnigent.planes.project_records import factory_enabled, validate_mandate
 from omnigent.server.auth import LEVEL_EDIT, LEVEL_READ, AuthProvider
 from omnigent.server.omni_agents import (
     MONTHLY_LIMIT_MAX_MICROS,
     OMNI_BUILTIN,
+    OMNI_INSTRUCTIONS,
     SHARED_ACCESS,
     OmniAgent,
     OmniAgentService,
@@ -193,11 +196,17 @@ def create_omni_agents_router(
     ) -> dict[str, Any]:
         user_id = require_user(request, auth_provider)
         previous: list[int | None] = []
+        on_board: list[bool] = []
 
         def write() -> OmniAgent | None:
             # A Manager changes a shared agent the way its owner would.
             current = require_agent(request, user_id, agent_id, min_level=LEVEL_MANAGE)
             owner = current.project.user_id
+            board = body.instructions is not None and board_is_on(request, current)
+            on_board.append(board)
+            if board and (text := (body.instructions or "").strip()):
+                # Checked before anything is saved, since the mandate is written last.
+                validate_mandate(text)
             if "monthly_limit_micros" in body.model_fields_set:
                 previous.append(current.monthly_limit_micros)
             agent = service.update(
@@ -205,13 +214,19 @@ def create_omni_agents_router(
                 current.id,
                 name=body.name,
                 description=body.description,
-                instructions=body.instructions,
+                instructions=None if board else body.instructions,
             )
             if agent is not None and "monthly_limit_micros" in body.model_fields_set:
                 agent = service.set_monthly_limit(owner, current.id, body.monthly_limit_micros)
             return replace(agent, access=current.access) if agent is not None else None
 
+        # The mandate goes last, so a field the block rejects leaves it untouched.
         agent = await asyncio.to_thread(write)
+        if agent is not None and on_board and on_board[0]:
+            await write_board_instructions(request, user_id, agent, body.instructions or "")
+            agent = await asyncio.to_thread(
+                require_agent, request, user_id, agent_id, min_level=LEVEL_MANAGE
+            )
         if agent is None:
             raise _not_found()
         watch = omni_budget.current()
@@ -304,27 +319,14 @@ def create_omni_agents_router(
 
     @router.get("/omni-agents/{agent_id}/spend")
     async def read_spend(request: Request, agent_id: str) -> dict[str, Any]:
-        """This month's spend against the agent's limit, and each of its tasks' cost.
-
-        Reading it also starts rebuilding a stale task-cost snapshot in the background.
-        """
+        """This month's spend against the agent's limit, and each of its tasks' cost."""
         user_id = require_user(request, auth_provider)
         factory = getattr(request.app.state, "factory", None)
 
         def read() -> dict[str, Any]:
             # Spend is the owner's to manage, so its Managers see it too.
             agent = require_agent(request, user_id, agent_id, min_level=LEVEL_MANAGE)
-            view = agent_spend.agent_spend(factory, agent, reader=user_id)
-            if factory is not None:
-                now = time.time()
-                view["tasks"]["refreshing"] = agent_spend.refresh_if_stale(
-                    factory, agent.id, now=now
-                )
-                # The boards that paid for this agent's tasks rebuild theirs the same way,
-                # where the reader may refresh them.
-                for board_id in agent_spend.refreshable_boards(factory, view, user_id):
-                    agent_spend.refresh_if_stale(factory, board_id, now=now)
-            return view
+            return agent_spend.agent_spend(factory, agent, reader=user_id)
 
         return await asyncio.to_thread(read)
 
@@ -456,8 +458,45 @@ def create_omni_agents_router(
         """Archive the caller's Omni thread and restore Omni's defaults; Omni stays."""
         user_id = require_user(request, auth_provider)
 
+        # Refuse before archiving anything if the mandate can't be reset with the rest.
+        board_is_on(request, await asyncio.to_thread(service.ensure_omni, user_id))
         agent = await asyncio.to_thread(service.reset_omni, user_id, threads)
+        if await write_board_instructions(request, user_id, agent, OMNI_INSTRUCTIONS):
+            agent = await asyncio.to_thread(require_agent, request, user_id, agent.id)
         return agent.to_response()
+
+    def board_is_on(request: Request, agent: OmniAgent) -> bool:
+        """Whether the agent's instructions are its mandate, as ``OmniAgent`` reads them."""
+        if not factory_enabled(agent.project.config):
+            return False
+        if getattr(request.app.state, "factory", None) is None:
+            # Writing the block instead would look like a dropped edit, since reads show
+            # the mandate.
+            raise OmnigentError(
+                "This agent's board is unavailable on this server",
+                code=ErrorCode.STORAGE_UNAVAILABLE,
+            )
+        return True
+
+    async def write_board_instructions(
+        request: Request, user_id: str | None, agent: OmniAgent, instructions: str
+    ) -> bool:
+        """Write *instructions* to the agent's mandate when its board is on.
+
+        Its workers and chats read the mandate then, so the edit goes through the
+        mandate's own write path: checked against the editor's level, kept in its
+        history and carried into live sessions. ``False`` when the board is off.
+        """
+        if not board_is_on(request, agent):
+            return False
+        factory = request.app.state.factory
+        level = await asyncio.to_thread(agent_level, factory, agent.project, user_id)
+        project = await replace_mandate(
+            request.app, factory, agent.id, user_id=user_id, level=level, mandate=instructions
+        )
+        if project is None:
+            raise _not_found()
+        return True
 
     def activate(request: Request, user_id: str | None, agent: OmniAgent) -> None:
         """Turn the agent's board on before its owner's thread chat is filed into it.

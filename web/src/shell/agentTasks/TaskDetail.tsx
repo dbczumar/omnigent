@@ -4,7 +4,12 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ChevronLeftIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { canEditBoard, factoryKeys, getFactorySettings } from "@/lib/factoryApi";
-import { agentTaskKeys, type GlobalTask, listAgentTasks } from "@/lib/globalTasksApi";
+import {
+  agentBoardScope,
+  globalTaskKeys,
+  type GlobalTaskList,
+  listTasks,
+} from "@/lib/globalTasksApi";
 import type { FocusedTaskRef } from "@/lib/taskFocusHint";
 import { FactoryTicketPanel } from "@/projectHome/FactoryTicketPanel";
 import { projectHomePath } from "@/projectHome/projectHomeNavigation";
@@ -39,17 +44,17 @@ export function TaskDetail({
   // loaded (as its waiting count does) covers a task opened from elsewhere.
   const queryClient = useQueryClient();
   const mine = useQuery({
-    queryKey: agentTaskKeys.board(projectId),
-    queryFn: ({ signal }) => listAgentTasks(projectId, "mine", signal),
+    queryKey: globalTaskKeys.scope(agentBoardScope(projectId)),
+    queryFn: ({ signal }) => listTasks(agentBoardScope(projectId), signal),
     enabled: !!agent,
   });
   const listedTask = [
     mine.data,
     ...queryClient
-      .getQueriesData<GlobalTask[]>({ queryKey: ["global-tasks", "board", projectId] })
+      .getQueriesData<GlobalTaskList>({ queryKey: ["global-tasks", "board", projectId] })
       .map(([, data]) => data),
   ]
-    .flatMap((tasks) => tasks ?? [])
+    .flatMap((list) => list?.data ?? [])
     .find((task) => task.id === ticketId);
   // Waiting on the agent too keeps the panel from showing the board's roles first, then Omni.
   if (!settings.data || agent === undefined) {
@@ -92,6 +97,7 @@ export function TaskDetail({
         permissionLevel={level}
         agent={agent}
         listedState={listedTask && listedTaskState(listedTask)}
+        listedHandOff={listedTask?.hand_off}
         onOpenTicket={onOpenTask}
         boardHref={projectHomePath(agent?.name ?? "", projectId)}
         expanded={false}

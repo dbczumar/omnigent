@@ -291,6 +291,15 @@ const RUN_FAILURES: Readonly<Record<string, RunFailure>> = {
   launch_failed: { stage: "Launch", reason: "The agent session failed to launch." },
   startup_expired: { stage: "Startup", reason: "The run stopped before the agent started." },
   incomplete: { stage: "Running", reason: "The agent stopped reporting before the run finished." },
+  runner_disconnected: {
+    stage: "Host",
+    reason:
+      "The connection to the host dropped before the run finished, so the agent stopped partway.",
+  },
+  runner_interrupted: {
+    stage: "Host",
+    reason: "The host restarted during the run, so the agent stopped partway.",
+  },
   retry_superseded: {
     stage: "Retry",
     reason: "The automation's next run came due before this retry started.",
@@ -327,6 +336,19 @@ export function describeRunFailure(
 ): RunFailure {
   if (errorCode != null && Object.hasOwn(RUN_FAILURES, errorCode)) return RUN_FAILURES[errorCode];
   return { stage: null, reason: status === "skipped" ? "Run skipped." : "Run failed." };
+}
+
+// Codes a run records when the host or runner under its turn went away mid-run.
+// Retrying the run is the useful next step, and the server's raw error text only
+// repeats what the reason already says.
+const HOST_DROP_RUN_ERROR_CODES: ReadonlySet<string> = new Set([
+  "runner_disconnected",
+  "runner_interrupted",
+]);
+
+/** Whether a run's `errorCode` means its host dropped mid-run, so running it again is the next step. */
+export function isHostDropRunFailure(errorCode: string | null | undefined): boolean {
+  return errorCode != null && HOST_DROP_RUN_ERROR_CODES.has(errorCode);
 }
 
 /** Parse an RRULE string into an `RRule`, or `null` if it can't be parsed. */

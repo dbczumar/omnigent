@@ -47,6 +47,7 @@ from omnigent.server.feature_flags import resolve_feature_flags
 from omnigent.server.managed_hosts import ManagedSandboxConfig, ManagedSandboxDeployment
 from omnigent.server.routes import scheduled_tasks as scheduled_tasks_routes
 from omnigent.server.routes._sessions.common import _TURN_LEVEL_CAP_LABEL
+from omnigent.server.routes._sessions.helpers import USER_DECLINED_TOOL_CALL_MESSAGE
 from omnigent.server.routes.sessions import routes_events
 from omnigent.server.scheduled import harness_settings
 from omnigent.server.scheduled.dispatch_scheduler import (
@@ -9688,7 +9689,7 @@ async def test_role_deletes_clone_automation_through_mcp_dispatch(
                     assert declined.status_code == 200, declined.text
                     assert declined.json()["error"] == {
                         "code": -32000,
-                        "message": "Tool call denied by user",
+                        "message": USER_DECLINED_TOOL_CALL_MESSAGE,
                     }
                     assert tasks.get(task.id) is not None
                 else:
@@ -9717,10 +9718,14 @@ async def test_role_deletes_clone_automation_through_mcp_dispatch(
     ],
 )
 async def test_role_automation_authority_grid(
-    auth_app, auth_client, db_uri, caller, target, factory_on, mode_case
+    auth_app, auth_client, db_uri, caller, target, factory_on, mode_case, monkeypatch
 ):
     from omnigent.factory.identity_store import LEAD_IDENTITY_UUID
+    from omnigent.server.routes._sessions import helpers as session_helpers
     from omnigent.stores.conversation_store import PROJECT_IDENTITY_LABEL_KEY
+
+    # The bound runner never connects here, so don't wait out its reconnect grace.
+    monkeypatch.setattr(session_helpers, "_MCP_RUNNER_RECONNECT_GRACE_S", 0.05)
 
     project = await _make_project(auth_client, "Automation project")
     _turn_factory_on(db_uri, project)
@@ -9855,7 +9860,10 @@ async def test_role_automation_authority_grid(
             },
         )
         assert mcp.status_code == 200, mcp.text
-        assert "No runner bound" in mcp.json().get("error", {}).get("message", ""), mcp.text
+        assert (
+            mcp.json().get("error", {}).get("message")
+            == session_helpers.MCP_RUNNER_UNREACHABLE_MESSAGE
+        ), mcp.text
         enabled_flags = auth_app.state.feature_flags
         auth_app.state.feature_flags = resolve_feature_flags(
             {"OMNIGENT_FEATURES": "automations_v2"}
@@ -14125,7 +14133,7 @@ async def test_rejecting_an_automation_card_denies_the_retry_and_creates_nothing
             "inputResponses": {elicitation_id: {"action": "decline"}},
         },
     )
-    assert retried["error"] == {"code": -32000, "message": "Tool call denied by user"}
+    assert retried["error"] == {"code": -32000, "message": USER_DECLINED_TOOL_CALL_MESSAGE}
     listed = await auth_client.get("/v1/scheduled-tasks", headers=_headers())
     assert listed.status_code == 200, listed.text
     assert listed.json()["scheduled_tasks"] == []

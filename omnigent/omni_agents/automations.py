@@ -6,7 +6,10 @@ An automation targets an agent by naming the agent's admin project as its
 the agent, with the agent's guidance and board. The run's brief asks the agent
 to end with one outcome line: a quick match leaves only that line in the run
 history, and a match that needs tracking becomes a ticket on the agent's board,
-filed by the server with the automation's owner as its requester.
+filed by the server with the automation's owner as its requester. A repeat of the
+same thread or incident (an Omnigent event's session or ticket, or what the reply
+names on a ``THREAD:`` line) comments on that task while it's open, instead of
+filing another.
 
 Outcomes are kept as labels on the run's session, keyed by run id, so a
 continued session can hold one per run and no schema change is needed.
@@ -37,6 +40,7 @@ if TYPE_CHECKING:
     from omnigent.entities import ScheduledTask, ScheduledTaskRun
     from omnigent.entities.project import Project
     from omnigent.factory.runtime import FactoryRuntime
+    from omnigent.planes.project_records import Ticket
     from omnigent.stores.conversation_store import ConversationStore
     from omnigent.stores.scheduled_task_store import ScheduledTaskStore
 
@@ -50,6 +54,13 @@ TICKET_LABEL_PREFIX = "omni_agent.ticket:"
 # file the task twice.
 RESOLVING_LABEL_PREFIX = "omni_agent.resolving:"
 SOURCE_TICKET_LABEL_KEY = "source"
+# The thread or incident a task an automation made belongs to; a repeat of it from the same
+# automation adds to that task while it's open.
+THREAD_TICKET_LABEL_KEY = "thread"
+ADDED_TO_PREFIX = "Added to "
+# Open tasks one owner's automations made on an agent's board stay few; the scan for a
+# repeat's task reads at most this many.
+_THREAD_SCAN_MAX = 500
 # A trigger check that found several items keeps each on its session, one label per item,
 # and records a run, keyed by MATCH_TRIGGER_PREFIX, for the first. Each item's recorded
 # outcome records the next one's run: the runs share the check's session, and one sent
@@ -106,6 +117,7 @@ _OUTCOME_LINE = re.compile(r"^\s*OUTCOME:\s*(?P<text>.+?)\s*$", re.IGNORECASE)
 _TASK_LINE = re.compile(r"^\s*TASK:\s*(?P<text>.+?)\s*$", re.IGNORECASE)
 _PRIORITY_LINE = re.compile(r"^\s*PRIORITY:\s*(?P<level>\w+)\W*$", re.IGNORECASE)
 _MATCH_LINE = re.compile(r"^\s*MATCH:\s*(?P<text>.+?)\s*$", re.IGNORECASE)
+_THREAD_LINE = re.compile(r"^\s*THREAD:\s*(?P<text>.+?)\s*$", re.IGNORECASE)
 
 
 def match_trigger_key(conversation_id: str, run_id: str, index: int) -> str:
@@ -310,6 +322,11 @@ def agent_run_brief(task: ScheduledTask, *, match: str | None = None) -> str:
         "makes the level obvious, such as an outage\n"
         "  <what needs doing and where it stands>\n"
         "The server files the task on your board for you; don't file it yourself.\n"
+        "If what you handled belongs to something that can come up again (an incident, a "
+        "thread, an issue or a pull request), name it on a line before the OUTCOME or TASK "
+        "line:\n"
+        "  THREAD: <its id or link>\n"
+        "A repeat of it is then added to the open task instead of making a new one.\n"
         "</omni-agent-automation>"
     )
 
@@ -330,7 +347,7 @@ def parse_outcome(text: str | None) -> AgentOutcome:
     The last ``OUTCOME:`` or ``TASK:`` line wins. A reply with neither is a quick
     run whose line is the reply's first line.
     """
-    lines = (text or "").splitlines()
+    lines = [line for line in (text or "").splitlines() if not _THREAD_LINE.match(line)]
     for index in range(len(lines) - 1, -1, -1):
         task = _TASK_LINE.match(lines[index])
         if task is not None:
@@ -375,6 +392,113 @@ def _quick_line(text: str) -> str:
     return text[: _LABEL_VALUE_MAX_CHARS - len(suffix)] + suffix
 
 
+def parse_thread(text: str | None) -> str | None:
+    """The thread or incident a reply names on its last ``THREAD:`` line, or ``None``."""
+    found = None
+    for line in (text or "").splitlines():
+        match = _THREAD_LINE.match(line)
+        if match is not None:
+            found = match.group("text")
+    return normalize_thread(found)
+
+
+def normalize_thread(text: str | None) -> str | None:
+    """*text* as a thread key: trimmed of quotes, brackets and trailing punctuation."""
+    if text is None:
+        return None
+    text = text.strip().strip("`'\"<>").rstrip("/.,;").strip()
+    return text[:_LABEL_VALUE_MAX_CHARS] or None
+
+
+def event_thread(trigger_key: str | None) -> str | None:
+    """The thread an Omnigent event belongs to: its session, or its ticket."""
+    from omnigent.server.scheduled.session_triggers import event_from_trigger_key
+
+    event = event_from_trigger_key(trigger_key)
+    if event is None:
+        return None
+    if "ticket_id" in event:
+        return f"ticket:{event['ticket_id']}"
+    return f"session:{event['session_id']}"
+
+
+def run_thread(run: ScheduledTaskRun, reply: str | None) -> str | None:
+    """The thread a run's match belongs to: its event's, else the one its reply names."""
+    return event_thread(run.trigger_key) or parse_thread(reply)
+
+
+def _same_thread(left: str, right: str) -> bool:
+    return left.casefold() == right.casefold()
+
+
+def open_thread_ticket(
+    factory: FactoryRuntime, project: Project, task: ScheduledTask, thread: str
+) -> Ticket | None:
+    """The open task *task* made on the agent's board for *thread*, or ``None``.
+
+    Only the automation's owner requests what it files, so their open tasks are read; the
+    source label tells this automation's from their others'. A task in an end stage is
+    left out, so a repeat after it closes makes a new one.
+    """
+    from omnigent.factory.stages import project_stages
+    from omnigent.planes.project_records import FILTER_NULL, factory_settings
+
+    # A server without sign-in files tasks without a requester.
+    owner = task.user_id if task.user_id is not None else FILTER_NULL
+    stages = project_stages(factory_settings(project.config))
+    open_ids = [stage.id for stage in stages.stages if not stage.is_complete]
+    if not open_ids:
+        return None
+    source = source_label(task)
+    after: str | None = None
+    read = 0
+    while read < _THREAD_SCAN_MAX:
+        page = factory.tickets.list_tickets(
+            project.id, owner=owner, stage_ids=open_ids, after=after, limit=100
+        )
+        for ticket in page.items:  # newest first
+            labels = {label["key"]: label.get("value", "") for label in ticket.labels}
+            if labels.get(SOURCE_TICKET_LABEL_KEY) == source and _same_thread(
+                labels.get(THREAD_TICKET_LABEL_KEY, ""), thread
+            ):
+                return ticket
+        read += len(page.items)
+        if page.next_cursor is None:
+            return None
+        after = page.next_cursor
+    return None
+
+
+def added_line(title: str) -> str:
+    return (ADDED_TO_PREFIX + title)[:_LABEL_VALUE_MAX_CHARS]
+
+
+def _add_to_task(
+    factory: FactoryRuntime,
+    project: Project,
+    ticket: Ticket,
+    outcome: AgentOutcome,
+    conversation_id: str,
+    user_id: str | None,
+) -> None:
+    """Comment what a repeat found on its open task, as the run's session, which wakes
+    the task's owner."""
+    from omnigent.factory.access import agent_caller
+    from omnigent.factory.tickets import COMMENT_MAX_CHARS, comment_on_ticket
+
+    if outcome.task_title is not None:
+        text = f"It came up again: {outcome.task_title}"
+        if outcome.task_description:
+            text += f"\n\n{outcome.task_description}"
+    else:
+        text = f"It came up again: {outcome.line.removesuffix(' No task')}"
+    # The scheduler started the run's session for the automation's owner, so the session's
+    # authority on the board is theirs; without sign-in, the agent's owner's.
+    principal = user_id if user_id is not None else project.user_id
+    caller = agent_caller(factory, project, conversation_id, user_id, credential_owner=principal)
+    comment_on_ticket(factory, caller, ticket.id, text=text[:COMMENT_MAX_CHARS])
+
+
 def outcome_label_keys(run_id: str) -> tuple[str, str, str]:
     return (
         OUTCOME_LABEL_PREFIX + run_id,
@@ -397,23 +521,25 @@ def _file_task(
     task: ScheduledTask,
     outcome: AgentOutcome,
     conversation_id: str,
+    thread: str | None = None,
 ) -> str:
-    """File the run's task on the agent's board; returns the ticket id."""
+    """File the run's task on the agent's board, noting its *thread*; returns the ticket id."""
     from omnigent.factory.stages import project_stages
     from omnigent.omni_agents.escalation import labels_for_new_ticket
     from omnigent.planes.project_records import EventActor, factory_settings
 
     assert outcome.task_title is not None
     stage_id = project_stages(factory_settings(project.config)).initial.id
+    labels = [{"key": SOURCE_TICKET_LABEL_KEY, "value": source_label(task)}]
+    if thread is not None:
+        labels.append({"key": THREAD_TICKET_LABEL_KEY, "value": thread})
     ticket = factory.tickets.create_ticket(
         project.id,
         title=outcome.task_title,
         description=outcome.task_description,
         actor=EventActor(session_id=conversation_id),
         stage_id=stage_id,
-        labels=labels_for_new_ticket(
-            project, [{"key": SOURCE_TICKET_LABEL_KEY, "value": source_label(task)}]
-        ),
+        labels=labels_for_new_ticket(project, labels),
         requested_by=task.user_id,
         priority=outcome.task_priority,
         payload={"priority": priority_name(outcome.task_priority)}
@@ -480,13 +606,29 @@ def resolve_run_outcome(
             return True
         outcome = parse_outcome(reply)
         labels = {outcome_key: outcome.line}
-        if outcome.task_title is not None:
+        thread = run_thread(run, reply)
+        open_task = _find_open_task(factory, project, task, thread)
+        if open_task is not None and _added_to_task(
+            factory,
+            project,
+            open_task,
+            outcome,
+            conversation_store,
+            conversation_id,
+            ticket_key,
+            task.user_id,
+        ):
+            labels = {outcome_key: added_line(open_task.title), ticket_key: open_task.id}
+        elif outcome.task_title is not None:
             if factory is None:
                 labels[outcome_key] = (
-                    f"Couldn't make a task ({outcome.task_title}): the board is unavailable."
+                    f"Couldn't make a task ({outcome.task_title}): "
+                    "tasks are unavailable right now."
                 )[:_LABEL_VALUE_MAX_CHARS]
             else:
-                labels[ticket_key] = _file_task(factory, project, task, outcome, conversation_id)
+                labels[ticket_key] = _file_task(
+                    factory, project, task, outcome, conversation_id, thread
+                )
         conversation_store.set_labels(conversation_id, labels)
         if source is not None and requester is not None:
             _request_next_match(task, source, conversation_store, requester)
@@ -495,6 +637,51 @@ def resolve_run_outcome(
         _logger.exception("omni agent: could not record run %s's outcome", run.id)
         conversation_store.delete_label(conversation_id, resolving_key)
         return False
+
+
+def _find_open_task(
+    factory: FactoryRuntime | None, project: Project, task: ScheduledTask, thread: str | None
+) -> Ticket | None:
+    """The open task a repeat of *thread* adds to; a failed read files a new one instead."""
+    if factory is None or thread is None:
+        return None
+    try:
+        return open_thread_ticket(factory, project, task, thread)
+    except Exception:
+        _logger.warning(
+            "omni agent: couldn't look for task %s's open task on a thread", task.id, exc_info=True
+        )
+        return None
+
+
+def _added_to_task(
+    factory: FactoryRuntime | None,
+    project: Project,
+    ticket: Ticket,
+    outcome: AgentOutcome,
+    conversation_store: ConversationStore,
+    conversation_id: str,
+    ticket_key: str,
+    user_id: str | None,
+) -> bool:
+    """Whether the repeat was added to *ticket*; if not, it's handled like a first match,
+    so what it found isn't lost.
+
+    The run names the task before commenting, so a retry after the comment posted finds
+    the name and doesn't comment again. A restart between the two drops the comment.
+    """
+    assert factory is not None
+    named = conversation_store.get_labels(conversation_id, (ticket_key,)).get(ticket_key)
+    if named == ticket.id:
+        return True
+    conversation_store.set_labels(conversation_id, {ticket_key: ticket.id})
+    try:
+        _add_to_task(factory, project, ticket, outcome, conversation_id, user_id)
+    except Exception:
+        _logger.warning("omni agent: couldn't add a repeat to task %s", ticket.id, exc_info=True)
+        conversation_store.delete_label(conversation_id, ticket_key)
+        return False
+    return True
 
 
 def _start_match_runs(
@@ -766,6 +953,7 @@ def run_outcome_fields(
         except Exception:
             _logger.exception("omni agent: could not read ticket %s", ticket_id)
     fields["agent_ticket"] = {
+        "added": (fields["agent_outcome"] or "").startswith(ADDED_TO_PREFIX),
         "id": ticket_id,
         "number": ticket.number if ticket is not None else None,
         "title": ticket.title if ticket is not None else None,

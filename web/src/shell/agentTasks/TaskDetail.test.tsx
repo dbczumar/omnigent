@@ -48,6 +48,9 @@ interface FakeServer {
   comments: string[];
   milestones: TaskMilestones;
   milestoneWrites: { method: string; path: string; body: Record<string, unknown> }[];
+  stageWrites: Record<string, unknown>[];
+  /** Why the server refuses a stage move, if it does. */
+  stageRefusal?: string;
   /** Whether the ticket is on Omni's own board, so Omni stands in for its roles. */
   onAgentBoard: boolean;
   settingsFail: boolean;
@@ -56,6 +59,14 @@ interface FakeServer {
   started?: boolean;
   /** Whether the Tasks list says something under the task waits on the viewer. */
   needsYou?: boolean;
+  /** Whether the Tasks list flags the task Stuck. */
+  stuck?: boolean;
+  /** The Tasks list's word on a hand-off, for a task handed to another agent. */
+  handOff?: Record<string, unknown> | null;
+  /** Pull requests whose changed files were read, in order. */
+  fileReads: string[];
+  /** Files attached to the task, which its agent made. */
+  madeFiles: Record<string, unknown>[];
 }
 
 const OMNI = {
@@ -141,9 +152,12 @@ beforeEach(() => {
     comments: [],
     milestones: { task_id: TICKET_ID, progress: null, data: [] },
     milestoneWrites: [],
+    stageWrites: [],
     onAgentBoard: true,
     settingsFail: false,
     sessions: [{ session_id: "conv_builder" }],
+    fileReads: [],
+    madeFiles: [],
   };
   vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(String(input), "http://localhost");
@@ -160,9 +174,14 @@ beforeEach(() => {
           {
             id: TICKET_ID,
             project_id: PROJECT_ID,
-            stage: { id: "in_progress", name: "Build", is_complete: false, outcome: null },
+            stage:
+              server.ticket.stage_id === "dropped"
+                ? { id: "dropped", name: "Won't do", is_complete: true, outcome: "cancelled" }
+                : { id: "in_progress", name: "Build", is_complete: false, outcome: null },
             needs_you: server.needsYou ?? false,
             started: server.started,
+            stuck: server.stuck ?? false,
+            hand_off: server.handOff ?? null,
           },
         ],
       });
@@ -213,6 +232,36 @@ beforeEach(() => {
           checks: { failing: 0, pending: 0, total: 1 },
         })),
       });
+    if (path === `${TICKET}/pull-requests/files`) {
+      const link = url.searchParams.get("url");
+      server.fileReads.push(link ?? "");
+      return json({
+        url: link,
+        truncated: false,
+        files: link?.endsWith("/41")
+          ? [
+              { path: "pay/retry.py", status: "modified", additions: 12, deletions: 3 },
+              {
+                path: "pay/idempotency.py",
+                status: "renamed",
+                additions: 0,
+                deletions: 0,
+                previous_path: "pay/keys.py",
+              },
+            ]
+          : [{ path: "tests/test_retry.py", status: "added", additions: 40, deletions: 0 }],
+      });
+    }
+    if (path === `${TICKET}/attachments`)
+      return json({
+        data: server.madeFiles.map((file, index) => ({
+          event_id: `output-${index}`,
+          position: index + 1,
+          output: { type: "file", file_id: file.id },
+          file,
+        })),
+        next_cursor: null,
+      });
     if (path.startsWith(`${TICKET}/milestones`)) {
       if (method !== "GET") server.milestoneWrites.push({ method, path, body });
       return json(server.milestones);
@@ -226,6 +275,12 @@ beforeEach(() => {
       server.events.push(entry);
       server.ticket = { ...server.ticket, last_position: entry.position };
       return json({ ticket: server.ticket, comment: entry });
+    }
+    if (path === TICKET && method === "PATCH" && body.stage_id) {
+      server.stageWrites.push(body);
+      if (server.stageRefusal) return json({ detail: server.stageRefusal }, 403);
+      server.ticket = { ...server.ticket, stage_id: body.stage_id };
+      return json(server.ticket);
     }
     if (path === TICKET && method === "PATCH" && body.priority) {
       // The server's rule: only a Manager changes priority, except raising it to Urgent.
@@ -291,6 +346,63 @@ it("opens the task as its ticket panel, with Omni as its assignee and the actor 
   expect(onBack).toHaveBeenCalledOnce();
 });
 
+it("expands each pull request to its changed files, and lists the files it made after them", async () => {
+  server.madeFiles = [
+    {
+      id: "retry-report",
+      filename: "retry-report.md",
+      title: "Retry report",
+      description: "",
+      kind: "upload",
+      content_type: "text/markdown",
+      bytes: 120,
+      created_at: 0,
+      ticket_id: TICKET_ID,
+      folder: "",
+      user_id: null,
+      session_id: "conv_builder",
+      url: `${PROJECT}/files/retry-report/content`,
+    },
+  ];
+  mount(<TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={() => undefined} />);
+  const pullRequests = await screen.findByRole("region", { name: "Pull requests" });
+  const first = await within(pullRequests).findByRole("button", {
+    name: "Changed files in example/repo #41",
+  });
+  const second = within(pullRequests).getByRole("button", {
+    name: "Changed files in example/repo #42",
+  });
+  // Nothing is read from GitHub until a pull request is opened.
+  expect(server.fileReads).toEqual([]);
+  expect(first).toHaveAttribute("aria-expanded", "false");
+  await userEvent.click(first);
+  expect(first).toHaveAttribute("aria-expanded", "true");
+  const firstFiles = await within(pullRequests).findByRole("list", { name: "Changed files" });
+  expect(document.getElementById(first.getAttribute("aria-controls")!)).toContainElement(
+    firstFiles,
+  );
+  const rows = within(firstFiles).getAllByRole("listitem");
+  expect(rows).toHaveLength(2);
+  expect(rows[0]).toHaveTextContent(/Modified\s*pay\/retry\.py\s*\+12 −3$/);
+  expect(rows[1]).toHaveTextContent(/Renamed\s*pay\/keys\.py → pay\/idempotency\.py/);
+  await userEvent.click(second);
+  await waitFor(() =>
+    expect(within(pullRequests).getAllByRole("list", { name: "Changed files" })).toHaveLength(2),
+  );
+  expect(within(pullRequests).getByText("tests/test_retry.py")).toBeVisible();
+  expect(server.fileReads).toEqual([PULL_REQUESTS[0], PULL_REQUESTS[1]]);
+  // Closing one leaves the other open.
+  await userEvent.click(first);
+  expect(within(pullRequests).getAllByRole("list", { name: "Changed files" })).toHaveLength(1);
+  // The task's attachments are what its agent made, right after its pull requests.
+  const made = await screen.findByRole("region", { name: "Files it made" });
+  expect(await within(made).findByText("Retry report")).toBeVisible();
+  expect(screen.queryByRole("region", { name: "Attachments" })).toBeNull();
+  expect(
+    pullRequests.compareDocumentPosition(made) & Node.DOCUMENT_POSITION_FOLLOWING,
+  ).toBeTruthy();
+});
+
 it("keeps the way back to the tasks while the task can't load", async () => {
   server.settingsFail = true;
   const onBack = vi.fn();
@@ -332,6 +444,37 @@ it("leaves the task's progress posts out of its activity, showing it as the late
   expect(screen.getByTestId("factory-ticket-latest-update")).toHaveTextContent(progress);
   expect(screen.getAllByText(progress)).toHaveLength(1);
   expect(screen.queryByText("Work update")).toBeNull();
+});
+
+it("tells the requester of an agent's task how long it stalled, without the board's roles or wording", async () => {
+  server.ticket = { ...server.ticket, ask: null };
+  const scan =
+    "Automatic board check: the board stall scanner wrote this message. " +
+    "The project owner did not write this message.\n" +
+    '"Ship the payments retry" has stalled for 120 minutes. Assignee: Lead; stage: Building. ' +
+    "Please check the work and decide the next step.";
+  server.events = [
+    {
+      ...event(1, ""),
+      kind: "execution",
+      user_id: null,
+      session_id: null,
+      system: true,
+      payload: { text: scan, system_actor: "board-stall-scanner" },
+    } as TicketEvent,
+    {
+      ...event(2, "Ran the retry suite."),
+      session_id: null,
+      user_id: null,
+    },
+  ];
+  mount(<TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={() => undefined} />);
+  expect(await screen.findByText("No progress for 2h. Omni is checking on it.")).toBeVisible();
+  const panel = screen.getByTestId("task-detail");
+  expect(panel).not.toHaveTextContent("Assignee: Lead");
+  expect(panel).not.toHaveTextContent("stall scanner");
+  expect(panel).not.toHaveTextContent("Automatic board check");
+  expect(panel).toHaveTextContent("Work update");
 });
 
 it("rewords a progress brief stored before sub-tasks had their name", async () => {
@@ -456,7 +599,8 @@ it("shows the focused task in the tray, opens its detail, and × ends the focus"
     }),
   );
   const tray = screen.getByTestId("composer-task-tray");
-  expect(tray).toHaveTextContent("Chatting about task Ship the payments retry");
+  expect(tray).toHaveTextContent("Chatting about T-17 ·");
+  expect(tray).toHaveTextContent("Ship the payments retry");
   await userEvent.click(within(tray).getByTestId("composer-task-tray-open"));
   const dialog = await screen.findByRole("dialog");
   expect(await within(dialog).findByTestId("factory-ticket-agent-assignee")).toHaveTextContent(
@@ -469,6 +613,27 @@ it("shows the focused task in the tray, opens its detail, and × ends the focus"
   await userEvent.click(screen.getByRole("button", { name: "Stop chatting about this task" }));
   expect(screen.queryByTestId("composer-task-tray")).toBeNull();
   expect(getFocusedTask("conv_1")).toBeNull();
+});
+
+it("keeps the task number whole and leaves the full title on hover when the tray is narrow", () => {
+  mount(<TaskComposerTray conversationId="conv_1" />);
+  act(() =>
+    openTask("conv_1", {
+      projectId: PROJECT_ID,
+      ticketId: TICKET_ID,
+      number: 13,
+      title: "UX test: sign-up flow across every device size",
+    }),
+  );
+  const tray = screen.getByTestId("composer-task-tray");
+  const open = within(tray).getByTestId("composer-task-tray-open");
+  expect(open).toHaveAttribute("title", "UX test: sign-up flow across every device size");
+  // The title is the one part that gives way; the number and its label never truncate.
+  expect(open).toHaveClass("min-w-0", "truncate");
+  const label = open.previousElementSibling;
+  expect(label).toHaveTextContent("Chatting about T-13 ·");
+  expect(label).toHaveClass("shrink-0", "whitespace-nowrap");
+  expect(label).not.toHaveClass("truncate");
 });
 
 function DetailShown() {
@@ -706,6 +871,21 @@ it("shows a question for the viewer as a sentence under the title and in the act
   expect(screen.getByTestId("factory-ticket-latest-update")).not.toHaveTextContent(`@${VIEWER}`);
 });
 
+it("reads the server's question brief without the viewer's address", async () => {
+  const question = `@${VIEWER} Which color should the demo use?`;
+  server.ticket = {
+    ...server.ticket,
+    latest_update: `Question: ${question}`,
+    ask: { reason: "question", question, responders: [VIEWER] },
+  };
+  mount(<TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={() => undefined} />);
+  await waitFor(() =>
+    expect(screen.getByTestId("factory-ticket-latest-update")).toHaveTextContent(
+      /^Question: Which color should the demo use\?$/,
+    ),
+  );
+});
+
 it("reads the task's state as the Tasks page does, never its board stage", async () => {
   server.ticket = { ...server.ticket, ask: null };
   mount(<TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={() => undefined} />);
@@ -725,6 +905,81 @@ it("says Not started when the Tasks list says nobody has picked the task up", as
   mount(<TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={() => undefined} />);
   await waitFor(() =>
     expect(screen.getByTestId("factory-ticket-task-state")).toHaveTextContent("Not started"),
+  );
+});
+
+it("names who a handed-off task went to, not its raw labels, and says Stuck when flagged", async () => {
+  server.ticket = {
+    ...server.ticket,
+    ask: null,
+    labels: [
+      ...server.ticket.labels,
+      { key: "omni-task", value: "" },
+      { key: "omni-via", value: "Builder" },
+      { key: "waiting", value: "on Builder, which does it" },
+      { key: "omni-via-thread", value: "conv_thread" },
+      { key: "omni-via-chat", value: "conv_chat" },
+    ],
+  };
+  server.started = false;
+  server.stuck = true;
+  server.handOff = {
+    agent: "Builder",
+    session_id: "conv_thread",
+    started: false,
+    since: 0,
+    stalled: true,
+  };
+  mount(<TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={() => undefined} />);
+  await waitFor(() =>
+    expect(screen.getByTestId("factory-ticket-handed-to")).toHaveTextContent(
+      "Builder · not started yet",
+    ),
+  );
+  expect(screen.getByTestId("factory-ticket-task-state")).toHaveTextContent("Stuck");
+  const panel = screen.getByTestId("factory-ticket-panel");
+  for (const raw of ["omni-via", "conv_thread", "conv_chat", "which does it"])
+    expect(panel).not.toHaveTextContent(raw);
+});
+
+it("names the task the receiving agent filed it as, once it acknowledged", async () => {
+  server.ticket = {
+    ...server.ticket,
+    ask: null,
+    labels: [...server.ticket.labels, { key: "omni-via", value: "Builder" }],
+  };
+  server.handOff = {
+    agent: "Builder",
+    session_id: "conv_thread",
+    started: true,
+    acknowledged: true,
+    their_task: "T-3",
+    since: 0,
+    stalled: false,
+  };
+  mount(<TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={() => undefined} />);
+  await waitFor(() =>
+    expect(screen.getByTestId("factory-ticket-handed-to")).toHaveTextContent(
+      "Builder · filed as its T-3",
+    ),
+  );
+  expect(screen.getByTestId("factory-ticket-task-state")).toHaveTextContent("In progress");
+});
+
+it("still shows what a handed-off task waits on once that's more than the hand-off", async () => {
+  server.ticket = {
+    ...server.ticket,
+    ask: null,
+    labels: [
+      ...server.ticket.labels,
+      { key: "omni-via", value: "Builder" },
+      { key: "waiting", value: "on Dana's approval of the schema" },
+    ],
+  };
+  mount(<TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={() => undefined} />);
+  await waitFor(() => expect(screen.getByTestId("factory-ticket-handed-to")).toBeInTheDocument());
+  expect(screen.getByTestId("factory-ticket-panel")).toHaveTextContent(
+    "on Dana's approval of the schema",
   );
 });
 
@@ -799,6 +1054,71 @@ it("on a phone, makes every control a tap target and lets sub-task titles wrap",
   const title = within(row).getByRole("button", {
     name: /^(T-\d+ )?Move the nightly export onto the new scheduler$/,
   });
-  expect(title).toHaveClass("line-clamp-2", "break-words", "md:truncate");
+  // On a phone the whole title shows on a line of its own; only desktop cuts it to one line.
+  expect(title).toHaveClass("break-words", "md:truncate");
+  expect(title.nextElementSibling).toHaveClass("max-md:basis-full");
   expect(title).not.toHaveClass("truncate");
+  expect(title.className).not.toMatch(/line-clamp/);
+});
+
+it("lets the task's requester cancel it from its header, finishing it as Canceled", async () => {
+  server.permissionLevel = LEVEL_EDIT;
+  server.ticket = { ...server.ticket, ask: null, requested_by: VIEWER };
+  mount(<TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={() => undefined} />);
+  await userEvent.click(await screen.findByRole("button", { name: "Cancel task" }));
+  // Keeping it closes the question and leaves the task alone.
+  await userEvent.click(await screen.findByRole("button", { name: "Keep it" }));
+  expect(server.stageWrites).toEqual([]);
+  await userEvent.click(screen.getByRole("button", { name: "Cancel task" }));
+  await userEvent.type(
+    await screen.findByRole("textbox", { name: "Why cancel it? (optional)" }),
+    "No longer needed",
+  );
+  const dialog = screen.getByRole("dialog", { name: "Cancel this task?" });
+  await userEvent.click(within(dialog).getByRole("button", { name: "Cancel task" }));
+  await waitFor(() =>
+    expect(server.stageWrites).toEqual([
+      { stage_id: "dropped", comment: "Canceled by its requester: No longer needed" },
+    ]),
+  );
+  await waitFor(() =>
+    expect(screen.getByTestId("factory-ticket-task-state")).toHaveTextContent("Canceled"),
+  );
+  // A finished task has nothing left to cancel.
+  expect(screen.queryByRole("button", { name: "Cancel task" })).toBeNull();
+});
+
+it("offers Cancel only on a task the viewer filed and may change", async () => {
+  server.permissionLevel = LEVEL_EDIT;
+  server.ticket = { ...server.ticket, ask: null };
+  const { unmount } = mount(
+    <TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={() => undefined} />,
+  );
+  // Someone else filed this one.
+  expect(await screen.findByTestId("factory-ticket-panel")).toBeInTheDocument();
+  expect(await screen.findByRole("button", { name: "Copy link to ticket" })).toBeVisible();
+  expect(screen.queryByRole("button", { name: "Cancel task" })).toBeNull();
+  unmount();
+  server.permissionLevel = LEVEL_READ;
+  server.ticket = { ...server.ticket, requested_by: VIEWER };
+  mount(<TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={() => undefined} />);
+  expect(await screen.findByRole("button", { name: "Copy link to ticket" })).toBeVisible();
+  expect(screen.queryByRole("button", { name: "Cancel task" })).toBeNull();
+});
+
+it("keeps the cancel question open with the server's reason when canceling fails", async () => {
+  server.permissionLevel = LEVEL_EDIT;
+  server.ticket = { ...server.ticket, ask: null, requested_by: VIEWER };
+  server.stageRefusal = "This board no longer lets you move tickets.";
+  mount(<TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={() => undefined} />);
+  await userEvent.click(await screen.findByRole("button", { name: "Cancel task" }));
+  const dialog = await screen.findByRole("dialog", { name: "Cancel this task?" });
+  await userEvent.click(within(dialog).getByRole("button", { name: "Cancel task" }));
+  expect(await within(dialog).findByRole("alert")).toHaveTextContent(
+    "This board no longer lets you move tickets.",
+  );
+  expect(server.stageWrites).toEqual([
+    { stage_id: "dropped", comment: "Canceled by its requester." },
+  ]);
+  expect(screen.getByTestId("factory-ticket-task-state")).not.toHaveTextContent("Canceled");
 });

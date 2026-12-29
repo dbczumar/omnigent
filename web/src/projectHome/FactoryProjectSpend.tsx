@@ -2,23 +2,38 @@ import { useQuery } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { factoryKeys, formatMicroUsd, formatUtcDay, getFactorySpend } from "@/lib/factoryApi";
+import { formatUsd } from "@/lib/omniAgentsApi";
 import { ApiError } from "@/lib/sessionsApi";
+import { useBoardAgent } from "@/shell/agentTasks/useBoardAgent";
 
 const SPEND_DAYS = 7;
 const REFRESH_MS = 60_000;
 
-/** Mounted only after the project's Factory and beta gates have passed. */
+/** Days from the first of the current UTC month through today, the window an agent's budget counts. */
+export function utcMonthToDateDays(now: Date = new Date()): number {
+  return now.getUTCDate();
+}
+
+/**
+ * Mounted only after the project's Factory and beta gates have passed. An agent's board counts
+ * this month, as its budget does, so both show the same figure; a project's board counts a week.
+ */
 export function FactoryProjectSpend({ projectId }: { projectId: string }) {
+  const agent = useBoardAgent(projectId);
+  const monthly = Boolean(agent);
+  const days = monthly ? utcMonthToDateDays() : SPEND_DAYS;
   const spend = useQuery({
-    queryKey: factoryKeys.spend(projectId, SPEND_DAYS),
-    queryFn: () => getFactorySpend(projectId, SPEND_DAYS),
+    queryKey: factoryKeys.spend(projectId, days),
+    queryFn: () => getFactorySpend(projectId, days),
+    // Wait for the agents list so an agent's board never shows the week first.
+    enabled: agent !== undefined,
     retry: false,
     staleTime: REFRESH_MS,
     refetchInterval: (query) => (query.state.error ? false : REFRESH_MS),
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
   });
-  if (spend.isPending)
+  if (spend.isPending || agent === undefined)
     return (
       <span className="min-w-0 truncate text-xs text-muted-foreground @max-sm/project-header:hidden">
         Loading spend…
@@ -41,7 +56,8 @@ export function FactoryProjectSpend({ projectId }: { projectId: string }) {
   }
   const data = spend.data;
   const unreadable = data.approximation_reasons.includes("unreadable_totals");
-  const label = `Total spend: ${formatMicroUsd(data.total_micros)} · ${SPEND_DAYS} days`;
+  const total = monthly ? formatUsd(data.total_micros) : formatMicroUsd(data.total_micros);
+  const label = `Total spend: ${total} · ${monthly ? "this month" : `${SPEND_DAYS} days`}`;
   return (
     <Popover>
       <PopoverTrigger asChild>
@@ -50,17 +66,19 @@ export function FactoryProjectSpend({ projectId }: { projectId: string }) {
           size="xs"
           aria-label={label}
           title={label}
-          className="min-w-0 shrink tabular-nums text-muted-foreground @max-sm/project-header:hidden"
+          className="min-w-0 shrink tabular-nums text-muted-foreground max-md:h-11 @max-sm/project-header:hidden"
         >
           <span className="min-w-0 truncate @max-3xl/project-header:hidden">{label}</span>
           <span className="hidden min-w-0 truncate @max-3xl/project-header:inline">
             {data.approximate && "≈"}
-            {formatMicroUsd(data.total_micros)}
+            {total}
           </span>
         </Button>
       </PopoverTrigger>
       <PopoverContent align="end" aria-label="Project spend">
-        <h2 className="font-medium">Project spend · last {SPEND_DAYS} days</h2>
+        <h2 className="font-medium">
+          Project spend · {monthly ? "this month" : `last ${SPEND_DAYS} days`}
+        </h2>
         <table className="w-full text-xs tabular-nums">
           <thead>
             <tr>

@@ -2,7 +2,7 @@
 // and CI once the server reads them.
 
 import { useCallback, useId, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { GitPullRequestIcon } from "lucide-react";
+import { ChevronDownIcon, ChevronRightIcon, GitPullRequestIcon } from "lucide-react";
 import {
   type InfiniteData,
   keepPreviousData,
@@ -23,8 +23,9 @@ import {
 import { parseHttpUrl } from "@/lib/openLinkInApp";
 import { isRetryableRequestError } from "@/lib/queryRetry";
 import { ApiError } from "@/lib/sessionsApi";
-import { TicketPullRequestLink } from "./TicketPullRequestLink";
+import { TicketPullRequestLink, ticketPullRequestParts } from "./TicketPullRequestLink";
 import { FactoryTicketPullRequestInput } from "./FactoryTicketPullRequestInput";
+import { FactoryTicketPullRequestFiles, listsChangedFiles } from "./FactoryTicketPullRequestFiles";
 import { useFactoryDraft } from "./factoryTicketDrafts";
 import { cn } from "@/lib/utils";
 import { TICKET_SECTION_HEADING_CLASS } from "./factoryBoardStyles";
@@ -284,6 +285,13 @@ export function FactoryTicketPullRequests({
   );
 }
 
+function changedFilesLabel(parsed: URL): string {
+  const parts = ticketPullRequestParts(parsed);
+  return parts?.repository
+    ? `Changed files in ${parts.repository} #${parts.number}`
+    : "Changed files";
+}
+
 /** One listing page's rows, with the statuses the server read for that page. */
 function PullRequestRows({
   projectId,
@@ -309,21 +317,64 @@ function PullRequestRows({
     retry: false,
   });
   const byUrl = new Map((statuses.data?.data ?? []).map((status) => [status.url, status]));
-  return links.map(({ url, parsed }) => {
+  const [opened, setOpened] = useState<ReadonlySet<string>>(() => new Set());
+  const filesId = useId();
+  return links.map(({ url, parsed }, index) => {
     const status = byUrl.get(url);
     const retryable =
       status?.availability === "unavailable" &&
       ["rate_limited", "timeout", "provider_error"].includes(status.reason);
+    const open = opened.has(url);
+    const listId = `${filesId}-${index}`;
     return (
       <li key={url}>
-        <TicketPullRequestLink
-          url={url}
-          parsed={parsed}
-          status={status}
-          statusReadComplete={
-            statuses.isSuccess && !statuses.isFetching && !statuses.isPlaceholderData
-          }
-        />
+        <div className="flex min-w-0 items-center">
+          <div className="min-w-0 flex-1">
+            <TicketPullRequestLink
+              url={url}
+              parsed={parsed}
+              status={status}
+              statusReadComplete={
+                statuses.isSuccess && !statuses.isFetching && !statuses.isPlaceholderData
+              }
+            />
+          </div>
+          {listsChangedFiles(parsed) && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="xs"
+              className="mobile-touch-target mr-1.5 shrink-0 text-muted-foreground"
+              aria-expanded={open}
+              aria-controls={open ? listId : undefined}
+              aria-label={changedFilesLabel(parsed)}
+              onClick={() =>
+                setOpened((current) => {
+                  const next = new Set(current);
+                  if (open) next.delete(url);
+                  else next.add(url);
+                  return next;
+                })
+              }
+            >
+              {open ? (
+                <ChevronDownIcon aria-hidden className="size-3.5" />
+              ) : (
+                <ChevronRightIcon aria-hidden className="size-3.5" />
+              )}
+              Files
+            </Button>
+          )}
+        </div>
+        {open && (
+          <FactoryTicketPullRequestFiles
+            id={listId}
+            projectId={projectId}
+            ticketId={ticketId}
+            url={url}
+            after={after}
+          />
+        )}
         {retryable && (
           <Button
             variant="ghost"

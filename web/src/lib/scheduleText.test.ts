@@ -10,6 +10,7 @@ import {
   describeRunFailure,
   describeSchedule,
   formatClockTime,
+  isHostDropRunFailure,
   formatNextRunAt,
   formatRunDuration,
   formatRunTimestamp,
@@ -600,6 +601,26 @@ describe("describeRunFailure", () => {
     expect(describeRunFailure("incomplete", "failed").stage).toBe("Running");
     expect(describeRunFailure("agent_reported_blocked", "failed").stage).toBe("Blocked");
     expect(describeRunFailure("agent_reported_failed", "failed").stage).toBe("Agent");
+  });
+
+  it("says a run stopped partway when its host dropped mid-run", () => {
+    expect(describeRunFailure("runner_disconnected", "failed")).toEqual({
+      stage: "Host",
+      reason:
+        "The connection to the host dropped before the run finished, so the agent stopped partway.",
+    });
+    expect(describeRunFailure("runner_interrupted", "failed")).toEqual({
+      stage: "Host",
+      reason: "The host restarted during the run, so the agent stopped partway.",
+    });
+  });
+
+  it("marks only the host-drop codes as retryable", () => {
+    expect(isHostDropRunFailure("runner_disconnected")).toBe(true);
+    expect(isHostDropRunFailure("runner_interrupted")).toBe(true);
+    expect(isHostDropRunFailure("runner_start_failed")).toBe(false);
+    expect(isHostDropRunFailure("incomplete")).toBe(false);
+    expect(isHostDropRunFailure(null)).toBe(false);
   });
 
   it("says why a retry never started", () => {

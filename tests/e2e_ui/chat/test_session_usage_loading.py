@@ -11,6 +11,7 @@ import httpx
 import pytest
 from playwright.sync_api import Locator, Page, Request, Response, Route, expect
 
+from tests.e2e_ui._agent_info import open_debug_details
 from tests.e2e_ui.chat.test_working_indicator_snapshot_reconcile import (
     _install_heartbeat_only_stream,
 )
@@ -155,6 +156,7 @@ def test_session_opens_before_subtree_usage(
 
     if usage_status == 200:
         expect(panel.get_by_test_id("agent-info-session-cost")).to_have_text("$3.50")
+        open_debug_details(panel)
         breakdown = panel.get_by_test_id("agent-info-usage-by-model")
         breakdown.locator("summary").press("Enter")
         expect(breakdown.get_by_test_id("agent-info-model-parent-model")).to_contain_text("$1.00")
@@ -184,6 +186,7 @@ def test_deferred_usage_keeps_unpriced_tokens_distinct_from_zero_cost(
     assert usage.value.ok
     assert usage.value.json()["total_cost_usd"] == cost
     panel = _usage_panel(page)
+    open_debug_details(panel)
     breakdown = panel.get_by_test_id("agent-info-usage-by-model")
     breakdown.locator("summary").press("Enter")
     model = breakdown.get_by_test_id("agent-info-model-unpriced-model")
@@ -218,6 +221,7 @@ def test_late_usage_response_cannot_replace_live_cost_or_model_breakdown(
     _publish_usage(base_url, session_id, 4.0, "live-model")
     cost = panel.get_by_test_id("agent-info-session-cost")
     expect(cost).to_have_text("$4.00")
+    open_debug_details(panel)
     panel.get_by_test_id("agent-info-usage-by-model").locator("summary").press("Enter")
     expect(panel.get_by_test_id("agent-info-model-live-model")).to_contain_text("$3.00")
 
@@ -266,6 +270,7 @@ def test_late_usage_response_stays_with_its_background_conversation(
     expect(page.get_by_placeholder("Send a message…")).to_be_focused()
     panel = _usage_panel(page)
     expect(panel.get_by_test_id("agent-info-session-cost")).to_have_text("$1.00")
+    open_debug_details(panel)
     breakdown = panel.get_by_test_id("agent-info-usage-by-model")
     if breakdown.get_attribute("open") is None:
         breakdown.locator("summary").press("Enter")
@@ -386,6 +391,7 @@ def test_periodic_refresh_recovers_missed_usage_on_a_healthy_stream(
     pending_usage[0].fulfill(response=upstream)
     panel = _usage_panel(page)
     expect(panel.get_by_test_id("agent-info-session-cost")).to_have_text("$4.00")
+    open_debug_details(panel)
     breakdown = panel.get_by_test_id("agent-info-usage-by-model")
     breakdown.locator("summary").press("Enter")
     expect(breakdown.get_by_test_id("agent-info-model-session-model")).to_contain_text("$4.00")
@@ -430,6 +436,7 @@ def test_legacy_snapshot_usage_needs_no_separate_fetch(
         page.goto(f"{base_url}/c/{session_id}")
         panel = _usage_panel(page)
         expect(panel.get_by_test_id("agent-info-session-cost")).to_have_text("$2.75")
+        open_debug_details(panel)
         breakdown = panel.get_by_test_id("agent-info-usage-by-model")
         breakdown.locator("summary").press("Enter")
         expect(breakdown.get_by_test_id("agent-info-model-legacy-model")).to_contain_text("$2.75")

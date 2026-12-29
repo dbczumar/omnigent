@@ -13,7 +13,7 @@ import json as _json
 import logging as _logging
 import re as _re
 from collections.abc import Callable
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 from omnigent.entities.scheduled_task import (
     DEFAULT_AUTOMATION_PROJECT_NAME,
@@ -696,6 +696,9 @@ _SCHEDULED_TASK_SETTINGS = (
 _PREVIEW_VALUE_CHARS = 60
 _PREVIEW_EXTRA_CHARS = 200
 
+# Event context the server adds for the card: the Omni Agent a create from its chat
+# runs as ("runs_as") and the title of the automation an update changes ("title").
+SCHEDULED_TASK_CARD_CONTEXT_KEY = "scheduled_task_card"
 _SCHEDULED_TASK_REVIEW_FIELDS = frozenset({"prompt", "permission_mode"})
 # Free text the review renders in full rather than among the bounded settings.
 _SCHEDULED_TASK_FULL_TEXT_FIELDS = frozenset({"prompt", "workflow_details"})
@@ -736,19 +739,82 @@ def _scheduled_task_settings(args: dict[str, object], *, skip: frozenset[str]) -
     return ", ".join([*known, *extra])
 
 
-def _scheduled_task_target_line(args: dict[str, object], *, action: str) -> str:
-    """Name the agent each run starts, so an approver can't miss a different target."""
+def _scheduled_task_target_line(
+    args: dict[str, object], *, action: str, runs_as: str | None = None
+) -> str:
+    """Name the agent each run starts, so an approver can't miss a different target.
+
+    *runs_as* names the Omni Agent whose chat asks, which a create naming no agent
+    runs as.
+    """
     if args.get("agent_id") is None:
-        if action != "create":
+        if action != "create" or args.get("session_id") is not None:
             return ""
-        return (
-            "Runs as: this session's agent. From a chat with an Omni Agent, it runs as "
-            "that Omni Agent, on the agent's board in place of any default project.\n"
-        )
+        return f"Runs as: {_clip(runs_as) if runs_as else 'the agent in this chat'}\n"
     target = f"Runs as: agent {_clip(str(args['agent_id']))}"
     if args.get("omni_agent_id") is not None:
         target += f" on Omni Agent {_clip(str(args['omni_agent_id']))}"
     return f"{target}\n"
+
+
+def _scheduled_task_when_line(
+    args: dict[str, object], *, action: str, current_zone: str | None = None
+) -> str:
+    """When the automation runs, in words where the rule can be said exactly.
+
+    A create that names no time zone runs in the owner's own; an update that names
+    none keeps the task's, *current_zone* when it was read.
+    """
+    from omnigent.server.scheduled.schedule_words import describe_schedule
+
+    trigger = args.get("trigger_config")
+    if isinstance(trigger, dict):
+        events = trigger.get("events")
+        named = (
+            ", ".join(str(event) for event in events)
+            if isinstance(events, list) and events
+            else "any event"
+        )
+        filters = ", ".join(
+            f"{key}={_clip(str(value))}"
+            for key, value in sorted(trigger.items())
+            if key not in ("provider", "events")
+        )
+        return f"When: on {_clip(named)}{f' ({filters})' if filters else ''}\n"
+    # An update's null zone keeps the task's, as an absent one does.
+    zone_given = args.get("timezone") is not None
+    if zone_given:
+        zone = _clip(str(args["timezone"]))
+    elif action == "create":
+        zone = "your time zone, or UTC if none is set"
+    elif current_zone:
+        zone = _clip(current_zone)
+    else:
+        zone = "its current time zone"
+    rrule = args.get("rrule")
+    if not isinstance(rrule, str):
+        return f"When: same schedule, now in {zone}\n" if zone_given else ""
+    words = describe_schedule(rrule)
+    return f"When: {words or _clip(rrule)} ({zone})\n"
+
+
+# Settings the card states in its own lines, so they aren't repeated among the others.
+_SCHEDULED_TASK_CARD_FIELDS = frozenset(
+    {
+        "name",
+        "scheduled_task_id",
+        "agent_id",
+        "omni_agent_id",
+        "rrule",
+        "trigger_config",
+        "timezone",
+        "permission_mode",
+        "session_mode",
+        "session_id",
+        "project_id",
+        "project_name",
+    }
+)
 
 
 def scheduled_task_review_error(
@@ -825,8 +891,20 @@ def _trigger_provider_error(trigger_config: object, *, action: str) -> str | Non
     )
 
 
-def _scheduled_task_review(args: dict[str, object], *, action: str, subject: str) -> str:
-    """Render supplied instructions in full and identify legacy omissions."""
+def _scheduled_task_review(
+    args: dict[str, object],
+    *,
+    action: str,
+    subject: str,
+    runs_as: str | None = None,
+    current_zone: str | None = None,
+    current_session_mode: str | None = None,
+) -> str:
+    """The approval card for a change: what runs, when, as whom, and its full instructions.
+
+    Each setting is stated once, in words where it can be. *runs_as* names the Omni
+    Agent whose chat asks, when it's known.
+    """
     workflow_id = args.get("workflow_id")
     supplied = args.get("prompt", "(unchanged; not supplied by legacy caller)")
     if action == "create" and "prompt" not in args and workflow_id is not None:
@@ -874,15 +952,16 @@ def _scheduled_task_review(args: dict[str, object], *, action: str, subject: str
         details = args["workflow_details"] or "(none)"
         prompt = f"{prompt}\nSpecifics for each run of its saved workflow:\n{details}"
     raw_permission_mode = args.get("permission_mode")
-    permission_mode = (
-        "agent default (no task override)"
-        if raw_permission_mode is None
-        else str(raw_permission_mode)
-    )
+    permission_mode = None if raw_permission_mode is None else str(raw_permission_mode)
+    if action == "update" and "permission_mode" in args and raw_permission_mode is None:
+        permission_mode = "the agent's own, with no override"
     if isinstance(raw_permission_mode, str) and raw_permission_mode in (
         APPROVAL_SKIPPING_PERMISSION_MODES
     ):
-        permission_mode += " (skips approval prompts, so unattended runs act without asking)"
+        permission_mode = (
+            f"{permission_mode}, which skips approval prompts, so unattended runs act "
+            "without asking"
+        )
     legacy_notice = ""
     if action == "update" and _SCHEDULED_TASK_REVIEW_FIELDS.difference(args):
         legacy_notice = (
@@ -891,31 +970,49 @@ def _scheduled_task_review(args: dict[str, object], *, action: str, subject: str
         )
         if "permission_mode" not in args:
             permission_mode = (
-                "existing override retained if agent_id is unchanged; "
-                "cleared to agent default (no task override) if agent_id changes "
+                "the current one if the agent stays the same, otherwise the agent's own "
                 "(not supplied by legacy caller)"
                 if "agent_id" in args
                 else "unchanged (not supplied by legacy caller)"
             )
-    if args.get("session_mode") == "continue":
-        permission_mode += "; a continued session keeps its own permission mode"
-    settings = _scheduled_task_settings(args, skip=_SCHEDULED_TASK_FULL_TEXT_FIELDS)
-    project_notice = ""
-    if action == "create" and create_uses_default_automation_project(args):
-        project_notice = (
-            f"Project: {DEFAULT_AUTOMATION_PROJECT_NAME} (default if the server supports "
-            "automation projects; ask the agent for another project or none)\n"
-        )
+    session_line = ""
+    # An update that names no mode keeps the task's, when it was read.
+    mode = args.get("session_mode") or (current_session_mode if action == "update" else None)
+    target = args.get("session_id")
+    if mode == "new":
+        if action == "update":
+            session_line = "Each run starts a new session\n"
+    elif mode == "continue" or (action == "update" and "session_id" in args):
+        if target is not None:
+            session_line = f"Each run continues session {_clip(str(target))}"
+        elif action == "update" and "session_id" not in args:
+            session_line = "Each run continues the session it already continues"
+        else:
+            session_line = "Each run continues one session, started by the first run"
+        session_line += "; that session keeps its own permission mode\n"
+    project_line = ""
+    if args.get("project_name") is not None:
+        project_line = f"Project: {_clip(str(args['project_name']))}\n"
+    elif args.get("project_id") is not None:
+        project_line = f"Project: {_clip(str(args['project_id']))}\n"
+    elif "project_id" in args:
+        project_line = "Project: none\n"
+    elif action == "create" and runs_as is None and create_uses_default_automation_project(args):
+        project_line = f"Project: {DEFAULT_AUTOMATION_PROJECT_NAME}, unless you ask for another\n"
+    settings = _scheduled_task_settings(
+        args, skip=_SCHEDULED_TASK_FULL_TEXT_FIELDS | _SCHEDULED_TASK_CARD_FIELDS
+    )
     return (
-        f"Agent wants to {action} {subject}.\n"
+        f"{'Create' if action == 'create' else 'Change'} automation {subject}\n"
         f"{legacy_notice}"
-        f"{_scheduled_task_target_line(args, action=action)}"
-        f"Task permission setting: {permission_mode}\n"
-        f"{project_notice}"
-        f"Settings: {settings or '(none)'}\n"
-        "Full automation instructions:\n"
-        f"{prompt}\n"
-        "Approve?"
+        f"{_scheduled_task_when_line(args, action=action, current_zone=current_zone)}"
+        f"{_scheduled_task_target_line(args, action=action, runs_as=runs_as)}"
+        f"{session_line}"
+        f"{project_line}"
+        f"{f'Permissions: {permission_mode}' + chr(10) if permission_mode else ''}"
+        f"{f'Other settings: {settings}' + chr(10) if settings else ''}"
+        "Instructions:\n"
+        f"{prompt}"
     )
 
 
@@ -1189,20 +1286,29 @@ def _scheduled_task_change_verdict(
         and args.keys() <= _ROUTINE_TASK_UPDATE_FIELDS | _TASK_AUTHORITY_FIELDS
     ):
         return _ALLOW
+    stored_card = (event.get("context") or {}).get(SCHEDULED_TASK_CARD_CONTEXT_KEY)
+    card: dict[str, Any] = stored_card if isinstance(stored_card, dict) else {}
+    runs_as = card.get("runs_as") if isinstance(card.get("runs_as"), str) else None
     if action == "create":
-        name = _clip(str(args.get("name") or "(unnamed)"))
-        review = _scheduled_task_review(
-            args,
-            action="create",
-            subject=f"scheduled task {name!r}",
-        )
+        subject = f'"{_clip(str(args.get("name") or "(unnamed)"))}"'
     else:
+        title = card.get("title") if isinstance(card.get("title"), str) else None
+        name = args.get("name")
         task_id = _clip(str(args.get("scheduled_task_id") or "(no id)"))
-        review = _scheduled_task_review(
-            args,
-            action="update",
-            subject=f"scheduled task {task_id}",
-        )
+        # Without the stored title the id names it; the new name alone could pass for
+        # another automation.
+        renaming = f', renaming it "{_clip(str(name))}"' if name and name != title else ""
+        subject = f'"{_clip(title)}"{renaming}' if title else f"{task_id}{renaming}"
+    zone = card.get("timezone") if isinstance(card.get("timezone"), str) else None
+    stored_mode = card.get("session_mode") if isinstance(card.get("session_mode"), str) else None
+    review = _scheduled_task_review(
+        args,
+        action=action,
+        subject=subject,
+        runs_as=runs_as,
+        current_zone=zone,
+        current_session_mode=stored_mode,
+    )
     return {
         "result": "ASK",
         "reason": review,
@@ -1272,6 +1378,61 @@ def role_automation_review(
         "reason": "Approve deleting this scheduled task?",
     }
 
+    def with_card_names(event: PolicyEvent) -> PolicyEvent:
+        """Add the names the card shows: the Omni Agent a create runs as, the task's title.
+
+        The server aims a create that names no agent from a session on an Omni Agent's
+        project at that Omni Agent, so the card can name it. A failed read leaves the
+        card's generic wording.
+        """
+        tool = event.get("target")
+        data = event.get("data")
+        args = data.get("arguments") if isinstance(data, dict) else None
+        if (
+            event.get("type") != "tool_call"
+            or tool not in ("sys_scheduled_task_create", "sys_scheduled_task_update")
+            or not isinstance(args, dict)
+            or factory is None
+        ):
+            return event
+        from omnigent.omni_agents.automations import read_agent_project
+
+        card: dict[str, str] = {}
+        try:
+            # Only where the server aims a create at the chat's Omni Agent: no agent,
+            # session or project named.
+            if (
+                tool == "sys_scheduled_task_create"
+                and args.get("agent_id") is None
+                and args.get("omni_agent_id") is None
+                and create_uses_default_automation_project(args)
+            ):
+                agent_project = read_agent_project(factory, source.project_id, owner=owner)
+                if agent_project is not None and agent_project.name:
+                    card["runs_as"] = agent_project.name
+            task_id = canonical_scheduled_task_id(args.get("scheduled_task_id"))
+            tasks = factory.scheduled_task_store
+            if tool == "sys_scheduled_task_update" and task_id and tasks is not None:
+                task = (
+                    stored_task
+                    if stored_task is not None and stored_task.id == task_id
+                    else tasks.get(task_id)
+                )
+                if task is not None and owns_scheduled_task(task, scheduled_task_owner_id(owner)):
+                    card["title"] = task.name
+                    if task.timezone:
+                        card["timezone"] = task.timezone
+                    if task.session_mode:
+                        card["session_mode"] = task.session_mode
+        except Exception:
+            _logging.getLogger(__name__).warning(
+                "Couldn't name the automation card's agent or task", exc_info=True
+            )
+        if not card:
+            return event
+        context = {**(event.get("context") or {}), SCHEDULED_TASK_CARD_CONTEXT_KEY: card}
+        return cast(PolicyEvent, {**event, "context": context})
+
     def fallback_review(event: PolicyEvent) -> PolicyResponse:
         if (
             automation_delete_review
@@ -1279,7 +1440,7 @@ def role_automation_review(
             and event.get("target") == "sys_scheduled_task_delete"
         ):
             return delete_review
-        return fallback(event)
+        return fallback(with_card_names(event))
 
     def load_spec(agent_id: str) -> Any:
         agent = factory.agent_store.get(agent_id) if factory.agent_store is not None else None

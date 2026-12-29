@@ -1763,16 +1763,19 @@ html[data-electron-mac] .breadcrumb-folder {
 }
 
 /* On a phone a routed page's text would scroll into view around the floating menu button, so
- * its header is a solid 56px bar that also keeps taps off the content beneath, and the page
+ * its header is a solid 48px bar that also keeps taps off the content beneath, and the page
  * clears that instead of the taller session header. The new-chat landing has no PageScroll and
  * keeps its see-through header. */
 [data-page-chrome]:has([data-page-scroll]) {
   @variant max-md {
-    --omnigent-header-height: 56px;
+    --omnigent-header-height: 48px;
+    --omnigent-page-extra-top: 0px; /* The bar's own padding already spaces the title. */
 
     & .chat-header[data-page-header] {
-      height: 56px;
-      padding-block: 6px;
+      /* A solid bar must sit below the native status bar, not tuck into it. */
+      --omnigent-header-top-overlap: 0px;
+      height: 48px;
+      padding-block: 2px;
       pointer-events: auto;
       background: var(--app-shell-bg, var(--background));
     }
@@ -2295,7 +2298,21 @@ body {
   white-space: nowrap;
 }
 
-/* Keep Streamdown's diagram actions aligned with the fullscreen control. */
+/* On the phone layout a table drops its outer card, so its own border is the
+ * only frame. Set here rather than on ChatTable, since Streamdown draws the
+ * tables in reasoning itself. */
+[data-streamdown="table-wrapper"] {
+  @variant max-md {
+    padding: 0;
+    border-width: 0;
+    background-color: transparent;
+  }
+}
+
+/* Keep Streamdown's actions aligned with our header overlays; sticky controls
+ * otherwise drift into the block body when the transcript scrolls. */
+.chat-code-block > [data-streamdown="code-block"] > .sticky,
+.chat-mermaid > [data-streamdown="mermaid-block"] > .sticky {
 .chat-mermaid > [data-streamdown="mermaid-block"] > .sticky {
   position: static;
 }
@@ -2311,6 +2328,30 @@ body {
 .chat-code-wrap > [data-streamdown="code-block"] > [data-streamdown="code-block-body"] code {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+
+/* On the phone layout a short block keeps only its outer card: no inner frame
+ * and no line numbers, so its text gets the full width. With the number gutter
+ * gone, wrapped lines need no hang-indent past it. */
+.chat-code-short > [data-streamdown="code-block"] > [data-streamdown="code-block-body"] {
+  @variant max-md {
+    padding: 0 0.25rem 0.25rem;
+    border-width: 0;
+    background-color: transparent;
+  }
+}
+.chat-code-short
+  > [data-streamdown="code-block"]
+  > [data-streamdown="code-block-body"]
+  code
+  > span {
+  @variant max-md {
+    padding-left: 0;
+    text-indent: 0;
+    &::before {
+      display: none;
+    }
+  }
 }
 
 /* Reserve the 1.5rem fullscreen button plus Streamdown's 0.5rem action gap.

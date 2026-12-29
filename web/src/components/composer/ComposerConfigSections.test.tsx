@@ -162,6 +162,31 @@ describe("ComposerConfigSections", () => {
     expect(screen.queryByRole("separator")).toBeNull();
   });
 
+  it("keeps a row with a flyout to one line, even when its caller lets rows wrap", () => {
+    renderSections({
+      models: {
+        testId: "models",
+        header: "Model",
+        choices: [
+          {
+            key: "opus",
+            label: "Opus 4.8 (1M context)",
+            checked: true,
+            hint: "High",
+            onSelect: vi.fn(),
+            testId: "models-opus",
+            className: "whitespace-normal break-words",
+            submenu: <div />,
+          },
+        ],
+      },
+    });
+    const row = screen.getByTestId("models-opus");
+    expect(row).toHaveClass("whitespace-nowrap");
+    expect(row).not.toHaveClass("whitespace-normal");
+    expect(within(row).getByText("Opus 4.8 (1M context)")).toHaveClass("truncate");
+  });
+
   it("dispatches a choice's onSelect through the checkbox change handler", () => {
     const onSelect = vi.fn();
     renderSections({

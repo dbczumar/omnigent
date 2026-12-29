@@ -67,7 +67,11 @@ from omnigent.entities import (
     StoredFile,
     synthesize_conversation_title,
 )
-from omnigent.entities.conversation import RUNTIME_MESSAGE_ORIGIN, MessageData
+from omnigent.entities.conversation import (
+    FAILURE_WATCH_ORIGIN,
+    RUNTIME_MESSAGE_ORIGIN,
+    MessageData,
+)
 from omnigent.entities.pagination import PagedList
 from omnigent.entities.permission import SessionPermission
 from omnigent.errors import (
@@ -1435,6 +1439,11 @@ def register_core_routes(
         """Save a checked first input; a create runs this under its undo guard."""
         if event is None:
             return
+        if event.data.get("origin") == FAILURE_WATCH_ORIGIN:
+            raise OmnigentError(
+                f"origin {FAILURE_WATCH_ORIGIN!r} is reserved for the server's notes",
+                code=ErrorCode.FORBIDDEN,
+            )
         factory = getattr(request.app.state, "factory", None)
         if (
             event.data.get("origin") == RUNTIME_MESSAGE_ORIGIN
@@ -5120,6 +5129,43 @@ def register_core_routes(
         # preview flicker away on the next stream tick. Omitting the key leaves
         # the cached snippet untouched.
         return [item.model_dump(exclude={"search_snippet"}) for item in items]
+
+    @router.get("/projects/{project_id}/waiting-sessions")
+    async def list_project_waiting_sessions(request: Request, project_id: str) -> dict[str, Any]:
+        """
+        List a project's top-level sessions that are waiting on an approval.
+
+        A paged project list would miss a waiting session past its first page, and
+        its project-name filter only covers the caller's own sessions. This reads
+        the outstanding prompts directly, so every waiting session the caller can
+        read is returned, whoever owns it.
+
+        :param project_id: The project's id, e.g. ``"proj_abc123"``. An unknown id
+            or one with nothing waiting returns an empty list.
+        :returns: ``{"data": [...]}``, one session-list row per waiting session the
+            caller can read, with the same fields as the session-updates stream.
+        """
+        user_id = _require_user(request, auth_provider)
+        local_ids = pending_elicitations.pending_session_ids()
+
+        def _waiting_ids() -> list[str]:
+            # A prompt parked on another replica shows only in the stored count,
+            # which the row builder also reads for runner-bound sessions.
+            stored_ids = conversation_store.list_stored_waiting_session_ids(project_id)
+            pending_ids = list(dict.fromkeys([*local_ids, *stored_ids]))
+            if not pending_ids:
+                return []
+            by_id = conversation_store.get_conversations(pending_ids)
+            return [
+                conv.id
+                for conv in by_id.values()
+                if conv.project_id == project_id
+                and conv.parent_conversation_id is None
+                and not conv.archived
+            ]
+
+        waiting = await asyncio.to_thread(_waiting_ids)
+        return {"data": await _fetch_watched_items(waiting, user_id, request)}
 
     @router.websocket("/sessions/updates")
     async def session_updates(websocket: WebSocket) -> None:

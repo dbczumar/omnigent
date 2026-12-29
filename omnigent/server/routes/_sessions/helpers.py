@@ -124,6 +124,7 @@ from omnigent.runtime import (
     inflight_text,
     pending_elicitations,
     pending_inputs,
+    session_stream_tail,
 )
 from omnigent.runtime.agent_cache import AgentCache
 from omnigent.runtime.conversation_events import (
@@ -440,6 +441,7 @@ from omnigent.stores.conversation_store import (
 from omnigent.stores.file_store import FileStore
 from omnigent.stores.host_store import Host, HostStore
 from omnigent.stores.permission_store import PermissionStore
+from omnigent.terminals.program_status import plain_blocked_reason
 from omnigent.tools.builtins.session_message import LAUNCH_FAILED_MESSAGE_PREFIX
 from omnigent.util.cost_plan import (
     COST_CONTROL_LABEL_NAMESPACE,
@@ -1827,7 +1829,7 @@ def _set_blocked_on(session_id: str, blocked_on: str | None) -> None:
     :param session_id: Session/conversation identifier, e.g. ``"conv_abc123"``.
     :param blocked_on: The edge's reason, e.g. ``"permission prompt"``, or ``None``.
     """
-    reason = blocked_on[:_BLOCKED_ON_LIST_MAX_CHARS] if blocked_on else ""
+    reason = plain_blocked_reason(blocked_on)[:_BLOCKED_ON_LIST_MAX_CHARS] if blocked_on else ""
     _session_blocked_on_cache[session_id] = reason
     session_live_state.persist_blocked_on(session_id, reason or None)
 
@@ -1844,7 +1846,7 @@ def _blocked_on_for(conversation_id: str, db_value: str | None) -> str | None:
     cached = _session_blocked_on_cache.get(conversation_id)
     if cached is not None:
         return cached or None
-    return db_value or None
+    return plain_blocked_reason(db_value) if db_value else None
 
 
 async def _collect_descendant_conversation_ids(
@@ -3124,6 +3126,7 @@ async def _persist_external_model_change(
     return True
 
 
+# custom-lint: disable-next=workspace-scoped-cache -- holds task objects, not workspace data
 _detached_auto_restores: set[asyncio.Task[None]] = set()
 
 
@@ -3941,7 +3944,7 @@ async def _persist_approval_card_permission_mode(
             permission_store=permission_store,
             conversation_store=conversation_store,
         )
-    except Exception:
+    except Exception:  # noqa: BLE001
         # The live switch still applies; only its survival across a relaunch is lost.
         _logger.exception("Could not store the card's permission mode for %s", session_id)
 
@@ -4246,6 +4249,63 @@ def _publish_external_conversation_item(
         # settles: ``None`` when no client queued it (typed in the terminal).
         payload["cleared_pending_id"] = cleared_pending_id
     session_stream.publish(session_id, payload)
+
+
+def _settle_input_stored_elsewhere(session_id: str, item: ConversationItem) -> str | None:
+    """
+    Drop this instance's queued entry for an input another instance stored, if it has one.
+
+    A web send queues its pending entry on the instance that took it, while the transcript
+    mirror may be stored by another one, which finds nothing to drain. Only the mirror's
+    text can name the entry here: a positional guess could settle a message still in flight,
+    so a miss settles nothing and leaves the entry to a later mirror or the queue's TTL.
+
+    :param session_id: Session/conversation identifier.
+    :param item: The stored user message or slash command.
+    :returns: The settled entry's pending id, e.g. ``"pending_a1b2c3"``, or ``None``.
+    """
+    if isinstance(item.data, MessageData):
+        if item.data.is_meta or _is_native_interrupt_record(item.data):
+            return None
+        texts = [_message_text(item.data.content) or ""]
+    elif isinstance(item.data, SlashCommandData):
+        # A plugin skill typed as ``/simplify`` is recorded as ``/<plugin>:simplify``.
+        spellings = dict.fromkeys((item.data.name, item.data.name.rpartition(":")[2]))
+        texts = [f"/{spelling} {item.data.arguments}".strip() for spelling in spellings]
+    else:
+        return None
+    for text in texts:
+        matched = pending_inputs.resolve_matching_text(session_id, text, hold=True)
+        # Older entries the match jumped over may still be on their way.
+        for older in reversed([*matched.skipped, *matched.uncertain]):
+            pending_inputs.restore(session_id, older)
+        if matched.matched is not None:
+            pending_inputs.release(session_id, matched.matched)
+            return matched.matched.pending_id
+    return None
+
+
+def _publish_item_stored_elsewhere(session_id: str, item: ConversationItem) -> None:
+    """
+    Broadcast an item another server instance stored, as that instance broadcast it.
+
+    A user message or slash command also settles the queued send it mirrors when this
+    instance took that send, so the sender's bubble is replaced rather than repeated.
+
+    :param session_id: Session/conversation identifier.
+    :param item: The stored conversation item.
+    """
+    cleared_pending_id = (
+        _settle_input_stored_elsewhere(session_id, item)
+        if (
+            item.type == "message"
+            and isinstance(item.data, MessageData)
+            and item.data.role == "user"
+        )
+        or item.type == _SLASH_COMMAND_TYPE
+        else None
+    )
+    _publish_external_conversation_item(session_id, item, cleared_pending_id=cleared_pending_id)
 
 
 def _publish_external_output_text_delta(session_id: str, body: SessionEventInput) -> None:
@@ -6417,6 +6477,8 @@ def _publish_status(
         _session_response_opener_cache.pop(session_id, None)
         _session_forwarded_input_ids.pop(session_id, None)
         return
+    if blocked_on:
+        blocked_on = plain_blocked_reason(blocked_on)
     previous_status = _session_status_cache.get(session_id)
     _session_status_cache[session_id] = status
     if status in ("running", "waiting"):
@@ -8152,7 +8214,7 @@ async def apply_agent_defaults_after_harness_switch(
             if conv is not None and conv.host_id is not None and host_registry is not None
             else None
         )
-        if conv is None or host_conn is None:
+        if conv is None or host_conn is None or host_registry is None:
             return
         harness = await asyncio.to_thread(_resolve_harness, conv)
     except Exception:  # noqa: BLE001
@@ -12184,6 +12246,7 @@ async def _stream_live_events(
     presence_root_id: str | None = None,
     viewer_owns_session: Callable[[], Awaitable[bool]] | None = None,
     still_readable: Callable[[], Awaitable[bool]] | None = None,
+    item_store: ConversationStore | None = None,
 ) -> AsyncIterator[str]:
     """
     Yield SSE-formatted events from the conversation's live stream.
@@ -12259,6 +12322,9 @@ async def _stream_live_events(
         event other than a heartbeat at most once per session-updates rescan interval.
         ``False`` ends the stream without ``[DONE]``, so the reconnect gets the open
         check's 404.
+    :param item_store: The shared conversation store. When set, items another server
+        instance stores reach this stream too (see
+        :mod:`omnigent.runtime.session_stream_tail`).
     :returns: An async iterator of SSE message strings.
     :raises ValueError: If *viewer_user_id* is set without
         *presence_root_id* — a per-conversation presence scope would
@@ -12284,7 +12350,12 @@ async def _stream_live_events(
 
         # The session-updates stream's cadence, so both drop a lost viewer together.
         recheck_interval_s = _facade._SESSION_UPDATES_RESCAN_INTERVAL_S
+    store_tail = contextlib.AsyncExitStack()
     try:
+        if item_store is not None:
+            await store_tail.enter_async_context(
+                session_stream_tail.tailing(session_id, item_store, _publish_item_stored_elsewhere)
+            )
         # ``aclosing`` propagates outer ``aclose`` into ``subscribe``;
         # a bare ``async for`` would leave the subscriber slot until GC.
         async with contextlib.aclosing(
@@ -12349,6 +12420,7 @@ async def _stream_live_events(
         if not shutdown_state.server_shutting_down():
             yield "data: [DONE]\n\n"
     finally:
+        await store_tail.aclose()
         # The non-None checks besides presence_token's are type
         # narrowing only: a minted token implies both were set above.
         if (
@@ -13054,13 +13126,21 @@ def _reject_server_reserved_label_seed(
     from omnigent.chrome_browser_desktop_binding import SERVER_OWNED_LABEL_PREFIX
     from omnigent.stores.conversation_store import (
         CHROME_BROWSER_DESKTOP_DEVICE_LABEL_KEY,
+        HARNESS_SETTINGS_LABEL_PREFIX,
         STUCK_LABEL_KEY,
         STUCK_NOTIFIED_LABEL_KEY,
     )
 
     for key in list(labels):
         normalized_key = key.casefold()
-        if normalized_key == STARTUP_LABEL or normalized_key.startswith(f"{STARTUP_LABEL}."):
+        if normalized_key.startswith(HARNESS_SETTINGS_LABEL_PREFIX):
+            # A switch back relaunches with these, and only the owner picks a launch mode.
+            if not at_creation:
+                raise OmnigentError(
+                    "Harness settings memory is server-owned", code=ErrorCode.INVALID_INPUT
+                )
+            del labels[key]
+        elif normalized_key == STARTUP_LABEL or normalized_key.startswith(f"{STARTUP_LABEL}."):
             if not at_creation:
                 raise OmnigentError("Startup state is server-owned", code=ErrorCode.INVALID_INPUT)
             # Native /clear copies its predecessor's snapshot labels.
@@ -14227,6 +14307,15 @@ def _mcp_ok_response(rpc_id: int | str | None, result: dict[str, Any]) -> Respon
     return Response(content=body, media_type="application/json")
 
 
+#: What the harness reads after the person rejects a tool call's approval card. It names
+#: the person's decision, so the agent doesn't take it for a settings or hook block and
+#: ask for the same call again.
+USER_DECLINED_TOOL_CALL_MESSAGE = (
+    "The user declined this tool call. It's their decision, not a setting or a hook: "
+    "say you won't do it and move on, without retrying it or offering it again."
+)
+
+
 def _mcp_error_response(
     rpc_id: int | str | None,
     code: int,
@@ -14321,10 +14410,81 @@ def _mcp_input_required_response(
     return Response(content=body, media_type="application/json")
 
 
+# Covers the runner tunnel's longest reconnect backoff after a server restart.
+_MCP_RUNNER_RECONNECT_GRACE_S = 30.0
+
+# Agents repeat tool errors in their replies, so this stays in plain words.
+MCP_RUNNER_UNREACHABLE_MESSAGE = (
+    "This session's computer isn't connected to the app right now, so the tool "
+    "didn't run. Try again in a moment."
+)
+
+
+async def _runner_client_for_mcp(
+    session_id: str,
+    runner_router: RunnerRouter | None,
+    *,
+    conversation_store: ConversationStore | None,
+    request: Request | None,
+) -> httpx.AsyncClient | None:
+    """
+    Resolve the runner for an MCP proxy call, waiting out a tunnel reconnect.
+
+    The runner itself sends these calls, so it is alive; a miss means its
+    tunnel hasn't re-registered yet, e.g. just after a server restart while
+    the harness keeps working. Failing then would drop the agent's progress
+    updates, so wait briefly for the bound runner, ending early if the host
+    reports it dead.
+
+    :param session_id: Session whose runner to resolve, e.g. ``"conv_abc123"``.
+    :param runner_router: Router for the session's bound runner, or ``None``.
+    :param conversation_store: Store to read the session's current runner binding.
+    :param request: The proxy request, for the app's tunnel registry.
+    :returns: A runner client, or ``None`` if none connected in time.
+    """
+    from omnigent.runner.routing import routing_host_id  # noqa: FlagLocalImports
+    from omnigent.runtime import get_runner_client
+
+    client = await _get_runner_client(session_id, runner_router)
+    if client is None:
+        # The in-process runner client (local single-user mode).
+        client = cast("httpx.AsyncClient | None", get_runner_client())
+    if client is not None or conversation_store is None or request is None:
+        return client
+    state = request.app.state
+    tunnel_registry = getattr(state, "tunnel_registry", None)
+    if tunnel_registry is None:
+        return None
+    # Read the row now: a runner that re-registered may have rebound it.
+    conversation = await asyncio.to_thread(conversation_store.get_conversation, session_id)
+    runner_id = conversation.runner_id if conversation is not None else None
+    if conversation is None or runner_id is None:
+        return None
+    host_id = await asyncio.to_thread(routing_host_id, conversation, conversation_store)
+    if (
+        host_id is not None
+        and runner_router is not None
+        and await asyncio.to_thread(runner_router.host_is_on_another_replica, host_id)
+    ):
+        # The tunnel is live on another replica, so waiting here can't find it.
+        return None
+    return await _wait_for_runner_client(
+        session_id,
+        runner_router,
+        tunnel_registry,
+        runner_id=runner_id,
+        timeout_s=_MCP_RUNNER_RECONNECT_GRACE_S,
+        runner_exit_reports=getattr(state, "runner_exit_reports", None),
+    )
+
+
 async def _handle_mcp_tools_list(
     rpc_id: int | str | None,
     session_id: str,
     runner_router: RunnerRouter | None,
+    *,
+    conversation_store: ConversationStore | None = None,
+    request: Request | None = None,
 ) -> Response:
     """
     Handle a ``tools/list`` JSON-RPC request for the MCP proxy endpoint.
@@ -14340,17 +14500,17 @@ async def _handle_mcp_tools_list(
         e.g. ``"conv_abc123"``.
     :param runner_router: Router used to get an httpx client pointed
         at the session's runner. ``None`` returns an error.
+    :param conversation_store: Store for the session's runner binding, so a
+        reconnecting runner is awaited.
+    :param request: The proxy request, for the app's tunnel registry.
     :returns: A JSON-RPC 2.0 ``tools/list`` result response, or an
         error response when the runner is unavailable.
     """
-    runner_client = await _get_runner_client(session_id, runner_router)
+    runner_client = await _runner_client_for_mcp(
+        session_id, runner_router, conversation_store=conversation_store, request=request
+    )
     if runner_client is None:
-        # Fall back to the in-process runner client (local single-user mode).
-        from omnigent.runtime import get_runner_client
-
-        runner_client = cast("httpx.AsyncClient | None", get_runner_client())
-    if runner_client is None:
-        return _mcp_error_response(rpc_id, -32000, f"No runner bound for session {session_id!r}")
+        return _mcp_error_response(rpc_id, -32000, MCP_RUNNER_UNREACHABLE_MESSAGE)
     _logger.debug(
         "MCP tools/list: delegating to runner execute for session=%r",
         session_id,

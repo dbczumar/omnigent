@@ -190,6 +190,10 @@ function waitText(
   return "Waiting";
 }
 
+function handOffWaitText(agent: string): string {
+  return `Waiting on ${agent}`;
+}
+
 function isStale(status: TicketCardStatus, now: number): boolean {
   return now - (status.receivedAt ?? status.observed_at * 1000) >= EXPIRE_MS;
 }
@@ -199,11 +203,14 @@ export function TicketCardStatusLine({
   status,
   ask,
   waitChip,
+  handedTo,
 }: {
   status: TicketCardStatus | null | undefined;
   ask?: TicketAsk | null;
   /** The card's needs-human chip already names who it waits on: always, or on coarse pointers. */
   waitChip?: "shown" | "coarse";
+  /** The agent a handed-off task still waits on, by name; the card decides when it does. */
+  handedTo?: string;
 }) {
   const { enabled, viewerId } = useCardStatus();
   const personWait = status?.wait?.kind === "person";
@@ -212,6 +219,7 @@ export function TicketCardStatusLine({
     // The card's hand mark already says the ticket waits on the viewer.
     if (personWait && (askNeedsViewer(ask, viewerId) || waitChip === "shown")) return null;
     const serverNow = status.observed_at * 1000 + elapsedSinceReceipt(status, now);
+    if (handedTo) return handOffWaitText(handedTo);
     return waitText(status.wait, serverNow, viewerId, ask);
   });
   if (text === null) return null;
@@ -223,7 +231,11 @@ export function TicketCardStatusLine({
         personWait && waitChip === "coarse" && "pointer-coarse:hidden",
       )}
     >
-      <span data-testid="factory-card-status-text" className="min-w-0 flex-1 truncate">
+      <span
+        data-testid="factory-card-status-text"
+        // The agent's whole name, so the card says plainly who has the work.
+        className={cn("min-w-0 flex-1", handedTo ? "break-words" : "truncate")}
+      >
         {text}
       </span>
     </span>
@@ -548,6 +560,7 @@ export function useCardLinkMetadata(
   status: TicketCardStatus | null | undefined,
   activityMark: boolean,
   ask?: TicketAsk | null,
+  handOff?: string,
 ): { title: string | undefined; statusParts: string[] } {
   const { enabled, viewerId } = useCardStatus();
   const select = useMemo(() => {
@@ -557,12 +570,14 @@ export function useCardLinkMetadata(
       const agents = enabled ? cardAgentsText(status) : null;
       const wait =
         enabled && status?.wait
-          ? waitText(
-              status.wait,
-              status.observed_at * 1000 + elapsedSinceReceipt(status, now),
-              viewerId,
-              ask,
-            )
+          ? handOff
+            ? handOffWaitText(handOff)
+            : waitText(
+                status.wait,
+                status.observed_at * 1000 + elapsedSinceReceipt(status, now),
+                viewerId,
+                ask,
+              )
           : null;
       const lines = [
         ownerId ? `Owner: ${personName(ownerId)}` : null,
@@ -584,7 +599,7 @@ export function useCardLinkMetadata(
       return () => value;
     }
     return read;
-  }, [enabled, viewerId, ownerId, status, activityMark, ask]);
+  }, [enabled, viewerId, ownerId, status, activityMark, ask, handOff]);
   return useCardClock(
     select,
     (previous, next) =>

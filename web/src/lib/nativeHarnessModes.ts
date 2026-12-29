@@ -389,3 +389,20 @@ export function nativeDefaultPermissionMode(harness: string | null | undefined):
       return null;
   }
 }
+
+// Keep aligned with the server's AUTOMATIC_REVIEW_PERMISSION_MODES in permission_modes.py.
+const AUTOMATIC_REVIEW_PERMISSION_MODES: Readonly<Record<string, string>> = {
+  "claude-native": "auto",
+  "codex-native": "approve-for-me",
+  "cursor-native": "auto-review",
+  "devin-native": "smart",
+};
+
+/**
+ * The mode a chat with an Omni Agent starts in: the harness's automatic reviewer,
+ * which answers approval prompts and still refuses a risky action. `null` for a
+ * harness without one, which keeps its own default.
+ */
+export function automaticReviewPermissionMode(harness: string | null | undefined): string | null {
+  return AUTOMATIC_REVIEW_PERMISSION_MODES[harness ?? ""] ?? null;
+}

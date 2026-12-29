@@ -96,6 +96,8 @@ from omnigent.harness_plugins import (
 from omnigent.host.launch_audit import request_client_audit_attributes
 from omnigent.inner._subprocess_lifecycle import to_thread_joined
 from omnigent.omni_agents import automations as omni_agent_automations
+from omnigent.omni_agents import board_sources as omni_board_sources
+from omnigent.omni_agents.board_sources import BoardSourcesHook
 from omnigent.omni_agents.guidance import OmniGuidanceProvider
 from omnigent.omni_agents.preferences import OmniPreferencesInstructionsProvider
 from omnigent.omni_agents.project_leads import ProjectLeadTools
@@ -3473,6 +3475,14 @@ def create_app(
         start_child_question_registrations()
         _to_thread.current_default_thread_limiter().total_tokens = 200
 
+        # Read the running commit now: a dev clone's HEAD can move before the first
+        # /v1/hosts request, and the cached value must describe the code loaded here.
+        from omnigent.build_commit import running_build_commit
+
+        app_inst.state.build_commit_warmup = asyncio.create_task(
+            asyncio.to_thread(running_build_commit), name="build-commit-warmup"
+        )
+
         # Warn about dropped framing sources and log the effective policy once at startup.
         _web_ui_frame_ancestors_policy(os.environ.get(_WEB_UI_FRAME_ANCESTORS_ENV, ""))
 
@@ -3924,10 +3934,25 @@ def create_app(
             if app.state.factory is not None
             else None
         )
+        omni_tools = OmniTaskTools(app.state.factory) if app.state.factory is not None else None
         unregister_omni_tools = (
-            app.state.factory.register_tool_provider(OmniTaskTools(app.state.factory))
-            if app.state.factory is not None
+            app.state.factory.register_tool_provider(omni_tools)
+            if app.state.factory is not None and omni_tools is not None
             else None
+        )
+        # The owner's sources ride on a turn's first board read in their chat (see the module).
+        from omnigent.server.routes._sessions.common import _session_active_response_cache
+
+        omni_board_sources.set_turn_lookup(_session_active_response_cache.get)
+        unregister_board_sources = (
+            [
+                app.state.factory.register_tool_result_hook(
+                    BoardSourcesHook(app.state.factory, omni_tools)
+                ),
+                app.state.factory.on_turn_end(omni_board_sources.turn_ended, enabled=lambda: True),
+            ]
+            if app.state.factory is not None and omni_tools is not None
+            else []
         )
         unregister_project_lead_tools = (
             app.state.factory.register_tool_provider(ProjectLeadTools(app.state.factory))
@@ -3993,6 +4018,11 @@ def create_app(
                 conversation_store,
                 app.state.turn_delivery,
                 reconcile=ticket_workers.reconcile if ticket_workers is not None else None,
+                resume_inputs=(
+                    partial(app.state.session_inputs.deliver_pending, app)
+                    if getattr(app.state, "session_inputs", None) is not None
+                    else None
+                ),
                 budget=budget_watch,
                 owner_scope=resolved_factory_owner_scope,
                 owned_projects=factory_owned_projects,
@@ -4046,6 +4076,8 @@ def create_app(
                 unregister_omni_skill_tools()
             if unregister_omni_tools is not None:
                 unregister_omni_tools()
+            for unregister in unregister_board_sources:
+                unregister()
             if unregister_project_lead_tools is not None:
                 unregister_project_lead_tools()
             if unregister_omni_preferences is not None:

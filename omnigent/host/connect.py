@@ -49,6 +49,7 @@ from omnigent._platform import (
     installed_interactive_shells,
     normalize_interactive_shells,
 )
+from omnigent.build_commit import running_build_commit
 from omnigent.cli_invocation import cli_invocation
 from omnigent.debug_logging import (
     ORIGIN_WORKSPACE_ID_ENV_VAR,
@@ -197,6 +198,7 @@ from omnigent.host.runner_zygote import ZygoteManager, ZygoteRunnerProc, ZygoteU
 from omnigent.host.session_env import consume_session_env_handoff
 from omnigent.host.session_stop_tracking import SessionStopTracking
 from omnigent.inner import _proc
+from omnigent.omni_agents.folders import is_agent_folder
 from omnigent.onboarding.harness_accounts import (
     HARNESS_ACCOUNT_KEYS,
     probe_harness_account,
@@ -2645,7 +2647,10 @@ class HostProcess:
             # session keeps working; a missing *parent* signals a stale path or an
             # unmounted volume, so refuse rather than build on the wrong filesystem.
             try:
-                await asyncio.to_thread(workspace.mkdir, exist_ok=True)
+                # An agent's own folder is made on first use, with ~/omni-agents if needed.
+                await asyncio.to_thread(
+                    workspace.mkdir, parents=is_agent_folder(frame.workspace), exist_ok=True
+                )
             except OSError as exc:
                 _logger.warning(
                     "Cannot recreate missing workspace %r for session %r: %s",
@@ -7414,6 +7419,7 @@ class HostProcess:
             workspace_file_mentions=self._workspace_file_mentions,
             # First hello only: a reconnect's age says nothing about startup.
             process_age_ms=None if self._hello_sent else _proc.process_age_ms(),
+            build_commit=await asyncio.to_thread(running_build_commit),
         )
         try:
             encoded_hello = self._encode_frame(hello)

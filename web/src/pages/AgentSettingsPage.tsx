@@ -43,6 +43,7 @@ import {
 } from "@/lib/omniAgentsApi";
 import { FactoryMandateDialog } from "@/projectHome/FactoryMandateDialog";
 import { FactoryShareDialog } from "@/projectHome/FactoryShareDialog";
+import { AgentShareDialog } from "@/shell/AgentShareDialog";
 import { personName } from "@/projectHome/factoryTicketLabels";
 import { projectHomePath } from "@/projectHome/projectHomeNavigation";
 import { readFactorySettings } from "@/projectHome/useFactoryProject";
@@ -131,12 +132,16 @@ function AgentSettings({ agent }: { agent: OmniAgent }) {
   const isViewer = (userId: string | null) =>
     userId !== null && (userId === viewerId || (isOwner && userId === agent.owner));
   const runsAs = agent.identity ?? agent.owner;
+  const transferShown = !isOmni && showsAgentTransfer(agent, isOwner, viewerId);
+  const isTransferRecipient = viewerId !== null && agent.transfer?.to === viewerId;
+  // Acting on a transfer belongs in Manage; for anyone else it's only history, kept in People.
+  const transferInManage = transferShown && (canEdit || isOwner || isTransferRecipient);
   const [name, setName] = useServerField(agent.name);
   const [description, setDescription] = useServerField(agent.description);
   const [instructions, setInstructions] = useServerField(agent.instructions);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [dialog, setDialog] = useState<"mandate" | "share" | null>(null);
+  const [dialog, setDialog] = useState<"mandate" | "share" | "share-agent" | null>(null);
   const [confirmReset, setConfirmReset] = useState(false);
   const [deleting, setDeleting] = useState(false);
 
@@ -225,20 +230,26 @@ function AgentSettings({ agent }: { agent: OmniAgent }) {
   return (
     <div className="flex flex-col gap-6">
       <div className="flex flex-col gap-2">
-        <Button
-          variant="ghost"
-          size="sm"
-          className="-ml-2 w-fit gap-1 text-muted-foreground"
-          onClick={() => void backToChat()}
-        >
-          <ArrowLeftIcon className="size-4" />
-          Back to chat
-        </Button>
-        <div className="flex items-center gap-2">
-          <AgentIcon agent={agent} />
-          <h1 className="text-2xl font-medium" data-testid="agent-settings-title">
-            {agent.name}
-          </h1>
+        {/* On a phone the back link shares the title's row, so the title starts near the top. */}
+        <div className="flex flex-col gap-2 max-md:flex-row max-md:items-center max-md:gap-1">
+          <Button
+            variant="ghost"
+            size="sm"
+            className="-ml-2 w-fit gap-1 text-muted-foreground"
+            onClick={() => void backToChat()}
+          >
+            <ArrowLeftIcon className="size-4" />
+            <span className="max-md:sr-only">Back to chat</span>
+          </Button>
+          <div className="flex min-w-0 items-center gap-2">
+            <AgentIcon agent={agent} />
+            <h1
+              className="min-w-0 break-words text-2xl font-medium"
+              data-testid="agent-settings-title"
+            >
+              {agent.name}
+            </h1>
+          </div>
         </div>
         {agent.description && <p className="text-sm text-muted-foreground">{agent.description}</p>}
         {!canEdit && (
@@ -297,13 +308,7 @@ function AgentSettings({ agent }: { agent: OmniAgent }) {
         <Row label="Owner">
           <AgentPerson userId={agent.owner} isViewer={isViewer(agent.owner)} />
         </Row>
-        <Row label="Runs as">
-          <AgentPerson userId={runsAs} isViewer={isViewer(runsAs)} />
-          <span className="block text-sm text-muted-foreground">
-            Whose credentials its work uses. Only the owner sets this.
-          </span>
-        </Row>
-        {!isOmni && showsAgentTransfer(agent, isOwner, viewerId) && (
+        {transferShown && !transferInManage && (
           <Row label="Transfer">
             <AgentTransfer
               agent={agent}
@@ -311,6 +316,14 @@ function AgentSettings({ agent }: { agent: OmniAgent }) {
               viewerId={viewerId}
               onChanged={refresh}
             />
+          </Row>
+        )}
+        {runsAs !== agent.owner && (
+          <Row label="Runs as">
+            <AgentPerson userId={runsAs} isViewer={isViewer(runsAs)} />
+            <span className="block text-sm text-muted-foreground">
+              Whose credentials its work uses. Only the owner sets this.
+            </span>
           </Row>
         )}
         <Row label="Access">
@@ -322,14 +335,24 @@ function AgentSettings({ agent }: { agent: OmniAgent }) {
                 Managers change its settings; Editors chat with it.
               </span>
               {boardOn && canEdit && (
-                <Button
-                  size="sm"
-                  variant="outline"
-                  data-testid="agent-settings-access"
-                  onClick={() => setDialog("share")}
-                >
-                  Manage access
-                </Button>
+                <div className="flex flex-wrap gap-2">
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    data-testid="agent-settings-share"
+                    onClick={() => setDialog("share-agent")}
+                  >
+                    Share…
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    data-testid="agent-settings-access"
+                    onClick={() => setDialog("share")}
+                  >
+                    Manage access
+                  </Button>
+                </div>
               )}
             </div>
           )}
@@ -391,8 +414,6 @@ function AgentSettings({ agent }: { agent: OmniAgent }) {
 
       <AgentAutomations agent={agent} canCreate={canEdit} />
 
-      <WorkerHarnessSettings agent={agent} canManage={canEdit} />
-
       {isOmni && isOwner && <SourcesSettings agentId={agent.id} />}
 
       <BudgetSettings
@@ -402,23 +423,36 @@ function AgentSettings({ agent }: { agent: OmniAgent }) {
         onSave={(limit) => save({ monthly_limit_micros: limit })}
       />
 
+      <WorkerHarnessSettings agent={agent} canManage={canEdit} />
+
       {error && (
         <p className="text-sm text-destructive" role="alert">
           {error}
         </p>
       )}
 
-      {canEdit && (
+      {(canEdit || transferInManage) && (
         <SettingsGroup title="Manage" testId="agent-settings-manage">
           <div className="flex flex-col items-start gap-3">
-            <Link
-              to={projectHomePath(agent.name, agent.project_id)}
-              className="text-ui underline-offset-2 hover:underline"
-              data-testid="agent-settings-internals"
-            >
-              Open internals
-            </Link>
-            {isOmni &&
+            {transferInManage && (
+              <AgentTransfer
+                agent={agent}
+                isOwner={isOwner}
+                viewerId={viewerId}
+                onChanged={refresh}
+              />
+            )}
+            {canEdit && (
+              <Link
+                to={projectHomePath(agent.name, agent.project_id)}
+                className="text-ui underline-offset-2 hover:underline"
+                data-testid="agent-settings-internals"
+              >
+                Open internals
+              </Link>
+            )}
+            {canEdit &&
+              isOmni &&
               (confirmReset ? (
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="text-ui">
@@ -446,9 +480,10 @@ function AgentSettings({ agent }: { agent: OmniAgent }) {
                   Reset…
                 </Button>
               ))}
-            {!isOmni && (
+            {canEdit && !isOmni && (
               <Button
                 size="sm"
+                className="max-md:h-11"
                 variant="destructive"
                 data-testid="agent-settings-delete"
                 onClick={() => setDeleting(true)}
@@ -478,6 +513,9 @@ function AgentSettings({ agent }: { agent: OmniAgent }) {
             void factory.refetch();
           }}
         />
+      )}
+      {dialog === "share-agent" && (
+        <AgentShareDialog agent={agent} onClose={() => setDialog(null)} />
       )}
       {dialog === "share" && (
         <FactoryShareDialog
@@ -645,8 +683,8 @@ function WorkerHarnessSettings({ agent, canManage }: { agent: OmniAgent; canMana
   }
 
   return (
-    <SettingsGroup title="Workers" testId="agent-settings-workers">
-      <Row label="Harness">
+    <SettingsGroup title="Advanced" testId="agent-settings-advanced">
+      <Row label="Default harness for new workers">
         {!data && setting.isError ? (
           // Where the setting's route is off (no Factory), the agent's saved value still reads.
           <span data-testid="agent-settings-harness">
@@ -667,7 +705,7 @@ function WorkerHarnessSettings({ agent, canManage }: { agent: OmniAgent; canMana
               valueHasNoPii
             >
               <SelectTrigger
-                aria-label="Workers' harness"
+                aria-label="Default harness for new workers"
                 data-testid="agent-settings-harness-trigger"
                 className="w-48"
               >

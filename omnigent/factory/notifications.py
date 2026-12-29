@@ -148,6 +148,7 @@ from omnigent.factory.ticket_store import (
     notification_singleton_recipient,
 )
 from omnigent.inner._subprocess_lifecycle import to_thread_joined
+from omnigent.omni_agents import task_outcomes
 from omnigent.omni_agents.wakes import coordinator_wake, is_agent_board, wakes_now
 from omnigent.planes.api import TurnDeliveryRequest
 from omnigent.server.auth import LEVEL_EDIT, LEVEL_READ
@@ -2383,6 +2384,8 @@ class FactoryNotifications:
             )
         else:
             plan = await asyncio.to_thread(self._plan, project, event, roles, decision)
+            # The chat that recorded a task hears how it ended, whoever moved it.
+            await asyncio.to_thread(task_outcomes.post_outcome, self._runtime, project, event)
         if isinstance(plan, int):
             return event, NOTIFICATION_QUEUED if any(route.get("done", {}).values()) else plan
         actor = TurnActor(event.actor.user_id)

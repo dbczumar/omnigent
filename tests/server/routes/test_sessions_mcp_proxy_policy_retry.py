@@ -24,6 +24,7 @@ from omnigent.policies.types import EvaluationContext, PolicyResult
 from omnigent.runtime.policies.engine import PolicyEngine
 from omnigent.server.routes import sessions as sessions_mod
 from omnigent.server.routes._sessions import orchestration
+from omnigent.server.routes._sessions.helpers import MCP_RUNNER_UNREACHABLE_MESSAGE
 from omnigent.server.routes.sessions import (
     _handle_mcp_tools_call,
     _pending_policy_ask_writes,
@@ -379,15 +380,12 @@ async def test_retry_with_allow_policy_falls_through(
 
     payload = json.loads(bytes(response.body))
     # On ALLOW, the handler falls through to execution which needs a
-    # runner. With runner_router=None, it returns a "No runner bound"
+    # runner. With runner_router=None, it returns the runner-unreachable
     # error — which proves the policy gate was passed (execution was
     # attempted). If we get a "Denied by policy" error instead, the
     # ALLOW path is broken.
     if "error" in payload:
-        assert (
-            "runner" in payload["error"]["message"].lower()
-            or "No runner" in payload["error"]["message"]
-        ), (
+        assert payload["error"]["message"] == MCP_RUNNER_UNREACHABLE_MESSAGE, (
             f"Expected runner-unavailable error (proving policy passed), "
             f"got: {payload['error']['message']!r}. "
             f"If 'Denied by policy', the ALLOW path on retry is broken."
@@ -995,3 +993,12 @@ async def test_retry_dispatches_policy_owned_arguments(
             assert "transformed_arguments" not in json.loads(initial["result"]["requestState"])
         finally:
             _pending_policy_ask_writes.pop(eid, None)
+
+
+def test_a_rejected_call_reads_as_the_users_decision() -> None:
+    from omnigent.server.routes._sessions.helpers import USER_DECLINED_TOOL_CALL_MESSAGE
+
+    # The agent repeats this to the person, so it names their choice, never a setting.
+    assert USER_DECLINED_TOOL_CALL_MESSAGE.startswith("The user declined this tool call.")
+    assert "not a setting or a hook" in USER_DECLINED_TOOL_CALL_MESSAGE
+    assert "without retrying it or offering it again" in USER_DECLINED_TOOL_CALL_MESSAGE

@@ -167,6 +167,7 @@ import { useFactoryUpdatesProject } from "./useTicketActivityPush";
 import { FactoryTicketPanel } from "./FactoryTicketPanel";
 import { FactoryTicketSearchResults } from "./FactoryTicketSearchResults";
 import { LaneTabs } from "./LaneTabs";
+import { useBoardAgent } from "@/shell/agentTasks/useBoardAgent";
 import { ProjectFilesView } from "./ProjectFilesView";
 import {
   ProjectBoardSearch,
@@ -2030,14 +2031,21 @@ export function FactoryTicketBoard({
       ? summary.data?.stages
       : kindCounts.data?.lanes.find((lane) => lane.value === actions.kind)?.stages;
   const counts = new Map((stageCounts ?? []).map((stage) => [stage.id, stage]));
-  // Several end stages fold into one Finished strip; one end stage is an ordinary lane.
+  // Several end stages fold into one Finished strip; one end stage is an ordinary lane, except
+  // on an agent's board, whose finished work stays out of the way of its active lanes.
   const ends = endStages(stages);
+  const agentBoard = Boolean(useBoardAgent(projectId));
   const phone = useIsMobileViewport();
   const [dragged, setDragged] = useState<Ticket | null>(null);
   const activeTicket = useRef<Ticket | null>(null);
   const pendingDrag = useRef(false);
   // A drag shows the end lanes, so a card can be dropped on the one it should finish as.
-  const fold = useFinishedFold({ ends, searching: searchTerm !== "", holdOpen: dragged !== null });
+  const fold = useFinishedFold({
+    ends,
+    searching: searchTerm !== "",
+    holdOpen: dragged !== null,
+    foldSingle: agentBoard,
+  });
   const { folded } = fold;
   const shown = folded ? stages.filter((stage) => !ends.includes(stage)) : stages;
   const dragEndedAt = useRef(Number.NEGATIVE_INFINITY);
@@ -2070,7 +2078,7 @@ export function FactoryTicketBoard({
         )
       : new Set<string>();
   // A drag reveals folded end lanes as strips that take drops; open lanes stay open.
-  if (dragged !== null && !fold.expanded && ends.length > 1) {
+  if (dragged !== null && !fold.expanded && (ends.length > 1 || fold.foldable)) {
     for (const stage of ends) collapsed.add(stage.id);
   }
   const dragScope = useRef(viewId);

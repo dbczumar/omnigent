@@ -41,8 +41,10 @@ from omnigent.entities import (
     NewConversationItem,
 )
 from omnigent.entities.conversation import (
+    FAILURE_WATCH_ORIGIN,
     RUNTIME_MESSAGE_ORIGIN,
     parse_item_data,
+    without_failure_watch_origin,
     without_runtime_origin,
 )
 from omnigent.errors import ErrorCode, OmnigentError, WrongReplicaError
@@ -1355,6 +1357,10 @@ def _legacy_side_chat_attachment(
     return len(texts) == 1 and side_chat_question_from_text(texts[0]) is not None
 
 
+#: Errors that mean a peer message was refused, not misrouted or to be retried.
+_REPORT_REFUSAL_CODES = frozenset({ErrorCode.FORBIDDEN, ErrorCode.NOT_FOUND})
+
+
 def register_events_routes(
     router: APIRouter,
     *,
@@ -1426,8 +1432,16 @@ def register_events_routes(
     async def _without_claimed_runtime_origin(
         request: Request | _RunnerEventContext | StartupInputContext, conv: Any, body: Any
     ) -> Any:
-        """Where sender context is on, only the bound runner's transcript keeps the runtime origin."""
+        """Only the bound runner's transcript keeps the server-only origins.
+
+        The runtime origin is checked only where sender context is on.
+        """
         item_data = body.data.get("item_data")
+        if not _has_runner_created_by_authority(request, conv):
+            watch_cleaned = without_failure_watch_origin(item_data)
+            if watch_cleaned is not item_data:
+                body = body.model_copy(update={"data": {**body.data, "item_data": watch_cleaned}})
+                item_data = watch_cleaned
         cleaned = without_runtime_origin(item_data)
         if (
             cleaned is item_data
@@ -1961,7 +1975,25 @@ def register_events_routes(
             request=request,
             body=body,
         ) as activity:
-            return await _submit_event(request, session_id, body, activity=activity, **options)
+            try:
+                return await _submit_event(request, session_id, body, activity=activity, **options)
+            except OmnigentError as exc:
+                # A refusal is told to the chat that handed the sender its task. A routing,
+                # rate or conflict error isn't one: the sender's retry still delivers, and an
+                # offline host keeps the message until it's back.
+                source = (
+                    getattr(request.state, "verified_peer_source", None)
+                    if isinstance(request, Request)
+                    and body.type == "session_message"
+                    and exc.code in _REPORT_REFUSAL_CODES
+                    else None
+                )
+                factory = getattr(request.app.state, "factory", None) if source else None
+                if factory is not None:
+                    from omnigent.omni_agents.task_outcomes import post_undelivered_report
+
+                    await asyncio.to_thread(post_undelivered_report, factory, source, session_id)
+                raise
 
     async def _submit_event(
         request: Request | _RunnerEventContext | StartupInputContext,
@@ -2195,6 +2227,9 @@ def register_events_routes(
             else None
         )
         if peer_message:
+            if isinstance(request, Request):
+                # A batch shares one request; each event names its own sender.
+                request.state.verified_peer_source = None
             if not isinstance(request, Request):
                 raise OmnigentError(
                     "Session messages require a runner HTTP request", code=ErrorCode.FORBIDDEN
@@ -2216,6 +2251,9 @@ def register_events_routes(
                 refused = await asyncio.to_thread(message_refusal, agents_factory, source, conv)
                 if refused is not None:
                     raise OmnigentError(refused, code=ErrorCode.FORBIDDEN)
+            # A refusal after this point names a sender the thread rules allow here; see
+            # _post_event_impl.
+            request.state.verified_peer_source = source
             factory_message_actor = getattr(request.state, "factory_message_actor", None)
             if factory_message_actor is not None and not getattr(
                 request.state, "factory_message_project_active", False
@@ -2429,6 +2467,12 @@ def register_events_routes(
             origin = body.data.get("origin")
             # A saved input replays from the server itself, after this check let it be saved.
             replayed = isinstance(request, StartupInputContext)
+            if origin == FAILURE_WATCH_ORIGIN and not runner_post and not replayed:
+                # Chats show it as the app's own status line, so nobody else may claim it.
+                raise OmnigentError(
+                    f"origin {FAILURE_WATCH_ORIGIN!r} is reserved for the server's notes",
+                    code=ErrorCode.FORBIDDEN,
+                )
             claims = origin == RUNTIME_MESSAGE_ORIGIN and not runner_post and not replayed
             stamps = runner_post and origin is None and body.data.get("role", "user") == "user"
             # The gate is read only for a post that would be stamped or refused.
@@ -5804,6 +5848,18 @@ def register_events_routes(
             conversation=conv,
         )
 
+        # A native harness's items arrive as posts that any instance may take; the
+        # runner relay publishes its items from this instance, under the runner's ids.
+        try:
+            native_items = is_native_harness(
+                await asyncio.to_thread(
+                    _native_pane_harness, conv, agent_store=agent_store, agent_cache=agent_cache
+                )
+            )
+        except Exception:  # The stream still serves this instance's own events.
+            _logger.debug("stream: harness lookup failed for %s", session_id, exc_info=True)
+            native_items = False
+
         async def _resource_snapshot() -> list[dict[str, Any]]:
             """Gather current resource state to emit as snapshot-on-connect.
 
@@ -5907,6 +5963,7 @@ def register_events_routes(
                     permission_store=permission_store,
                 ),
                 still_readable=still_readable,
+                item_store=conversation_store if native_items else None,
             ),
             media_type="text/event-stream",
             headers={

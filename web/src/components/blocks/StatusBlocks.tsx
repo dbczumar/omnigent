@@ -29,7 +29,8 @@ import {
   XIcon,
   type LucideIcon,
 } from "lucide-react";
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { QueryClient, QueryClientContext, useQuery } from "@tanstack/react-query";
+import { useContext, useEffect, useId, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { CodeBlock, CodeBlockHeader, CodeBlockTitle } from "@/components/ai-elements/code-block";
 import { ComposerAgentIcon } from "@/components/ComposerAgentIcon";
@@ -42,7 +43,10 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { shortModelName } from "@/components/CostRoutingControl";
 import { DisabledActionTooltip } from "@/components/DisabledActionTooltip";
 import { useScopedConversationId } from "@/components/chat/conversationScope";
+import { sessionQueryOptions } from "@/hooks/useSession";
+import { OMNI_AGENT_THREAD_LABEL } from "@/lib/omniAgentsApi";
 import { copyText } from "@/lib/clipboard";
+import { splitTaskReferences } from "@/lib/taskNotice";
 import { NATIVE_CODING_AGENTS } from "@/lib/nativeCodingAgents";
 import { getSessionSignInLink, SIGN_IN_EXPIRED_CODE } from "@/lib/sessionsApi";
 import { useChatStore } from "@/store/chatStore";
@@ -54,6 +58,7 @@ import {
   subagentScopeLabel,
 } from "@/lib/routingDecision";
 import { cn } from "@/lib/utils";
+import { AgentTaskLink, FactoryTicketLink, useFactoryTicketLinks } from "./FactoryTicketLink";
 import { TOOL_SURFACE_WIDTH_CLASS } from "./toolSurface";
 
 interface ErrorBannerProps {
@@ -563,7 +568,8 @@ export function ErrorBanner({
           border: `1px solid color-mix(in srgb, ${tone} 32%, transparent)`,
         }}
       >
-        <div className="flex w-full min-w-0 items-start gap-[4px]">
+        {/* On a phone the message gets the row beside Dismiss and the action wraps below it. */}
+        <div className="flex w-full min-w-0 items-start gap-[4px] max-md:flex-wrap">
           <button
             type="button"
             aria-expanded={expandable ? expanded : undefined}
@@ -573,7 +579,7 @@ export function ErrorBanner({
               if (expandable) setExpanded((value) => !value);
             }}
             className={cn(
-              "flex min-w-0 flex-1 items-start rounded-lg bg-transparent text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
+              "flex min-w-0 flex-1 items-start rounded-lg bg-transparent text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 max-md:basis-[calc(100%-28px)]",
               expandable ? "cursor-pointer" : "cursor-default",
             )}
           >
@@ -597,7 +603,7 @@ export function ErrorBanner({
                 data-testid="error-headline"
                 title={headline}
                 className={cn(
-                  // A phone row has room for only a word or two beside the actions.
+                  // On a phone the full message wraps rather than truncating beside Dismiss.
                   "min-w-0 truncate whitespace-nowrap leading-6 max-md:overflow-visible max-md:whitespace-normal max-md:break-words max-md:[text-overflow:clip]",
                   neutral ? "text-foreground" : "text-destructive",
                 )}
@@ -616,7 +622,7 @@ export function ErrorBanner({
                 void retry();
               }}
               style={{ fontSize: "var(--text-13, 13px)" }}
-              className="h-6 shrink-0 gap-1 rounded-[var(--control-radius,var(--radius-lg))] px-2 leading-5 text-muted-foreground hover:bg-muted hover:text-foreground"
+              className="h-6 shrink-0 gap-1 rounded-[var(--control-radius,var(--radius-lg))] px-2 leading-5 text-muted-foreground hover:bg-muted hover:text-foreground max-md:order-2 max-md:ml-[14px]"
             >
               <RotateCwIcon className="size-3.5" aria-hidden="true" />
               {retryLabel}
@@ -632,7 +638,7 @@ export function ErrorBanner({
               event.stopPropagation();
               setDismissed(true);
             }}
-            className="size-6 shrink-0 rounded-[var(--control-radius,var(--radius-lg))] text-muted-foreground hover:bg-muted hover:text-foreground"
+            className="size-6 shrink-0 rounded-[var(--control-radius,var(--radius-lg))] text-muted-foreground hover:bg-muted hover:text-foreground max-md:order-1"
           >
             <XIcon className="size-4" aria-hidden="true" />
           </Button>
@@ -1086,11 +1092,38 @@ export function HarnessSwitchMarker({
   );
 }
 
+// Read by isolated renders with no QueryClientProvider; it never fetches.
+const NOTICE_QUERY_CLIENT = new QueryClient();
+
 /**
  * One-time note in an Omni Agent's thread, shown on a person's first task: what
  * they put in tasks is visible to the agent's Managers.
  */
 export function TaskNotice({ text }: { text: string }) {
+  const scope = useFactoryTicketLinks();
+  const conversationId = useScopedConversationId();
+  // The chat's own project, from the cached session (no fetch): a notice names the
+  // chat's own tasks, so they link even before the chat's link scope has loaded.
+  const queryClient = useContext(QueryClientContext) ?? NOTICE_QUERY_CLIENT;
+  const session = useQuery({ ...sessionQueryOptions(conversationId), enabled: false }, queryClient);
+  // Only an agent's thread shows its Tasks panel, so only there can a task open in it.
+  const projectId = session.data?.labels?.[OMNI_AGENT_THREAD_LABEL]
+    ? (session.data.projectId ?? null)
+    : null;
+  const link = (reference: string, at: number) => {
+    if (scope?.agentSessionId || !conversationId || !projectId)
+      return <FactoryTicketLink key={at} reference={reference} />;
+    return (
+      <AgentTaskLink
+        key={at}
+        conversationId={conversationId}
+        projectId={projectId}
+        ticket={{ reference }}
+      >
+        {reference}
+      </AgentTaskLink>
+    );
+  };
   return (
     <div
       className="not-prose flex w-full items-start gap-2 rounded-md border border-border bg-muted/40 px-3 py-2 text-xs text-muted-foreground"
@@ -1098,7 +1131,11 @@ export function TaskNotice({ text }: { text: string }) {
       role="note"
     >
       <EyeIcon aria-hidden="true" className="mt-0.5 size-3.5 shrink-0" />
-      <span className="min-w-0 break-words">{text}</span>
+      <span className="min-w-0 break-words">
+        {splitTaskReferences(text).map((part) =>
+          typeof part === "string" ? part : link(part.reference, part.at),
+        )}
+      </span>
     </div>
   );
 }

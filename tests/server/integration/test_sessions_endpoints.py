@@ -1578,6 +1578,35 @@ async def test_session_read_reports_attention_fields_like_the_list(
         sessions_module._session_blocked_on_cache.pop(session["id"], None)
 
 
+async def test_a_terminal_block_reaches_the_app_without_host_paths(
+    client: httpx.AsyncClient,
+) -> None:
+    """A broken host hook and a file's host path stay out of the reason people see."""
+    from omnigent.server.routes import sessions as sessions_module
+
+    agent = await create_test_agent(client)
+    session = await _create_session(client, agent["id"])
+    raw = (
+        "PreToolUse hook failed: Failed with non-blocking status code: bash: "
+        "/srv/host/home/.config/cli/hooks/check.sh: No such file or directory"
+        " · approve Write: /srv/host/scratch/repo/test_release_notes.py"
+    )
+    try:
+        resp = await client.post(
+            f"/v1/sessions/{session['id']}/events",
+            json={
+                "type": "external_session_status",
+                "data": {"status": "running", "blocked_on": raw},
+            },
+        )
+        assert resp.status_code in (200, 202), resp.text
+        read = (await client.get(f"/v1/sessions/{session['id']}")).json()
+        assert read["blocked_on"] == "approve Write: test_release_notes.py"
+    finally:
+        sessions_module._session_status_cache.pop(session["id"], None)
+        sessions_module._session_blocked_on_cache.pop(session["id"], None)
+
+
 async def test_external_background_work_from_a_replaced_runner_is_rejected(
     client: httpx.AsyncClient,
     db_uri: str,
@@ -3989,6 +4018,27 @@ async def test_patch_session_updates_labels(
     labels = resp.json()["labels"]
     assert labels["a"] == "1"
     assert labels["b"] == "2"
+
+
+async def test_a_client_cannot_write_the_harness_settings_memory(
+    client: httpx.AsyncClient,
+) -> None:
+    """A switch back relaunches with this memory, so only the server may write it."""
+    agent = await create_test_agent(client)
+    key = "omnigent.harness_settings.claude-native-ui"
+    session = await _create_session(
+        client, agent["id"], labels={key: '{"permission_mode":"acceptEdits"}'}
+    )
+    assert key not in session["labels"]
+
+    resp = await client.patch(
+        f"/v1/sessions/{session['id']}",
+        json={"labels": {key: '{"permission_mode":"acceptEdits"}'}},
+    )
+
+    assert resp.status_code == 400, resp.text
+    current = await client.get(f"/v1/sessions/{session['id']}")
+    assert key not in current.json()["labels"]
 
 
 async def test_auto_title_replaces_only_the_deterministic_seed(

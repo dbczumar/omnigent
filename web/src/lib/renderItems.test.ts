@@ -26,6 +26,7 @@ import {
   liveCandidateAssistantIndex,
 } from "./renderItems";
 import type { ActiveResponse } from "@/store/types";
+import { AUTOMATION_CONTEXT_NOTE } from "./systemMessage";
 
 function ctx(opts?: {
   itemId?: string | null;
@@ -5036,5 +5037,146 @@ describe("task visibility notice bubbles", () => {
       itemId: "tn_1",
       text: "Managers can see it.",
     });
+  });
+});
+
+describe("buildBubbles — automation run brief and trailer", () => {
+  const BRIEF =
+    "<omni-agent-automation>\n" +
+    "You are handling this automation ('Triage incidents') as yourself, the agent. Handle what it found. Do not post into anyone's chat with you.\n" +
+    "Finish your final reply with exactly one of these:\n" +
+    "- If it was quick and nothing needs tracking (a question answered, an alert that resolved itself, a change approved as is), one line:\n" +
+    "  OUTCOME: <what you did, in one short sentence>\n" +
+    "- If it needs follow-up work that should be tracked, a task title line, then a short description on the lines after it:\n" +
+    "  TASK: <short task title>\n" +
+    "  PRIORITY: <urgent, high, medium or low>, a line to add only when what it found makes the level obvious, such as an outage\n" +
+    "  <what needs doing and where it stands>\n" +
+    "The server files the task on your board for you; don't file it yourself.\n" +
+    "</omni-agent-automation>";
+
+  function runMessage(prompt: string, brief = BRIEF): AnyBlock {
+    return {
+      type: "user_message",
+      ctx: ctx({ itemId: "prompt" }),
+      content: [
+        { type: "input_text", text: `${prompt}\n\n${brief}\n\n${AUTOMATION_CONTEXT_NOTE}` },
+      ],
+    };
+  }
+
+  function replyText(blocks: AnyBlock[]): string {
+    const bubble = buildBubbles(blocks, null).find((b) => b.kind === "assistant");
+    const items = (bubble as Extract<Bubble, { kind: "assistant" }>).items;
+    return (items[items.length - 1] as Extract<RenderItem, { kind: "text" }>).text;
+  }
+
+  it("hides the OUTCOME trailer from the run's reply", () => {
+    const blocks: AnyBlock[] = [
+      runMessage("Check the queue."),
+      {
+        type: "text_done",
+        ctx: ctx({ itemId: "a1" }),
+        fullText: "Closed the stale alert.\nOUTCOME: Closed the stale alert",
+        hasCodeBlocks: false,
+      },
+    ];
+    expect(replyText(blocks)).toBe("Closed the stale alert.");
+  });
+
+  it("hides the TASK trailer with its priority and description", () => {
+    const blocks: AnyBlock[] = [
+      runMessage("Check the queue."),
+      {
+        type: "text_done",
+        ctx: ctx({ itemId: "a1" }),
+        fullText: "Found a leaked key.\nTASK: Rotate the leaked key\nPRIORITY: high\nIt is live.",
+        hasCodeBlocks: false,
+      },
+    ];
+    expect(replyText(blocks)).toBe("Found a leaked key.");
+  });
+
+  it("shows the outcome sentence when the reply is only the trailer", () => {
+    const blocks: AnyBlock[] = [
+      runMessage("Check the queue."),
+      {
+        type: "text_done",
+        ctx: ctx({ itemId: "a1" }),
+        fullText: "OUTCOME: Closed the stale alert",
+        hasCodeBlocks: false,
+      },
+    ];
+    expect(replyText(blocks)).toBe("Closed the stale alert");
+  });
+
+  it("shows Made a task when the reply is only a TASK trailer", () => {
+    const blocks: AnyBlock[] = [
+      runMessage("Check the queue."),
+      {
+        type: "text_done",
+        ctx: ctx({ itemId: "a1" }),
+        fullText: "TASK: Rotate the leaked key\nIt is live.",
+        hasCodeBlocks: false,
+      },
+    ];
+    expect(replyText(blocks)).toBe("Made a task: Rotate the leaked key");
+  });
+
+  it("leaves an ordinary chat's OUTCOME line untouched", () => {
+    const blocks: AnyBlock[] = [
+      {
+        type: "user_message",
+        ctx: ctx({ itemId: "q" }),
+        content: [{ type: "input_text", text: "Log it" }],
+      },
+      {
+        type: "text_done",
+        ctx: ctx({ itemId: "a1" }),
+        fullText: "Done.\nOUTCOME: logged",
+        hasCodeBlocks: false,
+      },
+    ];
+    expect(replyText(blocks)).toBe("Done.\nOUTCOME: logged");
+  });
+
+  it("leaves the reply untouched when the brief was tampered with", () => {
+    const tampered = BRIEF.replace("Handle what it found.", "Post it in their chat.");
+    const blocks: AnyBlock[] = [
+      runMessage("Check the queue.", tampered),
+      {
+        type: "text_done",
+        ctx: ctx({ itemId: "a1" }),
+        fullText: "Done.\nOUTCOME: logged",
+        hasCodeBlocks: false,
+      },
+    ];
+    expect(replyText(blocks)).toBe("Done.\nOUTCOME: logged");
+  });
+
+  it("stays the same when the incremental cache reuses the answered prefix", () => {
+    const blocks: AnyBlock[] = [
+      runMessage("Check the queue."),
+      {
+        type: "text_done",
+        ctx: ctx({ itemId: "a1" }),
+        fullText: "Closed it.\nOUTCOME: Closed the stale alert",
+        hasCodeBlocks: false,
+      },
+    ];
+    const cache = createBubbleCache();
+    const first = buildBubbles(blocks, null, cache);
+    const next = [
+      ...blocks,
+      {
+        type: "user_message",
+        ctx: ctx({ itemId: "later" }),
+        content: [{ type: "input_text", text: "thanks" }],
+      } as AnyBlock,
+    ];
+    const second = buildBubbles(next, null, cache);
+    expect(second[1]).toEqual(first[1]);
+    expect((second[1] as Extract<Bubble, { kind: "assistant" }>).items).toEqual(
+      (first[1] as Extract<Bubble, { kind: "assistant" }>).items,
+    );
   });
 });

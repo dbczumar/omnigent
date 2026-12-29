@@ -1,0 +1,186 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { cleanup, render, screen } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import type { GlobalTask } from "@/lib/globalTasksApi";
+import { authenticatedFetch } from "@/lib/identity";
+import { GlobalTasksPage } from "@/pages/GlobalTasksPage";
+import { AgentTasksPanel } from "@/shell/agentTasks/AgentTasksPanel";
+
+vi.mock("@/lib/identity", () => ({
+  authenticatedFetch: vi.fn(),
+  getCurrentUserId: () => "me@example.com",
+  resolveIdentity: async () => undefined,
+  subscribeIdentity: () => () => undefined,
+}));
+vi.mock("@/hooks/useViewerId", () => ({ useViewerId: () => "me@example.com" }));
+
+const fetchMock = vi.mocked(authenticatedFetch);
+const now = Math.floor(Date.now() / 1000);
+
+function task(overrides: Partial<GlobalTask>): GlobalTask {
+  return {
+    id: "t-1",
+    number: 1,
+    project_id: "p-agent",
+    project_name: "Builder",
+    title: "Task",
+    latest_update: "",
+    stage: { id: "in_progress", name: "Build", is_complete: false, outcome: null },
+    state: "in_progress",
+    canceled: false,
+    requested_by: "me@example.com",
+    owner_id: null,
+    agent: "Builder",
+    agent_id: "p-agent",
+    target_date: null,
+    created_at: now - 100,
+    updated_at: now - 10,
+    ask: null,
+    needs_you: false,
+    needs_human: null,
+    mine: true,
+    stuck: false,
+    ...overrides,
+  };
+}
+
+// One of each kind of row: a question, a stuck task with a milestone count and a hand-off,
+// an overdue Urgent task realized through a project, and a task nobody has picked up.
+const tasks: GlobalTask[] = [
+  task({
+    id: "t-ask",
+    title: "Pick the export format",
+    needs_you: true,
+    needs_human: "@me@example.com CSV or JSON?",
+    ask: {
+      reason: "question",
+      question: "@me@example.com CSV or JSON?",
+      responders: ["me@example.com"],
+      options: ["CSV", "JSON"],
+    },
+  }),
+  task({
+    id: "t-stuck",
+    number: 2,
+    title: "Fix the flaky export test",
+    latest_update: "@me@example.com approved the plan.",
+    stuck: true,
+    stuck_reason: "its thread has no machine to run on",
+    progress: { done: 1, total: 3, state: "in_progress" },
+    hand_off: { agent: "Tester", session_id: "s-1", since: 0, started: true, stalled: false },
+    via: "Tester",
+  }),
+  task({
+    id: "t-late",
+    number: 3,
+    title: "Move the team to the new build",
+    priority: "urgent",
+    target_date: "2020-01-02",
+    task_project: { id: "p-build", name: "New build" },
+  }),
+  task({ id: "t-new", number: 4, title: "Draft the notes", started: false }),
+];
+
+function serve() {
+  fetchMock.mockImplementation(async (path) => {
+    const url = String(path);
+    if (url.startsWith("/v1/factory/tasks?"))
+      return new Response(JSON.stringify({ data: tasks, projects: [], truncated: false }));
+    if (url === "/v1/omni-agents")
+      return new Response(
+        JSON.stringify({ data: [{ id: "p-agent", project_id: "p-agent", name: "Builder" }] }),
+      );
+    // The agent's spend is for its owner and Managers; this viewer is neither.
+    return new Response(JSON.stringify({ detail: "Not found" }), { status: 404 });
+  });
+}
+
+function mount(node: React.ReactNode) {
+  render(
+    <QueryClientProvider
+      client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+    >
+      <MemoryRouter>{node}</MemoryRouter>
+    </QueryClientProvider>,
+  );
+}
+
+/** Each listed row's markup, keyed by task, with the list's grouping as headings. */
+async function listed(): Promise<{ groups: string[]; rows: Record<string, string> }> {
+  const list = await screen.findByTestId("global-tasks-list");
+  await screen.findByTestId("global-task-t-ask");
+  const groups = [...list.children].map((group) => group.getAttribute("data-testid") ?? "");
+  const rows = Object.fromEntries(
+    tasks.map((item) => [item.id, screen.getByTestId(`global-task-${item.id}`).outerHTML]),
+  );
+  return { groups, rows };
+}
+
+afterEach(() => {
+  cleanup();
+  fetchMock.mockReset();
+});
+
+describe("one task list everywhere", () => {
+  it("renders the same tasks identically on the Tasks page and in an agent's Tasks tab", async () => {
+    serve();
+    mount(<GlobalTasksPage />);
+    const page = await listed();
+    cleanup();
+
+    serve();
+    mount(<AgentTasksPanel projectId="p-agent" conversationId="conv_1" />);
+    const panel = await listed();
+
+    expect(page.groups).toEqual([
+      "global-tasks-needs-you",
+      "global-tasks-group-stuck",
+      "global-tasks-group-in-progress",
+      "global-tasks-group-not-started",
+    ]);
+    expect(panel.groups).toEqual(page.groups);
+    for (const item of tasks) expect(panel.rows[item.id]).toBe(page.rows[item.id]);
+    // The shared row carries every flag in both places.
+    expect(screen.getByTestId("task-row-stuck-t-stuck")).toHaveTextContent(
+      "Stuck: its thread has no machine to run on",
+    );
+    expect(screen.getByTestId("task-row-overdue-t-late")).toHaveTextContent("Overdue");
+    expect(screen.getByTestId("task-row-details-t-stuck")).toHaveTextContent(
+      "1/3 done · via Tester",
+    );
+    expect(screen.getByTestId("task-row-subtitle-t-ask")).toHaveTextContent("CSV or JSON?");
+    expect(screen.getByTestId("task-row-subtitle-t-ask")).not.toHaveTextContent("@me");
+  });
+
+  it("reads both lists through the same endpoint, scoped by board for an agent", async () => {
+    serve();
+    mount(<GlobalTasksPage />);
+    await listed();
+    cleanup();
+    serve();
+    mount(<AgentTasksPanel projectId="p-agent" conversationId="conv_1" />);
+    await listed();
+    const reads = fetchMock.mock.calls
+      .map(([path]) => String(path))
+      .filter((path) => path.startsWith("/v1/factory/tasks"));
+    expect(reads).toEqual([
+      "/v1/factory/tasks?show=mine&done_days=7",
+      "/v1/factory/tasks?done_days=7&project=p-agent&filter=mine",
+    ]);
+  });
+
+  it("starts the viewer's question with its text on the Tasks page and in the agent's tab", async () => {
+    async function asked(node: React.ReactNode) {
+      serve();
+      mount(node);
+      const row = await screen.findByTestId("global-task-t-ask");
+      expect(row).toHaveTextContent("CSV or JSON?");
+      expect(row).not.toHaveTextContent("@me@example.com");
+      cleanup();
+    }
+    await asked(<GlobalTasksPage />);
+    await asked(<AgentTasksPanel projectId="p-agent" conversationId="conv_1" />);
+  });
+});

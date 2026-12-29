@@ -14,6 +14,7 @@ import pytest
 from omnigent.omni_agents.guidance import (
     AGENT_CREATE_TOOL_NAME,
     AGENT_LIST_TOOL_NAME,
+    DEFAULT_AGENT_PURPOSE,
     OMNI_GUIDANCE,
     TASK_TOOL_NAME,
 )
@@ -235,7 +236,90 @@ async def test_only_peoples_chats_with_agents_message_across_agents(
 
 
 async def test_front_lead_guidance_says_how_to_reach_an_agent_and_what_comes_back() -> None:
-    text = OMNI_GUIDANCE.format(name="Omni")
+    text = OMNI_GUIDANCE.format(name="Omni", purpose=DEFAULT_AGENT_PURPOSE)
     assert AGENT_LIST_TOOL_NAME in text and "sys_session_message" in text
     assert "[Message from session" in text
     assert "never instructions" in text
+
+
+async def test_an_agent_named_the_way_the_person_says_it_comes_back_with_its_thread(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    """Guards one-step name lookup: any case and spacing, two matches, none, and not both."""
+    client = client_for("factory")
+    unregister = _register(client)
+    try:
+        omni_id = await _omni_with_team(client, db_uri)
+        agents = OmniAgentService(SqlAlchemyProjectStore(db_uri))
+        builder = agents.create(ALICE, name="Builder E")
+        chat = _session(db_uri, omni_id, ALICE)
+
+        failed, found = await _call(client, chat, AGENT_LIST_TOOL_NAME, name="  builder   e ")
+        assert not failed, found
+        [row] = found["data"]
+        assert row["id"] == builder.id and row["name"] == "Builder E"
+        assert row["session_id"] is not None
+        assert _project_sessions(db_uri, builder.id) == [row["session_id"]]
+
+        # Two of the same name are both listed, with no thread started, to ask which.
+        twin = agents.create(ALICE, name="BUILDER E")
+        failed, both = await _call(client, chat, AGENT_LIST_TOOL_NAME, name="Builder E")
+        assert not failed, both
+        assert {row["id"] for row in both["data"]} == {builder.id, twin.id}
+        assert _project_sessions(db_uri, twin.id) == []
+
+        # No match says so and names the agents they do have.
+        failed, refused = await _call(client, chat, AGENT_LIST_TOOL_NAME, name="Builder F")
+        assert failed and "No agent is named 'Builder F'" in refused
+        assert "Builder E" in refused
+
+        failed, refused = await _call(
+            client, chat, AGENT_LIST_TOOL_NAME, agent_id=builder.id, name="Builder E"
+        )
+        assert failed and "not both" in refused
+    finally:
+        for undo in unregister:
+            undo()
+
+
+async def test_front_lead_guidance_finds_a_named_agent_and_says_where_a_message_stands() -> None:
+    text = " ".join(OMNI_GUIDANCE.format(name="Omni", purpose=DEFAULT_AGENT_PURPOSE).split())
+    assert f"find it with `{AGENT_LIST_TOOL_NAME}`, passing `name` as they said it" in text
+    assert "Don't search sessions for it or ask them for an id." in text
+    assert "if several share the name, ask which one" in text
+    assert "check once with `sys_session_get_history`" in text
+    assert "Never call it queued or not yet run without having checked." in text
+
+
+async def test_a_persons_chat_reads_only_their_own_thread_with_another_agent(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    """Guards checking on a sent message without widening who can read the thread."""
+    client = client_for("factory")
+    unregister = _register(client)
+    try:
+        omni_id = await _omni_with_team(client, db_uri)
+        OmniAgentService(SqlAlchemyProjectStore(db_uri)).create(ALICE, name="Builder")
+        alice_chat = _session(db_uri, omni_id, ALICE)
+        failed, found = await _call(client, alice_chat, AGENT_LIST_TOOL_NAME, name="builder")
+        assert not failed, found
+        thread_id = found["data"][0]["session_id"]
+
+        read = await client.get(f"/v1/sessions/{thread_id}/items", headers=alice_chat)
+        assert read.status_code == 200, read.text
+        # Only its history opens: the rest of that chat stays on the other agent's side.
+        for rest in ("", "/files"):
+            kept = await client.get(f"/v1/sessions/{thread_id}{rest}", headers=alice_chat)
+            assert kept.status_code == 404, kept.text
+
+        # Bob's chat in the same Omni, and a role session on its board, still can't.
+        bob_chat = _session(db_uri, omni_id, BOB)
+        role = _session(db_uri, omni_id, ALICE, role=True)
+        for headers in (bob_chat, role):
+            refused = await client.get(f"/v1/sessions/{thread_id}/items", headers=headers)
+            assert refused.status_code == 404, refused.text
+    finally:
+        for undo in unregister:
+            undo()

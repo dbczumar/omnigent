@@ -69,7 +69,7 @@ import {
   structuredErrorFields,
 } from "@/lib/blocks";
 import { BlockStream } from "@/lib/blockStream";
-import { itemsToBlocks } from "@/lib/itemsToBlocks";
+import { itemsToBlocks, unansweredPermissionCardKey } from "@/lib/itemsToBlocks";
 import {
   isMessageItem,
   isTerminalCommandItem,
@@ -7993,7 +7993,8 @@ function reconcileElicitationBlocks(
 }
 
 /**
- * Drop live question / plan cards that history has already rebuilt.
+ * Drop live question, plan and unanswered permission cards that history has
+ * already rebuilt.
  *
  * An answered card stays in the block list, and history hydration
  * reconstructs the same card from the persisted tool call once its
@@ -8013,15 +8014,17 @@ function withoutRebuiltUserInputCards(
   historyBlocks: AnyBlock[],
 ): AnyBlock[] {
   const rebuilt = new Set<string>();
+  const cardKey = (b: ElicitationBlock): string | null =>
+    userInputElicitationKey(b) ?? unansweredPermissionCardKey(b);
   for (const b of historyBlocks) {
     if (b.type !== "elicitation") continue;
-    const key = userInputElicitationKey(b);
+    const key = cardKey(b);
     if (key !== null) rebuilt.add(key);
   }
   if (rebuilt.size === 0) return liveBlocks;
   return liveBlocks.filter((b) => {
     if (b.type !== "elicitation" || b.status !== "responded") return true;
-    const key = userInputElicitationKey(b);
+    const key = cardKey(b);
     return key === null || !rebuilt.has(key);
   });
 }
@@ -10812,6 +10815,11 @@ function contentKeyOf(content: MessageContentBlock[]): string {
 /** A send the server saved: sent with a pending id, or replayed from the snapshot. */
 function isSavedSend(p: PendingUserMessage): boolean {
   return p.pendingId !== undefined || p.replayed === true;
+}
+
+/** Whether the server holds messages for this session that no turn has taken yet. */
+export function hasServerQueuedInputs(state: Pick<ChatState, "pendingUserMessages">): boolean {
+  return state.pendingUserMessages.some(isSavedSend);
 }
 
 /**

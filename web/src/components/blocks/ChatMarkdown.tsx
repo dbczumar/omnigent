@@ -47,9 +47,10 @@ import {
   WORKSPACE_IMAGE_ATTR,
 } from "@/components/ai-elements/streamdown-security";
 import { WorkspaceMarkdownImage } from "./WorkspaceMarkdownImage";
-import { FactoryTicketLink, useFactoryTicketLinks } from "./FactoryTicketLink";
+import { AgentTaskLink, FactoryTicketLink, useFactoryTicketLinks } from "./FactoryTicketLink";
 import {
   remarkFactoryTicketReferences,
+  boardTicketFromHref,
   ticketReferenceFromHref,
 } from "@/lib/factoryTicketReferences";
 import { ConversationScopeContext } from "@/components/chat/conversationScope";
@@ -407,12 +408,17 @@ function PullRequestLinkLabel({ children }: { children: React.ReactNode }) {
   );
 }
 
+// A chat on this server written as a path, or a hand-over's `/c/<id>?task=T-4`. Only
+// the task query routes in place, so agent text can't set other chat params with a click.
+const RELATIVE_CHAT_PATH = /^\/c\/[A-Za-z0-9_-]{1,64}(?:\?task=T-[1-9][0-9]{0,14})?$/;
+
 /**
  * The in-app chat path for an `omnigent://<host>/c/<id>` link to the server this
- * page is on, or null. Links to other servers keep their deep-link href.
+ * page is on, or a chat path, or null. Links to other servers keep their deep-link href.
  */
 function currentServerSessionPath(href: unknown): string | null {
   if (typeof href !== "string" || typeof window === "undefined") return null;
+  if (RELATIVE_CHAT_PATH.test(href)) return href;
   return sameServerSessionPath(href, window.location);
 }
 
@@ -583,8 +589,7 @@ export function WorkspaceFileLink({
         </ServerSessionLink>
       );
     }
-    // Rebase an app-internal link (e.g. an agent's `/clear` "the new chat"
-    // `/c/<id>`) under the deployment base path; no-op for external URLs, `#`
+    // Rebase an app-internal link (e.g. `/space/<id>`) under the deployment base path; no-op for external URLs, `#`
     // fragments, and at the origin root. The router basename does not reach raw
     // markdown anchors, so they are prefixed here.
     const destination = projectHref ?? href;
@@ -1141,8 +1146,20 @@ export function MarkdownLink(props: WithHastNode<React.ComponentPropsWithoutRef<
 }
 
 function MarkdownLinkContent(props: WithHastNode<React.ComponentPropsWithoutRef<"a">>) {
+  const ticketScope = useFactoryTicketLinks();
   const ticketReference = ticketReferenceFromHref(props.href);
   if (ticketReference) return <FactoryTicketLink reference={ticketReference} />;
+  const boardTicket = boardTicketFromHref(props.href);
+  if (boardTicket && ticketScope?.agentSessionId && boardTicket.projectId === ticketScope.projectId)
+    return (
+      <AgentTaskLink
+        conversationId={ticketScope.agentSessionId}
+        projectId={ticketScope.projectId}
+        ticket={{ ticketId: boardTicket.ticketId }}
+      >
+        {props.children}
+      </AgentTaskLink>
+    );
   const personName = trustedPersonMentionName(props);
   if (personName !== null) {
     const node = props.node as { properties?: Record<string, unknown> } | undefined;

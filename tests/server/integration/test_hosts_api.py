@@ -57,6 +57,8 @@ from tests.server.helpers import websocket_scope as _websocket_scope
 pytestmark = pytest.mark.asyncio
 
 _HOST_ID = "33296f9b15e02671c34e013dd711407e"
+_STALE_HOST_ID = "1" * 32
+_OLDER_HOST_ID = "2" * 32
 # Binding persistence can exceed two seconds under parallel CI load.
 # A receive timeout cancels the ASGI app and disconnects the fake host.
 _LAUNCH_FRAME_TIMEOUT_S = 10.0
@@ -102,6 +104,7 @@ def _make_hello(
     harness_accounts: dict[str, dict[str, object]] | None = None,
     capabilities: list[str] | None = None,
     workspace_file_mentions: dict[str, bool] | None = None,
+    build_commit: str | None = None,
 ) -> str:
     """Encode a HostHelloFrame for tests.
 
@@ -124,6 +127,7 @@ def _make_hello(
             harness_accounts=harness_accounts,
             capabilities=capabilities or [],
             workspace_file_mentions=workspace_file_mentions,
+            build_commit=build_commit,
         )
     )
 
@@ -207,6 +211,7 @@ async def _connect_host(
     harness_accounts: dict[str, dict[str, object]] | None = None,
     capabilities: list[str] | None = None,
     workspace_file_mentions: dict[str, bool] | None = None,
+    build_commit: str | None = None,
 ) -> ApplicationCommunicator:
     """Connect a mock host via WebSocket tunnel.
 
@@ -236,6 +241,7 @@ async def _connect_host(
                 harness_accounts,
                 capabilities,
                 workspace_file_mentions,
+                build_commit,
             ),
         },
     )
@@ -764,6 +770,43 @@ async def test_hosts_api_gateway_inference_null_for_older_host(
     assert single.status_code == 200
     assert single.json()["gateway_inference"] is None
     assert single.json()["workspace_file_mentions"] is None
+
+
+async def test_hosts_api_marks_which_hosts_run_the_server_commit(
+    host_api_app: tuple[FastAPI, HostRegistry, HostStore, SqlAlchemyConversationStore],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """New chats default to a host on the server's commit, so each host says whether it is one."""
+    server_commit = "a" * 40
+    monkeypatch.setattr("omnigent.server.routes.hosts.running_build_commit", lambda: server_commit)
+    app, registry, _hs, _cs = host_api_app
+    _current = await _connect_host(app, registry, build_commit=server_commit)
+    _stale = await _connect_host(app, registry, _STALE_HOST_ID, "stale", build_commit="b" * 40)
+    _older = await _connect_host(app, registry, _OLDER_HOST_ID, "older")
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        listing = await client.get("/v1/hosts")
+        single = await client.get(f"/v1/hosts/{_HOST_ID}")
+
+    assert listing.status_code == 200
+    fields = {
+        h["host_id"]: (h["build_commit"], h["on_server_build"]) for h in listing.json()["hosts"]
+    }
+    assert fields == {
+        _HOST_ID: (server_commit, True),
+        _STALE_HOST_ID: ("b" * 40, False),
+        _OLDER_HOST_ID: (None, None),
+    }
+    assert (single.json()["build_commit"], single.json()["on_server_build"]) == (
+        server_commit,
+        True,
+    )
+
+    # A server that can't tell its own commit can't vouch for any host.
+    monkeypatch.setattr("omnigent.server.routes.hosts.running_build_commit", lambda: None)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        listing = await client.get("/v1/hosts")
+    assert {h["on_server_build"] for h in listing.json()["hosts"]} == {None}
 
 
 async def test_gateway_inference_reconverges_after_a_server_restart(

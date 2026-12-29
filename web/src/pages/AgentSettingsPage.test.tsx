@@ -59,6 +59,12 @@ vi.mock("@/projectHome/FactoryShareDialog", () => ({
   ),
 }));
 
+vi.mock("@/shell/AgentShareDialog", () => ({
+  AgentShareDialog: ({ agent: shared }: { agent: OmniAgent }) => (
+    <div data-testid="agent-share-dialog">{shared.project_id}</div>
+  ),
+}));
+
 const { AgentSettingsPage } = await import("./AgentSettingsPage");
 
 function agent(overrides: Partial<OmniAgent> = {}): OmniAgent {
@@ -93,7 +99,7 @@ function spend(overrides: Partial<OmniAgentSpend> = {}): OmniAgentSpend {
     limit_micros: null,
     remaining_micros: null,
     over_limit: false,
-    tasks: { status: "ready", days: 90, as_of: 0, by_task: {} },
+    tasks: { status: "ready", days: 29, by_task: {} },
     ...overrides,
   };
 }
@@ -231,6 +237,9 @@ describe("AgentSettingsPage", () => {
     expect(screen.getByTestId("mandate-dialog")).toHaveTextContent("a1");
     fireEvent.click(screen.getByTestId("agent-settings-access"));
     expect(screen.getByTestId("share-dialog")).toHaveTextContent("a1");
+    // Share… opens the same share dialog as the agent's row menu.
+    fireEvent.click(screen.getByTestId("agent-settings-share"));
+    expect(screen.getByTestId("agent-share-dialog")).toHaveTextContent("a1");
     expect(screen.getByTestId("agent-settings-internals")).toHaveAttribute(
       "href",
       "/projects/Release%20helper?projectId=a1",
@@ -243,8 +252,85 @@ describe("AgentSettingsPage", () => {
     renderPage();
 
     const people = await screen.findByTestId("agent-settings-people");
-    expect(within(people).getAllByText("You")).toHaveLength(2);
+    expect(within(people).getAllByText("You")).toHaveLength(1);
     expect(people).not.toHaveTextContent("local");
+  });
+
+  it.each([null, "me@example.com"])(
+    "shows only Owner while the agent runs as its owner (identity %s)",
+    async (identity) => {
+      api.getOmniAgent.mockResolvedValue(agent({ identity }));
+      renderPage();
+
+      const people = await screen.findByTestId("agent-settings-people");
+      expect(within(people).getByText("Owner")).toBeInTheDocument();
+      expect(people).not.toHaveTextContent("Runs as");
+    },
+  );
+
+  it("keeps Transfer in Manage beside Delete agent, with phone-sized buttons", async () => {
+    api.getOmniAgent.mockResolvedValue(agent());
+    renderPage();
+
+    const manage = await screen.findByTestId("agent-settings-manage");
+    const transfer = within(manage).getByTestId("agent-transfer-open");
+    expect(transfer).toHaveClass("max-md:h-11");
+    expect(within(manage).getByTestId("agent-settings-delete")).toHaveClass("max-md:h-11");
+    expect(screen.getByTestId("agent-settings-people")).not.toHaveTextContent("Transfer");
+  });
+
+  it("shows a pending transfer's recipient Run as me under Manage, though they can't edit", async () => {
+    api.getOmniAgent.mockResolvedValue(
+      agent({
+        owner: "ann.lee@example.com",
+        identity: "ann.lee@example.com",
+        access: "viewer",
+        transfer: { to: "me@example.com", by: "ann.lee@example.com", at: 1 },
+      }),
+    );
+    renderPage();
+
+    const manage = await screen.findByTestId("agent-settings-manage");
+    expect(within(manage).getByTestId("agent-transfer-accept")).toHaveClass("max-md:h-11");
+    expect(within(manage).queryByTestId("agent-settings-delete")).not.toBeInTheDocument();
+    expect(within(manage).queryByTestId("agent-settings-internals")).not.toBeInTheDocument();
+  });
+
+  it("keeps a past transfer as history in People for a Viewer, with no Manage group", async () => {
+    api.getOmniAgent.mockResolvedValue(
+      agent({
+        owner: "bob.ray@example.com",
+        identity: "bob.ray@example.com",
+        access: "viewer",
+        transfers: [
+          {
+            from: "ann.lee@example.com",
+            to: "bob.ray@example.com",
+            by: "ann.lee@example.com",
+            at: 1,
+            identity_set_at: 2,
+          },
+        ],
+      }),
+    );
+    renderPage();
+
+    const people = await screen.findByTestId("agent-settings-people");
+    expect(within(people).getByTestId("agent-transfer-history")).toBeInTheDocument();
+    expect(screen.queryByTestId("agent-settings-manage")).not.toBeInTheDocument();
+  });
+
+  it("puts the workers' harness under Advanced as the default for new workers", async () => {
+    api.getOmniAgent.mockResolvedValue(agent());
+    renderPage();
+
+    const advanced = await screen.findByTestId("agent-settings-advanced");
+    expect(within(advanced).getByRole("heading")).toHaveTextContent("Advanced");
+    expect(
+      await within(advanced).findByRole("combobox", { name: "Default harness for new workers" }),
+    ).toBeInTheDocument();
+    expect(screen.queryByTestId("agent-settings-workers")).not.toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Workers" })).not.toBeInTheDocument();
   });
 
   it("shows another person by name to a Manager, and the signed-in one as You", async () => {
@@ -284,6 +370,7 @@ describe("AgentSettingsPage", () => {
     await screen.findByTestId("agent-settings-mandate");
     expect(screen.queryByRole("button", { name: "Edit instructions" })).not.toBeInTheDocument();
     expect(screen.queryByTestId("agent-settings-access")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("agent-settings-share")).not.toBeInTheDocument();
     expect(screen.queryByTestId("agent-settings-internals")).not.toBeInTheDocument();
   });
 
@@ -546,7 +633,9 @@ describe("AgentSettingsPage", () => {
     });
     const { invalidate } = renderPage();
 
-    const trigger = await screen.findByRole("combobox", { name: "Workers' harness" });
+    const trigger = await screen.findByRole("combobox", {
+      name: "Default harness for new workers",
+    });
     // The default reads as the harness it is, by its product name.
     await waitFor(() => expect(trigger).toHaveTextContent("Claude Code"));
     expect(trigger).not.toHaveTextContent("Default");
@@ -557,7 +646,9 @@ describe("AgentSettingsPage", () => {
 
     await waitFor(() => expect(api.setWorkerHarness).toHaveBeenCalledWith("a1", "codex-native"));
     await waitFor(() =>
-      expect(screen.getByRole("combobox", { name: "Workers' harness" })).toHaveTextContent("Codex"),
+      expect(
+        screen.getByRole("combobox", { name: "Default harness for new workers" }),
+      ).toHaveTextContent("Codex"),
     );
     expect(invalidate).toHaveBeenCalledWith({ queryKey: ["omni-agents"] });
   });
@@ -567,15 +658,17 @@ describe("AgentSettingsPage", () => {
     api.setWorkerHarness.mockRejectedValue(new Error("Codex isn't set up on this agent's host"));
     renderPage();
 
-    const trigger = await screen.findByRole("combobox", { name: "Workers' harness" });
+    const trigger = await screen.findByRole("combobox", {
+      name: "Default harness for new workers",
+    });
     await waitFor(() => expect(trigger).toHaveTextContent("Claude Code"));
     fireEvent.click(trigger);
     fireEvent.click(screen.getByRole("option", { name: "Codex" }));
 
     expect(await screen.findByText("Codex isn't set up on this agent's host")).toBeInTheDocument();
-    expect(screen.getByRole("combobox", { name: "Workers' harness" })).toHaveTextContent(
-      "Claude Code",
-    );
+    expect(
+      screen.getByRole("combobox", { name: "Default harness for new workers" }),
+    ).toHaveTextContent("Claude Code");
   });
 
   it("shows an Editor the workers' harness read-only", async () => {
@@ -591,7 +684,9 @@ describe("AgentSettingsPage", () => {
     renderPage();
 
     expect(await screen.findByTestId("agent-settings-harness")).toHaveTextContent("Codex");
-    expect(screen.queryByRole("combobox", { name: "Workers' harness" })).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("combobox", { name: "Default harness for new workers" }),
+    ).not.toBeInTheDocument();
     expect(api.setWorkerHarness).not.toHaveBeenCalled();
   });
   it("reads the saved harness from the agent where the setting's route is off", async () => {
@@ -600,6 +695,8 @@ describe("AgentSettingsPage", () => {
     renderPage();
 
     expect(await screen.findByTestId("agent-settings-harness")).toHaveTextContent("Claude Code");
-    expect(screen.queryByRole("combobox", { name: "Workers' harness" })).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("combobox", { name: "Default harness for new workers" }),
+    ).not.toBeInTheDocument();
   });
 });

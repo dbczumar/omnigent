@@ -141,7 +141,8 @@ def fork_from_first_response(page: Page, source_id: str) -> str:
     first_assistant = page.locator(_ASSISTANT).first
     expect(first_assistant).to_be_visible(timeout=30_000)
     first_assistant.hover()
-    first_assistant.get_by_test_id("fork-from-response").click()
+    first_assistant.get_by_test_id("reply-actions-menu").click()
+    page.get_by_test_id("fork-from-response").click()
     dialog = page.get_by_test_id("fork-session-dialog")
     expect(dialog).to_be_visible()
     submit = page.get_by_test_id("fork-session-submit")

@@ -45,6 +45,7 @@ import { observeServerResponse } from "@/lib/serverRestart";
 import { APP_QUERY_DEFAULTS } from "@/lib/queryRetry";
 import { RateLimitBanner } from "@/components/RateLimitBanner";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { spendSummary } from "@/lib/omniAgentsApi";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { userColor } from "@/lib/userBadge";
 import { CapabilitiesProvider } from "@/lib/CapabilitiesContext";
@@ -900,6 +901,40 @@ describe("Expanded Factory ticket", () => {
     expect(screen.getByTestId("factory-ticket-board")).toBeVisible();
   });
 
+  it("rests a phone's comment box as one line until it's tapped", async () => {
+    vi.mocked(useProjectFolderMenu).mockReturnValue({
+      actions: {},
+      dialogs: null,
+    } as unknown as ReturnType<typeof useProjectFolderMenu>);
+    viewport.phone = true;
+    serve({ owned: true, level: LEVEL_EDIT });
+    renderHome(true, `/projects/Payments?ticket=${TICKET_ID}`);
+    const panel = await screen.findByTestId("factory-ticket-panel");
+    const comment = await within(panel).findByRole("textbox", { name: "Comment" });
+    const form = comment.closest("form")!;
+    const toolbar = within(form).getByRole("button", { name: /Attach media/ }).parentElement!;
+    expect(form).toHaveAttribute("data-resting");
+    expect(comment).toHaveAttribute("rows", "1");
+    expect(comment).toHaveClass("min-h-9");
+    expect(toolbar).toHaveClass("hidden");
+    // Tapped, it opens with its actions, and stays open so a tap on one isn't lost.
+    fireEvent.focus(comment);
+    expect(form).not.toHaveAttribute("data-resting");
+    expect(comment).toHaveAttribute("rows", "3");
+    expect(toolbar).not.toHaveClass("hidden");
+    fireEvent.blur(comment);
+    expect(form).not.toHaveAttribute("data-resting");
+  });
+
+  it("keeps a desktop comment box open", async () => {
+    serve({ owned: true, level: LEVEL_EDIT });
+    renderHome(true);
+    const panel = await openTicketCard();
+    const comment = await within(panel).findByRole("textbox", { name: "Comment" });
+    expect(comment.closest("form")).not.toHaveAttribute("data-resting");
+    expect(comment).toHaveAttribute("rows", "3");
+  });
+
   it("defers a covered ticket's saved scroll until its side chat closes", async () => {
     serve({ owned: true, level: LEVEL_READ });
     saveScrollTop(JSON.stringify(["factory-ticket", PROJECT_ID, TICKET_ID]), 180);
@@ -1637,6 +1672,32 @@ describe("Factory project home gate", () => {
     );
   });
 
+  it("folds an agent's lone Done lane into Finished, so its active lanes get the width", async () => {
+    serve({
+      owned: true,
+      level: LEVEL_MANAGE,
+      override: (method, path) =>
+        method === "GET" && path === "/v1/omni-agents"
+          ? [
+              200,
+              {
+                object: "list",
+                data: [
+                  { object: "omni_agent", id: "agent-1", project_id: PROJECT_ID, name: "Omni" },
+                ],
+              },
+            ]
+          : undefined,
+    });
+    renderHome(true);
+    expect(await screen.findByTestId("factory-lane-finished")).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Done" })).toBeNull();
+    expect(screen.getByRole("region", { name: "Open" })).toBeInTheDocument();
+    // Opening Finished shows Done as its lane.
+    fireEvent.click(screen.getByRole("button", { name: /^Finished: / }));
+    expect(await screen.findByRole("region", { name: "Done" })).toBeInTheDocument();
+  });
+
   it("offers filing with the first stage's clear empty state", async () => {
     let openTickets: ReturnType<typeof ticket>[] = [];
     serve({
@@ -2236,6 +2297,51 @@ describe("Factory project spend", () => {
       await vi.advanceTimersByTimeAsync(120_000);
     });
     expect(recorded.filter(({ path }) => path.startsWith(spendPath))).toHaveLength(1);
+  });
+
+  it("gives the spend button a phone-sized tap target", async () => {
+    serve({
+      owned: true,
+      level: LEVEL_MANAGE,
+      betaAvailable: true,
+      override: (_method, path) => (path === spendPath ? [200, spend] : undefined),
+    });
+    renderHome(true, undefined, { title: true });
+    expect(await screen.findByRole("button", { name: /^Total spend:/ })).toHaveClass("max-md:h-11");
+  });
+
+  it("counts this month on an agent's board, with the figure its budget shows", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.setSystemTime(new Date("2024-10-10T12:00:00Z"));
+    const recorded = serve({
+      owned: true,
+      level: LEVEL_MANAGE,
+      betaAvailable: true,
+      override: (method, path) =>
+        path === spendPath
+          ? [200, { ...spend, total_micros: 123_450_000 }]
+          : method === "GET" && path === "/v1/omni-agents"
+            ? [
+                200,
+                {
+                  object: "list",
+                  data: [
+                    { object: "omni_agent", id: "agent-1", project_id: PROJECT_ID, name: "Omni" },
+                  ],
+                },
+              ]
+            : undefined,
+    });
+    renderHome(true, undefined, { title: true });
+    // The agent's settings show the same records' month as "$123 this month", not "$123.45".
+    expect(spendSummary({ spent_micros: 123_450_000, limit_micros: null })).toBe("$123 this month");
+    fireEvent.click(await screen.findByRole("button", { name: "Total spend: $123 · this month" }));
+    const details = await screen.findByRole("dialog", { name: "Project spend" });
+    expect(within(details).getByRole("heading")).toHaveTextContent("Project spend · this month");
+    expect(
+      recorded.filter(({ path }) => path.startsWith(spendPath)).map(({ path }) => path),
+    ).toEqual([`${spendPath}?days=10`]);
+    expect(screen.queryByText(/7 days/)).toBeNull();
   });
 
   it.each([false, true])(

@@ -6,11 +6,12 @@ the project counts: the owner's and teammates' chats, the leads and the workers.
 - **This month** adds up the project's daily cost totals (:func:`omnigent.factory.beta.cost.spend`)
   from the first UTC day of the current month through today. It is as fresh as the
   last cost flush, about half a minute.
-- **A task's cost** reads Factory's spend attribution by ticket
-  (:mod:`omnigent.factory.beta.attribution_snapshot`), which shares each session's
-  daily cost among the tickets it worked on. A task is charged for its own ticket and
-  for the tickets that relate to it. The attribution is a snapshot that an Editor
-  refreshes, so it can lag; :func:`refresh_task_costs` builds it.
+- **A task's cost** is what the sessions linked to its tickets spent this month: each
+  cost is charged to the tickets its session is linked to when the cost is written
+  (:func:`omnigent.factory.beta.cost.ticket_spend`), so a task's cost only grows. A
+  task is charged for its own ticket and for the tickets that relate to it.
+- **Coordination** is the rest of the month: what sessions linked to no ticket spent,
+  such as a lead planning and answering, so it and the tasks add up to the month.
 
 Turns on a model without a price add nothing anywhere: Factory records only priced
 costs. Every figure is in integer micro-dollars and approximate, as Factory's are.
@@ -21,9 +22,7 @@ spend read rather than at startup.
 
 from __future__ import annotations
 
-import contextvars
 import datetime
-import logging
 import threading
 import time
 from typing import TYPE_CHECKING, Any
@@ -32,22 +31,11 @@ if TYPE_CHECKING:
     from omnigent.factory.runtime import FactoryRuntime
     from omnigent.server.omni_agents import OmniAgent
 
-_logger = logging.getLogger(__name__)
 
-#: Days of attribution a task's cost covers, counting today.
-TASK_COST_DAYS = 90
-#: A task-cost snapshot older than this is rebuilt when the owner looks at spend.
-TASK_COST_STALE_SECONDS = 5 * 60
-#: Most refresh phases one rebuild runs; each phase is bounded by Factory's clock.
-REFRESH_PHASES_MAX = 200
-#: Most attribution pages one read takes, at the store's page size.
-TASK_COST_PAGES_MAX = 20
-_PAGE = 100
 #: Most other agents' boards whose cost one spend read brings back to the tasks here.
 VIA_BOARDS_MAX = 20
-
-_refreshing: set[str] = set()
-_refreshing_lock = threading.Lock()
+#: Seconds a board's task costs are reused for, about as often as costs are written.
+BOARD_COSTS_SECONDS = 30.0
 
 
 def month_window(now: float) -> tuple[str, int, int]:
@@ -76,53 +64,29 @@ def month_spend(factory: FactoryRuntime, project_id: str, *, now: float) -> dict
     }
 
 
-def _split(micros: int, ways: int) -> list[int]:
-    """*micros* in *ways* whole shares that add back up to it."""
-    share, rest = divmod(micros, ways)
-    return [share + (1 if index < rest else 0) for index in range(ways)]
+def task_costs(factory: FactoryRuntime, project_id: str, *, now: float) -> dict[str, Any]:
+    """Each task's cost this month; see :func:`_task_costs`."""
+    return _task_costs(factory, project_id, now=now)[0]
 
 
-def task_costs(factory: FactoryRuntime, project_id: str) -> dict[str, Any]:
-    """Each task's cost from the latest attribution snapshot; see :func:`_task_costs`."""
-    return _task_costs(factory, project_id)[0]
-
-
-def _task_costs(factory: FactoryRuntime, project_id: str) -> tuple[dict[str, Any], dict[str, int]]:
-    """Each task's cost from the latest attribution snapshot, or ``status`` saying why not,
-    with each ticket's own cost.
+def _task_costs(
+    factory: FactoryRuntime, project_id: str, *, now: float
+) -> tuple[dict[str, Any], dict[str, int]]:
+    """Each task's cost this month, or ``status`` saying why not, with each ticket's own.
 
     A ticket labeled as a task keeps its own cost. Any other ticket's cost goes to the
     tasks on this project it relates to, shared evenly; one that relates to no task is
-    a task of its own, as the Tasks list shows it.
+    a task of its own, as the Tasks list shows it. A deleted ticket's cost is left out,
+    so it counts as Coordination.
     """
-    from omnigent.factory.beta import attribution_snapshot
+    from omnigent.factory.beta import cost
     from omnigent.omni_agents.scope import is_task
 
+    _, first_day, today = month_window(now)
+    days = today - first_day + 1
     if not factory.beta_open(project_id):
-        return {"status": "untracked", "days": TASK_COST_DAYS, "by_task": {}}, {}
-    # A rebuild that swaps the snapshot mid-read fails the next page; start over once.
-    for attempt in range(2):
-        by_ticket: dict[str, int] = {}
-        after: str | None = None
-        page: dict[str, Any] = {}
-        try:
-            for _ in range(TASK_COST_PAGES_MAX):
-                page = attribution_snapshot.read_snapshot(
-                    factory,
-                    project_id,
-                    dimension="ticket",
-                    days=TASK_COST_DAYS,
-                    after=after,
-                    limit=_PAGE,
-                )
-                for item in page["items"]:
-                    by_ticket[item["ticket_id"]] = item["micros"]
-                if (after := page["next_cursor"]) is None:
-                    break
-            break
-        except attribution_snapshot.SnapshotUnavailable:
-            if attempt or after is None:
-                return {"status": "not_calculated", "days": TASK_COST_DAYS, "by_task": {}}, {}
+        return {"status": "untracked", "days": days, "by_task": {}}, {}
+    by_ticket, unreadable = cost.ticket_spend(factory.beta, project_id, first_day, today)
     tickets = factory.tickets.get_tickets(project_id, sorted(by_ticket)) if by_ticket else {}
     by_task: dict[str, int] = {}
     for ticket_id, micros in by_ticket.items():
@@ -141,27 +105,26 @@ def _task_costs(factory: FactoryRuntime, project_id: str) -> tuple[dict[str, Any
             ]
         )
         for task_id, share in zip(
-            tasks or [ticket_id], _split(micros, len(tasks) or 1), strict=True
+            tasks or [ticket_id], cost.split(micros, len(tasks) or 1), strict=True
         ):
             by_task[task_id] = by_task.get(task_id, 0) + share
     return {
         "status": "ready",
-        "days": TASK_COST_DAYS,
-        "as_of": page.get("as_of"),
-        "partial": bool(page.get("partial")) or after is not None,
+        "days": days,
+        "partial": bool(unreadable),
         "by_task": by_task,
     }, by_ticket
 
 
 def via_costs(
-    factory: FactoryRuntime, project_id: str, reader: str | None
+    factory: FactoryRuntime, project_id: str, reader: str | None, *, now: float
 ) -> dict[str, list[dict[str, Any]]]:
     """What other agents paid for this project's tasks, by task, as *reader* may see it.
 
     A task's milestone on another agent's board is work that agent does, so its sessions
     count against that agent's own spend and limit, never this project's. Its cost is
     listed under the task with the agent that paid, one entry per agent; ``micros`` is
-    ``None`` while that board's task costs aren't calculated. A board *reader* can't
+    ``None`` while that board's spend isn't tracked. A board *reader* can't
     read is left out, as its milestones are hidden from them on the task.
 
     It covers the tasks among the project's most recently updated tickets, as the Tasks
@@ -194,7 +157,7 @@ def via_costs(
         ):
             continue
         shown += 1
-        costs = _board_costs(factory, board_id)
+        costs = _board_costs(factory, board_id, now=now)
         for task_id, child_id in wanted[board_id]:
             entry = by_task.setdefault(task_id, {}).setdefault(
                 board_id, {"agent_id": board_id, "agent_name": board.name, "micros": None}
@@ -210,125 +173,34 @@ def _child_cost(costs: tuple[dict[str, int], dict[str, int]], child_id: str) -> 
     return by_task[child_id] if child_id in by_task else by_ticket.get(child_id, 0)
 
 
-#: Each board's task and ticket costs, by the snapshot they were read from.
+#: Each board's task and ticket costs, with when they were read.
 _board_cache: dict[str, tuple[float, tuple[dict[str, int], dict[str, int]]]] = {}
 _board_cache_lock = threading.Lock()
 
 
 def _board_costs(
-    factory: FactoryRuntime, board_id: str
+    factory: FactoryRuntime, board_id: str, *, now: float
 ) -> tuple[dict[str, int], dict[str, int]] | None:
-    """A board's task and ticket costs, or ``None`` before its snapshot is built.
+    """A board's task and ticket costs this month, or ``None`` when they aren't tracked.
 
-    They change only when the snapshot is rebuilt, so a board is read once per snapshot
-    however often the agents it works for are polled.
+    They're reused for :data:`BOARD_COSTS_SECONDS`, so however often the agents a board
+    works for are polled, it's read about once per cost write.
     """
-    as_of = _snapshot_as_of(factory, board_id)
-    if as_of is None:
-        return None
     with _board_cache_lock:
         cached = _board_cache.get(board_id)
-    if cached is not None and cached[0] == as_of:
+    if cached is not None and 0 <= now - cached[0] < BOARD_COSTS_SECONDS:
         return cached[1]
-    view, by_ticket = _task_costs(factory, board_id)
+    view, by_ticket = _task_costs(factory, board_id, now=now)
     if view["status"] != "ready":
         return None
     costs = (view["by_task"], by_ticket)
     with _board_cache_lock:
-        _board_cache[board_id] = (as_of, costs)
+        _board_cache[board_id] = (now, costs)
     return costs
-
-
-def refreshable_boards(
-    factory: FactoryRuntime, view: dict[str, Any], reader: str | None
-) -> list[str]:
-    """The boards in *view*'s ``via`` that *reader* may refresh: Editor there, as Factory's
-    own refresh route requires."""
-    from omnigent.server.auth import LEVEL_EDIT
-
-    boards = []
-    for board_id in sorted(
-        {paid["agent_id"] for entries in view["tasks"]["via"].values() for paid in entries}
-    ):
-        board = factory.project(board_id, refresh_gate=False)
-        level = factory.project_level(board, reader) if board is not None else None
-        if level is not None and level >= LEVEL_EDIT:
-            boards.append(board_id)
-    return boards
 
 
 def _ticket(factory: FactoryRuntime, project_id: str, ticket_id: str) -> Any:
     return factory.tickets.get_ticket(project_id, ticket_id)
-
-
-def refresh_task_costs(factory: FactoryRuntime, project_id: str) -> bool:
-    """Run attribution refresh phases until a snapshot finishes; ``True`` once one does.
-
-    The caller owns the Editor gate, as for Factory's own refresh route.
-    """
-    from omnigent.factory.beta import attribution_snapshot
-
-    for _ in range(REFRESH_PHASES_MAX):
-        try:
-            progress = attribution_snapshot.refresh_snapshot(
-                factory, project_id, days=TASK_COST_DAYS
-            )
-        except attribution_snapshot.SnapshotRefreshConflict:
-            return False
-        if progress["complete"]:
-            return True
-    return False
-
-
-def _snapshot_as_of(factory: FactoryRuntime, project_id: str) -> float | None:
-    """When the task-cost snapshot was built, or ``None`` with none built yet."""
-    from omnigent.factory.beta import attribution_snapshot
-    from omnigent.factory.beta.store import BetaStoreError
-
-    try:
-        saved = factory.beta.get_doc(
-            project_id, attribution_snapshot.HEAD_KIND, str(TASK_COST_DAYS)
-        )
-    except BetaStoreError:
-        return None
-    as_of = saved.payload.get("as_of") if saved is not None else None
-    return as_of if isinstance(as_of, int | float) else None
-
-
-def _snapshot_age(factory: FactoryRuntime, project_id: str, now: float) -> float | None:
-    """Seconds since the task-cost snapshot was built, or ``None`` with none built yet."""
-    as_of = _snapshot_as_of(factory, project_id)
-    return None if as_of is None else now - as_of
-
-
-def refresh_if_stale(factory: FactoryRuntime, project_id: str, *, now: float) -> bool:
-    """Start rebuilding a missing or stale task-cost snapshot in the background.
-
-    Returns whether a rebuild started. One runs per project at a time; Factory's lease
-    also keeps two servers from building the same one.
-    """
-    if not factory.beta_open(project_id):
-        return False
-    age = _snapshot_age(factory, project_id, now)
-    if age is not None and age < TASK_COST_STALE_SECONDS:
-        return False
-    with _refreshing_lock:
-        if project_id in _refreshing:
-            return False
-        _refreshing.add(project_id)
-    context = contextvars.copy_context()
-
-    def run() -> None:
-        try:
-            context.run(refresh_task_costs, factory, project_id)
-        except Exception:
-            _logger.exception("Couldn't refresh task costs for %s", project_id)
-        finally:
-            with _refreshing_lock:
-                _refreshing.discard(project_id)
-
-    threading.Thread(target=run, name="omni-agent-task-costs", daemon=True).start()
-    return True
 
 
 def agent_spend(
@@ -340,9 +212,10 @@ def agent_spend(
 ) -> dict[str, Any]:
     """The agent's spend view: this month against its limit, and each task's cost.
 
-    ``tasks.via`` lists, by task, what other agents paid for its milestones on their
-    boards, as *reader* may see it (see :func:`via_costs`); none of it is in this
-    agent's month.
+    ``tasks.coordination_micros`` is the rest of the month, so it and the tasks' costs
+    add up to ``spent_micros``. ``tasks.via`` lists, by task, what other agents paid for
+    its milestones on their boards, as *reader* may see it (see :func:`via_costs`); none
+    of it is in this agent's month.
     """
     now = time.time() if now is None else now
     limit = agent.monthly_limit_micros
@@ -358,13 +231,20 @@ def agent_spend(
         }
         tasks: dict[str, Any] = {
             "status": "untracked",
-            "days": TASK_COST_DAYS,
+            "days": month[2] - month[1] + 1,
             "by_task": {},
+            "coordination_micros": 0,
             "via": {},
         }
     else:
+        # The tasks are read first: a ticket's charge is written after its day total, so
+        # the month read next includes every charge read here.
+        tasks = task_costs(factory, agent.id, now=now)
         spent = month_spend(factory, agent.id, now=now)
-        tasks = {**task_costs(factory, agent.id), "via": via_costs(factory, agent.id, reader)}
+        tasks["coordination_micros"] = max(
+            spent["spent_micros"] - sum(tasks["by_task"].values()), 0
+        )
+        tasks["via"] = via_costs(factory, agent.id, reader, now=now)
     return {
         "object": "omni_agent.spend",
         "agent_id": agent.id,

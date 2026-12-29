@@ -35,6 +35,7 @@ from omnigent.native.native_coding_agents import (
     native_coding_agent_for_harness,
     native_coding_agent_for_wrapper_label,
 )
+from omnigent.native.permission_denials import STOPPED_PERMISSION_REQUEST_REASON
 from omnigent.native.policy_allow_cache import ALLOW_CACHE_FIELD, MAX_ALLOW_CACHE_SECONDS
 from omnigent.pi_extension_ui import timeout_seconds, to_elicitation_params, to_ui_response
 from omnigent.policies.types import EvaluationContext, PolicyResult
@@ -742,9 +743,14 @@ def register_hooks_routes(
             )
         factory = getattr(request.app.state, "factory", None)
         if is_claude and factory is not None:
-            from omnigent.omni_agents.unprompted import front_lead_runs_unprompted
+            from omnigent.omni_agents.unprompted import (
+                front_lead_runs_unprompted,
+                is_read_only_factory_lookup,
+            )
 
-            if await asyncio.to_thread(front_lead_runs_unprompted, factory, conv, tool_name):
+            if is_read_only_factory_lookup(tool_name) or await asyncio.to_thread(
+                front_lead_runs_unprompted, factory, conv, tool_name
+            ):
                 return Response(
                     content=json.dumps(
                         {
@@ -925,6 +931,13 @@ def register_hooks_routes(
 
         behavior = "allow" if result.action == "accept" else "deny"
         decision: dict[str, Any] = {"behavior": behavior}
+        if result.action == "cancel":
+            # Stop cancelled the prompt. A bare deny reads to the model as the
+            # user rejecting the call, and the turn goes on to retry it.
+            decision["message"] = STOPPED_PERMISSION_REQUEST_REASON
+            if is_claude:
+                # Claude Code's deny contract: end the turn instead of carrying on.
+                decision["interrupt"] = True
         # A decline can carry feedback typed into the web card (the
         # ExitPlanMode "Reject with feedback" flow). Claude's
         # PermissionRequest decision contract surfaces it via

@@ -80,6 +80,7 @@ import { cn } from "@/lib/utils";
 import { formatTargetDate } from "@/shell/agentTasks/taskDates";
 import { type TaskState, taskState } from "@/shell/agentTasks/taskState";
 import { SessionUpdatedLabel } from "@/shell/sessionRowMeta";
+import { cancelTicketMutationKey, FactoryTicketCancel } from "./FactoryTicketCancel";
 import { CopyTicketLinkButton, FactoryRelatedTickets } from "./FactoryRelatedTickets";
 import { RoleMentionTextarea } from "./FactoryRoleMentions";
 import { StageIcon } from "./FactoryStageAppearance";
@@ -96,7 +97,7 @@ import {
   factoryTicketAttachmentsOptions,
 } from "./FactoryTicketAttachments";
 import { FactoryTaskCost } from "./FactoryTaskCost";
-import { FactoryAvatar } from "./FactoryAvatar";
+import { FactoryAvatar, PHONE_AVATAR_CLASS } from "./FactoryAvatar";
 import { FactoryTicketDecision } from "./FactoryTicketDecisionPanel";
 import { FactoryTicketWaitCard } from "./FactoryTicketWaitCard";
 import { askCommentText } from "./factoryTicketEvents";
@@ -104,7 +105,7 @@ import { factoryTicketActivityOptions, useLoadedTicketEvents } from "./useFactor
 import { TaskSubtasks } from "@/shell/agentTasks/TaskSubtasks";
 import { AgentMark } from "@/pages/globalTasks/AgentMark";
 import type { OmniAgent } from "@/lib/omniAgentsApi";
-import type { Milestone } from "@/lib/globalTasksApi";
+import type { Milestone, TaskHandOff } from "@/lib/globalTasksApi";
 import type { FocusedTaskRef } from "@/lib/taskFocusHint";
 import { factoryTicketPath } from "@/lib/factoryTicketReferences";
 import { FactoryTicketSignOffs } from "./FactoryTicketSignOffs";
@@ -115,14 +116,18 @@ import {
   TicketLabelEditor,
 } from "./FactoryTicketLabelControls";
 import {
+  AGENT_BOOKKEEPING_LABELS,
   ASSIGNEE_LABEL,
   ESCALATES_TO_LABEL,
+  HANDED_TO_LABEL,
+  STUCK_LABEL,
   TARGET_DATE_LABEL,
+  WAITING_LABEL,
   assigneeIsRole,
+  briefForViewer,
   labelWithKindName,
   personLabel,
   personName,
-  questionForViewer,
   ticketAssignee,
 } from "./factoryTicketLabels";
 import { FactoryTicketLayout } from "./FactoryTicketLayout";
@@ -200,6 +205,7 @@ function FactoryTicketPanelBody({
   permissionLevel,
   agent = null,
   listedState,
+  listedHandOff,
   onOpenTicket,
   ...layout
 }: {
@@ -224,6 +230,8 @@ function FactoryTicketPanelBody({
   agent?: OmniAgent | null;
   /** For a task, the state its row in the agent's Tasks list shows, when it's listed. */
   listedState?: TaskState;
+  /** For a handed-off task, where its row in the Tasks list says the hand-off stands. */
+  listedHandOff?: TaskHandOff | null;
   /** Opens another ticket in this panel's place; without it, a ticket opens on the board. */
   onOpenTicket?: (ticket: FocusedTaskRef) => void;
 } & TicketPanelLayoutProps) {
@@ -357,7 +365,11 @@ function FactoryTicketPanelBody({
   // succeeds; a refusal or deletion unbinds them, a transient failure doesn't.
   const leadId = identities.data?.data.find((role) => role.is_lead)?.active_session_id ?? null;
   const leadSessionId = useSessionReadable(leadId) ? leadId : null;
-  const { setEditing, setTitle, setDescription, changeStage, writePending } = editor;
+  const { setEditing, setTitle, setDescription, changeStage } = editor;
+  // A cancel in flight is a stage move too, so the other ways to move the ticket wait for it.
+  const canceling =
+    useIsMutating({ mutationKey: cancelTicketMutationKey(projectId, ticketId) }) > 0;
+  const writePending = editor.writePending || canceling;
   const removalRevision = useRef(0);
   const ticketKey = `${projectId}:${ticketId}`;
   const [opening, setOpening] = useState(() => ({ key: ticketKey, at: Date.now() }));
@@ -472,6 +484,11 @@ function FactoryTicketPanelBody({
   const stage = stages.find((candidate) => candidate.id === ticket.stage_id);
   // Reopen moves a finished ticket to the first active stage, where tickets start.
   const reopenTo = activeStages(stages)[0];
+  // A task's requester can end a task they filed; the board's cancelled stage is where it goes.
+  const cancelStage =
+    canEdit && viewerId !== null && ticket.requested_by === viewerId && !isEndStage(stages, stage)
+      ? endStages(stages).find((candidate) => candidate.outcome === "cancelled")
+      : undefined;
   const { title, description } = editor.fields(ticket);
   const titleError = editor.error("title");
   const descriptionError = editor.error("description");
@@ -492,13 +509,25 @@ function FactoryTicketPanelBody({
       (identities.data?.data ?? NO_ROLES).some((role) => assigneeIsRole(assigneeLabel, role)))
       ? agent
       : null;
-  // These show as their own rows; the label editor still edits them.
+  const handedTo = ticket.labels.find((label) => label.key === HANDED_TO_LABEL)?.value?.trim();
+  // The wait the hand-off itself set says what the Handed to row does; any other wait is news.
+  const handOffWait = Boolean(
+    handedTo &&
+    ticket.labels.some(
+      (label) =>
+        label.key === WAITING_LABEL && label.value.trim() === `on ${handedTo}, which does it`,
+    ),
+  );
+  // These show as their own rows, and an agent's bookkeeping isn't the person's to read; the
+  // label editor still edits them.
   const rowLabels = ticket.labels
     .filter(
       (label) =>
         label.key !== ASSIGNEE_LABEL &&
         !(label.key === TARGET_DATE_LABEL && targetDate) &&
-        !(ticket.escalation && label.key === ESCALATES_TO_LABEL),
+        !(ticket.escalation && label.key === ESCALATES_TO_LABEL) &&
+        !((agent || handedTo) && AGENT_BOOKKEEPING_LABELS.has(label.key)) &&
+        !(handOffWait && label.key === WAITING_LABEL),
     )
     .map((label) => labelWithKindName(label, kinds));
   const attachments = (
@@ -508,6 +537,7 @@ function FactoryTicketPanelBody({
       openedAt={opening.at}
       canEdit={canEdit}
       level={permissionLevel}
+      {...(agent && { title: "Files it made", emptyText: "No files yet." })}
     />
   );
   const properties = (twoColumns: boolean) => (
@@ -519,7 +549,15 @@ function FactoryTicketPanelBody({
             <div className="flex min-w-0 items-center gap-2 group-data-[columns=2]/ticket:contents">
               <dt className="text-muted-foreground">State</dt>
               <dd data-testid="factory-ticket-task-state">
-                {listedState ?? taskState(ticket, stage, viewerId)}
+                {listedState ??
+                  taskState(
+                    ticket,
+                    stage,
+                    viewerId,
+                    undefined,
+                    undefined,
+                    ticket.labels.some((label) => label.key === STUCK_LABEL),
+                  )}
               </dd>
             </div>
           ) : (
@@ -640,6 +678,17 @@ function FactoryTicketPanelBody({
               )}
             </dd>
           </div>
+          {handedTo && (
+            <div className="flex min-w-0 items-center gap-2 group-data-[columns=2]/ticket:contents">
+              <dt className="text-muted-foreground">Handed to</dt>
+              <dd data-testid="factory-ticket-handed-to" className="min-w-0 break-words">
+                {handedTo}
+                {handOffProgress(listedHandOff) && (
+                  <span className="text-muted-foreground"> · {handOffProgress(listedHandOff)}</span>
+                )}
+              </dd>
+            </div>
+          )}
           {ticket.escalation && escalationPerson && (
             <div className="flex min-w-0 items-center gap-2 group-data-[columns=2]/ticket:contents">
               <dt className="text-muted-foreground">Escalates to</dt>
@@ -652,7 +701,10 @@ function FactoryTicketPanelBody({
                 <FactoryAvatar
                   name={personName(escalationPerson)}
                   colorKey={escalationPerson}
-                  className={cn(!ticket.escalation.has_access && "opacity-50 grayscale")}
+                  className={cn(
+                    PHONE_AVATAR_CLASS,
+                    !ticket.escalation.has_access && "opacity-50 grayscale",
+                  )}
                 />
                 <span className="truncate">{personLabel(escalationPerson, viewerId)}</span>
                 {!ticket.escalation.has_access && (
@@ -688,6 +740,7 @@ function FactoryTicketPanelBody({
                 <FactoryAvatar
                   name={personName(ticket.requested_by)}
                   colorKey={ticket.requested_by}
+                  className={PHONE_AVATAR_CLASS}
                 />
                 <span className="truncate">{personLabel(ticket.requested_by, viewerId)}</span>
               </dd>
@@ -768,7 +821,10 @@ function FactoryTicketPanelBody({
           }
         />
       </div>
-      {twoColumns && <div ref={placeAttachments} className="w-full has-[>div:empty]:hidden" />}
+      {/* A task's files sit with its pull requests, as what its agent made. */}
+      {(twoColumns || agent) && (
+        <div ref={placeAttachments} className="w-full has-[>div:empty]:hidden" />
+      )}
       <div className="w-full empty:hidden">
         <FactoryRelatedTickets
           projectId={projectId}
@@ -851,7 +907,7 @@ function FactoryTicketPanelBody({
           />
           {agent && ticket.latest_update && (
             <p data-testid="factory-ticket-latest-update" className="text-sm text-muted-foreground">
-              {questionForViewer(currentBriefWording(ticket.latest_update), viewerId, {
+              {briefForViewer(currentBriefWording(ticket.latest_update), viewerId, {
                 address: ticket.ask != null,
               })}
             </p>
@@ -877,7 +933,17 @@ function FactoryTicketPanelBody({
       }
       restoreScroll={parseEventPosition(search.get("event")) === null}
       actions={
-        <CopyTicketLinkButton ticketId={ticketId} projectId={projectId} number={ticket.number} />
+        <>
+          {cancelStage && (
+            <FactoryTicketCancel
+              projectId={projectId}
+              ticketId={ticketId}
+              cancelStage={cancelStage}
+              disabled={writePending}
+            />
+          )}
+          <CopyTicketLinkButton ticketId={ticketId} projectId={projectId} number={ticket.number} />
+        </>
       }
       footer={
         canEdit && (
@@ -943,7 +1009,8 @@ function FactoryTicketPanelBody({
               }
             }}
           />
-          <FactoryTicketWaitCard projectId={projectId} labels={ticket.labels} />
+          {/* A hand-off's wait is on the agent its Handed to row names. */}
+          {!handOffWait && <FactoryTicketWaitCard projectId={projectId} labels={ticket.labels} />}
           {isEndStage(stages, stage) && (
             <FactoryTicketFinalResult
               projectId={projectId}
@@ -957,7 +1024,9 @@ function FactoryTicketPanelBody({
           {changeStage.isError && !isSupersededWrite(changeStage.error) && (
             <WriteError error={changeStage.error} />
           )}
-          {!twoColumns && <div ref={placeAttachments} className="w-full has-[>div:empty]:hidden" />}
+          {!twoColumns && !agent && (
+            <div ref={placeAttachments} className="w-full has-[>div:empty]:hidden" />
+          )}
           <ActivityAgentActorContext.Provider value={agentActor}>
             <TicketActivity
               projectId={projectId}
@@ -1394,6 +1463,11 @@ function TicketComment({
   const [text, setText] = useFactoryDraft(projectId, ticketId, "comment");
   const isMobile = useIsMobileViewport();
   const media = useFactoryTicketMedia(projectId, ticketId, "comment", setText);
+  // On a phone the box rests as one line, so the ticket keeps the screen. Once tapped it stays
+  // open until the comment posts: a tap on an action can blur it before the tap lands.
+  const [opened, setOpened] = useState(false);
+  const form = useRef<HTMLFormElement>(null);
+  const resting = isMobile && !opened && !text.trim() && media.entries.length === 0 && !media.error;
   const queryClient = useQueryClient();
   // One per ticket, so a post still pending when the panel reopens, or sign-in settles, isn't
   // made twice.
@@ -1406,8 +1480,11 @@ function TicketComment({
       commentOnTicket(projectId, ticketId, sent.trim()),
     {
       mutationKey,
-      onDone: ({ sent, sender }) =>
-        clearSentFactoryDrafts(projectId, ticketId, { comment: sent }, sender),
+      onDone: ({ sent, sender }) => {
+        clearSentFactoryDrafts(projectId, ticketId, { comment: sent }, sender);
+        // Still in the box, someone may write another, so it rests only once they've left.
+        if (!form.current?.contains(document.activeElement)) setOpened(false);
+      },
     },
   );
   function post(event: FormEvent) {
@@ -1437,7 +1514,10 @@ function TicketComment({
   }
   return (
     <form
+      ref={form}
       onSubmit={post}
+      onFocus={() => setOpened(true)}
+      data-resting={resting || undefined}
       className="flex min-w-0 flex-col gap-2 rounded-xl border p-2 focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/50"
     >
       <FactoryTicketMediaEditor
@@ -1447,6 +1527,7 @@ function TicketComment({
         media={media}
         disabled={posting}
         mediaClassName="max-h-[min(12rem,25dvh)] overflow-y-auto overscroll-contain"
+        toolbarHidden={resting}
         toolbarStart={
           <ProjectLinkCreate projectId={projectId} ticketId={ticketId} compact disabled={posting} />
         }
@@ -1454,6 +1535,7 @@ function TicketComment({
           <Button
             type="submit"
             size="sm"
+            className="mobile-touch-target"
             disabled={!text.trim() || posting || media.blocked || text.length > 2000}
           >
             {posting ? "Posting…" : "Comment"}
@@ -1466,8 +1548,11 @@ function TicketComment({
           placeholder={placeholder}
           value={ticketMediaEditorText(text, projectId)}
           maxLength={2000}
-          rows={3}
-          className="max-h-[min(10rem,20dvh)] resize-none border-0 bg-transparent shadow-none focus-visible:ring-0 dark:bg-transparent"
+          rows={resting ? 1 : 3}
+          className={cn(
+            "max-h-[min(10rem,20dvh)] resize-none border-0 bg-transparent shadow-none focus-visible:ring-0 dark:bg-transparent",
+            resting && "min-h-9",
+          )}
           placement="top"
           roles={roles}
           onValueChange={(value) =>
@@ -1484,4 +1569,14 @@ function TicketComment({
       {comment.isError && <WriteError error={comment.error} />}
     </form>
   );
+}
+
+/** How far the agent a task was handed to has got with it, as the detail's Handed to row says. */
+function handOffProgress(handOff: TaskHandOff | null | undefined): string | null {
+  if (!handOff) return null;
+  if (handOff.their_task) return `filed as its ${handOff.their_task}`;
+  if (handOff.acknowledged) return "acknowledged";
+  if (handOff.started === true) return "started";
+  if (handOff.started === false) return "not started yet";
+  return null;
 }

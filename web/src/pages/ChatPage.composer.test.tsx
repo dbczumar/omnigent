@@ -4294,8 +4294,9 @@ describe("Composer model/effort label", () => {
 
   it("keeps the harness visible when model and effort are unresolved", () => {
     // A claude-native session before the snapshot fills llmModel/sessionReasoningEffort
-    // has no model label and no effort label. The read-only label renders
-    // nothing rather than a placeholder — the gear still owns the config path.
+    // has no model label and no effort label. Claude Code runs its default model
+    // when none is requested, so the label names it; the harness stays visible
+    // in the agent icon, and the gear still owns the config path.
     useChatStore.setState({
       sessionModelOverride: null,
       sessionReasoningEffort: null,
@@ -4313,7 +4314,7 @@ describe("Composer model/effort label", () => {
         })}
       />,
     );
-    expect(screen.getByTestId("composer-agent-config-value")).toHaveTextContent("Claude Code");
+    expect(screen.getByTestId("composer-agent-config-value")).toHaveTextContent(/^Default$/);
     // The gear is still present so the user can open the config modal.
     expect(screen.getByTestId("composer-config-gear")).toBeTruthy();
   });
@@ -4399,7 +4400,7 @@ describe("Composer model/effort label", () => {
 
   it("does NOT fall back to the bare vendor name for a native wrapper with no model", () => {
     // A native wrapper's harnessLabel is the bare vendor name ("Claude"), which
-    // the gear tooltip owns now — the label must stay empty when unresolved
+    // the gear tooltip owns now — an unresolved model names the harness default
     // rather than resurrecting it. Only SDK/bundle agents get the fallback.
     useChatStore.setState({
       sessionModelOverride: null,
@@ -4418,7 +4419,7 @@ describe("Composer model/effort label", () => {
         })}
       />,
     );
-    expect(screen.getByTestId("composer-agent-config-value")).toHaveTextContent("Claude Code");
+    expect(screen.getByTestId("composer-agent-config-value")).toHaveTextContent(/^Default$/);
   });
 
   it("surfaces a cursor-native session's model from the override", () => {
@@ -13755,5 +13756,64 @@ describe("Composer when Claude Code refuses Auto", () => {
     const notice = screen.queryByTestId("composer-auto-unavailable");
     if (flagged) expect(notice).toHaveTextContent("didn't start Auto in this chat");
     else expect(notice).toBeNull();
+  });
+});
+
+describe("Composer Stop for queued messages", () => {
+  beforeEach(() => {
+    clearSessionDrafts();
+    useChatStore.setState({ conversationId: "conv_queued", blocks: [], pendingUserMessages: [] });
+  });
+
+  afterEach(() => {
+    cleanup();
+    clearSessionDrafts();
+    useChatStore.setState({ pendingUserMessages: [] });
+  });
+
+  it("offers Stop on an idle session whose messages wait on the server", () => {
+    useChatStore.setState({
+      pendingUserMessages: [
+        {
+          tempId: "pin_1",
+          content: [{ type: "input_text", text: "From Omni: tidy it" }],
+          replayed: true,
+        },
+      ],
+    });
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const props = composerProps({ status: "idle" });
+    render(<Composer {...props} />);
+
+    // A native agent may still be picking the message up.
+    expect(screen.queryByRole("button", { name: "Stop" })).not.toBeInTheDocument();
+    act(() => {
+      vi.advanceTimersByTime(3_000);
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Stop" }));
+    expect(props.onStop).toHaveBeenCalledTimes(1);
+
+    // Typing takes the button back to Send; the queue stays until Stop is pressed.
+    fireEvent.change(textarea(), { target: { value: "one more thing" } });
+    expect(screen.getByRole("button", { name: "Send" })).toBeInTheDocument();
+  });
+
+  it("keeps Send for an idle session with only an unsaved local message", () => {
+    useChatStore.setState({
+      pendingUserMessages: [{ tempId: "tmp_1", content: [{ type: "input_text", text: "hi" }] }],
+    });
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    render(<Composer {...composerProps({ status: "idle" })} />);
+    act(() => {
+      vi.advanceTimersByTime(3_000);
+    });
+    expect(screen.queryByRole("button", { name: "Stop" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Send" })).toBeInTheDocument();
   });
 });

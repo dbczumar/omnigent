@@ -6,7 +6,13 @@ import { act, cleanup, fireEvent, render, screen, within } from "@testing-librar
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import type { Agent } from "@/hooks/useAgents";
-import { LEVEL_OWNER } from "@/lib/permissionsApi";
+import {
+  LEVEL_COMMENT,
+  LEVEL_EDIT,
+  LEVEL_MANAGE,
+  LEVEL_OWNER,
+  LEVEL_READ,
+} from "@/lib/permissionsApi";
 import { useChatStore } from "@/store/chatStore";
 import type * as SessionsApiModule from "@/lib/sessionsApi";
 
@@ -740,6 +746,62 @@ function renderContent(
     </QueryClientProvider>,
   );
 }
+
+describe("AgentInfoContent debug details", () => {
+  beforeEach(() => {
+    versionEnv.serverVersion = "0.3.0.dev0";
+    versionEnv.hostVersion = "0.1.0";
+    useChatStore.setState({
+      sessionCostUsd: 1.234,
+      sessionUsageByModel: {
+        "claude-x": {
+          inputTokens: 10,
+          outputTokens: 5,
+          cacheReadInputTokens: 0,
+          cacheCreationInputTokens: 0,
+          totalTokens: 15,
+          totalCostUsd: 1.234,
+        },
+      },
+    });
+  });
+  afterEach(() => {
+    versionEnv.serverVersion = null;
+    versionEnv.hostVersion = undefined;
+    useChatStore.setState({ sessionCostUsd: null, sessionUsageByModel: null });
+  });
+
+  it.each([LEVEL_EDIT, LEVEL_COMMENT, LEVEL_READ])(
+    "shows a non-Manager (level %s) only the cost and policies",
+    (level) => {
+      renderContent("conv_dbg", level);
+      expect(screen.getByTestId("agent-info-session-cost")).toHaveTextContent("$1.23");
+      expect(screen.getByText("Policies")).toBeVisible();
+      expect(screen.queryByTestId("agent-info-debug")).toBeNull();
+      expect(screen.queryByTestId("agent-info-session-id")).toBeNull();
+      expect(screen.queryByTestId("agent-info-usage-by-model")).toBeNull();
+      expect(screen.queryByTestId("agent-info-versions")).toBeNull();
+    },
+  );
+
+  it.each([LEVEL_MANAGE, LEVEL_OWNER, null])(
+    "keeps session ID, token usage and versions in a closed Debug row (level %s)",
+    (level) => {
+      renderContent("conv_dbg", level);
+      expect(screen.getByTestId("agent-info-session-cost")).toBeVisible();
+      const debug = screen.getByTestId("agent-info-debug");
+      expect(debug).not.toHaveAttribute("open");
+      expect(screen.getByTestId("agent-info-session-id")).not.toBeVisible();
+      fireEvent.click(within(debug).getByText("Debug details"));
+      expect(debug).toHaveAttribute("open");
+      expect(screen.getByTestId("agent-info-session-id")).toHaveTextContent("conv_dbg");
+      expect(within(debug).getByTestId("agent-info-usage-by-model")).toBeInTheDocument();
+      expect(within(debug).getByTestId("agent-info-versions")).toHaveTextContent(
+        "server 0.3.0.dev0 · host 0.1.0",
+      );
+    },
+  );
+});
 
 describe("SessionPoliciesSection", () => {
   beforeEach(() => {

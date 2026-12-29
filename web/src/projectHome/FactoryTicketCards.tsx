@@ -35,14 +35,17 @@ import {
   useCardLinkMetadata,
 } from "./FactoryTicketCardStatus";
 import { askAttentionText, askNeedsViewer } from "./factoryTicketDecision";
-import { FactoryAvatar } from "./FactoryAvatar";
+import { FactoryAvatar, PHONE_AVATAR_CLASS } from "./FactoryAvatar";
 import { CARD_TOOLTIP_GUARDS, TicketLabelChips } from "./FactoryTicketLabelControls";
 import { FactoryTicketNumberLabel } from "./FactoryTicketNumber";
 import {
   ASSIGNEE_LABEL,
+  AGENT_BOOKKEEPING_LABELS,
   ESCALATES_TO_LABEL,
+  HANDED_TO_LABEL,
   NEEDS_HUMAN_LABEL,
   TARGET_DATE_LABEL,
+  WAITING_LABEL,
   labelWithKindName,
   personName,
   ticketAssignee,
@@ -294,6 +297,7 @@ export const TicketCard = memo(function TicketCard({
   const statusContext = useCardStatus();
   const needsYou = statusContext.enabled && askNeedsViewer(ticket.ask, statusContext.viewerId);
   const chipAsk = statusContext.enabled ? ticket.ask : undefined;
+  const handOff = handOffWait(ticket, statusContext.enabled);
   const targetDate = ticket.labels.find((label) => label.key === TARGET_DATE_LABEL)?.value?.trim();
   // On an agent's board people show only as the person a ticket escalates to.
   const showOwner = Boolean(ticket.owner_id) && !ticket.escalation;
@@ -338,6 +342,7 @@ export const TicketCard = memo(function TicketCard({
         {...linkProps}
         ticket={ticket}
         activityMark={!needsYou}
+        handOff={handOff}
         linkRef={linkRef}
         to={projectTicketPanelSearch(ticket.id, searchParams)}
         aria-label={ticket.title}
@@ -352,7 +357,7 @@ export const TicketCard = memo(function TicketCard({
           chipAsk && "ask",
           ticket.labels.some((label) => label.key === "kind") && "kind",
           !chipAsk && ticket.labels.some((label) => label.key === NEEDS_HUMAN_LABEL) && "needs",
-          ticket.labels.some((label) => cardChipLabel(ticket, label)) && "labels",
+          ticket.labels.some((label) => cardChipLabel(ticket, label, handOff)) && "labels",
           "updated",
           targetDate && "target",
           (ticket.comment_count > 0 || unread) && "comments",
@@ -403,12 +408,14 @@ export const TicketCard = memo(function TicketCard({
           ask={ticket.ask}
           // The attention badge already names the question's audience on every pointer type.
           waitChip={chipAsk ? "shown" : undefined}
+          handedTo={handOff}
         />
       </span>
       <TicketCardChips
         ticket={ticket}
         kinds={kinds}
         askShown={Boolean(chipAsk)}
+        handOff={handOff}
         descriptionId={descriptionId}
         chipLinkProps={overlayLinkProps}
       />
@@ -503,6 +510,7 @@ export const TicketCard = memo(function TicketCard({
 function TicketCardLink({
   ticket,
   activityMark,
+  handOff,
   linkRef,
   descriptionId,
   descriptionParts,
@@ -510,6 +518,7 @@ function TicketCardLink({
 }: Omit<ComponentProps<typeof Link>, "ref" | "title"> & {
   ticket: Ticket;
   activityMark: boolean;
+  handOff: string | undefined;
   linkRef: TicketCardProps["linkRef"];
   descriptionId: string;
   descriptionParts: string[];
@@ -519,6 +528,7 @@ function TicketCardLink({
     ticket.card_status,
     activityMark,
     ticket.ask,
+    handOff,
   );
   return (
     <Link
@@ -537,12 +547,14 @@ function TicketCardChips({
   ticket,
   kinds,
   askShown,
+  handOff,
   descriptionId,
   chipLinkProps,
 }: {
   ticket: Ticket;
   kinds: FactoryWorkRules["kinds"] | undefined;
   askShown: boolean;
+  handOff: string | undefined;
   descriptionId: string;
   chipLinkProps: TicketCardChipLinkProps | undefined;
 }) {
@@ -550,9 +562,11 @@ function TicketCardChips({
     const kind = ticket.labels.find((label) => label.key === "kind");
     return [
       ...(kind ? [kind] : []),
-      ...ticket.labels.filter((label) => label.key !== "kind" && cardChipLabel(ticket, label)),
+      ...ticket.labels.filter(
+        (label) => label.key !== "kind" && cardChipLabel(ticket, label, handOff),
+      ),
     ].map((label) => labelWithKindName(label, kinds));
-  }, [ticket, kinds]);
+  }, [ticket, kinds, handOff]);
   const kind = labels[0]?.key === "kind" ? labels[0] : undefined;
   const labelCount = labels.length - (kind ? 1 : 0);
   const needsHuman = ticket.labels.find((label) => label.key === NEEDS_HUMAN_LABEL);
@@ -805,12 +819,27 @@ function TicketCardLabels({ labels }: { labels: TicketLabel[] }) {
 /**
  * Whether *label* shows as a chip. The target date shows as text, and on an agent's
  * board the agent and the person it escalates to show as icons, so their labels don't
- * repeat as chips.
+ * repeat as chips. Neither does an agent's own bookkeeping.
  */
-function cardChipLabel(ticket: Ticket, label: TicketLabel): boolean {
+function cardChipLabel(ticket: Ticket, label: TicketLabel, handOff?: string): boolean {
   if (label.key === "kind" || label.key === NEEDS_HUMAN_LABEL) return false;
   if (label.key === TARGET_DATE_LABEL && label.value?.trim()) return false;
+  if (AGENT_BOOKKEEPING_LABELS.has(label.key)) return false;
+  // A handed-off task's wait is the status line's "Waiting on <agent>".
+  if (label.key === WAITING_LABEL && handOff) return false;
   return !ticket.escalation || (label.key !== ASSIGNEE_LABEL && label.key !== ESCALATES_TO_LABEL);
+}
+
+/**
+ * The agent a handed-off task waits on, by name, when the card's status line says so:
+ * statuses show, no one is asked anything, and the wait is still the one the hand-off set.
+ */
+function handOffWait(ticket: Ticket, statusShown: boolean): string | undefined {
+  if (!statusShown || ticket.ask || ticket.card_status?.wait?.kind !== "unknown") return undefined;
+  const agent = ticket.labels.find((label) => label.key === HANDED_TO_LABEL)?.value?.trim();
+  const wait = ticket.labels.find((label) => label.key === WAITING_LABEL)?.value?.trim();
+  if (!agent || !wait) return undefined;
+  return wait === `on ${agent}` || wait.startsWith(`on ${agent},`) ? agent : undefined;
 }
 
 /** What the card says about who a ticket escalates to. */
@@ -843,9 +872,9 @@ function TicketAgentAndEscalation({
         id={agentId}
         title={agentLabel}
         data-testid="factory-card-agent-icon"
-        className="inline-flex size-5 items-center justify-center rounded-full bg-muted text-muted-foreground"
+        className="inline-flex size-5 items-center justify-center rounded-full bg-muted text-muted-foreground max-md:size-6"
       >
-        <BotIcon aria-hidden className="size-3" />
+        <BotIcon aria-hidden className="size-3 max-md:size-3.5" />
         <span className="sr-only">{agentLabel}</span>
       </span>
       {escalation.person && text && (
@@ -859,7 +888,7 @@ function TicketAgentAndEscalation({
           <FactoryAvatar
             name={personName(escalation.person)}
             colorKey={escalation.person}
-            className={cn(!escalation.has_access && "opacity-50 grayscale")}
+            className={cn(PHONE_AVATAR_CLASS, !escalation.has_access && "opacity-50 grayscale")}
           />
           {escalation.has_access ? <span className="sr-only">{text}</span> : <span>{text}</span>}
         </span>
@@ -873,7 +902,7 @@ function TicketOwner({ ownerId }: { ownerId: string }) {
   const label = `Owner: ${personName(ownerId)}`;
   return (
     <>
-      <FactoryAvatar name={personName(ownerId)} colorKey={ownerId} />
+      <FactoryAvatar name={personName(ownerId)} colorKey={ownerId} className={PHONE_AVATAR_CLASS} />
       <span className="sr-only">{label}</span>
     </>
   );

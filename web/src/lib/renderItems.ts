@@ -29,7 +29,7 @@ import type {
   ToolExecution,
   ToolResultBlock,
 } from "./blocks";
-import { isTerminalCommandInput, itemIdsShownBy, LIVE_ITEM_PREFIX } from "./blocks";
+import { isTerminalCommandInput, isTextBlock, itemIdsShownBy, LIVE_ITEM_PREFIX } from "./blocks";
 import { isUserInputElicitation } from "./askUserQuestion";
 import {
   type RoutingDecisionExtras,
@@ -37,7 +37,12 @@ import {
   routingExtras,
 } from "./routingDecision";
 import type { AssistantMessagePhase } from "./conversationItems";
-import { isSystemUserContent } from "./systemMessage";
+import {
+  isSystemUserContent,
+  stripAgentRunBrief,
+  stripAgentRunTrailer,
+  stripAutomationContext,
+} from "./systemMessage";
 import { readTaskActivity, repeatsTaskMarker } from "./taskActivity";
 import type { AgyPermission, CodexPersistMode, FileEditRequest, RememberScope } from "./types";
 import type { ActiveResponse, UploadFailure } from "@/store/types";
@@ -450,16 +455,18 @@ export function buildBubbles(
   const liveTurnId = sessionRunning ? newestAssistantTurnId(blocks) : null;
   if (cache === undefined) {
     return markContinuedTurns(
-      walkBubbles(
-        blocks,
-        activeResponse,
-        interruptedResponses,
-        0,
-        [],
-        new Map(),
-        supersededRoutingChips(blocks),
-        liveTurnId,
-      ).bubbles,
+      hideAgentRunTrailers(
+        walkBubbles(
+          blocks,
+          activeResponse,
+          interruptedResponses,
+          0,
+          [],
+          new Map(),
+          supersededRoutingChips(blocks),
+          liveTurnId,
+        ).bubbles,
+      ),
       activeResponse,
     );
   }
@@ -513,7 +520,7 @@ export function buildBubbles(
     cache.activeResponse = activeResponse;
     cache.interruptedResponseIds = interruptedResponseIds;
     cache.liveTurnId = liveTurnId;
-    cache.bubbles = markContinuedTurns(rest.bubbles, activeResponse);
+    cache.bubbles = markContinuedTurns(hideAgentRunTrailers(rest.bubbles), activeResponse);
     cache.lastBubbleStart = rest.lastBubbleStart;
     cache.lastBubbleCount = rest.lastBubbleCount;
     cache.supersededChips = superseded;
@@ -535,11 +542,59 @@ export function buildBubbles(
   cache.activeResponse = activeResponse;
   cache.interruptedResponseIds = interruptedResponseIds;
   cache.liveTurnId = liveTurnId;
-  cache.bubbles = markContinuedTurns(full.bubbles, activeResponse);
+  cache.bubbles = markContinuedTurns(hideAgentRunTrailers(full.bubbles), activeResponse);
   cache.lastBubbleStart = full.lastBubbleStart;
   cache.lastBubbleCount = full.lastBubbleCount;
   cache.supersededChips = superseded;
   return cache.bubbles;
+}
+
+/** Whether a user message was sent with an automation run's brief, which asks for a trailer. */
+function userCarriesAgentBrief(content: MessageContentBlock[]): boolean {
+  const text = stripAutomationContext(
+    content
+      .filter(isTextBlock)
+      .map((c) => c.text)
+      .join(""),
+  );
+  return stripAgentRunBrief(text) !== text;
+}
+
+/**
+ * Drop the machine trailer from the reply to an automation run's message. Only the
+ * last text item of the reply to a brief-carrying user message changes; the stored
+ * items are untouched. Idempotent, so cached bubbles can pass through it again.
+ */
+function hideAgentRunTrailers(bubbles: Bubble[]): Bubble[] {
+  const result = bubbles.slice();
+  let briefOpen = false;
+  let reply: number | null = null;
+  const finishReply = (): void => {
+    if (!briefOpen || reply === null) return;
+    const bubble = result[reply] as Extract<Bubble, { kind: "assistant" }>;
+    let textAt = -1;
+    bubble.items.forEach((item, index) => {
+      if (item.kind === "text") textAt = index;
+    });
+    const item = bubble.items[textAt] as Extract<RenderItem, { kind: "text" }> | undefined;
+    if (item === undefined) return;
+    const text = stripAgentRunTrailer(item.text);
+    if (text === item.text) return;
+    const items = bubble.items.slice();
+    items[textAt] = { ...item, text };
+    result[reply] = { ...bubble, items };
+  };
+  bubbles.forEach((bubble, index) => {
+    if (bubble.kind === "user") {
+      finishReply();
+      briefOpen = userCarriesAgentBrief(bubble.content);
+      reply = null;
+    } else if (bubble.kind === "assistant" && bubble.items.some((item) => item.kind === "text")) {
+      reply = index;
+    }
+  });
+  finishReply();
+  return result;
 }
 
 /**

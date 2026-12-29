@@ -823,6 +823,27 @@ def create_ticket_router(access: FactoryAccess) -> APIRouter:
         statuses = [by_url[url] for url in urls if url in by_url]
         return {"object": "list", "data": statuses}
 
+    @router.get(ticket_path + "/pull-requests/files")
+    async def pull_request_files(
+        request: Request,
+        ticket_id: TicketId,
+        caller: person,
+        url: Annotated[str, Query(min_length=1, max_length=OUTPUT_URL_MAX_CHARS)],
+        after: Cursor = None,
+    ) -> dict[str, Any]:
+        """The files a GitHub pull request linked on this ticket changes, for a person.
+
+        *url* must be on the linked listing page at *after*, so a ticket reads only its
+        own pull requests. Reads use the caller's GitHub connection or public reads.
+        """
+        linked = await run(request, caller, tickets.pull_requests, ticket_id, after=after)
+        if url not in {pr["url"] for pr in linked["data"]}:
+            raise HTTPException(404, "That pull request isn't linked on this ticket")
+        if not github_pr_status.is_github_pull_request(url):
+            return {"url": url, "availability": "unavailable", "reason": "unsupported_host"}
+        scope, token = await github_pr_status.viewer_credential(request.app.state, caller.user_id)
+        return await github_pr_status.pull_request_files(url, scope=scope, token=token)
+
     @router.get(ticket_path + "/sessions")
     async def list_sessions(
         request: Request,

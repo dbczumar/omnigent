@@ -146,7 +146,19 @@ def session_instructions_update(session_id: str) -> str | None:
     # A cancelled turn may have consumed an edit that has since been reverted.
     if current == _given[session_id] and current == _pending.get(session_id, current):
         return None
-    return compose_project_instructions_update(current)
+    return compose_project_instructions_update(current, earlier=held_instructions(session_id))
+
+
+def held_instructions(session_id: str) -> tuple[str | None, ...] | None:
+    """Every text the session's process may hold, or ``None`` when one is unknown.
+
+    A write that was never confirmed may or may not have reached the process.
+    """
+    pending = _pending.get(session_id, _given.get(session_id))
+    # Only the _UNRESOLVED mark is neither text nor None.
+    if session_id not in _given or not (pending is None or isinstance(pending, str)):
+        return None
+    return (_given[session_id], pending)
 
 
 def remember_pending_instructions(session_id: str, text: str | None) -> None:
@@ -179,14 +191,23 @@ def claim_instructions_publication(session_id: str | None = None) -> int:
     return next(_publications)
 
 
-def deliver_in_claim_order(bridge_dir: Path, text: str | None, *, publication: int) -> None:
-    """Write *text* to *bridge_dir* unless a later-claimed publication was accepted there."""
+def deliver_in_claim_order(
+    bridge_dir: Path,
+    text: str | None,
+    *,
+    publication: int,
+    earlier: tuple[str | None, ...] | None = None,
+) -> None:
+    """Write *text* to *bridge_dir* unless a later-claimed publication was accepted there.
+
+    :param earlier: The texts the process may hold, from :func:`held_instructions`.
+    """
     with _write_lock:
         if _written.get(bridge_dir, 0) > publication:
             return
         # Accepted before the writes, so a failed write still fences older publications.
         _written[bridge_dir] = publication
-        deliver_claude_instructions_update(bridge_dir, text)
+        deliver_claude_instructions_update(bridge_dir, text, earlier=earlier)
 
 
 def advance_publication_barrier(bridge_dir: Path, *, publication: int) -> None:

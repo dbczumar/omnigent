@@ -14,6 +14,7 @@ from omnigent.factory.identity_store import (
     BACK_OFFICE_IDENTITY_UUID,
     BACK_OFFICE_NAME,
     LEAD_IDENTITY_UUID,
+    identity_key,
     retired_identities,
 )
 from omnigent.factory.project_settings import (
@@ -23,6 +24,7 @@ from omnigent.factory.project_settings import (
     validate_mandate,
 )
 from omnigent.factory.ticket_store import (
+    FILTER_NULL,
     EventActor,
     PendingNotification,
     Ticket,
@@ -37,6 +39,7 @@ if TYPE_CHECKING:
 __all__ = [
     "BACK_OFFICE_IDENTITY_UUID",
     "BACK_OFFICE_NAME",
+    "FILTER_NULL",
     "LEAD_IDENTITY_UUID",
     "PROJECT_MANDATE_MAX_BYTES",
     "EventActor",
@@ -47,6 +50,7 @@ __all__ = [
     "TicketRef",
     "factory_enabled",
     "factory_settings",
+    "identity_key",
     "retired_identities",
     "stored_file_view",
     "validate_mandate",
