@@ -352,6 +352,17 @@ async def test_a_task_from_a_placed_chat_starts_its_workers_on_the_chats_host(
         )
         assert back_office is not None
         assert (back_office.host_id, back_office.workspace) == (host, "/work/agent")
+        # So does the agent's coordinator, which that write started.
+        lead = next(
+            role
+            for role in SqlAlchemyProjectIdentityStore(db_uri)
+            .list_identities(project_id, limit=50)
+            .items
+            if role.name == "Lead"
+        )
+        assert lead.active_session_id is not None
+        coordinator = SqlAlchemyConversationStore(db_uri).get_conversation(lead.active_session_id)
+        assert coordinator is not None and coordinator.host_id == host
 
         # Work filed under the task starts on that host too.
         failed, role = await _call(

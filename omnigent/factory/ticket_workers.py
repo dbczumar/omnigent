@@ -433,7 +433,7 @@ class TicketWorkers:
         ):
             return None
         # On its own task, so the ticket's worker never waits on the coordinator's start.
-        self._schedule_coordinator(project)
+        self._schedule_coordinator(project, ticket_id)
         ticket = await asyncio.to_thread(factory.tickets.get_ticket, project.id, ticket_id)
         if ticket is None:
             return None
@@ -546,7 +546,7 @@ class TicketWorkers:
             else None
         )
 
-    def _schedule_coordinator(self, project: Project) -> None:
+    def _schedule_coordinator(self, project: Project, ticket_id: str | None = None) -> None:
         """Check the board's coordinator on a task of its own: one per project at a time,
         and none while a failed start is backing off."""
         key = (current_workspace_id(), project.id)
@@ -563,7 +563,7 @@ class TicketWorkers:
         async def check() -> None:
             try:
                 with background_scope(workspace):
-                    await self.keep_coordinator(project)
+                    await self.keep_coordinator(project, ticket_id=ticket_id)
                 self._coordinator_retry_at.pop(key, None)
             except asyncio.CancelledError:
                 raise
@@ -577,11 +577,15 @@ class TicketWorkers:
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
 
-    async def keep_coordinator(self, project: Project) -> str | None:
+    async def keep_coordinator(
+        self, project: Project, *, ticket_id: str | None = None
+    ) -> str | None:
         """Start the board's coordinator when it has no live session.
 
         Returns the started session's id, or ``None`` when the coordinator is live or the
         board has none. One start per project at a time, so a burst of writes starts one.
+        With *ticket_id*, the ticket whose write prompted the check, a board that saves no
+        host starts it where that ticket's workers would.
         """
         from omnigent.factory.access import FactoryCaller
         from omnigent.factory.identity_sessions import start_identity_session
@@ -615,12 +619,22 @@ class TicketWorkers:
                     and session.labels.get(PROJECT_IDENTITY_LABEL_KEY) == role.id
                 ):
                     return None
+                chat = None
+                if ticket_id is not None:
+                    ticket = await asyncio.to_thread(
+                        factory.tickets.get_ticket, project.id, ticket_id
+                    )
+                    if ticket is not None:
+                        chat = await asyncio.to_thread(_recording_chat, factory, project, ticket)
                 started = await start_identity_session(
                     _background_request(self._app),
                     factory,
                     FactoryCaller(project.user_id, project, LEVEL_MANAGE),
                     role.id,
                     trigger="coordinator_restart",
+                    chat_placement=(chat.host_id, chat.workspace)
+                    if chat is not None and chat.host_id
+                    else None,
                 )
                 session_id = started["session_id"]
                 if started.get("created") is False:

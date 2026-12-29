@@ -546,6 +546,7 @@ async def start_identity_session(
     created_identity_id: str | None = None,
     trigger: str | None = None,
     ticket: TicketWorker | None = None,
+    chat_placement: tuple[str, str | None] | None = None,
 ) -> dict[str, Any]:
     trigger = trigger or ("automatic" if caller.source_session_id is not None else "manual")
     with _identity_session_attempt(factory, caller, identity_id, trigger=trigger) as result:
@@ -558,6 +559,7 @@ async def start_identity_session(
                 created_identity_id=created_identity_id,
                 attempt=result,
                 ticket=ticket,
+                chat_placement=chat_placement,
             )
         )
     return result
@@ -581,6 +583,7 @@ async def _authorized_start_identity_session(
     created_identity_id: str | None = None,
     attempt: dict[str, Any],
     ticket: TicketWorker | None = None,
+    chat_placement: tuple[str, str | None] | None = None,
 ) -> dict[str, Any]:
     def is_live_router(*, refresh_project: bool = False) -> bool:
         project = (
@@ -661,6 +664,7 @@ async def _authorized_start_identity_session(
                 if router_start
                 else None,
                 ticket=ticket,
+                chat_placement=chat_placement,
             )
 
 
@@ -1033,11 +1037,15 @@ async def _start_identity_session(
     router_start: bool = False,
     router_check: Callable[[], bool] | None = None,
     ticket: TicketWorker | None = None,
+    chat_placement: tuple[str, str | None] | None = None,
 ) -> dict[str, Any]:
     """Resume the identity's live session, or start one.
 
     With *ticket*, the session is that ticket's own: resumed while it's open, started
     from the role otherwise, and never bound as the role's session.
+
+    *chat_placement* is a host and folder to start on when neither the role nor the board
+    saves a host: the chat that recorded the work, as a ticket's ``chat_host_id`` is.
 
     ``created`` says whether a session started; when two starts race, both report
     the one that won.
@@ -1115,8 +1123,12 @@ async def _start_identity_session(
     native_defaults: dict[tuple[str | None, str], tuple[Agent | None, list[str]]] = {}
 
     def chat_host(identity: ProjectIdentity) -> tuple[str, str | None] | None:
-        """The recording chat's host, for a ticket worker whose role and board save none."""
-        if ticket is None or ticket.chat_host_id is None:
+        """The recording chat's host and folder, for a session whose role and board save none."""
+        if ticket is not None and ticket.chat_host_id is not None:
+            placement = (ticket.chat_host_id, ticket.chat_workspace)
+        else:
+            placement = chat_placement
+        if placement is None:
             return None
         if (
             identity.session_overrides.get("host_id")
@@ -1124,7 +1136,7 @@ async def _start_identity_session(
             or uses_sandbox_placement(identity.session_overrides, project.config)
         ):
             return None
-        return ticket.chat_host_id, ticket.chat_workspace
+        return placement
 
     def host_native_agent(identity: ProjectIdentity, *, keep_on_miss: bool) -> Agent | None:
         """The native default the identity's host resolves.
