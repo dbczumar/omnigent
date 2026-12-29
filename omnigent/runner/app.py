@@ -3679,7 +3679,6 @@ def create_runner_app(
             session_instructions=envelope.session_instructions,
         )
         remember_session_skills(session_id, envelope.session_skills)
-        remember_agent_skills(session_id, envelope.agent_skills)
         return _SessionInitContext(envelope=envelope)
 
     def _fresh_session_init_envelope(session_id: str) -> RunnerSessionInitEnvelope | None:
@@ -3733,6 +3732,8 @@ def create_runner_app(
             agent_id=agent_id,
             factory_role_automation=body.get(FACTORY_ROLE_AUTOMATION_KEY) is True,
         )
+        # Writes skill folders, so off the event loop.
+        await asyncio.to_thread(remember_agent_skills, session_id, envelope.agent_skills)
         from omnigent.runner.chrome_browser_agent_routing import (
             apply_host_chrome_answer,
             record_chrome_browser_answer,
@@ -5018,7 +5019,7 @@ def create_runner_app(
                 session_instructions=envelope.session_instructions,
             )
             remember_session_skills(session_id, envelope.session_skills)
-            remember_agent_skills(session_id, envelope.agent_skills)
+            await asyncio.to_thread(remember_agent_skills, session_id, envelope.agent_skills)
         return JSONResponse(
             status_code=response.status_code,
             content=json.loads(bytes(response.body)),

@@ -79,7 +79,11 @@ def parse_agent_skills(raw: object) -> tuple[AgentSkillFiles, ...] | None:
                 clean = {}
                 break
             clean[rel] = text
-        size = sum(len(text.encode("utf-8")) for text in clean.values())
+        try:
+            size = sum(len(text.encode("utf-8")) for text in clean.values())
+        except UnicodeEncodeError:  # e.g. a lone surrogate, which no file can hold
+            clean = {}
+            size = 0
         if "SKILL.md" not in clean or len(clean) > MAX_FILES_PER_SKILL or size > MAX_SKILL_BYTES:
             _logger.warning("Dropping agent skill %s: unsafe, too large or no SKILL.md", name)
             continue
@@ -124,7 +128,9 @@ def write_agent_skills(root: Path, skills: tuple[AgentSkillFiles, ...]) -> set[s
     wanted = {skill.name for skill in skills}
     for name in managed - wanted:
         _remove(root / name)
-    written: set[str] = set()
+    # Kept current after every swap, so a crash mid-update never strands a skill as foreign.
+    written = {name for name in managed & wanted if (root / name).exists()}
+    _write_manifest(root, written)
     for skill in skills:
         destination = root / skill.name
         if skill.name not in managed and (destination.exists() or destination.is_symlink()):
@@ -146,11 +152,17 @@ def write_agent_skills(root: Path, skills: tuple[AgentSkillFiles, ...]) -> set[s
             )
             # Put the previous copy back, so the session keeps the skill it had.
             if retired.exists() and not destination.exists():
-                retired.rename(destination)
+                try:
+                    retired.rename(destination)
+                except OSError:
+                    _logger.warning("Lost agent skill %s in %s", skill.name, root, exc_info=True)
             _remove(staging)
         _remove(retired)
         if destination.exists():
             written.add(skill.name)
+        else:
+            written.discard(skill.name)
+        _write_manifest(root, written)
     _write_manifest(root, written)
     return written
 

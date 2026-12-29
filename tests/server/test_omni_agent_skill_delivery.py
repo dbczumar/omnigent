@@ -85,8 +85,8 @@ async def test_every_session_on_an_active_agent_gets_its_current_skills(
     try:
         project_id = _agent_project(db_uri)
         thread = _session(db_uri, project_id)
-        # Before activation the agent has no board, so its sessions get no skills field.
-        assert "agent_skills" not in await _init(thread)
+        # While inactive the agent's sessions get an empty list, which clears stale skills.
+        assert (await _init(thread))["agent_skills"] == []
         activated = await client.post(f"/v1/omni-agents/{project_id}/activate", headers=HEADERS)
         assert activated.status_code == 200, activated.text
 

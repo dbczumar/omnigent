@@ -131,6 +131,7 @@ def test_bundle_and_host_skills_in_the_same_folder_are_left_alone(tmp_path: Path
         {"name": "ok", "files": {"/etc/passwd": "x", "SKILL.md": "x"}},
         {"name": "ok", "files": {"notes.md": "no SKILL.md"}},
         {"name": "ok", "files": {"SKILL.md": "x" * (agent_skills.MAX_SKILL_BYTES + 1)}},
+        {"name": "ok", "files": {"SKILL.md": "\ud800"}},
     ],
 )
 def test_unsafe_skills_are_dropped_and_the_rest_still_land(
@@ -152,6 +153,20 @@ def test_an_init_without_the_field_keeps_the_skills_and_forget_drops_them(tmp_pa
 
     forget_agent_skills(SESSION)
     assert not has_agent_skills(SESSION)
+
+
+def test_an_empty_list_clears_the_folders_of_an_agent_turned_off(tmp_path: Path) -> None:
+    root = _harness_dirs(tmp_path)["codex-native"]
+    remember_agent_skills(SESSION, [_skill("deploy", "Ship it.")])
+    register_agent_skill_dir(SESSION, "codex-native", root)
+    assert set(_tree(root)) == {"deploy/SKILL.md"}
+
+    remember_agent_skills(SESSION, [])
+
+    assert _tree(root) == {}
+    # A relaunch writes the empty set again rather than the old skills.
+    register_agent_skill_dir(SESSION, "codex-native", root)
+    assert _tree(root) == {}
 
 
 @pytest.mark.asyncio

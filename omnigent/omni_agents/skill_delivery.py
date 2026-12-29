@@ -136,7 +136,7 @@ class AgentSkillsProvider:
         return None
 
     def current_agent_skills(self, conversation: Conversation) -> list[dict[str, Any]] | None:
-        """The agent's skills in wire form, or ``None`` when the session isn't an agent's."""
+        """The agent's skills in wire form; none while inactive; ``None`` outside an agent."""
         if not self.applies(conversation):
             return None
         assert conversation.project_id is not None
@@ -145,5 +145,6 @@ class AgentSkillsProvider:
             if project is None or agent_block(project.config) is None:
                 return None
             if not self._runtime.project_active(project):
-                return None
+                # An empty list, not None: the runner then clears skills it still holds.
+                return []
         return [skill_wire(skill) for skill in agent_skill_source().skills(project.id)]
