@@ -195,6 +195,19 @@ listed for anyone else and could not be pre-selected in a menu that never
 lists it. Servers with authentication disabled share the reserved `local`
 owner across callers and are unsupported by this integration.
 
+### Speaking for one Omni Agent (optional)
+
+Set `OMNIGENT_SLACK_OMNI_AGENT_ID` to an Omni Agent's id to make the bot that
+agent's handle. A mention or DM then files a task on the agent as the person
+who tagged it, instead of starting a chat session. The first line titles the
+task and the message's link goes in its details. The thread gets one reply
+with the task's link right away, then only a question the task needs answered
+and its result once it's done.
+
+The tagger needs their own login, their own chat with the agent, and Editor
+access or more; anyone else gets the agent's refusal in the thread. A tag on
+someone else's built-in Omni gets "This is <owner>'s chief of staff."
+
 ## Authentication
 
 The Slack integration supports accounts, OIDC, and Databricks Apps deployments
