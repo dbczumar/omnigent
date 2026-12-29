@@ -293,6 +293,7 @@ from omnigent.server.routes._sessions.common import (  # noqa: F401
     _TERMINAL_RESPONSE_EVENT_TYPES,
     _TURN_ACTOR_LABEL,
     _TURN_LEVEL_CAP_LABEL,
+    _TURN_PERSON_STARTED_LABEL,
     _deferred_elicitation_clear_tasks,
     _intentional_runner_stop_locks,
     _intentional_stop_sessions,
@@ -10877,6 +10878,73 @@ def _runner_reject_detail(response: httpx.Response) -> str:
     return f"{code}: {detail}" if code else detail
 
 
+async def _record_turn_source(
+    conversation_store: ConversationStore,
+    conv: Conversation,
+    *,
+    user_authored: bool,
+    factory: FactoryRuntime | None,
+) -> None:
+    """Mark whether a person's own message started the turn in their chat with an agent.
+
+    A person's message that starts a turn there marks it ``"person"``; one sent mid-turn
+    leaves the mark. Any other input, mid-turn or not, clears it to ``"other"``, so text
+    an agent, automation or event sent can never ride on a person's turn. Sessions that
+    are never marked get no label.
+    """
+    # Read fresh: the row the caller holds may carry only some labels.
+    current = (
+        await asyncio.to_thread(
+            conversation_store.get_labels, conv.id, (_TURN_PERSON_STARTED_LABEL,)
+        )
+    ).get(_TURN_PERSON_STARTED_LABEL)
+    mid_turn = _session_status_cache.get(conv.id, conv.live_status) in _MID_TURN_STATUSES
+    if user_authored and mid_turn:
+        return
+    person = (
+        user_authored
+        and factory is not None
+        and await asyncio.to_thread(_is_person_agent_chat, factory, conversation_store, conv)
+    )
+    if person and current != "person":
+        value = "person"
+    elif not person and current == "person":
+        value = "other"
+    else:
+        return
+    await asyncio.to_thread(
+        conversation_store.set_labels, conv.id, {_TURN_PERSON_STARTED_LABEL: value}
+    )
+
+
+def _is_person_agent_chat(
+    factory: FactoryRuntime, conversation_store: ConversationStore, conv: Conversation
+) -> bool:
+    """Whether *conv* is a person's own top-level chat with Omni or an agent they made."""
+    from omnigent.omni_agents.scope import agent_project_id, is_team_session
+    from omnigent.server.scheduled.harness_settings import (
+        REVIEW_SELECTION_LABEL_KEYS,
+        started_by_an_agent,
+    )
+    from omnigent.stores.conversation_store import PROJECT_IDENTITY_LABEL_KEY
+
+    try:
+        labels = conversation_store.get_labels(
+            conv.id, (*REVIEW_SELECTION_LABEL_KEYS, PROJECT_IDENTITY_LABEL_KEY)
+        )
+        row = replace(conv, labels={**(conv.labels or {}), **labels})
+        return (
+            not started_by_an_agent(row)
+            and agent_project_id(factory, row) is not None
+            and not is_team_session(factory, row)
+        )
+    except Exception:
+        logging.getLogger(__name__).warning(
+            "Couldn't tell whether %s is an agent chat", conv.id, exc_info=True
+        )
+        return False
+
+
 async def _record_turn_actor(
     conversation_store: ConversationStore,
     conv: Conversation,
@@ -10887,6 +10955,9 @@ async def _record_turn_actor(
     factory: FactoryRuntime | None = None,
 ) -> None:
     """Preserve a live Factory turn's actor across non-person inputs."""
+    await _record_turn_source(
+        conversation_store, conv, user_authored=user_authored, factory=factory
+    )
     if created_by is None:
         return
     if (

@@ -965,6 +965,9 @@ _pending_policy_ask_writes: WorkspaceScopedCache[str, _PendingPolicyAskWrites] =
 
 
 _TURN_ACTOR_LABEL = "omnigent.turn_actor"
+# "person" while the current turn in a person's chat with an agent began with their
+# own message; "other" once anything else starts or joins a turn. Server-written only.
+_TURN_PERSON_STARTED_LABEL = "omnigent.turn_person_started"
 
 
 # Sessions whose in-flight turn's assistant output a PHASE_LLM_RESPONSE
@@ -1428,6 +1431,7 @@ __all__ = [
     "_TERMINAL_RESPONSE_EVENT_TYPES",
     "_TURN_ACTOR_LABEL",
     "_TURN_LEVEL_CAP_LABEL",
+    "_TURN_PERSON_STARTED_LABEL",
     "_UI_ADDED_AGENT_TITLE_PREFIX",
     "_UPLOAD_READ_CHUNK_BYTES",
     "_WATCHER_TASKS",

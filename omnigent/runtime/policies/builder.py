@@ -42,6 +42,7 @@ from omnigent.policies.builtins.safety import (
     ask_on_scheduled_task_change,
     ask_on_scheduled_task_change_except_reminders,
     check_scheduled_task_change,
+    person_requested_automation_review,
     role_automation_review,
     watcher_approval_skip,
 )
@@ -789,6 +790,32 @@ def _worker_watch_skip_review(
     )
 
 
+def _person_request_skip_review(
+    fallback: Callable[[PolicyEvent], PolicyResponse] | None,
+    conversation: Conversation | None,
+) -> Callable[[PolicyEvent], PolicyResponse] | None:
+    """The scheduled-task review for a turn a person's own message started in an agent's chat.
+
+    The server marks such a turn when it forwards the person's message; any other input
+    clears the mark. Returns ``None`` when the ordinary review applies.
+
+    :param fallback: The session's ordinary scheduled-task review, or ``None`` for other specs.
+    :param conversation: The row the build loaded, with the turn-source and review labels.
+    :returns: A policy callable, or ``None``.
+    """
+    from omnigent.server.routes._sessions.common import _TURN_PERSON_STARTED_LABEL
+    from omnigent.server.scheduled.harness_settings import started_by_an_agent
+
+    if (
+        fallback is None
+        or conversation is None
+        or conversation.labels.get(_TURN_PERSON_STARTED_LABEL) != "person"
+        or started_by_an_agent(conversation)
+    ):
+        return None
+    return person_requested_automation_review(fallback)
+
+
 def build_guard_policy_engine(
     *,
     spec: AgentSpec,
@@ -818,7 +845,10 @@ def build_guard_policy_engine(
     :raises OmnigentError: ``CONFLICT`` when the row is gone or bound to another agent.
     """
     from omnigent.server.agent_session_scope import AUTOMATION_SOURCE_LABEL_KEYS
-    from omnigent.server.routes._sessions.common import _TURN_ACTOR_LABEL
+    from omnigent.server.routes._sessions.common import (
+        _TURN_ACTOR_LABEL,
+        _TURN_PERSON_STARTED_LABEL,
+    )
     from omnigent.server.scheduled.harness_settings import WATCH_CHAIN_LABEL_KEYS
 
     conv = conversation_store.get_conversation(
@@ -827,6 +857,7 @@ def build_guard_policy_engine(
             dict.fromkeys(
                 (
                     _TURN_ACTOR_LABEL,
+                    _TURN_PERSON_STARTED_LABEL,
                     *WATCH_CHAIN_LABEL_KEYS,
                     *(AUTOMATION_SOURCE_LABEL_KEYS if automation_factory is not None else ()),
                 )
@@ -862,6 +893,9 @@ def build_guard_policy_engine(
         )
         if worker_review is not None:
             fallback = worker_review
+        person_review = _person_request_skip_review(fallback, conv)
+        if person_review is not None:
+            fallback = person_review
         if automation_factory is not None and fallback is not None:
             return FunctionPolicy(
                 policy_spec,
@@ -874,8 +908,8 @@ def build_guard_policy_engine(
                     fallback=fallback,
                 ),
             )
-        if worker_review is not None:
-            return FunctionPolicy(policy_spec, worker_review)
+        if worker_review is not None or person_review is not None:
+            return FunctionPolicy(policy_spec, fallback)
         return _instantiate_policy(policy_spec, agent_llm=spec.llm, connection_override=None)
 
     return PolicyEngine(
@@ -1368,6 +1402,9 @@ def build_policy_engine(
         )
         if worker_review is not None:
             fallback = worker_review
+        person_review = _person_request_skip_review(fallback, conv)
+        if person_review is not None:
+            fallback = person_review
         if (
             isinstance(policy_spec, FunctionPolicySpec)
             and fallback is not None
@@ -1388,8 +1425,10 @@ def build_policy_engine(
                     automation_delete_review=automation_delete_review,
                 ),
             )
-        if worker_review is not None and isinstance(policy_spec, FunctionPolicySpec):
-            return FunctionPolicy(policy_spec, worker_review)
+        if (worker_review is not None or person_review is not None) and isinstance(
+            policy_spec, FunctionPolicySpec
+        ):
+            return FunctionPolicy(policy_spec, fallback)
         return _instantiate_policy(
             policy_spec, agent_llm=spec.llm, connection_override=effective_connection_override
         )
