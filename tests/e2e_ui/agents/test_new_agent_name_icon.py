@@ -51,6 +51,8 @@ def online_host(live_server: str, mock_llm_server_url: str, tmp_path: Path) -> I
 def _screenshot(page: Page, name: str) -> None:
     folder = os.environ.get("OMNIGENT_E2E_SCREENSHOT_DIR")
     if folder:
+        # A popover still fading in would read as half-drawn.
+        page.evaluate("Promise.all(document.getAnimations().map((a) => a.finished))")
         page.screenshot(path=str(Path(folder) / f"{name}.png"))
 
 

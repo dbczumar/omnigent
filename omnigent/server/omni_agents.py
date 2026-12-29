@@ -811,6 +811,8 @@ class OmniAgentService:
             if agent.unnamed:
                 # Picked before its first turn ends, so that turn's introduction keeps it.
                 block[ICON_CHOSEN_KEY] = True
+        if name is not None and agent.unnamed:
+            block[NAME_CHOSEN_KEY] = True
         config = {**agent.project.config, OMNI_AGENT_CONFIG_KEY: block}
         clean_name = (
             None

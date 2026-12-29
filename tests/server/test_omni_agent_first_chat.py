@@ -294,6 +294,26 @@ async def test_a_name_and_icon_picked_before_the_first_message_survive_its_intro
             description="Watches deploys.",
         )
         assert not failed and (receipt["name"], receipt["icon"]) == ("Deploy Watch", "boo")
+
+        # Renamed in its settings before its first turn ends: that turn keeps the name.
+        later = await client.post("/v1/omni-agents", headers=HEADERS, json={})
+        assert later.status_code == 200, later.text
+        later_id = later.json()["id"]
+        renamed = await client.patch(
+            f"/v1/omni-agents/{later_id}", headers=HEADERS, json={"name": "Build Buddy"}
+        )
+        assert renamed.status_code == 200, renamed.text
+        activated = await client.post(f"/v1/omni-agents/{later_id}/activate", headers=HEADERS)
+        assert activated.status_code == 200, activated.text
+        failed, receipt = await _call(
+            client,
+            _agent_in(db_uri, later_id),
+            INTRODUCE_TOOL_NAME,
+            name="Build Watch",
+            icon="rivet",
+            description="Watches builds.",
+        )
+        assert not failed and (receipt["name"], receipt["icon"]) == ("Build Buddy", "rivet")
     finally:
         for stop in unregister:
             stop()
