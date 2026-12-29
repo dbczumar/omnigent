@@ -781,6 +781,15 @@ async def test_pr_files_page_up_to_the_cap_and_say_when_more_may_exist() -> None
     assert len(calls) == 2
 
 
+async def test_pr_files_keep_the_pages_read_when_a_later_page_fails() -> None:
+    calls, fetch = _reader({FILES_PATH + "&page=1": _files(100)})
+    files = await github_pr_status.pull_request_files(URL, scope=PUBLIC, fetch=fetch)
+    assert len(files["files"]) == 100 and files["truncated"] is True
+    # Not cached, so the next open tries every page again.
+    await github_pr_status.pull_request_files(URL, scope=PUBLIC, fetch=fetch)
+    assert len(calls) == 4
+
+
 async def test_unreadable_pr_files_say_why_and_only_inaccessible_is_cached() -> None:
     calls, fetch = _reader({})
     assert await github_pr_status.pull_request_files(URL, scope=PUBLIC, fetch=fetch) == {

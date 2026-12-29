@@ -28,7 +28,13 @@ const UNAVAILABLE: Record<string, string> = {
 
 /** Whether the files of the pull request at *parsed* can be listed. */
 export function listsChangedFiles(parsed: URL): boolean {
-  return parsed.hostname === "github.com" && /^\/[^/]+\/[^/]+\/pull\/\d+$/.test(parsed.pathname);
+  return (
+    parsed.protocol === "https:" &&
+    parsed.hostname === "github.com" &&
+    !parsed.search &&
+    !parsed.hash &&
+    /^\/[^/]+\/[^/]+\/pull\/[1-9]\d*$/.test(parsed.pathname)
+  );
 }
 
 /** The changed files of the pull request at *url*, linked on the listing page at *after*. */

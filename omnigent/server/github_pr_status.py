@@ -411,19 +411,25 @@ async def pull_request_statuses(
     return [status for status in statuses if status is not None]
 
 
-async def _read_files(url: str, fetch: Fetch) -> dict[str, Any]:
+async def _read_files(url: str, fetch: Fetch) -> tuple[dict[str, Any], bool]:
+    """The PR's files, and whether the answer may be cached."""
     match = _PR_URL.match(url)
     if match is None:
-        return {"url": url, "availability": "unavailable", "reason": "unsupported_host"}
+        return {"url": url, "availability": "unavailable", "reason": "unsupported_host"}, False
     path = f"repos/{match['owner']}/{match['repo']}/pulls/{match['number']}/files"
     files: list[dict[str, Any]] = []
     for page in range(1, PR_FILES_MAX // _FILES_PAGE + 1):
         try:
             entries = await fetch(f"{path}?per_page={_FILES_PAGE}&page={page}")
         except ProviderReadError as exc:
-            return {"url": url, "availability": "unavailable", "reason": exc.reason}
+            if page > 1:
+                # Keep what was read; a later try can read the rest.
+                return {"url": url, "files": files, "truncated": True}, False
+            failed = {"url": url, "availability": "unavailable", "reason": exc.reason}
+            return failed, exc.reason == "inaccessible"
         if not isinstance(entries, list):
-            return {"url": url, "availability": "unavailable", "reason": "provider_error"}
+            failed = {"url": url, "availability": "unavailable", "reason": "provider_error"}
+            return failed, False
         for entry in entries:
             name = entry.get("filename") if isinstance(entry, dict) else None
             if not isinstance(name, str) or not name:
@@ -439,9 +445,9 @@ async def _read_files(url: str, fetch: Fetch) -> dict[str, Any]:
                 }
             )
         if len(entries) < _FILES_PAGE:
-            return {"url": url, "files": files, "truncated": False}
+            return {"url": url, "files": files, "truncated": False}, True
     # Every page the cap allows was full, so GitHub may list more.
-    return {"url": url, "files": files, "truncated": True}
+    return {"url": url, "files": files, "truncated": True}, True
 
 
 def _count(value: Any) -> int | None:
@@ -463,6 +469,9 @@ async def pull_request_files(
     Reads go as *token*'s account, then without credentials, like statuses, and are
     cached under *scope* for as long. ``truncated`` says GitHub may list more files.
     """
+    cached = _files_cache.get((scope, url))
+    if cached is not None and cached[0] > now():
+        return cached[1]
     if fetch is None:
         async with provider_reads.client(API_BASE, transport=transport) as client:
             return await pull_request_files(
@@ -472,15 +481,12 @@ async def pull_request_files(
                 now=now,
                 deadline_s=deadline_s,
             )
-    cached = _files_cache.get((scope, url))
-    if cached is not None and cached[0] > now():
-        return cached[1]
     try:
         async with asyncio.timeout(deadline_s):
-            files = await _read_files(url, fetch)
+            files, cacheable = await _read_files(url, fetch)
     except TimeoutError:
         return {"url": url, "availability": "unavailable", "reason": "timeout"}
-    if files.get("availability") != "unavailable" or files.get("reason") == "inaccessible":
+    if cacheable:
         ttl = PUBLIC_CACHE_TTL_S if scope == PUBLIC_SCOPE else CACHE_TTL_S
         _files_cache[(scope, url)] = (now() + ttl, files)
     return files
