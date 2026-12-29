@@ -352,6 +352,64 @@ def encode_trigger_prompt(config: dict[str, Any], ctx: dict[str, Any]) -> str:
 TRIGGER_TEMPLATE_INSTRUCTIONS_MAX_CHARS = 2000
 
 
+# A complete minimal template, shown with every refusal of a template's shape.
+TRIGGER_TEMPLATE_EXAMPLE = (
+    '{"source": "pagerduty", "event": "triggered", "scope": "Omnigent", '
+    '"scope_operator": "contains", "conditions": [{"field": "urgency", "operator": "is", '
+    '"value": "high"}], "instructions": "Investigate the incident and post what you find."}'
+)
+
+_TRIGGER_TEMPLATE_KEYS = (
+    "source",
+    "event",
+    "scope",
+    "scope_operator",
+    "conditions",
+    "target",
+    "instructions",
+    "link_back",
+)
+
+
+def trigger_template_shape_error(template: dict[Any, Any]) -> str | None:
+    """Every wrong, unknown or missing key of an agent's ``trigger_template``, or ``None``.
+
+    Agents guess field names, so one refusal names all of them with a valid example and
+    the next try can get it right.
+    """
+    problems = []
+    unknown = [str(key) for key in template if key not in _TRIGGER_TEMPLATE_KEYS]
+    if unknown:
+        problems.append(f"unknown fields {', '.join(unknown)}")
+    missing = [
+        key
+        for key in ("source", "event", "scope", "instructions")
+        if template.get(key) is None or template.get(key) == ""
+    ]
+    if missing:
+        problems.append(f"missing {', '.join(missing)}")
+    source = template.get("source")
+    if source not in (None, "") and source not in TRIGGER_SOURCES:
+        problems.append(f"source must be one of: {', '.join(TRIGGER_SOURCES)}")
+    conditions = template.get("conditions", [])
+    if not (isinstance(conditions, list) and all(isinstance(c, dict) for c in conditions)):
+        problems.append("conditions must be a list of {field, operator, value} objects")
+    else:
+        extra = sorted(
+            {str(key) for c in conditions for key in c} - {"field", "operator", "value", "name"}
+        )
+        if extra:
+            problems.append(
+                f"conditions take only field, operator, value and name, not {', '.join(extra)}"
+            )
+    if not problems:
+        return None
+    return (
+        f"{'; '.join(problems)}. It takes {', '.join(_TRIGGER_TEMPLATE_KEYS)}; source, event, "
+        f"scope and instructions are required. Example: {TRIGGER_TEMPLATE_EXAMPLE}"
+    )
+
+
 def trigger_template_error(config: dict[str, Any]) -> str | None:
     """Why a config made from an agent's ``trigger_template`` is refused, or ``None``.
 
