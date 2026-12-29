@@ -474,6 +474,7 @@ _METADATA_OBSERVATION_EVENT_TYPES = frozenset(
 # Bounds the side-chat source walk; nested side chats rarely go past a few levels.
 _MAX_SIDE_CHAT_SOURCE_DEPTH = 16
 # Continuations a budget fallback started, kept referenced until they finish.
+# custom-lint: disable-next=workspace-scoped-cache -- set of Task objects
 _BUDGET_FALLBACK_CONTINUATIONS: set[asyncio.Task[None]] = set()
 
 
@@ -556,7 +557,8 @@ def _claude_hook_prompts_waiting(session_id: str, elicitation_ids: list[str]) ->
         elicitation_id = event.get("elicitation_id")
         params = event.get("params")
         if (
-            elicitation_id in wanted
+            isinstance(elicitation_id, str)
+            and elicitation_id in wanted
             and isinstance(params, dict)
             and params.get("policy_name") == _CLAUDE_NATIVE_PERMISSION_POLICY
             and _parked_on_server_future(session_id, elicitation_id)

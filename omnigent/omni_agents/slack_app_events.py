@@ -64,7 +64,9 @@ def message_from(event: Any, bot_user_id: str | None) -> AppMessage | None:
     else:
         return None
     user, channel, ts = event.get("user"), event.get("channel"), event.get("ts")
-    if not all(isinstance(value, str) and value for value in (user, channel, ts)):
+    if not (isinstance(user, str) and isinstance(channel, str) and isinstance(ts, str)):
+        return None
+    if not (user and channel and ts):
         return None
     if bot_user_id and user == bot_user_id:
         return None

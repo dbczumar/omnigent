@@ -41,7 +41,6 @@ function useWaitingPrompt(sessionId: string, promptKey: string, answered: boolea
   const snapshot = useQuery({
     queryKey: ["inbox-elicitations", sessionId, "task-row", promptKey],
     queryFn: () => getSession(sessionId),
-    retry: 1,
     gcTime: 0,
     // A native harness takes the answer after the POST, so keep reading until it has.
     refetchInterval: (query: Query<Session>) =>

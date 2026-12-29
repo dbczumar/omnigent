@@ -472,7 +472,7 @@ class CreateScheduledTaskRequest(BaseModel):
         if self.source_session_id is not None and self.session_mode != "new":
             raise ValueError(_SOURCE_SESSION_CONTINUE_MSG)
         if self.kind == "reminder" and (
-            self.session_id is None or not is_one_time_rule(self.rrule)
+            self.session_id is None or self.rrule is None or not is_one_time_rule(self.rrule)
         ):
             raise ValueError(
                 "kind 'reminder' needs a one-time (COUNT=1) rule that continues a given session_id"

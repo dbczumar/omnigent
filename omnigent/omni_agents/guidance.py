@@ -553,7 +553,7 @@ class OmniGuidanceProvider:
         """Only sessions in a project, while Factory may be on. Reads nothing."""
         return bool(conversation.project_id) and self._runtime.may_be_enabled()
 
-    def _owners_chat(self, conversation: Conversation, owner: str) -> bool:
+    def _owners_chat(self, conversation: Conversation, owner: str | None) -> bool:
         """Whether *conversation* chats for its agent's owner, whose Omni lists every task."""
         from omnigent.omni_agents.scope import front_lead_scope
 

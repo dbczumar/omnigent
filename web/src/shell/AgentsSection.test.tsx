@@ -39,7 +39,7 @@ function agent(id: string, extra: Partial<OmniAgent> = {}): OmniAgent {
     instructions: "",
     builtin: null,
     owner: "me@example.com",
-    icon: null,
+    icon: "",
     worker_harness: null,
     created_by: null,
     promoted: false,

@@ -683,6 +683,8 @@ def create_omni_agents_router(
         )
         if isinstance(allowed, str):
             return {"status": "refused", "message": allowed}
+        if user_id is None:  # tag_access only grants an agent to a signed-in caller.
+            return {"status": "refused", "message": slack_tags.NOT_SHARED}
         await asyncio.to_thread(activate, request, user_id, allowed)
         return await slack_tags.record_tag(
             factory, threads, allowed, user_id, body.text, body.thread_url, request
@@ -696,7 +698,7 @@ def create_omni_agents_router(
 
         def read() -> dict[str, Any]:
             allowed = slack_tags.tag_access(factory, service, user_id, agent_id, owner_name)
-            if isinstance(allowed, str):
+            if isinstance(allowed, str) or user_id is None:
                 raise _not_found()
             return slack_tags.tag_status(factory, allowed, user_id, ticket_id)
 
@@ -913,7 +915,11 @@ def create_omni_agents_router(
         event = payload.get("event")
         message = slack_app_events.message_from(event, block.get("bot_user_id"))
         # A Slack Connect sender belongs to another workspace, whose admins set its emails.
-        if message is None or event.get("user_team") not in (None, team_id):
+        if (
+            message is None
+            or not isinstance(event, dict)
+            or event.get("user_team") not in (None, team_id)
+        ):
             return {}
         # Marked only once it's handed off, so a retry after a failure above still files.
         event_id = payload.get("event_id")
