@@ -750,6 +750,66 @@ class OmniTaskTools:
         actor: dict[str, str] | None,
         request: Request | None,
     ) -> str | None:
+        """Send a handed-off task into the receiving agent's thread; why not, if it wasn't.
+
+        Where the request ended up is said on the task, so a hand-off that doesn't start can
+        be explained from the task alone, and the failure watch looks again within seconds.
+        """
+        failed = await self._send_hand_off(
+            conversation, project, ticket, record, handed, actor, request
+        )
+        if failed is not None:
+            # The caller flags the task Stuck with this reason.
+            return failed
+        try:
+            watch = getattr(request.app.state, "failure_watch", None) if request else None
+            if watch is not None:
+                from omnigent.db.db_models import current_workspace_id
+
+                watch.note_hand_off(current_workspace_id(), project.id)
+            thread = await to_thread_joined(
+                self._factory.session_conversation, handed["session_id"]
+            )
+            conversations = self._factory.conversation_store
+            if thread is None or conversations is None:
+                return None
+            from omnigent.omni_agents.failure_watch import (
+                FAILURE_WATCH_AGENT_ID,
+                MARKER_KEY,
+                SYSTEM_ACTOR_NAME,
+            )
+            from omnigent.omni_agents.hand_off_delivery import delivery_state, note_delivery
+
+            state = await to_thread_joined(
+                delivery_state, conversations, str(ticket["id"]), thread.id
+            )
+            agent = handed.get("name") or "the agent"
+            await to_thread_joined(
+                note_delivery,
+                self._factory,
+                project,
+                str(ticket["id"]),
+                f"Sent to {agent}'s thread: {state}.",
+                actor_name=SYSTEM_ACTOR_NAME,
+                marker_key=MARKER_KEY,
+                agent_id=FAILURE_WATCH_AGENT_ID,
+            )
+        except Exception:
+            _logger.warning(
+                "Couldn't note hand-off %s's delivery", ticket.get("id"), exc_info=True
+            )
+        return None
+
+    async def _send_hand_off(
+        self,
+        conversation: Conversation,
+        project: Project,
+        ticket: dict[str, Any],
+        record: TaskRecord,
+        handed: dict[str, Any],
+        actor: dict[str, str] | None,
+        request: Request | None,
+    ) -> str | None:
         """Send a handed-off task into the receiving agent's thread as its next turn.
 
         Left to the chat, the request could go unsent and the agent never hear of it.
