@@ -286,6 +286,62 @@ def _with_progress(
             row["stuck"] = True
 
 
+def _sub_task_rows(
+    milestones: list[Milestone],
+    built: dict[tuple[str, str], dict[str, Any]],
+    levels: dict[str, int],
+    user_id: str | None,
+    now: int,
+    settings: dict[str, dict[str, Any]],
+    stages: dict[str, Stages],
+) -> list[dict[str, Any]]:
+    """A task's sub-tasks as rows of the list, in the task's order, from what's read.
+
+    Only sub-tasks on boards the viewer can read are shown; the task's progress still
+    counts the rest. A sub-task the list read is its own row; another is built from the
+    milestone read, without its sessions, prompts or budget.
+    """
+    rows: list[dict[str, Any]] = []
+    for milestone in milestones:
+        ticket, project = milestone.ticket, milestone.project
+        if ticket is None or project is None or project.id not in levels:
+            continue
+        listed = built.get((project.id, ticket.id))
+        if listed is not None:
+            rows.append({key: value for key, value in listed.items() if key != "sub_tasks"})
+            continue
+        board = settings.get(project.id)
+        if board is None:
+            board = factory_settings(project.config)
+        row = _task_row(
+            ticket,
+            project,
+            levels[project.id],
+            stages.get(project.id) or project_stages(board),
+            board,
+            None,
+            user_id,
+            now,
+            None,
+            False,
+        )
+        row["ask"] = (
+            milestone.ask.view(owner=project.user_id) if milestone.ask is not None else None
+        )
+        row["needs_you"] = milestone_needs(milestone, user_id, levels)
+        row.update(
+            via=None,
+            hand_off=None,
+            task_project=None,
+            progress=None,
+            waiting_on=None,
+            approval=None,
+            paused=None,
+        )
+        rows.append(row)
+    return rows
+
+
 def _builtin(block: dict[str, Any] | None) -> str | None:
     builtin = block.get("builtin") if block is not None else None
     return builtin if isinstance(builtin, str) and builtin else None
@@ -546,6 +602,10 @@ def list_tasks(
             budget=budgets.get(ticket.project_id),
         )
         built[(ticket.project_id, ticket.id)] = row
+    for key, row in built.items():
+        row["sub_tasks"] = _sub_task_rows(
+            milestones.get(key, []), built, levels, user_id, now, settings, stages
+        )
     # A milestone that's the viewer's makes its task theirs too.
     for key in children:
         parent = families[key].parent
