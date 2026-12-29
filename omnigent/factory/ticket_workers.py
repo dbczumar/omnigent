@@ -69,6 +69,8 @@ _REVIEWING = "Reviews this ticket: its own session from the reviewer role"
 _REVIEW_ENDED = "Reviewed this ticket; ended when it closed"
 _REVIEW_INVOLVEMENTS = frozenset({_REVIEWING, _REVIEW_ENDED})
 _ENDED_INVOLVEMENTS = {_WORKING: _ENDED, _REVIEWING: _REVIEW_ENDED}
+#: A worker archived because it never got a host; it's never brought back.
+_REPLACED = "Worked this ticket; replaced because it never got a host"
 
 
 def ticket_workers_on(config: dict[str, Any] | None) -> bool:
@@ -560,6 +562,9 @@ class TicketWorkers:
                 else None
             )
         worker, involvement = current
+        if worker.archived and involvement == _REPLACED:
+            # Its replacement's start failed: try a fresh one rather than revive it.
+            return await self._start(project, ticket, role_id) if start else None
         if worker.archived:
             # Only a session that ended with its ticket comes back; one a person
             # archived by hand stays archived.
@@ -577,12 +582,12 @@ class TicketWorkers:
             return worker.id
         chat = (
             await asyncio.to_thread(_recording_chat, self._factory, project, ticket)
-            if worker.host_id is None and worker.runner_id is None
+            if review is None and worker.host_id is None and worker.runner_id is None
             else None
         )
         if _stranded_placement(self._app, project, worker, chat):
             _logger.info("Replacing hostless worker %s for %s", worker.id, ticket.id)
-            await self._archive(project, ticket, worker, involvement)
+            await self._archive(project, ticket, worker, involvement, ended=_REPLACED)
             return (
                 await self._start(project, ticket, role_id, review=review is not None)
                 if start
@@ -667,6 +672,12 @@ class TicketWorkers:
                     role.active_session_id,
                     label_keys=(PROJECT_IDENTITY_LABEL_KEY,),
                 )
+                live = (
+                    session is not None
+                    and session.labels.get(PROJECT_IDENTITY_LABEL_KEY) == role.id
+                )
+                if live and (session.host_id is not None or session.runner_id is not None):
+                    return None
                 chat = None
                 if ticket_id is not None:
                     ticket = await asyncio.to_thread(
@@ -674,10 +685,7 @@ class TicketWorkers:
                     )
                     if ticket is not None:
                         chat = await asyncio.to_thread(_recording_chat, factory, project, ticket)
-                if (
-                    session is not None
-                    and session.labels.get(PROJECT_IDENTITY_LABEL_KEY) == role.id
-                ):
+                if live:
                     archive = getattr(self._app.state, "session_archive", None)
                     if (
                         archive is None
@@ -788,7 +796,13 @@ class TicketWorkers:
         )
 
     async def _archive(
-        self, project: Project, ticket: Ticket, worker: Conversation, involvement: str | None
+        self,
+        project: Project,
+        ticket: Ticket,
+        worker: Conversation,
+        involvement: str | None,
+        *,
+        ended: str | None = None,
     ) -> None:
         archive = getattr(self._app.state, "session_archive", None)
         if archive is None or project.user_id is None:
@@ -799,7 +813,7 @@ class TicketWorkers:
             project.id,
             ticket.id,
             worker.id,
-            involvement=_ENDED_INVOLVEMENTS.get(involvement or "", _ENDED),
+            involvement=ended or _ENDED_INVOLVEMENTS.get(involvement or "", _ENDED),
         )
         await archive(_background_request(self._app), project.user_id, worker.id)
 

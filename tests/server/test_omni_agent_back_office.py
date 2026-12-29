@@ -447,6 +447,19 @@ async def test_a_worker_and_coordinator_that_never_got_a_host_are_replaced_on_th
         # Once they've had time to place themselves, the next pass starts both again there.
         monkeypatch.setattr(ticket_workers, "_recording_chat", recording_chat)
         monkeypatch.setattr(ticket_workers, "STRANDED_AFTER_SECONDS", 0)
+        # The first start of its replacement fails: it stays archived, not revived.
+        start = workers._start
+        failures = [RuntimeError("the host dropped")]
+
+        async def flaky_start(*args: Any, **kwargs: Any) -> str | None:
+            if failures:
+                raise failures.pop()
+            return await start(*args, **kwargs)
+
+        monkeypatch.setattr(workers, "_start", flaky_start)
+        await workers.reconcile(project_id, receipt["id"])
+        await _settled(workers)
+        assert conversations.get_conversation(stranded.id).archived
         await workers.reconcile(project_id, receipt["id"])
         await _settled(workers)
         # Read the links directly: both were linked within a second, so their order ties.

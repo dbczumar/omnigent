@@ -456,15 +456,21 @@ class FailureWatch:
             worker = await asyncio.to_thread(
                 open_ticket_worker, self._factory, project, ticket.id, role
             )
-            if worker is None and await asyncio.to_thread(
-                ticket_worker_id, self._factory, project, ticket.id, role
-            ):
-                # Its worker ran and was closed: that's not a start that never happened.
-                return
-            if worker is None or (worker.host_id is None and worker.runner_id is None):
-                # No worker, or one that never got a host, which the retry replaces.
+            if worker is None:
+                closed = await asyncio.to_thread(
+                    ticket_worker_id, self._factory, project, ticket.id, role
+                )
+                # A worker that wrote and was closed did start; one that never did didn't.
+                if closed is not None and await asyncio.to_thread(
+                    worker_started, self._conversations, closed
+                ):
+                    return
                 started = False
-                # A start that failed is only logged; try it again rather than wait.
+            else:
+                started = await asyncio.to_thread(worker_started, self._conversations, worker.id)
+            if started is False:
+                # No worker, or one with no output yet: a failed start is only logged, so
+                # try again. A live worker is kept; one that never got a host is replaced.
                 if self._reconcile is not None:
                     try:
                         await self._reconcile(project.id, ticket.id)
@@ -472,8 +478,6 @@ class FailureWatch:
                         _logger.warning(
                             "Failure watch could not start a task's worker", exc_info=True
                         )
-            else:
-                started = await asyncio.to_thread(worker_started, self._conversations, worker.id)
         if started is None or (not started and waited < HAND_OFF_STALL_SECONDS):
             return
         if started != ours:
