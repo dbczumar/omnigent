@@ -31,6 +31,9 @@ from playwright.sync_api import Browser, Locator, Page, expect
 from tests.e2e_ui.conftest import seed_committed_turn
 from tests.e2e_ui.sessions._sidebar_helpers import enable_grouping_ui
 
+# The fork shows the Projects header only once the viewer has a project.
+pytestmark = pytest.mark.usefixtures("projects_section_shown")
+
 
 def _set_title(base_url: str, session_id: str, title: str) -> None:
     """Give a session a unique title via ``PATCH /v1/sessions/{id}`` so its row

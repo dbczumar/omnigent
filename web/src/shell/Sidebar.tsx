@@ -3844,12 +3844,6 @@ function ConversationList({
   // Scope-active flags: which section owns the current selection UI (checkboxes
   // + bulk-action bar). Only one is true at a time unless the selection is unified.
   const sessionsSelecting = selectionMode && selectionScope === "sessions";
-  // With sidebar_grouping_ui on, the default grouping's one "Select sessions" (on
-  // the Projects header) selects project folders, Shared and Sessions together.
-  // The Shared filter hides Projects, so its list owns selection alone.
-  const unifiedSelection = groupingUi && !grouped && activeTab !== "shared";
-  const projectsSelecting =
-    selectionMode && (selectionScope === "projects" || (unifiedSelection && sessionsSelecting));
 
   // Collapsed section titles — persisted like pins so the preference
   // survives reloads. Lifted here (not per-section state) because the
@@ -4023,6 +4017,13 @@ function ConversationList({
     visibleSharedProjects.length > 0 ||
     sharedProjects.hasNextPage ||
     sharedProjects.isError;
+  // With sidebar_grouping_ui on, the default grouping's one "Select sessions" (on
+  // the Projects header) selects project folders, Shared and Sessions together.
+  // The Shared filter hides Projects, and so does having none, so then the session
+  // list owns selection alone.
+  const unifiedSelection = groupingUi && !grouped && activeTab !== "shared" && hasProjects;
+  const projectsSelecting =
+    selectionMode && (selectionScope === "projects" || (unifiedSelection && sessionsSelecting));
   // An id in the URL names the shared project even under a stale name.
   const sharedProjectHomeActive = (project: { name: string; id: string }) =>
     projectHomeName !== null &&
