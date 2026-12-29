@@ -773,6 +773,10 @@ export function ChatHeader({
             Canvas
           </Button>
         )}
+        {/* A phone's breadcrumb only carries a Back link, so an agent's thread names its agent here. */}
+        {isMobile && conversationId && threadAgent && !titleLinkTo && (
+          <AgentChatTitle agent={threadAgent} compact />
+        )}
         {/* Conversation breadcrumb (see ConversationBreadcrumb). Empty on the
             landing composer. A resolved title is enough; so is titleLinkTo —
             a child must keep its climb-out while the parent title loads.
