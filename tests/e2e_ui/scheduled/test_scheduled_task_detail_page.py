@@ -106,8 +106,12 @@ def test_scheduled_task_detail_page_run_now_records_run_row(
     expect(page.get_by_test_id("task-detail-model")).to_have_text("Opus")
     expect(page.get_by_test_id("task-detail-effort")).to_have_text("High")
     expect(page.get_by_test_id("task-detail-permission")).to_have_text("Accept edits")
-    # The timezone row shows only when it differs from the viewer's own (UTC here).
-    expect(page.get_by_test_id("task-detail-timezone")).to_have_count(0)
+    # The timezone row shows only when the task's (UTC) differs from the viewer's own.
+    timezone = page.get_by_test_id("task-detail-timezone")
+    if page.evaluate('Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC"') == "UTC":
+        expect(timezone).to_have_count(0)
+    else:
+        expect(timezone).to_have_text("UTC")
     configuration.press("Enter")
     expect(configuration).to_have_attribute("aria-expanded", "false")
     expect(page.get_by_test_id("task-detail-model")).not_to_be_visible()
