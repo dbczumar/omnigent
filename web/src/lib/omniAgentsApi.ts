@@ -130,6 +130,7 @@ export async function claimOmniAgentTaskChat(
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ conversation_id: conversationId }),
         retryRateLimited: true,
+        replaces: `omni-agent:${agentId}:task-chat:${ticketId}`,
       },
     ),
   );
