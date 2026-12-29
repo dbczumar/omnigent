@@ -180,6 +180,7 @@ import { holdsInitialDraft, isTempConvId, useChatStore } from "@/store/chatStore
 import { openTasksTab, useSessionTasksActions } from "@/store/sessionTasksActions";
 import { useSessionTasks } from "@/hooks/useSessionTasks";
 import { openTask as focusTask, showTaskDetail, takeNextAgentThreadFocus } from "@/store/taskFocus";
+import { useTaskLinkFocus } from "@/shell/agentTasks/useTaskLinkFocus";
 import { useCanStartSideChat } from "@/hooks/usePermissions";
 import { supportsSideChat } from "@/lib/sideChat";
 import { subagentTabId } from "@/lib/subagentTabs";
@@ -1203,6 +1204,8 @@ function AppShellImpl() {
     showTaskDetail(serverConversationId);
     openTasksTab(serverConversationId);
   }, [serverConversationId, agentThreadLabel, threadCreatedAt]);
+  // A hand-over link from another agent, `/c/<thread>?task=T-4`, opens on that task.
+  useTaskLinkFocus(serverConversationId, agentBoardId);
   const structurallyReadOnly = readOnlyReasonForSessionLabels(activeSession, activeConv) !== null;
   // Structurally read-only sessions show their panes read-only, whatever the viewer's level.
   const contentPermissionLevel = structurallyReadOnly ? LEVEL_READ : permissionLevel;
