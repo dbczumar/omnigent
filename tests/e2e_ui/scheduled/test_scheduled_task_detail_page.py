@@ -70,7 +70,8 @@ def test_scheduled_task_detail_page_run_now_records_run_row(
     failed, etc.) are covered by the RTL unit tests.
     """
     page.set_viewport_size({"width": viewport_width, "height": 900})
-    task_name = f"Detail run-now test {viewport_width}"
+    # Unique per attempt, so a rerun on the same server finds only its own task.
+    task_name = f"Detail run-now test {viewport_width} {uuid.uuid4().hex[:6]}"
     base_url = automations_v2_server
     task_id = _create_task(
         base_url,
@@ -105,7 +106,8 @@ def test_scheduled_task_detail_page_run_now_records_run_row(
     expect(page.get_by_test_id("task-detail-model")).to_have_text("Opus")
     expect(page.get_by_test_id("task-detail-effort")).to_have_text("High")
     expect(page.get_by_test_id("task-detail-permission")).to_have_text("Accept edits")
-    expect(page.get_by_test_id("task-detail-timezone")).to_have_text("UTC")
+    # The timezone row shows only when it differs from the viewer's own (UTC here).
+    expect(page.get_by_test_id("task-detail-timezone")).to_have_count(0)
     configuration.press("Enter")
     expect(configuration).to_have_attribute("aria-expanded", "false")
     expect(page.get_by_test_id("task-detail-model")).not_to_be_visible()
