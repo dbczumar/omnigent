@@ -14,10 +14,13 @@ import { cn } from "@/lib/utils";
 export function ComposerTray({
   icon,
   wrap = false,
+  action,
   children,
   "data-testid": testId,
 }: {
   icon: ReactNode;
+  /** A control at the end of the tray, such as a close button. */
+  action?: ReactNode;
   /** Show all of the text, on as many lines as it needs. */
   wrap?: boolean;
   children: ReactNode;
@@ -33,7 +36,10 @@ export function ComposerTray({
     >
       {/* Wrapped, the icon keeps to the first line's height. */}
       {wrap ? <span className="flex h-5 shrink-0 items-center">{icon}</span> : icon}
-      <span className={cn("min-w-0", wrap ? "break-words" : "truncate")}>{children}</span>
+      <span className={cn("min-w-0", wrap ? "break-words" : "truncate", action && "flex-1")}>
+        {children}
+      </span>
+      {action}
     </div>
   );
 }

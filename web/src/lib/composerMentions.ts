@@ -1,3 +1,4 @@
+import { stripTaskFocusHint } from "@/lib/taskFocusHint";
 import type { ComposerAttachment } from "@/store/chatStore";
 import { nativeCodingAgentForHarness } from "@/lib/nativeCodingAgents";
 import { uniqueAttachmentName } from "@/lib/pastedAttachments";
@@ -458,7 +459,8 @@ export type SentSessionPart = string | { id: string; title: string; isSubagent: 
  * hint that follows at least one session marker counts, so every other character, attachment-like
  * text included, stays as typed.
  */
-export function splitSentSessionMentions(text: string): SentSessionPart[] {
+export function splitSentSessionMentions(sent: string): SentSessionPart[] {
+  const text = stripTaskFocusHint(sent);
   const withoutHint = stripTrailingHint(text);
   if (withoutHint === null) return [text];
   const parts: SentSessionPart[] = [];
@@ -481,9 +483,10 @@ export function splitSentSessionMentions(text: string): SentSessionPart[] {
  * and, when the hint is present, each session marker to ``render``.
  */
 export function replaceSentMentions(
-  text: string,
+  sent: string,
   render: (mention: SentMention) => string,
 ): string {
+  const text = stripTaskFocusHint(sent);
   // The composer always ends a message that tags a session with the hint, so a
   // session marker in a message without it is text the user typed, not a tag.
   const withoutHint = stripTrailingHint(text);
@@ -511,9 +514,11 @@ export function replaceSentMentions(
  * :returns: The rewritten segments, in order, and the recovered session tags.
  */
 export function recallSessionMentions(
-  main: string,
+  sent: string,
   others: readonly string[] = [],
 ): { main: string; others: string[]; sessions: SessionMention[] } {
+  // Focus is the chat's, not the draft's: a recalled message regains it from the tray.
+  const main = stripTaskFocusHint(sent);
   const withoutHint = stripTrailingHint(main);
   if (withoutHint === null) return { main, others: [...others], sessions: [] };
   const sessions: SessionMention[] = [];
