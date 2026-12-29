@@ -113,20 +113,72 @@ def _numbers(text: str) -> list[int]:
     return [int(n) for n in _TASK_NUMBER.findall(text)]
 
 
-def _their_number(body: str, number: int) -> int | None:
+def _their_number(body: str, number: int, requested: set[int] | frozenset[int]) -> int | None:
     """The agent's own task number for request *number*, when its reply pairs them clearly.
 
     The request's number is quoted back beside the agent's. A reply answering several
-    hand-offs names several pairs, so only a part naming *number* and exactly one other
-    number counts; ``None`` when no part does, rather than show another task's number.
+    hand-offs names several pairs, so only a part naming *number*, none of the chat's other
+    *requested* numbers, and exactly one other number counts; ``None`` when no part does,
+    rather than show another task's number.
     """
+    siblings = set(requested) - {number}
     for parts in ([body], *(split.split(body) for split in _REPLY_SPLITS)):
         others = {
-            n for part in parts if number in _numbers(part) for n in _numbers(part) if n != number
+            n
+            for part in parts
+            if number in (named := set(_numbers(part))) and not named & siblings
+            for n in named
+            if n != number
         }
         if len(others) == 1:
             return others.pop()
     return None
+
+
+#: How far before a hand-off the chat's other requests to the same thread are read: a batch
+#: is sent together, and older numbers may be the agent's own by now.
+_REQUESTS_WINDOW_SECONDS = 60 * 60
+
+_REQUEST_NUMBER = re.compile(r"recorded this as T-(\d+) and handed it to you")
+
+
+def _requested_numbers(
+    store: ConversationStore, thread_id: str, chat_id: str, since: int, until: int
+) -> set[int]:
+    """The chat's own task numbers in the hand-off requests it sent into *thread_id*.
+
+    Only requests sent by *until*, when the reply came: the agent can't be answering a
+    later one, and a later request's number may equal one of the agent's own.
+    """
+    header = f"{_PEER_MESSAGE_PREFIX}{chat_id}]"
+    found: set[int] = set()
+    older_than: str | None = None
+    for _ in range(_CHAT_MESSAGE_PAGES):
+        try:
+            page = store.list_items(
+                thread_id,
+                limit=_CHAT_MESSAGES_PAGE,
+                after=older_than,
+                order="desc",
+                type="message",
+            )
+        except Exception:
+            _logger.warning("Couldn't read hand-off thread %s", thread_id, exc_info=True)
+            return found
+        for item in page.data:
+            if item.created_at < since - _REQUESTS_WINDOW_SECONDS:
+                return found
+            text = _message_text(item)
+            if (
+                item.created_at <= until
+                and getattr(item.data, "role", None) == "user"
+                and text.startswith(header)
+            ):
+                found.update(int(n) for n in _REQUEST_NUMBER.findall(text))
+        if not page.data or not page.has_more:
+            return found
+        older_than = page.data[-1].id
+    return found
 
 
 def hand_off_acknowledgement(
@@ -168,7 +220,9 @@ def hand_off_acknowledgement(
             body = text[len(header) :]
             if number not in _numbers(body):
                 continue
-            theirs = _their_number(body, number)
+            theirs = _their_number(
+                body, number, _requested_numbers(store, thread_id, chat_id, since, item.created_at)
+            )
             return f"T-{theirs}" if theirs is not None else ""
         if not page.data or not page.has_more:
             return None

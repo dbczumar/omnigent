@@ -1014,7 +1014,12 @@ async def test_a_hand_off_whose_task_the_spend_limit_holds_is_paused_in_both_cha
         # No clear pair: no number, rather than another task's.
         ("Got T-55, T-56: filed as T-12 and T-13.", 55, None),
         ("Got T-7.", 7, None),
+        # The chat's other requests in the same batch are never the agent's numbers.
+        ("Thanks for T-55 and T-56! Working on them now.", 55, None),
+        ("Got T-55 and T-56, filed both as T-12.", 55, None),
+        ("Got T-55 and T-56.\n- T-55 → T-12\n- T-56 → T-13", 55, 12),
+        ("Got T-55 and T-56.\nT-55 → T-12", 56, None),
     ],
 )
 def test_a_reply_names_each_hand_offs_own_number(reply: str, number: int, theirs: Any) -> None:
-    assert _their_number(reply, number) == theirs
+    assert _their_number(reply, number, {55, 56, 57, 58, 59, 60, 61}) == theirs

@@ -17,7 +17,7 @@ import pytest
 import sqlalchemy as sa
 import yaml
 
-from omnigent.db.db_models import SqlProjectTicket
+from omnigent.db.db_models import SqlConversationItem, SqlProjectTicket
 from omnigent.entities import MessageData, NewConversationItem
 from omnigent.factory.project_settings import factory_settings
 from omnigent.factory.stages import project_stages
@@ -105,20 +105,44 @@ def _hand_offs(db_uri: str, omni_id: str, owner: str, chat_id: str, agent_id: st
             )
         ],
     )
+    # That was a while ago, before the next requests went out.
+    engine = sa.create_engine(db_uri)
+    try:
+        with engine.begin() as connection:
+            connection.execute(
+                sa.update(SqlConversationItem)
+                .where(SqlConversationItem.conversation_id.in_([thread.id, chat_id]))
+                .values(created_at=int(time.time()) - 120)
+            )
+            connection.execute(
+                sa.update(SqlProjectTicket)
+                .where(SqlProjectTicket.project_id == omni_id, SqlProjectTicket.id == acked.id)
+                .values(created_at=int(time.time()) - 180)
+            )
+    finally:
+        engine.dispose()
     # Two more go to Builder together, and it answers both in one message: each row shows
     # its own pair, not the other task's number.
     batch = [hand_off(title, thread.id) for title in _BATCH]
     for ticket in batch:
         conversations.append(
             thread.id,
-            [_user_message("hand-off", ticket.title, hand_off_item_id(ticket.id, thread.id))],
+            [
+                _user_message(
+                    "hand-off",
+                    f"[Message from session {chat_id}]\nOmni recorded this as "
+                    f"T-{ticket.number} and handed it to you.\n\n{ticket.title}",
+                    hand_off_item_id(ticket.id, thread.id),
+                )
+            ],
         )
     conversations.append(
         chat_id,
         [
             _user_message(
                 "peer-batch",
-                f"[Message from session {thread.id}]\nFiled both, and on them now:\n"
+                f"[Message from session {thread.id}]\nGot T-{batch[0].number} and "
+                f"T-{batch[1].number}, thanks. Filed both, and on them now:\n"
                 f"- T-{batch[0].number} \u2192 my T-12\n- T-{batch[1].number} \u2192 my T-13",
             )
         ],
