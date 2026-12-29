@@ -4013,6 +4013,7 @@ def create_app(
                 conversation_store,
                 app.state.turn_delivery,
                 reconcile=ticket_workers.reconcile if ticket_workers is not None else None,
+                start_role=ticket_workers.start_role if ticket_workers is not None else None,
                 resume_inputs=(
                     partial(app.state.session_inputs.deliver_pending, app)
                     if getattr(app.state, "session_inputs", None) is not None

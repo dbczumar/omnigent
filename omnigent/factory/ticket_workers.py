@@ -736,6 +736,34 @@ class TicketWorkers:
             if not lock.locked() and self._coordinator_locks.get(key) is lock:
                 del self._coordinator_locks[key]
 
+    async def start_role(
+        self, project: Project, identity_id: str, stale_session_id: str | None
+    ) -> str | None:
+        """Start a board role's session, or replace *stale_session_id* with a fork of it.
+
+        Goes through the same identity start a role's session takes, under the project
+        owner's authority, so the host, model and permissions are the role's own. The
+        replacement keeps the old session's history and worktree.
+        """
+        from omnigent.factory.access import FactoryCaller
+        from omnigent.factory.identity_sessions import (
+            replace_identity_session,
+            start_identity_session,
+        )
+        from omnigent.server.auth import LEVEL_MANAGE
+
+        request = _background_request(self._app)
+        caller = FactoryCaller(project.user_id, project, LEVEL_MANAGE)
+        if stale_session_id is None:
+            started = await start_identity_session(
+                request, self._factory, caller, identity_id, trigger="board_watch"
+            )
+        else:
+            started = await replace_identity_session(
+                request, self._factory, caller, identity_id, stale_session_id
+            )
+        return started.get("session_id")
+
     async def _start(
         self, project: Project, ticket: Ticket, role_id: str, *, review: bool = False
     ) -> str | None:
