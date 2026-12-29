@@ -20,6 +20,7 @@ from dataclasses import replace
 from typing import Any, Literal
 
 from fastapi import APIRouter, Request
+from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, Field, field_validator
 
 from omnigent.entities import ScheduledTask
@@ -29,6 +30,7 @@ from omnigent.factory.access import LEVEL_MANAGE
 from omnigent.factory.mandate_write import replace_mandate
 from omnigent.omni_agents import budget as omni_budget
 from omnigent.omni_agents import check_in as omni_check_in
+from omnigent.omni_agents import slack_app as agent_slack_app
 from omnigent.omni_agents import slack_tags
 from omnigent.omni_agents import sources as omni_sources
 from omnigent.omni_agents.activation import ensure_agent_active
@@ -118,6 +120,7 @@ def create_omni_agents_router(
     auth_provider: AuthProvider | None,
     conversation_store: ConversationStore,
     permission_store: PermissionStore | None,
+    slack_apps: agent_slack_app.SlackApps | None = None,
 ) -> APIRouter:
     """Build the ``/omni-agents`` router; mount it under ``/v1``."""
     router = APIRouter(include_in_schema=False)
@@ -687,6 +690,71 @@ def create_omni_agents_router(
             return slack_tags.tag_status(factory, allowed, user_id, ticket_id)
 
         return await asyncio.to_thread(read)
+
+    def slack_app_response(agent: OmniAgent) -> dict[str, Any]:
+        manager = agent.access in ("owner", SHARED_ACCESS[LEVEL_MANAGE])
+        reason = slack_apps.unavailable_reason() if slack_apps else "Slack apps are off"
+        return {
+            "object": "omni_agent.slack_app",
+            **agent_slack_app.public_state(agent.slack_app, manager=manager),
+            "available": reason is None,
+            "unavailable_reason": reason,
+            "can_add": manager,
+        }
+
+    @router.get("/omni-agents/{agent_id}/slack/app")
+    async def get_slack_app(request: Request, agent_id: str) -> dict[str, Any]:
+        """The agent's own Slack app: none yet, waiting for an admin, or installed."""
+        user_id = require_user(request, auth_provider)
+        agent = await asyncio.to_thread(require_agent, request, user_id, agent_id)
+        return slack_app_response(agent)
+
+    @router.post("/omni-agents/{agent_id}/slack/app")
+    async def add_slack_app(request: Request, agent_id: str) -> dict[str, Any]:
+        """Create the agent's Slack app (Managers); an existing one is returned as it is."""
+        user_id = require_user(request, auth_provider)
+        agent = await asyncio.to_thread(
+            require_agent, request, user_id, agent_id, min_level=LEVEL_MANAGE
+        )
+        if agent_slack_app.public_state(agent.slack_app, manager=True)["state"] != "none":
+            return slack_app_response(agent)
+        if slack_apps is None:
+            raise OmnigentError("Slack apps are off", code=ErrorCode.CONFLICT)
+        owner = agent.project.user_id
+        app = await slack_apps.create(owner, agent.id, agent.name, str(request.base_url))
+        updated = await asyncio.to_thread(service.set_slack_app, owner, agent.id, app)
+        if updated is None:
+            raise _not_found()
+        return slack_app_response(replace(updated, access=agent.access))
+
+    @router.get("/omni-agents/slack/oauth/callback")
+    async def slack_app_installed(
+        request: Request, code: str = "", state: str = "", error: str = ""
+    ) -> RedirectResponse:
+        """Where Slack returns the admin after an install; back to the agent's page.
+
+        The state names the agent and carries the single-use nonce stored with the
+        app's credentials, so the installing admin needn't have access to the agent.
+        """
+        require_user(request, auth_provider)
+        agent_id, _, nonce = state.partition(".")
+        agent = await asyncio.to_thread(service.find, agent_id) if agent_id else None
+        if agent is None:
+            return RedirectResponse("/agents?slack=failed", status_code=303)
+        page = f"/agents/{agent.id}"
+        waiting = agent_slack_app.public_state(agent.slack_app, manager=True)["state"] == "waiting"
+        if error or not code or not nonce or not waiting or slack_apps is None:
+            return RedirectResponse(f"{page}?slack=failed", status_code=303)
+        owner = agent.project.user_id
+        try:
+            app = await slack_apps.install(
+                owner, agent.id, agent.slack_app or {}, code, nonce, str(request.base_url)
+            )
+        except OmnigentError:
+            _logger.warning("Slack app install for agent %s failed", agent.id, exc_info=True)
+            return RedirectResponse(f"{page}?slack=failed", status_code=303)
+        await asyncio.to_thread(service.set_slack_app, owner, agent.id, app)
+        return RedirectResponse(f"{page}?slack=installed", status_code=303)
 
     return router
 

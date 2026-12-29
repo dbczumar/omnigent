@@ -5,7 +5,12 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError } from "@/lib/apiError";
 import type * as FactoryApi from "@/lib/factoryApi";
 import type * as OmniAgentsApi from "@/lib/omniAgentsApi";
-import type { OmniAgent, OmniAgentSpend, WorkerHarnessSetting } from "@/lib/omniAgentsApi";
+import type {
+  OmniAgent,
+  OmniAgentSlackApp,
+  OmniAgentSpend,
+  WorkerHarnessSetting,
+} from "@/lib/omniAgentsApi";
 
 const api = vi.hoisted(() => ({
   getOmniAgent: vi.fn(),
@@ -20,6 +25,8 @@ const api = vi.hoisted(() => ({
   deleteOmniAgent: vi.fn(),
   getWorkerHarness: vi.fn(),
   setWorkerHarness: vi.fn(),
+  getOmniAgentSlackApp: vi.fn(),
+  addOmniAgentToSlack: vi.fn(),
   viewerId: vi.fn<() => string | null>(),
 }));
 
@@ -35,6 +42,8 @@ vi.mock("@/lib/omniAgentsApi", async (importOriginal) => ({
   deleteOmniAgent: api.deleteOmniAgent,
   getWorkerHarness: api.getWorkerHarness,
   setWorkerHarness: api.setWorkerHarness,
+  getOmniAgentSlackApp: api.getOmniAgentSlackApp,
+  addOmniAgentToSlack: api.addOmniAgentToSlack,
 }));
 vi.mock("@/lib/factoryApi", async (importOriginal) => ({
   ...(await importOriginal<typeof FactoryApi>()),
@@ -122,12 +131,23 @@ function workerHarness(
   };
 }
 
-function renderPage(id = "a1") {
+function slackApp(overrides: Partial<OmniAgentSlackApp> = {}): OmniAgentSlackApp {
+  return {
+    object: "omni_agent.slack_app",
+    state: "none",
+    available: true,
+    unavailable_reason: null,
+    can_add: true,
+    ...overrides,
+  };
+}
+
+function renderPage(id = "a1", search = "") {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const invalidate = vi.spyOn(queryClient, "invalidateQueries");
   render(
     <QueryClientProvider client={queryClient}>
-      <MemoryRouter initialEntries={[`/agents/${id}`]}>
+      <MemoryRouter initialEntries={[`/agents/${id}${search}`]}>
         <Routes>
           <Route path="/agents/:agentId" element={<AgentSettingsPage />} />
           <Route path="/c/:id" element={<div data-testid="chat-page" />} />
@@ -147,6 +167,7 @@ beforeEach(() => {
   api.getOmniAgentSpend.mockResolvedValue(spend());
   api.getWorkerHarness.mockResolvedValue(workerHarness());
   api.getOmniAgentSources.mockResolvedValue([]);
+  api.getOmniAgentSlackApp.mockResolvedValue(slackApp({ can_add: false }));
 });
 
 describe("AgentSettingsPage", () => {
@@ -701,5 +722,77 @@ describe("AgentSettingsPage", () => {
     expect(
       screen.queryByRole("combobox", { name: "Default harness for new workers" }),
     ).not.toBeInTheDocument();
+  });
+
+  describe("Slack", () => {
+    it("lets a Manager add the agent to Slack, then shows it waiting for an admin", async () => {
+      api.getOmniAgent.mockResolvedValue(agent({ access: "manager" }));
+      api.getOmniAgentSlackApp.mockResolvedValue(slackApp());
+      api.addOmniAgentToSlack.mockResolvedValue(
+        slackApp({
+          state: "waiting",
+          handle: "release-helper",
+          install_url: "https://slack.example/install",
+        }),
+      );
+      renderPage();
+
+      const group = await screen.findByTestId("agent-settings-slack");
+      fireEvent.click(within(group).getByRole("button", { name: "Add to Slack" }));
+      expect(api.addOmniAgentToSlack).toHaveBeenCalledWith("a1");
+      expect(
+        await within(group).findByText("Waiting for a Slack admin to approve"),
+      ).toBeInTheDocument();
+      const link = within(group).getByRole("link", { name: "install link" });
+      expect(link).toHaveAttribute("href", "https://slack.example/install");
+      expect(link).toHaveAttribute("rel", "noopener noreferrer");
+    });
+
+    it("shows the agent's handle once it's installed", async () => {
+      api.getOmniAgent.mockResolvedValue(agent({ access: "viewer" }));
+      api.getOmniAgentSlackApp.mockResolvedValue(
+        slackApp({ state: "installed", handle: "release-helper", team: "Example", can_add: false }),
+      );
+      renderPage();
+
+      const status = await screen.findByTestId("agent-settings-slack-status");
+      expect(status).toHaveTextContent("In Slack as @release-helper · Example");
+      expect(screen.queryByRole("button", { name: "Add to Slack" })).not.toBeInTheDocument();
+    });
+
+    it("hides Slack from people who can't add it before it exists", async () => {
+      api.getOmniAgent.mockResolvedValue(agent({ access: "editor" }));
+      renderPage();
+
+      await screen.findByTestId("agent-settings-advanced");
+      expect(screen.queryByTestId("agent-settings-slack")).not.toBeInTheDocument();
+    });
+
+    it("says when the server can't make Slack apps, and when an install didn't finish", async () => {
+      api.getOmniAgent.mockResolvedValue(agent());
+      api.getOmniAgentSlackApp.mockResolvedValue(
+        slackApp({ available: false, unavailable_reason: "No secret store" }),
+      );
+      renderPage("a1", "?slack=failed");
+
+      const group = await screen.findByTestId("agent-settings-slack");
+      expect(within(group).getByText("Not set up on this server.")).toHaveAttribute(
+        "title",
+        "No secret store",
+      );
+      expect(within(group).queryByRole("button")).not.toBeInTheDocument();
+      expect(within(group).getByRole("alert")).toHaveTextContent("didn't finish");
+    });
+
+    it("shows why adding failed", async () => {
+      api.getOmniAgent.mockResolvedValue(agent());
+      api.getOmniAgentSlackApp.mockResolvedValue(slackApp());
+      api.addOmniAgentToSlack.mockRejectedValue(new Error("Slack refused: invalid_auth"));
+      renderPage();
+
+      const group = await screen.findByTestId("agent-settings-slack");
+      fireEvent.click(within(group).getByRole("button", { name: "Add to Slack" }));
+      expect(await within(group).findByRole("alert")).toHaveTextContent("invalid_auth");
+    });
   });
 });
