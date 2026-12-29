@@ -85,12 +85,15 @@ export interface TaskApproval {
   native_delivery_attempt?: string | null;
   /** The answer a resend must repeat, after a delivery the worker may not have seen. */
   native_delivery_action?: "accept" | "decline" | null;
+  /** What "Don't ask again" would keep allowing on the person's later workers, if offered. */
+  remember?: string | null;
 }
 
 /** Approve or deny a task's prompt through its agent, for someone who can't open the worker. */
 export async function answerTaskPrompt(
   approval: TaskApproval,
   action: "accept" | "decline",
+  { remember = false }: { remember?: boolean } = {},
 ): Promise<unknown> {
   if (!approval.project_id || !approval.ticket_id || !approval.elicitation_id)
     throw new Error("Open the task to answer this prompt.");
@@ -107,6 +110,7 @@ export async function answerTaskPrompt(
         elicitation_id: approval.elicitation_id,
         action,
         native_delivery_attempt: approval.native_delivery_attempt ?? null,
+        ...(remember ? { remember: true } : {}),
       }),
     },
   );

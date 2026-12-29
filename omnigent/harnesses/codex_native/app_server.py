@@ -2732,6 +2732,9 @@ class CodexNativeAppServer:
     trust_all_hooks: bool = False
     router_hooks_registered: bool = False
     policy_hook_registered: bool = False
+    #: Command prefixes this session may run without asking: its task's person's
+    #: standing approvals, written as execpolicy rules into the private home at start.
+    standing_prefix_rules: tuple[tuple[str, ...], ...] = ()
     reconcile_process_registry: bool = True
     config_profile: str | None = None
     session_id: str | None = None
@@ -2936,6 +2939,12 @@ class CodexNativeAppServer:
             extend_model_catalog=codex_extended_catalog_requested(self.env),
             supported_efforts=CODEX_NATIVE_EFFORTS,
             minimal_config=minimal_config,
+        )
+        await asyncio.to_thread(
+            write_codex_standing_rules,
+            self.codex_home,
+            config_source,
+            self.standing_prefix_rules,
         )
         compose_profile_instructions = _materialize_codex_profile_for_start(
             self.codex_home,
@@ -4832,6 +4841,56 @@ def build_codex_native_server(
         writable_roots=tuple(codex_workspace_roots(terminal_launch_args, cwd)[1]),
         app_server_command=_configured_app_server_command(),
     )
+
+
+#: The private home's rules file for a session's standing approvals.
+CODEX_STANDING_RULES_FILENAME = "omnigent-standing-approvals.rules"
+
+
+def write_codex_standing_rules(
+    codex_home: Path, source_home: Path, prefixes: Sequence[Sequence[str]]
+) -> None:
+    """Write *prefixes* as execpolicy ``prefix_rule`` allows in *codex_home*'s ``rules/``.
+
+    The private home normally links ``rules/`` to the person's own home. With rules to
+    write, it becomes a private folder that links each of their own files instead, so
+    the session still sees them and nothing is written into their home. With none, a
+    file an earlier launch wrote is removed, so a revoked rule doesn't come back.
+
+    :param codex_home: The session's private ``CODEX_HOME``.
+    :param source_home: The ``CODEX_HOME`` it was populated from.
+    :param prefixes: Command prefixes, e.g. ``[("git", "status")]``.
+    """
+    rules_dir = codex_home / "rules"
+    target = rules_dir / CODEX_STANDING_RULES_FILENAME
+    if not prefixes:
+        if rules_dir.is_dir() and not rules_dir.is_symlink():
+            target.unlink(missing_ok=True)
+        return
+    if rules_dir.is_symlink():
+        rules_dir.unlink()
+    rules_dir.mkdir(mode=0o700, exist_ok=True)
+    source_rules = source_home / "rules"
+    if source_rules.is_dir():
+        for entry in sorted(source_rules.iterdir()):
+            link = rules_dir / entry.name
+            if entry.name != CODEX_STANDING_RULES_FILENAME and not (
+                link.exists() or link.is_symlink()
+            ):
+                link.symlink_to(entry.resolve())
+    lines = [
+        "# Written by Omnigent at launch: standing approvals for this session's task.",
+        *(
+            "prefix_rule(pattern=["
+            + ", ".join(json.dumps(part, ensure_ascii=False) for part in prefix)
+            + '], decision="allow")'
+            for prefix in prefixes
+        ),
+    ]
+    staged = target.with_name(f".{target.name}.tmp")
+    staged.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    os.chmod(staged, 0o600)
+    os.replace(staged, target)
 
 
 @dataclass(frozen=True)

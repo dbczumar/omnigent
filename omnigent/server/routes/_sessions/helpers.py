@@ -3951,6 +3951,40 @@ async def _persist_approval_card_permission_mode(
         _logger.exception("Could not store the card's permission mode for %s", session_id)
 
 
+async def _save_card_standing_approval(
+    factory: Any,
+    conversation: Any,
+    pending_event: Mapping[str, Any] | None,
+    data: Mapping[str, Any],
+    *,
+    user_id: str | None,
+) -> None:
+    """Save a task worker's "Don't ask again" for the person who answered it.
+
+    The live session already got its rule from the verdict; this keeps it for that
+    person's later workers on the agent. See :mod:`omnigent.omni_agents.standing_approvals`.
+
+    :param factory: The server's Factory runtime, or ``None`` when Factory is off.
+    :param conversation: The answered session.
+    :param pending_event: The card as published, read before it resolved.
+    :param data: The answer, e.g. ``{"action": "accept", "content": {"remember": True}}``.
+    :param user_id: The authenticated person who answered.
+    """
+    if factory is None or conversation is None:
+        return
+    from omnigent.omni_agents.standing_approvals import save_from_answer
+
+    try:
+        await asyncio.to_thread(
+            save_from_answer, factory, conversation, pending_event, data, user_id=user_id
+        )
+    except Exception:  # noqa: BLE001
+        # The answer is delivered; only later workers lose the rule.
+        _logger.warning(
+            "Could not save the standing approval for %s", conversation.id, exc_info=True
+        )
+
+
 async def _store_owner_card_permission_mode(
     session_id: str,
     mode: str,
@@ -15785,6 +15819,7 @@ __all__ = [
     "_runner_launch_owner",
     "_same_provider_family",
     "_same_provider_family_impl",
+    "_save_card_standing_approval",
     "_scope_muted_label_seed",
     "_seed_missing_title",
     "_seed_missing_title_from_user_message",
