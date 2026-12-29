@@ -28,6 +28,10 @@ import { conversation, conversationPage } from "@/test/sidebarMockHelpers";
 import { renderSidebar } from "@/test/sidebarTestHelpers";
 import { stubVirtualListLayout } from "@/test/virtualListLayout";
 import { EXPANDED_PROJECT_SECTIONS_STORAGE_KEY } from "./sidebarNav";
+import { showWholeSidebarForTests } from "@/test/sidebarNavDefaults";
+
+// Every nav row shown and every section open; see sidebarNavDefaults.ts.
+beforeEach(showWholeSidebarForTests);
 
 const VIEWPORT_HEIGHT = 400;
 const ROW_HEIGHT = 32;
@@ -73,6 +77,7 @@ afterEach(() => {
   fireEvent.mouseUp(document);
   cleanup();
   localStorage.clear();
+  showWholeSidebarForTests();
   scrollIntoView.mockClear();
   vi.unstubAllGlobals();
 });

@@ -15,7 +15,6 @@ continued session can hold one per run and no schema change is needed.
 from __future__ import annotations
 
 import contextvars
-import importlib.util
 import logging
 import re
 import threading
@@ -26,6 +25,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from omnigent.errors import ErrorCode, OmnigentError
+from omnigent.omni_agents import agent_block
 from omnigent.server.scheduled.schedule import trigger_service_name
 
 if TYPE_CHECKING:
@@ -37,7 +37,6 @@ if TYPE_CHECKING:
 
 _logger = logging.getLogger(__name__)
 
-OMNI_AGENT_CONFIG_KEY = "omni_agent"
 # Per-run session labels; a run id is 32 hex characters, well inside the 128-char key.
 OUTCOME_LABEL_PREFIX = "omni_agent.outcome:"
 TICKET_LABEL_PREFIX = "omni_agent.ticket:"
@@ -68,7 +67,7 @@ AGENT_RUN_BRIEF: ContextVar[list[str] | None] = ContextVar("omni_agent_run_brief
 def note_agent_run(project: Project | None, task: ScheduledTask) -> None:
     """Have this fire's prompt carry the agent brief when *project* is an agent's."""
     slot = AGENT_RUN_BRIEF.get()
-    if slot is not None and not slot and agent_block(project) is not None:
+    if slot is not None and not slot and is_agent_project(project):
         slot.append(agent_run_brief(task))
 
 
@@ -81,12 +80,8 @@ _OUTCOME_LINE = re.compile(r"^\s*OUTCOME:\s*(?P<text>.+?)\s*$", re.IGNORECASE)
 _TASK_LINE = re.compile(r"^\s*TASK:\s*(?P<text>.+?)\s*$", re.IGNORECASE)
 
 
-def agent_block(project: Project | None) -> dict[str, Any] | None:
-    """The project's ``omni_agent`` block, or ``None`` for an ordinary project."""
-    if project is None:
-        return None
-    block = project.config.get(OMNI_AGENT_CONFIG_KEY)
-    return block if isinstance(block, dict) else None
+def is_agent_project(project: Project | None) -> bool:
+    return project is not None and agent_block(project.config) is not None
 
 
 def read_agent_project(
@@ -105,7 +100,7 @@ def read_agent_project(
     if project_id is None or factory is None or not factory.enabled_for(owner):
         return None
     project = factory.project(project_id, refresh_gate=False)
-    return project if agent_block(project) is not None else None
+    return project if is_agent_project(project) else None
 
 
 def agent_level(
@@ -150,20 +145,6 @@ def require_agent_manager(
             "Ask a Manager of the agent to make this change.",
             code=ErrorCode.FORBIDDEN,
         )
-
-
-def ensure_agent_active(
-    factory: FactoryRuntime | None, agent_project_id: str, owner_user_id: str | None
-) -> None:
-    """Turn the agent's project on for runs; blocking. A server without Factory has no agents.
-
-    Uses the activation module when this build has it; otherwise the project is used as is.
-    """
-    if factory is None or importlib.util.find_spec("omnigent.omni_agents.activation") is None:
-        return
-    from omnigent.omni_agents import activation
-
-    activation.ensure_agent_active(factory, agent_project_id, owner_user_id)
 
 
 def source_label(task: ScheduledTask) -> str:
@@ -570,7 +551,7 @@ def task_agent_fields(
 
     :param agent_project: The agent the task targets, from :func:`read_agent_project`.
     """
-    block = agent_block(agent_project)
+    block = agent_block(agent_project.config) if agent_project is not None else None
     if (
         agent_project is None
         or block is None

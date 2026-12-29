@@ -44,6 +44,9 @@ vi.mock("@/components/PermissionsModal", () => ({ PermissionsModal: () => null }
 vi.mock("@/lib/serverOrigin", () => ({ isCurrentServerLocal: () => false }));
 
 import { type Conversation, useConversations } from "@/hooks/useConversations";
+import { showWholeSidebarForTests } from "@/test/sidebarNavDefaults";
+// Every nav row shown and every section open; see sidebarNavDefaults.ts.
+beforeEach(showWholeSidebarForTests);
 
 const useConvMock = vi.mocked(useConversations);
 

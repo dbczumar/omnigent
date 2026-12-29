@@ -22,6 +22,7 @@ from omnigent.server.omni_agents import (
     OmniAgent,
     OmniAgentService,
     OmniAgentThreads,
+    creation_announcement,
 )
 from omnigent.server.routes._auth_helpers import require_user
 from omnigent.server.routes.sessions import announce_projects_changed
@@ -33,6 +34,8 @@ class CreateOmniAgentRequest(BaseModel):
     name: str = Field(min_length=1, max_length=120)
     description: str | None = Field(default=None, max_length=500)
     instructions: str | None = Field(default=None, max_length=16_000)
+    #: The caller's agent that is making this one (agents creating agents).
+    created_by: str | None = Field(default=None, min_length=1, max_length=64)
 
 
 class UpdateOmniAgentRequest(BaseModel):
@@ -82,10 +85,15 @@ def create_omni_agents_router(
                 name=body.name,
                 description=body.description,
                 instructions=body.instructions,
+                created_by=body.created_by,
             )
         )
         announce_projects_changed(user_id)
-        return agent.to_response()
+        response = agent.to_response()
+        if agent.created_by is not None:
+            creator = await asyncio.to_thread(require_agent, user_id, agent.created_by)
+            response["announcement"] = creation_announcement(agent, creator)
+        return response
 
     @router.get("/omni-agents/{agent_id}")
     async def get_omni_agent(request: Request, agent_id: str) -> dict[str, Any]:
@@ -110,6 +118,15 @@ def create_omni_agents_router(
         if agent is None:
             raise _not_found()
         announce_projects_changed(user_id)
+        return agent.to_response()
+
+    @router.post("/omni-agents/{agent_id}/promote")
+    async def promote_omni_agent(request: Request, agent_id: str) -> dict[str, Any]:
+        """Move an agent another agent made to the top level of the caller's nav."""
+        user_id = require_user(request, auth_provider)
+        agent = await asyncio.to_thread(service.promote, user_id, agent_id)
+        if agent is None:
+            raise _not_found()
         return agent.to_response()
 
     @router.post("/omni-agents/omni/reset")
@@ -146,6 +163,7 @@ def create_omni_agents_router(
         def read() -> dict[str, Any]:
             agent = require_agent(user_id, agent_id)
             activate(request, user_id, agent)
+            service.mark_opened(user_id, agent)
             return {
                 "object": "omni_agent.thread",
                 "agent_id": agent.id,

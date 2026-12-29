@@ -84,6 +84,7 @@ export function latestActivityErrorWindow(
       case "compaction_loading":
       case "compaction":
       case "harness_switch":
+      case "task_notice":
         break;
       default: {
         const exhaustive: never = block;

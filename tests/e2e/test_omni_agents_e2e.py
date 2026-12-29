@@ -128,3 +128,46 @@ def test_reset_omni_archives_its_thread(env: _Env) -> None:
     assert reset.status_code == 200, reset.text
     assert client.get(f"/v1/omni-agents/{omni['id']}/thread").json()["conversation_id"] is None
     assert client.get(f"/v1/sessions/{chat}").json()["archived"] is True
+
+
+def test_agent_omni_made_nests_under_it_until_promoted(env: _Env) -> None:
+    client = env.client
+    omni = client.get("/v1/omni-agents/omni").json()
+    made = client.post(
+        "/v1/omni-agents",
+        json={
+            "name": "Deploys",
+            "instructions": "Cut a release on Tuesdays.",
+            "created_by": omni["id"],
+        },
+    )
+    assert made.status_code == 200, made.text
+    deploys = made.json()
+    assert deploys["announcement"].endswith("under Omni in your Agents list.")
+
+    def row() -> dict:
+        listed = client.get("/v1/omni-agents").json()["data"]
+        return next(a for a in listed if a["id"] == deploys["id"])
+
+    assert (row()["parent_id"], row()["is_new"]) == (omni["id"], True)
+
+    # Opening it starts a thread and clears "new"; it stays under Omni.
+    thread_url = f"/v1/omni-agents/{deploys['id']}/thread"
+    assert client.get(thread_url).json()["conversation_id"] is None
+    chat = _start_chat(env, deploys["project_id"], {_THREAD_LABEL: deploys["id"]})
+    assert (row()["parent_id"], row()["is_new"]) == (omni["id"], False)
+
+    promoted = client.post(f"/v1/omni-agents/{deploys['id']}/promote")
+    assert promoted.status_code == 200, promoted.text
+    after = row()
+    assert (after["parent_id"], after["promoted"], after["created_by"]) == (None, True, omni["id"])
+    # Nothing else changes: same owner, instructions and thread, still hidden from Projects.
+    assert (after["owner"], after["instructions"]) == (
+        deploys["owner"],
+        "Cut a release on Tuesdays.",
+    )
+    assert client.get(thread_url).json()["conversation_id"] == chat
+    assert client.get(f"/v1/sessions/{chat}").json()["archived"] is False
+    projects = client.get("/v1/sessions/projects").json()
+    flagged = [p for p in projects if p.get("id") == deploys["id"]]
+    assert flagged and all(p.get("omni_agent_id") == deploys["id"] for p in flagged)

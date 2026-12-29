@@ -40,7 +40,13 @@ name: UI Snapshot
 # (label the PR for same-repo branches, the local Docker script for forks).
 
 on:
+  push:
+    branches:
+      - omni-agents
   pull_request:
+    # omni-agents runs these on push after merge (see push below).
+    branches-ignore:
+      - omni-agents
     types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
     inputs:

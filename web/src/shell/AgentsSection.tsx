@@ -1,7 +1,25 @@
 import { useState, type FormEvent } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { BotIcon, ChevronRightIcon, PlusIcon } from "lucide-react";
+import {
+  ArrowUpToLineIcon,
+  BotIcon,
+  ChevronRightIcon,
+  LinkIcon,
+  MoreHorizontalIcon,
+  PlusIcon,
+  SlidersHorizontalIcon,
+  Trash2Icon,
+  UserPlusIcon,
+} from "lucide-react";
 import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { copyText } from "@/lib/clipboard";
 import {
   Dialog,
   DialogContent,
@@ -19,6 +37,7 @@ import {
   createOmniAgent,
   getOmniAgentThread,
   listOmniAgents,
+  promoteOmniAgent,
   type OmniAgent,
 } from "@/lib/omniAgentsApi";
 import starfishIcon from "@/assets/omnigent-starfish-icon.png";
@@ -39,11 +58,41 @@ function AgentIcon({ agent }: { agent: OmniAgent }) {
   );
 }
 
+/**
+ * Top-level agents in list order, each with every agent nested under it. An agent
+ * made by a nested agent sits under the same top-level agent, so the nav stays one
+ * level deep; a missing or looping creator puts the agent at the top level.
+ */
+export function nestAgents(agents: OmniAgent[]): { agent: OmniAgent; children: OmniAgent[] }[] {
+  const byId = new Map(agents.map((a) => [a.id, a]));
+  const rootOf = (agent: OmniAgent): string => {
+    const seen = new Set<string>([agent.id]);
+    let current = agent;
+    while (current.parent_id && byId.has(current.parent_id) && !seen.has(current.parent_id)) {
+      current = byId.get(current.parent_id)!;
+      seen.add(current.id);
+    }
+    return current.id;
+  };
+  const children = new Map<string, OmniAgent[]>();
+  const roots: OmniAgent[] = [];
+  for (const agent of agents) {
+    const root = rootOf(agent);
+    if (root === agent.id) roots.push(agent);
+    else children.set(root, [...(children.get(root) ?? []), agent]);
+  }
+  return roots.map((agent) => ({ agent, children: children.get(agent.id) ?? [] }));
+}
+
 /** Omni first, then the viewer's agents; a click opens the viewer's one thread. */
 export function AgentsSection() {
   const navigate = useNavigate();
   const [collapsed, setCollapsed] = useState(false);
   const [creating, setCreating] = useState(false);
+  // Creators the viewer expanded or collapsed by hand; otherwise a creator is open
+  // only while one of its agents is still new.
+  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+  const queryClient = useQueryClient();
   const { data: agents = [] } = useQuery({
     queryKey: OMNI_AGENTS_QUERY_KEY,
     queryFn: ({ signal }) => listOmniAgents(signal),
@@ -57,8 +106,16 @@ export function AgentsSection() {
     } catch {
       // No thread to show; a new chat in the agent's project starts one.
     }
+    if (agent.is_new) void queryClient.invalidateQueries({ queryKey: OMNI_AGENTS_QUERY_KEY });
     navigate(agentDestination(agent, conversationId));
   };
+
+  const promote = async (agent: OmniAgent) => {
+    await promoteOmniAgent(agent.id);
+    await queryClient.invalidateQueries({ queryKey: OMNI_AGENTS_QUERY_KEY });
+  };
+
+  const tree = nestAgents(agents);
 
   return (
     <section data-testid="sidebar-agents">
@@ -91,24 +148,43 @@ export function AgentsSection() {
       </div>
       {!collapsed && (
         <ul className="flex flex-col">
-          {agents.map((agent) => (
-            <li key={agent.id}>
-              <button
-                type="button"
-                data-testid={`sidebar-agent-${agent.builtin ?? agent.id}`}
-                title={agent.description || agent.name}
-                onClick={() => void open(agent)}
-                className={cn(
-                  SIDEBAR_ROW,
-                  SIDEBAR_HOVER_HIGHLIGHT,
-                  "flex w-full items-center border-0 text-left text-foreground transition-colors",
+          {tree.map(({ agent, children }) => {
+            const isOpen = expanded[agent.id] ?? children.some((c) => c.is_new);
+            return (
+              <li key={agent.id}>
+                <AgentRow
+                  agent={agent}
+                  onOpen={() => void open(agent)}
+                  caret={
+                    children.length > 0
+                      ? {
+                          open: isOpen,
+                          toggle: () => setExpanded((e) => ({ ...e, [agent.id]: !isOpen })),
+                        }
+                      : undefined
+                  }
+                />
+                {children.length > 0 && isOpen && (
+                  <ul className="flex flex-col" data-testid={`sidebar-agent-children-${agent.id}`}>
+                    {children.map((child) => (
+                      <li key={child.id}>
+                        <AgentRow
+                          agent={child}
+                          nested
+                          onOpen={() => {
+                            // Keep the row the viewer just opened in view.
+                            setExpanded((e) => ({ ...e, [agent.id]: true }));
+                            void open(child);
+                          }}
+                          onPromote={() => void promote(child)}
+                        />
+                      </li>
+                    ))}
+                  </ul>
                 )}
-              >
-                <AgentIcon agent={agent} />
-                <span className="min-w-0 truncate">{agent.name}</span>
-              </button>
-            </li>
-          ))}
+              </li>
+            );
+          })}
         </ul>
       )}
       <NewAgentDialog
@@ -117,6 +193,118 @@ export function AgentsSection() {
         onCreated={(agent) => navigate(agentDestination(agent, null))}
       />
     </section>
+  );
+}
+
+function AgentRow({
+  agent,
+  nested = false,
+  caret,
+  onOpen,
+  onPromote,
+}: {
+  agent: OmniAgent;
+  nested?: boolean;
+  caret?: { open: boolean; toggle: () => void };
+  onOpen: () => void;
+  onPromote?: () => void;
+}) {
+  const testId = `sidebar-agent-${agent.builtin ?? agent.id}`;
+  return (
+    <div className="group/agent relative flex items-center">
+      <button
+        type="button"
+        data-testid={testId}
+        title={agent.description || agent.name}
+        onClick={onOpen}
+        className={cn(
+          SIDEBAR_ROW,
+          SIDEBAR_HOVER_HIGHLIGHT,
+          "flex w-full items-center border-0 text-left text-foreground transition-colors",
+          nested && "pl-7",
+          (caret || onPromote) && "pr-8",
+        )}
+      >
+        <AgentIcon agent={agent} />
+        <span className="min-w-0 truncate">{agent.name}</span>
+        {agent.is_new && (
+          <span
+            data-testid={`${testId}-new`}
+            className="ml-auto shrink-0 rounded px-1 text-xs font-medium text-primary"
+          >
+            new
+          </span>
+        )}
+      </button>
+      {caret && (
+        <Button
+          variant="ghost"
+          size="icon"
+          aria-label={caret.open ? `Hide agents ${agent.name} made` : `Show agents ${agent.name} made`}
+          aria-expanded={caret.open}
+          data-testid={`${testId}-caret`}
+          className="absolute top-1/2 right-1 size-6 -translate-y-1/2"
+          onClick={caret.toggle}
+        >
+          <ChevronRightIcon
+            className={cn("size-3.5 transition-transform", caret.open && "rotate-90")}
+          />
+        </Button>
+      )}
+      {onPromote && <AgentRowMenu agent={agent} testId={testId} onPromote={onPromote} />}
+    </div>
+  );
+}
+
+/** The nested row's "…" menu: the row actions menu, worded for an agent. */
+function AgentRowMenu({
+  agent,
+  testId,
+  onPromote,
+}: {
+  agent: OmniAgent;
+  testId: string;
+  onPromote: () => void;
+}) {
+  const link = () => `${window.location.origin}${agentDestination(agent, null)}`;
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button
+          variant="ghost"
+          size="icon"
+          aria-label={`${agent.name} actions`}
+          data-testid={`${testId}-menu`}
+          className="absolute top-1/2 right-1 size-6 -translate-y-1/2"
+        >
+          <MoreHorizontalIcon className="ui-icon" />
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="start" className="min-w-44">
+        <DropdownMenuItem data-testid={`${testId}-promote`} onSelect={onPromote}>
+          <ArrowUpToLineIcon />
+          Promote
+        </DropdownMenuItem>
+        {/* Sharing and deleting agents land separately. */}
+        <DropdownMenuItem disabled>
+          <UserPlusIcon />
+          Share…
+        </DropdownMenuItem>
+        <DropdownMenuItem disabled>
+          <SlidersHorizontalIcon />
+          Agent settings
+        </DropdownMenuItem>
+        <DropdownMenuItem onSelect={() => void copyText(link())}>
+          <LinkIcon />
+          Copy link
+        </DropdownMenuItem>
+        <DropdownMenuSeparator />
+        <DropdownMenuItem variant="destructive" disabled>
+          <Trash2Icon />
+          Delete agent
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
 }
 

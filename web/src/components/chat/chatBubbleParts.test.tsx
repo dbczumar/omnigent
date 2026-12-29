@@ -2607,3 +2607,51 @@ it.each([
     client.clear();
   },
 );
+
+describe("AssistantBubble in an Omni Agent thread", () => {
+  const bubble: Extract<Bubble, { kind: "assistant" }> = {
+    kind: "assistant",
+    responseId: "resp_agent",
+    stableId: "m1",
+    lifecycle: "completed",
+    error: null,
+    items: [
+      { kind: "text", itemId: "m0", text: "Let me check.", final: true },
+      {
+        kind: "tool",
+        itemId: "fc_1",
+        execution: {
+          name: "tool_1",
+          arguments: {},
+          argsSummary: "",
+          callId: "c_1",
+          agentName: "omni",
+          executedBy: "server",
+          output: "ok",
+        },
+        output: "ok",
+        state: "output-available",
+        startedAt: null,
+        duration: undefined,
+      },
+      { kind: "text", itemId: "m1", text: "Here is the answer.", final: true },
+    ],
+  };
+
+  it.each([
+    [{ omni_agent_thread: "agent_1" }, false],
+    [{}, true],
+  ])("with labels %o shows narration: %s", (labels, narrationShown) => {
+    useChatStore.setState({ sessionStatus: "idle" });
+    const client = new QueryClient();
+    client.setQueryData(["session", "conv_retry"], { projectId: null, labels });
+    render(
+      <QueryClientProvider client={client}>
+        <BubbleView bubble={bubble} />
+      </QueryClientProvider>,
+    );
+    expect(screen.getByText("Here is the answer.")).toBeDefined();
+    expect(screen.queryByText("Let me check.") !== null).toBe(narrationShown);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+});

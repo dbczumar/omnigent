@@ -61,6 +61,7 @@ from omnigent.factory.managed_tasks import (
 )
 from omnigent.inner._subprocess_lifecycle import await_cleanup_task, await_joined
 from omnigent.native.permission_modes import APPROVAL_SKIPPING_PERMISSION_MODES
+from omnigent.omni_agents import activation as omni_agent_activation
 from omnigent.omni_agents import automations as omni_agent_automations
 from omnigent.runtime import pending_elicitations
 from omnigent.server.agent_session_scope import (
@@ -1360,14 +1361,14 @@ def create_scheduled_tasks_router(
         ):
             # One unscoped read finds the caller's own project or an agent shared with them.
             project = await asyncio.to_thread(factory.project, project_id, refresh_gate=False)
-            if project is not None and omni_agent_automations.agent_block(project) is not None:
+            if omni_agent_automations.is_agent_project(project):
                 omni_agent_automations.require_agent_manager(
                     factory, project, _project_owner(owner), action
                 )
                 if project.user_id == _project_owner(owner):
                     # Only the owner activates; a shared agent is active already.
                     await asyncio.to_thread(
-                        omni_agent_automations.ensure_agent_active,
+                        omni_agent_activation.ensure_agent_active,
                         factory,
                         project.id,
                         project.user_id,
@@ -1399,7 +1400,7 @@ def create_scheduled_tasks_router(
         """Note a project this request already read, so the agent check reuses it."""
         if project is not None:
             _agent_project_cache(request)[project.id] = (
-                project if omni_agent_automations.agent_block(project) is not None else None
+                project if omni_agent_automations.is_agent_project(project) else None
             )
 
     def _read_task_agent(request: Request, task: ScheduledTask) -> Project | None:

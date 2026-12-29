@@ -65,6 +65,7 @@ import {
   ErrorBanner,
   HarnessSwitchMarker,
   RoutingDecisionCard,
+  TaskNotice,
 } from "@/components/blocks/StatusBlocks";
 import { SystemMessageView } from "@/components/blocks/SystemMessage";
 import { ActivityNotice } from "@/components/blocks/TaskActivityMessage";
@@ -112,7 +113,7 @@ import { forkFromResponseAvailability, userMessageLinkId } from "./messageAction
 import { SideChatAnchorLink, useSideChatAnchors } from "./sideChatAnchors";
 import { getCurrentAuthorId, getCurrentUserId } from "@/lib/identity";
 import { TERMINAL_PROMPT_BLOCKED_ON } from "@/lib/events";
-import { QueryClientContext } from "@tanstack/react-query";
+import { QueryClient, QueryClientContext, skipToken, useQuery } from "@tanstack/react-query";
 import { ApiError, continueFailedTurn, retrySession } from "@/lib/sessionsApi";
 import {
   isRateLimitedBubbleId,
@@ -148,10 +149,11 @@ import { codexAsyncQuestionReplyText } from "@/lib/codexAsyncQuestionReply";
 import { showToast } from "@/components/ui/toast";
 import { useIsMobileViewport } from "@/hooks/useIsMobileViewport";
 import { useFoldAssistantNarration } from "@/lib/foldNarrationPreferences";
+import { OMNI_AGENT_THREAD_LABEL } from "@/lib/omniAgentsApi";
 import { useServerInfo } from "@/lib/CapabilitiesContext";
 import { isFeatureEnabled } from "@/lib/capabilities";
 import { usePeerSessionMessageDisplay } from "@/lib/peerSessionMessagePreferences";
-import type { BackgroundTaskInfo, PendingInput, SessionStatus } from "@/lib/types";
+import type { BackgroundTaskInfo, PendingInput, Session, SessionStatus } from "@/lib/types";
 import {
   TRANSCRIPT_SCROLLBAR_DRAG_EVENT,
   type TranscriptScrollbarDragDetail,
@@ -769,6 +771,7 @@ export function bubbleKey(bubble: Bubble): string {
   if (bubble.kind === "compaction_loading") return `compaction_loading:${bubble.itemId}`;
   if (bubble.kind === "compaction") return `compaction:${bubble.itemId}`;
   if (bubble.kind === "harness_switch") return `harness_switch:${bubble.itemId}`;
+  if (bubble.kind === "task_notice") return `task_notice:${bubble.itemId}`;
   if (bubble.kind === "routing_decision") return `routing_decision:${bubble.itemId}`;
   if (bubble.kind === "subagent_activity") return `subagent_activity:${bubble.itemId}`;
   return `assistant:${bubble.stableId}`;
@@ -1144,6 +1147,7 @@ export const BubbleView = memo(
     if (bubble.kind === "harness_switch") {
       return <HarnessSwitchMarker from={bubble.from} to={bubble.to} carried={bubble.carried} />;
     }
+    if (bubble.kind === "task_notice") return <TaskNotice text={bubble.text} />;
     if (bubble.kind === "subagent_activity") {
       return <ActivityNotice data={bubble.data} />;
     }
@@ -1788,6 +1792,20 @@ function UserBubble({
   );
 }
 
+// Read by isolated renders with no QueryClientProvider; it never fetches.
+const NO_QUERY_CLIENT = new QueryClient();
+
+/** Whether the chat is an Omni Agent thread, from the cached session snapshot (no fetch). */
+function useIsOmniAgentThread(conversationId: string | null): boolean {
+  const queryClient = useContext(QueryClientContext) ?? NO_QUERY_CLIENT;
+  // The `useSession` cache key; `skipToken` reads what's there without fetching.
+  const { data } = useQuery<Session>(
+    { queryKey: ["session", conversationId], queryFn: skipToken },
+    queryClient,
+  );
+  return Boolean(data?.labels?.[OMNI_AGENT_THREAD_LABEL]);
+}
+
 function AssistantBubble({
   bubble,
   isLastAssistant = false,
@@ -1831,6 +1849,8 @@ function AssistantBubble({
   const { isLinkCopied, handleCopyLink } = useCopyMessageLink(bubble.responseId);
   const flashing = useChatStore((s) => s.flashItemId === bubble.responseId);
   const foldNarration = useFoldAssistantNarration();
+  // An Omni Agent thread shows only the conversation; its work folds away.
+  const conversationOnly = useIsOmniAgentThread(conversationId);
   const workflowsEnabled = isFeatureEnabled(useServerInfo(), "workflows");
   // null outside AppShell's provider (isolated tests) → hide the action.
   const forkDialog = useForkDialog();
@@ -1910,6 +1930,7 @@ function AssistantBubble({
     showsWorking,
     defaultExpanded: bubble.defaultExpanded,
     foldNarration,
+    conversationOnly,
     workflowsEnabled,
   });
 
@@ -1984,6 +2005,7 @@ function AssistantBubble({
             showsWorking={showsWorking}
             defaultExpanded={bubble.defaultExpanded}
             foldNarration={foldNarration}
+            conversationOnly={conversationOnly}
             onRetryError={recoveryDisabled ? undefined : handleRetryError}
           />
         </MessageContent>
