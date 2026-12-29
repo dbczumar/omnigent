@@ -27,7 +27,9 @@ from omnigent.omni_agents.guidance import (
     TASK_TOOL_NAME,
 )
 from omnigent.omni_agents.preferences import SHARE_REVIEW_TOOL_NAME
+from omnigent.omni_agents.project_leads import LEAD_MESSAGE_TOOL_NAME
 from omnigent.omni_agents.scope import agent_project_id, is_team_session
+from omnigent.omni_agents.skill_tools import DELETE_TOOL, LIST_TOOL, READ_TOOL, WRITE_TOOL
 
 if TYPE_CHECKING:
     from omnigent.entities import Conversation
@@ -49,12 +51,22 @@ FRONT_LEAD_FACTORY_TOOLS = frozenset(
         SCALE_UP_TOOL_NAME,
         SOURCES_TOOL_NAME,
         INTRODUCE_TOOL_NAME,
+        LEAD_MESSAGE_TOOL_NAME,
+        LIST_TOOL,
+        READ_TOOL,
+        WRITE_TOOL,
+        DELETE_TOOL,
         "ticket_create",
         "ticket_update",
         "ticket_comment",
         "project_ticket_file",
         "ticket_link_session",
         "ticket_unlink_session",
+        "ticket_child_place",
+        "ticket_child_remove",
+        "identity_create",
+        "identity_list",
+        "identity_update",
         "link_save",
         "link_update",
         "memory_read",
@@ -75,8 +87,9 @@ FRONT_LEAD_UNPROMPTED_CLAUDE_TOOLS = frozenset(
     | {f"mcp__omnigent__{SESSION_MESSAGE_TOOL_NAME}"}
 )
 
-#: Prompts a front lead keeps: leaving plan mode is the person's own call, made in the chat.
-FRONT_LEAD_PROMPTED_CLAUDE_TOOLS = frozenset({"ExitPlanMode"})
+#: Prompts a front lead keeps, because they are the person's own call in the chat: plan mode,
+#: and a question the agent asks them, which parks as a card the person answers.
+FRONT_LEAD_PROMPTED_CLAUDE_TOOLS = frozenset({"ExitPlanMode", "EnterPlanMode", "AskUserQuestion"})
 
 #: Why any other call that would prompt was refused, as the agent reads it.
 FRONT_LEAD_HAND_OFF_MESSAGE = (
@@ -93,6 +106,7 @@ READ_ONLY_FACTORY_TOOLS = frozenset(
         AGENT_LIST_TOOL_NAME,
         "project_board_read",
         "project_get",
+        "ticket_children",
         "ticket_events",
         "ticket_get",
         "ticket_list",

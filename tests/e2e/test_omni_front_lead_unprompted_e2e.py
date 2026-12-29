@@ -31,17 +31,36 @@ from tests.server.test_omni_agent_sessions import _agent_project
 RECORD_TOOL = f"mcp__omnigent__{FACTORY_MCP_SERVICE}__{TASK_TOOL_NAME}"
 SOURCES_TOOL = f"mcp__omnigent__{FACTORY_MCP_SERVICE}__{SOURCES_TOOL_NAME}"
 EDIT_TOOL = f"mcp__omnigent__{FACTORY_MCP_SERVICE}__ticket_update"
-assert {RECORD_TOOL, SOURCES_TOOL, EDIT_TOOL} <= FRONT_LEAD_UNPROMPTED_CLAUDE_TOOLS
+SUB_TASK_TOOL = f"mcp__omnigent__{FACTORY_MCP_SERVICE}__ticket_child_place"
+assert {RECORD_TOOL, SOURCES_TOOL, EDIT_TOOL, SUB_TASK_TOOL} <= FRONT_LEAD_UNPROMPTED_CLAUDE_TOOLS
+QUESTION_INPUT = {
+    "questions": [
+        {
+            "question": "Which repo should the fix go in?",
+            "header": "Repo",
+            "multiSelect": False,
+            "options": [
+                {"label": "api", "description": "The service"},
+                {"label": "web", "description": "The site"},
+            ],
+        }
+    ]
+}
 
 
-def _hook(session_id: str, tool_name: str, client: httpx.AsyncClient) -> Any:
+def _hook(
+    session_id: str,
+    tool_name: str,
+    client: httpx.AsyncClient,
+    tool_input: dict[str, Any] | None = None,
+) -> Any:
     """Claude Code's PermissionRequest hook call, as it is made with approval on."""
     return client.post(
         f"/v1/sessions/{session_id}/hooks/permission-request",
         headers=HEADERS,
         json={
             "tool_name": tool_name,
-            "tool_input": {"title": "Write haiku about tickets"},
+            "tool_input": tool_input or {"title": "Write haiku about tickets"},
             "permission_mode": "default",
         },
         timeout=120.0,
@@ -54,9 +73,14 @@ async def _pending(client: httpx.AsyncClient, session_id: str) -> list[dict[str,
     return shown.json().get("pending_elicitations") or []
 
 
-async def _parks_a_card(client: httpx.AsyncClient, session_id: str, tool_name: str) -> None:
+async def _parks_a_card(
+    client: httpx.AsyncClient,
+    session_id: str,
+    tool_name: str,
+    tool_input: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     """The hook waits on a card for *tool_name*; a person's answer releases it."""
-    call = asyncio.create_task(_hook(session_id, tool_name, client))
+    call = asyncio.create_task(_hook(session_id, tool_name, client, tool_input))
     try:
         for _ in range(200):
             cards = await _pending(client, session_id)
@@ -77,6 +101,7 @@ async def _parks_a_card(client: httpx.AsyncClient, session_id: str, tool_name: s
         response = await asyncio.wait_for(call, timeout=60)
         assert response.status_code == 200, response.text
         assert response.json()["hookSpecificOutput"]["decision"]["behavior"] == "allow"
+        return card
     finally:
         call.cancel()
 
@@ -117,6 +142,10 @@ async def test_the_front_lead_never_waits_on_a_prompt_and_workers_still_ask(
     edited = await asyncio.wait_for(_hook(chat_id, EDIT_TOOL, client), timeout=30)
     assert edited.json()["hookSpecificOutput"]["decision"] == {"behavior": "allow"}
 
+    # So is laying out a task's sub-tasks, which its guidance has it do on hand-off.
+    placed = await asyncio.wait_for(_hook(chat_id, SUB_TASK_TOOL, client), timeout=30)
+    assert placed.json()["hookSpecificOutput"]["decision"] == {"behavior": "allow"}
+
     # Any other call that would prompt is refused at once, telling it to hand the work off.
     for tool_name in ("Bash", "Write", "WebFetch", "mcp__omnigent__sys_terminal_launch"):
         refused = await asyncio.wait_for(_hook(chat_id, tool_name, client), timeout=30)
@@ -135,6 +164,9 @@ async def test_the_front_lead_never_waits_on_a_prompt_and_workers_still_ask(
     assert await _pending(client, chat_helper) == []
     # Leaving plan mode is the person's call, so it still asks them.
     await _parks_a_card(client, chat_id, "ExitPlanMode")
+    # A question it asks the person parks as a card they answer, rather than being refused.
+    card = await _parks_a_card(client, chat_id, "AskUserQuestion", QUESTION_INPUT)
+    assert card["params"]["ask_user_question"]["questions"][0]["header"] == "Repo"
 
     # A worker's prompts, and its helpers', still ask a person.
     worker = _session(db_uri, omni_id, ALICE, role=True)
