@@ -124,6 +124,7 @@ import {
   labelWithKindName,
   personLabel,
   personName,
+  slackSource,
   ticketAssignee,
 } from "./factoryTicketLabels";
 import { FactoryTicketLayout } from "./FactoryTicketLayout";
@@ -466,6 +467,7 @@ function FactoryTicketPanelBody({
   const escalationPerson = ticket.escalation?.person;
   // In its agent's chat, a task held by one of the agent's roles, or by no one, is the agent's.
   const assigneeLabel = ticketAssignee(ticket.labels);
+  const slack = slackSource(ticket.labels);
   const agentAssignee =
     agent &&
     (!assigneeLabel ||
@@ -698,6 +700,23 @@ function FactoryTicketPanelBody({
                   className={PHONE_AVATAR_CLASS}
                 />
                 <span className="truncate">{personLabel(ticket.requested_by, viewerId)}</span>
+                {slack && (
+                  <span className="shrink-0 text-muted-foreground">
+                    via{" "}
+                    {slack.threadUrl ? (
+                      <a
+                        href={slack.threadUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="underline underline-offset-2 hover:text-foreground"
+                      >
+                        Slack
+                      </a>
+                    ) : (
+                      "Slack"
+                    )}
+                  </span>
+                )}
               </dd>
             </div>
           )}
