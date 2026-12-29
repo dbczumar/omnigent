@@ -47,6 +47,8 @@ from omnigent.server.routes._auth_helpers import require_user
 
 #: Most tickets the list reads, newest update first, in one statement.
 TASKS_READ_MAX = 500
+#: The built-in agent every person has, whose Tasks list gathers what waits on them.
+OMNI_BUILTIN = "omni"
 #: An in-progress task with no update for this long is flagged stuck.
 STUCK_AFTER_SECONDS = 2 * 24 * 3600
 DAY_SECONDS = 24 * 3600
@@ -253,7 +255,9 @@ def list_tasks(
     *project_id* narrows it to one board, such as an agent's admin board in its chat;
     a board the caller can't see reads as empty. An agent's board also carries the
     tasks of the agents it made that the caller can see, each marked ``via`` that
-    agent's name: the creator handed that work over but still answers for it.
+    agent's name: the creator handed that work over but still answers for it. The
+    caller's own Omni also lists every question on another board that's waiting on
+    them, such as a shared agent's request for their approval, marked the same way.
     """
     visible = factory.task_projects(user_id)
     projects = {
@@ -262,6 +266,8 @@ def list_tasks(
         if project_id is None or project.id == project_id
     }
     via: dict[str, str] = {}
+    # Boards whose tickets show only while waiting on the caller.
+    waiting_boards: set[str] = set()
     if project_id is not None and project_id in projects:
         creator = projects[project_id][0]
         for project, level in visible:
@@ -276,7 +282,25 @@ def list_tasks(
             ):
                 projects[project.id] = (project, level)
                 via[project.id] = project.name
-    recent = factory.tickets.list_recent_families_across(list(projects), limit=TASKS_READ_MAX)
+        if creator.user_id == user_id and _builtin(agent_block(creator.config)) == OMNI_BUILTIN:
+            for project, level in visible:
+                if project.id not in projects:
+                    projects[project.id] = (project, level)
+                    via[project.id] = project.name
+                    waiting_boards.add(project.id)
+    recent = factory.tickets.list_recent_families_across(
+        [key for key in projects if key not in waiting_boards], limit=TASKS_READ_MAX
+    )
+    truncated = len(recent) >= TASKS_READ_MAX
+    if waiting_boards:
+        asking = [
+            (ticket, family)
+            for ticket, family in factory.tickets.list_recent_families_across(
+                sorted(waiting_boards), limit=TASKS_READ_MAX
+            )
+            if needs_human(ticket.labels) is not None
+        ]
+        recent = sorted([*recent, *asking], key=lambda entry: -entry[0].updated_at)
     tickets = [ticket for ticket, _family in recent]
     families = {(ticket.project_id, ticket.id): family for ticket, family in recent}
     now = now_epoch()
@@ -307,10 +331,11 @@ def list_tasks(
     from omnigent.omni_agents.budget import limit_of, paused_reason, read_budget
 
     # Agents at their monthly limit hold their open tasks; one spend read per agent.
+    listed_boards = {ticket.project_id for ticket in tickets}
     budgets = {
         key: read_budget(factory, project)
         for key, (project, _) in projects.items()
-        if limit_of(project) is not None
+        if key in listed_boards and limit_of(project) is not None
     }
     done_since = now - max(done_days, 0) * DAY_SECONDS
     for ticket in tickets:
@@ -353,6 +378,8 @@ def list_tasks(
         row = built[(ticket.project_id, ticket.id)]
         if show == "mine" and not row["mine"]:
             return False
+        if ticket.project_id in waiting_boards and not row["needs_you"]:
+            return False
         return not (row["state"] == "done" and (done_days == 0 or ticket.updated_at < done_since))
 
     emitted = {
@@ -392,7 +419,7 @@ def list_tasks(
             ),
             key=lambda entry: (entry["builtin"] != "omni", entry["name"].casefold(), entry["id"]),
         ),
-        "truncated": len(tickets) >= TASKS_READ_MAX,
+        "truncated": truncated,
     }
 
 

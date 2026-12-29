@@ -371,6 +371,8 @@ export interface Ticket {
   priority?: TicketPriority;
   /** On an Omni Agent's board only: who the ticket escalates to. */
   escalation?: TicketEscalation | null;
+  /** On an Omni Agent's board only: who a step only the requester can do goes back to. */
+  hand_back_to?: string | null;
 }
 
 /** A parent or child link; `ticket` is null where the caller can't read it. */
