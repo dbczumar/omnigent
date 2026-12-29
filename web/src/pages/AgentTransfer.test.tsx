@@ -50,7 +50,7 @@ function show(props: { agent: OmniAgent; isOwner: boolean; viewerId: string | nu
 describe("AgentTransfer", () => {
   beforeEach(() => vi.resetAllMocks());
 
-  it("lets the owner transfer to a person, with service principals not offered yet", async () => {
+  it("transfers only after the owner confirms the named recipient", async () => {
     const pending = agent({ transfer: { to: CAROL, by: ME, at: 1 } });
     api.transferOmniAgent.mockResolvedValue(pending);
     const onChanged = show({ agent: agent(), isOwner: true, viewerId: ME });
@@ -61,8 +61,61 @@ describe("AgentTransfer", () => {
     fireEvent.change(screen.getByTestId("agent-transfer-to"), { target: { value: ` ${CAROL} ` } });
     fireEvent.click(screen.getByTestId("agent-transfer-submit"));
 
+    // The first click only asks: it names who gets the agent and what changes.
+    expect(api.transferOmniAgent).not.toHaveBeenCalled();
+    expect(screen.getByTestId("agent-transfer-recipient")).toHaveTextContent(CAROL);
+    const step = screen.getByTestId("agent-transfer-confirm-step");
+    expect(step).toHaveTextContent("becomes its owner once they accept");
+    expect(step).toHaveTextContent("you become an Editor");
+
+    fireEvent.click(screen.getByTestId("agent-transfer-confirm"));
     await waitFor(() => expect(onChanged).toHaveBeenCalledWith(pending));
+    expect(api.transferOmniAgent).toHaveBeenCalledTimes(1);
     expect(api.transferOmniAgent).toHaveBeenCalledWith("a1", CAROL);
+  });
+
+  it("changes nothing when the owner backs out of the confirm step", () => {
+    const onChanged = show({ agent: agent(), isOwner: true, viewerId: ME });
+
+    fireEvent.click(screen.getByTestId("agent-transfer-open"));
+    fireEvent.change(screen.getByTestId("agent-transfer-to"), { target: { value: CAROL } });
+    fireEvent.click(screen.getByTestId("agent-transfer-submit"));
+    fireEvent.click(screen.getByTestId("agent-transfer-confirm-cancel"));
+
+    expect(screen.queryByTestId("agent-transfer-confirm-step")).toBeNull();
+    // Back on the form, with what they typed, so they can fix a wrong address.
+    expect(screen.getByTestId("agent-transfer-to")).toHaveValue(CAROL);
+    expect(api.transferOmniAgent).not.toHaveBeenCalled();
+    expect(onChanged).not.toHaveBeenCalled();
+  });
+
+  it("reopens on the form after the dialog is closed from the confirm step", () => {
+    show({ agent: agent(), isOwner: true, viewerId: ME });
+
+    fireEvent.click(screen.getByTestId("agent-transfer-open"));
+    fireEvent.change(screen.getByTestId("agent-transfer-to"), { target: { value: CAROL } });
+    fireEvent.click(screen.getByTestId("agent-transfer-submit"));
+    fireEvent.keyDown(screen.getByTestId("agent-transfer-confirm-step"), { key: "Escape" });
+    expect(screen.queryByTestId("agent-transfer-confirm-step")).toBeNull();
+
+    fireEvent.click(screen.getByTestId("agent-transfer-open"));
+    expect(screen.getByTestId("agent-transfer-to")).toBeInTheDocument();
+    expect(screen.queryByTestId("agent-transfer-confirm-step")).toBeNull();
+    expect(api.transferOmniAgent).not.toHaveBeenCalled();
+  });
+
+  it("keeps the confirm step open and says why when the transfer fails", async () => {
+    api.transferOmniAgent.mockRejectedValue(new Error("Only the agent's owner can transfer it"));
+    const onChanged = show({ agent: agent(), isOwner: true, viewerId: ME });
+
+    fireEvent.click(screen.getByTestId("agent-transfer-open"));
+    fireEvent.change(screen.getByTestId("agent-transfer-to"), { target: { value: CAROL } });
+    fireEvent.click(screen.getByTestId("agent-transfer-submit"));
+    fireEvent.click(screen.getByTestId("agent-transfer-confirm"));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("Only the agent's owner");
+    expect(screen.getByTestId("agent-transfer-confirm-step")).toBeInTheDocument();
+    expect(onChanged).not.toHaveBeenCalled();
   });
 
   it("shows the owner a pending transfer they can cancel", async () => {
