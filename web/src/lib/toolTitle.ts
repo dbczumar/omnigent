@@ -717,10 +717,17 @@ function verbOnly(verb: string): ToolTitle {
   return { verb, body: "" };
 }
 
+const RAW_RULE_RE = /FREQ=|RRULE:/i;
+
 function automationTitle(verb: string, args: Record<string, unknown>): ToolTitle {
   const rrule = asString(args.rrule);
   const timezone = asString(args.timezone) ?? undefined;
-  const parts = [asString(args.name), rrule === null ? null : describeSchedule(rrule, timezone)];
+  const schedule = rrule === null ? null : describeSchedule(rrule, timezone);
+  // describeSchedule hands back the rule as written when it can't phrase it; a row shows no raw rule.
+  const parts = [
+    asString(args.name),
+    schedule !== null && RAW_RULE_RE.test(schedule) ? null : schedule,
+  ];
   return { verb, body: parts.filter((part) => part !== null && part !== "").join(" · ") };
 }
 

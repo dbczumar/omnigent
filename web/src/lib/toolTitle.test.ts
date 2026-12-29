@@ -558,6 +558,14 @@ describe("automation titles", () => {
     });
   });
 
+  it("leaves out a schedule it can't put in words", () => {
+    for (const rrule of ["FREQ=DAILY;BYHOUR=9,17;BYMINUTE=0", "FREQ=NOPE"]) {
+      expect(formatToolTitle("sys_scheduled_task_create", { name: "Check", rrule }).body).toBe(
+        "Check",
+      );
+    }
+  });
+
   it("leaves out the schedule of an automation with no rule", () => {
     expect(formatToolTitle("sys_scheduled_task_create", { name: "PagerDuty watch" }).body).toBe(
       "PagerDuty watch",
