@@ -247,6 +247,7 @@ async def test_a_task_whose_worker_waits_on_an_approval_waits_on_its_requester(
             "through_agent": False,
             "yes_no": True,
             "native_delivery_attempt": None,
+            "native_delivery_action": None,
         }
         assert rows[working]["approval"] is None
         assert rows[working]["needs_you"] is False
@@ -331,6 +332,7 @@ async def test_a_milestones_approval_waits_on_its_task_unless_an_ask_comes_first
         "through_agent": False,
         "yes_no": True,
         "native_delivery_attempt": None,
+        "native_delivery_action": None,
     }
     # The list shows the task, not its milestones.
     assert step not in rows

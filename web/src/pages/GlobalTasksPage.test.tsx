@@ -717,6 +717,15 @@ describe("GlobalTasksPage", () => {
     expect(within(row).queryByRole("button", { name: "Deny" })).toBeNull();
   });
 
+  it("offers only the answer an unconfirmed delivery must repeat", async () => {
+    renderPage({
+      list: { ...listing, data: [agentGatedTask({ native_delivery_action: "accept" })] },
+    });
+    const row = await screen.findByTestId("global-task-t-gated");
+    expect(within(row).getByRole("button", { name: "Approve" })).toBeInTheDocument();
+    expect(within(row).queryByRole("button", { name: "Deny" })).toBeNull();
+  });
+
   it.each([
     ["a newer prompt than the one the row names", snapshot([gitCheckoutPrompt({}, "elicit_2")])],
     ["a session the viewer can only read", snapshot([gitCheckoutPrompt()], 1)],

@@ -726,27 +726,24 @@ def create_omni_agents_router(
                     "can answer its prompts",
                     code=ErrorCode.FORBIDDEN,
                 )
-            found = task_prompt(factory, ticket)
-            if found is None or found[2].get("elicitation_id") != body.elicitation_id:
+            # Only the agent's own workers on this task: a session linked to it from
+            # elsewhere has prompts that aren't the agent's to answer.
+            found = task_prompt(factory, agent.project, ticket, body.elicitation_id)
+            if found is None:
                 raise OmnigentError(
                     "This prompt was already answered or replaced", code=ErrorCode.CONFLICT
                 )
-            working, asking, event = found
-            sessions = conversation_store.get_conversations([working, asking])
-            # Only the agent's own worker: a session linked from elsewhere isn't its to answer.
-            if (
-                sessions.get(working) is None
-                or sessions[working].project_id != agent.project.id
-                or asking not in sessions
-            ):
+            _working, asking, event = found
+            session = conversation_store.get_conversation(asking)
+            if session is None:
                 raise OmnigentError(
-                    "This prompt isn't the agent's to answer", code=ErrorCode.FORBIDDEN
+                    "This prompt was already answered or replaced", code=ErrorCode.CONFLICT
                 )
             if not plain_yes_no(event):
                 raise OmnigentError(
                     "This prompt needs more than approve or deny", code=ErrorCode.INVALID_INPUT
                 )
-            return asking, sessions[asking]
+            return asking, session
 
         session_id, session = await asyncio.to_thread(check)
         meta = (

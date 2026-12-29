@@ -11,7 +11,7 @@ from __future__ import annotations
 import logging
 import re
 import shlex
-from collections.abc import Collection, Iterable
+from collections.abc import Iterable, Mapping
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlparse
 
@@ -23,6 +23,7 @@ from omnigent.omni_agents.hand_offs import HAND_OFF_THREAD_LABEL
 from omnigent.runtime import pending_elicitations
 
 if TYPE_CHECKING:
+    from omnigent.entities import Project
     from omnigent.factory.runtime import FactoryRuntime
     from omnigent.factory.ticket_store import Ticket
 
@@ -223,6 +224,12 @@ def _approval(session_id: str, event: dict[str, Any], *, through_agent: bool) ->
     params = event.get("params")
     delivery = params.get("native_delivery") if isinstance(params, dict) else None
     attempt = delivery.get("attempt") if isinstance(delivery, dict) else None
+    # A retry after a send the worker may not have seen must repeat the same answer.
+    pinned = (
+        delivery.get("action")
+        if isinstance(delivery, dict) and delivery.get("state") == "unconfirmed"
+        else None
+    )
     return {
         "session_id": session_id,
         "action": _named(event),
@@ -232,19 +239,36 @@ def _approval(session_id: str, event: dict[str, Any], *, through_agent: bool) ->
         "through_agent": through_agent,
         "yes_no": plain_yes_no(event),
         "native_delivery_attempt": attempt if isinstance(attempt, str) else None,
+        "native_delivery_action": pinned if pinned in ("accept", "decline") else None,
     }
 
 
-def task_prompt(factory: FactoryRuntime, ticket: Ticket) -> tuple[str, str, dict[str, Any]] | None:
-    """The prompt *ticket*'s worker is stopped on, whoever may read it: the working
-    session, the session asking (a sub-agent's, or the same) and its pending event.
-    The caller checks who may answer."""
-    for working, asking in _waiting_prompts(factory, [ticket]).get(
-        (ticket.project_id, ticket.id), []
-    ):
-        events = pending_elicitations.snapshot_for(asking)
-        if events:
-            return working, asking, events[0]
+def _agent_workers(factory: FactoryRuntime, project: Project, ticket_id: str) -> set[str]:
+    from omnigent.factory.ticket_workers import ticket_session_ids
+
+    return ticket_session_ids(factory, project, ticket_id)
+
+
+def task_prompt(
+    factory: FactoryRuntime, project: Project, ticket: Ticket, elicitation_id: str
+) -> tuple[str, str, dict[str, Any]] | None:
+    """The prompt *elicitation_id* that one of the agent's own workers on *ticket* is
+    stopped on: the working session, the session asking (a sub-agent's, or the same)
+    and its pending event. The caller checks who may answer.
+
+    Only a session the server started for this ticket counts, so linking someone
+    else's session to a ticket doesn't make its prompts the ticket's.
+    """
+    pairs = _waiting_prompts(factory, [ticket]).get((ticket.project_id, ticket.id), [])
+    if not pairs:
+        return None
+    workers = _agent_workers(factory, project, ticket.id)
+    for working, asking in pairs:
+        if working not in workers:
+            continue
+        for event in pending_elicitations.snapshot_for(asking):
+            if event.get("elicitation_id") == elicitation_id:
+                return working, asking, event
     return None
 
 
@@ -253,21 +277,23 @@ def pending_approvals(
     user_id: str | None,
     tickets: Iterable[Ticket],
     *,
-    theirs: Collection[tuple[str, str]] = (),
+    theirs: Mapping[tuple[str, str], Project] | None = None,
 ) -> dict[tuple[str, str], dict[str, Any]]:
     """The open *tickets* a working session is stopped on a prompt for, so the prompt
     is the caller's to see and answer.
 
     :param tickets: Only tickets whose prompts go to the caller.
-    :param theirs: Keys ``(project_id, ticket_id)`` of the *tickets* the caller answers
-        through the agent's API (their own task on an agent, or one on an agent they
-        manage), so they needn't be able to read the worker's session. The rest show
-        only when they can.
+    :param theirs: The agent, by ticket key ``(project_id, ticket_id)``, of the *tickets*
+        whose prompts the caller answers through the agent's API (their own task on an
+        agent, or one on an agent they manage). Only the agent's own workers on such a
+        ticket count, so the caller needn't be able to read them. Any other session
+        shows only when the caller can read it.
     :returns: For each such ticket, keyed ``(project_id, ticket_id)``, the session
         waiting, what it asks and the prompt's id, e.g. ``{"project_id": "p1",
         "ticket_id": "t1", "session_id": "conv_1",
         "action": "approve git checkout", "elicitation_id": "elicit_1",
-        "through_agent": False, "yes_no": True, "native_delivery_attempt": None}``.
+        "through_agent": False, "yes_no": True, "native_delivery_attempt": None,
+        "native_delivery_action": None}``.
     """
     tickets = list(tickets)
     try:
@@ -283,20 +309,19 @@ def pending_approvals(
             permission_store=factory.permission_store,
         )
         readable = set(_readable(access, user_id, list(sessions.values())))
+        theirs = theirs or {}
+        agent_workers = {
+            key: _agent_workers(factory, theirs[key], key[1]) for key in stopped if key in theirs
+        }
     except Exception as exc:  # noqa: BLE001 -- Wrappers can carry private cipher diagnostics.
         _logger.warning("Could not read task session links (%s)", type(exc).__name__)
         return {}
     found: dict[tuple[str, str], dict[str, Any]] = {}
     for key, pairs in stopped.items():
-        through_agent = key in theirs
+        workers = agent_workers.get(key, set())
         for working, asking in pairs:
-            if through_agent:
-                # Only the agent's own workers: a session linked from elsewhere isn't the
-                # agent's to answer for.
-                session = sessions.get(working)
-                if session is None or session.project_id != key[0]:
-                    continue
-            elif working not in readable:
+            through_agent = working in workers
+            if not through_agent and working not in readable:
                 continue
             events = pending_elicitations.snapshot_for(asking)
             if events:

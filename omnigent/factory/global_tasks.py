@@ -496,7 +496,7 @@ def list_tasks(
         user_id,
         prompted,
         theirs={
-            (ticket.project_id, ticket.id)
+            (ticket.project_id, ticket.id): projects[ticket.project_id][0]
             for ticket in prompted
             if agent_block(projects[ticket.project_id][0].config) is not None
         },

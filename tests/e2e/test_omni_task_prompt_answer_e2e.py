@@ -5,8 +5,9 @@ environment. Alice owns Authoring PRs and shares it with Bob and Carol as Editor
 files a task; its worker, which runs as the agent, stops on a gated Bash call. The prompt
 shows under Bob's Waiting on you, though he can't open the worker's session, and his
 answer through the agent's API reaches the parked call. Carol, another Editor, neither
-sees the prompt nor can answer it, and someone the agent isn't shared with can't either.
-The agent's Manager can answer it too.
+sees the prompt nor can answer it, not even after linking the worker to a task of her
+own, and someone the agent isn't shared with can't either. The agent's Manager can
+answer it too.
 """
 
 from __future__ import annotations
@@ -19,8 +20,10 @@ from typing import Any
 import httpx
 
 from omnigent.factory.share_provider import SqlProjectShareProvider
+from omnigent.factory.ticket_workers import TICKET_WORKER_LABEL_KEY
 from omnigent.runner.identity import ORCHESTRATION_SOURCE_HEADER
 from omnigent.server.auth import LEVEL_EDIT
+from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConversationStore
 from omnigent.stores.project_store.sqlalchemy_store import SqlAlchemyProjectStore
 from tests.e2e.test_omni_agent_person_scope_e2e import factory_server  # noqa: F401 — fixture
 from tests.e2e.test_omni_requester_steps_e2e import (
@@ -94,6 +97,8 @@ async def test_an_editor_answers_their_tasks_prompt_and_another_editor_cannot(
     ticket_id = filed["id"]
     # The worker runs as the agent, under its owner, so Bob can't open its session.
     worker = _session(db_uri, authoring, ALICE, role=True)[ORCHESTRATION_SOURCE_HEADER]
+    # The label the server puts on the session it starts for a ticket; clients can't set it.
+    SqlAlchemyConversationStore(db_uri).set_labels(worker, {TICKET_WORKER_LABEL_KEY: ticket_id})
     linked = await client.put(
         f"/v1/projects/{authoring}/tickets/{ticket_id}/sessions/{worker}",
         json={},
@@ -129,6 +134,25 @@ async def test_an_editor_answers_their_tasks_prompt_and_another_editor_cannot(
             headers=AS_DAVE,
         )
         assert unknown.status_code == 404, unknown.text
+
+        # Linking Bob's worker to a task of her own doesn't make its prompt hers.
+        failed, carols_task = await _call(
+            client, _session(db_uri, authoring, CAROL), "omni_task_record", title="Carol's task"
+        )
+        assert not failed, carols_task
+        relinked = await client.put(
+            f"/v1/projects/{authoring}/tickets/{carols_task['id']}/sessions/{worker}",
+            json={},
+            headers=AS_CAROL,
+        )
+        assert relinked.status_code == 200, relinked.text
+        assert _row(await _tasks(client, AS_CAROL), carols_task["id"])["approval"] is None
+        hijacked = await client.post(
+            f"/v1/omni-agents/{authoring}/tasks/{carols_task['id']}/prompt",
+            json={"elicitation_id": elicitation_id, "action": "accept"},
+            headers=AS_CAROL,
+        )
+        assert hijacked.status_code in (403, 409), hijacked.text
         assert parked.is_alive(), "a refused answer reached the worker"
 
         answered = await client.post(

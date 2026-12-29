@@ -199,6 +199,8 @@ function AnswerThroughAgent({
     onSettled: () => queryClient.invalidateQueries({ queryKey: globalTaskKeys.all }),
   });
   const stop = (event: { stopPropagation: () => void }) => event.stopPropagation();
+  // A resend after an unconfirmed delivery must repeat the answer already sent.
+  const pinned = approval.native_delivery_action ?? null;
   return (
     <div
       className={cn(
@@ -222,22 +224,26 @@ function AnswerThroughAgent({
         </span>
       ) : (
         <>
-          <Button
-            size="xs"
-            className="bg-pink-600 text-white hover:bg-pink-700"
-            componentId="global-tasks.approve-approval"
-            onClick={() => answer.mutate("accept")}
-          >
-            Approve
-          </Button>
-          <Button
-            size="xs"
-            variant="outline"
-            componentId="global-tasks.deny-approval"
-            onClick={() => answer.mutate("decline")}
-          >
-            Deny
-          </Button>
+          {pinned !== "decline" && (
+            <Button
+              size="xs"
+              className="bg-pink-600 text-white hover:bg-pink-700"
+              componentId="global-tasks.approve-approval"
+              onClick={() => answer.mutate("accept")}
+            >
+              Approve
+            </Button>
+          )}
+          {pinned !== "accept" && (
+            <Button
+              size="xs"
+              variant="outline"
+              componentId="global-tasks.deny-approval"
+              onClick={() => answer.mutate("decline")}
+            >
+              Deny
+            </Button>
+          )}
         </>
       )}
     </div>

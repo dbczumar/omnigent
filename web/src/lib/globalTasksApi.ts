@@ -83,6 +83,8 @@ export interface TaskApproval {
   yes_no?: boolean;
   /** A native harness's delivery attempt, sent back with the answer as the card sends it. */
   native_delivery_attempt?: string | null;
+  /** The answer a resend must repeat, after a delivery the worker may not have seen. */
+  native_delivery_action?: "accept" | "decline" | null;
 }
 
 /** Approve or deny a task's prompt through its agent, for someone who can't open the worker. */
