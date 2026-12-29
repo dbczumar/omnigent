@@ -767,7 +767,7 @@ function TicketCardLabels({ labels }: { labels: TicketLabel[] }) {
  */
 function cardChipLabel(ticket: Ticket, label: TicketLabel): boolean {
   if (label.key === "kind" || label.key === NEEDS_HUMAN_LABEL) return false;
-  if (label.key === TARGET_DATE_LABEL) return false;
+  if (label.key === TARGET_DATE_LABEL && label.value?.trim()) return false;
   return !ticket.escalation || (label.key !== ASSIGNEE_LABEL && label.key !== ESCALATES_TO_LABEL);
 }
 

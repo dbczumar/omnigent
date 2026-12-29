@@ -118,9 +118,7 @@ it("shows the target date quietly instead of as a label chip", () => {
 it("marks an Urgent ticket and no other priority", () => {
   const urgent = renderCard({ ...agentBoardTicket, priority: "urgent" });
   expect(within(urgent).getByTestId("urgent-mark")).toHaveTextContent("Urgent");
-  expect(
-    within(urgent).getByTestId("factory-ticket-card").getAttribute("aria-describedby"),
-  ).toMatch(/-urgent\b/);
+  expect(within(urgent).getByTestId("factory-ticket-card")).toHaveAccessibleDescription(/Urgent/);
 });
 
 it("leaves a High ticket unmarked", () => {
@@ -131,4 +129,10 @@ it("leaves a High ticket unmarked", () => {
 it("keeps the owner's avatar on an ordinary project's card", () => {
   const card = renderCard({ ...ticket, owner_id: "ann.lee@example.com" });
   expect(card.querySelector('[data-slot="ticket-card-owner"]')).not.toBeNull();
+});
+
+it("keeps a blank target-date label as a chip", () => {
+  const card = renderCard({ ...ticket, labels: [{ key: "target-date", value: " " }] });
+  expect(within(card).queryByTestId("factory-card-target-date")).toBeNull();
+  expect(card).toHaveTextContent("target-date");
 });

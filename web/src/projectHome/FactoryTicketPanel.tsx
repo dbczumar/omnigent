@@ -393,7 +393,7 @@ function FactoryTicketPanelBody({
     .filter(
       (label) =>
         label.key !== ASSIGNEE_LABEL &&
-        label.key !== TARGET_DATE_LABEL &&
+        !(label.key === TARGET_DATE_LABEL && targetDate) &&
         !(ticket.escalation && label.key === ESCALATES_TO_LABEL),
     )
     .map((label) => labelWithKindName(label, kinds));
