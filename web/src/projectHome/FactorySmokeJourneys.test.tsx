@@ -3032,7 +3032,7 @@ it("says a move its milestones made was automatic, and links the child ticket a 
   expect(entry("2")).not.toHaveTextContent("You");
 });
 
-it("shows a ticket's milestones in its board panel, as the agent's page does", async () => {
+it("shows a ticket's sub-tasks in its board panel, as the agent's page does", async () => {
   const server = serve();
   server.milestoneProgress = { done: 1, total: 2, state: "in_progress" };
   server.milestones = [
@@ -3067,10 +3067,10 @@ it("shows a ticket's milestones in its board panel, as the agent's page does", a
   ];
   await resolveIdentity();
   mount(<TicketView />);
-  const milestones = await screen.findByTestId("task-milestones");
-  expect(within(milestones).getByText("Spec")).toBeVisible();
-  expect(within(milestones).getByText("Fix merged")).toBeVisible();
-  expect(within(milestones).getByTestId("task-milestones-progress")).toHaveTextContent("1 of 2");
+  const subtasks = await screen.findByTestId("task-subtasks");
+  expect(within(subtasks).getByText("Spec")).toBeVisible();
+  expect(within(subtasks).getByText("Fix merged")).toBeVisible();
+  expect(within(subtasks).getByTestId("task-subtasks-progress")).toHaveTextContent("1 of 2");
 });
 
 it("keeps an already loaded full ask on the decision card after following an unrelated event link", async () => {

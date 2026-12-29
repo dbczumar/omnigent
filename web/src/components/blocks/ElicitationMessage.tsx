@@ -1,3 +1,5 @@
+import { cn } from "@/lib/utils";
+
 // Gating line of an approval card. Harness bridges announce the gated tool as
 // "<harness> wants to call|use **<tool>**" (routes_hooks.py, _executor_adapter.py); only that
 // exact shape is formatted. Anything else — policy prompts, MCP messages, raw commands — stays verbatim.
@@ -12,9 +14,11 @@ export function ElicitationMessage({
   className?: string;
 }) {
   const match = TOOL_NAME_MESSAGE.exec(message);
-  if (!match) return <span className={className}>{message}</span>;
+  // A tool name like mcp__server__tool has no spaces to wrap at.
+  const spanClass = cn("wrap-anywhere", className);
+  if (!match) return <span className={spanClass}>{message}</span>;
   return (
-    <span className={className}>
+    <span className={spanClass}>
       {match[1]}
       <strong className="font-semibold">{match[2]}</strong>
     </span>

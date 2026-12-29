@@ -1,5 +1,7 @@
 import {
+  createContext,
   useCallback,
+  useContext,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -90,14 +92,29 @@ const neutralAvatar = (
   </span>
 );
 
-/** Entries identify their role, cached session harness, or person. */
+/** Who acted for the board's agent, when the board is an agent's own: its sessions are internal. */
+export interface ActivityAgentActor {
+  name: string;
+  avatar: ReactNode;
+}
+
+/**
+ * Set on an agent's own board, so its sessions' entries name the agent the user asked rather
+ * than the internal role or the harness the session ran on.
+ */
+export const ActivityAgentActorContext = createContext<ActivityAgentActor | null>(null);
+
+/** Entries identify the board's agent, their role, cached session harness, or person. */
 function useEntryActor(
   event: TicketEvent,
   roles: ReadonlyMap<string, ProjectIdentity>,
   viewerId: string | null,
 ): { name: string; avatar: ReactNode; title?: string } {
-  const role = event.session_id ? roles.get(event.session_id) : undefined;
-  const harness = useCachedFactoryHarness(!event.system && !role ? event.session_id : null);
+  const agent = useContext(ActivityAgentActorContext);
+  const role = event.session_id && !agent ? roles.get(event.session_id) : undefined;
+  const harness = useCachedFactoryHarness(
+    !event.system && !agent && !role ? event.session_id : null,
+  );
   if (event.system) {
     // A move the board made itself, such as a task closing when its milestones finish.
     const moved =
@@ -106,6 +123,7 @@ function useEntryActor(
     return { name: moved ? "Automatically" : "System", avatar: neutralAvatar };
   }
   if (event.session_id) {
+    if (agent) return { name: agent.name, title: agent.name, avatar: agent.avatar };
     if (role) {
       return {
         name: role.name,
@@ -577,6 +595,9 @@ function ActivityEntry({
       : rawBody;
   const tag = eventTag(event);
   const actor = useEntryActor(event, roles, viewerId);
+  // The agent's own icon already says an agent acted.
+  const boardAgent = useContext(ActivityAgentActorContext);
+  const agentBadge = event.session_id && !boardAgent;
   const onBehalfOf =
     event.session_id && event.user_id ? personLabel(event.user_id, viewerId) : null;
   const personMentions = useMemo(() => payloadPersonMentions(event.payload), [event.payload]);
@@ -589,7 +610,7 @@ function ActivityEntry({
     >
       <span className="relative z-10 flex size-6 shrink-0 items-center justify-center rounded-full bg-background [&>[data-slot=avatar]]:size-6">
         {actor.avatar}
-        {event.session_id && (
+        {agentBadge && (
           <span
             role="img"
             aria-label="Agent"

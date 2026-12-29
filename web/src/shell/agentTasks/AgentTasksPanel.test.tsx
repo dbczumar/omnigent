@@ -349,6 +349,21 @@ describe("AgentTasksPanel", () => {
     expect(within(tasks).getByText("Stuck 3d")).toBeInTheDocument();
   });
 
+  it("says why a task was flagged Stuck instead of how long it's been quiet", async () => {
+    renderPanel([
+      task({
+        id: "t-handed",
+        number: 7,
+        title: "Fix the flaky export test",
+        stuck: true,
+        stuck_reason: "its thread has no machine to run on",
+      }),
+    ]);
+    const handed = await screen.findByTestId("agent-task-stuck-t-handed");
+    expect(handed).toHaveTextContent("Stuck: its thread has no machine to run on");
+    expect(screen.getByTestId("agent-task-t-handed")).not.toHaveTextContent(/Stuck \d+d/);
+  });
+
   it("labels each task with its state, not its board stage", async () => {
     renderPanel([
       ...board,

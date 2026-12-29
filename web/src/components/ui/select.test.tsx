@@ -78,3 +78,28 @@ describe("Select item interaction", () => {
     expect(screen.getByRole("option", { name: "High" })).toHaveClass("cursor-pointer");
   });
 });
+
+describe("Select phone surface", () => {
+  function openWith(opaque?: boolean) {
+    render(
+      <Select>
+        <SelectTrigger aria-label="Priority">
+          <SelectValue placeholder="Pick" />
+        </SelectTrigger>
+        <SelectContent opaque={opaque}>
+          <SelectItem value="low">Low</SelectItem>
+        </SelectContent>
+      </Select>,
+    );
+    fireEvent.click(screen.getByRole("combobox"));
+    return screen.getByRole("listbox");
+  }
+
+  it("is glass on a phone by default", () => {
+    expect(openWith()).toHaveClass("mobile-menu-glass");
+  });
+
+  it("stays solid when opaque, so a form's text can't show through", () => {
+    expect(openWith(true)).not.toHaveClass("mobile-menu-glass");
+  });
+});

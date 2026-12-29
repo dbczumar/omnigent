@@ -516,8 +516,13 @@ describe("GlobalTasksPage", () => {
     await userEvent.click(screen.getByTestId("global-tasks-new"));
     const dialog = await screen.findByTestId("new-task-dialog");
     await userEvent.type(within(dialog).getByLabelText("Task title"), "Ship the docs");
+    await userEvent.click(within(dialog).getByTestId("new-task-priority"));
+    // Both lists open over the form, so a phone keeps them solid rather than glass.
+    expect(screen.getByRole("listbox")).not.toHaveClass("mobile-menu-glass");
+    await userEvent.keyboard("{Escape}");
     await userEvent.click(within(dialog).getByTestId("new-task-assign"));
     const picker = await screen.findByTestId("new-task-assign-options");
+    expect(picker.closest(".mobile-menu-glass")).toBeNull();
     expect(within(picker).getByText("Agents")).toBeTruthy();
     expect(within(picker).getByText("Projects")).toBeTruthy();
     // Omni is offered once, as an agent, not again as a project.
