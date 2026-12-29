@@ -54,7 +54,9 @@ env:
 concurrency:
   # Key by PR number so re-syncs cancel, dispatch by ref, and schedule by SHA.
   group: integration-${{ github.workflow }}-${{ github.event.pull_request.number || (github.event_name == 'workflow_dispatch' && github.ref) || (github.event_name == 'push' && github.ref == 'refs/heads/omni-agents' && github.ref) || github.sha }}
-  cancel-in-progress: true
+  # omni-agents pushes queue instead: the newest pending run replaces older ones,
+  # so a busy branch still finishes a run on a recent head.
+  cancel-in-progress: ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/omni-agents') }}
 
 jobs:
   # Security precondition gate: untrusted PRs hold until the scan passes

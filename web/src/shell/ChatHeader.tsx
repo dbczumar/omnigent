@@ -23,6 +23,7 @@ import {
   SearchIcon,
   ShareIcon,
   SquareKanbanIcon,
+  Settings2Icon,
   TerminalIcon,
   UserPlusIcon,
   XIcon,
@@ -210,6 +211,8 @@ interface ChatHeaderProps {
   projectIcon?: string | null;
   /** Link a project team member’s chat to the authorized project home. */
   projectLinkTo?: string;
+  /** An agent thread's link to that agent's Settings page. */
+  agentSettingsTo?: string;
   leadPortrait?: ReactNode;
   /** Hide project controls for the currently gated role row. */
   projectReadOnly?: boolean;
@@ -400,6 +403,7 @@ export function ChatHeader({
   projectName,
   projectIcon,
   projectLinkTo,
+  agentSettingsTo,
   leadPortrait,
   projectReadOnly = false,
   titleLinkTo,
@@ -768,6 +772,19 @@ export function ChatHeader({
       </div>
 
       <MobileHeaderButtonGroup className="flex items-center gap-2 max-md:empty:hidden md:group-has-[[data-factory-project-header]]/project-header:shrink-0">
+        {!pending && conversationId && !isChildSession && agentSettingsTo && (
+          <MobileHeaderLink
+            to={agentSettingsTo}
+            variant="ghost"
+            size="icon-xs"
+            aria-label="Agent settings"
+            title="Agent settings"
+            data-testid="chat-header-agent-settings"
+            className="shrink-0"
+          >
+            <Settings2Icon aria-hidden className="size-4" />
+          </MobileHeaderLink>
+        )}
         {!pending && conversationId && !isChildSession && factoryEnabled && projectLinkTo && (
           <MobileHeaderLink
             to={projectLinkTo}

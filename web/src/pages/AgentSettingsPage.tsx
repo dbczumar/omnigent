@@ -1,0 +1,411 @@
+// An agent's Settings page: a second view of what its chat also edits (name,
+// description, access, instructions), so both read and write the same data.
+import { useRef, useState, type ReactNode } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { ArrowLeftIcon } from "lucide-react";
+import { PageScroll } from "@/components/PageScroll";
+import { SettingsGroup } from "@/components/SettingsGroup";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Textarea } from "@/components/ui/textarea";
+import { factoryKeys, updateMandate } from "@/lib/factoryApi";
+import { Link, useNavigate, useParams } from "@/lib/routing";
+import {
+  OMNI_AGENTS_QUERY_KEY,
+  canEditOmniAgent,
+  getOmniAgent,
+  getOmniAgentThread,
+  resetOmni,
+  updateOmniAgent,
+  type OmniAgent,
+} from "@/lib/omniAgentsApi";
+import { FactoryMandateDialog } from "@/projectHome/FactoryMandateDialog";
+import { FactoryShareDialog } from "@/projectHome/FactoryShareDialog";
+import { projectHomePath } from "@/projectHome/projectHomeNavigation";
+import { readFactorySettings } from "@/projectHome/useFactoryProject";
+import { agentDestination } from "@/shell/AgentsSection";
+import { AgentIcon } from "@/shell/agentLanding/AgentIcon";
+
+function errorStatus(error: unknown): number | null {
+  const status = (error as { status?: unknown } | null)?.status;
+  return typeof status === "number" ? status : null;
+}
+
+/**
+ * Local edit state for one server field. A change made elsewhere (the chat, another
+ * tab) replaces the field only while nobody has edited it here.
+ */
+function useServerField(value: string): [string, (next: string) => void] {
+  const [local, setLocal] = useState(value);
+  const seen = useRef(value);
+  if (seen.current !== value) {
+    if (local === seen.current) setLocal(value);
+    seen.current = value;
+  }
+  return [local, setLocal];
+}
+
+export function omniAgentQueryKey(agentId: string) {
+  return [...OMNI_AGENTS_QUERY_KEY, agentId] as const;
+}
+
+export function AgentSettingsPage() {
+  const { agentId = "" } = useParams<{ agentId: string }>();
+  const agent = useQuery({
+    queryKey: omniAgentQueryKey(agentId),
+    queryFn: ({ signal }) => getOmniAgent(agentId, signal),
+    enabled: agentId !== "",
+  });
+  return (
+    <PageScroll maxWidthClassName="max-w-3xl" contentClassName="px-4 md:px-8" extraBottom="2.5rem">
+      <div data-testid="agent-settings">
+        {agent.data ? (
+          <AgentSettings agent={agent.data} />
+        ) : agent.isError ? (
+          [403, 404].includes(errorStatus(agent.error) ?? 0) ? (
+            <p className="text-ui text-muted-foreground">This agent isn't available to you.</p>
+          ) : (
+            <div className="flex items-center gap-3">
+              <p className="text-ui text-muted-foreground">Couldn't load this agent.</p>
+              <Button size="sm" variant="outline" onClick={() => void agent.refetch()}>
+                Retry
+              </Button>
+            </div>
+          )
+        ) : (
+          <p className="text-ui text-muted-foreground">Loading…</p>
+        )}
+      </div>
+    </PageScroll>
+  );
+}
+
+function Row({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <div className="flex flex-col gap-1 py-2 md:flex-row md:items-baseline md:gap-6">
+      <div className="w-32 shrink-0 text-ui text-muted-foreground">{label}</div>
+      <div className="min-w-0 flex-1 text-ui">{children}</div>
+    </div>
+  );
+}
+
+function AgentSettings({ agent }: { agent: OmniAgent }) {
+  const queryClient = useQueryClient();
+  const navigate = useNavigate();
+  const canEdit = canEditOmniAgent(agent);
+  const isOwner = agent.access === undefined || agent.access === "owner";
+  const isOmni = agent.builtin === "omni";
+  const [name, setName] = useServerField(agent.name);
+  const [description, setDescription] = useServerField(agent.description);
+  const [instructions, setInstructions] = useServerField(agent.instructions);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [dialog, setDialog] = useState<"mandate" | "share" | null>(null);
+  const [confirmReset, setConfirmReset] = useState(false);
+
+  // Once the agent's board is on, its instructions are the board's mandate, which the
+  // agent's own sessions also write; edit it through the mandate editor and its history.
+  const factory = useQuery({
+    queryKey: factoryKeys.settings(agent.project_id),
+    queryFn: () => readFactorySettings(agent.project_id),
+    retry: false,
+    staleTime: 0,
+  });
+  const boardOn = factory.data?.enabled === true;
+  // Until the board is known to be off, a plain instructions save could miss the mandate.
+  const instructionsMode: "loading" | "unavailable" | "mandate" | "instructions" = factory.isPending
+    ? "loading"
+    : factory.isError && errorStatus(factory.error) !== 404
+      ? "unavailable"
+      : boardOn
+        ? "mandate"
+        : "instructions";
+  const mandate = factory.data?.mandate ?? "";
+
+  const refresh = async (updated: OmniAgent) => {
+    queryClient.setQueryData(omniAgentQueryKey(agent.id), updated);
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: OMNI_AGENTS_QUERY_KEY }),
+      // The chat header and composer read the agent's name from the projects list.
+      queryClient.invalidateQueries({ queryKey: ["projects"] }),
+    ]);
+  };
+
+  const save = async (patch: { name?: string; description?: string; instructions?: string }) => {
+    setSaving(true);
+    setError(null);
+    try {
+      await refresh(await updateOmniAgent(agent.id, patch));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const reset = async () => {
+    setSaving(true);
+    setError(null);
+    try {
+      const restored = await resetOmni();
+      // Omni follows its board's mandate once the board is on, so restore that too,
+      // through the mandate's own write path and history.
+      if (boardOn) await updateMandate(agent.project_id, restored.instructions);
+      await Promise.all([
+        refresh(restored),
+        queryClient.invalidateQueries({ queryKey: factoryKeys.settings(agent.project_id) }),
+        // Reset archives the thread, so the sidebar's session list changes.
+        queryClient.invalidateQueries({ queryKey: ["conversations"] }),
+      ]);
+      setConfirmReset(false);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const backToChat = async () => {
+    let conversationId: string | null = null;
+    try {
+      conversationId = (await getOmniAgentThread(agent.id)).conversation_id;
+    } catch {
+      // No thread yet; a new chat in the agent's project starts one.
+    }
+    navigate(agentDestination(agent, conversationId));
+  };
+
+  const nameChanged = !isOmni && name.trim() !== agent.name;
+  const descriptionChanged = description.trim() !== agent.description.trim();
+  const detailsChanged = nameChanged || descriptionChanged;
+  const instructionsChanged = instructions.trim() !== agent.instructions.trim();
+
+  return (
+    <div className="flex flex-col gap-6">
+      <div className="flex flex-col gap-2">
+        <Button
+          variant="ghost"
+          size="sm"
+          className="-ml-2 w-fit gap-1 text-muted-foreground"
+          onClick={() => void backToChat()}
+        >
+          <ArrowLeftIcon className="size-4" />
+          Back to chat
+        </Button>
+        <div className="flex items-center gap-2">
+          <AgentIcon agent={agent} />
+          <h1 className="text-2xl font-medium" data-testid="agent-settings-title">
+            {agent.name}
+          </h1>
+        </div>
+        {agent.description && <p className="text-sm text-muted-foreground">{agent.description}</p>}
+        {!canEdit && (
+          <p className="text-sm text-muted-foreground" data-testid="agent-settings-read-only">
+            Only the agent's owner and Managers can change its settings.
+          </p>
+        )}
+      </div>
+
+      <SettingsGroup title="General" testId="agent-settings-general">
+        <form
+          className="flex flex-col gap-3"
+          onSubmit={(event) => {
+            event.preventDefault();
+            // Send only what changed: Omni can't be renamed, even to its own name.
+            void save({
+              ...(nameChanged ? { name: name.trim() } : {}),
+              ...(descriptionChanged ? { description: description.trim() } : {}),
+            });
+          }}
+        >
+          <label className="flex flex-col gap-1 text-ui">
+            <span className="text-muted-foreground">Name</span>
+            <Input
+              aria-label="Name"
+              value={name}
+              maxLength={120}
+              disabled={!canEdit || isOmni}
+              onChange={(event) => setName(event.target.value)}
+            />
+          </label>
+          <label className="flex flex-col gap-1 text-ui">
+            <span className="text-muted-foreground">Description</span>
+            <Input
+              aria-label="Description"
+              value={description}
+              maxLength={500}
+              disabled={!canEdit}
+              onChange={(event) => setDescription(event.target.value)}
+            />
+          </label>
+          {canEdit && (
+            <Button
+              type="submit"
+              size="sm"
+              className="w-fit"
+              disabled={saving || !detailsChanged || name.trim() === ""}
+            >
+              Save
+            </Button>
+          )}
+        </form>
+      </SettingsGroup>
+
+      <SettingsGroup title="People" testId="agent-settings-people">
+        <Row label="Owner">{agent.owner ?? "You"}</Row>
+        <Row label="Runs as">
+          {agent.identity ?? agent.owner ?? "You"}
+          <span className="block text-sm text-muted-foreground">
+            Whose credentials its work uses. Only the owner sets this.
+          </span>
+        </Row>
+        <Row label="Access">
+          {isOmni ? (
+            <span className="text-muted-foreground">Omni is yours alone and can't be shared.</span>
+          ) : (
+            <div className="flex flex-col items-start gap-2">
+              <span className="text-muted-foreground">
+                Managers change its settings; Editors chat with it.
+              </span>
+              {boardOn && canEdit && (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  data-testid="agent-settings-access"
+                  onClick={() => setDialog("share")}
+                >
+                  Manage access
+                </Button>
+              )}
+            </div>
+          )}
+        </Row>
+      </SettingsGroup>
+
+      <SettingsGroup title="Instructions" testId="agent-settings-instructions">
+        {instructionsMode === "loading" ? (
+          <p className="text-ui text-muted-foreground">Loading…</p>
+        ) : instructionsMode === "unavailable" ? (
+          <p className="text-ui text-muted-foreground" data-testid="agent-settings-mandate-error">
+            Couldn't load the agent's instructions. Try again later.
+          </p>
+        ) : instructionsMode === "mandate" ? (
+          <div className="flex flex-col items-start gap-3">
+            <p
+              className="max-h-64 w-full overflow-auto text-ui whitespace-pre-wrap"
+              data-testid="agent-settings-mandate"
+            >
+              {mandate || <span className="text-muted-foreground">No instructions yet.</span>}
+            </p>
+            {canEdit && (
+              <Button size="sm" variant="outline" onClick={() => setDialog("mandate")}>
+                Edit instructions
+              </Button>
+            )}
+          </div>
+        ) : (
+          <form
+            className="flex flex-col gap-3"
+            onSubmit={(event) => {
+              event.preventDefault();
+              void save({ instructions: instructions.trim() });
+            }}
+          >
+            <Textarea
+              aria-label="Instructions"
+              value={instructions}
+              rows={6}
+              disabled={!canEdit}
+              onChange={(event) => setInstructions(event.target.value)}
+            />
+            {canEdit && (
+              <Button
+                type="submit"
+                size="sm"
+                className="w-fit"
+                disabled={saving || !instructionsChanged}
+              >
+                Save instructions
+              </Button>
+            )}
+          </form>
+        )}
+        <p className="mt-3 text-sm text-muted-foreground">
+          You can also change these in the chat; both edit the same instructions.
+        </p>
+      </SettingsGroup>
+
+      <SettingsGroup title="Workers" testId="agent-settings-workers">
+        <Row label="Harness">{agent.worker_harness ?? "Default"}</Row>
+      </SettingsGroup>
+
+      {error && (
+        <p className="text-sm text-destructive" role="alert">
+          {error}
+        </p>
+      )}
+
+      {canEdit && (
+        <SettingsGroup title="Manage" testId="agent-settings-manage">
+          <div className="flex flex-col items-start gap-3">
+            <Link
+              to={projectHomePath(agent.name, agent.project_id)}
+              className="text-ui underline-offset-2 hover:underline"
+              data-testid="agent-settings-internals"
+            >
+              Open internals
+            </Link>
+            {isOmni &&
+              (confirmReset ? (
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-ui">
+                    Archive your thread with Omni and restore its default instructions?
+                  </span>
+                  <Button
+                    size="sm"
+                    variant="destructive"
+                    disabled={saving}
+                    onClick={() => void reset()}
+                  >
+                    Reset Omni
+                  </Button>
+                  <Button size="sm" variant="ghost" onClick={() => setConfirmReset(false)}>
+                    Cancel
+                  </Button>
+                </div>
+              ) : (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  data-testid="agent-settings-reset"
+                  onClick={() => setConfirmReset(true)}
+                >
+                  Reset…
+                </Button>
+              ))}
+          </div>
+        </SettingsGroup>
+      )}
+
+      {dialog === "mandate" && (
+        <FactoryMandateDialog
+          projectId={agent.project_id}
+          projectName={agent.name}
+          owner={isOwner}
+          onClose={() => {
+            setDialog(null);
+            void factory.refetch();
+          }}
+        />
+      )}
+      {dialog === "share" && (
+        <FactoryShareDialog
+          projectId={agent.project_id}
+          projectName={agent.name}
+          owner={isOwner}
+          onClose={() => setDialog(null)}
+        />
+      )}
+    </div>
+  );
+}

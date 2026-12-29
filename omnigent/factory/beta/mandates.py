@@ -28,6 +28,9 @@ from omnigent.server.auth import LEVEL_EDIT, LEVEL_MANAGE
 from omnigent.server.project_text_refresh import refresh_after_project_text_edit
 
 if TYPE_CHECKING:
+    from sqlalchemy.orm import Session
+
+    from omnigent.entities import Project
     from omnigent.factory.beta.tools import BetaToolCall
     from omnigent.factory.runtime import FactoryRuntime
 
@@ -227,6 +230,9 @@ def _write_own_mandate(call: "BetaToolCall") -> str:
     """
     runtime, project = call.runtime, call.project
     text = validate_mandate(call.arguments.get("text"))
+    expected = call.arguments.get("expected_mandate")
+    if expected is not None and not isinstance(expected, str):
+        raise OmnigentError("expected_mandate must be text", code=ErrorCode.INVALID_INPUT)
     if mandate_of(project) == text:
         return "The mandate already reads that way; nothing changed."
     # Resolved first, so a failed lookup can't leave a saved change unrecorded.
@@ -234,7 +240,16 @@ def _write_own_mandate(call: "BetaToolCall") -> str:
         call.conversation.id, project.id, conversation=call.conversation
     )
     identity = runtime.identities.get_identity(project.id, identity_id) if identity_id else None
-    authorize, replaced = capture_replaced()
+
+    def unchanged_since_read(locked: "Project", _session: "Session") -> None:
+        # Checked under the lock, so a Manager's edit or undo since the read isn't reverted.
+        if expected is not None and mandate_of(locked) != expected:
+            raise OmnigentError(
+                "The mandate changed since it was read; read it again and redo the edit",
+                code=ErrorCode.CONFLICT,
+            )
+
+    authorize, replaced = capture_replaced(unchanged_since_read)
     updated = runtime.settings.update(
         project.id,
         actor_user_id=project.user_id,

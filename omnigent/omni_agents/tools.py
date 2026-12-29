@@ -10,6 +10,10 @@ over the same bridge. Both refuse outside an agent's project.
 - ``omni_agent_create``: a new private agent for a different kind of work. It has the
   creating agent's owner and, copied once at creation, its Managers; it nests under its
   creator, is turned on, and lets its creator's board file work on it.
+- ``omni_mandate_edit``: changes one section or bullet of the agent's mandate (see
+  :mod:`omnigent.omni_agents.mandate_edits`) and saves the result through Factory's
+  ``mandate_propose`` tool, which on an agent's project writes it at once with the same
+  access check, history and Undo as any other change the agent makes to its mandate.
 """
 
 from __future__ import annotations
@@ -21,11 +25,22 @@ from typing import TYPE_CHECKING, Any
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from omnigent.errors import ErrorCode, OmnigentError
-from omnigent.factory.project_settings import validate_mandate
+from omnigent.factory.project_settings import factory_settings, validate_mandate
 from omnigent.factory.tools import FactoryTools
 from omnigent.inner._subprocess_lifecycle import to_thread_joined
 from omnigent.omni_agents import agent_block
-from omnigent.omni_agents.guidance import AGENT_CREATE_TOOL_NAME, TASK_TOOL_NAME
+from omnigent.omni_agents.guidance import (
+    AGENT_CREATE_TOOL_NAME,
+    MANDATE_TOOL_NAME,
+    TASK_TOOL_NAME,
+)
+from omnigent.omni_agents.mandate_edits import (
+    MANDATE_TARGET_TOKENS,
+    MandateEdit,
+    apply_mandate_edit,
+    mandate_size,
+    over_target_note,
+)
 from omnigent.omni_agents.notice import record_first_task_notice
 from omnigent.omni_agents.scope import TASK_LABEL_KEY
 from omnigent.server.auth import LEVEL_MANAGE
@@ -66,6 +81,19 @@ _SCHEMA = {
         "already shows them. Only works in an Omni Agent's sessions."
     ),
     "inputSchema": TaskRecord.model_json_schema(),
+}
+
+_MANDATE_SCHEMA = {
+    "name": MANDATE_TOOL_NAME,
+    "description": (
+        "Change one section (by its heading) or one bullet (by its text) of this Omni "
+        "Agent's mandate, leaving the rest as it is. The mandate holds standing rules "
+        f"only, in about {MANDATE_TARGET_TOKENS:,} tokens. Returns its new size, and a "
+        "`note` when it's over that target, and `saved`: false when it was proposed for "
+        "a person to accept instead. Managers see each change in the mandate's history "
+        "and can undo it. Only works in an Omni Agent's sessions."
+    ),
+    "inputSchema": MandateEdit.model_json_schema(),
 }
 
 
@@ -111,6 +139,23 @@ def hand_off_line(reference: str, title: str) -> str:
     return f"Tracking {reference}: {title.rstrip('.')}. Progress is in the Tasks tab."
 
 
+_MANDATE_WRITE_ATTEMPTS = 3
+_STALE_BASE_MARKER = "changed since it was read"
+
+
+def _is_stale_base(written: dict[str, Any]) -> bool:
+    """Whether the write was refused because the mandate changed after it was read."""
+    output = written.get("result", {}).get("output")
+    return (
+        bool(written.get("isError")) and isinstance(output, str) and _STALE_BASE_MARKER in output
+    )
+
+
+def _mandate_of(project: Any) -> str:
+    mandate = factory_settings(project.config).get("mandate")
+    return mandate if isinstance(mandate, str) else ""
+
+
 def _error(text: str) -> dict[str, Any]:
     return {"result": {"output": text}, "isError": True}
 
@@ -148,7 +193,7 @@ class OmniTaskTools:
         self._agents = agents
 
     def tools(self) -> list[dict[str, Any]]:
-        return [_SCHEMA, _CREATE_SCHEMA]
+        return [_SCHEMA, _CREATE_SCHEMA, _MANDATE_SCHEMA]
 
     def _agent_service(self) -> OmniAgentService:
         if self._agents is None:
@@ -173,6 +218,8 @@ class OmniTaskTools:
     ) -> dict[str, Any]:
         if name == AGENT_CREATE_TOOL_NAME:
             return await self._create_agent(conversation, arguments, actor, request)
+        if name == MANDATE_TOOL_NAME:
+            return await self._edit_mandate(conversation, arguments, actor, request=request)
         if name != TASK_TOOL_NAME:
             return _error(f"Unknown Omni tool {name!r}")
         try:
@@ -307,3 +354,63 @@ class OmniTaskTools:
             "parent_id": agent.parent_id,
             "announcement": creation_announcement(agent, creating),
         }
+
+    async def _edit_mandate(
+        self,
+        conversation: Conversation,
+        arguments: dict[str, Any],
+        actor: dict[str, str] | None,
+        *,
+        request: Request | None,
+    ) -> dict[str, Any]:
+        try:
+            edit = MandateEdit.model_validate(arguments)
+        except ValidationError as exc:
+            return _error(f"Invalid arguments: {exc.errors(include_url=False)}")
+        project_id = conversation.project_id
+        if not project_id:
+            return _error(f"{MANDATE_TOOL_NAME} only works in an Omni Agent's sessions")
+        project = await to_thread_joined(self._factory.project, project_id, refresh_gate=False)
+        if project is None or agent_block(project.config) is None:
+            return _error(f"{MANDATE_TOOL_NAME} only works in an Omni Agent's sessions")
+        for _attempt in range(_MANDATE_WRITE_ATTEMPTS):
+            current = _mandate_of(project)
+            try:
+                updated = apply_mandate_edit(current, edit)
+            except OmnigentError as exc:
+                return _error(f"Refused: {exc.message}")
+            if not updated.strip():
+                return _error(
+                    "Refused: that edit would leave the mandate empty; a person clears it"
+                )
+            # Served by Factory's beta tools: the agent's own write, kept in the history.
+            # The base text keeps it from reverting a person's edit or Undo since the read.
+            written = await self._factory.call_tool(
+                conversation,
+                "mandate_propose",
+                {"text": updated, "expected_mandate": current},
+                actor,
+                request=request,
+            )
+            if not _is_stale_base(written):
+                break
+            project = await to_thread_joined(self._factory.project, project_id, refresh_gate=False)
+            if project is None:
+                return _error(f"{MANDATE_TOOL_NAME} only works in an Omni Agent's sessions")
+        if written.get("isError"):
+            return written
+        # Below Manager level, or for forwarded input, the write is a proposal a person
+        # accepts, so whether it saved is read back rather than assumed.
+        after = await to_thread_joined(self._factory.project, project_id, refresh_gate=False)
+        size = mandate_size(updated)
+        receipt: dict[str, Any] = {
+            "result": written.get("result", {}).get("output"),
+            "saved": after is not None and _mandate_of(after) == updated,
+            "mandate_bytes": size.bytes,
+            "estimated_tokens": size.estimated_tokens,
+            "target_tokens": MANDATE_TARGET_TOKENS,
+            "over_target": size.over_target,
+        }
+        if note := over_target_note(updated):
+            receipt["note"] = note
+        return {"result": {"output": json.dumps(receipt)}, "isError": False}
