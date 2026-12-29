@@ -38,6 +38,7 @@ import {
   ProjectHomeHeaderActions,
   ProjectHomeTitle,
   ProjectNewSessionButton,
+  ProjectPhoneHeading,
   useProjectHomeConfig,
   useProjectBoardSearchStore,
   useProjectComposerStore,
@@ -1718,7 +1719,7 @@ describe("ProjectHomeTitle", () => {
     expect(screen.getByTestId("location")).toHaveTextContent(/^\/$/);
   });
 
-  it("hides the title and moves the project actions beside New session on phones", () => {
+  it("names a phone's project in the page, beside a labeled New session, and leaves the top bar one menu", () => {
     mocks.isMobile = true;
     render(
       <QueryClientProvider client={new QueryClient()}>
@@ -1731,17 +1732,49 @@ describe("ProjectHomeTitle", () => {
               <nav aria-label="Header actions">
                 <ProjectHomeHeaderActions projectName="Payments" />
               </nav>
+              <main>
+                <ProjectPhoneHeading projectName="Payments" />
+              </main>
             </TooltipProvider>
           </MemoryRouter>
         </CapabilitiesProvider>
       </QueryClientProvider>,
     );
-    expect(screen.getByRole("heading", { name: "Payments" })).toHaveClass("sr-only");
-    expect(screen.getByRole("banner").querySelectorAll("button")).toHaveLength(0);
+    expect(screen.getByRole("banner")).toBeEmptyDOMElement();
+    const page = within(screen.getByRole("main"));
+    expect(page.getByRole("heading", { level: 1, name: "Payments" })).not.toHaveClass("sr-only");
+    expect(page.getByRole("button", { name: "New session" })).toHaveTextContent("New session");
     const actions = screen.getByRole("navigation", { name: "Header actions" });
     expect(
       [...actions.querySelectorAll("button")].map((button) => button.getAttribute("aria-label")),
-    ).toEqual(["New session", "Project settings", "Project actions for Payments"]);
+    ).toEqual(["Project actions for Payments"]);
+
+    fireEvent.pointerDown(within(actions).getByRole("button"), { button: 0 });
+    expect(screen.getAllByRole("menuitem").map((item) => item.textContent?.trim())).toEqual([
+      "Project settings",
+      "Rename project",
+      "Delete project",
+    ]);
+    fireEvent.click(screen.getByRole("menuitem", { name: "Project settings" }));
+    expect(mocks.actions.openSettings).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    { name: "a ticket project", factoryProjectId: "project-1", canCreateSession: true },
+    { name: "someone who can't start one", factoryProjectId: null, canCreateSession: false },
+  ])("titles a phone's page without New session for $name", ({ name: _name, ...access }) => {
+    Object.assign(mocks, { isMobile: true, ...access });
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <CapabilitiesProvider info={FALLBACK_SERVER_INFO}>
+          <MemoryRouter initialEntries={["/projects/Payments"]}>
+            <ProjectPhoneHeading projectName="Payments" />
+          </MemoryRouter>
+        </CapabilitiesProvider>
+      </QueryClientProvider>,
+    );
+    expect(screen.getByRole("heading", { level: 1, name: "Payments" })).toBeVisible();
+    expect(screen.queryByRole("button")).toBeNull();
   });
 });
 

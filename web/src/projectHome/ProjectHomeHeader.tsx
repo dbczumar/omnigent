@@ -152,7 +152,10 @@ export function useProjectHomeConfig(projectName: string, enabled = true) {
   };
 }
 
-/** The project icon and name, with the desktop actions kept mounted beside them. */
+/**
+ * The project icon and name, with the desktop actions kept mounted beside them. Phones
+ * have no room for them in the top bar, so the page itself shows `ProjectPhoneHeading`.
+ */
 export function ProjectHomeTitle({ projectName: routeName }: { projectName: string }) {
   const isMobile = useIsMobileViewport();
   const {
@@ -260,7 +263,7 @@ export function ProjectHomeTitle({ projectName: routeName }: { projectName: stri
   };
   const canEditIcon =
     (serverInfo !== "loading" && !factoryFeature && !searchParams.has(PROJECT_ID_PARAM)) || owner;
-  if (isMobile) return <h1 className="sr-only">{projectName}</h1>;
+  if (isMobile) return null;
   return (
     <div
       data-factory-project-title={factoryProjectId !== null ? "" : undefined}
@@ -311,6 +314,25 @@ export function ProjectHomeTitle({ projectName: routeName }: { projectName: stri
         )}
         <ProjectHomeActions projectName={projectName} />
       </div>
+    </div>
+  );
+}
+
+/** The phone page's own title row, as Tasks and Automations have, with its labeled create action. */
+export function ProjectPhoneHeading({ projectName: routeName }: { projectName: string }) {
+  const { projectName } = useProjectHomeConfig(routeName);
+  const { projectId, canCreateSession } = useFactoryProject(projectName);
+  return (
+    <div className="flex shrink-0 items-start justify-between gap-4 px-4 pb-3">
+      <h1 className="line-clamp-2 min-w-0 text-2xl font-medium wrap-anywhere">{projectName}</h1>
+      {/* A Factory project creates tickets, from its own menu. */}
+      {projectId === null && (
+        <ProjectNewSessionButton
+          projectName={projectName}
+          canCreateSession={canCreateSession}
+          className="h-11 shrink-0"
+        />
+      )}
     </div>
   );
 }
@@ -413,7 +435,7 @@ function usePhoneHeader() {
   return isMobile && narrow;
 }
 
-/** The header's right-hand actions; phones add the project actions as the session page's icon buttons. */
+/** The header's right-hand actions; phones add the project's "..." menu, as the session page does. */
 export function ProjectHomeHeaderActions({ projectName }: { projectName: string }) {
   const isMobile = useIsMobileViewport();
   const isPhone = usePhoneHeader();
@@ -453,9 +475,14 @@ export function ProjectHomeHeaderActions({ projectName }: { projectName: string 
         onNewTicket={() => useProjectComposerStore.getState().setOpen(false)}
       />
     );
-  } else if (canCreateSession && !(projectId !== null && isPhone)) {
+  } else if (canCreateSession && (projectId !== null ? !isPhone : !isMobile)) {
+    // A phone's session project has it in the page, labeled, beside the project's name.
     createAction = (
-      <ProjectNewSessionButton projectName={projectName} canCreateSession={canCreateSession} />
+      <ProjectNewSessionButton
+        projectName={projectName}
+        canCreateSession={canCreateSession}
+        className={isMobile ? "mobile-touch-target rounded-full" : undefined}
+      />
     );
   }
   return (
@@ -646,6 +673,8 @@ function ProjectHomeActionsMenu({
   );
   const factory = useFactoryProject(projectName);
   const phoneFactory = isPhone && factory.projectId !== null;
+  // A lone gear says little on a phone, so its settings are a labeled menu item there.
+  const settingsInMenu = phoneFactory || (isMobile && factory.projectId === null);
   const { available: connectionsAvailable } = useFactoryConnectionsAvailable(
     factory.owner,
     factory.betaAvailable,
@@ -729,7 +758,7 @@ function ProjectHomeActionsMenu({
   if (!ownerActions && mandateProjectId === null) return null;
   return (
     <div className={isMobile ? "contents" : "flex shrink-0 items-center gap-0.5"}>
-      {ownerActions && !phoneFactory && (
+      {ownerActions && !settingsInMenu && (
         <Tooltip>
           <TooltipTrigger asChild>
             <MobileHeaderButton
@@ -860,12 +889,12 @@ function ProjectHomeActionsMenu({
                   <MessageCirclePlusIcon /> New session
                 </DropdownMenuItem>
               )}
-              {ownerActions && (
-                <DropdownMenuItem className={itemClass} onSelect={actions.openSettings}>
-                  <Settings2Icon className="size-5" /> Project settings
-                </DropdownMenuItem>
-              )}
             </>
+          )}
+          {ownerActions && settingsInMenu && (
+            <DropdownMenuItem className={itemClass} onSelect={actions.openSettings}>
+              <Settings2Icon className={phoneFactory ? "size-5" : "size-3.5"} /> Project settings
+            </DropdownMenuItem>
           )}
           {/* Phones have no tool rail, so the menu opens the project's tools full-screen. */}
           {isMobile && factory.projectId !== null && (
@@ -1178,34 +1207,25 @@ export function ProjectBoardSearch({
 export function ProjectNewSessionButton({
   projectName,
   canCreateSession,
+  className,
+  testId = "project-new-session-button",
 }: {
   projectName: string;
   canCreateSession: boolean;
+  className?: string;
+  testId?: string;
 }) {
   const isMobile = useIsMobileViewport();
   const openComposer = useOpenProjectComposer(projectName, canCreateSession);
   const open = useProjectComposerStore((state) => state.open);
   const setOpen = useProjectComposerStore((state) => state.setOpen);
   if (!canCreateSession) return null;
-  if (isMobile) {
-    // A button, not a link: the phone header's button group hides itself when it holds no button.
-    return (
-      <MobileHeaderButton
-        type="button"
-        aria-label="New session"
-        data-testid="project-new-session-button"
-        className="mobile-touch-target text-muted-foreground"
-        onClick={openComposer}
-      >
-        <MessageCirclePlusIcon className="size-5" />
-      </MobileHeaderButton>
-    );
-  }
   return (
     <Button
-      aria-expanded={open}
-      data-testid="project-new-session-button"
-      onClick={() => (open ? setOpen(false) : openComposer())}
+      aria-expanded={isMobile ? undefined : open}
+      data-testid={testId}
+      className={className}
+      onClick={() => (open && !isMobile ? setOpen(false) : openComposer())}
     >
       <MessageCirclePlusIcon />
       New session
