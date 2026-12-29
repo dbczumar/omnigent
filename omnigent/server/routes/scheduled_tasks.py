@@ -318,6 +318,36 @@ class ScheduledTaskPolicyInput(BaseModel):
     factory_params: dict[str, Any] | None = None
 
 
+class TriggerTemplateConditionInput(BaseModel):
+    """One "and <field> <operator> <value>" row of an outside-service trigger."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    field: str = Field(min_length=1, max_length=64)
+    operator: str = Field(min_length=1, max_length=32)
+    value: str = Field(default="", max_length=2000)
+    # The field a custom-field row compares, e.g. a Jira custom field's name.
+    name: str | None = Field(default=None, max_length=200)
+
+
+class TriggerTemplateInput(BaseModel):
+    """An outside service to watch, filled in as that service's template form is."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    # More of the template forms' services follow PagerDuty here.
+    source: Literal["pagerduty"]
+    event: str = Field(min_length=1, max_length=64)
+    scope: str = Field(max_length=2000)
+    scope_operator: Literal["is", "in", "contains"] | None = None
+    conditions: list[TriggerTemplateConditionInput] = Field(default_factory=list, max_length=20)
+    # The event's inline value, e.g. the reviewer of a GitHub review request.
+    target: str | None = Field(default=None, max_length=200)
+    instructions: str
+    # Left out, the event's own default applies.
+    link_back: bool | None = None
+
+
 # 9999-12-31T23:59:59Z, the last second ``datetime`` can format.
 _MAX_FIRST_RUN_AT = 253402300799
 _RESERVED_PROMPT_MSG = (
@@ -409,12 +439,17 @@ class CreateScheduledTaskRequest(BaseModel):
     workflow_id: str | None = Field(default=None, min_length=1)
     # This run's specifics, sent after the workflow's run request; only with workflow_id.
     workflow_details: str | None = None
+    # An outside service to watch in place of prompt and rrule: the server writes the
+    # prompt and polling schedule that service's template under New automation writes.
+    trigger_template: TriggerTemplateInput | None = None
 
     @model_validator(mode="after")
     def _validate_create(self) -> CreateScheduledTaskRequest:
         if self.prompt is not None and reserves_event_trigger_header(self.prompt):
             raise ValueError(_RESERVED_PROMPT_MSG)
-        if self.trigger_config is not None:
+        if self.trigger_template is not None:
+            _validate_trigger_template_create(self)
+        elif self.trigger_config is not None:
             if self.rrule is not None and self.rrule != EVENT_TRIGGER_RULE:
                 raise ValueError(_TRIGGER_WITH_RRULE_MSG)
             if self.first_run_at is not None or self.kind != "automation":
@@ -423,7 +458,7 @@ class CreateScheduledTaskRequest(BaseModel):
         elif self.rrule is None:
             raise ValueError(_RRULE_OR_TRIGGER_MSG)
         if self.workflow_id is None:
-            if self.prompt is None:
+            if self.prompt is None and self.trigger_template is None:
                 raise ValueError(_PROMPT_OR_WORKFLOW_MSG)
             if self.workflow_details is not None:
                 raise ValueError(_DETAILS_WITHOUT_WORKFLOW_MSG)
@@ -451,6 +486,80 @@ class CreateScheduledTaskRequest(BaseModel):
                 raise ValueError(_AGENT_WITH_PROJECT_MSG)
             self.project_id = self.omni_agent_id
         return self
+
+
+def _validate_trigger_template_create(body: CreateScheduledTaskRequest) -> None:
+    """Refuse fields that would fight the prompt and schedule the server writes."""
+    clashing = [
+        field
+        for field in ("prompt", "rrule", "trigger_config", "workflow_id", "workflow_details")
+        if getattr(body, field) is not None
+    ]
+    if clashing:
+        raise ValueError(
+            f"trigger_template takes no {', '.join(clashing)}: the server writes the "
+            "prompt and polling schedule from it"
+        )
+    if body.session_id is not None or body.source_session_id is not None:
+        raise ValueError(
+            "trigger_template continues the session its first run starts; leave out session_id"
+        )
+    if body.kind != "automation" or body.first_run_at is not None:
+        raise ValueError("trigger_template makes an automation with no first run or kind")
+
+
+# Workers' messages fit any polling host, as the form's budget does for a host it can't
+# check; the server can't tell which host an unpinned automation will run on.
+_TRIGGER_TEMPLATE_MESSAGE_MAX_CHARS = 8000
+
+
+def _with_rendered_trigger_template(
+    request: Request, body: CreateScheduledTaskRequest
+) -> CreateScheduledTaskRequest:
+    """*body* with the prompt and schedule the service's template form would save."""
+    from omnigent.server.scheduled.trigger_templates import (
+        TRIGGER_TEMPLATE_INSTRUCTIONS_MAX_CHARS,
+        encode_trigger_prompt,
+        trigger_config_error,
+        trigger_template_config,
+    )
+    from omnigent.server.workflows import workflows_enabled
+
+    template = body.trigger_template
+    assert template is not None
+    config = trigger_template_config(
+        template.model_dump(),
+        managed=body.execution_target == "managed_sandbox",
+        model=body.model_override,
+        effort=body.reasoning_effort,
+        permission_mode=body.permission_mode,
+    )
+    problem = trigger_config_error(config, TRIGGER_TEMPLATE_INSTRUCTIONS_MAX_CHARS)
+    if problem is not None:
+        raise OmnigentError(f"trigger_template: {problem}", code=ErrorCode.INVALID_INPUT)
+    poll_minutes = int(getattr(request.app.state, "automation_trigger_poll_minutes", 10))
+    base_url = str(request.base_url).rstrip("/")
+    prompt = encode_trigger_prompt(
+        config,
+        {
+            "sessionLink": f"{base_url}/c/CONVERSATION_ID",
+            "pollingIntervalMinutes": poll_minutes,
+            "taskSessionTitle": body.name.strip(),
+            "messageMaxChars": _TRIGGER_TEMPLATE_MESSAGE_MAX_CHARS,
+            "workflowIdSupported": workflows_enabled(request.app.state),
+        },
+    )
+    return body.model_copy(
+        update={
+            "prompt": prompt,
+            "rrule": f"FREQ=MINUTELY;INTERVAL={poll_minutes}",
+            # Each check reads the last one's reply for where it left off.
+            "session_mode": "continue",
+            # A trigger polls again within minutes, which a retry would rarely beat.
+            "max_retries": 0 if body.max_retries is None else body.max_retries,
+            "trigger_template": None,
+        }
+    )
 
 
 class SetDefaultTimezoneRequest(BaseModel):
@@ -2530,6 +2639,8 @@ def create_scheduled_tasks_router(
         guarded: bool = False,
     ) -> dict[str, Any]:
         """Create a task from *body*; a clone may copy *cloned_from*'s source copy and pause."""
+        if body.trigger_template is not None:
+            body = _with_rendered_trigger_template(request, body)
         owner = _owner(request)
         agent_source_id = await asyncio.to_thread(
             require_agent_origin,
