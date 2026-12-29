@@ -1,4 +1,4 @@
-"""A task's detail offers its State as the ticket panel's own select.
+"""A task's detail reads like the ticket panel: its own select for State, plain rows.
 
 Real server, built web app: an agent's task opens from the Tasks page into its
 detail, where State lists only the person's moves. Finishing it as Done moves the
@@ -119,6 +119,10 @@ def _finish_then_reopen(page: Page, base_url: str, shot: str, phone: bool = Fals
     first = _stage(base_url, project_id, ticket_id)
     detail = _open_detail(page, base_url, ticket_id, title, phone)
 
+    # The person filed it, so no row only says "you" again, and the activity says the task.
+    expect(detail.get_by_text("created the task")).to_be_visible(timeout=30_000)
+    expect(detail.get_by_text("Requested by", exact=True)).to_have_count(0)
+    expect(detail.get_by_text("filed the ticket")).to_have_count(0)
     state = detail.get_by_role("combobox", name="State")
     expect(state).to_have_text(re.compile("Not started|In progress"), timeout=30_000)
     if shots := os.environ.get("TASK_STATE_SCREENSHOT_DIR"):

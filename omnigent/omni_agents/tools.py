@@ -139,7 +139,7 @@ class TaskRecord(BaseModel):
         max_length=_DESCRIPTION_MAX_CHARS,
         description=(
             "Anything more they said: context, constraints, answers to questions, and the "
-            "defaults you assumed for anything they left open."
+            "defaults you chose for anything they left open, each as a plain sentence."
         ),
     )
     handed_to: str | None = Field(
