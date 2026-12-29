@@ -1502,7 +1502,7 @@ describe("ProjectHomeTitle", () => {
   it("names the lead a shared project's owner chose, for a viewer who doesn't list it", async () => {
     serveProject({
       ownerId: "sam.lee@example.com",
-      sharedConfig: { lead: "ana.ruiz@example.com" },
+      sharedConfig: { lead: "ana.ruiz@example.com", target_date: "2099-01-31" },
     });
     mocks.factoryFeature = true;
     mocks.factoryProjectId = "project-1";
@@ -1511,6 +1511,7 @@ describe("ProjectHomeTitle", () => {
     renderTitle({ factoryAvailable: true });
     expect(await screen.findByLabelText("Project lead: Ana Ruiz")).toHaveTextContent("Ana leads");
     expect(screen.queryByLabelText("Project lead: Sam Lee")).toBeNull();
+    expect(screen.getByTestId("project-header-chips")).toHaveTextContent(/Jan 31/);
   });
 
   it("offers the desktop Chat beside the primary New ticket, with or without a Lead session", async () => {
