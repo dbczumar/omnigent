@@ -919,7 +919,8 @@ it("shows sub-tasks read-only to a viewer who can't edit the task", async () => 
   server.ticket = { ...server.ticket, ask: null };
   mount(<TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={() => undefined} />);
   expect(await screen.findByTestId("task-subtask-m1")).toBeInTheDocument();
-  expect(screen.getByTestId("task-subtask-status-m1")).toHaveTextContent("Stuck");
+  // A stalled sub-task is a question for its requester, not a Stuck state.
+  expect(screen.getByTestId("task-subtask-status-m1")).toHaveTextContent("In progress");
   expect(screen.queryByRole("button", { name: "Add sub-task" })).toBeNull();
   expect(screen.queryByRole("button", { name: "Move “Fix merged” up" })).toBeNull();
   expect(screen.getByRole("button", { name: "Fix merged" })).toBeEnabled();
@@ -1021,7 +1022,7 @@ it("says Not started when the Tasks list says nobody has picked the task up", as
   );
 });
 
-it("names who a handed-off task went to, not its raw labels, and says Stuck when flagged", async () => {
+it("names who a handed-off task went to, not its raw labels, and never says Stuck", async () => {
   server.ticket = {
     ...server.ticket,
     ask: null,
@@ -1049,7 +1050,7 @@ it("names who a handed-off task went to, not its raw labels, and says Stuck when
       "Builder · not started yet",
     ),
   );
-  expect(screen.getByTestId("factory-ticket-task-state")).toHaveTextContent("Stuck");
+  expect(screen.getByTestId("factory-ticket-task-state")).toHaveTextContent("Not started");
   const panel = screen.getByTestId("factory-ticket-panel");
   for (const raw of ["omni-via", "conv_thread", "conv_chat", "which does it"])
     expect(panel).not.toHaveTextContent(raw);

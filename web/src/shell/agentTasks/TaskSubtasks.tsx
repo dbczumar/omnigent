@@ -33,7 +33,8 @@ const STATUS_TEXT: Record<MilestoneStatus, string> = {
   not_started: "Not started",
   in_progress: "In progress",
   waiting: "Waiting",
-  stuck: "Stuck",
+  // A stall is raised as a question to the requester, not shown as a state of its own.
+  stuck: "In progress",
   done: "Done",
   dropped: "Dropped",
 };
@@ -42,7 +43,7 @@ const STATUS_TONE: Record<MilestoneStatus, string> = {
   not_started: "bg-muted-foreground/40",
   in_progress: "bg-sky-500",
   waiting: "bg-amber-500",
-  stuck: "bg-red-500",
+  stuck: "bg-sky-500",
   done: "bg-emerald-500",
   dropped: "bg-muted-foreground/20",
 };

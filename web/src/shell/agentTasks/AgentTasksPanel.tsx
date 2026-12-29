@@ -157,7 +157,10 @@ function AgentTaskList({
     return task.requested_by === viewerId ? "you" : personName(task.requested_by);
   };
   const rows = useMemo(() => data?.data ?? [], [data]);
-  const groups = useMemo(() => groupTasks(rows, "state"), [rows]);
+  const groups = useMemo(
+    () => groupTasks(rows, "state", data?.recovery_asks),
+    [rows, data?.recovery_asks],
+  );
   // A tool approval in the agent's own sessions waits on the viewer just like a question.
   const approvals = useAgentSessionApprovals(projectId, rows);
   // Only the agent's own tasks have a cost here; a task from another agent's board is its own,

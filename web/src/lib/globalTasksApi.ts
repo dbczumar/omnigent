@@ -22,7 +22,8 @@ export interface GlobalTask {
   title: string;
   latest_update: string;
   stage: { id: string; name: string; is_complete: boolean; outcome: "done" | "cancelled" | null };
-  state: "in_progress" | "done";
+  /** Older servers send only in_progress and done, and tell Needs you by `needs_you`. */
+  state: "needs_you" | "in_progress" | "done";
   /** False while it waits in its board's first stage with no update; older servers omit it. */
   started?: boolean;
   canceled: boolean;
@@ -46,8 +47,9 @@ export interface GlobalTask {
   /** The ticket's `needs-human` label value, while its ask is open. */
   needs_human: string | null;
   mine: boolean;
-  stuck: boolean;
-  /** Why it was flagged Stuck, e.g. a hand-off that never reached its agent; omitted by older servers. */
+  /** Older servers' flag for a stalled task; a stall is now a recovery ask under Needs you. */
+  stuck?: boolean;
+  /** Why an older server flagged it, e.g. a hand-off that never reached its agent. */
   stuck_reason?: string | null;
   /** `"budget"` while the agent doing it is at its monthly spend limit. */
   paused?: "budget" | null;
@@ -239,6 +241,48 @@ export interface GlobalTaskList {
   projects: GlobalTaskProject[];
   agents?: GlobalTaskAgent[];
   truncated: boolean;
+  /** One question per cause of stalled tasks; older servers omit it. */
+  recovery_asks?: RecoveryAsk[];
+}
+
+/** One of a recovery ask's answers, run by the server for every task it covers. */
+export interface RecoveryOption {
+  id: string;
+  label: string;
+}
+
+/** A task a recovery ask covers; older entries are the bare ticket id. */
+export type RecoveryTaskRef = string | { project_id: string; ticket_id: string };
+
+/** Why tasks stalled, as the server groups them: one ask per kind and agent, host or model. */
+export interface RecoveryCause {
+  kind: string;
+  agent?: string | null;
+  agent_id?: string | null;
+  host?: string | null;
+}
+
+/** What a stall asks the requester: one short question, a few answers, and the tasks it covers. */
+export interface RecoveryAsk {
+  id: string;
+  question: string;
+  options: RecoveryOption[];
+  ticket_ids: RecoveryTaskRef[];
+  raised_at: number;
+  cause: RecoveryCause;
+}
+
+/** Answer a recovery ask; one already answered counts as done, since the first answer runs. */
+export async function answerRecoveryAsk(id: string, option: string): Promise<void> {
+  const res = await authenticatedFetch(
+    `/v1/omni-agents/recovery-asks/${encodeURIComponent(id)}/answer`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ option }),
+    },
+  );
+  if (!res.ok && res.status !== 409) throw await apiErrorFromResponse(res);
 }
 
 export type TaskShow = "mine" | "all";
