@@ -12,6 +12,7 @@ import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ScheduledTaskRow } from "./ScheduledTaskRow";
+import { emptyTriggerFields, encodeTriggerPrompt } from "./triggerTemplates";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { CapabilitiesProvider } from "@/lib/CapabilitiesContext";
 import { FALLBACK_SERVER_INFO } from "@/lib/capabilities";
@@ -342,6 +343,25 @@ describe("last-run failure warning", () => {
     renderRow(task({ state: "paused", lastRunStatus: "failed" }));
     expect(screen.getByRole("img", { name: "Last run failed" })).toBeInTheDocument();
   });
+});
+
+it("names the watched service on a continued watch row", () => {
+  const prompt = encodeTriggerPrompt(
+    {
+      ...emptyTriggerFields("pagerduty"),
+      source: "pagerduty",
+      event: "triggered",
+      scope: "Omnigent",
+      scopeOperator: "contains",
+      instructions: "Summarize.",
+      worker: { placement: "same_host", agentId: null, model: "", effort: "", permissionMode: "" },
+    },
+    { sessionLink: "/c/CONVERSATION_ID" },
+  );
+  renderRow(task({ prompt, sessionMode: "continue" }));
+  expect(screen.getByTestId("task-schedule-text")).toHaveTextContent(
+    "PagerDuty · Incident triggered · services containing “Omnigent”",
+  );
 });
 
 it.each(["continue", "new"] as const)(

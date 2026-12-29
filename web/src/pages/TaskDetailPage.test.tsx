@@ -1931,6 +1931,35 @@ it("names an event trigger's events in place of its server-kept rule and next ru
   expect(schedule).not.toHaveTextContent("Weekly");
 });
 
+it("names what a watch reads in place of the generic trigger line", () => {
+  const prompt = encodeTriggerPrompt(
+    {
+      ...emptyTriggerFields("pagerduty"),
+      source: "pagerduty",
+      event: "triggered",
+      scope: "Omnigent",
+      scopeOperator: "contains",
+      instructions: "Summarize.",
+      worker: { placement: "same_host", agentId: null, model: "", effort: "", permissionMode: "" },
+    },
+    { sessionLink: "/c/CONVERSATION_ID" },
+  );
+  setTask(task({ prompt, sessionMode: "continue" }));
+  render(
+    <CapabilitiesProvider
+      info={{ ...SERVER_INFO_OFFLINE_FALLBACK, features: { automations_v2: true } }}
+    >
+      {pageTree()}
+    </CapabilitiesProvider>,
+  );
+  expect(screen.getByTestId("task-detail-schedule")).toHaveTextContent(
+    "PagerDuty · Incident triggered · services containing “Omnigent”",
+  );
+  expect(screen.getByTestId("task-detail-schedule")).not.toHaveTextContent(
+    "Runs when new items match",
+  );
+});
+
 it.each(["continue", "new"] as const)(
   "keeps manual controls for new-session template prompts: %s",
   (sessionMode) => {

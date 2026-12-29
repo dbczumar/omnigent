@@ -1118,6 +1118,37 @@ export function triggerPromptSource(prompt: string): TriggerSource | null {
   return TRIGGER_SOURCES.find((source) => body.startsWith(triggerPromptOpening(source))) ?? null;
 }
 
+/**
+ * What a template watch covers, e.g. `PagerDuty · Incident triggered · services containing “Omnigent”`,
+ * or null when the prompt has no readable header. Lists show it where a generic
+ * "runs when new items match" would hide which service the watch reads.
+ */
+export function triggerWatchSummary(prompt: string): string | null {
+  const config = decodeTriggerPrompt(prompt);
+  if (config === null) return null;
+  const parts = [
+    triggerServiceName(config.source),
+    triggerEvent(config.source, config.event).label,
+    triggerScopeSummary(config),
+  ];
+  return parts.filter((part) => part !== "").join(" · ");
+}
+
+function triggerScopeSummary(config: TriggerConfig): string {
+  const label = triggerScope(config.source, config.event).label;
+  const names = triggerScopeEntries(config.source, config);
+  if (names.length === 0) return "";
+  // Labels with a space, e.g. "group DM with", don't take a plural "s".
+  const plural = label.includes(" ") ? label : `${label}s`;
+  if (config.scopeOperator === "contains") {
+    return `${plural} containing “${config.scope.trim()}”`;
+  }
+  // Older configs omit the operator; several names then meant "in".
+  const operator = config.scopeOperator ?? (names.length > 1 ? "in" : "is");
+  const quoted = names.map((name) => `“${name}”`).join(", ");
+  return operator === "in" ? `${plural} ${quoted}` : `${label} ${quoted}`;
+}
+
 /** Whether a trigger prompt sends every match to one task session. */
 export function isTaskSessionTriggerPrompt(prompt: string): boolean {
   const body = stripTriggerHeader(prompt);
