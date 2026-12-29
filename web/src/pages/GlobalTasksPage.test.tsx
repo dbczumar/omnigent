@@ -230,6 +230,16 @@ describe("GlobalTasksPage", () => {
     expect(fetchMock.mock.calls[0][0]).toBe("/v1/factory/tasks?show=mine&done_days=7");
   });
 
+  it("gives the Done fold a heading at the same level as the other groups", async () => {
+    renderPage();
+    const needs = await screen.findByTestId("global-tasks-needs-you");
+    expect(within(needs).getByRole("heading", { level: 2 })).toBeTruthy();
+    const done = screen.getByTestId("global-tasks-done");
+    const heading = within(done).getByRole("heading", { level: 2, name: /Done this week/ });
+    const toggle = within(heading).getByRole("button", { name: /Done this week/ });
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+  });
+
   it("labels each task with the state its agent's Tasks panel shows, not its board stage", async () => {
     renderPage({
       list: {
@@ -276,7 +286,7 @@ describe("GlobalTasksPage", () => {
     const headings = within(list)
       .getAllByRole("heading")
       .map((heading) => heading.textContent?.replace(/\d+$/, ""));
-    expect(headings).toEqual(["Needs you", "Launch", "No project (agent tasks)"]);
+    expect(headings).toEqual(["Needs you", "Launch", "No project (agent tasks)", "Done this week"]);
     expect(within(list).queryByText("In progress")).toBeNull();
     expect(
       within(screen.getByTestId("global-tasks-group-__no_project__")).getByText(
