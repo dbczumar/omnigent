@@ -5,7 +5,8 @@
   an Editor or Viewer gets 403, and someone without access the same 404 as a
   missing agent. The agent itself changes skills with its tools, not these routes.
 - ``POST /skill-saves/{save_id}``: a person's answer to a skill write from their own
-  chat, ``{"choice": "everyone"|"discard"}``. Only that person, in person.
+  chat, or from a task they asked for, ``{"choice": "everyone"|"discard"}``. Only that
+  person, in person.
 """
 
 from __future__ import annotations
@@ -125,7 +126,12 @@ def create_omni_skill_router(auth_provider: AuthProvider | None) -> APIRouter:
         def run() -> dict[str, Any]:
             factory, project, user_id = _caller(request, agent_id, LEVEL_READ)
             status, skill = decide_save(
-                factory, project.id, save_id, person=user_id, choice=str(choice or "")
+                factory,
+                project.id,
+                save_id,
+                person=user_id,
+                choice=str(choice or ""),
+                level=agent_level(factory, project, user_id),
             )
             return {"status": status, **(skill_view(skill) if skill is not None else {})}
 
