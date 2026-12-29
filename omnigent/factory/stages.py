@@ -70,12 +70,30 @@ StageIcon = Literal[
     "rocket",
 ]
 
-_DEFAULT_STAGE_NAMES = {
-    "open": "Open",
-    "in_progress": "Working",
-    "review": "Review",
-    "done": "Done",
+#: The standard lanes a project's Lead starts with, each with what a ticket in it needs.
+_DEFAULT_STAGES = {
+    "open": (
+        "To do",
+        "Waiting to be picked up. Keep the description current, so whoever starts it "
+        "knows what done looks like.",
+    ),
+    "in_progress": (
+        "In progress",
+        "The assignee is working on it. Comment at milestones and move the ticket on "
+        "when the work is ready for review.",
+    ),
+    "review": (
+        "In review",
+        "Waiting for review. List what changed and how it was tested; the reviewer "
+        "approves it or sends it back with what's missing.",
+    ),
+    "done": (
+        "Done",
+        "Delivered. The last comment says what shipped and links its pull requests.",
+    ),
 }
+#: Names a stage can have to count as the review stage when it has no review id.
+_REVIEW_STAGE_NAMES = ("review", "in review")
 
 
 class Stage(BaseModel):
@@ -258,7 +276,10 @@ def validate_stages(
 def default_stages() -> Stages:
     """The stages of a project that hasn't defined its own."""
     return Stages(
-        stages=[Stage(id=stage_id, name=name) for stage_id, name in _DEFAULT_STAGE_NAMES.items()]
+        stages=[
+            Stage(id=stage_id, name=name, instructions=instructions)
+            for stage_id, (name, instructions) in _DEFAULT_STAGES.items()
+        ]
     )
 
 
@@ -310,8 +331,8 @@ def project_stages(settings: Mapping[str, Any]) -> Stages:
 
 def review_stage(settings: Mapping[str, Any], stages: Stages) -> Stage | None:
     """The stage whose tickets go to the project's Reviewer: the one *settings* name,
-    else ``review``, else ``code_review``, else the first active stage named Review,
-    ignoring case. ``None`` when the project has none of them."""
+    else ``review``, else ``code_review``, else the first active stage named Review or
+    In review, ignoring case. ``None`` when the project has none of them."""
     chosen = settings.get(REVIEW_STAGE_SETTING)
     candidates = (chosen,) if isinstance(chosen, str) else ()
     for stage_id in (*candidates, *DEFAULT_REVIEW_STAGE_IDS):
@@ -321,8 +342,7 @@ def review_stage(settings: Mapping[str, Any], stages: Stages) -> Stage | None:
         (
             stage
             for stage in stages.stages
-            if not stage.is_complete
-            and stage.name.casefold() == _DEFAULT_STAGE_NAMES["review"].casefold()
+            if not stage.is_complete and stage.name.casefold() in _REVIEW_STAGE_NAMES
         ),
         None,
     )

@@ -172,10 +172,16 @@ function saved(recorded: Recorded[]): { stages: Stage[]; moves: unknown } {
 }
 
 const END_STAGES: Stage[] = [
-  { id: "open", name: "Open", instructions: "", is_complete: false, outcome: null },
+  { id: "open", name: "Open", instructions: "Pick it up", is_complete: false, outcome: null },
   { id: "review", name: "Review", instructions: "Check it", is_complete: false, outcome: null },
-  { id: "merged", name: "Merged", instructions: "", is_complete: true, outcome: "done" },
-  { id: "dropped", name: "Dropped", instructions: "", is_complete: true, outcome: "cancelled" },
+  { id: "merged", name: "Merged", instructions: "Shipped", is_complete: true, outcome: "done" },
+  {
+    id: "dropped",
+    name: "Dropped",
+    instructions: "Not doing it",
+    is_complete: true,
+    outcome: "cancelled",
+  },
 ];
 
 afterEach(() => {
@@ -424,6 +430,9 @@ describe("Factory stage editor", () => {
     fireEvent.change(within(dialog).getByRole("textbox", { name: "Stage name 5" }), {
       target: { value: "Shipped" },
     });
+    fireEvent.change(within(dialog).getByRole("textbox", { name: "Instructions for Shipped" }), {
+      target: { value: "Released" },
+    });
     // A project keeps one end stage: removing two leaves the last one unremovable.
     fireEvent.click(within(ends).getByRole("button", { name: "Remove Dropped" }));
     fireEvent.click(within(ends).getByRole("button", { name: "Remove Merged" }));
@@ -466,6 +475,22 @@ describe("Factory stage editor", () => {
     expect(moves).toEqual({});
   });
 
+  it("refuses to save until every stage has instructions", async () => {
+    serve({ stages: END_STAGES });
+    renderHeader();
+    const dialog = await openEditor();
+    const instructions = await within(dialog).findByRole("textbox", {
+      name: "Instructions for Review",
+    });
+    const save = within(dialog).getByRole("button", { name: "Save stages" });
+    expect(save).toBeEnabled();
+    fireEvent.change(instructions, { target: { value: "   " } });
+    expect(save).toBeDisabled();
+    expect(within(dialog).getByText("Give every stage instructions.")).toBeInTheDocument();
+    fireEvent.change(instructions, { target: { value: "Check it" } });
+    expect(save).toBeEnabled();
+  });
+
   it("refuses to save without an active stage or before it knows where tickets are", async () => {
     serve({ stages: END_STAGES, summaryFails: true });
     renderHeader();
@@ -504,6 +529,12 @@ describe("Factory stage editor", () => {
       target: { value: "QA" },
     });
     fireEvent.click(within(list).getByRole("button", { name: "Remove Review" }));
+    // Every lane needs instructions, including the ones this older server sent without.
+    for (const name of ["Open", "QA", "Done"]) {
+      fireEvent.change(within(dialog).getByRole("textbox", { name: `Instructions for ${name}` }), {
+        target: { value: `What ${name} needs` },
+      });
+    }
     const save = within(dialog).getByRole("button", { name: "Save stages" });
     await waitFor(() => expect(save).toBeDisabled());
     fireEvent.keyDown(

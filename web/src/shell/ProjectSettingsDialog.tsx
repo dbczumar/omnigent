@@ -25,6 +25,7 @@ import {
 import { FactoryOptInField } from "@/projectHome/FactoryOptInField";
 import { Switch } from "@/components/ui/switch";
 import { useProjectConfig, useUpdateProjectConfig } from "@/hooks/useConversations";
+import { parseTargetDate } from "@/projectHome/projectTargetDate";
 import { useAvailableAgents } from "@/hooks/useAvailableAgents";
 import { useAgentModelChoices } from "@/hooks/useAgentModelChoices";
 import { useStableCallback } from "@/hooks/useStableCallback";
@@ -142,6 +143,8 @@ export function ProjectSettingsDialog({
   // through to the user-global default in Settings › Git). Only meaningful
   // alongside the worktree default, but kept independent so it survives toggling.
   const [baseBranch, setBaseBranch] = useState("");
+  // The input's `YYYY-MM-DD`; blank clears the project's target date.
+  const [targetDate, setTargetDate] = useState("");
   const [agentId, setAgentId] = useState<string | null>(null);
   const [permissionHarness, setPermissionHarness] = useState<string | null>(null);
   const [permissionMode, setPermissionMode] = useState(NONE);
@@ -236,6 +239,7 @@ export function ProjectSettingsDialog({
     setWorkspaceHostId(c.workspace ? (c.host_id ?? null) : null);
     setUseWorktree(c.use_worktree ?? readAlwaysUseWorktree());
     setBaseBranch(c.base_branch ?? "");
+    setTargetDate(parseTargetDate(c.target_date) ? (c.target_date ?? "") : "");
     setAgentId(c.agent_id ?? null);
     setPermissionHarness(c.harness ?? null);
     setPermissionMode(c.permission_mode ?? NONE);
@@ -268,6 +272,7 @@ export function ProjectSettingsDialog({
       (repositoryVisible && repositoryChanged) ||
       useWorktree !== (seeded.use_worktree ?? readAlwaysUseWorktree()) ||
       baseBranch !== (seeded.base_branch ?? "") ||
+      targetDate !== (parseTargetDate(seeded.target_date) ? seeded.target_date : "") ||
       agentId !== (seeded.agent_id ?? null) ||
       model !== (seeded.model ?? NONE) ||
       effort !== (seeded.effort || NONE)
@@ -323,6 +328,8 @@ export function ProjectSettingsDialog({
     const base = useWorktree ? trimOrUndef(baseBranch) : undefined;
     if (base) config.base_branch = base;
     else delete config.base_branch;
+    if (parseTargetDate(targetDate)) config.target_date = targetDate;
+    else delete config.target_date;
     // A model default is only meaningful for an agent whose harness takes a
     // model override — drop it otherwise so a stale alias can't linger after
     // the default agent changes to one without a model choice. While the
@@ -797,6 +804,22 @@ export function ProjectSettingsDialog({
               />
             </Field>
           )}
+
+          <Field
+            label="Target date"
+            hint="Optional day the project aims to finish by; the project header shows the time left"
+            htmlFor="project-settings-target-date"
+          >
+            <input
+              id="project-settings-target-date"
+              type="date"
+              data-testid="project-settings-target-date"
+              className="w-full rounded-md border bg-transparent px-3 py-2 text-ui outline-none disabled:cursor-not-allowed disabled:opacity-50"
+              value={targetDate}
+              onChange={(e) => setTargetDate(e.target.value)}
+              disabled={inputsDisabled}
+            />
+          </Field>
 
           <ProjectAgentFields
             agentId={agentId}

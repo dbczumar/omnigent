@@ -107,8 +107,8 @@ const INFO = {
   ticket_activity_push: false,
 };
 const STAGES: FactoryStage[] = [
-  { id: "open", name: "Open", instructions: "", is_complete: false, outcome: null },
-  { id: "done", name: "Done", instructions: "", is_complete: true, outcome: "done" },
+  { id: "open", name: "Open", instructions: "Pick it up", is_complete: false, outcome: null },
+  { id: "done", name: "Done", instructions: "Shipped", is_complete: true, outcome: "done" },
 ];
 const ROLES: ProjectIdentity[] = [
   {

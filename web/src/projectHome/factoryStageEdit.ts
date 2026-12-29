@@ -114,6 +114,8 @@ export function addStage(
 export function stageProblem(rows: EditedStage[]): string | null {
   const names = rows.map((row) => row.name.trim().toLowerCase());
   if (names.some((name) => !name)) return "Give every stage a name.";
+  // Instructions are how the assignee knows what a ticket in the lane needs.
+  if (rows.some((row) => !row.instructions.trim())) return "Give every stage instructions.";
   if (new Set(names).size !== names.length) return "Stage names must be unique.";
   if (!rows.some((row) => row.isEnd)) return "Keep at least one end stage.";
   if (!rows.some((row) => !row.isEnd)) {
