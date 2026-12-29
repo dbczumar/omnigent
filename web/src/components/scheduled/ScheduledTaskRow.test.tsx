@@ -362,7 +362,7 @@ it.each(["continue", "new"] as const)(
       expect(scheduleLine).toHaveTextContent("Runs when new items match");
       expect(scheduleLine).not.toHaveTextContent("Every 10 minutes");
       expect(screen.queryByTestId("task-next-run")).not.toBeInTheDocument();
-      expect(screen.queryByTestId("task-run-now")).not.toBeInTheDocument();
+      expect(screen.getByTestId("task-run-now")).toBeInTheDocument();
     } else {
       expect(scheduleLine).toHaveTextContent("Every 10 minutes");
       expect(screen.getByTestId("task-next-run")).toBeInTheDocument();

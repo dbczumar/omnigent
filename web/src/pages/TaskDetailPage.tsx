@@ -471,7 +471,6 @@ function TaskDetailContent({
   const actions = automationDetailActions({
     readOnly,
     busy,
-    triggerMode,
     runStarting: awaitingRunRow,
     paused,
     canShare,
