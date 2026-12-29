@@ -133,7 +133,7 @@ class OmniPreferencesInstructionsProvider:
                 return None
             try:
                 text = source(self._runtime, project, person)
-            except Exception:  # noqa: BLE001 - a broken source must not block a launch
+            except Exception:  # A broken source must not block a launch.
                 _logger.warning("Couldn't read saved preferences", exc_info=True)
                 return None
         if not text or not text.strip():

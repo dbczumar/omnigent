@@ -267,7 +267,7 @@ def _changed(project_id: str) -> None:
     for callback in listeners:
         try:
             callback(project_id)
-        except Exception:  # noqa: BLE001 - a listener must not undo a saved change
+        except Exception:  # A listener must not undo a saved change.
             # The change is saved; a failed push only waits for the next launch.
             _logger.warning("A skills listener failed", exc_info=True)
 
