@@ -136,6 +136,7 @@ describe("one task list everywhere", () => {
 
     expect(page.groups).toEqual([
       "global-tasks-needs-you",
+      "global-tasks-group-stuck",
       "global-tasks-group-in-progress",
       "global-tasks-group-not-started",
     ]);
@@ -168,5 +169,18 @@ describe("one task list everywhere", () => {
       "/v1/factory/tasks?show=mine&done_days=7",
       "/v1/factory/tasks?done_days=7&project=p-agent&filter=mine",
     ]);
+  });
+
+  it("starts the viewer's question with its text on the Tasks page and in the agent's tab", async () => {
+    async function asked(node: React.ReactNode) {
+      serve();
+      mount(node);
+      const row = await screen.findByTestId("global-task-t-ask");
+      expect(row).toHaveTextContent("CSV or JSON?");
+      expect(row).not.toHaveTextContent("@me@example.com");
+      cleanup();
+    }
+    await asked(<GlobalTasksPage />);
+    await asked(<AgentTasksPanel projectId="p-agent" conversationId="conv_1" />);
   });
 });

@@ -17,12 +17,14 @@ from omnigent.factory.identity_store import LEAD_IDENTITY_UUID
 from omnigent.omni_agents.automations import (
     RESOLVING_CLAIM_STALE_S,
     agent_run_brief,
+    event_thread,
     has_outcome_line,
     install_match_run_requester,
     match_source,
     outcome_label_keys,
     parse_matches,
     parse_outcome,
+    parse_thread,
     resolve_run_outcome,
     run_outcome_fields,
     source_label,
@@ -31,6 +33,13 @@ from omnigent.omni_agents.automations import (
     turn_ended_hook,
 )
 from omnigent.server.routes.scheduled_tasks import UpdateScheduledTaskRequest
+from omnigent.server.scheduled.schedule import event_trigger_key
+from omnigent.server.scheduled.session_triggers import (
+    SESSION_EVENT_TYPES,
+    SESSION_TRIGGER_PROVIDER,
+    TICKET_EVENT_TYPES,
+    SessionEvent,
+)
 from omnigent.stores.conversation_store import SCHEDULED_TASK_RUN_LABEL_KEY
 from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConversationStore
 from omnigent.stores.project_store.sqlalchemy_store import SqlAlchemyProjectStore
@@ -62,13 +71,16 @@ def _task(**overrides: Any) -> ScheduledTask:
     return ScheduledTask(**fields)
 
 
-def _run(conversation_id: str | None) -> ScheduledTaskRun:
+def _run(
+    conversation_id: str | None, *, run_id: str = "b" * 32, trigger_key: str | None = None
+) -> ScheduledTaskRun:
     return ScheduledTaskRun(
-        id="b" * 32,
+        id=run_id,
         scheduled_task_id="a" * 32,
         status="succeeded",
         scheduled_at=0,
         conversation_id=conversation_id,
+        trigger_key=trigger_key,
     )
 
 
@@ -146,9 +158,11 @@ def agent_project(db_uri: str, factory_app: Any) -> Any:
     )
 
 
-def _conversation_with_reply(db_uri: str, text: str | None) -> str:
+def _conversation_with_reply(
+    db_uri: str, text: str | None, *, project_id: str | None = None
+) -> str:
     store = SqlAlchemyConversationStore(db_uri)
-    conversation = store.create_conversation(title="automation run")
+    conversation = store.create_conversation(title="automation run", project_id=project_id)
     if text is not None:
         store.append(
             conversation.id,
@@ -581,3 +595,194 @@ def test_a_paused_automation_runs_none_of_its_remaining_items(state: str, runs: 
     request(task, "manual:omni_agent_match:s:" + "b" * 32 + ":1")
     assert len(store.requested) == runs
     assert len(woken) == runs
+
+
+@pytest.mark.parametrize(
+    ("reply", "thread"),
+    [
+        ("THREAD: INC-7\nOUTCOME: Still firing", "INC-7"),
+        ("THREAD: <https://example.com/pull/4/>\nTASK: Review it", "https://example.com/pull/4"),
+        ("THREAD: `C01/1700.1`.\nTHREAD: INC-9\nOUTCOME: Done", "INC-9"),
+        ("OUTCOME: Nothing to track", None),
+        ('THREAD: ""\nOUTCOME: Blank', None),
+    ],
+)
+def test_a_reply_names_its_thread_on_its_last_thread_line(reply: str, thread: str | None) -> None:
+    assert parse_thread(reply) == thread
+
+
+def test_a_thread_line_stays_out_of_the_task_and_counts_as_no_outcome() -> None:
+    outcome = parse_outcome("TASK: Fix login\nTHREAD: INC-7\nUsers can't sign in.")
+    assert outcome.task_title == "Fix login"
+    assert outcome.task_description == "Users can't sign in."
+    assert not has_outcome_line("THREAD: INC-7")
+    assert "THREAD:" in agent_run_brief(_task())
+
+
+def test_an_omnigent_event_belongs_to_its_session_or_ticket() -> None:
+    session_type = SESSION_EVENT_TYPES[0]
+    ticket_type = TICKET_EVENT_TYPES[0]
+    session_key = SessionEvent(session_type, "sess1", "occ1").trigger_key
+    ticket_key = event_trigger_key(SESSION_TRIGGER_PROVIDER, f"ticket:proj1:tk1:4:{ticket_type}")
+    assert event_thread(session_key) == "session:sess1"
+    assert event_thread(ticket_key) == "ticket:tk1"
+    assert event_thread("manual:run-now") is None
+    assert event_thread(None) is None
+
+
+def _resolve(
+    db_uri: str, factory_app: Any, project: Any, reply: str, *, task: ScheduledTask | None = None
+) -> dict[str, Any]:
+    """Record one run of *task* whose reply is *reply*; returns its outcome fields."""
+    store = SqlAlchemyConversationStore(db_uri)
+    run = _run(
+        _conversation_with_reply(db_uri, reply, project_id=project.id), run_id=uuid.uuid4().hex
+    )
+    assert resolve_run_outcome(
+        task=task or _task(user_id=ALICE),
+        run=run,
+        conversation_store=store,
+        factory=factory_app.state.factory,
+        project=project,
+    )
+    return run_outcome_fields(store, factory_app.state.factory, run, project.id)
+
+
+def _comments(factory: Any, project_id: str, ticket_id: str) -> list[str]:
+    events = factory.tickets.list_events_of_kind(project_id, ticket_id, "comment").items
+    return [event.payload["text"] for event in reversed(events)]
+
+
+def test_a_repeat_of_a_thread_adds_to_its_open_task_until_the_task_closes(
+    db_uri: str, factory_app: Any, agent_project: Any
+) -> None:
+    factory = factory_app.state.factory
+    first = _resolve(
+        db_uri, factory_app, agent_project, "THREAD: INC-7\nTASK: Fix login\nUsers can't sign in."
+    )
+    ticket_id = first["agent_ticket"]["id"]
+    assert first["agent_outcome"] == "Made a task: Fix login"
+    assert first["agent_ticket"]["added"] is False
+    ticket = factory.tickets.get_ticket(agent_project.id, ticket_id)
+    assert {"key": "thread", "value": "INC-7"} in ticket.labels
+
+    # The same incident again, matched whatever its case, adds to the task and files nothing.
+    quick = _resolve(db_uri, factory_app, agent_project, "THREAD: inc-7\nOUTCOME: Still firing")
+    tracked = _resolve(
+        db_uri, factory_app, agent_project, "THREAD: INC-7\nTASK: Login down again\nWorse now."
+    )
+    for repeat in (quick, tracked):
+        assert repeat["agent_outcome"] == "Added to Fix login", repeat
+        assert repeat["agent_ticket"]["id"] == ticket_id
+        assert repeat["agent_ticket"]["added"] is True
+    assert [t.id for t in factory.tickets.list_tickets(agent_project.id).items] == [ticket_id]
+    assert _comments(factory, agent_project.id, ticket_id) == [
+        "It came up again: Still firing.",
+        "It came up again: Login down again\n\nWorse now.",
+    ]
+
+    # Once the task is in an end stage, the next repeat makes a new one.
+    from omnigent.factory.stages import project_stages
+    from omnigent.planes.project_records import EventActor, factory_settings
+
+    done = project_stages(factory_settings(agent_project.config)).end_stages[0].id
+    factory.tickets.update_ticket(
+        agent_project.id, ticket_id, actor=EventActor(user_id=ALICE), stage_id=done
+    )
+    again = _resolve(db_uri, factory_app, agent_project, "THREAD: INC-7\nTASK: Login down, again")
+    assert again["agent_outcome"] == "Made a task: Login down, again"
+    assert again["agent_ticket"]["id"] != ticket_id
+    assert again["agent_ticket"]["added"] is False
+
+
+def test_a_repeat_adds_only_to_its_own_automations_task(
+    db_uri: str, factory_app: Any, agent_project: Any
+) -> None:
+    """Another automation's task on the same thread, or an unthreaded one, isn't joined."""
+    _resolve(db_uri, factory_app, agent_project, "THREAD: INC-7\nTASK: Fix login")
+    other = _resolve(
+        db_uri,
+        factory_app,
+        agent_project,
+        "THREAD: INC-7\nTASK: Page the on-call",
+        task=_task(user_id=ALICE, id="c" * 32, name="Page people"),
+    )
+    unthreaded = _resolve(db_uri, factory_app, agent_project, "TASK: Fix login")
+    assert other["agent_outcome"] == "Made a task: Page the on-call"
+    assert unthreaded["agent_outcome"] == "Made a task: Fix login"
+    assert len(factory_app.state.factory.tickets.list_tickets(agent_project.id).items) == 3
+
+
+def test_a_failed_lookup_for_the_open_task_files_a_new_one(
+    db_uri: str, factory_app: Any, agent_project: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _resolve(db_uri, factory_app, agent_project, "THREAD: INC-7\nTASK: Fix login")
+
+    def broken(*_args: Any, **_kwargs: Any) -> Any:
+        raise RuntimeError("database is down")
+
+    monkeypatch.setattr(factory_app.state.factory.tickets, "list_tickets", broken)
+    repeat = _resolve(db_uri, factory_app, agent_project, "THREAD: INC-7\nTASK: Fix login")
+    assert repeat["agent_outcome"] == "Made a task: Fix login"
+    assert repeat["agent_ticket"]["added"] is False
+
+
+def test_a_repeat_that_cant_be_added_to_its_task_files_a_new_one(
+    db_uri: str, factory_app: Any, agent_project: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from omnigent.factory import tickets as factory_tickets
+
+    _resolve(db_uri, factory_app, agent_project, "THREAD: INC-7\nTASK: Fix login")
+
+    def refused(*_args: Any, **_kwargs: Any) -> Any:
+        raise RuntimeError("comment refused")
+
+    monkeypatch.setattr(factory_tickets, "comment_on_ticket", refused)
+    repeat = _resolve(db_uri, factory_app, agent_project, "THREAD: INC-7\nTASK: Fix login")
+    assert repeat["agent_outcome"] == "Made a task: Fix login"
+    assert repeat["agent_ticket"]["added"] is False
+
+
+def test_a_retry_after_the_comment_posted_doesnt_comment_again(
+    db_uri: str, factory_app: Any, agent_project: Any
+) -> None:
+    factory = factory_app.state.factory
+    store = SqlAlchemyConversationStore(db_uri)
+    first = _resolve(db_uri, factory_app, agent_project, "THREAD: INC-7\nTASK: Fix login")
+    ticket_id = first["agent_ticket"]["id"]
+    conversation_id = _conversation_with_reply(
+        db_uri, "THREAD: INC-7\nOUTCOME: Still firing", project_id=agent_project.id
+    )
+    run = _run(conversation_id, run_id=uuid.uuid4().hex)
+    kwargs = {
+        "task": _task(user_id=ALICE),
+        "run": run,
+        "conversation_store": store,
+        "factory": factory,
+        "project": agent_project,
+    }
+    assert resolve_run_outcome(**kwargs)
+    # As if recording the outcome had failed after the comment posted.
+    outcome_key, _, resolving_key = outcome_label_keys(run.id)
+    store.delete_label(conversation_id, outcome_key)
+    store.delete_label(conversation_id, resolving_key)
+    assert resolve_run_outcome(**kwargs)
+    assert run_outcome_fields(store, factory, run, agent_project.id)["agent_outcome"] == (
+        "Added to Fix login"
+    )
+    assert _comments(factory, agent_project.id, ticket_id) == ["It came up again: Still firing."]
+
+
+def test_an_automation_on_a_server_without_sign_in_adds_to_its_open_task(
+    db_uri: str, factory_app: Any, agent_project: Any
+) -> None:
+    """Without sign-in, an automation has no owner and its tasks no requester."""
+    ownerless = _task(user_id=None)
+    first = _resolve(
+        db_uri, factory_app, agent_project, "THREAD: INC-7\nTASK: Fix login", task=ownerless
+    )
+    repeat = _resolve(
+        db_uri, factory_app, agent_project, "THREAD: INC-7\nOUTCOME: Again", task=ownerless
+    )
+    assert repeat["agent_outcome"] == "Added to Fix login", repeat
+    assert repeat["agent_ticket"]["id"] == first["agent_ticket"]["id"]

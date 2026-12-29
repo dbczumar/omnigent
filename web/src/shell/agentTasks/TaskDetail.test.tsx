@@ -59,6 +59,14 @@ interface FakeServer {
   started?: boolean;
   /** Whether the Tasks list says something under the task waits on the viewer. */
   needsYou?: boolean;
+  /** Whether the Tasks list flags the task Stuck. */
+  stuck?: boolean;
+  /** The Tasks list's word on a hand-off, for a task handed to another agent. */
+  handOff?: Record<string, unknown> | null;
+  /** Pull requests whose changed files were read, in order. */
+  fileReads: string[];
+  /** Files attached to the task, which its agent made. */
+  madeFiles: Record<string, unknown>[];
 }
 
 const OMNI = {
@@ -148,6 +156,8 @@ beforeEach(() => {
     onAgentBoard: true,
     settingsFail: false,
     sessions: [{ session_id: "conv_builder" }],
+    fileReads: [],
+    madeFiles: [],
   };
   vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(String(input), "http://localhost");
@@ -170,6 +180,8 @@ beforeEach(() => {
                 : { id: "in_progress", name: "Build", is_complete: false, outcome: null },
             needs_you: server.needsYou ?? false,
             started: server.started,
+            stuck: server.stuck ?? false,
+            hand_off: server.handOff ?? null,
           },
         ],
       });
@@ -219,6 +231,36 @@ beforeEach(() => {
           checks_supported: true,
           checks: { failing: 0, pending: 0, total: 1 },
         })),
+      });
+    if (path === `${TICKET}/pull-requests/files`) {
+      const link = url.searchParams.get("url");
+      server.fileReads.push(link ?? "");
+      return json({
+        url: link,
+        truncated: false,
+        files: link?.endsWith("/41")
+          ? [
+              { path: "pay/retry.py", status: "modified", additions: 12, deletions: 3 },
+              {
+                path: "pay/idempotency.py",
+                status: "renamed",
+                additions: 0,
+                deletions: 0,
+                previous_path: "pay/keys.py",
+              },
+            ]
+          : [{ path: "tests/test_retry.py", status: "added", additions: 40, deletions: 0 }],
+      });
+    }
+    if (path === `${TICKET}/attachments`)
+      return json({
+        data: server.madeFiles.map((file, index) => ({
+          event_id: `output-${index}`,
+          position: index + 1,
+          output: { type: "file", file_id: file.id },
+          file,
+        })),
+        next_cursor: null,
       });
     if (path.startsWith(`${TICKET}/milestones`)) {
       if (method !== "GET") server.milestoneWrites.push({ method, path, body });
@@ -302,6 +344,63 @@ it("opens the task as its ticket panel, with Omni as its assignee and the actor 
   expect(screen.queryByRole("button", { name: "Expand ticket" })).toBeNull();
   await userEvent.click(screen.getByTestId("factory-ticket-back"));
   expect(onBack).toHaveBeenCalledOnce();
+});
+
+it("expands each pull request to its changed files, and lists the files it made after them", async () => {
+  server.madeFiles = [
+    {
+      id: "retry-report",
+      filename: "retry-report.md",
+      title: "Retry report",
+      description: "",
+      kind: "upload",
+      content_type: "text/markdown",
+      bytes: 120,
+      created_at: 0,
+      ticket_id: TICKET_ID,
+      folder: "",
+      user_id: null,
+      session_id: "conv_builder",
+      url: `${PROJECT}/files/retry-report/content`,
+    },
+  ];
+  mount(<TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={() => undefined} />);
+  const pullRequests = await screen.findByRole("region", { name: "Pull requests" });
+  const first = await within(pullRequests).findByRole("button", {
+    name: "Changed files in example/repo #41",
+  });
+  const second = within(pullRequests).getByRole("button", {
+    name: "Changed files in example/repo #42",
+  });
+  // Nothing is read from GitHub until a pull request is opened.
+  expect(server.fileReads).toEqual([]);
+  expect(first).toHaveAttribute("aria-expanded", "false");
+  await userEvent.click(first);
+  expect(first).toHaveAttribute("aria-expanded", "true");
+  const firstFiles = await within(pullRequests).findByRole("list", { name: "Changed files" });
+  expect(document.getElementById(first.getAttribute("aria-controls")!)).toContainElement(
+    firstFiles,
+  );
+  const rows = within(firstFiles).getAllByRole("listitem");
+  expect(rows).toHaveLength(2);
+  expect(rows[0]).toHaveTextContent(/Modified\s*pay\/retry\.py\s*\+12 −3$/);
+  expect(rows[1]).toHaveTextContent(/Renamed\s*pay\/keys\.py → pay\/idempotency\.py/);
+  await userEvent.click(second);
+  await waitFor(() =>
+    expect(within(pullRequests).getAllByRole("list", { name: "Changed files" })).toHaveLength(2),
+  );
+  expect(within(pullRequests).getByText("tests/test_retry.py")).toBeVisible();
+  expect(server.fileReads).toEqual([PULL_REQUESTS[0], PULL_REQUESTS[1]]);
+  // Closing one leaves the other open.
+  await userEvent.click(first);
+  expect(within(pullRequests).getAllByRole("list", { name: "Changed files" })).toHaveLength(1);
+  // The task's attachments are what its agent made, right after its pull requests.
+  const made = await screen.findByRole("region", { name: "Files it made" });
+  expect(await within(made).findByText("Retry report")).toBeVisible();
+  expect(screen.queryByRole("region", { name: "Attachments" })).toBeNull();
+  expect(
+    pullRequests.compareDocumentPosition(made) & Node.DOCUMENT_POSITION_FOLLOWING,
+  ).toBeTruthy();
 });
 
 it("keeps the way back to the tasks while the task can't load", async () => {
@@ -772,6 +871,21 @@ it("shows a question for the viewer as a sentence under the title and in the act
   expect(screen.getByTestId("factory-ticket-latest-update")).not.toHaveTextContent(`@${VIEWER}`);
 });
 
+it("reads the server's question brief without the viewer's address", async () => {
+  const question = `@${VIEWER} Which color should the demo use?`;
+  server.ticket = {
+    ...server.ticket,
+    latest_update: `Question: ${question}`,
+    ask: { reason: "question", question, responders: [VIEWER] },
+  };
+  mount(<TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={() => undefined} />);
+  await waitFor(() =>
+    expect(screen.getByTestId("factory-ticket-latest-update")).toHaveTextContent(
+      /^Question: Which color should the demo use\?$/,
+    ),
+  );
+});
+
 it("reads the task's state as the Tasks page does, never its board stage", async () => {
   server.ticket = { ...server.ticket, ask: null };
   mount(<TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={() => undefined} />);
@@ -791,6 +905,81 @@ it("says Not started when the Tasks list says nobody has picked the task up", as
   mount(<TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={() => undefined} />);
   await waitFor(() =>
     expect(screen.getByTestId("factory-ticket-task-state")).toHaveTextContent("Not started"),
+  );
+});
+
+it("names who a handed-off task went to, not its raw labels, and says Stuck when flagged", async () => {
+  server.ticket = {
+    ...server.ticket,
+    ask: null,
+    labels: [
+      ...server.ticket.labels,
+      { key: "omni-task", value: "" },
+      { key: "omni-via", value: "Builder" },
+      { key: "waiting", value: "on Builder, which does it" },
+      { key: "omni-via-thread", value: "conv_thread" },
+      { key: "omni-via-chat", value: "conv_chat" },
+    ],
+  };
+  server.started = false;
+  server.stuck = true;
+  server.handOff = {
+    agent: "Builder",
+    session_id: "conv_thread",
+    started: false,
+    since: 0,
+    stalled: true,
+  };
+  mount(<TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={() => undefined} />);
+  await waitFor(() =>
+    expect(screen.getByTestId("factory-ticket-handed-to")).toHaveTextContent(
+      "Builder · not started yet",
+    ),
+  );
+  expect(screen.getByTestId("factory-ticket-task-state")).toHaveTextContent("Stuck");
+  const panel = screen.getByTestId("factory-ticket-panel");
+  for (const raw of ["omni-via", "conv_thread", "conv_chat", "which does it"])
+    expect(panel).not.toHaveTextContent(raw);
+});
+
+it("names the task the receiving agent filed it as, once it acknowledged", async () => {
+  server.ticket = {
+    ...server.ticket,
+    ask: null,
+    labels: [...server.ticket.labels, { key: "omni-via", value: "Builder" }],
+  };
+  server.handOff = {
+    agent: "Builder",
+    session_id: "conv_thread",
+    started: true,
+    acknowledged: true,
+    their_task: "T-3",
+    since: 0,
+    stalled: false,
+  };
+  mount(<TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={() => undefined} />);
+  await waitFor(() =>
+    expect(screen.getByTestId("factory-ticket-handed-to")).toHaveTextContent(
+      "Builder · filed as its T-3",
+    ),
+  );
+  expect(screen.getByTestId("factory-ticket-task-state")).toHaveTextContent("In progress");
+});
+
+it("still shows what a handed-off task waits on once that's more than the hand-off", async () => {
+  server.ticket = {
+    ...server.ticket,
+    ask: null,
+    labels: [
+      ...server.ticket.labels,
+      { key: "omni-via", value: "Builder" },
+      { key: "waiting", value: "on Dana's approval of the schema" },
+    ],
+  };
+  mount(<TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={() => undefined} />);
+  await waitFor(() => expect(screen.getByTestId("factory-ticket-handed-to")).toBeInTheDocument());
+  expect(screen.getByTestId("factory-ticket-panel")).toHaveTextContent(
+    "on Dana's approval of the schema",
   );
 });
 

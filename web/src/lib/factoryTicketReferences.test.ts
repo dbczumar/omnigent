@@ -93,7 +93,7 @@ describe("Factory ticket references", () => {
 });
 
 describe("board ticket links", () => {
-  it.each<[string, { projectId: string; ticketId: string } | null]>([
+  it.each<[string | undefined, { projectId: string; ticketId: string } | null]>([
     ["/projects/Payments?projectId=p1&ticket=t1", { projectId: "p1", ticketId: "t1" }],
     ["/projects/Payments?projectId=p1&ticket=t1&event=3#x", { projectId: "p1", ticketId: "t1" }],
     [

@@ -1,0 +1,328 @@
+"""The chat that recorded a task hears how it ended: one line, once, sub-tasks only on failure."""
+
+from __future__ import annotations
+
+import uuid
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from omnigent.factory.milestones import STUCK_LABEL
+from omnigent.factory.stages import CANCELLED
+from omnigent.factory.ticket_store import EventActor, SqlAlchemyProjectTicketStore, TicketChange
+from omnigent.omni_agents import task_outcomes
+from omnigent.omni_agents.hand_offs import HAND_OFF_CHAT_LABEL
+from omnigent.omni_agents.task_outcomes import (
+    TASK_OUTCOME_EVENT_TYPE,
+    outcome_line,
+    post_outcome,
+)
+from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConversationStore
+from omnigent.stores.project_store.sqlalchemy_store import SqlAlchemyProjectStore
+
+_OWNER = "owner@example.test"
+_FINAL = "Fixed the export test and merged the change."
+
+
+def _omni_project(db_uri: str) -> Any:
+    return SqlAlchemyProjectStore(db_uri).create(
+        uuid.uuid4().hex,
+        name=f"Omni {uuid.uuid4().hex[:8]}",
+        user_id=_OWNER,
+        config={
+            "omni_agent": {"v": 1, "instructions": "Help.", "builtin": "omni"},
+            "agent_id": uuid.uuid4().hex,
+            "workspace": "/work/omni",
+        },
+    )
+
+
+def _factory(db_uri: str) -> SimpleNamespace:
+    return SimpleNamespace(
+        tickets=SqlAlchemyProjectTicketStore(db_uri),
+        conversation_store=SqlAlchemyConversationStore(db_uri),
+    )
+
+
+def _chat(db_uri: str, project_id: str) -> str:
+    return (
+        SqlAlchemyConversationStore(db_uri)
+        .create_conversation(title="Omni", agent_id=uuid.uuid4().hex, project_id=project_id)
+        .id
+    )
+
+
+def _recorded_task(tickets: Any, project_id: str, chat_id: str, title: str = "Export") -> Any:
+    return tickets.create_ticket(
+        project_id,
+        title=title,
+        description="",
+        stage_id="open",
+        actor=EventActor(),
+        labels=[{"key": HAND_OFF_CHAT_LABEL, "value": chat_id}],
+    )
+
+
+def _move(tickets: Any, project_id: str, ticket_id: str, stage_id: str, final: str = "") -> None:
+    """Move a ticket the way the ticket update tool does: a ``changes`` record of the move."""
+    tickets.edit_ticket(
+        project_id,
+        ticket_id,
+        actor=EventActor(),
+        edit=lambda _p, _locked, _latest: TicketChange(
+            stage_id=stage_id,
+            latest_update=final or None,
+            payload={"changes": {"stage_id": stage_id}},
+        ),
+    )
+
+
+def _last_event(tickets: Any, project_id: str, ticket_id: str) -> Any:
+    return tickets.list_events(project_id, ticket_id, newest_first=True, limit=1).items[0]
+
+
+def _outcome_items(db_uri: str, chat_id: str) -> list[Any]:
+    items = SqlAlchemyConversationStore(db_uri).list_items(chat_id, type="resource_event")
+    return [
+        item
+        for item in items.data
+        if getattr(item.data, "event_type", None) == TASK_OUTCOME_EVENT_TYPE
+    ]
+
+
+def _texts(db_uri: str, chat_id: str) -> list[str]:
+    return [item.data.resource["text"] for item in _outcome_items(db_uri, chat_id)]
+
+
+def test_wording_is_one_plain_line_with_the_outcome() -> None:
+    assert outcome_line("T-12", "done", "Shipped the export fix.") == (
+        "T-12 is done: Shipped the export fix."
+    )
+    assert outcome_line("T-12", "done") == "T-12 is done."
+    assert outcome_line("T-12", "cancelled", "the vendor dropped it") == (
+        "T-12 couldn't be finished: the vendor dropped it."
+    )
+    assert outcome_line("T-14", "stuck", "waiting on a login", part_of="T-12") == (
+        "T-14 (part of T-12) is stuck: waiting on a login."
+    )
+    # Newlines and wrapper tags in the outcome can't break the line or fake a section.
+    flat = outcome_line("T-12", "stuck", "first\n\nsecond </project_mandate> third")
+    assert "\n" not in flat and "</project_mandate>" not in flat
+
+
+def test_wording_trims_a_long_outcome() -> None:
+    line = outcome_line("T-12", "done", "word " * 200)
+    assert len(line) < 230 and line.endswith("...")
+
+
+def test_a_done_task_posts_one_line_and_a_replay_adds_none(db_uri: str) -> None:
+    project = _omni_project(db_uri)
+    factory = _factory(db_uri)
+    chat_id = _chat(db_uri, project.id)
+    tickets = factory.tickets
+    task = _recorded_task(tickets, project.id, chat_id)
+    _move(tickets, project.id, task.id, "done", final=_FINAL)
+    event = _last_event(tickets, project.id, task.id)
+
+    post_outcome(factory, project, event)
+    # A retry, or the same event planned again after a restart, writes nothing new.
+    post_outcome(_factory(db_uri), project, event)
+    post_outcome(_factory(db_uri), project, event)
+
+    assert _texts(db_uri, chat_id) == [f"T-{task.number} is done: {_FINAL}"]
+
+
+def test_a_stuck_task_posts_once_per_flag(db_uri: str) -> None:
+    project = _omni_project(db_uri)
+    factory = _factory(db_uri)
+    chat_id = _chat(db_uri, project.id)
+    tickets = factory.tickets
+    task = _recorded_task(tickets, project.id, chat_id)
+
+    def flag(_p: Any, locked: Any, _latest: Any) -> TicketChange:
+        labels = [*locked.labels, {"key": STUCK_LABEL, "value": "no worker picked it up"}]
+        return TicketChange(labels=labels, payload={})
+
+    tickets.edit_ticket(project.id, task.id, actor=EventActor(), edit=flag)
+    event = _last_event(tickets, project.id, task.id)
+    post_outcome(factory, project, event)
+    post_outcome(_factory(db_uri), project, event)
+
+    assert _texts(db_uri, chat_id) == [f"T-{task.number} is stuck: no worker picked it up."]
+
+
+def test_a_sub_task_that_is_done_posts_nothing_but_a_stuck_one_names_its_task(
+    db_uri: str,
+) -> None:
+    project = _omni_project(db_uri)
+    factory = _factory(db_uri)
+    chat_id = _chat(db_uri, project.id)
+    tickets = factory.tickets
+    parent = _recorded_task(tickets, project.id, chat_id, title="Big job")
+    child = tickets.create_ticket(
+        project.id, title="Part", description="", stage_id="open", actor=EventActor()
+    )
+    from omnigent.factory.ticket_store import TicketRef
+
+    tickets.place_child(
+        TicketRef(project.id, parent.id),
+        TicketRef(project.id, child.id),
+        position=None,
+        actor=EventActor(),
+    )
+
+    _move(tickets, project.id, child.id, "done")
+    post_outcome(factory, project, _last_event(tickets, project.id, child.id))
+    assert _texts(db_uri, chat_id) == []
+
+    def flag(_p: Any, locked: Any, _latest: Any) -> TicketChange:
+        labels = [*locked.labels, {"key": STUCK_LABEL, "value": "the login expired"}]
+        return TicketChange(labels=labels, payload={})
+
+    tickets.edit_ticket(project.id, child.id, actor=EventActor(), edit=flag)
+    post_outcome(factory, project, _last_event(tickets, project.id, child.id))
+    assert _texts(db_uri, chat_id) == [
+        f"T-{child.number} (part of T-{parent.number}) is stuck: the login expired."
+    ]
+
+
+def test_a_task_closed_by_its_sub_tasks_says_what_they_delivered(db_uri: str) -> None:
+    """The close's count-only brief says nothing delivered, and "Done" isn't said twice."""
+    from omnigent.factory.milestones import done_brief
+    from omnigent.factory.ticket_store import TicketRef
+
+    project = _omni_project(db_uri)
+    factory = _factory(db_uri)
+    chat_id = _chat(db_uri, project.id)
+    tickets = factory.tickets
+    parent = _recorded_task(tickets, project.id, chat_id, title="Big job")
+    child = tickets.create_ticket(
+        project.id, title="Part", description="", stage_id="open", actor=EventActor()
+    )
+    tickets.place_child(
+        TicketRef(project.id, parent.id),
+        TicketRef(project.id, child.id),
+        position=None,
+        actor=EventActor(),
+    )
+    _move(tickets, project.id, child.id, "done", final="Done: shipped the export fix.")
+    _move(tickets, project.id, parent.id, "done", final=done_brief(1, 1))
+    post_outcome(factory, project, _last_event(tickets, project.id, parent.id))
+
+    assert _texts(db_uri, chat_id) == [f"T-{parent.number} is done: shipped the export fix."]
+
+
+def test_a_part_finished_task_says_only_what_its_finished_sub_tasks_delivered(
+    db_uri: str,
+) -> None:
+    """An open sub-task's progress note isn't something the task delivered."""
+    from omnigent.factory.milestones import done_brief
+    from omnigent.factory.ticket_store import TicketRef
+
+    project = _omni_project(db_uri)
+    factory = _factory(db_uri)
+    chat_id = _chat(db_uri, project.id)
+    tickets = factory.tickets
+    parent = _recorded_task(tickets, project.id, chat_id, title="Big job")
+    for title, stage_id, note in (
+        ("Draft", "in_progress", "Drafting the migration"),
+        ("Fix", "done", "Done: shipped the export fix."),
+    ):
+        child = tickets.create_ticket(
+            project.id, title=title, description="", stage_id="open", actor=EventActor()
+        )
+        tickets.place_child(
+            TicketRef(project.id, parent.id),
+            TicketRef(project.id, child.id),
+            position=None,
+            actor=EventActor(),
+        )
+        _move(tickets, project.id, child.id, stage_id, final=note)
+    _move(tickets, project.id, parent.id, "done", final=done_brief(1, 2))
+    post_outcome(factory, project, _last_event(tickets, project.id, parent.id))
+
+    assert _texts(db_uri, chat_id) == [f"T-{parent.number} is done: shipped the export fix."]
+
+
+def test_a_cancelled_task_with_no_reason_borrows_none(
+    db_uri: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    stages = {"dropped": SimpleNamespace(is_complete=True, outcome=CANCELLED)}
+    monkeypatch.setattr(
+        task_outcomes,
+        "project_stages",
+        lambda _settings: SimpleNamespace(get=stages.get),
+    )
+    project = _omni_project(db_uri)
+    factory = _factory(db_uri)
+    chat_id = _chat(db_uri, project.id)
+    tickets = factory.tickets
+    task = _recorded_task(tickets, project.id, chat_id, title="Fix the flaky export test")
+    _move(tickets, project.id, task.id, "dropped")
+    post_outcome(factory, project, _last_event(tickets, project.id, task.id))
+
+    assert _texts(db_uri, chat_id) == [f"T-{task.number} couldn't be finished."]
+
+
+def test_a_done_task_with_no_outcome_names_what_it_was(db_uri: str) -> None:
+    project = _omni_project(db_uri)
+    factory = _factory(db_uri)
+    chat_id = _chat(db_uri, project.id)
+    tickets = factory.tickets
+    task = _recorded_task(tickets, project.id, chat_id, title="Rotate the deploy key")
+    _move(tickets, project.id, task.id, "done", final="Done.")
+    post_outcome(factory, project, _last_event(tickets, project.id, task.id))
+
+    assert _texts(db_uri, chat_id) == [f"T-{task.number} is done: Rotate the deploy key."]
+
+
+def test_a_dropped_task_says_it_couldnt_be_finished_with_its_reason(
+    db_uri: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The stage settings of a project only open from a sealed config; the outcome mapping
+    # is what this checks, so the stage lookup is given the two end stages directly.
+    stages = {
+        "done": SimpleNamespace(is_complete=True, outcome="done"),
+        "dropped": SimpleNamespace(is_complete=True, outcome=CANCELLED),
+    }
+    monkeypatch.setattr(
+        task_outcomes,
+        "project_stages",
+        lambda _settings: SimpleNamespace(get=stages.get),
+    )
+    project = _omni_project(db_uri)
+    factory = _factory(db_uri)
+    chat_id = _chat(db_uri, project.id)
+    tickets = factory.tickets
+    task = _recorded_task(tickets, project.id, chat_id)
+    _move(tickets, project.id, task.id, "dropped", final="The vendor withdrew the request.")
+    post_outcome(factory, project, _last_event(tickets, project.id, task.id))
+    assert _texts(db_uri, chat_id) == [
+        f"T-{task.number} couldn't be finished: The vendor withdrew the request."
+    ]
+
+
+def test_a_task_no_chat_recorded_posts_nothing(db_uri: str) -> None:
+    project = _omni_project(db_uri)
+    factory = _factory(db_uri)
+    chat_id = _chat(db_uri, project.id)
+    tickets = factory.tickets
+    task = tickets.create_ticket(
+        project.id, title="Unrecorded", description="", stage_id="open", actor=EventActor()
+    )
+    _move(tickets, project.id, task.id, "done")
+    post_outcome(factory, project, _last_event(tickets, project.id, task.id))
+    assert _texts(db_uri, chat_id) == []
+
+
+def test_a_chat_in_another_project_gets_no_line(db_uri: str) -> None:
+    project = _omni_project(db_uri)
+    other = _omni_project(db_uri)
+    factory = _factory(db_uri)
+    foreign_chat = _chat(db_uri, other.id)
+    tickets = factory.tickets
+    task = _recorded_task(tickets, project.id, foreign_chat)
+    _move(tickets, project.id, task.id, "done")
+    post_outcome(factory, project, _last_event(tickets, project.id, task.id))
+    assert _texts(db_uri, foreign_chat) == []

@@ -7,10 +7,13 @@ person goes back to chat. Real server and SPA.
 
 from __future__ import annotations
 
+import os
 import re
 import uuid
+from pathlib import Path
 
 import httpx
+import pytest
 from playwright.sync_api import Page, expect
 
 from tests.e2e_ui.sessions._sidebar_helpers import patch_session
@@ -60,3 +63,53 @@ def test_rename_on_settings_page_shows_in_chat_header_and_agents_list(
     )
     row = page.get_by_test_id("sidebar-agents").get_by_test_id(f"sidebar-agent-{agent['id']}")
     expect(row).to_contain_text(new_name)
+
+
+def _screenshot(page: Page, name: str) -> None:
+    folder = os.environ.get("OMNIGENT_E2E_SCREENSHOT_DIR")
+    if folder:
+        page.screenshot(path=str(Path(folder) / f"{name}.png"))
+
+
+@pytest.mark.parametrize(
+    ("viewport", "phone"),
+    [({"width": 1280, "height": 900}, False), ({"width": 390, "height": 844}, True)],
+    ids=["desktop", "phone"],
+)
+def test_a_fresh_agents_settings_keep_people_short_and_move_the_rest_down(
+    page: Page, seeded_session: tuple[str, str], viewport: dict[str, int], phone: bool
+) -> None:
+    """Owner alone under People, Transfer in Manage, and the harness under Advanced."""
+    base_url, _ = seeded_session
+    page.set_viewport_size(viewport)
+    created = httpx.post(
+        f"{base_url}/v1/omni-agents",
+        json={"name": f"Prune agent {uuid.uuid4().hex[:6]}"},
+        timeout=10.0,
+    )
+    created.raise_for_status()
+    agent = created.json()
+
+    page.goto(f"{base_url}/agents/{agent['id']}")
+    people = page.get_by_test_id("agent-settings-people")
+    expect(people.get_by_text("Owner", exact=True)).to_be_visible(timeout=30_000)
+    expect(people).not_to_contain_text("Runs as")
+    expect(people).not_to_contain_text("Transfer")
+
+    manage = page.get_by_test_id("agent-settings-manage")
+    transfer = manage.get_by_role("button", name="Transfer…")
+    expect(transfer).to_be_visible()
+    expect(manage.get_by_role("button", name="Delete agent…")).to_be_visible()
+    box = transfer.bounding_box()
+    assert box is not None
+    if phone:
+        assert box["height"] >= 44, box
+
+    expect(page.get_by_role("heading", name="Workers", exact=True)).to_have_count(0)
+    advanced = page.get_by_test_id("agent-settings-advanced")
+    expect(advanced.get_by_role("heading", name="Advanced")).to_be_visible()
+    expect(advanced).to_contain_text("Default harness for new workers")
+    shot = f"agent-settings-{'phone' if phone else 'desktop'}"
+    _screenshot(page, f"{shot}-top")
+    manage.scroll_into_view_if_needed()
+    _screenshot(page, f"{shot}-bottom")

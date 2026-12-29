@@ -511,6 +511,31 @@ describe("ChatHeader — conversation breadcrumb", () => {
     expect(screen.getByLabelText("Current URL")).toHaveTextContent("/agents/a1");
   });
 
+  it("moves an agent thread's Settings link into the phone's actions menu", () => {
+    isMobileMock.mockReturnValue(true);
+    renderHeader({
+      sidebarOpen: false,
+      conversationId: "thread-1",
+      conversationTitle: "Chat with Omni",
+      agentSettingsTo: "/agents/a1",
+      actionConversation: {
+        id: "thread-1",
+        object: "conversation",
+        title: "Chat with Omni",
+        created_at: 1,
+        updated_at: 2,
+        labels: {},
+        permission_level: 3,
+      },
+    });
+    expect(screen.queryByTestId("chat-header-agent-settings")).toBeNull();
+    fireEvent.pointerDown(screen.getByRole("button", { name: "Conversation actions" }), {
+      button: 0,
+    });
+    fireEvent.click(screen.getByRole("menuitem", { name: "Agent settings" }));
+    expect(screen.getByLabelText("Current URL")).toHaveTextContent("/agents/a1");
+  });
+
   it("titles an agent thread with the agent's icon, name, description and scope", () => {
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     queryClient.setQueryData(OMNI_AGENTS_QUERY_KEY, [
@@ -1645,7 +1670,7 @@ describe("ChatHeader — right panel toggle beside Share", () => {
 });
 
 describe("ChatHeader — agent chat Tasks on a phone", () => {
-  it("opens Tasks in one tap from a labeled header button with the waiting count", () => {
+  it("opens Tasks in one tap from a header button that shows the waiting count", () => {
     isMobileMock.mockReturnValue(true);
     const onOpenAgentTasks = vi.fn();
     renderHeader({
@@ -1655,7 +1680,8 @@ describe("ChatHeader — agent chat Tasks on a phone", () => {
       onOpenAgentTasks,
     });
     const tasks = screen.getByRole("button", { name: "Tasks, 3 waiting on you" });
-    expect(tasks).toHaveTextContent("Tasks");
+    // The count stands in for the word, leaving the agent's name room in the bar.
+    expect(tasks).toHaveTextContent(/^3$/);
     expect(screen.getByTestId("mobile-agent-tasks-waiting")).toHaveTextContent("3");
     fireEvent.click(tasks);
     expect(onOpenAgentTasks).toHaveBeenCalledTimes(1);
@@ -1669,7 +1695,7 @@ describe("ChatHeader — agent chat Tasks on a phone", () => {
       rightPanelWaiting: 0,
       onOpenAgentTasks: () => {},
     });
-    expect(screen.getByRole("button", { name: "Tasks" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Tasks" })).toHaveTextContent("Tasks");
     expect(screen.queryByTestId("mobile-agent-tasks-waiting")).toBeNull();
   });
 

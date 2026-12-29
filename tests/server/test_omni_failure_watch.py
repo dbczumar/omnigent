@@ -458,6 +458,8 @@ async def test_a_hand_off_that_never_starts_is_flagged_to_the_chat_and_cleared_o
         "agent": "Builder",
         "session_id": thread.id,
         "started": False,
+        "acknowledged": False,
+        "their_task": None,
         "since": ticket.created_at,
         "stalled": False,
     }
@@ -476,7 +478,9 @@ async def test_a_hand_off_that_never_starts_is_flagged_to_the_chat_and_cleared_o
     assert resumed == []
     assert [target for target, _ in delivery.sent] == [chat.id]
     notice = delivery.sent[0][1].text
-    assert notice.startswith(f"[Hand-off not started] Builder hasn't started T-{ticket.number} ")
+    assert notice.startswith(
+        f"[System: Hand-off not started after 5 min]\nBuilder hasn't started T-{ticket.number} "
+    )
     assert "Draft the release notes" in notice and "send it to Builder again" in notice
     assert [event.payload["text"] for event in _watch_events(tickets, project_id, ticket.id)] == [
         "Flagged Stuck: Builder hasn't started it after 5 min."
@@ -562,7 +566,9 @@ async def test_own_work_no_worker_starts_is_retried_then_flagged_to_the_chat_and
     assert stuck == ["Work on it hasn't started after 5 min"]
     assert [target for target, _ in delivery.sent] == [chat.id]
     notice = delivery.sent[0][1].text
-    assert notice.startswith(f"[Task not started] Work on T-{ticket.number} hasn't started ")
+    assert notice.startswith(
+        f"[System: Task not started after 5 min]\nWork on T-{ticket.number} hasn't started "
+    )
     assert "Write the soak test" in notice and "try the task again" in notice
 
     # A worker that only has its kickoff hasn't started.
@@ -615,12 +621,124 @@ async def test_the_tasks_list_flags_a_stalled_hand_off_before_the_watch_runs(
             listed = list_tasks(factory, ALICE, project_id=project_id)["data"]
         return next(entry for entry in listed if entry["id"] == ticket.id)
 
-    # Without the request in the thread nothing can be told, so nothing is flagged.
-    unknown = entry()
-    assert unknown["hand_off"]["started"] is None and unknown["hand_off"]["stalled"] is False
-    assert unknown["stuck"] is False
+    # A request that never reached the thread hasn't started either, so it's flagged.
+    undelivered = entry()
+    assert undelivered["hand_off"]["started"] is False
+    assert undelivered["hand_off"]["stalled"] is True and undelivered["stuck"] is True
     _say(conversations, thread.id, "user", stable_id=hand_off_item_id(ticket.id, thread.id))
     stalled = entry()
     assert stalled["hand_off"]["started"] is False and stalled["hand_off"]["stalled"] is True
+    assert stalled["hand_off"]["acknowledged"] is False
     assert stalled["stuck"] is True
     assert stalled["stuck_reason"] == "Builder hasn't started it after 7 min"
+
+
+@pytest.mark.asyncio
+async def test_the_tasks_list_reads_a_hand_offs_own_acknowledgement(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client = client_for("factory")
+    factory = client._transport.app.state.factory
+    project_id = _agent_project(db_uri)
+    activated = await client.post(f"/v1/omni-agents/{project_id}/activate", headers=HEADERS)
+    assert activated.status_code == 200, activated.text
+    conversations = SqlAlchemyConversationStore(db_uri)
+    chat = conversations.create_conversation(title="Omni", agent_id=IDENTITY_AGENT_ID)
+    thread = conversations.create_conversation(title="Builder", agent_id=IDENTITY_AGENT_ID)
+    tickets = SqlAlchemyProjectTicketStore(db_uri)
+    stage = _first_stage(db_uri, project_id)
+    unsent = tickets.create_ticket(
+        project_id,
+        title="Never sent",
+        description="",
+        actor=EventActor(user_id=ALICE),
+        stage_id=stage,
+        labels=[{"key": HANDED_OFF_LABEL, "value": "Builder"}],
+    )
+    handed = tickets.create_ticket(
+        project_id,
+        title="Ship the fixes",
+        description="",
+        actor=EventActor(user_id=ALICE),
+        stage_id=stage,
+        labels=[
+            {"key": HANDED_OFF_LABEL, "value": "Builder"},
+            {"key": HAND_OFF_THREAD_LABEL, "value": thread.id},
+            {"key": HAND_OFF_CHAT_LABEL, "value": chat.id},
+        ],
+    )
+    later = handed.created_at + HAND_OFF_STALL_SECONDS + 120
+
+    def entry(ticket_id: str) -> dict[str, Any]:
+        with patch("omnigent.factory.global_tasks.now_epoch", return_value=later):
+            listed = list_tasks(factory, ALICE, project_id=project_id)["data"]
+        return next(entry for entry in listed if entry["id"] == ticket_id)
+
+    # Not one a chat recorded (an older ticket, or labeled by hand): nothing says it stalled.
+    never = entry(unsent.id)
+    assert never["hand_off"]["session_id"] is None
+    assert never["hand_off"]["started"] is None and never["stuck"] is False
+
+    # The request is in the thread, but the agent's turn on it isn't readable there.
+    _say(conversations, thread.id, "user", stable_id=hand_off_item_id(handed.id, thread.id))
+    assert entry(handed.id)["stuck"] is True
+
+    # Another session's message, or the person's own words, aren't the agent's answer.
+    # Nor is its answer about another task it was handed: they share the thread.
+    for text in (
+        f"[Message from session {chat.id}]\nfiled as T-9",
+        f"Builder said it filed T-{handed.number} as T-9",
+        f"[Message from session {thread.id}]\nGot T-{handed.number + 50}: filed as T-4.",
+    ):
+        conversations.append(
+            chat.id,
+            [
+                NewConversationItem(
+                    response_id="turn-2",
+                    type="message",
+                    data=MessageData(role="user", content=[{"type": "input_text", "text": text}]),
+                )
+            ],
+        )
+    assert entry(handed.id)["hand_off"]["acknowledged"] is False
+
+    conversations.append(
+        chat.id,
+        [
+            NewConversationItem(
+                response_id="turn-3",
+                type="message",
+                data=MessageData(
+                    role="user",
+                    content=[
+                        {
+                            "type": "input_text",
+                            "text": f"[Message from session {thread.id}]\n"
+                            f"Got your T-{handed.number}: filed as T-3, and my workers have it.",
+                        }
+                    ],
+                ),
+            )
+        ],
+    )
+    # A busy chat afterwards doesn't push the answer out of reach.
+    for turn in range(60):
+        _say(conversations, chat.id, "assistant")
+        conversations.append(
+            chat.id,
+            [
+                NewConversationItem(
+                    response_id=f"busy-{turn}",
+                    type="message",
+                    data=MessageData(
+                        role="user", content=[{"type": "input_text", "text": "and then?"}]
+                    ),
+                )
+            ],
+        )
+    acked = entry(handed.id)
+    assert acked["hand_off"]["acknowledged"] is True
+    assert acked["hand_off"]["their_task"] == "T-3"
+    assert acked["hand_off"]["started"] is True and acked["hand_off"]["stalled"] is False
+    assert acked["started"] is True and acked["stuck"] is False

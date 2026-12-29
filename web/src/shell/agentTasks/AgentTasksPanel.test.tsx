@@ -103,7 +103,12 @@ function spendBody(overrides: Record<string, unknown> = {}) {
     limit_micros: 500_000_000,
     remaining_micros: 188_000_000,
     over_limit: false,
-    tasks: { status: "ready", days: 90, as_of: now, by_task: { "t-own": 4_500_000 } },
+    tasks: {
+      status: "ready",
+      days: 29,
+      by_task: { "t-own": 4_500_000 },
+      coordination_micros: 307_500_000,
+    },
     ...overrides,
   };
 }
@@ -137,6 +142,23 @@ function renderPanel(
         status: 200,
       });
     }
+    if (url === "/v1/projects/p-agent/waiting-sessions") {
+      const data = agentSessions.map((entry) => entry.row);
+      return new Response(JSON.stringify({ data }), { status: 200 });
+    }
+    const snapshot = agentSessions.find((entry) => url === `/v1/sessions/${entry.row.id}`);
+    if (snapshot) {
+      return new Response(
+        JSON.stringify({
+          id: snapshot.row.id,
+          status: "waiting",
+          labels: {},
+          items: [],
+          pending_elicitations: snapshot.pending,
+        }),
+        { status: 200 },
+      );
+    }
     if (init?.method === "POST") return new Response("{}", { status: 200 });
     throw new Error(`unexpected ${url}`);
   });
@@ -156,12 +178,123 @@ function Location() {
   return <output aria-label="Location">{useLocation().pathname}</output>;
 }
 
+// The agent's own sessions, each with the prompts its snapshot lists as waiting.
+let agentSessions: { row: Record<string, unknown>; pending: unknown[] }[] = [];
+
 afterEach(() => {
+  agentSessions = [];
   fetchMock.mockReset();
   resetTaskFocusForTesting();
 });
 
 describe("AgentTasksPanel", () => {
+  it("lists a tool approval in the agent's own session under Waiting on you", async () => {
+    agentSessions = [
+      {
+        row: {
+          id: "conv_worker",
+          title: "Release notes",
+          created_at: now - 60,
+          updated_at: now - 5,
+          project_id: "p-agent",
+          pending_elicitations_count: 1,
+          pending_elicitations_revision: 1,
+          permission_level: 3,
+        },
+        pending: [
+          {
+            elicitation_id: "eli_write",
+            params: {
+              message: "Write test_release_notes.py?",
+              mode: "form",
+              requested_schema: {},
+            },
+          },
+        ],
+      },
+    ];
+    renderPanel([task({ id: "t-work", title: "Timer wake-ups are never lost" })]);
+    const waiting = await screen.findByTestId("global-tasks-needs-you");
+    expect(within(waiting).getByText("Write test_release_notes.py?")).toBeInTheDocument();
+    expect(within(waiting).getByText("1")).toBeInTheDocument();
+    expect(screen.queryByTestId("agent-tasks-empty")).toBeNull();
+  });
+
+  it("lists an approval in a teammate's session, read by the agent's project id", async () => {
+    agentSessions = [
+      {
+        // The stream's row shape: a teammate owns it, and cleared fields arrive as null.
+        row: {
+          id: "conv_teammate",
+          title: "Docs pass",
+          created_at: now - 600,
+          updated_at: now - 500,
+          project_id: "p-agent",
+          owner: "teammate@example.com",
+          parent_session_id: null,
+          host_id: null,
+          search_snippet: null,
+          pending_elicitations_count: 1,
+          pending_elicitations_revision: 4,
+          permission_level: 2,
+        },
+        pending: [
+          {
+            elicitation_id: "eli_docs",
+            params: { message: "Edit docs/index.md?", mode: "form", requested_schema: {} },
+          },
+        ],
+      },
+    ];
+    renderPanel([task({ id: "t-work", title: "Timer wake-ups are never lost" })]);
+    const waiting = await screen.findByTestId("global-tasks-needs-you");
+    expect(await within(waiting).findByText("Edit docs/index.md?")).toBeInTheDocument();
+    expect(fetchMock.mock.calls.some(([url]) => String(url).startsWith("/v1/sessions?"))).toBe(
+      false,
+    );
+  });
+
+  it("lists a prompt once when the task it holds up already shows it", async () => {
+    agentSessions = [
+      {
+        row: {
+          id: "conv_worker",
+          title: "Release notes",
+          created_at: now - 60,
+          updated_at: now - 5,
+          project_id: "p-agent",
+          pending_elicitations_count: 1,
+          pending_elicitations_revision: 1,
+          permission_level: 3,
+        },
+        pending: [
+          {
+            elicitation_id: "eli_write",
+            params: { message: "Write test_release_notes.py?", mode: "form", requested_schema: {} },
+          },
+        ],
+      },
+    ];
+    renderPanel([
+      task({
+        id: "t-work",
+        title: "Timer wake-ups are never lost",
+        needs_you: true,
+        approval: { session_id: "conv_worker", action: "approve Write" },
+      }),
+    ]);
+    const waiting = await screen.findByTestId("global-tasks-needs-you");
+    expect(within(waiting).getByText("Timer wake-ups are never lost")).toBeInTheDocument();
+    // The worker's snapshot loads, yet its prompt stays the task's, not a second entry.
+    await waitFor(() =>
+      expect(fetchMock.mock.calls.some(([url]) => String(url) === "/v1/sessions/conv_worker")).toBe(
+        true,
+      ),
+    );
+    expect(within(waiting).queryByText("Write test_release_notes.py?")).toBeNull();
+    expect(within(waiting).getByText("1")).toBeInTheDocument();
+  });
+
   it("lists Waiting on you and its tasks Urgent first, marking Urgent red", async () => {
     const ask = { reason: "question", question: "Go ahead?" };
     renderPanel([
@@ -211,20 +344,22 @@ describe("AgentTasksPanel", () => {
     );
     expect(await screen.findByTestId("agent-spend")).toHaveTextContent("$312 of $500 this month");
     expect(screen.getByTestId("task-row-extra-t-own")).toHaveTextContent("$4.50");
+    // What no task's sessions spent is listed apart, so it and the tasks add up to the month.
+    expect(screen.getByTestId("agent-spend-coordination")).toHaveTextContent("Coordination: $308");
     // A ticket with no cost of its own, like one working on another task, shows none.
     expect(screen.queryByTestId("task-row-extra-t-new")).not.toBeInTheDocument();
     // A task handed to another agent is that agent's cost, not this one's.
     expect(screen.queryByTestId("task-row-extra-t-handed")).not.toBeInTheDocument();
   });
 
-  it("shows spend with no limit, and no task costs before they're calculated", async () => {
+  it("shows spend with no limit, and no cost on a task nothing has charged yet", async () => {
     renderPanel(
       [task({ id: "t-own", title: "Answer the release question" })],
       "conv_1",
       spendBody({
         limit_micros: null,
         remaining_micros: null,
-        tasks: { status: "not_calculated", days: 90, as_of: null, by_task: {} },
+        tasks: { status: "ready", days: 29, by_task: {} },
       }),
     );
     expect(await screen.findByTestId("agent-spend")).toHaveTextContent("$312 this month");
@@ -241,8 +376,7 @@ describe("AgentTasksPanel", () => {
       spendBody({
         tasks: {
           status: "ready",
-          days: 90,
-          as_of: now,
+          days: 29,
           by_task: { "t-own": 4_500_000 },
           via: {
             "t-own": [{ agent_id: "p-prs", agent_name: "Authoring PRs", micros: 2_500_000 }],
@@ -347,8 +481,9 @@ describe("AgentTasksPanel", () => {
     expect(screen.getByTestId("global-tasks-list").firstElementChild).toBe(waiting);
     const tasks = screen.getByTestId("global-tasks-group-in-progress");
     expect(within(tasks).getByText("Both PRs in review.")).toBeInTheDocument();
-    expect(within(tasks).getAllByTestId(/^global-task-/)).toHaveLength(2);
-    expect(within(tasks).getByTestId("task-row-stuck-t-stuck")).toHaveTextContent("Stuck");
+    expect(within(tasks).getAllByTestId(/^global-task-/)).toHaveLength(1);
+    const stuck = screen.getByTestId("global-tasks-group-stuck");
+    expect(within(stuck).getByTestId("task-row-stuck-t-stuck")).toHaveTextContent("Stuck");
   });
 
   it("says why a task was flagged Stuck instead of how long it's been quiet", async () => {
@@ -400,6 +535,32 @@ describe("AgentTasksPanel", () => {
       "Stuck: Builder hasn't started it after 6 min",
     );
     expect(screen.queryByTestId("task-row-hand-off-t-work")).toBeNull();
+    // It's part of the row's details, so it never squeezes the title.
+    expect(screen.getByTestId("task-row-details-t-waiting")).toContainElement(
+      screen.getByTestId("task-row-hand-off-t-waiting"),
+    );
+  });
+
+  it("names the task an agent filed a hand-off as, from its acknowledgement", async () => {
+    renderPanel([
+      task({
+        id: "t-acked",
+        number: 8,
+        title: "Ship the row fixes",
+        hand_off: {
+          agent: "Builder",
+          session_id: "s-1",
+          since: 0,
+          stalled: false,
+          started: true,
+          acknowledged: true,
+          their_task: "T-3",
+        },
+      }),
+    ]);
+    expect(await screen.findByTestId("task-row-hand-off-t-acked")).toHaveTextContent(
+      "Handed to Builder · its T-3",
+    );
   });
 
   it("labels each task with its state, not its board stage", async () => {
@@ -434,7 +595,11 @@ describe("AgentTasksPanel", () => {
     expect(
       within(screen.getByTestId("global-tasks-needs-you")).getByTestId("global-task-t-merge"),
     ).toBeInTheDocument();
-    expect(within(progress).getByTestId("global-task-t-stuck")).toHaveTextContent("Stuck");
+    // A flagged task reads as Stuck, in its own group.
+    const stuck = within(screen.getByTestId("global-tasks-group-stuck")).getByTestId(
+      "global-task-t-stuck",
+    );
+    expect(within(stuck).getByLabelText("Stuck")).toBeInTheDocument();
     // An older server doesn't say whether a task has started, so it reads as in progress.
     const open = within(progress).getByTestId("global-task-t-open");
     expect(open).not.toHaveTextContent("To do");

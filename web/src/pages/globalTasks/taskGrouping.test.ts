@@ -60,7 +60,7 @@ describe("taskGrouping", () => {
         task("stuck", { stuck: true }),
         task("none-new", { created_at: 50 }),
       ],
-      "state",
+      "project",
     );
     expect(groups.active[0].tasks.map((t) => t.id)).toEqual([
       "stuck",
@@ -71,12 +71,32 @@ describe("taskGrouping", () => {
     ]);
   });
 
+  it("groups a flagged task as Stuck, whether or not it has started", () => {
+    const groups = groupTasks(
+      [
+        task("working"),
+        task("never-started", { started: false, stuck: true }),
+        task("stalled", { stuck: true }),
+        task("waiting", { started: false }),
+      ],
+      "state",
+    );
+    expect(groups.active.map((group) => [group.title, group.tasks.map((t) => t.id)])).toEqual([
+      ["Stuck", ["never-started", "stalled"]],
+      ["In progress", ["working"]],
+      ["Not started", ["waiting"]],
+    ]);
+    const options = filterOptions([task("never-started", { started: false, stuck: true })]);
+    expect(options.state.map((option) => option.label)).toEqual(["Stuck"]);
+  });
+
   it("sets tasks nobody has picked up apart from those in progress", () => {
     const tasks = [
       task("working"),
       task("waiting", { started: false }),
       task("older-server"),
       task("finished", { state: "done", started: true }),
+      task("dropped", { state: "done", canceled: true }),
     ];
     const groups = groupTasks(tasks, "state");
     expect(groups.active.map((g) => [g.title, g.tasks.map((t) => t.id)])).toEqual([
@@ -85,10 +105,15 @@ describe("taskGrouping", () => {
     ]);
     const options = filterOptions(tasks).state;
     expect(options.map((option) => [option.label, option.count])).toEqual([
+      ["Canceled", 1],
       ["Done", 1],
       ["In progress", 2],
       ["Not started", 1],
     ]);
+    // Done leaves canceled tasks out, as the Done heading's count does.
+    const done = options.find((option) => option.label === "Done")!.value;
+    const finished = applyTaskFilters(tasks, { ...EMPTY_TASK_FILTERS, state: [done] });
+    expect(finished.map((t) => t.id)).toEqual(["finished"]);
     const notStarted = options.find((option) => option.label === "Not started")!.value;
     const filtered = applyTaskFilters(tasks, { ...EMPTY_TASK_FILTERS, state: [notStarted] });
     expect(filtered.map((t) => t.id)).toEqual(["waiting"]);

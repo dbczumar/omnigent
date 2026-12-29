@@ -31,9 +31,10 @@ import {
   hasProject,
   isOverdue,
   NOT_STARTED_GROUP,
+  STUCK_GROUP,
   type TaskGroups,
 } from "@/pages/globalTasks/taskGrouping";
-import { questionForViewer } from "@/projectHome/factoryTicketLabels";
+import { briefForViewer, questionForViewer } from "@/projectHome/factoryTicketLabels";
 import { projectHomePath } from "@/projectHome/projectHomeNavigation";
 import { currentBriefWording } from "@/shell/agentTasks/taskBriefWording";
 import { listedTaskState } from "@/shell/agentTasks/taskState";
@@ -92,27 +93,33 @@ export function TaskList({
   grouping,
   doneDays,
   lit = null,
+  needsYouLead = null,
   onOpen,
   context = NO_ROW_CONTEXT,
 }: {
   groups: TaskGroups;
   grouping: GroupBy;
   doneDays: number;
+  /** Other things waiting on the viewer, such as tool approvals, shown first under Needs you. */
+  needsYouLead?: { count: number; content: ReactNode } | null;
   /** The row to light up, as a just-filed task. */
   lit?: string | null;
   onOpen: (task: GlobalTask) => void;
   context?: TaskRowContext;
 }) {
   const [doneOpen, setDoneOpen] = useState(false);
+  // Canceled tasks fold in with Done but weren't done, so the count leaves them out.
+  const doneCount = groups.done.filter((task) => !task.canceled).length;
   return (
     <div className="@container flex flex-col gap-3" data-testid="global-tasks-list">
-      {groups.needsYou.length > 0 && (
+      {(groups.needsYou.length > 0 || needsYouLead != null) && (
         <TaskGroup
           id="needs-you"
           tone="needs"
           icon={<CircleAlertIcon className="size-4 text-pink-600" />}
           title="Needs you"
           tasks={groups.needsYou}
+          lead={needsYouLead}
           lit={lit}
           onOpen={onOpen}
           context={context}
@@ -126,6 +133,8 @@ export function TaskList({
           icon={
             grouping === "project" ? (
               <FolderIcon className="size-4 text-muted-foreground" />
+            ) : group.key === STUCK_GROUP ? (
+              <CircleAlertIcon className="size-4 text-red-600" />
             ) : group.key === NOT_STARTED_GROUP ? (
               <CircleIcon className="size-4 text-muted-foreground" />
             ) : (
@@ -145,11 +154,12 @@ export function TaskList({
             type="button"
             className="flex items-center gap-2 px-3 py-2 text-sm text-muted-foreground hover:text-foreground"
             aria-expanded={doneOpen}
+            aria-label={`${doneHeading(doneDays)}, ${doneCount}`}
             onClick={() => setDoneOpen((value) => !value)}
           >
             <CircleCheckIcon className="size-4 text-violet-600" />
             {doneHeading(doneDays)}
-            <span>{groups.done.length}</span>
+            <span>{doneCount}</span>
             {doneOpen ? (
               <ChevronDownIcon className="size-3.5" />
             ) : (
@@ -172,6 +182,7 @@ function TaskGroup({
   icon,
   title,
   tasks,
+  lead = null,
   lit,
   onOpen,
   context,
@@ -181,6 +192,7 @@ function TaskGroup({
   icon: ReactNode;
   title: string;
   tasks: GlobalTask[];
+  lead?: { count: number; content: ReactNode } | null;
   lit: string | null;
   onOpen: (task: GlobalTask) => void;
   context: TaskRowContext;
@@ -197,8 +209,11 @@ function TaskGroup({
       >
         {icon}
         {title}
-        <span className="font-normal text-muted-foreground">{tasks.length}</span>
+        <span className="font-normal text-muted-foreground">
+          {tasks.length + (lead?.count ?? 0)}
+        </span>
       </h2>
+      {lead?.content}
       {tasks.map((task) => (
         <TaskRow
           key={task.id}
@@ -222,6 +237,7 @@ function StateIcon({ task }: { task: GlobalTask }) {
       <CircleCheckIcon className="size-4 text-violet-600" aria-label="Done" />
     );
   }
+  if (task.stuck) return <CircleAlertIcon className="size-4 text-red-600" aria-label="Stuck" />;
   if (task.started === false)
     return <CircleIcon className="size-4 text-muted-foreground" aria-label="Not started" />;
   return <CircleDotIcon className="size-4 text-amber-500" aria-label="In progress" />;
@@ -278,10 +294,12 @@ export function TaskRow({
         viewerId,
       )
     : task.latest_update &&
-      questionForViewer(currentBriefWording(task.latest_update), viewerId, {
+      briefForViewer(currentBriefWording(task.latest_update), viewerId, {
         address: task.ask != null,
       });
   const overdue = isOverdue(task);
+  // A reason runs long; Paused and Overdue are short.
+  const flagsBelow = task.stuck;
   // The row's icon carries its state, whatever the grouping, so only Canceled (which
   // shares Done's section) is spelled out; Stuck and Paused have their own flags.
   const state = listedTaskState(task);
@@ -298,7 +316,9 @@ export function TaskRow({
     task.via ? `via ${task.via}` : null,
     requester ? `requested by ${requester}` : null,
   ].filter(Boolean);
-  const hasDetails = details.length > 0 || task.task_project != null || extra != null;
+  const handOff = handOffStatus(task);
+  const hasDetails =
+    details.length > 0 || handOff != null || task.task_project != null || extra != null;
   return (
     <div
       role="button"
@@ -318,7 +338,7 @@ export function TaskRow({
         <StateIcon task={task} />
       </span>
       {/* Beside answer buttons the text keeps a readable width; past it they wrap below. */}
-      <div className={cn("flex-1", task.needs_you ? "min-w-56" : "min-w-0")}>
+      <div className={cn("flex-1", task.needs_you ? "min-w-56 @5xl:min-w-96" : "min-w-0")}>
         <div className="flex items-start gap-2 @2xl:items-center">
           <span
             // Two lines in a narrow list, where a one-line cut hides most titles.
@@ -354,6 +374,12 @@ export function TaskRow({
             data-testid={`task-row-details-${task.id}`}
           >
             {details.length > 0 && <span className="min-w-0 truncate">{details.join(" · ")}</span>}
+            {handOff && details.length > 0 && <span aria-hidden="true">·</span>}
+            {handOff && (
+              <span className="min-w-0 truncate" data-testid={`task-row-hand-off-${task.id}`}>
+                {handOff}
+              </span>
+            )}
             {task.task_project && <ProjectLink task={task} project={task.task_project} />}
             {extra != null && (
               <span className="min-w-0 truncate" data-testid={`task-row-extra-${task.id}`}>
@@ -382,39 +408,49 @@ export function TaskRow({
         </div>
       </div>
       {task.needs_you && <AnswerInPlace task={asked} inline />}
-      {task.paused === "budget" && (
-        <span
-          className={cn(FLAG_CLASS, "bg-sky-50 text-sky-800 dark:bg-sky-950/40 dark:text-sky-300")}
-          data-testid={`task-row-paused-${task.id}`}
-        >
-          {PAUSED_BUDGET_LABEL}
-        </span>
-      )}
-      {handOffStatus(task) && (
-        <span
-          className={cn(FLAG_CLASS, "bg-muted text-muted-foreground")}
-          data-testid={`task-row-hand-off-${task.id}`}
-        >
-          {handOffStatus(task)}
-        </span>
-      )}
-      {task.stuck && (
-        <span
-          className={cn(FLAG_CLASS, "whitespace-normal", RED_FLAG_CLASS)}
-          title={task.stuck_reason ?? undefined}
-          data-testid={`task-row-stuck-${task.id}`}
-        >
-          {task.stuck_reason ? `Stuck: ${task.stuck_reason}` : "Stuck"}
-        </span>
-      )}
-      {overdue && (
-        <span
-          className={cn(FLAG_CLASS, RED_FLAG_CLASS)}
-          data-testid={`task-row-overdue-${task.id}`}
-        >
-          Overdue
-        </span>
-      )}
+      {/* In a wide list, long flags take a line under the text, so they never squeeze the
+          title or move the columns. A narrow list lays each flag out in the row itself. */}
+      <div
+        className={cn(
+          "contents",
+          flagsBelow &&
+            "@2xl:order-last @2xl:flex @2xl:min-w-0 @2xl:basis-full @2xl:flex-wrap @2xl:gap-2 @2xl:pl-7",
+        )}
+        data-testid={`task-row-flags-${task.id}`}
+      >
+        {task.paused === "budget" && (
+          <span
+            className={cn(
+              FLAG_CLASS,
+              "bg-sky-50 text-sky-800 dark:bg-sky-950/40 dark:text-sky-300",
+            )}
+            data-testid={`task-row-paused-${task.id}`}
+          >
+            {PAUSED_BUDGET_LABEL}
+          </span>
+        )}
+        {task.stuck && (
+          <span
+            className={cn(
+              FLAG_CLASS,
+              "whitespace-normal @2xl:min-w-0 @2xl:shrink @2xl:break-words",
+              RED_FLAG_CLASS,
+            )}
+            title={task.stuck_reason ?? undefined}
+            data-testid={`task-row-stuck-${task.id}`}
+          >
+            {task.stuck_reason ? `Stuck: ${task.stuck_reason}` : "Stuck"}
+          </span>
+        )}
+        {overdue && (
+          <span
+            className={cn(FLAG_CLASS, RED_FLAG_CLASS)}
+            data-testid={`task-row-overdue-${task.id}`}
+          >
+            Overdue
+          </span>
+        )}
+      </div>
       {/* One unit, so when it wraps below a question's answers it stays at the right,
           under the other rows' columns. A narrow list shows them in the meta line instead. */}
       <div

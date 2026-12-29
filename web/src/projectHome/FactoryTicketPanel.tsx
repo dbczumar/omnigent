@@ -101,7 +101,7 @@ import { useLoadedTicketEvents } from "./useFactoryTicketActivity";
 import { TaskSubtasks } from "@/shell/agentTasks/TaskSubtasks";
 import { AgentMark } from "@/pages/globalTasks/AgentMark";
 import type { OmniAgent } from "@/lib/omniAgentsApi";
-import type { Milestone } from "@/lib/globalTasksApi";
+import type { Milestone, TaskHandOff } from "@/lib/globalTasksApi";
 import type { FocusedTaskRef } from "@/lib/taskFocusHint";
 import { factoryTicketPath } from "@/lib/factoryTicketReferences";
 import { FactoryTicketSignOffs } from "./FactoryTicketSignOffs";
@@ -112,14 +112,18 @@ import {
   TicketLabelEditor,
 } from "./FactoryTicketLabelControls";
 import {
+  AGENT_BOOKKEEPING_LABELS,
   ASSIGNEE_LABEL,
   ESCALATES_TO_LABEL,
+  HANDED_TO_LABEL,
+  STUCK_LABEL,
   TARGET_DATE_LABEL,
+  WAITING_LABEL,
   assigneeIsRole,
+  briefForViewer,
   labelWithKindName,
   personLabel,
   personName,
-  questionForViewer,
   ticketAssignee,
 } from "./factoryTicketLabels";
 import { FactoryTicketLayout } from "./FactoryTicketLayout";
@@ -196,6 +200,7 @@ function FactoryTicketPanelBody({
   permissionLevel,
   agent = null,
   listedState,
+  listedHandOff,
   onOpenTicket,
   ...layout
 }: {
@@ -220,6 +225,8 @@ function FactoryTicketPanelBody({
   agent?: OmniAgent | null;
   /** For a task, the state its row in the agent's Tasks list shows, when it's listed. */
   listedState?: TaskState;
+  /** For a handed-off task, where its row in the Tasks list says the hand-off stands. */
+  listedHandOff?: TaskHandOff | null;
   /** Opens another ticket in this panel's place; without it, a ticket opens on the board. */
   onOpenTicket?: (ticket: FocusedTaskRef) => void;
 } & TicketPanelLayoutProps) {
@@ -465,13 +472,25 @@ function FactoryTicketPanelBody({
       (identities.data?.data ?? NO_ROLES).some((role) => assigneeIsRole(assigneeLabel, role)))
       ? agent
       : null;
-  // These show as their own rows; the label editor still edits them.
+  const handedTo = ticket.labels.find((label) => label.key === HANDED_TO_LABEL)?.value?.trim();
+  // The wait the hand-off itself set says what the Handed to row does; any other wait is news.
+  const handOffWait = Boolean(
+    handedTo &&
+    ticket.labels.some(
+      (label) =>
+        label.key === WAITING_LABEL && label.value.trim() === `on ${handedTo}, which does it`,
+    ),
+  );
+  // These show as their own rows, and an agent's bookkeeping isn't the person's to read; the
+  // label editor still edits them.
   const rowLabels = ticket.labels
     .filter(
       (label) =>
         label.key !== ASSIGNEE_LABEL &&
         !(label.key === TARGET_DATE_LABEL && targetDate) &&
-        !(ticket.escalation && label.key === ESCALATES_TO_LABEL),
+        !(ticket.escalation && label.key === ESCALATES_TO_LABEL) &&
+        !((agent || handedTo) && AGENT_BOOKKEEPING_LABELS.has(label.key)) &&
+        !(handOffWait && label.key === WAITING_LABEL),
     )
     .map((label) => labelWithKindName(label, kinds));
   const attachments = (
@@ -480,6 +499,7 @@ function FactoryTicketPanelBody({
       ticketId={ticketId}
       canEdit={canEdit}
       level={permissionLevel}
+      {...(agent && { title: "Files it made", emptyText: "No files yet." })}
     />
   );
   const properties = (twoColumns: boolean) => (
@@ -491,7 +511,15 @@ function FactoryTicketPanelBody({
             <div className="flex min-w-0 items-center gap-2 group-data-[columns=2]/ticket:contents">
               <dt className="text-muted-foreground">State</dt>
               <dd data-testid="factory-ticket-task-state">
-                {listedState ?? taskState(ticket, stage, viewerId)}
+                {listedState ??
+                  taskState(
+                    ticket,
+                    stage,
+                    viewerId,
+                    undefined,
+                    undefined,
+                    ticket.labels.some((label) => label.key === STUCK_LABEL),
+                  )}
               </dd>
             </div>
           ) : (
@@ -605,6 +633,17 @@ function FactoryTicketPanelBody({
               )}
             </dd>
           </div>
+          {handedTo && (
+            <div className="flex min-w-0 items-center gap-2 group-data-[columns=2]/ticket:contents">
+              <dt className="text-muted-foreground">Handed to</dt>
+              <dd data-testid="factory-ticket-handed-to" className="min-w-0 break-words">
+                {handedTo}
+                {handOffProgress(listedHandOff) && (
+                  <span className="text-muted-foreground"> · {handOffProgress(listedHandOff)}</span>
+                )}
+              </dd>
+            </div>
+          )}
           {ticket.escalation && escalationPerson && (
             <div className="flex min-w-0 items-center gap-2 group-data-[columns=2]/ticket:contents">
               <dt className="text-muted-foreground">Escalates to</dt>
@@ -736,7 +775,10 @@ function FactoryTicketPanelBody({
           }
         />
       </div>
-      {twoColumns && <div ref={placeAttachments} className="w-full has-[>div:empty]:hidden" />}
+      {/* A task's files sit with its pull requests, as what its agent made. */}
+      {(twoColumns || agent) && (
+        <div ref={placeAttachments} className="w-full has-[>div:empty]:hidden" />
+      )}
       <div className="w-full empty:hidden">
         <FactoryRelatedTickets
           projectId={projectId}
@@ -819,7 +861,7 @@ function FactoryTicketPanelBody({
           />
           {agent && ticket.latest_update && (
             <p data-testid="factory-ticket-latest-update" className="text-sm text-muted-foreground">
-              {questionForViewer(currentBriefWording(ticket.latest_update), viewerId, {
+              {briefForViewer(currentBriefWording(ticket.latest_update), viewerId, {
                 address: ticket.ask != null,
               })}
             </p>
@@ -921,7 +963,8 @@ function FactoryTicketPanelBody({
               }
             }}
           />
-          <FactoryTicketWaitCard projectId={projectId} labels={ticket.labels} />
+          {/* A hand-off's wait is on the agent its Handed to row names. */}
+          {!handOffWait && <FactoryTicketWaitCard projectId={projectId} labels={ticket.labels} />}
           {isEndStage(stages, stage) && (
             <FactoryTicketFinalResult
               projectId={projectId}
@@ -935,7 +978,9 @@ function FactoryTicketPanelBody({
           {changeStage.isError && !isSupersededWrite(changeStage.error) && (
             <WriteError error={changeStage.error} />
           )}
-          {!twoColumns && <div ref={placeAttachments} className="w-full has-[>div:empty]:hidden" />}
+          {!twoColumns && !agent && (
+            <div ref={placeAttachments} className="w-full has-[>div:empty]:hidden" />
+          )}
           <ActivityAgentActorContext.Provider value={agentActor}>
             <TicketActivity
               projectId={projectId}
@@ -1474,4 +1519,14 @@ function TicketComment({
       {comment.isError && <WriteError error={comment.error} />}
     </form>
   );
+}
+
+/** How far the agent a task was handed to has got with it, as the detail's Handed to row says. */
+function handOffProgress(handOff: TaskHandOff | null | undefined): string | null {
+  if (!handOff) return null;
+  if (handOff.their_task) return `filed as its ${handOff.their_task}`;
+  if (handOff.acknowledged) return "acknowledged";
+  if (handOff.started === true) return "started";
+  if (handOff.started === false) return "not started yet";
+  return null;
 }

@@ -115,6 +115,10 @@ interface MainTerminalViewProps {
   onShownTerminalKeys?: ShownTerminalKeysListener;
 }
 
+/** How long a resume may go unanswered before the view stops showing Reconnecting…. */
+export const TERMINAL_RESUME_DEADLINE_MS = 20_000;
+const TERMINAL_DIDNT_RECONNECT = "The terminal didn't reconnect. Try resuming the session.";
+
 export function MainTerminalView({
   conversationId,
   initialTerminalKey,
@@ -289,6 +293,18 @@ export function MainTerminalView({
     if (autoResumeAvailable) void handleResume(true).catch(() => {});
   }, [autoResumeAvailable, handleResume]);
   useEffect(() => {
+    if (resumePhase !== "resuming") return;
+    const recovery = recoveryRef.current;
+    const timeout = window.setTimeout(() => {
+      if (recoveryRef.current !== recovery) return;
+      // A resume that never answers would show Reconnecting… for good. Drop its late answer
+      // and keep this opening's allowance spent, so the person's Resume is the way on.
+      recoveryRef.current = { conversationId, attempted: true, pending: false };
+      setResumeState({ conversationId, phase: "idle", error: TERMINAL_DIDNT_RECONNECT });
+    }, TERMINAL_RESUME_DEADLINE_MS);
+    return () => window.clearTimeout(timeout);
+  }, [conversationId, resumePhase]);
+  useEffect(() => {
     if (resumePhase !== "connecting") return;
     if (agentTerminal !== null) {
       setResumeState({ conversationId, phase: "idle", error: null });
@@ -300,7 +316,7 @@ export function MainTerminalView({
       setResumeState({
         conversationId,
         phase: "idle",
-        error: "The terminal didn't reconnect. Try resuming the session.",
+        error: TERMINAL_DIDNT_RECONNECT,
       });
     }, 10_000);
     return () => window.clearTimeout(timeout);

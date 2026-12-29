@@ -65,6 +65,7 @@ from omnigent.entities.conversation import (
     TerminalCommandSubmission,
     external_item_id,
     parse_item_data,
+    without_failure_watch_origin,
     without_runtime_origin,
 )
 from omnigent.entities.permission import SessionPermission
@@ -153,6 +154,7 @@ from omnigent.runtime import (
     inflight_text,
     pending_elicitations,
     pending_inputs,
+    session_stream_tail,
 )
 from omnigent.runtime.agent_cache import AgentCache
 from omnigent.runtime.conversation_events import ConversationEventAccumulator
@@ -347,6 +349,7 @@ from omnigent.server.routes._sessions.common import (  # noqa: F401
 from omnigent.server.routes._sessions.helpers import (
     _PER_PROMPT_ELICITATION_ID_RE,
     MCP_RUNNER_UNREACHABLE_MESSAGE,
+    USER_DECLINED_TOOL_CALL_MESSAGE,
     SessionLiveness,
     _antigravity_subagent_labels_from_body,
     _antigravity_subagent_title,
@@ -5100,6 +5103,10 @@ async def _persist_external_conversation_item_unlocked(
     # record — their mirror may already have been attributed by position);
     # older messages a slash command jumped over are still on their way and
     # go back into play.
+    # Its receipts are published after further awaits and may name a queued entry.
+    session_stream_tail.expect_local_publish(
+        session_id, [item.id for item in persisted_items if not item.deduplicated]
+    )
     _release_drained_inputs(session_id, [*skipped_pending, *uncertain_pending, drained])
     _restore_drained_inputs(session_id, held_older, None)
     # Typed in the terminal: no queued message, not even by position, matched it.
@@ -9807,6 +9814,8 @@ async def _persist_native_terminal_failure(
         session_id,
         [user_item],
     )
+    # Its receipt follows the title and error writes.
+    session_stream_tail.expect_local_publish(session_id, [persisted_items[0].id])
     await _seed_missing_title_from_user_message(
         conv,
         user_item,
@@ -9919,6 +9928,8 @@ async def _persist_host_launch_failure_turn(
         session_id,
         [user_item],
     )
+    # Its receipt follows the title and error writes.
+    session_stream_tail.expect_local_publish(session_id, [persisted_items[0].id])
     await _seed_missing_title_from_user_message(conv, user_item, conversation_store)
     error_persist_result = await _relay_persist_error_once(
         conversation_store,
@@ -17800,6 +17811,14 @@ async def _create_session_from_existing_agent(
 
     async def deliver_initial_items(target: Conversation, items: list[Any]) -> None:
         """Send *items* to *target*'s runner, or seed its history when it has none."""
+        # Only the server's own deliveries carry the failure watch's origin.
+        items = [
+            item.model_copy(update={"data": without_failure_watch_origin(item.data)})
+            if getattr(item, "type", None) == "message"
+            and without_failure_watch_origin(item.data) is not item.data
+            else item
+            for item in items
+        ]
         # Seeded items come from the client, which can't claim runner provenance
         # where sender context is on.
         if any(
@@ -18789,7 +18808,7 @@ async def _handle_mcp_tools_call(
             # unexplained error makes the agent propose the same call again.
             response = input_responses.get(elicitation_id_from_state)
             if isinstance(response, dict) and response.get("action") in ("decline", "cancel"):
-                return _mcp_error_response(rpc_id, -32000, "Tool call denied by user")
+                return _mcp_error_response(rpc_id, -32000, USER_DECLINED_TOOL_CALL_MESSAGE)
             return _mcp_error_response(rpc_id, -32000, "Elicitation not found or already resolved")
         call_identity = pending.mcp_call_identity
         if not pending.from_mcp or call_identity is None:
@@ -18804,7 +18823,7 @@ async def _handle_mcp_tools_call(
             )
         approval = input_responses.get(elicitation_id_from_state) or {}
         if approval.get("action") != "accept":
-            return _mcp_error_response(rpc_id, -32000, "Tool call denied by user")
+            return _mcp_error_response(rpc_id, -32000, USER_DECLINED_TOOL_CALL_MESSAGE)
 
         # Resume the reviewed actor while preserving the retry's current caps.
         actor = dict(actor or {})

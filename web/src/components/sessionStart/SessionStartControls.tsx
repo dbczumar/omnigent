@@ -239,6 +239,7 @@ function HostPicker({ start, testIdPrefix }: { start: SessionStart; testIdPrefix
         <DropdownMenuTrigger asChild>
           <ComposerHostTrigger
             label={label}
+            text={hosts !== undefined && !sandboxSelected && !host ? "Choose host" : undefined}
             status={sandboxSelected ? undefined : (host?.status ?? "offline")}
             cloud={sandboxSelected || (host !== undefined && isCloudHost(host))}
             testIdPrefix={testIdPrefix}

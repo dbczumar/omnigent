@@ -13,7 +13,7 @@ import {
 import { buildBubbles, type Bubble } from "@/lib/renderItems";
 import { itemsToBlocks } from "@/lib/itemsToBlocks";
 import type { ConversationItem } from "@/lib/conversationItems";
-import type { PendingInput } from "@/lib/types";
+import type { PendingInput, SessionStatus } from "@/lib/types";
 import { SESSION_MENTION_HINT } from "@/lib/composerMentions";
 import { PEER_SESSION_MESSAGES_STORAGE_KEY } from "@/lib/peerSessionMessagePreferences";
 import { formatLocalReviewComments } from "@/lib/localReviewComments";
@@ -2740,6 +2740,21 @@ describe("AssistantBubble in an Omni Agent thread", () => {
     );
     expect(screen.queryByText("This turn ended without a reply.") !== null).toBe(noticeShown);
   });
+
+  it("says nothing about a reply-less turn while an approval waits on the person", () => {
+    useChatStore.setState({ sessionStatus: "idle", blocks: [questionCard()] });
+    const client = new QueryClient();
+    client.setQueryData(["session", "conv_retry"], {
+      projectId: null,
+      labels: { omni_agent_thread: "agent_1" },
+    });
+    render(
+      <QueryClientProvider client={client}>
+        <BubbleView bubble={{ ...bubble, items: [bubble.items[1]!] }} isLastAssistant />
+      </QueryClientProvider>,
+    );
+    expect(screen.queryByTestId("turn-quiet-notice")).toBeNull();
+  });
 });
 
 it("shows a comment on an agent's task as one line in the agent's chat", async () => {
@@ -2793,4 +2808,79 @@ it("shows a comment on an agent's task as one line in the agent's chat", async (
     /TICKET_COMMENT|omnigent_factory__|bbbbbbbb|Untrusted/,
   );
   client.clear();
+});
+
+describe("AssistantBubble actions row mid-turn", () => {
+  const toolItem = {
+    kind: "tool" as const,
+    itemId: "fc_live",
+    execution: {
+      name: "tool_1",
+      arguments: {},
+      argsSummary: "",
+      callId: "c_live",
+      agentName: "omni",
+      executedBy: "server" as const,
+      output: "ok",
+    },
+    output: "ok",
+    state: "output-available" as const,
+    startedAt: null,
+    duration: undefined,
+  };
+
+  function renderLiveBubble(
+    items: Extract<Bubble, { kind: "assistant" }>["items"],
+    {
+      lifecycle = "streaming",
+      sessionStatus = "running",
+      showsWorking = false,
+    }: {
+      lifecycle?: Extract<Bubble, { kind: "assistant" }>["lifecycle"];
+      sessionStatus?: SessionStatus;
+      showsWorking?: boolean;
+    } = {},
+  ) {
+    useChatStore.setState({ sessionStatus });
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <BubbleView
+          bubble={{
+            kind: "assistant",
+            responseId: "resp_live",
+            stableId: "live",
+            lifecycle,
+            error: null,
+            items,
+            createdAtS: 1_700_000_000,
+          }}
+          isLastAssistant
+          showsWorking={showsWorking}
+        />
+      </QueryClientProvider>,
+    );
+  }
+
+  it("shows no actions or time under tool lines with no prose yet", () => {
+    renderLiveBubble([toolItem]);
+    expect(screen.queryByTestId("message-timestamp")).toBeNull();
+    expect(screen.queryByRole("button", { name: "More actions" })).toBeNull();
+  });
+
+  it("shows the row once the turn has prose", () => {
+    renderLiveBubble([
+      toolItem,
+      { kind: "text", itemId: "t_live", text: "Found it.", final: false },
+    ]);
+    expect(screen.getByTestId("message-timestamp")).toBeInTheDocument();
+  });
+
+  it("shows the row on a finished turn whose background work is still running", () => {
+    renderLiveBubble([toolItem], {
+      lifecycle: "completed",
+      sessionStatus: "idle",
+      showsWorking: true,
+    });
+    expect(screen.getByTestId("message-timestamp")).toBeInTheDocument();
+  });
 });

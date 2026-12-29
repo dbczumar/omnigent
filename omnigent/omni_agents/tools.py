@@ -32,7 +32,7 @@ import logging
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from omnigent.errors import ErrorCode, OmnigentError
 from omnigent.factory import agent_spend
@@ -42,6 +42,7 @@ from omnigent.factory.stall import WAITING_LABEL
 from omnigent.factory.tools import FactoryTools
 from omnigent.inner._subprocess_lifecycle import to_thread_joined
 from omnigent.omni_agents import OMNI_AGENT_CONFIG_KEY, agent_block
+from omnigent.omni_agents import board_sources as omni_board_sources
 from omnigent.omni_agents import budget as omni_budget
 from omnigent.omni_agents import sources as omni_sources
 from omnigent.omni_agents.back_office import BACK_OFFICE_SETUP_FAILED, ensure_back_office
@@ -99,6 +100,27 @@ _logger = logging.getLogger(__name__)
 
 #: Names the agent doing an Omni task when it isn't the agent that recorded it.
 VIA_LABEL_KEY = HANDED_OFF_LABEL_KEY
+
+
+def _thread_workspace(
+    saved: object, chat_workspace: str | None, *, placed: bool, same_host: bool
+) -> str | None:
+    """Where a thread started from another chat runs: the agent's saved folder, else the chat's.
+
+    An agent's own folder is home-relative, so it's used only when it can be resolved on the
+    thread's host: next to the chat's folder when that's an agent folder on the same host.
+    """
+    from omnigent.omni_agents.folders import is_agent_folder
+
+    if is_agent_folder(saved):
+        if same_host and chat_workspace:
+            parent, _, _leaf = chat_workspace.rstrip("/").rpartition("/")
+            if parent.endswith("/omni-agents"):
+                return f"{parent}/{str(saved).rsplit('/', 1)[-1]}"
+        saved = None
+    if not placed:
+        return chat_workspace
+    return saved if isinstance(saved, str) else None
 
 
 class TaskRecord(BaseModel):
@@ -220,6 +242,29 @@ class AgentList(BaseModel):
             "starting one if they have none."
         ),
     )
+    name: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=200,
+        description=(
+            "An agent's name as the person said it or the sidebar shows it, in any case. "
+            "One match gets the person's thread with it in session_id, starting one if "
+            "they have none; several are all listed, without threads, to ask which."
+        ),
+    )
+
+    @model_validator(mode="after")
+    def _one_way_to_pick(self) -> AgentList:
+        if self.agent_id is not None and self.name is not None:
+            raise ValueError("Pass agent_id or name, not both")
+        if self.name is not None and not self.name.strip():
+            raise ValueError("name is blank")
+        return self
+
+
+def _agent_name_key(name: str) -> str:
+    """A name as people say it: any case, with runs of spaces read as one."""
+    return " ".join(name.split()).casefold()
 
 
 _LIST_SCHEMA = {
@@ -230,7 +275,8 @@ _LIST_SCHEMA = {
         "(owner, editor or manager), `owner`, `managers`, `activity` (this month's work "
         "from its board, with a one-line `summary`, or null while its board is off) and "
         "`session_id`, the person's own thread with it, or null until they have one. "
-        "Pass agent_id to get that agent's thread, made on first use. Reach the agent "
+        "Pass agent_id, or the name the person called it, to get that agent's thread, made "
+        "on first use. Reach the agent "
         "by sending its session_id a message with "
         f"{SESSION_MESSAGE_TOOL_NAME}. Only works in a person's chat with an agent."
     ),
@@ -684,7 +730,7 @@ class OmniTaskTools:
             and await to_thread_joined(conversations.get_item, thread.id, stable_id) is not None
         ):
             inputs = getattr(state, "session_inputs", None)
-            if inputs is not None:
+            if inputs is not None and request is not None:
                 try:
                     await inputs.deliver_pending(request.app, thread.id)
                 except Exception:
@@ -802,23 +848,45 @@ class OmniTaskTools:
     ) -> dict[str, Any]:
         if request is None:
             return _error(f"{SOURCES_TOOL_NAME} needs the server's connections")
+        omni_board_sources.mark_checked(conversation.id)
+        receipt = await self.sources_receipt(conversation, actor, request)
+        if isinstance(receipt, str):
+            return _error(receipt)
+        return {"result": {"output": json.dumps(receipt)}, "isError": False}
+
+    async def sources_receipt(
+        self, conversation: Conversation, actor: dict[str, str] | None, request: Request
+    ) -> dict[str, Any] | str:
+        """The owner's sources check, or why this session can't run it."""
+        project = await self.sources_project(conversation, actor, request)
+        if isinstance(project, str):
+            return project
+        return await self.read_sources(project, request)
+
+    async def read_sources(self, project: Project, request: Request) -> dict[str, Any]:
+        """What the owner of *project* has connected and waiting, as the tool returns it."""
+        sources = await omni_sources.owner_sources(
+            request.app.state, project.user_id, read_items=True
+        )
+        return {"summary": omni_sources.sources_summary(sources), "sources": sources}
+
+    async def sources_project(
+        self, conversation: Conversation, actor: dict[str, str] | None, request: Request
+    ) -> Project | str:
+        """The agent whose owner this turn speaks for, or why it can't check sources."""
         owner = getattr(request.state, "factory_credential_owner", None)
         try:
             caller = await to_thread_joined(self._board_tools._caller, conversation, actor, owner)
         except OmnigentError as exc:
-            return _error(exc.message)
+            return exc.message
         project = caller.project
         if agent_block(project.config) is None:
-            return _error(f"{SOURCES_TOOL_NAME} only works in an Omni Agent's sessions")
+            return f"{SOURCES_TOOL_NAME} only works in an Omni Agent's sessions"
         # The sources read as the owner's own accounts, so only the owner's chats and runs
         # see them.
         if not caller.is_owner:
-            return _error("Only the agent's owner can check their sources")
-        sources = await omni_sources.owner_sources(
-            request.app.state, project.user_id, read_items=True
-        )
-        receipt = {"summary": omni_sources.sources_summary(sources), "sources": sources}
-        return {"result": {"output": json.dumps(receipt)}, "isError": False}
+            return "Only the agent's owner can check their sources"
+        return project
 
     def _budget_blocking(
         self, project: Project, spec: BudgetRequest
@@ -908,7 +976,12 @@ class OmniTaskTools:
         hosts = getattr(state, "host_store", None)
         try:
             listing = await to_thread_joined(
-                self._list_blocking, conversation, spec.agent_id, permissions, hosts
+                self._list_blocking,
+                conversation,
+                spec.agent_id,
+                permissions,
+                hosts,
+                name=spec.name,
             )
         except OmnigentError as exc:
             return _error(exc.message)
@@ -936,6 +1009,8 @@ class OmniTaskTools:
         agent_id: str | None,
         permissions: PermissionStore | None,
         hosts: Any,
+        *,
+        name: str | None = None,
     ) -> dict[str, Any]:
         from omnigent.server.omni_agents import (
             OmniAgentThreads,
@@ -970,6 +1045,18 @@ class OmniTaskTools:
             agents = [agent for agent in agents if agent.id == agent_id]
             if not agents:
                 raise OmnigentError(UNKNOWN_AGENT, code=ErrorCode.NOT_FOUND)
+        if name is not None:
+            wanted = _agent_name_key(name)
+            named = [agent for agent in agents if _agent_name_key(agent.project.name) == wanted]
+            if not named:
+                known = ", ".join(sorted(agent.project.name for agent in agents)) or "none"
+                raise OmnigentError(
+                    f"No agent is named {name.strip()!r}. Their agents: {known}",
+                    code=ErrorCode.NOT_FOUND,
+                )
+            agents = named
+            if len(named) == 1:
+                agent_id = named[0].id
         details = entry_details(factory, agents)
         rows = []
         for agent in agents:
@@ -1052,7 +1139,12 @@ class OmniTaskTools:
             title=project.name,
             agent_id=agent_id,
             host_id=saved_host if placed else conversation.host_id,
-            workspace=config.get("workspace") if placed else conversation.workspace,
+            workspace=_thread_workspace(
+                config.get("workspace"),
+                conversation.workspace,
+                placed=placed,
+                same_host=not placed or saved_host == conversation.host_id,
+            ),
             harness_override=harness_override,
             project_id=project.id,
             terminal_launch_args=automatic_review_launch_args(harness),

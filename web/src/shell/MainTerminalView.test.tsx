@@ -11,7 +11,7 @@ import { FALLBACK_SERVER_INFO } from "@/lib/capabilities";
 import { readSessionWorkspaceState, writeSessionWorkspaceState } from "@/lib/sessionWorkspaceState";
 import type { Session } from "@/lib/types";
 import { updateTerminalSplit } from "./terminalSplitPanesStore";
-import { MainTerminalView } from "./MainTerminalView";
+import { MainTerminalView, TERMINAL_RESUME_DEADLINE_MS } from "./MainTerminalView";
 import type { TerminalFirstContextValue } from "./TerminalFirstContext";
 import { TerminalFirstContextProvider } from "./TerminalFirstContext";
 
@@ -504,6 +504,27 @@ describe("MainTerminalView — automatic recovery", () => {
       expect(screen.getByRole("status")).toHaveTextContent("Reconnecting…");
     },
   );
+
+  it("stops showing Reconnecting… when a resume never answers", async () => {
+    vi.useFakeTimers();
+    hostOnlineMock.mockReturnValue(true);
+    const onResume = vi.fn(() => new Promise<void>(() => {}));
+    await act(async () => {
+      renderView({ terminals: [], runnerOnline: true, onResume });
+    });
+    expect(screen.getByRole("status")).toHaveTextContent("Reconnecting…");
+    await act(async () => {
+      vi.advanceTimersByTime(TERMINAL_RESUME_DEADLINE_MS);
+    });
+    expect(screen.queryByText("Reconnecting…")).toBeNull();
+    expect(
+      screen.getByText("The terminal didn't reconnect. Try resuming the session."),
+    ).toBeVisible();
+    // The view doesn't retry on its own; the person's Resume asks again.
+    expect(onResume).toHaveBeenCalledTimes(1);
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Resume session" })));
+    expect(onResume).toHaveBeenCalledTimes(2);
+  });
 
   it("offers a retry if a successful recovery never delivers a terminal", async () => {
     vi.useFakeTimers();

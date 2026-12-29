@@ -45,6 +45,7 @@ from omnigent.native.elicitation_reattach import (
     HELD_POLL_READ_TIMEOUT_S,
     PRE_RESOLVED_ELICITATION_TTL_S,
 )
+from omnigent.native.permission_denials import UNANSWERED_PERMISSION_REQUEST_REASON
 from omnigent.util.json_serialization import json_value_is_unencodable
 
 # The observer path (the default, most frequent invocation — Claude blocks
@@ -774,6 +775,7 @@ def _post_hook_with_reattach(
     reauth: Callable[[], dict[str, str] | None] | None = None,
     wait_marker: Path | None = None,
     answer_window_s: float | None = None,
+    on_held: Callable[[], None] | None = None,
 ) -> httpx.Response | None:
     """
     POST one permission-style hook payload, surviving severed long-polls.
@@ -827,6 +829,9 @@ def _post_hook_with_reattach(
         auth lapse that can't be renewed ends retries, while a
         parked wait still rides out an unreachable server. ``None`` keeps the
         day-long deadline alone.
+    :param on_held: Called once a poll is known to have been held past the
+        healthy floor, i.e. the server parked the prompt and showed its card,
+        so a caller can tell a prompt nobody saw from one nobody answered.
     :returns: The successful (2xx) response, or ``None`` when the server
         rejects the request (a 4xx other than 429, including an auth rejection
         that can't be re-minted before any held poll), or when the answer
@@ -937,6 +942,11 @@ def _post_hook_with_reattach(
                     rate_limited = exc.response
                     is_hard_failure = True
                 elif exc.response.status_code < 500:
+                    if (
+                        on_held is not None
+                        and time.monotonic() - attempt_started >= _PERMISSION_HELD_POLL_FLOOR_S
+                    ):
+                        on_held()
                     print(
                         f"omnigent {hook_label} hook: Omnigent request rejected: {exc}",
                         file=sys.stderr,
@@ -975,6 +985,8 @@ def _post_hook_with_reattach(
                 )
             if not is_hard_failure:
                 parked = True
+                if on_held is not None:
+                    on_held()
                 # Reattach a healthy held poll immediately, keeping its card alive.
                 backoff_s = _PERMISSION_RETRY_INITIAL_BACKOFF_S
                 # The held poll proves this token was accepted, so the one-shot
@@ -1149,11 +1161,12 @@ def _main_permission_request(argv: list[str]) -> int:
     :param argv: CLI argv after the ``permission-request`` subcommand,
         e.g. ``["--bridge-dir", "/tmp/x", "--omnigent-server-url",
         "http://127.0.0.1:8787"]``.
-    :returns: Process exit code. Returns ``0`` without a decision when no
-        web verdict arrives (Omnigent rejected the request, was unreachable
-        past the retry budget, or its wait expired), so Claude Code falls back
-        to its terminal prompt; an ``AskUserQuestion`` is denied instead so
-        Claude asks it in chat text.
+    :returns: Process exit code. Returns ``0`` without a decision when
+        Omnigent never showed the prompt (it rejected the request or was
+        unreachable), so Claude Code falls back to its terminal prompt. A
+        prompt that was shown and went unanswered is denied with a reason
+        saying the user did not reject it, and an ``AskUserQuestion`` is
+        denied so Claude asks it in chat text.
     """
     args = _parse_permission_args(argv)
     raw = sys.stdin.read()
@@ -1209,6 +1222,7 @@ def _main_permission_request(argv: list[str]) -> int:
         )
         return 0
     is_question = payload.get("tool_name") == "AskUserQuestion"
+    held = [False]
     resp = _post_hook_with_reattach(
         url,
         headers,
@@ -1221,11 +1235,24 @@ def _main_permission_request(argv: list[str]) -> int:
             if is_question
             else None
         ),
+        on_held=lambda: held.__setitem__(0, True),
     )
-    # The server returns an empty 200 when the question wait expires.
+    # The server returns an empty 200 when its wait ends without a verdict.
     if resp is None or not resp.content:
+        decision: dict[str, object] | None = None
         if is_question:
             decision = {"behavior": "deny", "message": _ASK_USER_QUESTION_UNAVAILABLE_MESSAGE}
+        elif resp is not None or held[0]:
+            # The web card was shown and nobody answered it. Returning no
+            # decision would leave Claude's own prompt waiting in a terminal a
+            # web user never sees, and a later Stop's Escape would reject it
+            # there, telling the model the user refused the call.
+            decision = {
+                "behavior": "deny",
+                "message": UNANSWERED_PERMISSION_REQUEST_REASON,
+                "interrupt": True,
+            }
+        if decision is not None:
             sys.stdout.write(
                 json.dumps(
                     {

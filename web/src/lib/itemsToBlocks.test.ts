@@ -3,8 +3,13 @@
 // resulting `AnyBlock[]`.
 
 import { describe, expect, it, vi } from "vitest";
-import { castAskUserQuestionPayload, exitPlanModePlan } from "./askUserQuestion";
+import {
+  castAskUserQuestionPayload,
+  exitPlanModePlan,
+  userInputElicitationKey,
+} from "./askUserQuestion";
 import type {
+  AnyBlock,
   CompactionBlock,
   ElicitationBlock,
   ErrorBlock,
@@ -17,7 +22,7 @@ import type {
   UserMessageBlock,
 } from "./blocks";
 import type { ConversationItem, ErrorItem } from "./conversationItems";
-import { itemsToBlocks } from "./itemsToBlocks";
+import { itemsToBlocks, unansweredPermissionCardKey } from "./itemsToBlocks";
 
 function userMessage(responseId: string, text: string, id = "msg_user"): ConversationItem {
   return {
@@ -765,6 +770,150 @@ describe("itemsToBlocks — answered question and plan cards", () => {
       action: "decline",
       content: { feedback: "Your time estimates are BS. Revise plan." },
     });
+  });
+});
+
+describe("itemsToBlocks — permission cards nobody answered", () => {
+  const WRITE_ARGS = { file_path: "/tmp/notes.md", content: "hello" };
+  const STOPPED =
+    "The user stopped this turn before answering the permission request for this tool call. " +
+    "They did not reject it. Don't retry it; wait for the user's next message.";
+  const UNANSWERED =
+    "The permission request for this tool call ended before the user answered it. " +
+    "They did not reject it. Don't retry it; tell the user the request expired and wait " +
+    "for their reply.";
+  const card = (blocks: AnyBlock[]) =>
+    blocks.find((b): b is ElicitationBlock => b.type === "elicitation");
+
+  it("rebuilds a stopped Write card as cancelled", () => {
+    const rebuilt = card(
+      itemsToBlocks([
+        functionCall("resp_1", "c1", "Write", WRITE_ARGS, "fc_c1", "claude-native-ui"),
+        functionCallOutput("resp_1", "c1", STOPPED),
+      ]),
+    );
+    expect(rebuilt?.response).toEqual({ action: "cancel" });
+    expect(rebuilt?.message).toBe("Claude Code wants to call **Write**");
+    expect(rebuilt?.fileEdit).toEqual({ toolName: "Write", toolInput: WRITE_ARGS });
+  });
+
+  it("rebuilds an expired card as unanswered, through Claude's error wrapper", () => {
+    const rebuilt = card(
+      itemsToBlocks([
+        functionCall("resp_1", "c1", "Bash", { command: "ls" }, "fc_c1", "claude-native-ui"),
+        functionCallOutput("resp_1", "c1", `<tool_use_error>${UNANSWERED}</tool_use_error>`),
+      ]),
+    );
+    expect(rebuilt?.response).toEqual({ action: "auto_resolved", reason: "unanswered" });
+    expect(rebuilt?.fileEdit).toBeNull();
+    expect(rebuilt?.gatedToolInput).toEqual({ command: "ls" });
+  });
+
+  it.each([
+    ["a file read quoting the reason", "claude-native-ui", `     1\t${STOPPED}\n     2\t`],
+    ["a search hit on the reason", "claude-native-ui", `permission_denials.py:9:    "${STOPPED}"`],
+    ["a call from a non-native agent", "test-agent", STOPPED],
+  ])("does not rebuild a card for %s", (_label, agent, output) => {
+    const blocks = itemsToBlocks([
+      functionCall("resp_1", "c1", "Read", { file_path: "/tmp/x" }, "fc_c1", agent),
+      functionCallOutput("resp_1", "c1", output),
+    ]);
+    expect(card(blocks)).toBeUndefined();
+  });
+
+  it("does not rebuild a card for an ordinary tool result", () => {
+    const blocks = itemsToBlocks([
+      functionCall("resp_1", "c1", "Write", WRITE_ARGS, "fc_c1", "claude-native-ui"),
+      functionCallOutput("resp_1", "c1", "File created successfully"),
+    ]);
+    expect(card(blocks)).toBeUndefined();
+  });
+
+  it("pairs a rebuilt Write over 1 KB with the live card it duplicates", () => {
+    const longArgs = { file_path: "/tmp/notes.md", content: "x".repeat(3000) };
+    const rebuilt = card(
+      itemsToBlocks([
+        {
+          ...functionCall("resp_1", "c1", "Write", longArgs, "fc_c1", "claude-native-ui"),
+          arguments: JSON.stringify({ content: longArgs.content, file_path: longArgs.file_path }),
+        },
+        functionCallOutput("resp_1", "c1", STOPPED),
+      ]),
+    )!;
+    // The server cuts the input's JSON at 1024 characters, then wraps it.
+    const serverJson = `{"file_path": "/tmp/notes.md", "content": "${longArgs.content}"}`;
+    const live: ElicitationBlock = {
+      ...rebuilt,
+      elicitationId: "elicit_claude_live",
+      contentPreview: `Write(${serverJson.slice(0, 1024)})`,
+      fileEdit: { toolName: "Write", toolInput: longArgs },
+      gatedToolInput: null,
+    };
+    expect(unansweredPermissionCardKey(live)).not.toBeNull();
+    expect(unansweredPermissionCardKey(live)).toBe(unansweredPermissionCardKey(rebuilt));
+    expect(
+      unansweredPermissionCardKey({
+        ...live,
+        fileEdit: { toolName: "Write", toolInput: { ...longArgs, content: "y" } },
+      }),
+    ).not.toBe(unansweredPermissionCardKey(rebuilt));
+  });
+
+  it("pairs a rebuilt Bash card with the live card's whole input", () => {
+    const rebuilt = card(
+      itemsToBlocks([
+        functionCall(
+          "resp_1",
+          "c1",
+          "Bash",
+          { command: "ls", timeout: 5 },
+          "fc_c1",
+          "claude-native-ui",
+        ),
+        functionCallOutput("resp_1", "c1", UNANSWERED),
+      ]),
+    )!;
+    const live: ElicitationBlock = {
+      ...rebuilt,
+      elicitationId: "elicit_claude_live",
+      contentPreview: 'Bash({"timeout": 5, "command": "ls"})',
+      gatedToolInput: { timeout: 5, command: "ls" },
+    };
+    expect(unansweredPermissionCardKey(live)).toBe(unansweredPermissionCardKey(rebuilt));
+    expect(unansweredPermissionCardKey({ ...live, response: { action: "decline" } })).toBeNull();
+    expect(
+      unansweredPermissionCardKey({ ...live, response: { action: "auto_resolved" } }),
+    ).toBeNull();
+  });
+
+  it("keeps a stopped plan as a plan card that pairs with the live one", () => {
+    const plan = { plan: "## Steps\n1. Do it" };
+    const rebuilt = card(
+      itemsToBlocks([
+        functionCall("resp_1", "c1", "ExitPlanMode", plan, "fc_c1", "claude-native-ui"),
+        functionCallOutput("resp_1", "c1", STOPPED),
+      ]),
+    )!;
+    expect(rebuilt.response).toEqual({ action: "cancel" });
+    expect(exitPlanModePlan(rebuilt.exitPlanMode)).toBe("## Steps\n1. Do it");
+    const live = { ...rebuilt, contentPreview: "ExitPlanMode(...)", exitPlanMode: plan };
+    expect(userInputElicitationKey(rebuilt)).not.toBeNull();
+    expect(userInputElicitationKey(live)).toBe(userInputElicitationKey(rebuilt));
+  });
+
+  it("keeps a stopped question as a question card", () => {
+    const questions = {
+      questions: [{ question: "Which one?", header: "Pick", multiSelect: false, options: [] }],
+    };
+    const rebuilt = card(
+      itemsToBlocks([
+        functionCall("resp_1", "c1", "AskUserQuestion", questions, "fc_c1", "claude-native-ui"),
+        functionCallOutput("resp_1", "c1", STOPPED),
+      ]),
+    )!;
+    expect(rebuilt.response).toEqual({ action: "cancel" });
+    expect(rebuilt.askUserQuestion).toEqual(questions);
+    expect(userInputElicitationKey(rebuilt)).not.toBeNull();
   });
 });
 

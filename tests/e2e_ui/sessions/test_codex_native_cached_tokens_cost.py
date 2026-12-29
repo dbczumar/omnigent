@@ -30,6 +30,7 @@ import httpx
 import pytest
 from playwright.sync_api import Locator, Page, expect
 
+from tests.e2e_ui._agent_info import open_debug_details
 from tests.e2e_ui.conftest import configure_mock_llm, reset_mock_llm, set_fallback_mock_llm
 from tests.helpers.ui_configuration import _CODEX_MOCK_PRICING_PER_MILLION
 
@@ -208,6 +209,7 @@ def test_codex_native_session_cost_keeps_cached_tokens_at_cache_rate(
     ) / 1_000_000
 
     panel = _open_agent_info(page)
+    open_debug_details(panel)
     breakdown = panel.get_by_test_id("agent-info-usage-by-model")
     expect(breakdown).to_be_visible(timeout=30_000)
     breakdown.locator("summary").press("Enter")

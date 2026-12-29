@@ -20,6 +20,8 @@ export const TARGET_DATE_LABEL = "target-date";
 /** The agent a task was handed to; its value is the agent's name. */
 export const HANDED_TO_LABEL = "omni-via";
 export const WAITING_LABEL = "waiting";
+/** Set while a task is flagged Stuck; its value is why. */
+export const STUCK_LABEL = "stuck";
 /**
  * Bookkeeping labels an agent's board keeps on its tasks. Cards hide them; the ticket
  * panel still lists them.
@@ -169,4 +171,23 @@ export function questionForViewer(
     .join("");
   if (!text.trim()) return question;
   return capitalize ? text.replace(/^\s*/, "").replace(/^./, (c) => c.toUpperCase()) : text;
+}
+
+// The server's brief for a waiting task: "Question: …" or "Question on “Title”: …".
+const QUESTION_BRIEF =
+  /^(Question(?: on (?:“[^\n]*?”|a (?:sub-task|milestone) on another board))?: )/;
+
+/**
+ * A task's brief as the viewer reads it. A question brief keeps its prefix and reads the
+ * question after it as addressed to them: "Question: @ada@example.com Which?" is
+ * "Question: Which?". Any other brief is read as ``questionForViewer`` reads it.
+ */
+export function briefForViewer(
+  brief: string,
+  viewerId: string | null,
+  options: { address?: boolean } = {},
+): string {
+  const prefix = QUESTION_BRIEF.exec(brief)?.[1];
+  if (!prefix) return questionForViewer(brief, viewerId, options);
+  return prefix + questionForViewer(brief.slice(prefix.length), viewerId);
 }

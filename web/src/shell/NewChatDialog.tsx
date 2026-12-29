@@ -279,10 +279,13 @@ import {
 import { getCliServerUrl, getOmnigentHostConfig, getOmnigentServerIdentity } from "@/lib/host";
 import { quoteShellArgument } from "@/lib/shell";
 import { readLastAgentId, writeLastAgentId } from "@/lib/agentPreferences";
+import { useAgentLaunchDefaults, useChatLaunchDefaults } from "@/hooks/useAgentLaunchDefaults";
 import {
   onProjectLaunchDefaultsCleared,
   readProjectLaunchDefaults,
   writeProjectLaunchDefaults,
+  readAgentComposerPick,
+  writeAgentComposerPick,
 } from "@/lib/projectLaunchPreferences";
 import {
   readLastHostChoice,
@@ -395,6 +398,7 @@ import {
   SMART_ROUTING_APPROVAL_OPTIONS,
   SMART_ROUTING_MANUAL,
   type SmartRoutingApproval,
+  automaticReviewPermissionMode,
 } from "@/lib/nativeHarnessModes";
 import { profileHarnessId } from "@/lib/harnessAliases";
 import { CODEX_NATIVE_COLLABORATION_MODE_LABEL_KEY } from "@/lib/codexPlanMode";
@@ -524,6 +528,10 @@ import {
   peekNewSessionHandoff,
 } from "@/lib/newSessionHandoff";
 
+/** How long a new chat keeps refetching hosts for one on the server's build. */
+const SERVER_BUILD_HOST_WAIT_MS = 2 * 60_000;
+const SERVER_BUILD_HOST_REFETCH_MS = 5_000;
+
 // The panel's task detail reaches back into this module, so it loads on demand.
 const AgentTasksPanel = lazy(() =>
   import("./agentTasks/AgentTasksPanel").then((m) => ({ default: m.AgentTasksPanel })),
@@ -545,6 +553,21 @@ const SKILL_PILL_AGENTS = new Set(["polly", "debby"]);
 // launched with, so a saved Manual alone doesn't show that anyone chose it.
 const PERMISSION_MODE_CHOSEN_KEY = "modeChosen";
 
+// The same for a model or effort the person picked. Without it a saved model is only what the
+// last create launched with, so the host's strongest model outranks it in a plain new chat.
+const MODEL_CHOSEN_KEY = "modelChosen";
+// The remembered knobs that make up a model choice, marked together by MODEL_CHOSEN_KEY.
+const MODEL_CHOICE_KEYS = new Set(["model", "effort", "routing", MODEL_CHOSEN_KEY]);
+
+/** Whether the person picked the remembered model or effort for *harness*. */
+function modelChosenBefore(harness: string | null | undefined): boolean {
+  return readHarnessOptions(harness)[MODEL_CHOSEN_KEY] === "1";
+}
+
+// Until the person picks a mode, a Claude Code chat shows and starts in Auto. Sent as a flag
+// so the chip holds on any host, whatever that host's own Claude Code settings default to.
+const CLAUDE_NATIVE_UNCHOSEN_PERMISSION_MODE = "auto";
+
 function createdHarnessOptions({
   harness,
   supportsPermissionMode,
@@ -556,6 +579,7 @@ function createdHarnessOptions({
   supportsEffortPicker,
   permissionMode,
   permissionModeChosen,
+  modelChosen,
   approvalMode,
   bypassSandbox,
   cursorExecMode,
@@ -576,6 +600,7 @@ function createdHarnessOptions({
   supportsEffortPicker: boolean;
   permissionMode: string;
   permissionModeChosen: boolean;
+  modelChosen: boolean;
   approvalMode: string;
   bypassSandbox: boolean;
   cursorExecMode: string;
@@ -611,6 +636,9 @@ function createdHarnessOptions({
 
   if (smartRoutingEligible) {
     options.routing = costControlMode === "on" ? "on" : "off";
+  }
+  if (options.model !== undefined || options.effort !== undefined) {
+    options[MODEL_CHOSEN_KEY] = modelChosen ? "1" : "";
   }
   return Object.keys(options).length > 0 ? options : null;
 }
@@ -808,6 +836,13 @@ export function ConnectHostInstructions({
  */
 export function isValidWorkspace(workspace: string): boolean {
   return isHostAbsolutePath(workspace.trim());
+}
+
+/** An agent's own folder, saved home-relative; the server makes it on the chosen host. */
+const AGENT_FOLDER = /^~\/omni-agents\/[a-z0-9][a-z0-9-]{0,63}$/;
+
+export function isAgentFolder(workspace: string): boolean {
+  return AGENT_FOLDER.test(workspace.trim());
 }
 
 /**
@@ -1754,8 +1789,9 @@ export function AgentHarnessPicker({
     );
   };
 
-  // Opt-in "hide unconfigured harnesses" filter (Settings › Appearance). When
-  // on, drop harness rows that can't launch on the selected host. Fails open:
+  // Opt-in "hide unconfigured harnesses" filter (Settings › Appearance) for a
+  // deployment's curated list; the grouped menu always drops rows that can't
+  // launch on the selected host. Fails open:
   // harnessUnconfiguredOnHost returns false with no host / no readiness map, so
   // nothing is hidden in those cases, and unrecognized harnesses stay visible.
   const hideUnconfigured = useMemo(() => readHideUnconfiguredHarnesses(), []);
@@ -1777,7 +1813,9 @@ export function AgentHarnessPicker({
       const selected = agent.id === effectiveAgentId;
       const readiness = harnessReadinessOnHost(agent.harness, host);
       const unavailable = !readiness.selectable && readiness.fallbackRelevant;
-      if (!selected && hideUnconfigured && unavailable) continue;
+      // Only what the host can run is offered, as in the chat's own harness menu. The
+      // selected harness stays so its choice is still shown.
+      if (!selected && unavailable) continue;
       // Readiness runs first, so this records only hides that removed an offered row.
       if (isHiddenEntry(agent)) {
         hidOffered = true;
@@ -1815,7 +1853,7 @@ export function AgentHarnessPicker({
       }
     }
     return { readyHarnessEntries: ready, moreHarnessEntries: more, hidOfferedHarness: hidOffered };
-  }, [harnessEntries, host, hideUnconfigured, isHiddenEntry, effectiveAgentId, promotedHarnessId]);
+  }, [harnessEntries, host, isHiddenEntry, effectiveAgentId, promotedHarnessId]);
   // A curated list keeps the deployment's order but honours the same per-entry
   // hides and "hide unconfigured harnesses" preference as the grouped menu, with
   // the selected row always kept so the trigger's choice stays in the list.
@@ -3309,6 +3347,10 @@ function NewChatLandingContent({
   const onboardingHost = useOnboardingRunnerHost(hosts);
   // Applied (or given up) once, after the first prefill; later resets use the usual defaults.
   const onboardingHostSettled = useRef(false);
+  // The host the default picked on its own, until the user picks one.
+  const autoPickedHostRef = useRef<string | null>(null);
+  // When the automatic pick first started waiting for a host on the server's build.
+  const buildWaitStartedAtRef = useRef<number | null>(null);
   const [connectingThisMachine, setConnectingThisMachine] = useState(false);
   const [hostMenuOpen, setHostMenuOpen] = useState(false);
   // Error surfaced when "Run on this machine" fails (sign-in needed, enrollment
@@ -3382,6 +3424,7 @@ function NewChatLandingContent({
         selectedHostId !== siblingSource.hostId)
     ) {
       if (siblingDestinationPolicy === "current_host") setSandboxSelected(false);
+      autoPickedHostRef.current = null;
       setSelectedHostId(siblingSource.hostId ?? null);
       setWorkspace(siblingSource.workspace ?? "");
     }
@@ -3435,14 +3478,13 @@ function NewChatLandingContent({
     useState<SmartRoutingApproval>(readSmartRoutingApproval);
   // Claude Code permission mode, selected from the composer permissions menu.
   const [permissionMode, setPermissionMode] = useState<string>(
-    () => restoredDraft?.permissionMode ?? CLAUDE_NATIVE_DEFAULT_PERMISSION_MODE,
+    () => restoredDraft?.permissionMode ?? CLAUDE_NATIVE_UNCHOSEN_PERMISSION_MODE,
   );
   // Whether the person chose that mode, now or in a remembered pick. A chosen Manual is
   // sent as a flag: left off, Claude Code would start in its own configured default.
+  // A draft keeps the mode its composer showed.
   const [permissionModeChosen, setPermissionModeChosen] = useState<boolean>(
-    () =>
-      restoredDraft?.permissionMode != null &&
-      restoredDraft.permissionMode !== CLAUDE_NATIVE_DEFAULT_PERMISSION_MODE,
+    () => restoredDraft?.permissionMode != null,
   );
   // Codex approval preset, selected from the composer permissions menu.
   const [approvalMode, setApprovalMode] = useState<string>(
@@ -3844,6 +3886,7 @@ function NewChatLandingContent({
     if (!projectChanged && !configChanged) return;
     setSandboxSelected(false);
     setSandboxProfile(null);
+    autoPickedHostRef.current = null;
     setSelectedHostId(null);
     const remembered = readLastAgentId();
     setRememberedAgentId(remembered);
@@ -3901,6 +3944,7 @@ function NewChatLandingContent({
         (!floating || (onboardingTarget && panelAllowsHost(panelHostId, onboardingTarget)))
       ) {
         writeLastHostChoice(onboardingHost.hostId);
+        autoPickedHostRef.current = null;
         setSelectedHostId(onboardingHost.hostId);
         return;
       }
@@ -3930,6 +3974,7 @@ function NewChatLandingContent({
       if (hostsLoading) return;
       const stored = (hosts ?? []).find((h) => h.host_id === lastChoice);
       if (stored && (!floating || panelAllowsHost(panelHostId, stored))) {
+        autoPickedHostRef.current = null;
         setSelectedHostId(stored.host_id);
         return;
       }
@@ -3949,7 +3994,10 @@ function NewChatLandingContent({
     const firstOnline =
       (floating ? online.find((h) => h.host_id === panelHostId) : undefined) ??
       defaultOnlineHost(online);
-    if (firstOnline) setSelectedHostId(firstOnline.host_id);
+    if (firstOnline) {
+      autoPickedHostRef.current = firstOnline.host_id;
+      setSelectedHostId(firstOnline.host_id);
+    }
   }, [
     hosts,
     hostsLoading,
@@ -3967,6 +4015,49 @@ function NewChatLandingContent({
     panel.pending,
     panelHostId,
   ]);
+
+  // Right after a server restart a host can list as online before its tunnel
+  // reconnects, so its build reads as unknown and the default falls to name
+  // order. Until the user picks, move an automatic pick to a host on the
+  // server's build once one shows up.
+  useEffect(() => {
+    const autoPicked = autoPickedHostRef.current;
+    if (autoPicked === null || selectedHostId !== autoPicked || sandboxSelected || floating) return;
+    if (workspaceFromConfigRef.current) return;
+    const current = (hosts ?? []).find((h) => h.host_id === autoPicked);
+    if (current?.status === "online" && current.on_server_build === true) return;
+    const best = defaultOnlineHost((hosts ?? []).filter((h) => h.status === "online"));
+    if (best?.on_server_build !== true || best.host_id === autoPicked) return;
+    autoPickedHostRef.current = best.host_id;
+    setSelectedHostId(best.host_id);
+    setWorkspace("");
+    workspaceFromConfigRef.current = false;
+    seededHostRef.current = null;
+  }, [hosts, selectedHostId, sandboxSelected, floating]);
+
+  // A host's reconnect is pushed only to update streams on the replica that
+  // holds its tunnel, so this page may never hear of it before the slow
+  // fallback poll. While the automatic pick waits for a host on the server's
+  // build, refetch the host list on a short timer for a bounded time.
+  useEffect(() => {
+    const autoPicked = autoPickedHostRef.current;
+    if (autoPicked === null || selectedHostId !== autoPicked || sandboxSelected || floating) return;
+    if ((hosts ?? []).some((h) => h.status === "online" && h.on_server_build === true)) return;
+    buildWaitStartedAtRef.current ??= Date.now();
+    const startedAt = buildWaitStartedAtRef.current;
+    const timer = window.setInterval(() => {
+      if (
+        autoPickedHostRef.current === null ||
+        workspaceFromConfigRef.current ||
+        Date.now() - startedAt > SERVER_BUILD_HOST_WAIT_MS
+      ) {
+        window.clearInterval(timer);
+        return;
+      }
+      void queryClient.invalidateQueries({ queryKey: ["hosts"] });
+    }, SERVER_BUILD_HOST_REFETCH_MS);
+    return () => window.clearInterval(timer);
+  }, [hosts, selectedHostId, sandboxSelected, floating, queryClient]);
 
   // Fall back to the host's home directory when it has no recorded recents, so
   // the working-directory field is pre-filled and the user can send in one
@@ -4217,6 +4308,43 @@ function NewChatLandingContent({
     hostSelected &&
     selectedHost?.status === "online" &&
     !hostModelsBlocked(harness);
+  // An agent's project starts its chats on the server's pick, shown before the first send.
+  const agentProjectId =
+    projectParam !== "" && resolvedProject?.omni_agent_id ? resolvedProject.id : null;
+  const { data: agentLaunchDefaults, pending: agentLaunchDefaultsPending } = useAgentLaunchDefaults(
+    hostSelected ? selectedHostId : null,
+    selectedNativeHarness ?? null,
+    agentProjectId,
+    selectedHost?.status === "online",
+  );
+  // A plain chat nobody picked a model for starts on the host's strongest, at Medium.
+  const plainChatWantsDefaults = useMemo(
+    () =>
+      (projectParam === "" || (resolvedProject != null && !resolvedProject.omni_agent_id)) &&
+      selectedNativeHarness != null &&
+      !modelChosenBefore(selectedNativeHarness) &&
+      readHarnessOptions(selectedNativeHarness).routing !== "on",
+    // Re-read after a pick, which saves the marker.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [projectParam, resolvedProject, selectedNativeHarness, pickerEdits],
+  );
+  const { data: chatLaunchDefaultsData, pending: chatLaunchDefaultsPending } =
+    useChatLaunchDefaults(
+      hostSelected ? selectedHostId : null,
+      selectedNativeHarness ?? null,
+      plainChatWantsDefaults && selectedHost?.status === "online",
+    );
+  const chatLaunchDefaults = plainChatWantsDefaults ? chatLaunchDefaultsData : undefined;
+  // Bumped on each saved agent pick so a later reseed (e.g. an agent switch) reads the latest one.
+  const [agentComposerPickRevision, setAgentComposerPickRevision] = useState(0);
+  const agentComposerPick = useMemo(
+    () =>
+      agentProjectId !== null && selectedNativeHarness
+        ? readAgentComposerPick(agentProjectId, selectedNativeHarness)
+        : {},
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [agentProjectId, selectedNativeHarness, agentComposerPickRevision],
+  );
   const {
     data: hostClaudeModelOptions,
     isLoading: hostClaudeModelsLoading,
@@ -4959,7 +5087,15 @@ function NewChatLandingContent({
         label: normalizeEffortLabel(value),
       }))
     : (nativeEffortOptions(selectedNativeHarness, pickerModelOptions, pickedModel) ?? []);
-  const rememberPickerOptions = (harness: string, options: HarnessOptions) => {
+  const rememberPickerOptions = (harness: string, patch: HarnessOptions) => {
+    const modelChoice = [...MODEL_CHOICE_KEYS].some((key) => patch[key] !== undefined);
+    // The first pick saves the model and effort on screen with it, so picking only an effort
+    // keeps the strongest default the chat showed rather than an older saved model.
+    const onScreen =
+      modelChoice && harness === selectedNativeHarness && !modelChosenBefore(harness)
+        ? { model: pickedModel, effort: pickedEffort }
+        : {};
+    const options = modelChoice ? { ...onScreen, ...patch, [MODEL_CHOSEN_KEY]: "1" } : patch;
     const picked = pickedOptionKeysRef.current.get(harness) ?? new Set<string>();
     for (const key of Object.keys(options)) picked.add(key);
     pickedOptionKeysRef.current.set(harness, picked);
@@ -4975,7 +5111,22 @@ function NewChatLandingContent({
         ...options,
       },
     });
-    writeHarnessOption(harness, options);
+    // An agent's picks are saved per agent below; plain chats keep their own.
+    writeHarnessOption(
+      harness,
+      agentProjectId === null
+        ? options
+        : Object.fromEntries(
+            Object.entries(options).filter(([key]) => !MODEL_CHOICE_KEYS.has(key)),
+          ),
+    );
+    if (agentProjectId !== null && (options.model !== undefined || options.effort !== undefined)) {
+      writeAgentComposerPick(agentProjectId, harness, {
+        ...(options.model !== undefined ? { model: options.model } : {}),
+        ...(options.effort !== undefined ? { effort: options.effort } : {}),
+      });
+      setAgentComposerPickRevision((revision) => revision + 1);
+    }
   };
   const selectPickerModel = (model: string) => {
     const selectionHarness =
@@ -5510,7 +5661,7 @@ function NewChatLandingContent({
   // remembered per-harness pick — but only while the composer sits on the
   // project's configured agent; switching to another agent falls back to the
   // remembered pick / harness default.
-  const projectDefaultModel =
+  const configDefaultModel =
     prefillConfig?.model != null &&
     prefillConfig.agentId != null &&
     effectiveAgentId === prefillConfig.agentId
@@ -5534,25 +5685,60 @@ function NewChatLandingContent({
             : selectedNativeHarness === "codex-native"
               ? codexModelOptions
               : [];
+  // In an agent's project, its own earlier pick, then the project's setting, then the
+  // model the server would launch, so the chip shows what the first turn runs. The
+  // first one the catalog still lists wins, so a retired id can't hide the rest; a
+  // saved "" (Default or Smart Routing) is the user's choice and seeds no pin.
+  const projectModelCandidates = [
+    agentComposerPick.model,
+    configDefaultModel,
+    agentLaunchDefaults?.model,
+    chatLaunchDefaults?.model,
+  ].filter((model): model is string => model != null && model !== "");
+  const projectDefaultModel =
+    agentComposerPick.model === ""
+      ? null
+      : (projectModelCandidates.find((model) => projectModelVocab.some((m) => m.id === model)) ??
+        projectModelCandidates[0] ??
+        null);
   const projectDefaultModelValid =
     projectDefaultModel != null && projectModelVocab.some((m) => m.id === projectDefaultModel)
       ? projectDefaultModel
       : null;
   // A project-configured default effort, scoped to the project's agent like the
   // model. The seeds below validate it against the harness's effort ladder.
-  const projectDefaultEffort =
+  const configDefaultEffort =
     prefillConfig?.effort != null &&
     prefillConfig.agentId != null &&
     effectiveAgentId === prefillConfig.agentId
       ? prefillConfig.effort
       : null;
+  const projectEffortLadder =
+    nativeEffortOptions(selectedNativeHarness, projectModelVocab, projectDefaultModelValid) ?? [];
+  const projectEffortCandidates = [
+    agentComposerPick.effort,
+    configDefaultEffort,
+    agentLaunchDefaults?.effort,
+    chatLaunchDefaults?.effort,
+  ].filter((effort): effort is string => effort != null && effort !== "");
+  const projectDefaultEffort =
+    agentComposerPick.effort === ""
+      ? null
+      : (projectEffortCandidates.find((effort) =>
+          projectEffortLadder.some((option) => option.value === effort),
+        ) ??
+        projectEffortCandidates[0] ??
+        null);
   const projectDefaultEffortValid =
     projectDefaultEffort != null &&
-    (
-      nativeEffortOptions(selectedNativeHarness, projectModelVocab, projectDefaultModelValid) ?? []
-    ).some((option) => option.value === projectDefaultEffort)
+    projectEffortLadder.some((option) => option.value === projectDefaultEffort)
       ? projectDefaultEffort
       : null;
+  // A chat with an Omni Agent starts in the harness's automatic reviewer, not the
+  // last pick or the harness default; a pick made during this visit still wins.
+  const omniAgentAutoMode = resolvedProject?.omni_agent_id
+    ? automaticReviewPermissionMode(selectedNativeHarness)
+    : null;
   // Seed the harness's knobs from the user's last picks when the selected
   // harness changes (including the first mount), so a returning user starts a
   // new session on the options they used last for that harness instead of the
@@ -5576,8 +5762,14 @@ function NewChatLandingContent({
     // harness's mode in place — e.g. codex's "full-access" carried onto
     // OpenCode — and flow into the launch args unchanged. A stale value not in
     // the current list resolves to the default for the same reason.
+    const seededOptions = omniAgentAutoMode !== null ? editedOptions : stored;
+    const seededMode = seededOptions.mode;
     const resolve = (modes: readonly { value: string }[], dflt: string) =>
-      stored.mode != null && modes.some((m) => m.value === stored.mode) ? stored.mode : dflt;
+      seededMode != null && modes.some((m) => m.value === seededMode)
+        ? seededMode
+        : omniAgentAutoMode !== null && modes.some((m) => m.value === omniAgentAutoMode)
+          ? omniAgentAutoMode
+          : dflt;
     // A remembered "route every turn" outranks a remembered concrete model: the
     // two are mutually exclusive, and sending both makes the server treat the
     // session as model-pinned and never route. Read from storage (not state) so
@@ -5627,15 +5819,19 @@ function NewChatLandingContent({
       );
     }
     if (supportsPermissionMode) {
+      const modeChosen =
+        seededMode != null &&
+        CLAUDE_NATIVE_PERMISSION_MODES.some((m) => m.value === seededMode) &&
+        (seededMode !== CLAUDE_NATIVE_DEFAULT_PERMISSION_MODE ||
+          seededOptions[PERMISSION_MODE_CHOSEN_KEY] === "1");
+      // A Manual that was only launched with, never picked, isn't shown: the chip names the
+      // mode the create sends.
       setPermissionMode(
-        resolve(CLAUDE_NATIVE_PERMISSION_MODES, CLAUDE_NATIVE_DEFAULT_PERMISSION_MODE),
+        modeChosen || omniAgentAutoMode !== null
+          ? resolve(CLAUDE_NATIVE_PERMISSION_MODES, CLAUDE_NATIVE_DEFAULT_PERMISSION_MODE)
+          : CLAUDE_NATIVE_UNCHOSEN_PERMISSION_MODE,
       );
-      setPermissionModeChosen(
-        stored.mode != null &&
-          CLAUDE_NATIVE_PERMISSION_MODES.some((m) => m.value === stored.mode) &&
-          (stored.mode !== CLAUDE_NATIVE_DEFAULT_PERMISSION_MODE ||
-            stored[PERMISSION_MODE_CHOSEN_KEY] === "1"),
-      );
+      setPermissionModeChosen(modeChosen);
       // The model + effort picker remembers its own last pick (same per-harness
       // snapshot the mode knob uses), validated against the current vocab. With
       // nothing stored (or a retired id) it resolves to "" — unselected, so the
@@ -5659,7 +5855,7 @@ function NewChatLandingContent({
     } else if (supportsApprovalMode) {
       setBypassSandbox(
         selectedNativeHarness === "codex-native" &&
-          stored.mode === CODEX_NATIVE_BYPASS_APPROVAL_VALUE,
+          seededMode === CODEX_NATIVE_BYPASS_APPROVAL_VALUE,
       );
       setApprovalMode(resolve(CODEX_NATIVE_APPROVAL_MODES, CODEX_NATIVE_DEFAULT_APPROVAL_MODE));
       // A remembered routing "on" outranks a remembered concrete model, and
@@ -5721,6 +5917,7 @@ function NewChatLandingContent({
     projectDefaultModel,
     projectDefaultEffort,
     readRememberedHarnessOptions,
+    omniAgentAutoMode,
   ]);
   useEffect(() => {
     if (!sandboxDefaultModelsEnabled || !previewHarness) return;
@@ -5812,7 +6009,7 @@ function NewChatLandingContent({
   // resetting would clobber the mode of whatever native harness comes next.
   useEffect(() => {
     if (pickedHarness !== AUTO_NATIVE_HARNESS_ID) return;
-    setPermissionMode(CLAUDE_NATIVE_DEFAULT_PERMISSION_MODE);
+    setPermissionMode(CLAUDE_NATIVE_UNCHOSEN_PERMISSION_MODE);
     setPermissionModeChosen(false);
   }, [pickedHarness]);
   // Native harnesses receive skill invocations as plain text for their CLI to interpret.
@@ -5971,7 +6168,10 @@ function NewChatLandingContent({
     _setCostControlMode(isAutoHarness(inherited) ? "on" : null);
   }, [curationRejectedTheRememberedPick, effectiveAgentId]);
   const workspaceTrimmed = workspace.trim();
-  const workspaceValid = isValidWorkspace(workspace);
+  // An agent's own home-relative folder counts only as that agent's saved one.
+  const workspaceValid =
+    isValidWorkspace(workspace) ||
+    (isAgentFolder(workspace) && workspace.trim() === storedProjectConfig?.workspace);
   const isCloudHost =
     sandboxSelected || (selectedHost?.name?.toLowerCase().includes("cloud") ?? false);
 
@@ -6157,7 +6357,10 @@ function NewChatLandingContent({
     if (writes.sandboxRepos !== undefined) {
       setSandboxRepoSelections(writes.sandboxRepos);
     }
-    if (writes.hostId !== undefined) setSelectedHostId((cur) => cur ?? writes.hostId!);
+    if (writes.hostId !== undefined) {
+      autoPickedHostRef.current = null;
+      setSelectedHostId((cur) => cur ?? writes.hostId!);
+    }
     if (writes.agentId !== undefined) {
       setPickedAgentId((cur) => cur ?? writes.agentId!);
       if (pickedAgentId === null) {
@@ -6729,7 +6932,14 @@ function NewChatLandingContent({
       };
     }
     if (pendingSkillCompletion) return { field: "other", message: "Loading skills…" };
-    if (pickerLoading || workspaceStartLoading || worktreeRequestPending) {
+    // An agent's chat waits for its launch defaults so it never starts on a model the chip didn't show.
+    if (
+      pickerLoading ||
+      workspaceStartLoading ||
+      worktreeRequestPending ||
+      agentLaunchDefaultsPending ||
+      (chatLaunchDefaultsPending && !smartRoutingHarnessSelected)
+    ) {
       return { field: "other", message: "Loading session configuration…" };
     }
     if (
@@ -7022,6 +7232,7 @@ function NewChatLandingContent({
   };
 
   function selectHost(hostId: string) {
+    autoPickedHostRef.current = null;
     // Persist the explicit pick even when it matches the current selection, so
     // clicking the auto-selected host still records it as the sticky default
     // for the next visit.
@@ -7569,7 +7780,11 @@ function NewChatLandingContent({
         // by the picked host; interactionTelemetry completes/settles the span.
         markSessionCreated(data.id, sandboxSelected ? "sandbox" : "computer");
         if (!siblingSourceId && !sandboxSelected && selectedHostId && workspaceTrimmed) {
-          await launchRunner(selectedHostId, data.id, workspaceTrimmed, bundledGitOptions);
+          // The server made an agent's folder on the host; launch in its absolute path.
+          const launchWorkspace = isAgentFolder(workspaceTrimmed)
+            ? ((await getSessionSlim(data.id)).workspace ?? workspaceTrimmed)
+            : workspaceTrimmed;
+          await launchRunner(selectedHostId, data.id, launchWorkspace, bundledGitOptions);
         }
         // Only now does the session exist for this create: a runner that failed to launch
         // leaves the draft with the viewer, and nothing counts it delivered.
@@ -7838,6 +8053,7 @@ function NewChatLandingContent({
       // successful-create snapshot also covers restored drafts and every
       // harness-specific creation path.
       let launchedOptions: HarnessOptions | null = null;
+      const modelPickedThisVisit = userPickedModelRef.current || userPickedEffortRef.current;
       if (!smartRoutingHarnessSelected) {
         launchedOptions = createdHarnessOptions({
           harness: permissionHarness,
@@ -7851,6 +8067,7 @@ function NewChatLandingContent({
             selectedNativeHarness === "pi-native" || selectedNativeHarness === "codex-native",
           permissionMode,
           permissionModeChosen,
+          modelChosen: modelPickedThisVisit || modelChosenBefore(permissionHarness),
           approvalMode,
           bypassSandbox,
           cursorExecMode,
@@ -7862,7 +8079,25 @@ function NewChatLandingContent({
           costControlMode,
         });
         if (launchedOptions !== null) {
-          writeHarnessOption(permissionHarness, launchedOptions);
+          // An agent chat's own Auto start isn't a pick, so it mustn't become the mode other
+          // chats start in. A mode picked during this visit is remembered as usual.
+          const modePickedThisVisit =
+            pickerEdits?.agentId === effectiveAgentId &&
+            pickerEdits.harness === permissionHarness &&
+            pickerEdits.options.mode != null;
+          // Nor an agent chat's model and effort, saved per agent: plain chats keep their own.
+          const agentChat = agentProjectId !== null;
+          const remembered = Object.fromEntries(
+            Object.entries(launchedOptions).filter(
+              ([key]) =>
+                !(
+                  omniAgentAutoMode !== null &&
+                  !modePickedThisVisit &&
+                  (key === "mode" || key === PERMISSION_MODE_CHOSEN_KEY)
+                ) && !(agentChat && MODEL_CHOICE_KEYS.has(key)),
+            ),
+          );
+          writeHarnessOption(permissionHarness, remembered);
         }
       }
       const launchProjectId = createProjectId;
@@ -7898,7 +8133,7 @@ function NewChatLandingContent({
         );
       }
       // Sandbox creates have no user-picked workspace to remember.
-      if (!sandboxSelected) addRecent(workspaceTrimmed);
+      if (!sandboxSelected && !isAgentFolder(workspaceTrimmed)) addRecent(workspaceTrimmed);
       // Remember the launched harness so the picker promotes it out of "More"
       // next time. Recorded only on a successful create, so a harness the user
       // merely browsed past never earns a primary slot.
@@ -8394,6 +8629,7 @@ function NewChatLandingContent({
                     paths={recent}
                     selectedPath={workspaceTrimmed}
                     onSelect={(path) => {
+                      autoPickedHostRef.current = null;
                       workspaceFromConfigRef.current = false;
                       setWorkspace(path);
                       addRecent(path);
@@ -8505,6 +8741,7 @@ function NewChatLandingContent({
                             name="new-chat-existing-worktree"
                             checked={branchName.trim() === "" && activeWorktree === null}
                             onChange={() => {
+                              autoPickedHostRef.current = null;
                               workspaceFromConfigRef.current = false;
                               if (activeWorktree !== null && mainWorktree !== null) {
                                 setWorkspace(mainWorktree.path);
@@ -8549,6 +8786,7 @@ function NewChatLandingContent({
                                     }
                                     name="new-chat-existing-worktree"
                                     onSelect={() => {
+                                      autoPickedHostRef.current = null;
                                       workspaceFromConfigRef.current = false;
                                       setWorkspace(worktree.path);
                                       setBranchName("");
@@ -8577,7 +8815,10 @@ function NewChatLandingContent({
                         id="landing-branch-name"
                         type="text"
                         value={branchName}
-                        onChange={(e) => setBranchName(e.target.value)}
+                        onChange={(e) => {
+                          autoPickedHostRef.current = null;
+                          setBranchName(e.target.value);
+                        }}
                         placeholder="feature/my-branch"
                         // Suppress the browser's native autofill dropdown so it
                         // doesn't overlay our worktree combobox. `off` alone is
@@ -8793,7 +9034,10 @@ function NewChatLandingContent({
                 {siblingSourceId
                   ? "Add nested agent"
                   : isMobileViewport
-                    ? "Start a new session in"
+                    ? // The folder chip finishes the sentence; without a host there is none.
+                      noExecutionTargetSelected
+                      ? "Start a new session"
+                      : "Start a new session in"
                     : selectedProject || heading}
               </h1>
             ) : null}
@@ -9106,6 +9350,12 @@ function NewChatLandingContent({
                             <ComposerHostTrigger
                               appearance={isMobileViewport ? "header" : "composer"}
                               label={hostChipLabel}
+                              text={
+                                // Not while a connect is under way: the label says so then.
+                                noExecutionTargetSelected && hostLabel === "No host selected"
+                                  ? "Choose host"
+                                  : undefined
+                              }
                               status={
                                 sandboxSelected ? undefined : (selectedHost?.status ?? "offline")
                               }
@@ -9333,18 +9583,8 @@ function NewChatLandingContent({
                 it has no permission mode to pick. */}
                     {landingAgentId === null && (
                       <SessionControlPortal sessionId={null} slot="permission">
-                        {noExecutionTargetSelected ? (
-                          <ComposerPermissionPicker
-                            label="Permission mode"
-                            value="No host selected"
-                            harness={permissionHarness}
-                            disabled
-                            iconOnly
-                            options={directModeOptions}
-                            onSelect={selectDirectMode}
-                            testIdPrefix="new-chat-landing"
-                          />
-                        ) : pickerLoading &&
+                        {/* With no host there is no mode to pick yet. */}
+                        {noExecutionTargetSelected ? null : pickerLoading &&
                           !interactiveWhileLoading &&
                           cachedPermission === null ? (
                           <NewChatPickerLoading
@@ -9643,6 +9883,7 @@ function NewChatLandingContent({
                 : "Choose a folder for the new session."
             }
             onConfirm={(path) => {
+              autoPickedHostRef.current = null;
               workspaceFromConfigRef.current = false;
               setWorkspace(path);
               addRecent(path);

@@ -38,6 +38,7 @@ from omnigent.harnesses.claude_native.bridge import (
 )
 from omnigent.native import native_policy_hook, policy_allow_cache
 from omnigent.native.elicitation_reattach import PRE_RESOLVED_ELICITATION_TTL_S
+from omnigent.native.permission_denials import UNANSWERED_PERMISSION_REQUEST_REASON
 from omnigent.server_rejection import BAN_DETAIL
 from omnigent.telemetry.request_headers import client_user_agent
 from tests._helpers.child_questions import question_family
@@ -1334,18 +1335,16 @@ def test_permission_request_hook_moves_unforwarded_question_to_chat_text(
     ], "a lost question poll keeps retrying only while the server holds its answer"
 
 
-@pytest.mark.parametrize("empty_response", [False, True], ids=["transport-failed", "timed-out"])
 def test_permission_request_hook_leaves_other_unforwarded_tools_to_the_terminal(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
-    empty_response: bool,
 ) -> None:
     """
-    Other tools the hook can't forward still fall back to Claude's own prompt.
+    Other tools the server never took still fall back to Claude's own prompt.
 
-    Denying them would block an edit or command the terminal user could
-    still approve.
+    No web card was shown, so denying them would block an edit or command the
+    terminal user could still approve.
     """
     monkeypatch.setattr("omnigent.harnesses.claude_native.bridge._TRUSTED_PARENT", tmp_path)
     monkeypatch.setattr("omnigent.harnesses.claude_native.bridge._BRIDGE_ROOT", tmp_path / "root")
@@ -1353,7 +1352,7 @@ def test_permission_request_hook_leaves_other_unforwarded_tools_to_the_terminal(
 
     def _no_verdict(*_args: object, **kwargs: object) -> httpx.Response | None:
         windows.append(kwargs.get("answer_window_s"))
-        return httpx.Response(200) if empty_response else None
+        return None
 
     monkeypatch.setattr(claude_native_hook, "_post_hook_with_reattach", _no_verdict)
     bridge_dir = _prepare_permission_bridge(tmp_path, "conv_bash_lost")
@@ -1365,6 +1364,71 @@ def test_permission_request_hook_leaves_other_unforwarded_tools_to_the_terminal(
     assert exit_code == 0
     assert capsys.readouterr().out == ""
     assert windows == [None], "other tools keep the bounded retry and terminal fallback"
+
+
+def _assert_unanswered_denial(stdout: str) -> None:
+    """Assert the hook ended the turn with a denial that says nobody rejected the call."""
+    assert stdout, "an unanswered web card left Claude's hidden terminal prompt waiting"
+    output = json.loads(stdout)
+    assert output["hookSpecificOutput"]["hookEventName"] == "PermissionRequest"
+    assert output["hookSpecificOutput"]["decision"] == {
+        "behavior": "deny",
+        "message": UNANSWERED_PERMISSION_REQUEST_REASON,
+        "interrupt": True,
+    }
+    assert "did not reject" in UNANSWERED_PERMISSION_REQUEST_REASON
+
+
+def test_permission_request_hook_ends_the_turn_when_its_web_card_expires(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """
+    A Write whose web card the server closed unanswered is denied, not left to the terminal.
+
+    Claude's own prompt waits in a terminal a web user never sees, and a later
+    Stop's Escape rejects it there, so the model tells the user they refused it.
+    """
+    monkeypatch.setattr("omnigent.harnesses.claude_native.bridge._TRUSTED_PARENT", tmp_path)
+    monkeypatch.setattr("omnigent.harnesses.claude_native.bridge._BRIDGE_ROOT", tmp_path / "root")
+    monkeypatch.setattr(
+        claude_native_hook, "_post_hook_with_reattach", lambda *_a, **_k: httpx.Response(200)
+    )
+    bridge_dir = _prepare_permission_bridge(tmp_path, "conv_write_expired")
+    payload = {
+        "hook_event_name": "PermissionRequest",
+        "tool_name": "Write",
+        "tool_input": {"file_path": "/tmp/notes.md", "content": "hi"},
+    }
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(payload)))
+
+    exit_code = claude_native_hook.main(["permission-request", "--bridge-dir", str(bridge_dir)])
+
+    assert exit_code == 0
+    _assert_unanswered_denial(capsys.readouterr().out)
+
+
+def test_permission_request_hook_ends_the_turn_when_a_shown_card_loses_the_server(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """
+    A parked card whose re-POSTs stay unauthorized is denied when the hook gives up.
+
+    The server held the first poll, so the web card was on screen; nobody can
+    answer Claude's terminal prompt either once the hook stops retrying.
+    """
+    monkeypatch.setattr(native_policy_hook, "policy_hook_reauth", lambda *_a: lambda: None)
+    held = claude_native_hook._PERMISSION_HELD_POLL_FLOOR_S + 50.0
+
+    client = _run_scripted_permission_hook(
+        tmp_path, monkeypatch, tool_name="Write", script=[("severed", held), ("401", 0.0)]
+    )
+
+    _assert_unanswered_denial(capsys.readouterr().out)
+    assert client.calls[1] == held, "the sever re-POSTs at once"
 
 
 def test_question_answered_during_silently_dead_poll_reaches_claude(

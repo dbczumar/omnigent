@@ -9,6 +9,7 @@ The scope only removes reach; each route still enforces its ordinary permissions
 from __future__ import annotations
 
 import asyncio
+import logging
 from collections import deque
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, replace
@@ -62,7 +63,7 @@ AUTOMATION_SOURCE_LABEL_KEYS = (
     *SCHEDULED_PERMISSION_LABEL_KEYS,
     WRAPPER_LABEL_KEY,
 )
-SessionOperation = Literal["read", "peer_message", "change", "fork", "own"]
+SessionOperation = Literal["read", "history_read", "peer_message", "change", "fork", "own"]
 # Where a request keeps its verified origin, and the projects resolved for it.
 _ORIGIN_SCOPE_KEY = "omnigent.agent_scope_origin"
 _SOURCE_SCOPE_KEY = "omnigent.agent_scope_source"
@@ -77,6 +78,8 @@ _CHAT_LABEL_KEYS = (
     FORWARDED_INPUT_CAP_LABEL,
 )
 _FORK_ANCESTRY_KEY = "omnigent.agent_fork_ancestry"
+
+_logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -464,6 +467,59 @@ class AgentSessionScope:
             for project_id in projects
         )
 
+    def _reports_back(self, connection: HTTPConnection, source: AgentSource, target: Any) -> bool:
+        """Whether every origin is on the agent an open task of the person's chat was handed to.
+
+        The receiving agent's sessions, its Back office and workers included, report back
+        to the one chat that handed it the work, keyed by the requesting board's hand-off
+        record, never to the person's other threads.
+        """
+        from omnigent.omni_agents.hand_offs import open_hand_off
+
+        factory = getattr(connection.app.state, "factory", None)
+        if factory is None or source.unresolved or not source.sessions:
+            return False
+        projects = {project for _, project in source.sessions}
+        if len(projects) != 1 or None in projects:
+            return False
+        chat = self._conversations.get_conversation(target.id, label_keys=_CHAT_LABEL_KEYS)
+        if (
+            chat is None
+            or not chat.project_id
+            or chat.parent_conversation_id
+            or chat.root_conversation_id not in (None, chat.id)
+            or any(chat.labels.get(key) for key in _CHAT_LABEL_KEYS)
+        ):
+            return False
+        (agent_project,) = projects
+        assert agent_project is not None
+        try:
+            return open_hand_off(factory, chat, agent_project) is not None
+        except Exception:
+            _logger.warning("Couldn't read the hand-offs of chat %s", chat.id, exc_info=True)
+            return False
+
+    def _persons_own_thread(
+        self, connection: HTTPConnection, source: AgentSource, target: Any
+    ) -> bool:
+        """Whether every origin may message *target* under the agents' thread rules.
+
+        That is one of the same person's own top-level chats on another agent.
+        """
+        from omnigent.omni_agents.scope import message_refusal
+
+        factory = getattr(connection.app.state, "factory", None)
+        if factory is None:
+            return False
+        thread = factory.session_conversation(target.id)
+        if thread is None:
+            return False
+        for session_id, _ in source.sessions:
+            origin = factory.session_conversation(session_id)
+            if origin is None or message_refusal(factory, origin, thread) is not None:
+                return False
+        return True
+
     def require(
         self,
         connection: HTTPConnection,
@@ -477,6 +533,9 @@ class AgentSessionScope:
 
         *cache* holds the rows a caller's other checks in this request read or will read.
         """
+        history_read = operation == "history_read"
+        if history_read:
+            operation = "read"
         if not agent_scope_enabled(connection):
             return
         ancestry = connection.scope.get(_EVENT_ANCESTRY_KEY)
@@ -507,7 +566,15 @@ class AgentSessionScope:
                 connection, source, [target], cache, fresh=fresh_source
             )
         if not peer and operation == "peer_message":
-            peer = self._between_agent_chats(source, target)
+            peer = self._between_agent_chats(source, target) or self._reports_back(
+                connection, source, target
+            )
+        elif not peer and history_read:
+            # A person's chat reads the history of their own chat with another agent, to
+            # see what came of a message it sent there; nothing else of it opens.
+            peer = self._between_agent_chats(source, target) and self._persons_own_thread(
+                connection, source, target
+            )
         if not peer and self.hidden(target, source, cache):
             raise OmnigentError("Conversation not found", code=ErrorCode.NOT_FOUND)
         if self._permission_store is not None and not check_session_access(
@@ -1007,6 +1074,8 @@ class AgentSessionScope:
             if method == "POST" and path.endswith("/events"):
                 return  # Parsed events are authorized together by the handler.
             operation: SessionOperation = "read" if method in {"GET", "HEAD"} else "change"
+            if method == "GET" and path.rstrip("/").endswith(f"/{session_id}/items"):
+                operation = "history_read"
             if method == "POST" and path.endswith("/fork"):
                 operation = "fork"
             elif method == "POST" and path.endswith(

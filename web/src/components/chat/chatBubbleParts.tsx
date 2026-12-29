@@ -18,6 +18,7 @@ import {
 } from "react";
 import {
   ArrowUpIcon,
+  BotIcon,
   CheckIcon,
   ChevronRightIcon,
   ChevronUpIcon,
@@ -157,7 +158,11 @@ import { codexAsyncQuestionReplyText } from "@/lib/codexAsyncQuestionReply";
 import { showToast } from "@/components/ui/toast";
 import { useIsMobileViewport } from "@/hooks/useIsMobileViewport";
 import { useFoldAssistantNarration } from "@/lib/foldNarrationPreferences";
-import { useIsOmniAgentThread, useOmniAgentName } from "@/hooks/useIsOmniAgentThread";
+import {
+  useIsOmniAgentThread,
+  useOmniAgentName,
+  useOmniAgentThreadAgent,
+} from "@/hooks/useIsOmniAgentThread";
 import { useServerInfo } from "@/lib/CapabilitiesContext";
 import { isFeatureEnabled } from "@/lib/capabilities";
 import { usePeerSessionMessageDisplay } from "@/lib/peerSessionMessagePreferences";
@@ -924,6 +929,8 @@ export function WorkingIndicator() {
     hasPendingOwnElicitation(s.blocks, s.conversationId),
   );
   const rootAgentWorking = useAgentTurnActive();
+  const rootConversationId = useChatStore((s) => s.conversationId);
+  const threadAgent = useOmniAgentThreadAgent(scopedConversationId ?? rootConversationId);
   const terminalFirst = useTerminalFirst();
   const bgCount = scopedConversationId ? scopedState.backgroundTaskCount : rootBgCount;
   const blockedOn = scopedConversationId ? scopedState.blockedOn : rootBlockedOn;
@@ -1005,10 +1012,31 @@ export function WorkingIndicator() {
       <Message from="assistant" data-testid="working-indicator" aria-hidden="true">
         <MessageContent>
           <div className="flex items-center gap-1.5 py-0.5">
-            <BrandLogo variant="icon" className="otto-working h-4 w-auto shrink-0" />
-            <Shimmer className="text-sm" duration={1.5}>
-              {label}
-            </Shimmer>
+            {threadAgent && threadAgent.icon !== "starfish" ? (
+              // A created agent's chat shows that agent working, not Omni.
+              <BotIcon
+                data-testid="working-indicator-agent-icon"
+                className={cn(
+                  "size-4 shrink-0 text-muted-foreground",
+                  !blockedOn && "otto-working",
+                )}
+              />
+            ) : (
+              <BrandLogo
+                variant="icon"
+                className={cn("h-4 w-auto shrink-0", !blockedOn && "otto-working")}
+              />
+            )}
+            {blockedOn && !stopRequested ? (
+              // A block waits on the person, so it reads as steady text, not a fading shimmer.
+              <span className="text-sm text-foreground" data-testid="working-indicator-blocked">
+                {label}
+              </span>
+            ) : (
+              <Shimmer className="text-sm" duration={1.5}>
+                {label}
+              </Shimmer>
+            )}
           </div>
         </MessageContent>
       </Message>
@@ -1548,7 +1576,7 @@ function UserBubble({
   // the content is a pure system marker, swap in a muted centered indicator.
   // Another session's message is never one: it keeps its sender attribution.
   if (!origin && images.length === 0 && fileChips.length === 0) {
-    const parsed = parseSystemMessage(text);
+    const parsed = parseSystemMessage(text, { origin: bubble.origin });
     if (parsed) return <SystemMessageView message={parsed} />;
   }
   if (ticketUpdate) {
@@ -1909,6 +1937,8 @@ function AssistantBubble({
   const conversationId = scopedConversationId ?? activeConversationId;
   const rootSessionStatus = useChatStore((s) => s.sessionStatus);
   const rootHasPendingElicitation = useChatStore((s) => hasPendingElicitationBlock(s.blocks));
+  // When this tab saw the latest turn end; its reply can still be on the way.
+  const rootTurnEndedAt = useChatStore((s) => s.activeResponse?.completedAt ?? null);
   const sessionStatus = scopedConversationId ? scopedState.sessionStatus : rootSessionStatus;
   // A pending blocking elicitation means the turn is parked awaiting the user — still in
   // flight even when its lifecycle or the session status reads settled.
@@ -2050,6 +2080,11 @@ function AssistantBubble({
   // A bubble carrying an error but no prose stands alone as a thread-level
   // element — the hover footer belongs to assistant text, not to the error.
   const errorOnly = hasError && !markdownText;
+  // Mid-turn, a bubble with no prose yet would show a row of actions and a time with nothing
+  // to act on. Background work alone doesn't count: its turn is over.
+  const liveWithoutProse =
+    !markdownText &&
+    (bubble.lifecycle === "streaming" || (isLastAssistant && sessionStatus === "running"));
   // A bubble whose items are all errors (e.g. an undelivered-message notice) is a
   // thread-level card, not an assistant reply, so it takes the "error" role; a
   // failed turn that still produced tool or reasoning output keeps the assistant role.
@@ -2122,23 +2157,25 @@ function AssistantBubble({
             onContinue={recoveryDisabled ? undefined : () => continueTurn()}
           />
         )}
-        {conversationOnly && isLastAssistant && !bubble.continued && !stoppedEarly && (
-          <TurnQuietNotice
-            items={mainItems}
-            lifecycle={bubble.lifecycle}
-            // A turn parked on the person's answer isn't stuck, so it gets no quiet line.
-            live={
-              !hasPendingElicitation &&
-              isTurnPossiblyLive({
+        {/* A turn parked on the person's answer is neither stuck nor over, so it gets no line. */}
+        {conversationOnly &&
+          isLastAssistant &&
+          !bubble.continued &&
+          !stoppedEarly &&
+          !hasPendingElicitation && (
+            <TurnQuietNotice
+              items={mainItems}
+              lifecycle={bubble.lifecycle}
+              endedAt={scopedConversationId ? null : rootTurnEndedAt}
+              live={isTurnPossiblyLive({
                 sessionStatus,
                 turnLifecycle: bubble.lifecycle,
                 isLastAssistant,
                 hasPendingElicitation,
                 showsWorking,
-              })
-            }
-          />
-        )}
+              })}
+            />
+          )}
         {bubble.lifecycle === "cancelled" && (
           <p
             className="mt-1 flex items-center gap-1 text-sm text-muted-foreground"
@@ -2148,8 +2185,8 @@ function AssistantBubble({
             <span>Interrupted</span>
           </p>
         )}
-        {/* Skip fold-only and error-only bubbles. Order: actions, then timestamp. */}
-        {!foldOnly && !errorOnly && (
+        {/* Skip fold-only, error-only and live prose-less bubbles. Order: actions, then timestamp. */}
+        {!foldOnly && !errorOnly && !liveWithoutProse && (
           <>
             {visibilityToggle}
             <div
@@ -2218,9 +2255,9 @@ function AssistantBubble({
             <SideChatAnchorLink links={sideChatLinks} />
           </>
         )}
-        {/* Fold-only and error-only bubbles have no action row; their model and
-            effort still need a home once the receipts leave the body. */}
-        {(foldOnly || errorOnly) && turnSettings && (
+        {/* Fold-only, error-only and live prose-less bubbles have no action row; their
+            model and effort still need a home once the receipts leave the body. */}
+        {(foldOnly || errorOnly || liveWithoutProse) && turnSettings && (
           <div className="flex items-center" data-testid="message-info-row">
             <TurnSettingsInfo settings={turnSettings} />
           </div>
