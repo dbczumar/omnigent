@@ -260,10 +260,10 @@ async def test_http_and_mcp_return_only_fenced_dtos_and_audit_first(
     if action == "stages":
         records = list(data["stages"])
         stages = []
-        for position in range(4):
+        for position in range(5):
             assert len(data["stages"]) == 1
             stages.append(data["stages"][0]["id"])
-            if position == 3:
+            if position == 4:
                 assert data["next_cursor"] is None
                 break
             assert isinstance(data["next_cursor"], str) and data["next_cursor"]
@@ -289,7 +289,7 @@ async def test_http_and_mcp_return_only_fenced_dtos_and_audit_first(
             assert data == _data(tool)
             records.extend(data["stages"])
             reads += 2
-        assert stages == ["open", "in_progress", "review", "done"]
+        assert stages == ["open", "in_progress", "review", "done", "canceled"]
     assert [row["action"] for row in recorded] == [action] * reads
     assert all(
         row["source_session_id"] == board.session_id and row["user_id"] == ALICE

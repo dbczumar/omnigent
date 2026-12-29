@@ -14,6 +14,7 @@ from omnigent.omni_agents.guidance import (
     KEEP_GOING_GUIDANCE,
     OMNI_GUIDANCE,
     PURPOSE_MAX_CHARS,
+    REPLY_FORMAT_GUIDANCE,
     REQUESTER_STEPS_GUIDANCE,
     ROLE_OMNI_GUIDANCE,
     SCRATCH_FILES_GUIDANCE,
@@ -160,6 +161,23 @@ def test_a_persons_chat_writes_readable_times_and_no_raw_ids() -> None:
     assert "never paste raw ids" in voice
     # The chat shows a made automation as a chip, so the reply needn't restate it.
     assert "shows it as a chip people can open and edit" in voice
+
+
+@pytest.mark.parametrize(
+    ("guidance", "section"),
+    [(OMNI_GUIDANCE, "### How you talk"), (ROLE_OMNI_GUIDANCE, "### How you write")],
+    ids=["front-desk", "role"],
+)
+def test_a_schedule_is_a_list_or_table_and_fences_are_only_for_code(
+    guidance: str, section: str
+) -> None:
+    assert REPLY_FORMAT_GUIDANCE in guidance.partition(section)[2].partition("\n### ")[0]
+    text = " ".join(REPLY_FORMAT_GUIDANCE.split())
+    assert "as prose, a list or a table, never in a fenced code block" in text
+    assert "A schedule, agenda, itinerary or plan is a list or a table" in text
+    assert "A fence is only for text to run or copy exactly" in text
+    # Save approvals are fenced blocks the chat draws as cards; they must survive this rule.
+    assert "a block a tool returns for your reply, which you pass on unchanged" in text
 
 
 @pytest.mark.parametrize(
