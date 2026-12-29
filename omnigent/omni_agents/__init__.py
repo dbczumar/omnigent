@@ -48,3 +48,26 @@ def runs_as_owner(config: Any, owner: str | None) -> bool:
         return False
     identity = block.get("identity")
     return not isinstance(identity, str) or not identity or identity == owner
+
+
+#: The ``omni_agent`` block key listing who the agent ran as before, and until when.
+EARLIER_IDENTITIES_KEY = "earlier_identities"
+
+
+def started_as_earlier_identity(config: Any, session_owner: str | None, created_at: Any) -> bool:
+    """Whether a session is one the agent's earlier identity started before it changed.
+
+    When an agent's ownership moves, tickets already running finish under the old
+    identity, so its sessions from before the change still work for the project.
+    """
+    block = agent_block(config)
+    if block is None or session_owner is None or not isinstance(created_at, int):
+        return False
+    entries = block.get(EARLIER_IDENTITIES_KEY)
+    return isinstance(entries, list) and any(
+        isinstance(entry, dict)
+        and entry.get("identity") == session_owner
+        and isinstance(until := entry.get("until"), int)
+        and created_at <= until
+        for entry in entries
+    )

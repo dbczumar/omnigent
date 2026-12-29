@@ -1698,7 +1698,7 @@ class FactoryRuntime:
             return None
         owner = self.owner_of_session(session) if self._session_owner is not None else None
         if parse_id(session.project_id) != parse_id(project.id) or (
-            self._session_owner is not None and owner != project.user_id
+            self._session_owner is not None and not self.works_for_project(project, owner, session)
         ):
             _logger.warning(
                 "Not delivering project %s ticket activity to session %s, which is outside "
@@ -1708,6 +1708,29 @@ class FactoryRuntime:
             )
             return None
         return session
+
+    def works_for_project(
+        self, project: Project, owner: str | None, session: Conversation
+    ) -> bool:
+        """Whether a session owned by *owner* works for *project*: its owner's, or a ticket
+        worker an agent's earlier identity started before the identity changed, which
+        finishes its ticket as that identity."""
+        if owner == project.user_id:
+            return True
+        from omnigent.factory.ticket_workers import TICKET_WORKER_LABEL_KEY
+        from omnigent.omni_agents import started_as_earlier_identity
+
+        if session.archived or not started_as_earlier_identity(
+            project.config, owner, session.created_at
+        ):
+            # A ticket reopened after the change gets a fresh worker as the new identity.
+            return False
+        labels = session.labels
+        if TICKET_WORKER_LABEL_KEY not in labels and self._sessions is not None:
+            # Callers may hold a narrow label projection; this path is rare enough to reread.
+            full = self._sessions.get_conversation(session.id)
+            labels = full.labels if full is not None else {}
+        return bool(labels.get(TICKET_WORKER_LABEL_KEY))
 
     def notification_input_saved(
         self, project: Project, session_id: str | Conversation | None, input_id: str
@@ -1722,7 +1745,9 @@ class FactoryRuntime:
         )
         if session is None or parse_id(session.project_id) != parse_id(project.id):
             return False
-        if self._session_owner is not None and self._session_owner(session) != project.user_id:
+        if self._session_owner is not None and not self.works_for_project(
+            project, self._session_owner(session), session
+        ):
             return False
         return self._sessions.get_item(
             session.id, input_id

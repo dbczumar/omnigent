@@ -203,6 +203,36 @@ class ProjectStore(ABC):
         ...
 
     @abstractmethod
+    def reassign_owner(
+        self,
+        project_id: str,
+        *,
+        user_id: str,
+        new_owner: str,
+        rewrite: Callable[[dict[str, Any]], dict[str, Any] | None],
+        former_owner_level: int | None,
+    ) -> Project | None:
+        """
+        Make *new_owner* the owner of a project *user_id* owns, in one write.
+
+        The new owner's own share, if any, is dropped, since the owner is never a
+        grantee; the former owner keeps *former_owner_level* as a share, or no access.
+
+        :param project_id: Opaque project identifier.
+        :param user_id: The current owner.
+        :param new_owner: Who owns it after.
+        :param rewrite: Builds the config to store, as :meth:`update` takes it, from
+            the locked row's stored config, so edits made since a read aren't lost;
+            returning ``None`` leaves the project as it is.
+        :param former_owner_level: The former owner's share level after, or ``None``.
+        :returns: The moved :class:`Project`, or ``None`` if *user_id* doesn't own it
+            or *rewrite* returns ``None``.
+        :raises OmnigentError: ``ALREADY_EXISTS`` if *new_owner* already has a project
+            with its name.
+        """
+        ...
+
+    @abstractmethod
     def delete(self, project_id: str, *, user_id: str | None) -> bool:
         """
         Delete an owned project. Idempotent.

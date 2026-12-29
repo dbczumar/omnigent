@@ -27,8 +27,10 @@ from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
+from omnigent.db.utils import now_epoch
 from omnigent.entities import Conversation, Project
 from omnigent.errors import ErrorCode, OmnigentError
+from omnigent.omni_agents import EARLIER_IDENTITIES_KEY
 from omnigent.server.auth import LEVEL_EDIT, LEVEL_MANAGE, LEVEL_READ
 from omnigent.server.routes._auth_helpers import get_session_owner_id
 from omnigent.stores.conversation_store import ConversationStore
@@ -63,6 +65,17 @@ SHARED_ACCESS = {LEVEL_MANAGE: "manager", LEVEL_EDIT: "editor", LEVEL_READ: "vie
 MONTHLY_LIMIT_MAX_MICROS = 1_000_000 * 1_000_000
 #: How long a deleted agent can be restored.
 RESTORE_WINDOW_S = 30 * 24 * 3600
+#: The ``omni_agent`` block key of a transfer waiting for its recipient.
+TRANSFER_KEY = "transfer"
+#: The ``omni_agent`` block key of the agent's finished transfers.
+TRANSFERS_KEY = "transfers"
+#: Launch defaults that name the former owner's machine or agent, dropped when ownership moves.
+OWNER_LAUNCH_DEFAULTS = ("host_type", "host_id", "workspace", "agent_id", "model", "effort")
+#: Longest person id a transfer accepts, as the project shares store it.
+TRANSFER_TO_MAX_CHARS = 128
+#: How long after an identity change a launch as the former identity still counts
+#: as started before it.
+EARLIER_IDENTITY_GRACE_SECONDS = 120
 
 # Fixed namespace for Omni's per-user project id; never change it, or every user's
 # Omni would be created again under a new id.
@@ -106,6 +119,10 @@ class OmniAgent:
     monthly_limit_micros: int | None = None
     #: What deleting it archived, while it's deleted; see :mod:`omnigent.omni_agents.deletion`.
     deleted: dict[str, Any] | None = None
+    #: A transfer waiting for its recipient to set the identity: ``to``, ``by`` and ``at``.
+    transfer: dict[str, Any] | None = None
+    #: Finished transfers, oldest first: ``from``, ``to``, ``by``, ``at`` and ``identity_set_at``.
+    transfers: tuple[dict[str, Any], ...] = ()
 
     @property
     def shared(self) -> bool:
@@ -164,6 +181,12 @@ class OmniAgent:
             opened=block.get("opened") is True,
             monthly_limit_micros=limit if type(limit) is int and limit > 0 else None,
             deleted=deleted if isinstance(deleted := block.get("deleted"), dict) else None,
+            transfer=_pending_transfer(block.get(TRANSFER_KEY)),
+            transfers=tuple(
+                entry for entry in block.get(TRANSFERS_KEY) or () if isinstance(entry, dict)
+            )
+            if isinstance(block.get(TRANSFERS_KEY), list)
+            else (),
         )
 
     def to_response(self) -> dict[str, Any]:
@@ -187,6 +210,8 @@ class OmniAgent:
             "monthly_limit_micros": self.monthly_limit_micros,
             "deleted_at": self.deleted_at,
             "restore_until": self.restore_until,
+            "transfer": self.transfer,
+            "transfers": list(self.transfers),
             "icon": "starfish" if self.builtin == OMNI_BUILTIN else None,
             "created_at": self.project.created_at,
             "updated_at": self.project.updated_at,
@@ -195,6 +220,12 @@ class OmniAgent:
         if self.access not in ("owner", SHARED_ACCESS[LEVEL_MANAGE]):
             del response["monthly_limit_micros"]
         return response
+
+
+def _pending_transfer(value: Any) -> dict[str, Any] | None:
+    if not isinstance(value, dict) or not isinstance(value.get("to"), str) or not value["to"]:
+        return None
+    return {"to": value["to"], "by": value.get("by"), "at": value.get("at")}
 
 
 def creation_announcement(agent: OmniAgent, creator: OmniAgent) -> str:
@@ -501,6 +532,159 @@ class OmniAgentService:
             config=config,
         )
         return OmniAgent.from_project(project) if project is not None else None
+
+    # ── Transfer ──────────────────────────────────────────────────
+
+    def transfer(
+        self, factory: FactoryRuntime | None, user_id: str | None, agent: OmniAgent, to: str
+    ) -> OmniAgent:
+        """Start moving *agent* from its owner *user_id* to the person *to*.
+
+        Nothing about how it runs changes yet: it keeps running as its owner until
+        *to* sets the identity (:meth:`set_identity`). *to* can see it meanwhile.
+
+        :raises OmnigentError: ``FORBIDDEN`` unless *user_id* owns it; ``INVALID_INPUT``
+            for Omni, a bad person id, or the owner themselves.
+        """
+        if agent.project.user_id != user_id or user_id is None:
+            raise OmnigentError("Only the agent's owner can transfer it", code=ErrorCode.FORBIDDEN)
+        if agent.builtin == OMNI_BUILTIN:
+            raise OmnigentError("Omni can't be transferred", code=ErrorCode.INVALID_INPUT)
+        recipient = (to or "").strip()
+        if not recipient or len(recipient) > TRANSFER_TO_MAX_CHARS:
+            raise OmnigentError(
+                f"Name a person, in at most {TRANSFER_TO_MAX_CHARS} characters",
+                code=ErrorCode.INVALID_INPUT,
+            )
+        if recipient == user_id:
+            raise OmnigentError("You already own this agent", code=ErrorCode.INVALID_INPUT)
+        pending = agent.transfer
+        if pending is not None and pending["to"] != recipient:
+            self._drop_recipient_view(factory, user_id, agent)
+        raw = (agent_block(agent.project) or {}).get(TRANSFER_KEY)
+        viewer = (
+            pending is not None
+            and pending["to"] == recipient
+            and isinstance(raw, dict)
+            and raw.get("viewer") is True
+        )
+        if not viewer and factory is not None:
+            if factory.project_level(agent.project, recipient) is None:
+                # They need to see the agent to take it over; a Viewer can't act as anyone.
+                factory.grant_project(agent.project, recipient, LEVEL_READ, actor=user_id)
+                viewer = True
+        record: dict[str, Any] = {"to": recipient, "by": user_id, "at": now_epoch()}
+        if viewer:
+            record["viewer"] = True
+        return self._set_owner_flags(user_id, agent, **{TRANSFER_KEY: record})
+
+    def cancel_transfer(
+        self, factory: FactoryRuntime | None, user_id: str | None, agent: OmniAgent
+    ) -> OmniAgent:
+        """Withdraw a transfer its recipient hasn't taken up; only the owner can."""
+        if agent.project.user_id != user_id:
+            raise OmnigentError(
+                "Only the agent's owner can cancel its transfer", code=ErrorCode.FORBIDDEN
+            )
+        if agent.transfer is None:
+            return agent
+        self._drop_recipient_view(factory, user_id, agent)
+        return self._set_owner_flags(user_id, agent, **{TRANSFER_KEY: None})
+
+    def _set_owner_flags(self, user_id: str | None, agent: OmniAgent, **flags: Any) -> OmniAgent:
+        """:meth:`_set_flags` for a write only the owner may make, refusing a stale one."""
+        updated = self._set_flags(user_id, agent, **flags)
+        if updated is agent:
+            # _set_flags hands *agent* back when the write didn't land, i.e. ownership
+            # moved since the read.
+            raise OmnigentError(
+                "The agent changed hands; reload and try again", code=ErrorCode.CONFLICT
+            )
+        return updated
+
+    @staticmethod
+    def _drop_recipient_view(
+        factory: FactoryRuntime | None, user_id: str | None, agent: OmniAgent
+    ) -> None:
+        """Remove the Viewer share a transfer gave its recipient, if it gave one."""
+        raw = (agent_block(agent.project) or {}).get(TRANSFER_KEY)
+        if factory is None or agent.transfer is None or not isinstance(raw, dict):
+            return
+        if raw.get("viewer") and user_id is not None:
+            if factory.project_level(agent.project, agent.transfer["to"]) == LEVEL_READ:
+                factory.revoke_project(agent.project, agent.transfer["to"], actor=user_id)
+
+    def set_identity(self, user_id: str | None, agent: OmniAgent) -> OmniAgent:
+        """The transfer's recipient takes the agent over: it runs as them from now on.
+
+        They become its owner. Ticket workers already running finish as the former
+        owner (see :func:`omnigent.omni_agents.started_as_earlier_identity`); the
+        former owner keeps an Editor's access, so they keep their thread with it but
+        can't act as the new owner. Launch defaults naming the former owner's machine
+        or agent are dropped. The board, its shares, mandate, memory and skills stay.
+
+        :raises OmnigentError: ``FORBIDDEN`` unless the agent is being transferred to
+            *user_id*; ``ALREADY_EXISTS`` when they already have a project by its name.
+        """
+        pending = agent.transfer
+        if pending is None or user_id is None or pending["to"] != user_id:
+            raise OmnigentError(
+                "Only the person this agent is being transferred to can set its identity",
+                code=ErrorCode.FORBIDDEN,
+            )
+        former = agent.project.user_id
+        assert former is not None
+        now = now_epoch()
+
+        def rewrite(stored: dict[str, Any]) -> dict[str, Any] | None:
+            stored_block = stored.get(OMNI_AGENT_CONFIG_KEY)
+            if not isinstance(stored_block, dict):
+                return None
+            if _pending_transfer(stored_block.get(TRANSFER_KEY)) != pending:
+                # A cancel or retarget since the read wins.
+                return None
+            block = {key: value for key, value in stored_block.items() if key != TRANSFER_KEY}
+            transfers = block.get(TRANSFERS_KEY)
+            block[TRANSFERS_KEY] = [
+                *(transfers if isinstance(transfers, list) else ()),
+                {
+                    "from": former,
+                    "to": user_id,
+                    "by": pending.get("by"),
+                    "at": pending.get("at"),
+                    "identity_set_at": now,
+                },
+            ]
+            earlier = block.get(EARLIER_IDENTITIES_KEY)
+            block[EARLIER_IDENTITIES_KEY] = [
+                *(earlier if isinstance(earlier, list) else ()),
+                {
+                    "identity": block.get("identity") or former,
+                    # Launches that read the old owner just before the switch count too.
+                    "until": now + EARLIER_IDENTITY_GRACE_SECONDS,
+                },
+            ]
+            block["identity"] = user_id
+            config = {
+                key: value for key, value in stored.items() if key not in OWNER_LAUNCH_DEFAULTS
+            }
+            config[OMNI_AGENT_CONFIG_KEY] = block
+            return config
+
+        project = self._projects.reassign_owner(
+            agent.id,
+            user_id=former,
+            new_owner=user_id,
+            rewrite=rewrite,
+            former_owner_level=LEVEL_EDIT,
+        )
+        moved = OmniAgent.from_project(project) if project is not None else None
+        if moved is None:
+            raise OmnigentError(
+                "The agent changed while you were taking it over; reload and try again",
+                code=ErrorCode.CONFLICT,
+            )
+        return moved
 
     def set_monthly_limit(
         self, user_id: str | None, agent_id: str, limit_micros: int | None

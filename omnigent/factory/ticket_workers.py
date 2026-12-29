@@ -101,7 +101,7 @@ def _workers(
             and session.labels.get(TICKET_WORKER_LABEL_KEY) == ticket_id
             and (
                 factory._session_owner is None
-                or factory._session_owner(session) == project.user_id
+                or factory.works_for_project(project, factory._session_owner(session), session)
             )
         ):
             workers.append((session, link.involvement))
