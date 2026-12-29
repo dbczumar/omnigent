@@ -126,12 +126,23 @@ _TRIGGER_TEMPLATE_PROPERTY: dict[str, Any] = {
         "google_calendar: 'invited', 'ended' (calendars, e.g. 'primary'; scope_operator 'in' "
         "only); title, organizer, attendee, external, topic. Its link back goes in the event's "
         "description, which every guest sees. "
+        "gmail: 'received' (labels, e.g. 'INBOX'; scope_operator 'in' only); from, to, "
+        "subject, topic. Sessions get the email's IDs, sender, recipients, date and subject, "
+        "never its body; its link back is a draft reply that is never sent. "
         "Anything invalid is refused with what's valid, so retry with that."
     ),
     "properties": {
         "source": {
             "type": "string",
-            "enum": ["pagerduty", "jira", "github", "linear", "slack", "google_calendar"],
+            "enum": [
+                "pagerduty",
+                "jira",
+                "github",
+                "linear",
+                "slack",
+                "google_calendar",
+                "gmail",
+            ],
         },
         "event": {
             "type": "string",
@@ -222,7 +233,7 @@ class SysScheduledTaskCreateTool(Tool):
             "recurring schedule (rrule) or on Omnigent events (trigger_config). "
             "Provide the prompt to send, the agent to run unless it's you, and either an rrule "
             "or a trigger_config; or, to watch an outside service such as PagerDuty, Jira, "
-            "GitHub, Linear, Slack or Google Calendar, a trigger_template in place of "
+            "GitHub, Linear, Slack, Google Calendar or Gmail, a trigger_template in place of "
             "all three. The workspace is optional: a connected-host "
             "directory (defaulting to its home), or a repository URL for "
             "managed_sandbox (defaulting to the provider's repository). With "

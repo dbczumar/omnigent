@@ -962,6 +962,7 @@ _TRIGGER_TEMPLATE_SERVICES = {
     "linear": "Linear",
     "slack": "Slack",
     "google_calendar": "Google Calendar",
+    "gmail": "Gmail",
 }
 
 

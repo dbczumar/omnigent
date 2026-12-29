@@ -46,6 +46,19 @@ _SOURCES = {
         "watches": 'Watches: new Jira tickets matching this JQL: project = "OPS" AND '
         'priority = "High"',
     },
+    "gmail": {
+        "template": {
+            "source": "gmail",
+            "event": "received",
+            "scope": "INBOX",
+            "scope_operator": "in",
+            "conditions": [{"field": "from", "operator": "contains", "value": "example.com"}],
+            "instructions": "Read the email and draft a reply.",
+        },
+        "ask": "Watch my email for anything from example.com and draft a reply.",
+        "watches": "Watches: new Gmail emails in your inbox that are from an address or name "
+        'containing "example.com"',
+    },
 }
 
 
