@@ -1,4 +1,5 @@
-"""An Omni Agent's own tools: record a task, and make another agent.
+"""An Omni Agent's own tools: record a task, make another agent, edit its mandate and
+manage its budget.
 
 :class:`OmniTaskTools` is a Factory tool provider, so its tools are served next to the
 board tools on the same ``omnigent_factory`` MCP service and reach native harnesses
@@ -14,13 +15,15 @@ over the same bridge. Both refuse outside an agent's project.
   :mod:`omnigent.omni_agents.mandate_edits`) and saves the result through Factory's
   ``mandate_propose`` tool, which on an agent's project writes it at once with the same
   access check, history and Undo as any other change the agent makes to its mandate.
+- ``omni_agent_budget``: this month's spend, and setting or removing the monthly limit,
+  for the agent's owner and Managers, the same people the Settings page lets do it.
 """
 
 from __future__ import annotations
 
 import json
 import logging
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
@@ -29,8 +32,10 @@ from omnigent.factory.project_settings import factory_settings, validate_mandate
 from omnigent.factory.tools import FactoryTools
 from omnigent.inner._subprocess_lifecycle import to_thread_joined
 from omnigent.omni_agents import agent_block
+from omnigent.omni_agents import spend as agent_spend
 from omnigent.omni_agents.guidance import (
     AGENT_CREATE_TOOL_NAME,
+    BUDGET_TOOL_NAME,
     MANDATE_TOOL_NAME,
     TASK_TOOL_NAME,
 )
@@ -129,6 +134,33 @@ _CREATE_SCHEMA = {
     "inputSchema": AgentCreate.model_json_schema(),
 }
 
+
+class BudgetRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    action: Literal["show", "set", "remove"] = Field(
+        default="show",
+        description="`show` this month's spend, `set` the monthly limit, or `remove` it.",
+    )
+    limit_usd: float | None = Field(
+        default=None,
+        gt=0,
+        le=1_000_000,
+        description="The monthly limit in dollars, for `set`.",
+    )
+
+
+_BUDGET_SCHEMA = {
+    "name": BUDGET_TOOL_NAME,
+    "description": (
+        "Show this Omni Agent's spend this month, or set or remove its monthly spend "
+        "limit. Spend is approximate: every session on the agent's board, at known model "
+        "prices. Returns `summary`, the one line to tell the person, plus the amounts in "
+        "micro-dollars. Needs Manager access; only works in an Omni Agent's sessions."
+    ),
+    "inputSchema": BudgetRequest.model_json_schema(),
+}
+
 #: Pages of the creator's shares read when copying its Managers.
 _MANAGER_PAGES = 10
 _SHARE_PAGE = 100
@@ -193,7 +225,7 @@ class OmniTaskTools:
         self._agents = agents
 
     def tools(self) -> list[dict[str, Any]]:
-        return [_SCHEMA, _CREATE_SCHEMA, _MANDATE_SCHEMA]
+        return [_SCHEMA, _CREATE_SCHEMA, _MANDATE_SCHEMA, _BUDGET_SCHEMA]
 
     def _agent_service(self) -> OmniAgentService:
         if self._agents is None:
@@ -220,6 +252,8 @@ class OmniTaskTools:
             return await self._create_agent(conversation, arguments, actor, request)
         if name == MANDATE_TOOL_NAME:
             return await self._edit_mandate(conversation, arguments, actor, request=request)
+        if name == BUDGET_TOOL_NAME:
+            return await self._budget(conversation, arguments, actor, request)
         if name != TASK_TOOL_NAME:
             return _error(f"Unknown Omni tool {name!r}")
         try:
@@ -305,6 +339,59 @@ class OmniTaskTools:
 
         announce_projects_changed(creator.user_id)
         return {"result": {"output": json.dumps(receipt)}, "isError": False}
+
+    async def _budget(
+        self,
+        conversation: Conversation,
+        arguments: dict[str, Any],
+        actor: dict[str, str] | None,
+        request: Request | None,
+    ) -> dict[str, Any]:
+        try:
+            spec = BudgetRequest.model_validate(arguments)
+        except ValidationError as exc:
+            return _error(f"Invalid arguments: {exc.errors(include_url=False)}")
+        if spec.action == "set" and spec.limit_usd is None:
+            return _error("limit_usd is required to set the limit")
+        owner = getattr(request.state, "factory_credential_owner", None) if request else None
+        try:
+            caller = await to_thread_joined(self._board_tools._caller, conversation, actor, owner)
+        except OmnigentError as exc:
+            return _error(exc.message)
+        project = caller.project
+        if agent_block(project.config) is None:
+            return _error(f"{BUDGET_TOOL_NAME} only works in an Omni Agent's sessions")
+        # Spend and the limit are for the agent's owner and Managers, as on its Settings page.
+        if caller.level < LEVEL_MANAGE:
+            return _error("The agent's budget needs Manager access to this agent")
+        try:
+            receipt = await to_thread_joined(self._budget_blocking, project, spec)
+        except OmnigentError as exc:
+            return _error(exc.message)
+        return {"result": {"output": json.dumps(receipt)}, "isError": False}
+
+    def _budget_blocking(self, project: Project, spec: BudgetRequest) -> dict[str, Any]:
+        service = self._agent_service()
+        agent = service.get(project.user_id, project.id)
+        if agent is None:
+            raise OmnigentError("This agent wasn't found", code=ErrorCode.NOT_FOUND)
+        if spec.action != "show":
+            limit = (
+                None if spec.action == "remove" else round((spec.limit_usd or 0) * 100) * 10_000
+            )
+            updated = service.set_monthly_limit(project.user_id, project.id, limit)
+            if updated is None:
+                raise OmnigentError("This agent wasn't found", code=ErrorCode.NOT_FOUND)
+            agent = updated
+        view = agent_spend.agent_spend(self._factory, agent)
+        return {
+            "summary": agent_spend.spend_summary(view),
+            "month": view["month"],
+            "spent_micros": view["spent_micros"],
+            "limit_micros": view["limit_micros"],
+            "remaining_micros": view["remaining_micros"],
+            "over_limit": view["over_limit"],
+        }
 
     def _create_blocking(self, creator: Project, spec: AgentCreate) -> dict[str, Any]:
         """Make the agent as the creator's owner, copy its Managers and turn it on."""

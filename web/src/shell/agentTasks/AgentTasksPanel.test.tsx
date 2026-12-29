@@ -40,7 +40,11 @@ function task(overrides: Partial<GlobalTask>): GlobalTask {
 }
 
 const board: GlobalTask[] = [
-  task({ id: "t-work", title: "Timer wake-ups are never lost", latest_update: "Both PRs in review." }),
+  task({
+    id: "t-work",
+    title: "Timer wake-ups are never lost",
+    latest_update: "Both PRs in review.",
+  }),
   task({
     id: "t-later",
     number: 2,
@@ -73,9 +77,32 @@ const board: GlobalTask[] = [
   }),
 ];
 
-function renderPanel(rows: GlobalTask[] = board) {
+function spendBody(overrides: Record<string, unknown> = {}) {
+  return {
+    object: "omni_agent.spend",
+    agent_id: "p-agent",
+    unit: "micro_usd",
+    month: "2026-12",
+    tracked: true,
+    spent_micros: 312_000_000,
+    approximation_reasons: [],
+    limit_micros: 500_000_000,
+    remaining_micros: 188_000_000,
+    over_limit: false,
+    tasks: { status: "ready", days: 90, as_of: now, by_task: { "t-own": 4_500_000 } },
+    ...overrides,
+  };
+}
+
+function renderPanel(rows: GlobalTask[] = board, spend?: object) {
   fetchMock.mockImplementation(async (path, init) => {
     const url = String(path);
+    if (url === "/v1/omni-agents/p-agent/spend") {
+      // Anyone but the owner and Managers gets no spend.
+      return spend
+        ? new Response(JSON.stringify(spend), { status: 200 })
+        : new Response(JSON.stringify({ detail: "Not found" }), { status: 404 });
+    }
     if (url.startsWith("/v1/factory/tasks?")) {
       return new Response(JSON.stringify({ data: rows, projects: [], truncated: false }), {
         status: 200,
@@ -85,7 +112,9 @@ function renderPanel(rows: GlobalTask[] = board) {
     throw new Error(`unexpected ${url}`);
   });
   render(
-    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+    <QueryClientProvider
+      client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+    >
       <MemoryRouter>
         <AgentTasksPanel projectId="p-agent" />
       </MemoryRouter>
@@ -106,6 +135,55 @@ describe("splitAgentTasks", () => {
 });
 
 describe("AgentTasksPanel", () => {
+  it("shows the month's spend against the limit and each of the agent's tasks' cost", async () => {
+    renderPanel(
+      [
+        task({ id: "t-own", title: "Answer the release question" }),
+        task({ id: "t-new", number: 2, title: "Just recorded" }),
+        task({
+          id: "t-handed",
+          number: 7,
+          project_id: "p-deploys",
+          project_name: "Deploys",
+          title: "Deploy the spring release",
+          via: "Deploys",
+        }),
+      ],
+      spendBody(),
+    );
+    expect(await screen.findByTestId("agent-spend")).toHaveTextContent("$312 of $500 this month");
+    expect(screen.getByTestId("agent-task-cost-t-own")).toHaveTextContent("$4.50");
+    // A ticket with no cost of its own, like one working on another task, shows none.
+    expect(screen.queryByTestId("agent-task-cost-t-new")).not.toBeInTheDocument();
+    // A task handed to another agent is that agent's cost, not this one's.
+    expect(screen.queryByTestId("agent-task-cost-t-handed")).not.toBeInTheDocument();
+  });
+
+  it("shows spend with no limit, and no task costs before they're calculated", async () => {
+    renderPanel(
+      [task({ id: "t-own", title: "Answer the release question" })],
+      spendBody({
+        limit_micros: null,
+        remaining_micros: null,
+        tasks: { status: "not_calculated", days: 90, as_of: null, by_task: {} },
+      }),
+    );
+    expect(await screen.findByTestId("agent-spend")).toHaveTextContent("$312 this month");
+    expect(screen.queryByTestId("agent-task-cost-t-own")).not.toBeInTheDocument();
+  });
+
+  it("shows no spend to someone who can't see it", async () => {
+    renderPanel([task({ id: "t-own", title: "Answer the release question" })]);
+    await screen.findByTestId("agent-task-t-own");
+    await waitFor(() =>
+      expect(fetchMock.mock.calls.map((call) => String(call[0]))).toContain(
+        "/v1/omni-agents/p-agent/spend",
+      ),
+    );
+    expect(screen.queryByTestId("agent-spend")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("agent-task-cost-t-own")).not.toBeInTheDocument();
+  });
+
   it("marks a task an agent it made is doing with that agent's name", async () => {
     renderPanel([
       task({ id: "t-own", title: "Answer the release question" }),
