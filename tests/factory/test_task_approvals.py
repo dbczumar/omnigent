@@ -85,7 +85,12 @@ def test_approval_action_names_what_the_prompt_asks(params: dict[str, Any], acti
             {"tool_name": "mcp__omnigent_factory__ticket_update"},
             "mcp__omnigent_factory__ticket_update",
         ),
+        (
+            {"tool_name": "mcp__omnigent_factory__" + "x" * 80},
+            "mcp__omnigent_factory__" + "x" * 80,
+        ),
         ({"tool_name": "Bash", "tool_input": {"command": "git push"}}, None),
+        ({"tool_name": "Bash"}, None),
         ({"message": "Allow the release?"}, None),
     ],
 )

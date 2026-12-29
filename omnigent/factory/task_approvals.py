@@ -220,6 +220,13 @@ def _waiting_prompts(
     return found
 
 
+def _bare_mcp_tool(params: Any, action: str) -> str | None:
+    tool = params.get("tool_name") if isinstance(params, dict) else None
+    if not isinstance(tool, str) or "__" not in (tool := tool.strip()):
+        return None
+    return tool if action == _shortened(f"approve {tool}") else None
+
+
 def _approval(session_id: str, event: dict[str, Any], *, through_agent: bool) -> dict[str, Any]:
     params = event.get("params")
     delivery = params.get("native_delivery") if isinstance(params, dict) else None
@@ -231,18 +238,11 @@ def _approval(session_id: str, event: dict[str, Any], *, through_agent: bool) ->
         else None
     )
     action = _named(event)
-    tool = params.get("tool_name") if isinstance(params, dict) else None
     return {
         "session_id": session_id,
         "action": action,
-        # Set when the action is only the tool's name, so the list can word it as the chat does.
-        "tool_name": (
-            tool.strip()
-            if isinstance(tool, str)
-            and tool.strip()
-            and action == _shortened(f"approve {tool.strip()}")
-            else None
-        ),
+        # Set when the action is only an MCP tool's id, so the list can word it as the chat does.
+        "tool_name": _bare_mcp_tool(params, action),
         # The prompt this names, so an answer on the row can't reach a newer one.
         "elicitation_id": str(event.get("elicitation_id") or ""),
         # Answered through the agent's API, as the person can't open the worker's session.
