@@ -1654,6 +1654,21 @@ describe("session.permission_mode (FLAT envelope)", () => {
     expect(ev.permissionMode).toBe("auto");
   });
 
+  it("lifts auto_unavailable only when it is true", () => {
+    const [refused] = parse("session.permission_mode", {
+      conversation_id: "conv_abc",
+      permission_mode: "default",
+      auto_unavailable: true,
+    }) as SessionPermissionModeEvent[];
+    expect(refused?.autoUnavailable).toBe(true);
+    const [plain] = parse("session.permission_mode", {
+      conversation_id: "conv_abc",
+      permission_mode: "default",
+      auto_unavailable: "yes",
+    }) as SessionPermissionModeEvent[];
+    expect(plain?.autoUnavailable).toBe(false);
+  });
+
   it("rejects missing permission_mode", () => {
     expect(parse("session.permission_mode", { conversation_id: "conv_abc" })).toEqual([]);
   });

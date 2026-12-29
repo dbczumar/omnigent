@@ -24,6 +24,7 @@ import {
 import { cn } from "@/lib/utils";
 import { questionForViewer } from "@/projectHome/factoryTicketLabels";
 import { formatTargetDate } from "./taskDates";
+import { TICKET_SECTION_HEADING_CLASS } from "@/projectHome/factoryBoardStyles";
 
 const TITLE_MAX_CHARS = 200;
 const REASON_MAX_CHARS = 500;
@@ -105,9 +106,7 @@ export function TaskSubtasks({
       className="flex flex-col gap-1.5 group-data-[columns=2]/ticket:gap-3"
     >
       <div className="flex items-center gap-2">
-        <h3 className="min-w-0 flex-1 text-sm font-medium text-muted-foreground group-data-[columns=2]/ticket:text-base group-data-[columns=2]/ticket:font-semibold group-data-[columns=2]/ticket:text-foreground">
-          Sub-tasks
-        </h3>
+        <h3 className={cn("min-w-0 flex-1", TICKET_SECTION_HEADING_CLASS)}>Sub-tasks</h3>
         {progress && progress.total > 0 && (
           <span data-testid="task-subtasks-progress" className="text-xs text-muted-foreground">
             {progress.done} of {progress.total} done
@@ -133,7 +132,12 @@ export function TaskSubtasks({
           Couldn’t load the sub-tasks.
         </p>
       )}
-      <ol className="flex flex-col">
+      {query.isSuccess && milestones.length === 0 && !adding && (
+        <p data-testid="task-subtasks-empty" className="text-sm text-muted-foreground">
+          No sub-tasks yet.
+        </p>
+      )}
+      <ol className="flex flex-col empty:hidden">
         {milestones.map((milestone, index) => (
           <SubtaskRow
             key={milestoneKey(milestone)}

@@ -19,7 +19,7 @@
 //    folds narration too (Codex commentary, else all but the last message).
 //
 // `conversationOnly` (an Omni Agent chat) folds narration and messages to
-// other sessions as well, and keeps a live turn's work behind "Working…".
+// other sessions into those same folds.
 
 import type { ReactNode } from "react";
 import { useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
@@ -127,8 +127,7 @@ interface BlockRendererProps {
   foldNarration?: boolean;
   /**
    * Show only the conversation (an Omni Agent chat): narration and messages to
-   * other sessions fold with the work, and a live turn's work sits behind one
-   * collapsed "Working…" row instead of streaming its steps.
+   * other sessions fold with the work, in the same folds a plain session uses.
    */
   conversationOnly?: boolean;
 }
@@ -337,9 +336,7 @@ export function BlockRenderer({
   // looking. Mounting settled history shows it closed with no motion.
   const mountedRef = useRef(false);
   const foldShownRef = useRef(showFold);
-  // A conversation-only turn's work was already collapsed while live; nothing to animate away.
-  const animateCollapse =
-    !conversationOnly && showFold && mountedRef.current && !foldShownRef.current;
+  const animateCollapse = showFold && mountedRef.current && !foldShownRef.current;
   useEffect(() => {
     mountedRef.current = true;
     foldShownRef.current = showFold;
@@ -395,62 +392,6 @@ export function BlockRenderer({
       );
     }
     return rendered;
-  }
-
-  // Until the fold forms (live, settling, or a turn that can't fold, such as one
-  // ending in an error), a conversation-only turn shows its messages and failures
-  // and keeps the work behind collapsed rows.
-  if (conversationOnly) {
-    const live = partitionTurn(items, false, false, workflowsEnabled, true);
-    if (live.segments.some((segment) => segment.kind === "work")) {
-      const durations = isTurnLive ? null : workRunDurations(live.segments, workedForS);
-      const lastSegment = live.latest ? null : live.segments.at(-1);
-      const rendered: ReactNode[] = [];
-      for (const segment of live.segments) {
-        const liveEdge = isTurnLive && segment === lastSegment;
-        if (segment.kind === "text") {
-          rendered.push(
-            ...renderSequence(segment.items, {
-              liveEdge,
-              suppressReasoningDuration: showsWorking,
-              indexBase: segment.startIndex,
-              onRetryError,
-            }),
-          );
-        } else if (segment.kind === "exempt" || segment.kind === "marker") {
-          rendered.push(
-            renderItem(segment.item, segment.index, false, false, false, false, onRetryError),
-          );
-        } else {
-          rendered.push(
-            <TurnWorkedFold
-              key={`worked:${segment.startIndex}`}
-              label={isTurnLive ? "Working…" : undefined}
-              workedForS={durations?.get(segment)}
-              animateCollapse={false}
-              defaultOpen={defaultExpanded}
-            >
-              {renderSequence(segment.items, {
-                liveEdge,
-                indexBase: segment.startIndex,
-                onRetryError,
-              })}
-            </TurnWorkedFold>,
-          );
-        }
-      }
-      if (live.latest) {
-        rendered.push(
-          ...renderSequence(live.latest.items, {
-            liveEdge: isTurnLive,
-            suppressReasoningDuration: showsWorking,
-            indexBase: live.latest.startIndex,
-            onRetryError,
-          }),
-        );
-      }
-      return rendered;
-    }
   }
 
   return renderSequence(items, {
@@ -597,11 +538,9 @@ function partitionTurn(
     if (
       isPendingElicitation(item) ||
       isSlashCommandCard(item) ||
-      // Conversation-only chats fold messages to other sessions and running steps
-      // too, but a failure stays visible beside the conversation.
-      (conversationOnly
-        ? isFailureItem(item)
-        : isPersistentToolCard(item) || isInProgressTool(item))
+      isInProgressTool(item) ||
+      // Conversation-only chats fold messages to other sessions with the work.
+      (!conversationOnly && isPersistentToolCard(item))
     ) {
       built.push({ kind: "exempt", item, index: i });
       continue;
@@ -746,21 +685,16 @@ function isProvisionalItem(item: RenderItem): boolean {
  */
 function TurnWorkedFold({
   workedForS,
-  label: labelOverride,
   animateCollapse,
   defaultOpen,
   children,
 }: {
   workedForS?: number;
-  /** Replaces the "Worked for" label (a live conversation-only turn's "Working…"). */
-  label?: string;
   animateCollapse: boolean;
   defaultOpen: boolean;
   children: ReactNode;
 }) {
-  const label =
-    labelOverride ??
-    (workedForS !== undefined ? `Worked for ${formatDuration(workedForS)}` : "Worked");
+  const label = workedForS !== undefined ? `Worked for ${formatDuration(workedForS)}` : "Worked";
   const [open, setOpen] = useState(animateCollapse || defaultOpen);
   // Closing over the trace it replaces, the fold keeps that trace laid out as it was on
   // screen, so only its height changes; an opened fold indents it under the row.

@@ -24,16 +24,19 @@ import {
 import { Input } from "@/components/ui/input";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Textarea } from "@/components/ui/textarea";
+import { useProjects } from "@/hooks/useConversations";
+import { setFactoryEnabled, type Ticket } from "@/lib/factoryApi";
 import {
   createGlobalTask,
   type GlobalTaskAgent,
   type GlobalTaskProject,
   globalTaskKeys,
 } from "@/lib/globalTasksApi";
-import { listOmniAgents, OMNI_AGENTS_QUERY_KEY, type OmniAgent } from "@/lib/omniAgentsApi";
+import { activateOmniAgent, listOmniAgents, OMNI_AGENTS_QUERY_KEY } from "@/lib/omniAgentsApi";
 import { retryTransientErrors } from "@/lib/queryRetry";
 import { cn } from "@/lib/utils";
 import { AgentMark } from "@/pages/globalTasks/AgentMark";
+import { assignOptions } from "@/pages/globalTasks/assignOptions";
 import type { TicketPriority } from "@/lib/ticketPriority";
 import { requestUrgentNoticePermission } from "@/lib/urgentNotices";
 
@@ -44,6 +47,18 @@ export interface NewTaskDialogProps {
   projects: GlobalTaskProject[];
   /** Which of those boards are agents', Omni first; they're offered ahead of projects. */
   agents?: GlobalTaskAgent[];
+  /** Called once the task is filed, before the dialog closes. */
+  onCreated?: (created: CreatedTask) => void;
+}
+
+export interface CreatedTask {
+  ticket: Ticket;
+  /** The board it was filed on. */
+  projectId: string;
+  /** Who it went to, as "Assign to" named them. */
+  assigneeName: string;
+  /** The agent it went to, when it went to one. */
+  agentId?: string;
 }
 
 const NO_AGENTS: GlobalTaskAgent[] = [];
@@ -63,17 +78,25 @@ export function NewTaskDialog({
   onOpenChange,
   projects,
   agents = NO_AGENTS,
+  onCreated,
 }: NewTaskDialogProps) {
   const queryClient = useQueryClient();
-  const fileableAgents = agents.filter((agent) => agent.can_file);
-  const agentIds = new Set(agents.map((agent) => agent.id));
-  const fileableProjects = projects.filter(
-    (project) => project.can_file && !agentIds.has(project.id),
-  );
+  // The same lists the sidebar shows, so every agent and project there can take a task.
+  const sidebarAgents = useQuery({
+    queryKey: OMNI_AGENTS_QUERY_KEY,
+    queryFn: ({ signal }) => listOmniAgents(signal),
+    enabled: open,
+    staleTime: 30_000,
+    retry: retryTransientErrors,
+  }).data;
+  const sidebarProjects = useProjects({ enabled: open }).data;
+  const options = assignOptions({ agents, projects }, sidebarAgents, sidebarProjects);
+  const fileableAgents = options.agents;
+  const fileableProjects = options.projects;
   const [title, setTitle] = useState("");
-  const [assignee, setAssignee] = useState<string>(
-    fileableAgents[0]?.id ?? fileableProjects[0]?.id ?? "",
-  );
+  const [picked, setPicked] = useState<string | null>(null);
+  // Omni until the person picks, once the lists it comes from have loaded.
+  const assignee = picked ?? fileableAgents[0]?.id ?? fileableProjects[0]?.id ?? "";
   const [picking, setPicking] = useState(false);
   const [search, setSearch] = useState("");
   const [targetDate, setTargetDate] = useState("");
@@ -82,40 +105,47 @@ export function NewTaskDialog({
   const [priority, setPriority] = useState<TicketPriority>("none");
   const chosenAgent = fileableAgents.find((agent) => agent.id === assignee);
   const chosenProject = fileableProjects.find((project) => project.id === assignee);
+  const chosen = chosenAgent ?? chosenProject;
   const shownAgents = fileableAgents.filter((agent) => matches(agent.name, search));
-  // The nav's agent list carries each agent's owner, Managers and activity; a task board
-  // row is the agent's project, so match on that.
-  const entries = useQuery({
-    queryKey: OMNI_AGENTS_QUERY_KEY,
-    queryFn: ({ signal }) => listOmniAgents(signal),
-    select: (list) => new Map(list.map((agent): [string, OmniAgent] => [agent.project_id, agent])),
-    enabled: open && fileableAgents.length > 0,
-    staleTime: 30_000,
-    retry: retryTransientErrors,
-  }).data;
   const shownProjects = fileableProjects.filter((project) => matches(project.name, search));
   const choose = (id: string) => {
-    setAssignee(id);
+    setPicked(id);
     setPicking(false);
     setSearch("");
   };
 
   const create = useMutation({
-    mutationFn: () =>
-      createGlobalTask({
-        projectId: assignee,
+    mutationFn: async () => {
+      if (!chosen) throw new Error("Pick an agent or project");
+      if (chosen.activateAgentId) await activateOmniAgent(chosen.activateAgentId);
+      if (chosen.enableFactory) await setFactoryEnabled(chosen.id, true);
+      const ticket = await createGlobalTask({
+        projectId: chosen.id,
         title: title.trim(),
         description: description.trim(),
         targetDate: targetDate || null,
         priority,
-      }),
-    onSuccess: async () => {
+      });
+      return {
+        ticket,
+        projectId: chosen.id,
+        assigneeName: chosen.name,
+        ...(chosen.kind === "agent" ? { agentId: chosen.agent?.id ?? chosen.id } : {}),
+      };
+    },
+    onSuccess: async (created) => {
+      if (chosen?.activateAgentId || chosen?.enableFactory) {
+        void queryClient.invalidateQueries({ queryKey: OMNI_AGENTS_QUERY_KEY });
+        void queryClient.invalidateQueries({ queryKey: ["projects"] });
+      }
+      // Refetched before the dialog closes, so the new task is already in the list.
       await queryClient.invalidateQueries({ queryKey: globalTaskKeys.all });
+      onCreated?.(created);
       onOpenChange(false);
     },
   });
 
-  const canCreate = title.trim().length > 0 && assignee !== "" && !create.isPending;
+  const canCreate = title.trim().length > 0 && chosen !== undefined && !create.isPending;
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -188,7 +218,7 @@ export function NewTaskDialog({
                               )}
                             </span>
                             <AgentEntryLine
-                              agent={entries?.get(agent.id)}
+                              agent={agent.agent}
                               testId={`new-task-agent-entry-${agent.id}`}
                             />
                           </span>
@@ -271,6 +301,17 @@ export function NewTaskDialog({
           placeholder="What does done look like? Add any context the agent needs."
           onChange={(event) => setDescription(event.target.value)}
         />
+        {/* Turning a board on starts its lead's sessions, so it's said before Create. */}
+        {chosen?.enableFactory && (
+          <p className="text-xs text-muted-foreground" data-testid="new-task-turns-on">
+            Creating this turns on Factory for {chosen.name}, so its lead can take the task.
+          </p>
+        )}
+        {chosen?.activateAgentId && (
+          <p className="text-xs text-muted-foreground" data-testid="new-task-turns-on">
+            Creating this turns on {chosen.name}, so it can take the task.
+          </p>
+        )}
         {create.error && (
           <p role="alert" className="text-sm text-destructive">
             {create.error instanceof Error ? create.error.message : "Couldn't create the task"}

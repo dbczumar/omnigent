@@ -3535,7 +3535,7 @@ describe("BlockRenderer conversation-only chats", () => {
     expect(fold.getByText("Start child session:")).toBeDefined();
   });
 
-  it("keeps a live turn's work behind one collapsed Working row", () => {
+  it("streams a live turn's steps with no extra Working row, as a plain session does", () => {
     const live: RenderItem[] = [
       { kind: "text", itemId: "m0", text: "Let me check.", final: true },
       step(1),
@@ -3554,14 +3554,9 @@ describe("BlockRenderer conversation-only chats", () => {
         />,
       ),
     );
-    expect(screen.getAllByTestId("turn-worked-fold")).toHaveLength(1);
-    const trigger = screen.getByRole("button", { name: "Working…" });
-    expect(trigger).toHaveAttribute("aria-expanded", "false");
-    // Messages stay visible; the steps and the message to the helper don't.
+    expect(screen.queryByTestId("turn-worked-fold")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Working…" })).toBeNull();
     expect(screen.getByText("Let me check.")).toBeDefined();
-    expect(screen.queryByText("Start child session:")).toBeNull();
-
-    fireEvent.click(trigger);
     expect(screen.getByText("Start child session:")).toBeDefined();
   });
 
@@ -3629,11 +3624,11 @@ describe("BlockRenderer conversation-only failures", () => {
   ];
 
   it.each([
-    ["running", "streaming", "Working…"],
-    ["failed", "failed", "Worked for 4s"],
+    ["running", "streaming"],
+    ["failed", "failed"],
   ] as const)(
-    "keeps an error visible and its steps folded (%s)",
-    (sessionStatus, turnLifecycle, label) => {
+    "shows a failed turn like a plain session, with no Working row (%s)",
+    (sessionStatus, turnLifecycle) => {
       render(
         <FileViewerContext.Provider value={FILE_VIEWER_NOOP}>
           <BlockRenderer
@@ -3647,8 +3642,8 @@ describe("BlockRenderer conversation-only failures", () => {
         </FileViewerContext.Provider>,
       );
       expect(screen.getByTestId("error-pill")).toBeDefined();
-      expect(screen.getByRole("button", { name: label })).toHaveAttribute("aria-expanded", "false");
-      expect(screen.queryByText("Tool 1")).toBeNull();
+      expect(screen.queryByRole("button", { name: "Working…" })).toBeNull();
+      expect(screen.queryByTestId("turn-worked-fold")).toBeNull();
     },
   );
 });
