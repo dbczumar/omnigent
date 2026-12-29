@@ -6411,6 +6411,90 @@ async def test_post_external_session_status_carries_response_id(
         assert (state.phase if state else None) == expected
 
 
+@pytest.mark.parametrize("wrapper", ["claude-code-native-ui", "codex-native-ui"])
+async def test_claude_native_prompt_mirror_starts_a_recoverable_turn(
+    client: httpx.AsyncClient,
+    app: FastAPI,
+    wrapper: str,
+    db_uri: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    Claude's running edge names no turn, so its prompt's mirror is what lets
+    host recovery resume a turn a host restart cut.
+    """
+    agent = await create_test_agent(client)
+    session = await _create_session(client, agent["id"])
+    sid = session["id"]
+    store = SqlAlchemyConversationStore(db_uri)
+    store.set_host_id(sid, "a" * 32, workspace="/workspace")
+    store.set_runner_id(sid, "turn-runner")
+    store.set_labels(sid, {"omnigent.wrapper": wrapper})
+    store.update_conversation_with_changes(
+        sid,
+        harness_override="codex-native" if wrapper == "codex-native-ui" else "claude-native",
+    )
+    recoverer = HostSessionRecoverer(
+        store, Mock(), Mock(), Mock(), Mock(), deployment_gate=lambda: False
+    )
+    monkeypatch.setattr(app.state, "host_session_recoverer", recoverer, raising=False)
+
+    async def mirror_prompt(response_id: str, text: str) -> None:
+        resp = await client.post(
+            f"/v1/sessions/{sid}/events",
+            json={
+                "type": "external_conversation_item",
+                "data": {
+                    "item_type": "message",
+                    "response_id": response_id,
+                    "source_id": f"transcript:{response_id}",
+                    "item_data": {
+                        "role": "user",
+                        "content": [{"type": "input_text", "text": text}],
+                    },
+                },
+            },
+        )
+        assert resp.status_code in (200, 202), resp.text
+
+    async def claude_status(status: str, response_id: str | None = None) -> None:
+        data: dict[str, Any] = {"status": status}
+        if status == "idle":
+            data |= {"response_id": response_id, "turn_completed": True}
+        resp = await client.post(
+            f"/v1/sessions/{sid}/events",
+            json={"type": "external_session_status", "data": data},
+        )
+        assert resp.status_code == 202, resp.text
+
+    # The status file's running edge, then the prompt's transcript mirror.
+    await claude_status("running")
+    await mirror_prompt("resp_claude_one", "Write an essay.")
+    state = store.get_session_recovery(sid)
+    if wrapper == "codex-native-ui":
+        # Codex's own running edge names its turn; a mirror alone is not one.
+        assert state is None
+        return
+    assert state is not None
+    assert (state.phase, state.response_id) == ("active", "resp_claude_one")
+    # A restart cuts it: the interruption is kept for the host to resume.
+    recoverer.record_interruption(store.get_conversation(sid))
+    assert store.get_session_recovery(sid).phase == "pending"
+
+    # A turn that finishes is not resumed. Its Stop names the reply, which the bridge
+    # keys apart from the prompt.
+    await claude_status("running")
+    await mirror_prompt("resp_claude_two", "Summarize it.")
+    assert store.get_session_recovery(sid).phase == "active"
+    await claude_status("idle", "resp_claude_two_reply")
+    assert store.get_session_recovery(sid).phase == "stopped"
+    recoverer.record_interruption(store.get_conversation(sid))
+    assert store.get_session_recovery(sid).phase == "stopped"
+    # Nor does a prompt mirrored only after its turn ended reopen it.
+    await mirror_prompt("resp_claude_three", "And a title.")
+    assert store.get_session_recovery(sid) is None
+
+
 async def test_publish_status_keeps_failed_sticky_against_trailing_idle(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
