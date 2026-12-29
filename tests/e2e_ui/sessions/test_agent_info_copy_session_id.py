@@ -1,18 +1,28 @@
 """Browser e2e for copying a session id from the header info popover.
 
 The top-right agent-info popover is the session metadata surface: it carries
-session cost, token usage, and session policies. The durable ``conv_...`` id
-belongs there too so users can recover a killed native terminal with a CLI
-resume command.
+session cost and policies, with developer detail under "Debug details". The
+durable ``conv_...`` id sits there so users can recover a killed native
+terminal with a CLI resume command.
 """
 
 from __future__ import annotations
 
+import os
 import uuid
+from pathlib import Path
 
 import httpx
 import pytest
 from playwright.sync_api import Page, expect
+
+from tests.e2e_ui._agent_info import open_debug_details
+
+
+def _screenshot(page: Page, name: str) -> None:
+    folder = os.environ.get("OMNIGENT_E2E_SCREENSHOT_DIR")
+    if folder:
+        page.screenshot(path=str(Path(folder) / f"{name}.png"))
 
 
 # The header only mounts once the session binds and hydrates, so the
@@ -55,6 +65,11 @@ def test_agent_info_copies_session_id(
     trigger = page.get_by_test_id("agent-info-trigger")
     expect(trigger).to_be_visible(timeout=30_000)
     trigger.click()
+    expect(page.get_by_test_id("agent-info-debug")).to_be_visible()
+    expect(page.get_by_test_id("agent-info-session-id")).not_to_be_visible()
+    _screenshot(page, "agent-info-closed")
+    open_debug_details(page)
+    _screenshot(page, "agent-info-debug-open")
 
     expect(page.get_by_test_id("agent-info-session-id")).to_have_text(session_id)
     copy_button = page.get_by_test_id("agent-info-copy-session-id")

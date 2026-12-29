@@ -44,6 +44,7 @@ from playwright.sync_api import Locator, Page, Response, Route, expect
 
 from omnigent.inner.kimi_executor import _resolve_kimi_binary
 from tests._helpers.session import bind_session_runner, post_session_bundle
+from tests.e2e_ui._agent_info import open_debug_details
 from tests.e2e_ui.chat.test_session_usage_loading import _session_read_matcher
 from tests.e2e_ui.conftest import _ensure_runner_online, _server_state, configure_mock_llm
 
@@ -199,6 +200,7 @@ def _open_usage_breakdown(page: Page) -> Locator:
     trigger = page.get_by_test_id("agent-info-trigger")
     trigger.focus()
     trigger.press("Enter")
+    open_debug_details(page)
     usage_section = page.get_by_test_id("agent-info-usage-by-model")
     expect(usage_section).to_be_visible(timeout=30_000)
     usage_section.locator("summary").press("Enter")

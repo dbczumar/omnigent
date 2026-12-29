@@ -22,6 +22,7 @@ from playwright.sync_api import Locator, Page, expect
 from omnigent.harnesses.antigravity_native import reader as agy_reader
 from tests._helpers.live_server import HarnessCredentials, start_live_server, terminate_process
 from tests._helpers.model_catalog import offline_catalog_isolated, seed_offline_catalog
+from tests.e2e_ui._agent_info import open_debug_details
 
 pytestmark = offline_catalog_isolated
 
@@ -164,6 +165,7 @@ def _open_usage_breakdown(page: Page) -> Locator:
     trigger = page.get_by_test_id("agent-info-trigger")
     trigger.focus()
     trigger.press("Enter")
+    open_debug_details(page)
     usage_section = page.get_by_test_id("agent-info-usage-by-model")
     expect(usage_section).to_be_visible(timeout=30_000)
     usage_section.locator("summary").press("Enter")

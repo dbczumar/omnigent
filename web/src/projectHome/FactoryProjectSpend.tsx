@@ -66,7 +66,7 @@ export function FactoryProjectSpend({ projectId }: { projectId: string }) {
           size="xs"
           aria-label={label}
           title={label}
-          className="min-w-0 shrink tabular-nums text-muted-foreground @max-sm/project-header:hidden"
+          className="min-w-0 shrink tabular-nums text-muted-foreground max-md:h-11 @max-sm/project-header:hidden"
         >
           <span className="min-w-0 truncate @max-3xl/project-header:hidden">{label}</span>
           <span className="hidden min-w-0 truncate @max-3xl/project-header:inline">

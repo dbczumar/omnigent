@@ -89,7 +89,9 @@ export const WORKSPACE_PANEL_TABS: Record<WorkspacePanelTab, WorkspacePanelTabDe
   changes: {
     label: "Changes",
     icon: FileDiffIcon,
-    shown: ({ pending, showFilesPanel }) => pending || showFilesPanel,
+    // An agent's task detail lists each PR's changed files, so its chat doesn't repeat them here.
+    shown: ({ pending, showFilesPanel, agentChat = false }) =>
+      !agentChat && (pending || showFilesPanel),
     ariaLabel: ({ changedCount }) =>
       changedCount > 0 ? `Changes ${changedCount} changed` : "Changes",
     badge: ({ changedCount }) =>
