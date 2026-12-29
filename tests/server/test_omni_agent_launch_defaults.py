@@ -1223,27 +1223,27 @@ _BUDGET_API_ERROR = (
 )
 
 
-async def test_a_budget_refusal_moves_the_chat_and_shows_one_plain_line(
+async def test_a_budget_refusal_moves_the_chat_and_leaves_the_next_turn_to_the_person(
     client_for: Any,  # noqa: F811
     db_uri: str,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from omnigent.server.auth import LEVEL_OWNER
-    from omnigent.server.routes.sessions import routes_events, session_stream
+    from omnigent.server import startup_inputs
+    from omnigent.server.routes.sessions import session_stream
     from omnigent.stores.permission_store.sqlalchemy_store import SqlAlchemyPermissionStore
 
     launch_defaults._budget_exhausted.clear()
     published: list[dict[str, Any]] = []
     monkeypatch.setattr(session_stream, "publish", lambda _sid, event: published.append(event))
-    # The host here is a stub with no runner, so record the continuation the
-    # fallback sends instead of delivering it.
-    continued: list[str] = []
+    # Nothing may start a turn for the person: they choose Retry on the new model.
+    delivered: list[str] = []
 
-    async def record_continuation(_app: Any, conv: Any, _store: Any) -> None:
-        continued.append(conv.id)
+    async def record_delivery(_app: Any, _inputs: Any, conv: Any, text: str, **_: Any) -> None:
+        delivered.append(text)
 
-    monkeypatch.setattr(routes_events, "continue_after_budget_fallback", record_continuation)
+    monkeypatch.setattr(startup_inputs, "deliver_turn", record_delivery)
 
     client = client_for("factory")
     app, project_id, _role_id, _turns = await _board(client, db_uri, agent=True)
@@ -1297,7 +1297,7 @@ async def test_a_budget_refusal_moves_the_chat_and_shows_one_plain_line(
         error = await refuse("resp_first")
         line = (
             "claude-opus-5-5's budget is used up, so this chat switched to "
-            "claude-opus-5-6 and is continuing."
+            "claude-opus-5-6. Retry to keep going on it."
         )
         assert (error["code"], error["message"], error["title"]) == (
             "budget_exhausted",
@@ -1306,7 +1306,6 @@ async def test_a_budget_refusal_moves_the_chat_and_shows_one_plain_line(
         )
         moved = store.get_conversation(conv.id)
         assert moved is not None and moved.model_override == NEWER_OPUS
-        assert continued == [conv.id]
         assert moved.labels[BUDGET_MOVED_MODEL_LABEL_KEY] == NEWER_OPUS
         # The gateway's raw text never reaches the chat.
         texts = [
@@ -1317,13 +1316,21 @@ async def test_a_budget_refusal_moves_the_chat_and_shows_one_plain_line(
         ]
         assert _BUDGET_API_ERROR not in texts
         assert "claude-opus-5-5's budget is used up." in texts
+        await asyncio.sleep(0.05)
+        assert delivered == []
+        people = [
+            item
+            for item in store.list_items(conv.id, limit=50, type="message").data
+            if getattr(item.data, "role", None) == "user"
+        ]
+        assert people == []
 
         # The fallback model refused too: it says so plainly and stays put.
         error = await refuse("resp_second")
         assert error["message"] == (
             "claude-opus-5-6's budget is used up. Pick another model to keep going."
         )
-        assert continued == [conv.id]
+        assert delivered == []
         again = store.get_conversation(conv.id)
         assert again is not None and again.model_override == NEWER_OPUS
     launch_defaults._budget_exhausted.clear()

@@ -311,7 +311,6 @@ from omnigent.server.routes._sessions.helpers import (
     _stop_superseded_loops,
     _stream_live_events,
     _wait_for_runner_client,
-    continue_after_budget_fallback,
     deferred_wake_actor_enforced,
     fall_back_agent_from_exhausted_budget,
     reconcile_orphaned_running_status,
@@ -479,9 +478,6 @@ _METADATA_OBSERVATION_EVENT_TYPES = frozenset(
 
 # Bounds the side-chat source walk; nested side chats rarely go past a few levels.
 _MAX_SIDE_CHAT_SOURCE_DEPTH = 16
-# Continuations a budget fallback started, kept referenced until they finish.
-# custom-lint: disable-next=workspace-scoped-cache -- set of Task objects
-_BUDGET_FALLBACK_CONTINUATIONS: set[asyncio.Task[None]] = set()
 # Orders a turn's recovery start against turn ends that land while its mirror is written.
 _RECOVERY_TURN_ORDER_LOCK = threading.Lock()
 
@@ -4418,13 +4414,6 @@ def register_events_routes(
                 background_tasks=bg_tasks,
                 blocked_on=blocked_on,
             )
-            if fallback_model is not None:
-                # After the failed status, so the continuation starts a fresh turn.
-                continuation = asyncio.create_task(
-                    continue_after_budget_fallback(request.app, conv, conversation_store)
-                )
-                _BUDGET_FALLBACK_CONTINUATIONS.add(continuation)
-                continuation.add_done_callback(_BUDGET_FALLBACK_CONTINUATIONS.discard)
             # The event's data isn't checked for these, so another type is logged as None.
             sent_outcome = data.get("turn_outcome")
             sent_completed = data.get("turn_completed")
