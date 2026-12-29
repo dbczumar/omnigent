@@ -175,6 +175,25 @@ def test_an_agents_first_chat_shows_what_it_runs_and_keeps_a_pick_across_a_reloa
     )
     assert _checked_model(page) == shown_model
     _close_menus(page)
+
+    # A saved model the host no longer lists falls back to the agent's default.
+    page.evaluate(
+        """key => {
+          const picks = JSON.parse(localStorage.getItem(key) || "{}");
+          for (const project of Object.values(picks))
+            for (const pick of Object.values(project)) pick.model = "claude-retired-model";
+          localStorage.setItem(key, JSON.stringify(picks));
+        }""",
+        "omnigent:agent-composer-picks",
+    )
+    page.reload()
+    expect(page.get_by_test_id("new-chat-landing-input")).to_be_visible(timeout=30_000)
+    _open_models(page)
+    expect(page.get_by_test_id("new-chat-landing-agent-effort-high")).to_have_attribute(
+        "aria-checked", "true", timeout=30_000
+    )
+    assert _checked_model(page) == shown_model
+    _close_menus(page)
     chip_before = page.get_by_test_id("new-chat-landing-agent-select").inner_text()
 
     page.get_by_test_id("new-chat-landing-input").fill("Say hello")

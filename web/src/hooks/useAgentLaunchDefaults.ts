@@ -23,22 +23,24 @@ async function fetchAgentLaunchDefaults(
 
 /**
  * What the server will start an agent's new chat on, so the composer shows it
- * before the session exists. `undefined` while loading or when disabled.
+ * before the session exists. `data` is `undefined` while loading, on error or
+ * when disabled; `pending` is true only while an enabled first fetch is in flight.
  */
 export function useAgentLaunchDefaults(
   hostId: string | null,
   harness: string | null,
   projectId: string | null,
   enabled = true,
-): AgentLaunchDefaults | undefined {
+): { data: AgentLaunchDefaults | undefined; pending: boolean } {
   const server = getOmnigentServerIdentity();
-  const { data } = useQuery({
+  const active = enabled && hostId !== null && harness !== null && projectId !== null;
+  const { data, isPending } = useQuery({
     queryKey: ["agent-launch-defaults", hostId, harness, projectId, server],
     queryFn: () =>
       fetchAgentLaunchDefaults(hostId as string, harness as string, projectId as string),
-    enabled: enabled && hostId !== null && harness !== null && projectId !== null,
+    enabled: active,
     staleTime: 60_000,
     retry: 2,
   });
-  return data;
+  return { data, pending: active && isPending };
 }
