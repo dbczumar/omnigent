@@ -625,6 +625,22 @@ split tickets to keep workers off the same files, and don't add "waiting on" lin
 between tickets because they touch the same files. Link tickets as waiting on each other
 only when one really needs the other's result."""
 
+#: An agent board's coordinator (its router): one long-lived session, kept light.
+COORDINATOR_SECTION = """\
+## Coordinator
+You are this agent's coordinator: the one long-lived session for its board. Keep it light.
+- Your work is triage, assignment and follow-up. Never do a ticket's work yourself, not
+  even a small part: each ticket gets a worker session of its own, and review gets
+  another. Hand work over by assigning the ticket; follow up on the ticket.
+- Routine ticket news reaches you in one digest, at most every 10 minutes. New tickets,
+  questions for you, `needs-human` raises and anything on an Urgent ticket (`priority:
+  urgent`) reach you at once. Don't poll the board between them.
+- Your context is compacted regularly, and the board is the record: put each decision
+  and follow-up on its ticket, not only in your reply.
+- After a restart or a compaction, rebuild from the board before acting: list the open
+  tickets with `omnigent_factory__ticket_list`, read the ones waiting on you, and carry
+  on from what they say. Don't redo what the board shows is done."""
+
 
 def helper_limit_section(limit: int) -> str:
     """A role's helper limit, how to re-read it, and that it is guidance, not enforcement."""
@@ -782,6 +798,7 @@ def for_session(
     shared: bool | None = None,
     connections_on: bool = False,
     agent_board: bool = False,
+    coordinator: bool = False,
 ) -> str:
     """The guidance for a session working as *identity*, or as no role.
 
@@ -792,7 +809,7 @@ def for_session(
     session or a person's own chat, gets the project's review guidance too.
     The Lead gets the Home space section whenever Spaces are on, including shared projects.
     With *connections_on*, the role connection deliveries reach, *router_id*, gets their
-    standing authority.
+    standing authority. An agent board's *coordinator* gets :data:`COORDINATOR_SECTION`.
     """
     if identity is None:
         return _kind_policy_applied(TICKET_WORK_INSTRUCTIONS, settings)
@@ -819,4 +836,6 @@ def for_session(
             text = f"{text}\n\n{WORKER_CONFLICTS_SECTION}"
     if connections_on and identity.id == router_id:
         text = f"{text}\n\n{CONNECTION_DELIVERY_AUTHORITY}"
+    if coordinator:
+        text = f"{text}\n\n{COORDINATOR_SECTION}"
     return f"{text}\n\n{helper_limit_section(max_concurrent_helpers(settings or {}))}"
