@@ -1368,6 +1368,11 @@ function TicketComment({
   const [text, setText] = useFactoryDraft(projectId, ticketId, "comment");
   const isMobile = useIsMobileViewport();
   const media = useFactoryTicketMedia(projectId, ticketId, "comment", setText);
+  // On a phone the box rests as one line, so the ticket keeps the screen. Once tapped it stays
+  // open until the comment posts: a tap on an action can blur it before the tap lands.
+  const [opened, setOpened] = useState(false);
+  const form = useRef<HTMLFormElement>(null);
+  const resting = isMobile && !opened && !text.trim() && media.entries.length === 0 && !media.error;
   const queryClient = useQueryClient();
   // One per ticket, so a post still pending when the panel reopens, or sign-in settles, isn't
   // made twice.
@@ -1380,8 +1385,11 @@ function TicketComment({
       commentOnTicket(projectId, ticketId, sent.trim()),
     {
       mutationKey,
-      onDone: ({ sent, sender }) =>
-        clearSentFactoryDrafts(projectId, ticketId, { comment: sent }, sender),
+      onDone: ({ sent, sender }) => {
+        clearSentFactoryDrafts(projectId, ticketId, { comment: sent }, sender);
+        // Still in the box, someone may write another, so it rests only once they've left.
+        if (!form.current?.contains(document.activeElement)) setOpened(false);
+      },
     },
   );
   function post(event: FormEvent) {
@@ -1411,7 +1419,10 @@ function TicketComment({
   }
   return (
     <form
+      ref={form}
       onSubmit={post}
+      onFocus={() => setOpened(true)}
+      data-resting={resting || undefined}
       className="flex min-w-0 flex-col gap-2 rounded-xl border p-2 focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/50"
     >
       <FactoryTicketMediaEditor
@@ -1421,6 +1432,7 @@ function TicketComment({
         media={media}
         disabled={posting}
         mediaClassName="max-h-[min(12rem,25dvh)] overflow-y-auto overscroll-contain"
+        toolbarHidden={resting}
         toolbarStart={
           <ProjectLinkCreate projectId={projectId} ticketId={ticketId} compact disabled={posting} />
         }
@@ -1428,6 +1440,7 @@ function TicketComment({
           <Button
             type="submit"
             size="sm"
+            className="mobile-touch-target"
             disabled={!text.trim() || posting || media.blocked || text.length > 2000}
           >
             {posting ? "Posting…" : "Comment"}
@@ -1440,8 +1453,11 @@ function TicketComment({
           placeholder={placeholder}
           value={ticketMediaEditorText(text, projectId)}
           maxLength={2000}
-          rows={3}
-          className="max-h-[min(10rem,20dvh)] resize-none border-0 bg-transparent shadow-none focus-visible:ring-0 dark:bg-transparent"
+          rows={resting ? 1 : 3}
+          className={cn(
+            "max-h-[min(10rem,20dvh)] resize-none border-0 bg-transparent shadow-none focus-visible:ring-0 dark:bg-transparent",
+            resting && "min-h-9",
+          )}
           placement="top"
           roles={roles}
           onValueChange={(value) =>

@@ -198,6 +198,7 @@ export function FactoryTicketMediaEditor({
   toolbarStart,
   toolbarEnd,
   mediaClassName,
+  toolbarHidden = false,
   children,
 }: {
   projectId: string;
@@ -208,6 +209,8 @@ export function FactoryTicketMediaEditor({
   toolbarStart?: ReactNode;
   toolbarEnd?: ReactNode;
   mediaClassName?: string;
+  /** Leaves out the attach and submit row, as a phone's resting comment box does. */
+  toolbarHidden?: boolean;
   children: ReactNode;
 }) {
   const input = useRef<HTMLInputElement>(null);
@@ -239,7 +242,7 @@ export function FactoryTicketMediaEditor({
       }}
     >
       {children}
-      <div className="flex flex-wrap items-center gap-1">
+      <div className={cn("flex flex-wrap items-center gap-1", toolbarHidden && "hidden")}>
         <input
           ref={input}
           type="file"
@@ -258,6 +261,7 @@ export function FactoryTicketMediaEditor({
           type="button"
           variant="ghost"
           size="sm"
+          className="mobile-touch-target"
           disabled={disabled}
           title="Pick, paste or drop images, videos or text files · up to 50 MB each"
           onClick={() => input.current?.click()}
