@@ -39,6 +39,7 @@ import {
 import { TaskDetail } from "./TaskDetail";
 import { useBoardAgent } from "./useBoardAgent";
 import { listedTaskState, type TaskState } from "./taskState";
+import { TASK_LIST_TITLE_CLASS } from "./taskTitle";
 import { retryTransientErrors } from "@/lib/queryRetry";
 import { currentBriefWording } from "./taskBriefWording";
 
@@ -232,7 +233,8 @@ function AgentTaskList({
             aria-pressed={filter === option}
             data-testid={`agent-task-filter-${option}`}
             className={cn(
-              "rounded-md px-2 py-1 text-xs font-medium",
+              // 44px tall on a phone so each tab is easy to tap.
+              "min-h-11 rounded-md px-3 py-1 text-xs font-medium md:min-h-0 md:px-2",
               filter === option
                 ? "bg-muted text-foreground"
                 : "text-muted-foreground hover:bg-muted/60",
@@ -454,8 +456,13 @@ function TaskItem({
         if (event.key === "Enter") onOpen(task);
       }}
     >
-      <div className="flex items-center gap-2">
-        <span className="min-w-0 flex-1 truncate text-sm font-semibold">{task.title}</span>
+      <div className="flex items-start gap-2 md:items-center">
+        <span
+          className={cn(TASK_LIST_TITLE_CLASS, "flex-1 text-sm font-semibold")}
+          data-testid={`agent-task-title-${task.id}`}
+        >
+          {task.title}
+        </span>
         <UrgentMark priority={task.priority} />
       </div>
       {task.latest_update && (
