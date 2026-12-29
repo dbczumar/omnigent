@@ -5134,15 +5134,45 @@ class ClaimedRunExecutor:
                 )
                 return
             deps = self._deps
-            if original_trigger_key(lease.run.trigger_key or "").startswith("manual:"):
+            match_source = omni_agent_automations.match_source(lease.run.trigger_key)
+            match = None
+            if match_source is not None:
+                if task.state != "active":
+                    await recorder.finish(
+                        "skipped",
+                        error="The automation was paused, so this item didn't run.",
+                        error_code="agent_match_paused",
+                    )
+                    return
+                # One item a trigger check found, kept on the check's session.
+                if match_source.conversation_id == task.session_id:
+                    match = (
+                        await asyncio.to_thread(
+                            deps.conversation_store.get_labels,
+                            match_source.conversation_id,
+                            (match_source.label_key,),
+                        )
+                    ).get(match_source.label_key)
+                if match is None:
+                    await recorder.finish(
+                        "skipped",
+                        error="The item this run was to handle is no longer recorded.",
+                        error_code="agent_match_missing",
+                    )
+                    return
+            elif original_trigger_key(lease.run.trigger_key or "").startswith("manual:"):
                 deps = replace(deps, host_reconnect_grace_s=0)
-            await _run_fire_for_task(
-                deps,
-                task,
-                self._fire_dispatch,
-                recorder,
-                authorized_session_id=manual_session_id(lease.run.trigger_key),
-            )
+            match_token = omni_agent_automations.AGENT_RUN_MATCH.set(match)
+            try:
+                await _run_fire_for_task(
+                    deps,
+                    task,
+                    self._fire_dispatch,
+                    recorder,
+                    authorized_session_id=manual_session_id(lease.run.trigger_key),
+                )
+            finally:
+                omni_agent_automations.AGENT_RUN_MATCH.reset(match_token)
 
     async def _fail_revoked_fire(self, task: ScheduledTask, recorder: _FireRecorder) -> None:
         # A deleted owner's identity is revoked too; disable the task as the

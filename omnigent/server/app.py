@@ -95,6 +95,7 @@ from omnigent.harness_plugins import (
 )
 from omnigent.host.launch_audit import request_client_audit_attributes
 from omnigent.inner._subprocess_lifecycle import to_thread_joined
+from omnigent.omni_agents import automations as omni_agent_automations
 from omnigent.omni_agents.guidance import OmniGuidanceProvider
 from omnigent.omni_agents.routes import create_omni_activation_router
 from omnigent.omni_agents.tools import OmniTaskTools
@@ -291,7 +292,7 @@ from omnigent.util.uuid import nonsecret_uuid4_hex
 
 if TYPE_CHECKING:
     from omnigent.db.utils import SchemaOptions
-    from omnigent.entities import Agent, Conversation
+    from omnigent.entities import Agent, Conversation, ScheduledTask
     from omnigent.inner.native_attachments import FilesystemAttachmentPolicy
     from omnigent.onboarding.acp_auth import AcpAgentEntry
     from omnigent.planes.api import (
@@ -685,6 +686,31 @@ def _resolve_extension_assets(
     except Exception as exc:
         _logger.warning("could not build extension asset index (%s)", exc, exc_info=True)
         return {}, {"registry": str(exc)}
+
+
+def _match_run_requester(
+    store: ScheduledTaskDispatchStore, wake: Callable[[], None]
+) -> omni_agent_automations.MatchRunRequester:
+    """Record a pending run for one item a trigger check found, as Run now does; blocking."""
+
+    def request(task: "ScheduledTask", trigger_key: str) -> None:
+        from omnigent.db.db_models import workspace_scope
+        from omnigent.server.scheduled.schedule import occurrence_host_id
+
+        with workspace_scope(task.workspace_id):
+            current = store.get(task.id)
+            if current is None or current.state != "active":
+                # A paused automation's remaining items don't run, as its polls don't.
+                return
+            store.request_manual_run(
+                current,
+                now=int(time.time()),
+                trigger_key=trigger_key,
+                host_id=occurrence_host_id(current, trigger_key),
+            )
+        wake()
+
+    return request
 
 
 def _server_version() -> str:
@@ -3722,6 +3748,9 @@ def create_app(
                 session_triggers.install_scheduler_wake(
                     scheduled_task_scheduler.wake, groups_events=dispatch_hooks.groups_events
                 )
+                omni_agent_automations.install_match_run_requester(
+                    _match_run_requester(scheduled_task_store, scheduled_task_scheduler.wake)
+                )
             app_inst.state.scheduled_task_scheduler = None
 
             async def start_scheduled_tasks() -> None:
@@ -3923,6 +3952,7 @@ def create_app(
             session_triggers.configure(None)
             await pull_request_refresher.aclose()
             await stop_factory_retention()
+            omni_agent_automations.install_match_run_requester(None)
             if outcome_sweep is not None:
                 outcome_sweep.cancel()
             await runner_session_initializer.shutdown()
