@@ -303,6 +303,7 @@ from omnigent.server.routes._sessions.common import (  # noqa: F401
     _STOP_SESSION_TYPE,
     _TURN_ACTOR_LABEL,
     _TURN_LEVEL_CAP_LABEL,
+    _TURN_PERSON_STARTED_LABEL,
     _UI_ADDED_AGENT_TITLE_PREFIX,
     _UPLOAD_READ_CHUNK_BYTES,
     COST_CONTROL_OVERRIDE_VALUES,
@@ -4425,6 +4426,7 @@ def _publish_external_output_text_delta(session_id: str, body: SessionEventInput
         index=index,
         final=final,
     )
+    session_live_state.note_scheduled_run_output(session_id)
     session_stream.publish(session_id, event.model_dump(exclude_none=True))
 
 
@@ -4453,6 +4455,7 @@ def _publish_external_tool_output_delta(session_id: str, body: SessionEventInput
         call_id=call_id,
         delta=delta,
     )
+    session_live_state.note_scheduled_run_output(session_id)
     session_stream.publish(session_id, event.model_dump(exclude_none=True))
 
 
@@ -4495,6 +4498,7 @@ def _publish_external_output_reasoning_delta(session_id: str, body: SessionEvent
             ReasoningStartedEvent(type="response.reasoning.started").model_dump(exclude_none=True),
         )
     event = ReasoningTextDeltaEvent(type="response.reasoning_text.delta", delta=delta)
+    session_live_state.note_scheduled_run_output(session_id)
     session_stream.publish(session_id, event.model_dump(exclude_none=True))
 
 
@@ -6583,6 +6587,8 @@ def _publish_status(
     ):
         # Events an automation held while this session was busy can go out now.
         session_triggers.notify_session_idle(session_id)
+        # The next turn, not this one, decides who it was started by.
+        session_live_state.clear_turn_source(session_id, time.time())
     if status == "idle" and previous_status in ("running", "waiting") and persist_live_status:
         # A turn can open or merge a PR while nobody watches, and the first turn's
         # reply can name a session better than its first message did. Stops and
@@ -13702,11 +13708,12 @@ def _reject_server_reserved_label_seed(
         )
     from omnigent.session_level_cap import reject_level_cap_labels
 
-    if _TURN_ACTOR_LABEL in labels:
-        raise OmnigentError(
-            f"label {_TURN_ACTOR_LABEL!r} is server-internal and cannot be set by clients",
-            code=ErrorCode.INVALID_INPUT,
-        )
+    for server_key in (_TURN_ACTOR_LABEL, _TURN_PERSON_STARTED_LABEL):
+        if server_key in labels:
+            raise OmnigentError(
+                f"label {server_key!r} is server-internal and cannot be set by clients",
+                code=ErrorCode.INVALID_INPUT,
+            )
     # Permission state is server-owned: a copied value on create grants nothing,
     # and a client may not set it on an existing session.
     from omnigent.factory.role_launch import (
