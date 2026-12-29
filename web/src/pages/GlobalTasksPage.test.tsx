@@ -976,7 +976,7 @@ describe("GlobalTasksPage", () => {
     );
   });
 
-  it("shows each agent's owner, Managers and this month's activity in the picker", async () => {
+  it("shows each agent's owner and Managers in the picker, and no results", async () => {
     const releaseDesk = {
       id: "p-release",
       name: "Release desk",
@@ -994,12 +994,6 @@ describe("GlobalTasksPage", () => {
           builtin: null,
           owner: "alice.smith@example.com",
           managers: ["owner@example.com"],
-          activity: {
-            merged_prs: 7,
-            tasks_done: 12,
-            since: 0,
-            summary: "7 PRs merged · 12 tasks done this month",
-          },
         },
       ],
     });
@@ -1008,7 +1002,7 @@ describe("GlobalTasksPage", () => {
     const dialog = await screen.findByTestId("new-task-dialog");
     await userEvent.click(within(dialog).getByTestId("new-task-assign"));
     expect(await screen.findByTestId("new-task-agent-entry-p-release")).toHaveTextContent(
-      "Alice Smith · Managers: you · 7 PRs merged · 12 tasks done this month",
+      /^Alice Smith · Managers: you$/,
     );
     // An agent missing from the agents list (here Omni) just shows no entry.
     expect(screen.queryByTestId("new-task-agent-entry-p-omni")).toBeNull();
