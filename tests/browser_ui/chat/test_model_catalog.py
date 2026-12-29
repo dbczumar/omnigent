@@ -645,7 +645,7 @@ def test_side_chat_model_settings_before_and_after_first_message(
 
     page.goto(chat.url)
     chat.wait_for_stream()
-    expect(page.get_by_placeholder("Send a message…")).to_be_visible()
+    expect(page.get_by_placeholder("Reply…" if mobile else "Send a message…")).to_be_visible()
     if entrypoint == "tray":
         page.get_by_test_id("composer-attach").click()
         page.get_by_role("menuitem", name="Start a new side chat").click()

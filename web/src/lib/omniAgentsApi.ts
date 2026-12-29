@@ -506,3 +506,124 @@ export async function getOmniAgentSources(
   );
   return body.data;
 }
+
+/** An agent's own Slack app (server: `omnigent.omni_agents.slack_app`). */
+export interface OmniAgentSlackApp {
+  object: "omni_agent.slack_app";
+  /** `none` until it's added, `waiting` for a Slack admin to install it, then `installed`. */
+  state: "none" | "waiting" | "installed";
+  handle?: string | null;
+  team?: string | null;
+  /** The admin's install link; only the owner and Managers get it. */
+  install_url?: string | null;
+  /** Whether this server can make Slack apps at all. */
+  available: boolean;
+  unavailable_reason: string | null;
+  can_add: boolean;
+}
+
+export function omniAgentSlackAppQueryKey(agentId: string) {
+  return [...OMNI_AGENTS_QUERY_KEY, agentId, "slack-app"] as const;
+}
+
+export async function getOmniAgentSlackApp(
+  agentId: string,
+  signal?: AbortSignal,
+): Promise<OmniAgentSlackApp> {
+  return json(
+    await authenticatedFetch(`${BASE}/${encodeURIComponent(agentId)}/slack/app`, { signal }),
+  );
+}
+
+/** Create the agent's Slack app; it then waits for a Slack admin to install it. */
+export async function addOmniAgentToSlack(agentId: string): Promise<OmniAgentSlackApp> {
+  return json(
+    await authenticatedFetch(`${BASE}/${encodeURIComponent(agentId)}/slack/app`, {
+      method: "POST",
+      retryRateLimited: true,
+    }),
+  );
+}
+
+/** Drop an app still waiting for a Slack admin, so it can be added afresh. */
+export async function removeOmniAgentFromSlack(agentId: string): Promise<OmniAgentSlackApp> {
+  return json(
+    await authenticatedFetch(`${BASE}/${encodeURIComponent(agentId)}/slack/app`, {
+      method: "DELETE",
+      retryRateLimited: true,
+    }),
+  );
+}
+
+/** A skill the agent saved as it learned a procedure (server: `skill_view`). */
+export interface OmniAgentSkill {
+  name: string;
+  description: string;
+  /** Epoch seconds of the last write. */
+  updated_at: number;
+}
+
+/** A skill with its instructions and any extra files (server: `skill_view(full=True)`). */
+export interface OmniAgentSkillDetail extends OmniAgentSkill {
+  instructions: string;
+  files: Record<string, string>;
+}
+
+export function omniAgentSkillsQueryKey(agentId: string) {
+  return [...OMNI_AGENTS_QUERY_KEY, agentId, "skills"] as const;
+}
+
+/** The agent's skills; anyone who can read the agent may list them. */
+export async function listOmniAgentSkills(
+  agentId: string,
+  signal?: AbortSignal,
+): Promise<OmniAgentSkill[]> {
+  const body = await json<{ data: OmniAgentSkill[] }>(
+    await authenticatedFetch(`${BASE}/${encodeURIComponent(agentId)}/skills`, { signal }),
+  );
+  return body.data;
+}
+
+export async function getOmniAgentSkill(
+  agentId: string,
+  name: string,
+  signal?: AbortSignal,
+): Promise<OmniAgentSkillDetail> {
+  return json(
+    await authenticatedFetch(
+      `${BASE}/${encodeURIComponent(agentId)}/skills/${encodeURIComponent(name)}`,
+      { signal },
+    ),
+  );
+}
+
+/**
+ * Change a skill's description or instructions (owner and Managers). Fields left out,
+ * files included, keep their saved values.
+ */
+export async function updateOmniAgentSkill(
+  agentId: string,
+  name: string,
+  change: { description?: string; instructions?: string },
+): Promise<OmniAgentSkill & { status: "created" | "updated" }> {
+  return json(
+    await authenticatedFetch(
+      `${BASE}/${encodeURIComponent(agentId)}/skills/${encodeURIComponent(name)}`,
+      {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(change),
+        retryRateLimited: true,
+      },
+    ),
+  );
+}
+
+/** Delete a skill (owner and Managers). */
+export async function deleteOmniAgentSkill(agentId: string, name: string): Promise<void> {
+  const res = await authenticatedFetch(
+    `${BASE}/${encodeURIComponent(agentId)}/skills/${encodeURIComponent(name)}`,
+    { method: "DELETE", retryRateLimited: true },
+  );
+  if (!res.ok) throw await apiErrorFromResponse(res);
+}

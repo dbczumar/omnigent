@@ -14,6 +14,7 @@ import pytest
 
 from omnigent.factory.ticket_store import SqlAlchemyProjectTicketStore
 from omnigent.omni_agents.guidance import (
+    BUDGET_PAUSED_RULE,
     DEFAULT_AGENT_PURPOSE,
     HERE_OVERRIDE,
     OMNI_GUIDANCE,
@@ -67,18 +68,21 @@ def test_guidance_never_blocks_the_chat() -> None:
 
 
 def test_hand_off_line_is_one_line_naming_the_task() -> None:
-    line = hand_off_line("T-7", "Open a PR for the export fix.")
-    assert line == "I've recorded T-7: Open a PR for the export fix. Follow along in the tray."
+    line = hand_off_line("Open a PR for the export fix.")
+    assert (
+        line
+        == 'I\'ve added "Open a PR for the export fix" to your tasks. Follow along in the tray.'
+    )
     assert "\n" not in line
 
 
 def test_hand_off_line_at_the_limit_says_paused_not_started() -> None:
-    own = hand_off_line("T-7", "Open a PR", paused=True)
-    handed = hand_off_line("T-7", "Open a PR", via="Auto J", paused=True)
-    assert own == "I've recorded T-7: Open a PR. It's paused for budget, so no work starts yet."
-    assert handed == (
-        "I've handed T-7 (Open a PR) to Auto J, but it's paused for budget, so no work starts yet."
+    own = hand_off_line("Open a PR", paused=True)
+    handed = hand_off_line("Open a PR", via="Auto J", paused=True)
+    assert own == (
+        "I've added \"Open a PR\" to your tasks. It's paused for budget, so no work starts yet."
     )
+    assert handed == "Handed to Auto J, but it's paused for budget, so no work starts yet."
     assert all("started" not in line for line in (own, handed))
 
 
@@ -124,7 +128,7 @@ async def test_lookup_stays_in_the_chat_and_a_pr_request_is_handed_off(
         assert [t.id for t in recorded] == [receipt["id"]]
         assert recorded[0].title == "Open a PR for the session export fix"
         assert receipt["reply"] == (
-            f"I've recorded {receipt['reference']}: Open a PR for the session export fix. "
+            'I\'ve added "Open a PR for the session export fix" to your tasks. '
             "Follow along in the tray."
         )
         assert "\n" not in receipt["reply"]
@@ -164,9 +168,11 @@ async def test_a_task_recorded_at_the_spend_limit_says_paused_at_once(
         # The first reply says it's paused, never that it started; the line under it
         # names the limit and how to go on.
         assert receipt["reply"] == (
-            f"I've recorded {reference}: Open a PR for the session export fix. "
+            'I\'ve added "Open a PR for the session export fix" to your tasks. '
             "It's paused for budget, so no work starts yet."
         )
+        # The agent's own copy of the rule: the task stays paused in the chat too.
+        assert receipt["paused"] == BUDGET_PAUSED_RULE
         conversations = SqlAlchemyConversationStore(db_uri)
         paused = [line for line in _chat_lines(conversations, chat_id) if "paused" in line]
         assert len(paused) == 1 and paused[0].startswith(f"{reference} is paused: ")

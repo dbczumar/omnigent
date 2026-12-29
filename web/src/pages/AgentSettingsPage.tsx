@@ -2,7 +2,7 @@
 // description, access, instructions), so both read and write the same data.
 import { useRef, useState, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowLeftIcon } from "lucide-react";
+import { ArrowLeftIcon, ChevronRightIcon } from "lucide-react";
 import { PageScroll } from "@/components/PageScroll";
 import { useViewerId } from "@/hooks/useViewerId";
 import { AgentAutomations } from "@/pages/AgentAutomations";
@@ -20,30 +20,41 @@ import {
 import { Textarea } from "@/components/ui/textarea";
 import { factoryKeys, updateMandate } from "@/lib/factoryApi";
 import { nativeCodingAgentForHarness } from "@/lib/nativeCodingAgents";
-import { Link, useNavigate, useParams } from "@/lib/routing";
+import { Link, useNavigate, useParams, useSearchParams } from "@/lib/routing";
 import {
   OMNI_AGENTS_QUERY_KEY,
+  addOmniAgentToSlack,
   canEditOmniAgent,
+  deleteOmniAgentSkill,
   getOmniAgent,
+  getOmniAgentSkill,
   getOmniAgentSources,
+  getOmniAgentSlackApp,
   getOmniAgentSpend,
   getOmniAgentThread,
   getWorkerHarness,
   limitStatus,
+  listOmniAgentSkills,
+  omniAgentSkillsQueryKey,
+  omniAgentSlackAppQueryKey,
   omniAgentSourcesQueryKey,
   omniAgentSpendQueryKey,
   parseUsdInput,
+  removeOmniAgentFromSlack,
   resetOmni,
   setWorkerHarness,
   spendSummary,
   updateOmniAgent,
   workerHarnessQueryKey,
+  updateOmniAgentSkill,
   type OmniAgent,
+  type OmniAgentSkill,
+  type OmniAgentSkillDetail,
+  type OmniAgentSlackApp,
   type WorkerHarnessOption,
 } from "@/lib/omniAgentsApi";
 import { FactoryMandateDialog } from "@/projectHome/FactoryMandateDialog";
-import { FactoryShareDialog } from "@/projectHome/FactoryShareDialog";
-import { AgentShareDialog } from "@/shell/AgentShareDialog";
+import { AgentShareForm } from "@/projectHome/FactoryShareDialog";
 import { personName } from "@/projectHome/factoryTicketLabels";
 import { projectHomePath } from "@/projectHome/projectHomeNavigation";
 import { readFactorySettings } from "@/projectHome/useFactoryProject";
@@ -141,7 +152,7 @@ function AgentSettings({ agent }: { agent: OmniAgent }) {
   const [instructions, setInstructions] = useServerField(agent.instructions);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [dialog, setDialog] = useState<"mandate" | "share" | "share-agent" | null>(null);
+  const [dialog, setDialog] = useState<"mandate" | "share" | null>(null);
   const [confirmReset, setConfirmReset] = useState(false);
   const [deleting, setDeleting] = useState(false);
 
@@ -228,7 +239,7 @@ function AgentSettings({ agent }: { agent: OmniAgent }) {
   const instructionsChanged = instructions.trim() !== agent.instructions.trim();
 
   return (
-    <div className="flex flex-col gap-6">
+    <div className="agent-settings-touch flex flex-col gap-6">
       <div className="flex flex-col gap-2">
         {/* On a phone the back link shares the title's row, so the title starts near the top. */}
         <div className="flex flex-col gap-2 max-md:flex-row max-md:items-center max-md:gap-1">
@@ -335,24 +346,14 @@ function AgentSettings({ agent }: { agent: OmniAgent }) {
                 Managers change its settings; Editors chat with it.
               </span>
               {boardOn && canEdit && (
-                <div className="flex flex-wrap gap-2">
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    data-testid="agent-settings-share"
-                    onClick={() => setDialog("share-agent")}
-                  >
-                    Share…
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    data-testid="agent-settings-access"
-                    onClick={() => setDialog("share")}
-                  >
-                    Manage access
-                  </Button>
-                </div>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  data-testid="agent-settings-share"
+                  onClick={() => setDialog("share")}
+                >
+                  Share…
+                </Button>
               )}
             </div>
           )}
@@ -414,6 +415,8 @@ function AgentSettings({ agent }: { agent: OmniAgent }) {
 
       <AgentAutomations agent={agent} canCreate={canEdit} />
 
+      <SkillsSettings agent={agent} canEdit={canEdit} />
+
       {isOmni && isOwner && <SourcesSettings agentId={agent.id} />}
 
       <BudgetSettings
@@ -422,6 +425,8 @@ function AgentSettings({ agent }: { agent: OmniAgent }) {
         saving={saving}
         onSave={(limit) => save({ monthly_limit_micros: limit })}
       />
+
+      <SlackSettings agentId={agent.id} />
 
       <WorkerHarnessSettings agent={agent} canManage={canEdit} />
 
@@ -445,10 +450,11 @@ function AgentSettings({ agent }: { agent: OmniAgent }) {
             {canEdit && (
               <Link
                 to={projectHomePath(agent.name, agent.project_id)}
-                className="text-ui underline-offset-2 hover:underline"
+                className="inline-flex w-fit items-center gap-0.5 text-ui font-medium text-primary underline underline-offset-2 hover:text-primary/80"
                 data-testid="agent-settings-internals"
               >
                 Open internals
+                <ChevronRightIcon aria-hidden className="size-4" />
               </Link>
             )}
             {canEdit &&
@@ -514,17 +520,7 @@ function AgentSettings({ agent }: { agent: OmniAgent }) {
           }}
         />
       )}
-      {dialog === "share-agent" && (
-        <AgentShareDialog agent={agent} onClose={() => setDialog(null)} />
-      )}
-      {dialog === "share" && (
-        <FactoryShareDialog
-          projectId={agent.project_id}
-          projectName={agent.name}
-          owner={isOwner}
-          onClose={() => setDialog(null)}
-        />
-      )}
+      {dialog === "share" && <AgentShareForm agent={agent} onClose={() => setDialog(null)} />}
     </div>
   );
 }
@@ -558,11 +554,11 @@ function BudgetSettings({
           <span className="text-muted-foreground">Only the owner and Managers see spend.</span>
         ) : spend.data ? (
           <span data-testid="agent-settings-spend">
-            {spend.data.tracked ? spendSummary(spend.data) : "Not tracked"}
+            {spend.data.tracked ? spendSummary(spend.data) : "Nothing yet"}
             <span className="block text-sm text-muted-foreground">
               {spend.data.tracked
-                ? "Approximate: every session on the agent's board, at known model prices."
-                : "Spend is recorded once the agent's board is on."}
+                ? "Approximate: every chat and task session on the agent, at known model prices."
+                : "Spend shows after the agent's first chat or task."}
             </span>
           </span>
         ) : spend.isError ? (
@@ -647,6 +643,105 @@ const DEFAULT_WORKER_HARNESS = "claude-native";
 /** A harness's product name, as the rest of the app shows it ("Claude Code"). */
 function harnessName(option: WorkerHarnessOption): string {
   return nativeCodingAgentForHarness(option.harness)?.displayName ?? option.name;
+}
+
+/** The agent's own Slack app, which gives it an @-handle there; hidden from viewers until it exists. */
+function SlackSettings({ agentId }: { agentId: string }) {
+  const queryClient = useQueryClient();
+  const queryKey = omniAgentSlackAppQueryKey(agentId);
+  const slack = useQuery({
+    queryKey,
+    queryFn: ({ signal }) => getOmniAgentSlackApp(agentId, signal),
+    retry: retryTransientErrors,
+  });
+  const [searchParams] = useSearchParams();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const app = slack.data;
+  if (!app || (app.state === "none" && !app.can_add)) return null;
+
+  async function change(request: (agentId: string) => Promise<OmniAgentSlackApp>) {
+    setBusy(true);
+    setError(null);
+    try {
+      queryClient.setQueryData(queryKey, await request(agentId));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Couldn't change its Slack app.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <SettingsGroup title="Slack" testId="agent-settings-slack">
+      <Row label="App">
+        <div className="flex flex-col items-start gap-2" data-testid="agent-settings-slack-status">
+          {app.state === "installed" ? (
+            <span>
+              In Slack as @{app.handle}
+              {app.team && <span className="text-muted-foreground"> · {app.team}</span>}
+            </span>
+          ) : app.state === "waiting" ? (
+            <>
+              <span>Waiting for a Slack admin to approve</span>
+              {app.install_url && (
+                <span className="text-sm text-muted-foreground">
+                  Send a Slack admin the{" "}
+                  <a
+                    href={app.install_url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="underline underline-offset-2 hover:text-foreground"
+                  >
+                    install link
+                  </a>
+                  .
+                </span>
+              )}
+              {app.can_add && (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={busy}
+                  onClick={() => void change(removeOmniAgentFromSlack)}
+                >
+                  Start over
+                </Button>
+              )}
+            </>
+          ) : app.available ? (
+            <>
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={busy}
+                onClick={() => void change(addOmniAgentToSlack)}
+              >
+                {busy ? "Adding…" : "Add to Slack"}
+              </Button>
+              <span className="text-sm text-muted-foreground">
+                Gives it its own app and @-handle. A Slack admin approves it.
+              </span>
+            </>
+          ) : (
+            <span className="text-muted-foreground" title={app.unavailable_reason ?? undefined}>
+              Not set up on this server.
+            </span>
+          )}
+          {app.state !== "installed" && searchParams.get("slack") === "failed" && (
+            <span className="text-sm text-destructive" role="alert">
+              The Slack install didn&apos;t finish. Try the install link again.
+            </span>
+          )}
+          {error && (
+            <span className="text-sm text-destructive" role="alert">
+              {error}
+            </span>
+          )}
+        </div>
+      </Row>
+    </SettingsGroup>
+  );
 }
 
 /** The harness new workers on the agent's board start on; Managers change it. */
@@ -767,5 +862,244 @@ function SourcesSettings({ agentId }: { agentId: string }) {
         </div>
       )}
     </SettingsGroup>
+  );
+}
+
+/**
+ * The procedures the agent saved as it learned them. Anyone who can read the agent sees
+ * them; its owner and Managers can edit or delete one, as the agent's own tools can.
+ */
+function SkillsSettings({ agent, canEdit }: { agent: OmniAgent; canEdit: boolean }) {
+  const skills = useQuery({
+    queryKey: omniAgentSkillsQueryKey(agent.id),
+    queryFn: ({ signal }) => listOmniAgentSkills(agent.id, signal),
+    retry: retryTransientErrors,
+  });
+  return (
+    <SettingsGroup title="Skills" testId="agent-settings-skills">
+      {skills.isError ? (
+        <p className="text-ui text-muted-foreground">Couldn't load the skills. Try again later.</p>
+      ) : !skills.data ? (
+        <p className="text-ui text-muted-foreground">Loading…</p>
+      ) : skills.data.length === 0 ? (
+        <p className="text-ui text-muted-foreground" data-testid="agent-settings-skills-empty">
+          No skills yet. The agent saves skills as it learns procedures.
+        </p>
+      ) : (
+        <ul
+          className="flex flex-col divide-y divide-border"
+          data-testid="agent-settings-skills-list"
+        >
+          {skills.data.map((skill) => (
+            <SkillItem key={skill.name} agentId={agent.id} skill={skill} canEdit={canEdit} />
+          ))}
+        </ul>
+      )}
+    </SettingsGroup>
+  );
+}
+
+type SkillMode = "view" | "edit" | "confirm-delete";
+
+function SkillItem({
+  agentId,
+  skill,
+  canEdit,
+}: {
+  agentId: string;
+  skill: OmniAgentSkill;
+  canEdit: boolean;
+}) {
+  const queryClient = useQueryClient();
+  const [mode, setMode] = useState<SkillMode>("view");
+  const [error, setError] = useState<string | null>(null);
+  const [deleting, setDeleting] = useState(false);
+
+  const remove = async () => {
+    setDeleting(true);
+    setError(null);
+    try {
+      await deleteOmniAgentSkill(agentId, skill.name);
+      await queryClient.invalidateQueries({ queryKey: omniAgentSkillsQueryKey(agentId) });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+      setMode("view");
+      // The agent may have deleted it already; a fresh list drops the stale row.
+      void queryClient.invalidateQueries({ queryKey: omniAgentSkillsQueryKey(agentId) });
+    } finally {
+      setDeleting(false);
+    }
+  };
+
+  return (
+    <li
+      className="flex flex-col gap-2 py-3 first:pt-0 last:pb-0"
+      data-testid={`agent-settings-skill-${skill.name}`}
+    >
+      <div className="flex flex-col gap-2 md:flex-row md:items-start md:justify-between md:gap-6">
+        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+          <span className="font-medium break-words">{skill.name}</span>
+          <span className="text-sm text-muted-foreground break-words">{skill.description}</span>
+        </div>
+        {canEdit && mode === "view" && (
+          <div className="flex shrink-0 gap-2">
+            <Button size="sm" variant="outline" onClick={() => setMode("edit")}>
+              Edit
+            </Button>
+            <Button size="sm" variant="destructive" onClick={() => setMode("confirm-delete")}>
+              Delete
+            </Button>
+          </div>
+        )}
+      </div>
+      {mode === "edit" && (
+        <SkillEditForm
+          agentId={agentId}
+          name={skill.name}
+          onDone={(notice) => {
+            setMode("view");
+            setError(notice ?? null);
+          }}
+        />
+      )}
+      {mode === "confirm-delete" && (
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-ui">Delete the skill {skill.name}? The agent will forget it.</span>
+          <Button size="sm" variant="destructive" disabled={deleting} onClick={() => void remove()}>
+            Delete skill
+          </Button>
+          <Button size="sm" variant="ghost" onClick={() => setMode("view")}>
+            Cancel
+          </Button>
+        </div>
+      )}
+      {error && (
+        <p className="text-sm text-destructive" role="alert">
+          {error}
+        </p>
+      )}
+    </li>
+  );
+}
+
+/** Loads the skill's instructions before the form, so the form starts from what's saved. */
+function SkillEditForm({
+  agentId,
+  name,
+  onDone,
+}: {
+  agentId: string;
+  name: string;
+  onDone: (notice?: string) => void;
+}) {
+  const detail = useQuery({
+    queryKey: [...omniAgentSkillsQueryKey(agentId), name],
+    queryFn: ({ signal }) => getOmniAgentSkill(agentId, name, signal),
+    retry: retryTransientErrors,
+  });
+  if (detail.isError) {
+    return (
+      <div className="flex flex-wrap items-center gap-2">
+        <p className="text-sm text-destructive">Couldn't load this skill.</p>
+        <Button size="sm" variant="ghost" onClick={() => onDone()}>
+          Cancel
+        </Button>
+      </div>
+    );
+  }
+  if (!detail.data) return <p className="text-sm text-muted-foreground">Loading…</p>;
+  return <SkillFields agentId={agentId} saved={detail.data} onDone={onDone} />;
+}
+
+/**
+ * Only the fields that changed are sent, so the skill's files, and anything the agent
+ * saved while the form was open, stay as they are.
+ */
+function SkillFields({
+  agentId,
+  saved,
+  onDone,
+}: {
+  agentId: string;
+  saved: OmniAgentSkillDetail;
+  onDone: (notice?: string) => void;
+}) {
+  const queryClient = useQueryClient();
+  const [description, setDescription] = useState(saved.description);
+  const [instructions, setInstructions] = useState(saved.instructions);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const unchanged =
+    description.trim() === saved.description.trim() &&
+    instructions.trim() === saved.instructions.trim();
+
+  const save = async () => {
+    setSaving(true);
+    setError(null);
+    try {
+      const change: { description?: string; instructions?: string } = {};
+      if (description.trim() !== saved.description.trim()) change.description = description.trim();
+      if (instructions.trim() !== saved.instructions.trim()) {
+        change.instructions = instructions.trim();
+      }
+      const result = await updateOmniAgentSkill(agentId, saved.name, change);
+      await queryClient.invalidateQueries({ queryKey: omniAgentSkillsQueryKey(agentId) });
+      // A save is an upsert, so a skill deleted while the form was open comes back.
+      onDone(
+        result.status === "created"
+          ? `${saved.name} had been deleted while you edited it, so it was saved again.`
+          : undefined,
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <form
+      className="flex flex-col gap-3"
+      onSubmit={(event) => {
+        event.preventDefault();
+        void save();
+      }}
+    >
+      <label className="flex flex-col gap-1 text-ui">
+        <span className="text-muted-foreground">Description</span>
+        <Input
+          aria-label={`Description of ${saved.name}`}
+          value={description}
+          maxLength={1024}
+          onChange={(event) => setDescription(event.target.value)}
+        />
+      </label>
+      <label className="flex flex-col gap-1 text-ui">
+        <span className="text-muted-foreground">Instructions</span>
+        <Textarea
+          aria-label={`Instructions of ${saved.name}`}
+          value={instructions}
+          rows={8}
+          onChange={(event) => setInstructions(event.target.value)}
+        />
+      </label>
+      <div className="flex flex-wrap gap-2">
+        <Button
+          type="submit"
+          size="sm"
+          disabled={saving || unchanged || description.trim() === "" || instructions.trim() === ""}
+        >
+          Save skill
+        </Button>
+        <Button type="button" size="sm" variant="ghost" disabled={saving} onClick={() => onDone()}>
+          Cancel
+        </Button>
+      </div>
+      {error && (
+        <p className="text-sm text-destructive" role="alert">
+          {error}
+        </p>
+      )}
+    </form>
   );
 }

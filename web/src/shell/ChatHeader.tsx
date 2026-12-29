@@ -1,5 +1,5 @@
 import { createPortal } from "react-dom";
-import type { CSSProperties, ReactNode } from "react";
+import { type CSSProperties, type ReactNode, useState } from "react";
 import { isIndentedSibling } from "@/lib/sessionFamilies";
 import {
   ArrowLeftIcon,
@@ -51,6 +51,8 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { AgentInfoButton } from "@/components/AgentInfo";
 import { AgentChatTitle, useOmniAgent } from "./AgentChatTitle";
+import { AgentShareForm } from "@/projectHome/FactoryShareDialog";
+import { canEditOmniAgent } from "@/lib/omniAgentsApi";
 import { ConversationBreadcrumb } from "./ConversationBreadcrumb";
 import { HeaderConversationMenu } from "./HeaderConversationMenu";
 import { SessionActionMenuItem } from "@/components/SessionActionMenuItem";
@@ -69,6 +71,7 @@ import { useServerInfo } from "@/lib/CapabilitiesContext";
 import { useFactoryFeature } from "@/projectHome/useFactoryProject";
 import { activeUiFeatureOverrides } from "@/lib/uiFeatureOverrides";
 import { openFeatureFlagsPicker } from "@/store/featureFlagsPicker";
+import { PHONE_SOLID_SURFACE } from "@/lib/phoneSolidSurface";
 import { cn } from "@/lib/utils";
 import { MOBILE_GLASS_SURFACE } from "./mobileGlass";
 import { PLAN_TAB_LABEL, TAB_BADGE_BASE } from "./railTabs";
@@ -81,7 +84,12 @@ import {
   MobileHeaderButtonGroup,
   MobileHeaderLink,
 } from "./MobileHeaderButton";
-import { MobileHeaderControlsSlot, MobileHeaderTitleSlot } from "./MobileHeaderControlsSlot";
+import {
+  MobileHeaderActionsSlot,
+  MobileHeaderControlsSlot,
+  MobileHeaderTitleSlot,
+} from "./MobileHeaderControlsSlot";
+import { MobileAgentTasksButton } from "./agentTasks/MobileAgentTasksButton";
 import { SessionMenuHeader } from "./SessionMenuHeader";
 
 /**
@@ -424,7 +432,7 @@ export function ChatHeader({
   canShare: canShareSession,
   canFork,
   forkDisabledReason,
-  shareDisabled = false,
+  shareDisabled: sessionShareDisabled = false,
   shareDisabledReason,
   onShare,
   onFork,
@@ -457,8 +465,17 @@ export function ChatHeader({
   const hasPageTitle = !conversationId && pageTitle !== undefined;
   // A person's thread with an agent: its right panel drops the session tools, so its menu does too.
   const agentChat = agentThreadId !== null && !isChildSession;
-  // Session sharing isn't how an agent is shared; an agent chat offers neither until it can.
-  const canShare = canShareSession && !agentChat;
+  const threadAgent = useOmniAgent(isChildSession || pending ? null : agentThreadId);
+  // An agent chat's Share shares the agent, on its project's share form; Omni can't be shared.
+  const shareableAgent =
+    agentChat && threadAgent && threadAgent.builtin !== "omni" && canEditOmniAgent(threadAgent)
+      ? threadAgent
+      : null;
+  const [sharingAgent, setSharingAgent] = useState(false);
+  const canShare = agentChat ? shareableAgent !== null : canShareSession;
+  const share = agentChat ? () => setSharingAgent(true) : onShare;
+  const shareDisabled = !agentChat && sessionShareDisabled;
+  const shareLabel = shareableAgent ? `Share ${shareableAgent.name}` : "Share session";
   // The session tabs an agent chat's right panel drops; its own Tasks has a header button.
   const sessionTabs = !agentChat;
   // Workspace-rail entries (Files · Changes · Agents · Shells · Logs), each
@@ -610,7 +627,6 @@ export function ChatHeader({
       </>
     ) : null;
   const showShare = !pending && canShare;
-  const threadAgent = useOmniAgent(isChildSession || pending ? null : agentThreadId);
   // Session actions (pin/share/rename/project/archive/delete). Desktop hangs
   // them off the breadcrumb title; mobile puts the kebab in the right-hand
   // control cluster instead — the native iOS/Android shells hide the
@@ -628,7 +644,7 @@ export function ChatHeader({
         forkDisabledReason={forkDisabledReason}
         shareDisabled={shareDisabled}
         shareDisabledReason={shareDisabledReason}
-        onShare={onShare}
+        onShare={share}
         onFork={onFork}
         hasAgentInfo={isMobile && hasAgentInfo}
         onAgentInfo={onAgentInfo}
@@ -715,9 +731,10 @@ export function ChatHeader({
       }
       className={cn(
         // Desktop sessions fade scrolling content behind the header.
-        // Mobile keeps only the individual glass button surfaces.
+        // Mobile keeps only the individual button surfaces, solid over the chat's text.
         "chat-header group/project-header absolute inset-x-0 top-0 z-30 flex h-[76px] md:h-12 items-center justify-between px-4 py-4 md:py-3 md:right-[var(--workspace-panel-offset,0px)]",
         (conversationId || hasPageTitle) && !isMobile && "session-header-glass",
+        conversationId && PHONE_SOLID_SURFACE,
         // Other desktop page titles sit below the sidebar controls.
         hasPageTitle &&
           "md:h-26 md:translate-y-[var(--project-board-header-offset,0px)] md:pt-8 md:pb-0",
@@ -980,7 +997,7 @@ export function ChatHeader({
                         ? undefined
                         : () => {
                             trackClick("chat.header.mobile_share", "button");
-                            onShare();
+                            share();
                           }
                     }
                     disabled={shareDisabled}
@@ -1041,8 +1058,8 @@ export function ChatHeader({
         ) : showShare ? (
           <Button
             type="button"
-            aria-label="Share session"
-            onClick={onShare}
+            aria-label={shareLabel}
+            onClick={share}
             componentId="chat.header.share"
             // share-button-glassy (index.css) paints the pink gradient,
             // shadow, and white text in both light and dark mode.
@@ -1054,6 +1071,9 @@ export function ChatHeader({
             Share
           </Button>
         ) : null}
+        {sharingAgent && shareableAgent && (
+          <AgentShareForm agent={shareableAgent} onClose={() => setSharingAgent(false)} />
+        )}
         {/* Beside the right-panel toggle: both show or hide a panel on the right. */}
         {!pending && conversationId && sessionOverviewControl}
         {/* Shown open or closed, after Share and the overview control; the panel's X also closes it. */}
@@ -1098,30 +1118,9 @@ export function ChatHeader({
         )}
         {!conversationId && pageActions}
         {isMobile && conversationId && !pending && onOpenAgentTasks && (
-          <Button
-            type="button"
-            variant="ghost"
-            aria-label={
-              rightPanelWaiting > 0 ? `Tasks, ${rightPanelWaiting} waiting on you` : "Tasks"
-            }
-            onClick={onOpenAgentTasks}
-            componentId="chat.header.mobile_agent_tasks"
-            data-testid="mobile-agent-tasks-button"
-            className="h-11 shrink-0 gap-1.5 rounded-full border-none bg-transparent px-2 text-ui font-medium shadow-none hover:bg-transparent"
-          >
-            <ListChecksIcon className="size-5" />
-            {/* A count leaves the agent's name no room beside the word; the label carries it. */}
-            {rightPanelWaiting === 0 && "Tasks"}
-            {rightPanelWaiting > 0 && (
-              <span
-                data-testid="mobile-agent-tasks-waiting"
-                className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-pink-600 px-1 text-[9px] font-semibold leading-none text-white tabular-nums"
-              >
-                {rightPanelWaiting}
-              </span>
-            )}
-          </Button>
+          <MobileAgentTasksButton waiting={rightPanelWaiting} onClick={onOpenAgentTasks} />
         )}
+        {isMobile && !conversationId && <MobileHeaderActionsSlot />}
         {/* Mobile-only session-actions kebab, rightmost in the cluster. Same
             menu the desktop breadcrumb hangs off its title. */}
         {isMobile && conversationMenu}

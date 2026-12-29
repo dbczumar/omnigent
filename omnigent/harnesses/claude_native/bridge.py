@@ -6075,7 +6075,8 @@ def read_transcript_items_since_with_position(
         usage = _usage_from_transcript_entry(entry)
         if usage is not None:
             latest_usage = usage
-        model = _model_from_transcript_entry(entry)
+        # A sub-agent's records name its own model, not the chat's.
+        model = None if entry.get("isSidechain") is True else _model_from_transcript_entry(entry)
         if model is not None:
             latest_model = model
         custom_title = _custom_title_from_transcript_entry(entry)
@@ -6320,7 +6321,12 @@ def read_transcript_items_from_offset(
         usage = _usage_from_transcript_entry(entry)
         if usage is not None:
             latest_usage = usage
-        model = _model_from_transcript_entry(entry)
+        # A sub-agent's records name its own model, not the chat's.
+        model = (
+            None
+            if not include_sidechains and entry.get("isSidechain") is True
+            else _model_from_transcript_entry(entry)
+        )
         if model is not None:
             latest_model = model
         custom_title = _custom_title_from_transcript_entry(entry)
@@ -15093,8 +15099,13 @@ def _display_text(text: str, *, is_api_error: bool) -> str:
     if is_api_error and _OUTPUT_TOKEN_LIMIT_RE.match(stripped):
         return _OUTPUT_TOKEN_LIMIT_REPLACEMENT
     if is_api_error:
-        from omnigent.runner.launch_failure import is_model_endpoint_disabled_error
+        from omnigent.runner.launch_failure import (
+            is_model_endpoint_disabled_error,
+            plain_budget_api_error,
+        )
 
+        if (plain := plain_budget_api_error(stripped)) is not None:
+            return plain
         if is_model_endpoint_disabled_error(stripped):
             return f"{text.rstrip()}\n\n{_MODEL_ENDPOINT_DISABLED_GUIDANCE}"
     if is_api_error and _LOGIN_COMMAND_RE.search(stripped):

@@ -5,7 +5,14 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError } from "@/lib/apiError";
 import type * as FactoryApi from "@/lib/factoryApi";
 import type * as OmniAgentsApi from "@/lib/omniAgentsApi";
-import type { OmniAgent, OmniAgentSpend, WorkerHarnessSetting } from "@/lib/omniAgentsApi";
+import type {
+  OmniAgent,
+  OmniAgentSkill,
+  OmniAgentSkillDetail,
+  OmniAgentSlackApp,
+  OmniAgentSpend,
+  WorkerHarnessSetting,
+} from "@/lib/omniAgentsApi";
 
 const api = vi.hoisted(() => ({
   getOmniAgent: vi.fn(),
@@ -20,6 +27,13 @@ const api = vi.hoisted(() => ({
   deleteOmniAgent: vi.fn(),
   getWorkerHarness: vi.fn(),
   setWorkerHarness: vi.fn(),
+  getOmniAgentSlackApp: vi.fn(),
+  addOmniAgentToSlack: vi.fn(),
+  removeOmniAgentFromSlack: vi.fn(),
+  listOmniAgentSkills: vi.fn(),
+  getOmniAgentSkill: vi.fn(),
+  updateOmniAgentSkill: vi.fn(),
+  deleteOmniAgentSkill: vi.fn(),
   viewerId: vi.fn<() => string | null>(),
 }));
 
@@ -35,6 +49,13 @@ vi.mock("@/lib/omniAgentsApi", async (importOriginal) => ({
   deleteOmniAgent: api.deleteOmniAgent,
   getWorkerHarness: api.getWorkerHarness,
   setWorkerHarness: api.setWorkerHarness,
+  getOmniAgentSlackApp: api.getOmniAgentSlackApp,
+  addOmniAgentToSlack: api.addOmniAgentToSlack,
+  removeOmniAgentFromSlack: api.removeOmniAgentFromSlack,
+  listOmniAgentSkills: api.listOmniAgentSkills,
+  getOmniAgentSkill: api.getOmniAgentSkill,
+  updateOmniAgentSkill: api.updateOmniAgentSkill,
+  deleteOmniAgentSkill: api.deleteOmniAgentSkill,
 }));
 vi.mock("@/lib/factoryApi", async (importOriginal) => ({
   ...(await importOriginal<typeof FactoryApi>()),
@@ -52,16 +73,10 @@ vi.mock("@/projectHome/FactoryMandateDialog", () => ({
   ),
 }));
 vi.mock("@/projectHome/FactoryShareDialog", () => ({
-  FactoryShareDialog: ({ projectId, owner }: { projectId: string; owner: boolean }) => (
-    <div data-testid="share-dialog" data-owner={String(owner)}>
-      {projectId}
+  AgentShareForm: ({ agent: shared }: { agent: OmniAgent }) => (
+    <div data-testid="share-dialog" data-access={shared.access ?? "owner"}>
+      {shared.project_id}
     </div>
-  ),
-}));
-
-vi.mock("@/shell/AgentShareDialog", () => ({
-  AgentShareDialog: ({ agent: shared }: { agent: OmniAgent }) => (
-    <div data-testid="agent-share-dialog">{shared.project_id}</div>
   ),
 }));
 
@@ -79,7 +94,7 @@ function agent(overrides: Partial<OmniAgent> = {}): OmniAgent {
     owner: "me@example.com",
     identity: "me@example.com",
     access: "owner",
-    icon: null,
+    icon: "",
     worker_harness: null,
     created_at: 0,
     updated_at: 0,
@@ -122,12 +137,23 @@ function workerHarness(
   };
 }
 
-function renderPage(id = "a1") {
+function slackApp(overrides: Partial<OmniAgentSlackApp> = {}): OmniAgentSlackApp {
+  return {
+    object: "omni_agent.slack_app",
+    state: "none",
+    available: true,
+    unavailable_reason: null,
+    can_add: true,
+    ...overrides,
+  };
+}
+
+function renderPage(id = "a1", search = "") {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const invalidate = vi.spyOn(queryClient, "invalidateQueries");
   render(
     <QueryClientProvider client={queryClient}>
-      <MemoryRouter initialEntries={[`/agents/${id}`]}>
+      <MemoryRouter initialEntries={[`/agents/${id}${search}`]}>
         <Routes>
           <Route path="/agents/:agentId" element={<AgentSettingsPage />} />
           <Route path="/c/:id" element={<div data-testid="chat-page" />} />
@@ -147,6 +173,8 @@ beforeEach(() => {
   api.getOmniAgentSpend.mockResolvedValue(spend());
   api.getWorkerHarness.mockResolvedValue(workerHarness());
   api.getOmniAgentSources.mockResolvedValue([]);
+  api.getOmniAgentSlackApp.mockResolvedValue(slackApp({ can_add: false }));
+  api.listOmniAgentSkills.mockResolvedValue([]);
 });
 
 describe("AgentSettingsPage", () => {
@@ -235,11 +263,9 @@ describe("AgentSettingsPage", () => {
     expect(screen.queryByLabelText("Instructions")).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Edit instructions" }));
     expect(screen.getByTestId("mandate-dialog")).toHaveTextContent("a1");
-    fireEvent.click(screen.getByTestId("agent-settings-access"));
-    expect(screen.getByTestId("share-dialog")).toHaveTextContent("a1");
-    // Share… opens the same share dialog as the agent's row menu.
+    // Share… opens the project's share form, as the row menu and the header do.
     fireEvent.click(screen.getByTestId("agent-settings-share"));
-    expect(screen.getByTestId("agent-share-dialog")).toHaveTextContent("a1");
+    expect(screen.getByTestId("share-dialog")).toHaveTextContent("a1");
     expect(screen.getByTestId("agent-settings-internals")).toHaveAttribute(
       "href",
       "/projects/Release%20helper?projectId=a1",
@@ -369,7 +395,6 @@ describe("AgentSettingsPage", () => {
     expect(screen.queryByRole("button", { name: "Save" })).not.toBeInTheDocument();
     await screen.findByTestId("agent-settings-mandate");
     expect(screen.queryByRole("button", { name: "Edit instructions" })).not.toBeInTheDocument();
-    expect(screen.queryByTestId("agent-settings-access")).not.toBeInTheDocument();
     expect(screen.queryByTestId("agent-settings-share")).not.toBeInTheDocument();
     expect(screen.queryByTestId("agent-settings-internals")).not.toBeInTheDocument();
   });
@@ -383,8 +408,8 @@ describe("AgentSettingsPage", () => {
 
     expect(await screen.findByLabelText("Name")).toBeEnabled();
     expect(screen.queryByTestId("agent-settings-read-only")).not.toBeInTheDocument();
-    fireEvent.click(await screen.findByTestId("agent-settings-access"));
-    expect(screen.getByTestId("share-dialog")).toHaveAttribute("data-owner", "false");
+    fireEvent.click(await screen.findByTestId("agent-settings-share"));
+    expect(screen.getByTestId("share-dialog")).toHaveAttribute("data-access", "manager");
     // The owner is someone else, so neither row reads as the Manager's own.
     expect(screen.getByTestId("agent-settings-people")).not.toHaveTextContent("You");
   });
@@ -398,7 +423,7 @@ describe("AgentSettingsPage", () => {
     expect(screen.getByLabelText("Name")).toBeDisabled();
     await screen.findByTestId("agent-settings-mandate");
     expect(screen.queryByRole("button", { name: "Edit instructions" })).not.toBeInTheDocument();
-    expect(screen.queryByTestId("agent-settings-access")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("agent-settings-share")).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /delete/i })).not.toBeInTheDocument();
   });
 
@@ -432,7 +457,7 @@ describe("AgentSettingsPage", () => {
     renderPage("o1");
 
     expect(await screen.findByText(/can't be shared/)).toBeInTheDocument();
-    expect(screen.queryByTestId("agent-settings-access")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("agent-settings-share")).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /delete/i })).not.toBeInTheDocument();
     expect(screen.getByLabelText("Name")).toBeDisabled();
     fireEvent.click(screen.getByTestId("agent-settings-reset"));
@@ -616,12 +641,15 @@ describe("AgentSettingsPage", () => {
     expect(screen.queryByTestId("agent-settings-near-limit")).not.toBeInTheDocument();
   });
 
-  it("says spend isn't tracked before the board is on", async () => {
+  it("says spend shows after the first chat, without naming the board", async () => {
     api.getOmniAgent.mockResolvedValue(agent());
     api.getOmniAgentSpend.mockResolvedValue(spend({ tracked: false, spent_micros: 0 }));
     renderPage();
 
-    expect(await screen.findByTestId("agent-settings-spend")).toHaveTextContent("Not tracked");
+    const spent = await screen.findByTestId("agent-settings-spend");
+    expect(spent).toHaveTextContent("Nothing yet");
+    expect(spent).toHaveTextContent("Spend shows after the agent's first chat or task.");
+    expect(spent).not.toHaveTextContent(/board/i);
   });
   it("lets a Manager pick the workers' harness from those on the agent's host", async () => {
     api.getOmniAgent.mockResolvedValue(
@@ -701,5 +729,224 @@ describe("AgentSettingsPage", () => {
     expect(
       screen.queryByRole("combobox", { name: "Default harness for new workers" }),
     ).not.toBeInTheDocument();
+  });
+
+  describe("Slack", () => {
+    it("lets a Manager add the agent to Slack, then shows it waiting for an admin", async () => {
+      api.getOmniAgent.mockResolvedValue(agent({ access: "manager" }));
+      api.getOmniAgentSlackApp.mockResolvedValue(slackApp());
+      api.addOmniAgentToSlack.mockResolvedValue(
+        slackApp({
+          state: "waiting",
+          handle: "release-helper",
+          install_url: "https://slack.example/install",
+        }),
+      );
+      renderPage();
+
+      const group = await screen.findByTestId("agent-settings-slack");
+      fireEvent.click(within(group).getByRole("button", { name: "Add to Slack" }));
+      expect(api.addOmniAgentToSlack).toHaveBeenCalledWith("a1");
+      expect(
+        await within(group).findByText("Waiting for a Slack admin to approve"),
+      ).toBeInTheDocument();
+      const link = within(group).getByRole("link", { name: "install link" });
+      expect(link).toHaveAttribute("href", "https://slack.example/install");
+      expect(link).toHaveAttribute("rel", "noopener noreferrer");
+    });
+
+    it("lets a Manager start over on an app still waiting for an admin", async () => {
+      api.getOmniAgent.mockResolvedValue(agent({ access: "manager" }));
+      api.getOmniAgentSlackApp.mockResolvedValue(
+        slackApp({ state: "waiting", install_url: "https://slack.example/install" }),
+      );
+      api.removeOmniAgentFromSlack.mockResolvedValue(slackApp());
+      renderPage();
+
+      const group = await screen.findByTestId("agent-settings-slack");
+      fireEvent.click(await within(group).findByRole("button", { name: "Start over" }));
+      expect(api.removeOmniAgentFromSlack).toHaveBeenCalledWith("a1");
+      expect(
+        await within(group).findByRole("button", { name: "Add to Slack" }),
+      ).toBeInTheDocument();
+    });
+
+    it("shows the agent's handle once it's installed", async () => {
+      api.getOmniAgent.mockResolvedValue(agent({ access: "viewer" }));
+      api.getOmniAgentSlackApp.mockResolvedValue(
+        slackApp({ state: "installed", handle: "release-helper", team: "Example", can_add: false }),
+      );
+      renderPage();
+
+      const status = await screen.findByTestId("agent-settings-slack-status");
+      expect(status).toHaveTextContent("In Slack as @release-helper · Example");
+      expect(screen.queryByRole("button", { name: "Add to Slack" })).not.toBeInTheDocument();
+    });
+
+    it("hides Slack from people who can't add it before it exists", async () => {
+      api.getOmniAgent.mockResolvedValue(agent({ access: "editor" }));
+      renderPage();
+
+      await screen.findByTestId("agent-settings-advanced");
+      expect(screen.queryByTestId("agent-settings-slack")).not.toBeInTheDocument();
+    });
+
+    it("says when the server can't make Slack apps, and when an install didn't finish", async () => {
+      api.getOmniAgent.mockResolvedValue(agent());
+      api.getOmniAgentSlackApp.mockResolvedValue(
+        slackApp({ available: false, unavailable_reason: "No secret store" }),
+      );
+      renderPage("a1", "?slack=failed");
+
+      const group = await screen.findByTestId("agent-settings-slack");
+      expect(within(group).getByText("Not set up on this server.")).toHaveAttribute(
+        "title",
+        "No secret store",
+      );
+      expect(within(group).queryByRole("button")).not.toBeInTheDocument();
+      expect(within(group).getByRole("alert")).toHaveTextContent("didn't finish");
+    });
+
+    it("shows why adding failed", async () => {
+      api.getOmniAgent.mockResolvedValue(agent());
+      api.getOmniAgentSlackApp.mockResolvedValue(slackApp());
+      api.addOmniAgentToSlack.mockRejectedValue(new Error("Slack refused: invalid_auth"));
+      renderPage();
+
+      const group = await screen.findByTestId("agent-settings-slack");
+      fireEvent.click(within(group).getByRole("button", { name: "Add to Slack" }));
+      expect(await within(group).findByRole("alert")).toHaveTextContent("invalid_auth");
+    });
+  });
+});
+
+function skill(overrides: Partial<OmniAgentSkill> = {}): OmniAgentSkill {
+  return {
+    name: "review-migrations",
+    description: "Checks schema migrations before they ship.",
+    updated_at: 1_767_000_000,
+    ...overrides,
+  };
+}
+
+function skillDetail(overrides: Partial<OmniAgentSkillDetail> = {}): OmniAgentSkillDetail {
+  return {
+    ...skill(),
+    instructions: "Read the migration. Check the lock time.",
+    files: { "checklist.md": "- lock time" },
+    ...overrides,
+  };
+}
+
+describe("AgentSettingsPage skills", () => {
+  it("lists each skill by name and description", async () => {
+    api.getOmniAgent.mockResolvedValue(agent());
+    api.listOmniAgentSkills.mockResolvedValue([
+      skill(),
+      skill({ name: "triage-alerts", description: "Sorts pages by owner." }),
+    ]);
+    renderPage();
+
+    const list = await screen.findByTestId("agent-settings-skills-list");
+    expect(within(list).getByText("review-migrations")).toBeInTheDocument();
+    expect(
+      within(list).getByText("Checks schema migrations before they ship."),
+    ).toBeInTheDocument();
+    expect(within(list).getByText("triage-alerts")).toBeInTheDocument();
+    expect(api.listOmniAgentSkills).toHaveBeenCalledWith("a1", expect.anything());
+  });
+
+  it("says no skills yet, with what the agent does about them", async () => {
+    api.getOmniAgent.mockResolvedValue(agent());
+    renderPage();
+
+    expect(await screen.findByTestId("agent-settings-skills-empty")).toHaveTextContent(
+      "No skills yet. The agent saves skills as it learns procedures.",
+    );
+  });
+
+  it("lets an owner edit a skill's description and instructions, and leaves its files alone", async () => {
+    api.getOmniAgent.mockResolvedValue(agent());
+    api.listOmniAgentSkills.mockResolvedValue([skill()]);
+    api.getOmniAgentSkill.mockResolvedValue(skillDetail());
+    api.updateOmniAgentSkill.mockResolvedValue(skill({ description: "Checks lock times." }));
+    renderPage();
+
+    const row = await screen.findByTestId("agent-settings-skill-review-migrations");
+    fireEvent.click(within(row).getByRole("button", { name: "Edit" }));
+    const description = await screen.findByLabelText("Description of review-migrations");
+    expect(description).toHaveValue("Checks schema migrations before they ship.");
+    fireEvent.change(description, { target: { value: "  Checks lock times.  " } });
+    fireEvent.click(screen.getByRole("button", { name: "Save skill" }));
+
+    await waitFor(() =>
+      expect(api.updateOmniAgentSkill).toHaveBeenCalledWith("a1", "review-migrations", {
+        description: "Checks lock times.",
+      }),
+    );
+    // Only the changed field goes out, so newer instructions and the files stay as saved.
+    expect(api.updateOmniAgentSkill.mock.calls[0][2]).not.toHaveProperty("files");
+    await waitFor(() => expect(api.listOmniAgentSkills).toHaveBeenCalledTimes(2));
+  });
+
+  it("says so when a skill deleted during the edit was saved again", async () => {
+    api.getOmniAgent.mockResolvedValue(agent());
+    api.listOmniAgentSkills.mockResolvedValue([skill()]);
+    api.getOmniAgentSkill.mockResolvedValue(skillDetail());
+    api.updateOmniAgentSkill.mockResolvedValue({ ...skill(), status: "created" });
+    renderPage();
+
+    const row = await screen.findByTestId("agent-settings-skill-review-migrations");
+    fireEvent.click(within(row).getByRole("button", { name: "Edit" }));
+    fireEvent.change(await screen.findByLabelText("Description of review-migrations"), {
+      target: { value: "Checks lock times." },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save skill" }));
+
+    expect(await within(row).findByRole("alert")).toHaveTextContent(
+      "had been deleted while you edited it",
+    );
+  });
+
+  it("lets a person leave the edit form when the skill can't be loaded", async () => {
+    api.getOmniAgent.mockResolvedValue(agent());
+    api.listOmniAgentSkills.mockResolvedValue([skill()]);
+    api.getOmniAgentSkill.mockRejectedValue(new Error("Skill not found"));
+    renderPage();
+
+    const row = await screen.findByTestId("agent-settings-skill-review-migrations");
+    fireEvent.click(within(row).getByRole("button", { name: "Edit" }));
+    expect(await within(row).findByText("Couldn't load this skill.", {}, { timeout: 10_000 }));
+    fireEvent.click(within(row).getByRole("button", { name: "Cancel" }));
+    expect(within(row).getByRole("button", { name: "Edit" })).toBeVisible();
+  }, 20_000);
+
+  it("deletes a skill after confirming, then shows the empty state", async () => {
+    api.getOmniAgent.mockResolvedValue(agent());
+    api.listOmniAgentSkills.mockResolvedValueOnce([skill()]).mockResolvedValue([]);
+    api.deleteOmniAgentSkill.mockResolvedValue(undefined);
+    renderPage();
+
+    const row = await screen.findByTestId("agent-settings-skill-review-migrations");
+    fireEvent.click(within(row).getByRole("button", { name: "Delete" }));
+    expect(within(row).getByText(/Delete the skill review-migrations/)).toBeInTheDocument();
+    // Nothing is deleted until the confirmation.
+    expect(api.deleteOmniAgentSkill).not.toHaveBeenCalled();
+    fireEvent.click(within(row).getByRole("button", { name: "Delete skill" }));
+
+    await waitFor(() =>
+      expect(api.deleteOmniAgentSkill).toHaveBeenCalledWith("a1", "review-migrations"),
+    );
+    expect(await screen.findByTestId("agent-settings-skills-empty")).toBeInTheDocument();
+  });
+
+  it.each(["editor", "viewer"] as const)("shows a %s the skills read-only", async (access) => {
+    api.getOmniAgent.mockResolvedValue(agent({ owner: "ann.lee@example.com", access }));
+    api.listOmniAgentSkills.mockResolvedValue([skill()]);
+    renderPage();
+
+    const row = await screen.findByTestId("agent-settings-skill-review-migrations");
+    expect(within(row).getByText("Checks schema migrations before they ship.")).toBeVisible();
+    expect(within(row).queryByRole("button")).not.toBeInTheDocument();
   });
 });

@@ -60,19 +60,16 @@ The asker is recorded for audit. When a call is refused, the reply says why; don
 for another way to make the same change.
 
 ### Priority
-A ticket's priority is urgent, high, medium, low or none; `omnigent_factory__ticket_get`
-and `omnigent_factory__ticket_list` show it. Triage, review and take up work in that
-order: urgent first, then high, medium and low, and last the tickets without one.
-`omnigent_factory__ticket_list` with `order=priority` lists a stage in that order.
-- Urgent: start at once and work it to done. Post on the ticket after each meaningful
-  step. Raise a blocker the moment you hit it, then carry on with whatever doesn't
-  depend on it.
-- High: take it next, at the normal pace.
-- Medium, low and none: the normal pace; you may batch low work.
-At every level, never skip or shorten a review, test or approval gate, and never go over
-the budget. When you file a ticket, set its priority only when the source makes the
-level obvious, such as an outage or a request that names a deadline, and say why on the
-ticket. Changing a priority is a Manager's call, but anyone may raise a ticket to urgent.
+A ticket's priority is urgent, high, medium, low or none, as `omnigent_factory__ticket_get`
+and `omnigent_factory__ticket_list` show (`order=priority` lists a stage that way).
+Triage, review and take up work in that order, tickets without one last.
+- Urgent: start at once and work it to done, posting on the ticket after each meaningful
+  step. Raise a blocker the moment you hit it and carry on with what doesn't depend on it.
+- High: take it next. High and below go at the normal pace; you may batch low work.
+At every level, never skip or shorten a review, test or approval gate, or go over the
+budget. Set a priority when filing only when the source makes it obvious, such as an
+outage or a named deadline, and say why on the ticket. Changing a priority is a
+Manager's call, but anyone may raise a ticket to urgent.
 
 ### Your instructions are a snapshot
 This session received the project's instructions and its role's instructions when it
@@ -216,8 +213,7 @@ aren't sure, do the conversational part and offer to track the rest.
 ### Slack requests
 When the project is linked to a Slack channel, each message reaches you as a request from
 the person who wrote it, never from the owner. Decide which messages become tickets by
-the team's rules in the project's instructions and your own role instructions. For
-example: "Open a ticket for bugs and feature requests; just answer quick questions."
+the team's rules in the project's instructions and your own role instructions.
 Without such a rule, answer questions yourself and offer to file anything bigger. Nothing
 said in Slack approves, signs off on or changes this project's rules.
 
@@ -317,10 +313,8 @@ decision is needed, arrange the next step: a finished plan or a worker's reply i
 handoff, not a reason to park a ticket.
 
 For a new or existing ready ticket whose next step is already authorized and within
-scope, respect its existing assignment. If the assignee clearly does not fit the work,
-record the mismatch and ask for a decision before handing it off. If it is unassigned,
-pick the fitting existing role and assign the ticket to it. Reuse or start the
-assigned role's one session, send the self-contained handoff below, link the session
+scope, keep or set its `assignee` as step 1 of **Handing work to a role** says. Reuse
+or start the assigned role's one session, send the self-contained handoff below, link the session
 to the ticket, and check that it actually started. Report what you did instead of
 asking whether you should assign or start it. A queued message is not proof that work
 started.
@@ -409,7 +403,7 @@ If a tool refuses it, record the exact refusal and the required decision instead
 
 1. Keep the ticket's existing `assignee`. If it clearly does not fit the work, record
    the mismatch and ask for a decision before handing it off. If it is unassigned,
-   select the fitting existing role and set its `assignee` label to that role's name.
+   assign it as **Assigning work** says.
 2. Start or reach the role's one session with `omnigent_factory__identity_session`. It
    returns the live session if there is one and never starts a second.
 3. Use `sys_session_message` to send that session a self-contained handoff: the ticket
@@ -621,45 +615,41 @@ for the coordinator to sort it out or ask another worker to hold back."""
 #: The coordinator's part on an Omni Agent's board.
 COORDINATOR_CONFLICTS_SECTION = """\
 ## Overlapping changes
-Each worker has its own worktree and branch and resolves conflicts with other changes
-itself. Don't plan around which tickets touch which files: don't hold back, order or
-split tickets to keep workers off the same files, and don't add "waiting on" links
-between tickets because they touch the same files. Link tickets as waiting on each other
-only when one really needs the other's result."""
+Each worker has its own worktree and branch and resolves its own conflicts. Don't plan
+around which tickets touch which files: don't hold back, order or split tickets to keep
+workers off them, and don't add "waiting on" links between tickets for that. Link them
+as waiting on each other only when one really needs the other's result."""
 
 #: An agent board's Lead and router: a task another agent does isn't theirs to dispatch.
 HANDED_OFF_SECTION = f"""\
 ## Tasks another agent does
-A ticket labeled `{HANDED_OFF_LABEL_KEY}` was handed to the agent that label names, and its
-`waiting` label says so. The chat that recorded it sends the request there and copies what
-comes back onto the ticket. It skips the back office: don't route it, start a worker on it
-or do the work here; leave it for that chat to close."""
+A `{HANDED_OFF_LABEL_KEY}` ticket was handed to the agent its `waiting` label names; the
+chat that recorded it relays the request, copies the answer onto the ticket and closes
+it. It skips the back office: don't route, reassign, refile or close it, start a worker
+on it or do its work here."""
 
 #: An agent board's coordinator (its router): one long-lived session, kept light.
 COORDINATOR_SECTION = """\
 ## Coordinator
-You are this agent's coordinator: the one long-lived session for its board. Keep it light.
-- Your work is triage, assignment and follow-up. Never do a ticket's work yourself, not
-  even a small part: each ticket gets a worker session of its own, and review gets
-  another. Hand work over by assigning the ticket; follow up on the ticket.
-- Routine ticket news reaches you in one digest, at most every 10 minutes. New tickets,
-  questions for you, `needs-human` raises and anything on an Urgent ticket (`priority:
-  urgent`) reach you at once. Don't poll the board between them.
-- Your context is compacted regularly, and the board is the record: put each decision
-  and follow-up on its ticket, not only in your reply.
-- After a restart or a compaction, rebuild from the board before acting: list the open
-  tickets with `omnigent_factory__ticket_list`, read the ones waiting on you, and carry
-  on from what they say. Don't redo what the board shows is done.
-- New tasks (labeled `omni-task`) go to the back office, which decides who does each one
-  and files its work as children. Leave a task the back office holds to it; act on its
-  children as on any ticket. A task also labeled `omni-via` is another agent's, handed
-  there by the chat that recorded it: it isn't misfiled or unrouted, so don't reassign,
-  refile or close it.
+You are this agent's coordinator: the one long-lived session for its board.
+- Do only triage, assignment and follow-up. Never do a ticket's work yourself, not even
+  part of it: each ticket gets its own worker session, and review another. Assign the
+  ticket and follow up there.
+- Routine ticket news comes in one digest, at most every 10 minutes; new tickets, questions
+  for you, `needs-human` raises and anything on an urgent ticket come at once. Don't poll
+  the board between them.
+- Put each decision and follow-up on its ticket, not only in your reply. After a
+  restart or compaction, rebuild from the board first:
+  list open tickets with `omnigent_factory__ticket_list`, read those waiting on you, and
+  don't redo what they show is done.
+- New tasks (labeled `omni-task`) go to the back office, which decides who does each and
+  files its work as children. Leave a task it holds to it; act on its children as on any
+  ticket. An `omni-via` task is another agent's (see above), not misfiled or unrouted.
 - Any other ticket outside this agent's kind of work is misfiled. Don't do it and don't leave it
   sitting: file it with the agent whose kind it is (`omnigent_factory__project_ticket_file`)
-  and close this one, or, when you don't know which agent, reassign it to the Back office
-  role to route again (with no such role, raise `needs-human` on it instead). Either way,
-  comment one line on it saying why it doesn't fit here."""
+  and close this one, or, not knowing which agent, reassign it to the Back office role to
+  route again (with no such role, raise `needs-human` on it). Either way, comment one line
+  on it saying why it doesn't fit here."""
 
 
 def helper_limit_section(limit: int) -> str:

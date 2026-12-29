@@ -121,3 +121,40 @@ export const SmartRoutingSelected: Story = {
     await userEvent.click(within(canvasElement).getByTestId("composer-config-gear"));
   },
 };
+
+// Two close versions of one model: the active row must show its whole name beside
+// its effort, or the two read the same.
+export const CloseModelVersions: Story = {
+  args: {
+    codexModelOptions: [
+      { id: "opus-5-5", model: "claude-opus-5-5", displayName: "Claude Opus 5.5" },
+      {
+        id: "opus-5-6",
+        model: "claude-opus-5-6",
+        displayName: "Claude Opus 5.6",
+        isDefault: true,
+      },
+      { id: "sonnet-5-6", model: "claude-sonnet-5-6", displayName: "Claude Sonnet 5.6" },
+    ],
+  },
+  decorators: [
+    (Story) => (
+      <ChatStoreSeed
+        seed={{
+          conversationId: null,
+          sessionHarness: "claude-native",
+          llmModel: "claude-opus-5-5",
+          sessionReasoningEffort: "medium",
+          costControlModeOverride: null,
+          pendingModelChange: null,
+          nativeVendorOwnsModel: false,
+        }}
+      >
+        <Story />
+      </ChatStoreSeed>
+    ),
+  ],
+  play: async ({ canvasElement }) => {
+    await userEvent.click(within(canvasElement).getByTestId("composer-config-gear"));
+  },
+};

@@ -16,6 +16,7 @@ import { resetUiFeatureOverridesForTests, writeUiFeatureOverride } from "@/lib/u
 import { writeNestedAgentsPlacement } from "@/lib/nestedAgentsPlacementPreferences";
 import { useFeatureFlagsPickerStore } from "@/store/featureFlagsPicker";
 import { wireListRow } from "@/test/sessionListWire";
+import { PHONE_SOLID_SURFACE } from "@/lib/phoneSolidSurface";
 import { OMNI_AGENTS_QUERY_KEY, type OmniAgent } from "@/lib/omniAgentsApi";
 import { ChatHeader } from "./ChatHeader";
 import { MobileHeaderButtonGroup, MobileHeaderLink } from "./MobileHeaderButton";
@@ -186,7 +187,7 @@ function omniAgent(extra: Partial<OmniAgent> & Pick<OmniAgent, "id" | "name">): 
     builtin: null,
     owner: "me@example.com",
     access: "owner",
-    icon: null,
+    icon: "",
     worker_harness: null,
     created_at: 0,
     updated_at: 0,
@@ -1126,6 +1127,22 @@ describe("ChatHeader — floating mobile controls", () => {
     expect(onOpenSidebar).toHaveBeenCalledWith(false);
   });
 
+  it("makes a chat's floating controls solid, and leaves a page's bar alone", () => {
+    isMobileMock.mockReturnValue(true);
+    const chat = renderHeader({ sidebarOpen: false, conversationId: "conv-1", canShare: true });
+    const header = chat.container.querySelector("header")!;
+    expect(header).toHaveClass(PHONE_SOLID_SURFACE);
+    const surfaces = header.querySelectorAll<HTMLElement>(".omni-glass-surface");
+    expect(surfaces).toHaveLength(2);
+    for (const surface of surfaces) {
+      expect(surface.style.background).toContain("var(--omni-glass-background");
+    }
+    chat.unmount();
+
+    const page = renderHeader({ sidebarOpen: false });
+    expect(page.container.querySelector("header")).not.toHaveClass(PHONE_SOLID_SURFACE);
+  });
+
   it("shares the glass material across the sidebar and grouped session actions", () => {
     isMobileMock.mockReturnValue(true);
     renderHeader({
@@ -1713,6 +1730,16 @@ describe("ChatHeader — agent chat Tasks on a phone", () => {
     renderHeader({ sidebarOpen: true, conversationId: "conv_agent", onOpenAgentTasks, pending });
     expect(screen.queryByTestId("mobile-agent-tasks-button")).toBeNull();
   });
+
+  it("leaves a page with no session room for its own actions only on a phone", () => {
+    isMobileMock.mockReturnValue(true);
+    const { unmount } = renderHeader({ sidebarOpen: false, conversationId: undefined });
+    expect(screen.getByTestId("mobile-header-actions-slot")).toBeInTheDocument();
+    unmount();
+    renderHeader({ sidebarOpen: false, conversationId: "conv_agent", onOpenAgentTasks: () => {} });
+    // In a session the header's own Tasks button stands alone.
+    expect(screen.queryByTestId("mobile-header-actions-slot")).toBeNull();
+  });
 });
 
 describe("ChatHeader — an agent chat's menu and Share", () => {
@@ -1786,17 +1813,98 @@ describe("ChatHeader — an agent chat's menu and Share", () => {
     expect(items.some((item) => item.startsWith("Agents"))).toBe(true);
   });
 
+  function renderAgentChat(agent: OmniAgent, phone = false, boardOn = true) {
+    // The share form reads the agent's board and its shares from the server.
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL) => {
+      const path = new URL(String(input), "http://localhost").pathname;
+      const body = path.endsWith("/factory")
+        ? { enabled: boardOn }
+        : path.endsWith("/factory/shares")
+          ? { data: [], next_cursor: null, grantable_levels: ["viewer", "editor", "manager"] }
+          : {};
+      return new Response(JSON.stringify(body), {
+        headers: { "Content-Type": "application/json" },
+      });
+    });
+    onTestFinished(() => {
+      vi.unstubAllGlobals();
+    });
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    queryClient.setQueryData(OMNI_AGENTS_QUERY_KEY, [agent]);
+    isMobileMock.mockReturnValue(phone);
+    return renderHeader({
+      queryClient,
+      sidebarOpen: true,
+      conversationId: thread.id,
+      actionConversation: thread,
+      agentThreadId: agent.id,
+      canShare: true,
+      mobileMenu: phoneMenu,
+    });
+  }
+
+  it("shows the Share button for an agent the viewer may share, opening its project's form", async () => {
+    renderAgentChat(omniAgent({ id: "deploys", name: "Deploys" }));
+    const share = screen.getByRole("button", { name: "Share Deploys" });
+    expect(share).toHaveClass("share-button-glassy");
+    expect(screen.queryByRole("button", { name: "Share session" })).toBeNull();
+
+    fireEvent.click(share);
+    const form = await screen.findByTestId("factory-share-dialog");
+    expect(within(form).getByRole("heading", { name: "Share Deploys" })).toBeInTheDocument();
+    // It runs with its owner's access, so the form says what sharing it lets people do.
+    expect(within(form).getByTestId("factory-share-warning")).toHaveTextContent(
+      "They'll be able to act as you.",
+    );
+    // New shares start at Editor.
+    fireEvent.click(await within(form).findByRole("combobox", { name: "Level for the new share" }));
+    expect(screen.getByRole("option", { name: "Editor" })).toHaveAttribute("aria-selected", "true");
+  });
+
+  it("opens the same form from an agent chat's phone menu", async () => {
+    renderAgentChat(omniAgent({ id: "deploys", name: "Deploys" }), true);
+    fireEvent.pointerDown(screen.getByRole("button", { name: "Conversation actions" }), {
+      button: 0,
+    });
+    fireEvent.click(screen.getByRole("menuitem", { name: "Share" }));
+    const form = await screen.findByTestId("factory-share-dialog");
+    expect(within(form).getByRole("heading", { name: "Share Deploys" })).toBeInTheDocument();
+  });
+
+  it("leaves the warning out when the agent runs as someone else", async () => {
+    renderAgentChat(omniAgent({ id: "deploys", name: "Deploys", identity: "bot@example.com" }));
+    fireEvent.click(screen.getByRole("button", { name: "Share Deploys" }));
+    await screen.findByTestId("factory-share-dialog");
+    expect(screen.queryByTestId("factory-share-warning")).toBeNull();
+  });
+
+  it("says to open a chat first when the agent's board isn't on yet", async () => {
+    renderAgentChat(omniAgent({ id: "deploys", name: "Deploys" }), false, false);
+    fireEvent.click(screen.getByRole("button", { name: "Share Deploys" }));
+    const form = await screen.findByTestId("factory-share-dialog");
+    expect(await within(form).findByText(/Open a chat with Deploys first\./)).toHaveAttribute(
+      "role",
+      "status",
+    );
+    expect(screen.queryByRole("combobox", { name: "User ID" })).toBeNull();
+  });
+
   it.each([
-    ["an agent chat", "omni-id", 0],
-    ["a plain session", null, 1],
-  ] as const)("shows the desktop Share button in %s %i times", (_name, agentThreadId, count) => {
+    ["Omni", omniAgent({ id: "omni-id", name: "Omni", builtin: "omni" })],
+    ["an agent the viewer can't share", omniAgent({ id: "x", name: "X", access: "editor" })],
+  ])("hides the Share button for %s", (_name, agent) => {
+    renderAgentChat(agent);
+    expect(screen.queryByRole("button", { name: /^Share/ })).toBeNull();
+  });
+
+  it("keeps the session Share button in a plain session", () => {
     renderHeader({
       sidebarOpen: true,
       conversationId: thread.id,
       actionConversation: thread,
-      agentThreadId,
+      agentThreadId: null,
       canShare: true,
     });
-    expect(screen.queryAllByRole("button", { name: "Share session" })).toHaveLength(count);
+    expect(screen.queryAllByRole("button", { name: "Share session" })).toHaveLength(1);
   });
 });

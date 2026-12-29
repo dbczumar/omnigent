@@ -2,7 +2,6 @@ import { useState, type FormEvent } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowUpToLineIcon,
-  BotIcon,
   ChevronRightIcon,
   LinkIcon,
   MoreHorizontalIcon,
@@ -48,8 +47,8 @@ import {
   restoreOmniAgent,
   type OmniAgent,
 } from "@/lib/omniAgentsApi";
-import starfishIcon from "@/assets/omnigent-starfish-icon.png";
-import { AgentShareDialog } from "./AgentShareDialog";
+import { AgentAvatar } from "@/components/omniAgents/AgentAvatar";
+import { AgentShareForm } from "@/projectHome/FactoryShareDialog";
 import { copyLinkWithToast } from "./copyLinkWithToast";
 import { DeleteAgentDialog } from "./DeleteAgentDialog";
 import {
@@ -68,11 +67,7 @@ export function agentDestination(agent: OmniAgent, conversationId: string | null
 }
 
 function AgentIcon({ agent }: { agent: OmniAgent }) {
-  return agent.icon === "starfish" ? (
-    <img src={starfishIcon} alt="" className="size-4 shrink-0" />
-  ) : (
-    <BotIcon className="ui-icon text-muted-foreground" />
-  );
+  return <AgentAvatar icon={agent.icon} builtin={agent.builtin} size={16} className="size-4" />;
 }
 
 /**
@@ -288,7 +283,7 @@ export function AgentsSection({ onNavigate }: { onNavigate?: () => void } = {}) 
         </ul>
       )}
       {!collapsed && <RecentlyDeletedAgents onRestore={(agent) => void restore(agent)} />}
-      {sharing && <AgentShareDialog agent={sharing} onClose={() => setSharing(null)} />}
+      {sharing && <AgentShareForm agent={sharing} onClose={() => setSharing(null)} />}
       {deleting && (
         <DeleteAgentDialog
           agent={deleting}

@@ -539,6 +539,11 @@ const EMPTY_DRAFT_REASON = "Enter a message to get started";
 const AgentTasksPanel = lazy(() =>
   import("./agentTasks/AgentTasksPanel").then((m) => ({ default: m.AgentTasksPanel })),
 );
+const MobileAgentLandingTasks = lazy(() =>
+  import("./agentTasks/MobileAgentLandingTasks").then((m) => ({
+    default: m.MobileAgentLandingTasks,
+  })),
+);
 
 // Short picker-row blurbs — the spec descriptions are long paragraphs that
 // truncate badly in the dropdown; other dialogs keep the server values.
@@ -8303,7 +8308,7 @@ function NewChatLandingContent({
           : homeProjectDraft !== null
             ? "Describe what this project should do…"
             : isMobileViewport
-              ? "Describe a task..."
+              ? "Ask anything…"
               : selectedProject
                 ? `Start a new session in ${selectedProject}`
                 : "Describe a task to start a new session…";
@@ -10241,6 +10246,11 @@ function NewChatLandingContent({
             </Suspense>
           </div>
         </aside>
+      )}
+      {landingAgent !== null && isMobileViewport && (
+        <Suspense fallback={null}>
+          <MobileAgentLandingTasks projectId={landingAgent.project_id} />
+        </Suspense>
       )}
     </div>
   );

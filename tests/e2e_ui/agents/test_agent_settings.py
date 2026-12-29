@@ -109,6 +109,18 @@ def test_a_fresh_agents_settings_keep_people_short_and_move_the_rest_down(
     advanced = page.get_by_test_id("agent-settings-advanced")
     expect(advanced.get_by_role("heading", name="Advanced")).to_be_visible()
     expect(advanced).to_contain_text("Default harness for new workers")
+    # On a phone every control is a 44px tap target; desktop keeps its compact rows.
+    controls = page.locator(".agent-settings-touch").evaluate(
+        """root => [...root.querySelectorAll('button, a[href], input:not([type="hidden"])')]
+            .filter(el => el.getClientRects().length && !el.closest('p, [data-streamdown]'))
+            .map(el => [el.textContent.trim() || el.tagName, el.getBoundingClientRect().height])"""
+    )
+    assert len(controls) >= 6, controls
+    short = [c for c in controls if c[1] < 44]
+    if phone:
+        assert short == [], short
+    else:
+        assert short, controls
     shot = f"agent-settings-{'phone' if phone else 'desktop'}"
     _screenshot(page, f"{shot}-top")
     manage.scroll_into_view_if_needed()

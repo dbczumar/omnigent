@@ -18,6 +18,7 @@ import type { Session } from "@/lib/types";
 import { useNavigate } from "@/lib/routing";
 import { cn } from "@/lib/utils";
 import {
+  answerTaskPrompt,
   approveTask,
   type GlobalTask,
   globalTaskKeys,
@@ -40,7 +41,6 @@ function useWaitingPrompt(sessionId: string, promptKey: string, answered: boolea
   const snapshot = useQuery({
     queryKey: ["inbox-elicitations", sessionId, "task-row", promptKey],
     queryFn: () => getSession(sessionId),
-    retry: 1,
     gcTime: 0,
     // A native harness takes the answer after the POST, so keep reading until it has.
     refetchInterval: (query: Query<Session>) =>
@@ -178,14 +178,108 @@ function AnswerApproval({
   );
 }
 
-/** Approve, Hold or Reply, written to the task's ticket without leaving the list. */
-export function AnswerInPlace({ task, inline = false }: { task: GlobalTask; inline?: boolean }) {
-  if (task.ask == null && task.approval)
-    return <AnswerApproval taskId={task.id} approval={task.approval} inline={inline} />;
-  return <AnswerOnTicket task={task} inline={inline} />;
+/**
+ * Approve and Deny for a prompt the person answers through the agent: the worker runs as
+ * the agent, so its session isn't theirs to open, and the row is the only place to answer.
+ */
+function AnswerThroughAgent({
+  task,
+  approval,
+  inline,
+}: {
+  task: GlobalTask;
+  approval: TaskApproval;
+  inline: boolean;
+}) {
+  const queryClient = useQueryClient();
+  const answer = useMutation({
+    mutationFn: (action: "accept" | "decline") => answerTaskPrompt(approval, action),
+    // Answered or not, the list says where the prompt stands now.
+    onSettled: () => queryClient.invalidateQueries({ queryKey: globalTaskKeys.all }),
+  });
+  const stop = (event: { stopPropagation: () => void }) => event.stopPropagation();
+  // A resend after an unconfirmed delivery must repeat the answer already sent.
+  const pinned = approval.native_delivery_action ?? null;
+  return (
+    <div
+      className={cn(
+        "flex flex-wrap items-center gap-2",
+        inline ? "shrink-0 justify-end" : "mt-1.5",
+      )}
+      data-testid={`answer-${task.id}`}
+      onClick={stop}
+      onKeyDown={stop}
+    >
+      {answer.isError && !answer.isPending && (
+        <span className="text-xs text-destructive" data-testid={`answer-failure-${task.id}`}>
+          Not sent.
+        </span>
+      )}
+      {!approval.yes_no ? (
+        <span className="text-xs text-muted-foreground">Needs more than approve or deny</span>
+      ) : answer.isPending || answer.isSuccess ? (
+        <span className="text-xs text-muted-foreground" data-testid={`answer-sending-${task.id}`}>
+          {answer.variables === "accept" ? "Approving…" : "Denying…"}
+        </span>
+      ) : (
+        <>
+          {pinned !== "decline" && (
+            <Button
+              size="xs"
+              className="bg-pink-600 text-white hover:bg-pink-700"
+              componentId="global-tasks.approve-approval"
+              onClick={() => answer.mutate("accept")}
+            >
+              Approve
+            </Button>
+          )}
+          {pinned !== "accept" && (
+            <Button
+              size="xs"
+              variant="outline"
+              componentId="global-tasks.deny-approval"
+              onClick={() => answer.mutate("decline")}
+            >
+              Deny
+            </Button>
+          )}
+        </>
+      )}
+    </div>
+  );
 }
 
-function AnswerOnTicket({ task, inline }: { task: GlobalTask; inline: boolean }) {
+/** Approve, Hold or Reply, written to the task's ticket without leaving the list. */
+export function AnswerInPlace({
+  task,
+  inline = false,
+  onOpenTask,
+}: {
+  task: GlobalTask;
+  inline?: boolean;
+  /** Opens the task, where a question with many or long answers is answered. */
+  onOpenTask?: () => void;
+}) {
+  if (task.ask == null && task.approval?.through_agent)
+    return <AnswerThroughAgent task={task} approval={task.approval} inline={inline} />;
+  if (task.ask == null && task.approval)
+    return <AnswerApproval taskId={task.id} approval={task.approval} inline={inline} />;
+  return <AnswerOnTicket task={task} inline={inline} onOpenTask={onOpenTask} />;
+}
+
+/** At most this many offered answers show as buttons, and only when each is short. */
+const MAX_LISTED_CHOICES = 2;
+const MAX_LISTED_CHOICE_LENGTH = 24;
+
+function AnswerOnTicket({
+  task,
+  inline,
+  onOpenTask,
+}: {
+  task: GlobalTask;
+  inline: boolean;
+  onOpenTask?: () => void;
+}) {
   const queryClient = useQueryClient();
   const [replying, setReplying] = useState(false);
   const [text, setText] = useState("");
@@ -195,7 +289,13 @@ function AnswerOnTicket({ task, inline }: { task: GlobalTask; inline: boolean })
   });
   // A question is answered with a reply (or one of its offered choices), never approved.
   const isQuestion = task.ask?.reason === "question";
-  const choices = isQuestion ? (task.ask?.options ?? []) : [];
+  const offered = isQuestion ? (task.ask?.options ?? []) : [];
+  // More, or longer, answers than fit a row are picked in the task: Reply opens it.
+  const fits =
+    offered.length <= MAX_LISTED_CHOICES &&
+    offered.every((choice) => choice.length <= MAX_LISTED_CHOICE_LENGTH);
+  const choices = fits ? offered : [];
+  const replyOpensTask = !fits && onOpenTask != null;
   const stop = (event: { stopPropagation: () => void }) => event.stopPropagation();
 
   return (
@@ -237,14 +337,15 @@ function AnswerOnTicket({ task, inline }: { task: GlobalTask; inline: boolean })
           </Button>
         </>
       )}
-      {choices.map((choice) => (
+      {choices.map((choice, index) => (
         <Button
           key={choice}
           size="xs"
-          variant="outline"
-          // A choice can be a whole sentence: it wraps inside the list rather than running
-          // past the panel's edge.
-          className="h-auto min-h-6 max-w-full py-0.5 text-left break-words whitespace-normal"
+          variant={index === 0 ? "default" : "outline"}
+          className={cn(
+            "h-auto min-h-6 max-w-full py-0.5 text-left break-words whitespace-normal",
+            index === 0 && "bg-pink-600 text-white hover:bg-pink-700",
+          )}
           componentId="global-tasks.choice"
           disabled={answer.isPending}
           onClick={() => answer.mutate(() => replyToTask(task, choice))}
@@ -258,7 +359,7 @@ function AnswerOnTicket({ task, inline }: { task: GlobalTask; inline: boolean })
           variant="outline"
           componentId="global-tasks.reply"
           disabled={answer.isPending}
-          onClick={() => setReplying(true)}
+          onClick={() => (replyOpensTask ? onOpenTask() : setReplying(true))}
         >
           Reply
         </Button>

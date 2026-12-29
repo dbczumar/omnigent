@@ -2,7 +2,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, Route, Routes, useNavigate as useRouterNavigate } from "react-router-dom";
 import { toast } from "sonner";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import type * as RoutingModule from "@/lib/routing";
 import { OMNI_AGENTS_QUERY_KEY, type OmniAgent } from "@/lib/omniAgentsApi";
 import { Toaster } from "@/components/ui/sonner";
@@ -39,7 +39,7 @@ function agent(id: string, extra: Partial<OmniAgent> = {}): OmniAgent {
     instructions: "",
     builtin: null,
     owner: "me@example.com",
-    icon: null,
+    icon: "",
     worker_harness: null,
     created_by: null,
     promoted: false,
@@ -488,5 +488,31 @@ it("shows an agent's entry when its row is hovered", async () => {
   expect(entry).toHaveTextContent("ManagersBob Jones");
   expect(screen.getByTestId("sidebar-agent-release-entry-activity")).toHaveTextContent(
     "3 PRs merged · 2 tasks done this month",
+  );
+});
+
+it("opens the agent's project share form from its row's Share…", async () => {
+  vi.stubGlobal("fetch", async (input: RequestInfo | URL) => {
+    const path = new URL(String(input), "http://localhost").pathname;
+    const body = path.endsWith("/factory")
+      ? { enabled: true }
+      : { data: [], next_cursor: null, grantable_levels: ["viewer", "editor", "manager"] };
+    return new Response(JSON.stringify(body), { headers: { "Content-Type": "application/json" } });
+  });
+  onTestFinished(() => {
+    vi.unstubAllGlobals();
+  });
+  api.listOmniAgents.mockResolvedValue([omni, agent("deploys")]);
+  renderSection();
+
+  fireEvent.pointerDown(await screen.findByTestId("sidebar-agent-deploys-menu"), {
+    button: 0,
+    ctrlKey: false,
+  });
+  fireEvent.click(await screen.findByTestId("sidebar-agent-deploys-share"));
+  const form = await screen.findByTestId("factory-share-dialog");
+  expect(within(form).getByRole("heading", { name: "Share Deploys" })).toBeInTheDocument();
+  expect(within(form).getByTestId("factory-share-warning")).toHaveTextContent(
+    "They'll be able to act as you.",
   );
 });

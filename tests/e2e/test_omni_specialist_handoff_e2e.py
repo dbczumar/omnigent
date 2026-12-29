@@ -72,8 +72,8 @@ async def test_a_fitting_agent_gets_the_task_and_its_word_comes_back(
     assert not failed, task
     # This server has no host, so the request can't start a turn there: it reads Stuck.
     assert task["reply"] == (
-        f"I couldn't hand {task['reference']} (Fix the flaky export test) to Authoring PRs: "
-        "its thread has no machine to run on. It's marked Stuck."
+        "I couldn't hand this to Authoring PRs: its thread has no machine to run on. "
+        "It's marked Stuck."
     )
     assert task["delivered"] is False
     handed = task["handed_to"]
@@ -127,7 +127,7 @@ async def test_work_no_agent_fits_stays_with_omnis_workers(
     assert not failed, task
     assert "handed_to" not in task
     assert task["reply"] == (
-        f"I've recorded {task['reference']}: Book the offsite venue. Follow along in the tray."
+        'I\'ve added "Book the offsite venue" to your tasks. Follow along in the tray.'
     )
     own = await _ticket(client, omni_id, task["id"])
     assert _via(own) == []

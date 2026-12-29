@@ -27,6 +27,7 @@ from omnigent.omni_agents.hand_offs import (
     ASKED_BY_LABEL,
     HAND_OFF_CHAT_LABEL,
     HAND_OFF_THREAD_LABEL,
+    STUCK_VIA_LABEL,
     hand_off_acknowledgement,
     open_hand_offs,
 )
@@ -38,6 +39,7 @@ if TYPE_CHECKING:
     from omnigent.factory.runtime import FactoryRuntime
     from omnigent.omni_agents.budget import Budget
     from omnigent.planes.project_records import Ticket, TicketEvent
+    from omnigent.stores.conversation_store import ConversationStore
 
 _logger = logging.getLogger(__name__)
 
@@ -294,7 +296,7 @@ def _post_to_asker(
     asker = store.get_conversation(asker_id)
     if asker is None or not asker.project_id:
         return
-    handed = _handed_over(factory, asker, project.id, thread_id, ticket)
+    handed = _handed_over(factory, store, asker, project.id, thread_id, ticket)
     if handed is None:
         return
     board = factory.project(asker.project_id, refresh_gate=False)
@@ -312,7 +314,12 @@ def _post_to_asker(
 
 
 def _handed_over(
-    factory: FactoryRuntime, asker: Any, agent_project_id: str, thread_id: str, ticket: Ticket
+    factory: FactoryRuntime,
+    store: ConversationStore,
+    asker: Any,
+    agent_project_id: str,
+    thread_id: str,
+    ticket: Ticket,
 ) -> Ticket | None:
     """The asking chat's open task that *ticket*, recorded in *thread_id*, answers.
 
@@ -329,7 +336,7 @@ def _handed_over(
     reference = f"T-{ticket.number}"
     for handed in candidates:
         named = hand_off_acknowledgement(
-            factory.conversation_store,
+            store,
             asker.id,
             thread_id,
             handed.id,
@@ -471,6 +478,10 @@ def post_stuck(factory: FactoryRuntime, project: Project, ticket_id: str) -> Non
 
 def _post_stuck(factory: FactoryRuntime, project: Project, ticket: Ticket) -> None:
     stuck = _label(ticket, STUCK_LABEL)
+    via = _label(ticket, STUCK_VIA_LABEL)
+    if via is not None and via.startswith(f"{project.id}:"):
+        # A sub-task on the same board flagged it: that one's line already told this chat.
+        return
     chat = _chat_for(factory, project, ticket, direct_only=False) if stuck else None
     if stuck is None or chat is None:
         return

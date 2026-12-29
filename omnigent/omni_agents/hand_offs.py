@@ -31,6 +31,8 @@ _logger = logging.getLogger(__name__)
 HAND_OFF_THREAD_LABEL = "omni-via-thread"
 #: The chat that handed it off, which hears when it doesn't start.
 HAND_OFF_CHAT_LABEL = "omni-via-chat"
+#: On a task flagged Stuck because work it waits on is: that ticket, as ``project:ticket``.
+STUCK_VIA_LABEL = "stuck-via"
 #: On a task one agent's thread recorded for another agent's chat: that asking chat.
 ASKED_BY_LABEL = "omni-asked-by"
 #: A hand-off whose agent hasn't taken a turn on it this long after it was sent is stalled.
@@ -49,6 +51,11 @@ def hand_off_item_id(ticket_id: str, thread_id: str) -> str:
 def hand_off_stall_reason(agent: str, waited_seconds: float) -> str:
     """Why a hand-off that hasn't started is flagged Stuck, in the person's words."""
     return f"{agent} hasn't started it after {max(int(waited_seconds // 60), 1)} min"
+
+
+def hand_off_failure_reason(agent: str, cause: str) -> str:
+    """Why a hand-off whose agent's chat failed in a way a retry won't fix is flagged Stuck."""
+    return f"{agent} couldn't start it: {cause}"
 
 
 def own_work_stall_reason(waited_seconds: float) -> str:

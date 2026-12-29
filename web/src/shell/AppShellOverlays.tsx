@@ -4,6 +4,7 @@ import { ImportReviewGate } from "@/components/onboarding/HostImportReview";
 import { Toaster } from "@/components/ui/sonner";
 import { useLoadedConversationsSelector } from "@/hooks/useSidebarData";
 import { isFeatureEnabled, type ServerInfo } from "@/lib/capabilities";
+import { DESKTOP_APP_OFFER_TOASTER_ID } from "@/lib/desktopAppHandoff";
 import { isElectronShell } from "@/lib/nativeBridge";
 import { updateOverlayToastOffset } from "@/lib/updateOverlayInset";
 import { usePullRequestsV2 } from "@/lib/workspaceSurfaces";
@@ -73,6 +74,10 @@ export interface AppShellOverlaysProps {
   serverConversationId: string | undefined;
   updateOverlayHeight: number;
 }
+
+/** Clears the chat header, whose height the token covers at every width. */
+const BELOW_HEADER_TOAST_TOP =
+  "calc(var(--omnigent-header-height) + 1rem + var(--omnigent-safe-top))";
 
 /**
  * App-global overlays mounted once after the shell layout: the shortcuts
@@ -178,6 +183,15 @@ export const AppShellOverlays = memo(function AppShellOverlays({
           right: "1rem",
           bottom: updateOverlayToastOffset(updateOverlayHeight),
         }}
+      />
+      {/* The desktop app offer stays up longer than other toasts, so it opens below the chat
+          header instead of over its controls. */}
+      <Toaster
+        id={DESKTOP_APP_OFFER_TOASTER_ID}
+        position="top-center"
+        containerAriaLabel="Desktop app offer"
+        offset={{ top: BELOW_HEADER_TOAST_TOP }}
+        mobileOffset={{ top: BELOW_HEADER_TOAST_TOP }}
       />
     </>
   );
