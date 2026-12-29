@@ -1566,11 +1566,16 @@ export function commentOnTicket(
   projectId: string,
   ticketId: string,
   text: string,
+  options: { audience?: "human" | "agents" } = {},
 ): Promise<{ ticket: Ticket; comment: TicketEvent }> {
   // A comment only adds, so one the rate limiter refused waits out the limit and is sent again.
-  return send(ticketPath(projectId, ticketId, "/comments"), "POST", { text }, false, {
-    retryRateLimited: true,
-  });
+  return send(
+    ticketPath(projectId, ticketId, "/comments"),
+    "POST",
+    { text, ...(options.audience === undefined ? {} : { audience: options.audience }) },
+    false,
+    { retryRateLimited: true },
+  );
 }
 
 /** Record that the caller has read *ticketId* up to *position*. */
