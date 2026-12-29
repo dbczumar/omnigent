@@ -42,6 +42,7 @@ from omnigent.server.omni_agents import (
     shared_agent_projects,
 )
 from omnigent.server.routes._auth_helpers import get_session_owner_id, require_user
+from omnigent.server.routes.scheduled_task_permissions import request_from_agent
 from omnigent.server.routes.sessions import announce_projects_changed
 from omnigent.stores.conversation_store import ConversationStore
 from omnigent.stores.permission_store import PermissionStore
@@ -209,6 +210,14 @@ def create_omni_agents_router(
             announce_projects_changed(agent.project.user_id)
         return agent.to_response()
 
+    def refuse_agent_ownership_change(request: Request) -> None:
+        # Who owns an agent, and so whose authority it runs with, is a person's call.
+        if request_from_agent(request):
+            raise OmnigentError(
+                "Only a person can transfer an agent or take one over",
+                code=ErrorCode.FORBIDDEN,
+            )
+
     @router.post("/omni-agents/{agent_id}/transfer")
     async def transfer_omni_agent(
         request: Request, agent_id: str, body: TransferOmniAgentRequest
@@ -218,6 +227,7 @@ def create_omni_agents_router(
         It keeps running as the owner until the recipient sets its identity.
         """
         user_id = require_user(request, auth_provider)
+        refuse_agent_ownership_change(request)
         if body.kind != "person":
             raise OmnigentError(
                 "Agents can't be transferred to a service principal yet",
@@ -242,6 +252,7 @@ def create_omni_agents_router(
     async def cancel_omni_agent_transfer(request: Request, agent_id: str) -> dict[str, Any]:
         """Withdraw a transfer before its recipient sets the identity."""
         user_id = require_user(request, auth_provider)
+        refuse_agent_ownership_change(request)
         factory = getattr(request.app.state, "factory", None)
         recipients: list[str] = []
 
@@ -261,6 +272,7 @@ def create_omni_agents_router(
     async def set_omni_agent_identity(request: Request, agent_id: str) -> dict[str, Any]:
         """The transfer's recipient takes the agent over, so new work runs as them."""
         user_id = require_user(request, auth_provider)
+        refuse_agent_ownership_change(request)
         factory = getattr(request.app.state, "factory", None)
 
         def write() -> OmniAgent:

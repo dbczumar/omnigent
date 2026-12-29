@@ -952,13 +952,10 @@ class SqlAlchemyProjectStore(ProjectStore):
         *,
         user_id: str,
         new_owner: str,
-        config: dict[str, Any],
+        rewrite: Callable[[dict[str, Any]], dict[str, Any] | None],
         former_owner_level: int | None,
-        precondition: Callable[[dict[str, Any]], bool] | None = None,
     ) -> Project | None:
         """Make *new_owner* the owner of *user_id*'s project, moving shares to match."""
-        client_config = _without_factory(config) or {}
-        encode_config(client_config)
         updated_at = now_epoch()
 
         def write(session: Session) -> Project | None:
@@ -969,8 +966,10 @@ class SqlAlchemyProjectStore(ProjectStore):
             if row is None or row.user_id != user_id:
                 return None
             stored_config = decode_config(row.config)
-            if precondition is not None and not precondition(stored_config):
+            rewritten = rewrite(dict(stored_config))
+            if rewritten is None:
                 return None
+            client_config = _without_factory(rewritten) or {}
             if self._name_taken(session, user_id=new_owner, name=row.name, exclude_id=project_id):
                 raise OmnigentError(
                     f"They already have a project named {row.name!r}",

@@ -14,11 +14,13 @@ import pytest
 from sqlalchemy import create_engine, update
 
 from omnigent.db.db_models import SqlConversation
+from omnigent.errors import ErrorCode, OmnigentError
 from omnigent.factory.access import agent_caller
 from omnigent.factory.ticket_store import SqlAlchemyProjectTicketStore
 from omnigent.factory.ticket_workers import _workers
 from omnigent.runner.identity import ORCHESTRATION_SOURCE_HEADER
 from omnigent.server.auth import LEVEL_EDIT, LEVEL_MANAGE
+from omnigent.server.omni_agents import EARLIER_IDENTITY_GRACE_SECONDS, OmniAgentService
 from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConversationStore
 from omnigent.stores.project_store.sqlalchemy_store import SqlAlchemyProjectStore
 from tests.server.routes.test_factory_identity_sessions import (
@@ -212,7 +214,7 @@ async def test_running_workers_finish_as_the_old_identity_and_new_work_runs_as_t
         assert (await _transfer(client, project_id, ALICE, CAROL)).status_code == 200
         taken = await client.post(f"/v1/omni-agents/{project_id}/identity", headers=_as(CAROL))
         assert taken.status_code == 200, taken.text
-        until = taken.json()["transfers"][0]["identity_set_at"]
+        until = taken.json()["transfers"][0]["identity_set_at"] + EARLIER_IDENTITY_GRACE_SECONDS
 
         # A worker Alice's identity started after the switch, made so by its timestamp.
         late = worker_for(db_uri, project_id, task)
@@ -266,6 +268,115 @@ async def test_running_workers_finish_as_the_old_identity_and_new_work_runs_as_t
         assert factory.project_level(project, CAROL) == LEVEL_MANAGE
         assert factory.project_level(project, BOB) == LEVEL_EDIT
         assert factory.project_level(project, DAVE) is None
+    finally:
+        for stop in unregister:
+            stop()
+
+
+async def test_stale_reads_and_agents_cannot_move_ownership(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client = client_for("factory")
+    unregister = _register(client)
+    try:
+        agent = await _agent(client)
+        project_id = agent["id"]
+        alices = _session(db_uri, project_id, ALICE)
+        # An agent session can't start, withdraw or take up a transfer, even its owner's.
+        for method, path, body in (
+            ("POST", "transfer", {"to": CAROL}),
+            ("DELETE", "transfer", None),
+            ("POST", "identity", None),
+        ):
+            refused = await client.request(
+                method,
+                f"/v1/omni-agents/{project_id}/{path}",
+                json=body,
+                headers={**HEADERS, **alices},
+            )
+            assert refused.status_code == 403, refused.text
+
+        assert (await _transfer(client, project_id, ALICE, CAROL)).status_code == 200
+        service = OmniAgentService(SqlAlchemyProjectStore(db_uri))
+        stale = service.get(ALICE, project_id)
+        assert stale is not None and stale.transfer is not None
+        # Alice edits the agent after this read; taking it over keeps the edit.
+        edited = await client.patch(
+            f"/v1/omni-agents/{project_id}",
+            json={"instructions": "Ship on Thursdays."},
+            headers=HEADERS,
+        )
+        assert edited.status_code == 200, edited.text
+        moved = service.set_identity(CAROL, stale)
+        assert moved.project.user_id == CAROL
+        assert moved.instructions == "Ship on Thursdays."
+
+        # Alice's read from before the switch can't withdraw or retarget it any more.
+        for write in (
+            lambda: service.cancel_transfer(None, ALICE, stale),
+            lambda: service.transfer(None, ALICE, stale, DAVE),
+        ):
+            with pytest.raises(OmnigentError) as refused_write:
+                write()
+            assert refused_write.value.code == ErrorCode.CONFLICT
+        after = service.get(CAROL, project_id)
+        assert after is not None and after.project.user_id == CAROL and after.transfer is None
+    finally:
+        for stop in unregister:
+            stop()
+
+
+async def test_old_workers_lose_the_allowance_once_archived_or_their_owner_is_removed(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client = client_for("factory")
+    unregister = _register(client)
+    try:
+        agent = await _agent(client)
+        project_id = agent["id"]
+        bob = _session(db_uri, project_id, BOB)
+        task = await _task(client, bob, "Book the offsite venue")
+        running = worker_for(db_uri, project_id, task)
+        finished = worker_for(db_uri, project_id, task)
+        assert (await _transfer(client, project_id, ALICE, CAROL)).status_code == 200
+        taken = await client.post(f"/v1/omni-agents/{project_id}/identity", headers=_as(CAROL))
+        assert taken.status_code == 200, taken.text
+
+        conversations = SqlAlchemyConversationStore(db_uri)
+        engine = create_engine(db_uri)
+        try:
+            with engine.begin() as connection:
+                connection.execute(
+                    update(SqlConversation)
+                    .where(SqlConversation.id == finished[ORCHESTRATION_SOURCE_HEADER])
+                    .values(archived=True)
+                )
+        finally:
+            engine.dispose()
+        factory = client._transport.app.state.factory
+        project = factory.project(project_id, refresh_gate=False)
+        assert project is not None
+
+        def conv(headers: dict[str, str]) -> Any:
+            found = conversations.get_conversation(headers[ORCHESTRATION_SOURCE_HEADER])
+            assert found is not None
+            return found
+
+        # Reopening its ticket mustn't bring an archived worker back as Alice.
+        assert factory.works_for_project(project, ALICE, conv(running))
+        assert not factory.works_for_project(project, ALICE, conv(finished))
+
+        # Once Carol removes Alice, Alice's running worker can't act on the board.
+        removed = await client.delete(
+            f"/v1/projects/{project_id}/factory/shares/{ALICE}", headers=_as(CAROL)
+        )
+        assert removed.status_code in (200, 204), removed.text
+        project = factory.project(project_id, refresh_gate=False)
+        with pytest.raises(OmnigentError) as refused:
+            agent_caller(factory, project, running[ORCHESTRATION_SOURCE_HEADER], ALICE)
+        assert refused.value.code == ErrorCode.NOT_FOUND
     finally:
         for stop in unregister:
             stop()

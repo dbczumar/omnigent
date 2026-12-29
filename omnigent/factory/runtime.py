@@ -1720,7 +1720,10 @@ class FactoryRuntime:
         from omnigent.factory.ticket_workers import TICKET_WORKER_LABEL_KEY
         from omnigent.omni_agents import started_as_earlier_identity
 
-        if not started_as_earlier_identity(project.config, owner, session.created_at):
+        if session.archived or not started_as_earlier_identity(
+            project.config, owner, session.created_at
+        ):
+            # A ticket reopened after the change gets a fresh worker as the new identity.
             return False
         labels = session.labels
         if TICKET_WORKER_LABEL_KEY not in labels and self._sessions is not None:

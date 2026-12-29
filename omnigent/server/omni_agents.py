@@ -73,6 +73,9 @@ TRANSFERS_KEY = "transfers"
 OWNER_LAUNCH_DEFAULTS = ("host_type", "host_id", "workspace", "agent_id", "model", "effort")
 #: Longest person id a transfer accepts, as the project shares store it.
 TRANSFER_TO_MAX_CHARS = 128
+#: How long after an identity change a launch as the former identity still counts
+#: as started before it.
+EARLIER_IDENTITY_GRACE_SECONDS = 120
 
 # Fixed namespace for Omni's per-user project id; never change it, or every user's
 # Omni would be created again under a new id.
@@ -569,7 +572,7 @@ class OmniAgentService:
         record: dict[str, Any] = {"to": recipient, "by": user_id, "at": now_epoch()}
         if viewer:
             record["viewer"] = True
-        return self._set_flags(user_id, agent, **{TRANSFER_KEY: record})
+        return self._set_owner_flags(user_id, agent, **{TRANSFER_KEY: record})
 
     def cancel_transfer(
         self, factory: FactoryRuntime | None, user_id: str | None, agent: OmniAgent
@@ -582,7 +585,18 @@ class OmniAgentService:
         if agent.transfer is None:
             return agent
         self._drop_recipient_view(factory, user_id, agent)
-        return self._set_flags(user_id, agent, **{TRANSFER_KEY: None})
+        return self._set_owner_flags(user_id, agent, **{TRANSFER_KEY: None})
+
+    def _set_owner_flags(self, user_id: str | None, agent: OmniAgent, **flags: Any) -> OmniAgent:
+        """:meth:`_set_flags` for a write only the owner may make, refusing a stale one."""
+        updated = self._set_flags(user_id, agent, **flags)
+        if updated is agent:
+            # _set_flags hands *agent* back when the write didn't land, i.e. ownership
+            # moved since the read.
+            raise OmnigentError(
+                "The agent changed hands; reload and try again", code=ErrorCode.CONFLICT
+            )
+        return updated
 
     @staticmethod
     def _drop_recipient_view(
@@ -617,44 +631,48 @@ class OmniAgentService:
         former = agent.project.user_id
         assert former is not None
         now = now_epoch()
-        block = {
-            key: value
-            for key, value in (agent_block(agent.project) or {}).items()
-            if key != TRANSFER_KEY
-        }
-        block["identity"] = user_id
-        block[TRANSFERS_KEY] = [
-            *agent.transfers,
-            {
-                "from": former,
-                "to": user_id,
-                "by": pending.get("by"),
-                "at": pending.get("at"),
-                "identity_set_at": now,
-            },
-        ]
-        earlier = block.get(EARLIER_IDENTITIES_KEY)
-        block[EARLIER_IDENTITIES_KEY] = [
-            *(earlier if isinstance(earlier, list) else ()),
-            {"identity": agent.identity or former, "until": now},
-        ]
-        config = {
-            key: value
-            for key, value in agent.project.config.items()
-            if key not in OWNER_LAUNCH_DEFAULTS
-        }
-        config[OMNI_AGENT_CONFIG_KEY] = block
+
+        def rewrite(stored: dict[str, Any]) -> dict[str, Any] | None:
+            stored_block = stored.get(OMNI_AGENT_CONFIG_KEY)
+            if not isinstance(stored_block, dict):
+                return None
+            if _pending_transfer(stored_block.get(TRANSFER_KEY)) != pending:
+                # A cancel or retarget since the read wins.
+                return None
+            block = {key: value for key, value in stored_block.items() if key != TRANSFER_KEY}
+            transfers = block.get(TRANSFERS_KEY)
+            block[TRANSFERS_KEY] = [
+                *(transfers if isinstance(transfers, list) else ()),
+                {
+                    "from": former,
+                    "to": user_id,
+                    "by": pending.get("by"),
+                    "at": pending.get("at"),
+                    "identity_set_at": now,
+                },
+            ]
+            earlier = block.get(EARLIER_IDENTITIES_KEY)
+            block[EARLIER_IDENTITIES_KEY] = [
+                *(earlier if isinstance(earlier, list) else ()),
+                {
+                    "identity": block.get("identity") or former,
+                    # Launches that read the old owner just before the switch count too.
+                    "until": now + EARLIER_IDENTITY_GRACE_SECONDS,
+                },
+            ]
+            block["identity"] = user_id
+            config = {
+                key: value for key, value in stored.items() if key not in OWNER_LAUNCH_DEFAULTS
+            }
+            config[OMNI_AGENT_CONFIG_KEY] = block
+            return config
+
         project = self._projects.reassign_owner(
             agent.id,
             user_id=former,
             new_owner=user_id,
-            config=config,
+            rewrite=rewrite,
             former_owner_level=LEVEL_EDIT,
-            # A cancel or retarget since the read wins.
-            precondition=lambda stored: (
-                _pending_transfer((stored.get(OMNI_AGENT_CONFIG_KEY) or {}).get(TRANSFER_KEY))
-                == pending
-            ),
         )
         moved = OmniAgent.from_project(project) if project is not None else None
         if moved is None:
