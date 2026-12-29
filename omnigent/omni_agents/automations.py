@@ -41,7 +41,9 @@ OMNI_AGENT_CONFIG_KEY = "omni_agent"
 # Per-run session labels; a run id is 32 hex characters, well inside the 128-char key.
 OUTCOME_LABEL_PREFIX = "omni_agent.outcome:"
 TICKET_LABEL_PREFIX = "omni_agent.ticket:"
-# Claimed before filing, so a second completion edge or a read can't file twice.
+# Claimed before filing, so two completion edges can't both file. A claim older than
+# RESOLVING_CLAIM_STALE_S is taken over; a restart between filing and recording can then
+# file the task twice.
 RESOLVING_LABEL_PREFIX = "omni_agent.resolving:"
 SOURCE_TICKET_LABEL_KEY = "source"
 
@@ -287,10 +289,13 @@ def resolve_run_outcome(
     factory: FactoryRuntime | None,
     project: Project,
     wait_s: float = 0.0,
+    require_reply: bool = False,
 ) -> bool:
     """Record a finished agent run's outcome on its session, filing its task if it has one.
 
     :param wait_s: How long to wait for the run's reply to reach the server.
+    :param require_reply: Record nothing when the session has no reply after its newest
+        prompt, which a later turn's end can still bring.
     :returns: Whether this call recorded the outcome.
     """
     conversation_id = run.conversation_id
@@ -311,6 +316,9 @@ def resolve_run_outcome(
         while not has_outcome_line(reply) and time.monotonic() < deadline:
             time.sleep(_TRANSCRIPT_POLL_S)
             reply = _final_reply(conversation_store, conversation_id)
+        if require_reply and reply is None:
+            conversation_store.delete_label(conversation_id, resolving_key)
+            return False
         outcome = parse_outcome(reply)
         labels = {outcome_key: outcome.line}
         if outcome.task_title is not None:
@@ -335,7 +343,10 @@ def _claim(conversation_store: ConversationStore, conversation_id: str, key: str
         return True
     held = conversation_store.get_labels(conversation_id, (key,)).get(key)
     if held is None:
-        return False
+        # Its holder released it in between.
+        return conversation_store.replace_label_if(
+            conversation_id, key, expected=None, value=str(now)
+        )
     try:
         stale = now - int(held) >= RESOLVING_CLAIM_STALE_S
     except ValueError:
@@ -373,10 +384,14 @@ def sweep_unrecorded_outcomes(
                 if project is None:
                     continue
                 runs, _ = task_store.list_runs(task.id, limit=_SWEEP_RUNS_PER_TASK)
-                for run in runs:
+                seen: set[str] = set()
+                for run in runs:  # newest first
+                    if run.conversation_id is None or run.conversation_id in seen:
+                        # Only a session's newest run owns the reply after its newest prompt.
+                        continue
+                    seen.add(run.conversation_id)
                     if (
                         run.status == "succeeded"
-                        and run.conversation_id is not None
                         and (run.finished_at or 0) >= since
                         and resolve_run_outcome(
                             task=task,
@@ -384,6 +399,7 @@ def sweep_unrecorded_outcomes(
                             conversation_store=conversation_store,
                             factory=factory,
                             project=project,
+                            require_reply=True,
                         )
                     ):
                         recorded += 1
@@ -430,35 +446,90 @@ def run_finished_hook(
     """
 
     def on_finished(run: ScheduledTaskRun) -> None:
-        task = get_task(run.scheduled_task_id)
-        if task is None or task.project_id is None or run.conversation_id is None:
-            return
-        factory = factory_getter()
-        try:
-            project = read_agent_project(factory, task.project_id, owner=task.user_id)
-        except Exception:
-            _logger.exception("omni agent: could not read project %s", task.project_id)
-            return
-        if project is None:
-            return
-        context = contextvars.copy_context()
-        threading.Thread(
-            target=context.run,
-            args=(
-                lambda: resolve_run_outcome(
-                    task=task,
-                    run=run,
-                    conversation_store=conversation_store,
-                    factory=factory,
-                    project=project,
-                    wait_s=_TRANSCRIPT_WAIT_S,
-                ),
-            ),
-            name=f"omni-agent-outcome-{run.id}",
-            daemon=True,
-        ).start()
+        _record_in_background(
+            run,
+            get_task=get_task,
+            conversation_store=conversation_store,
+            factory=factory_getter(),
+            require_reply=False,
+        )
 
     return on_finished
+
+
+def turn_ended_hook(
+    *,
+    get_task: Callable[[str], ScheduledTask | None],
+    get_run: Callable[[str], ScheduledTaskRun | None],
+    conversation_store: ConversationStore,
+    factory_getter: Callable[[], FactoryRuntime | None],
+) -> Callable[[str], None]:
+    """Build the hook that records a continued session's run when the session's turn ends.
+
+    Such a run succeeds once its prompt is delivered, so the run-completion path never
+    sees its end. The session names its newest run in a label.
+    """
+    from omnigent.stores.conversation_store import SCHEDULED_TASK_RUN_LABEL_KEY
+
+    def on_turn_ended(conversation_id: str) -> None:
+        run_id = conversation_store.get_labels(
+            conversation_id, (SCHEDULED_TASK_RUN_LABEL_KEY,)
+        ).get(SCHEDULED_TASK_RUN_LABEL_KEY)
+        if run_id is None:
+            return
+        outcome_key = OUTCOME_LABEL_PREFIX + run_id
+        if conversation_store.get_labels(conversation_id, (outcome_key,)):
+            return
+        run = get_run(run_id)
+        if run is None or run.status != "succeeded" or run.conversation_id != conversation_id:
+            return
+        _record_in_background(
+            run,
+            get_task=get_task,
+            conversation_store=conversation_store,
+            factory=factory_getter(),
+            require_reply=True,
+        )
+
+    return on_turn_ended
+
+
+def _record_in_background(
+    run: ScheduledTaskRun,
+    *,
+    get_task: Callable[[str], ScheduledTask | None],
+    conversation_store: ConversationStore,
+    factory: FactoryRuntime | None,
+    require_reply: bool,
+) -> None:
+    """Record *run*'s outcome on a thread, which waits for its reply, if it ran as an agent."""
+    task = get_task(run.scheduled_task_id)
+    if task is None or task.project_id is None or run.conversation_id is None:
+        return
+    try:
+        project = read_agent_project(factory, task.project_id, owner=task.user_id)
+    except Exception:
+        _logger.exception("omni agent: could not read project %s", task.project_id)
+        return
+    if project is None:
+        return
+    context = contextvars.copy_context()
+    threading.Thread(
+        target=context.run,
+        args=(
+            lambda: resolve_run_outcome(
+                task=task,
+                run=run,
+                conversation_store=conversation_store,
+                factory=factory,
+                project=project,
+                wait_s=_TRANSCRIPT_WAIT_S,
+                require_reply=require_reply,
+            ),
+        ),
+        name=f"omni-agent-outcome-{run.id}",
+        daemon=True,
+    ).start()
 
 
 def run_outcome_fields(

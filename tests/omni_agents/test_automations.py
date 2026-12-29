@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import threading
 import time
 import uuid
 from collections.abc import Iterator
@@ -21,8 +22,10 @@ from omnigent.omni_agents.automations import (
     source_label,
     sweep_unrecorded_outcomes,
     task_agent_fields,
+    turn_ended_hook,
 )
 from omnigent.server.routes.scheduled_tasks import UpdateScheduledTaskRequest
+from omnigent.stores.conversation_store import SCHEDULED_TASK_RUN_LABEL_KEY
 from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConversationStore
 from omnigent.stores.project_store.sqlalchemy_store import SqlAlchemyProjectStore
 from omnigent.stores.scheduled_task_store.sqlalchemy_store import SqlAlchemyScheduledTaskStore
@@ -322,6 +325,16 @@ def test_startup_sweep_records_outcomes_a_restart_left_unrecorded(
     _claim_left_at(db_uri, *live, now - 5)
     # Older than the sweep looks.
     old = finished_run("OUTCOME: Long ago", finished_at=now - 3 * 24 * 3600)
+    # An earlier run of the session `unstarted` continued: the reply there isn't its own.
+    earlier_id = uuid.uuid4().hex
+    tasks.create_run(
+        earlier_id,
+        task.id,
+        "succeeded",
+        scheduled_at=int(now) - 7200,
+        conversation_id=unstarted[0],
+        finished_at=int(now) - 7000,
+    )
 
     factory = factory_app.state.factory
     sweep = {"task_store": tasks, "conversation_store": SqlAlchemyConversationStore(db_uri)}
@@ -337,7 +350,59 @@ def test_startup_sweep_records_outcomes_a_restart_left_unrecorded(
     assert outcome(*unstarted) == "Answered the question. No task"
     assert outcome(*live) is None
     assert outcome(*old) is None
+    assert outcome(unstarted[0], earlier_id) is None
     tickets = factory.tickets.list_tickets(agent_project.id).items
     assert [ticket.title for ticket in tickets] == ["Rotate the leaked key"]
     # A second sweep finds nothing left to record.
     assert sweep_unrecorded_outcomes(**sweep, factory=factory, now=now) == 0
+
+
+def test_a_run_waiting_for_its_reply_records_nothing_yet(
+    db_uri: str, factory_app: Any, agent_project: Any
+) -> None:
+    conversation_id = _conversation_with_reply(db_uri, None)
+    store = SqlAlchemyConversationStore(db_uri)
+    run = _run(conversation_id)
+    kwargs = {
+        "task": _task(user_id=ALICE),
+        "run": run,
+        "conversation_store": store,
+        "factory": factory_app.state.factory,
+        "project": agent_project,
+        "require_reply": True,
+    }
+    assert resolve_run_outcome(**kwargs) is False
+    # Released, so the turn's end can record it.
+    assert store.get_labels(conversation_id, outcome_label_keys(run.id)) == {}
+
+
+def test_a_continued_session_records_its_run_when_the_turn_ends(
+    db_uri: str, factory_app: Any, agent_project: Any
+) -> None:
+    conversation_id = _conversation_with_reply(db_uri, "TASK: Fix the flaky deploy")
+    store = SqlAlchemyConversationStore(db_uri)
+    run = _run(conversation_id)
+    task = _task(user_id=ALICE, project_id=agent_project.id)
+    # The fire names the session's newest run; that run succeeded at delivery.
+    store.set_labels(conversation_id, {SCHEDULED_TASK_RUN_LABEL_KEY: run.id})
+    factory = factory_app.state.factory
+    hook = turn_ended_hook(
+        get_task=lambda task_id: task if task_id == task.id else None,
+        get_run=lambda run_id: run if run_id == run.id else None,
+        conversation_store=store,
+        factory_getter=lambda: factory,
+    )
+
+    hook(conversation_id)
+    for thread in threading.enumerate():
+        if thread.name == f"omni-agent-outcome-{run.id}":
+            thread.join(timeout=30)
+
+    fields = run_outcome_fields(store, factory, run, agent_project.id)
+    assert fields["agent_outcome"] == "Made a task: Fix the flaky deploy"
+    assert fields["agent_ticket"]["title"] == "Fix the flaky deploy"
+    # A later turn's end leaves the recorded run alone.
+    hook(conversation_id)
+    assert [t.title for t in factory.tickets.list_tickets(agent_project.id).items] == [
+        "Fix the flaky deploy"
+    ]
