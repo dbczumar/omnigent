@@ -3123,6 +3123,32 @@ describe("NewChatLandingScreen create flow", () => {
     ).toBe("bypassPermissions");
   });
 
+  it("posts --permission-mode default only when Manual was picked, now or remembered", async () => {
+    // Without the flag Claude Code starts in its own configured default, which may be Auto.
+    // Every create saves the mode it launched with, so a saved Manual alone isn't a pick.
+    setAgents([agent({ id: "ag_native", name: "claude-native-ui", display_name: "Claude Code" })]);
+    const created = { ok: true, json: async () => ({ id: "conv_native" }) };
+    vi.mocked(authenticatedFetch).mockResolvedValue(created as unknown as Response);
+    const createLaunchArgs = async (call: number, pick?: string) => {
+      renderLanding();
+      await waitForWorkspaceSeed();
+      if (pick) pickPermissionOption(pick);
+      typeMessage("go");
+      fireEvent.click(screen.getByTestId("new-chat-landing-submit"));
+      await waitFor(() => expect(authenticatedFetch).toHaveBeenCalledTimes(call));
+      const [, init] = vi.mocked(authenticatedFetch).mock.calls[call - 1] as [string, RequestInit];
+      const body = JSON.parse(init.body as string);
+      expect(body.agent_id).toBe("ag_native");
+      cleanup();
+      return body.terminal_launch_args;
+    };
+
+    expect(await createLaunchArgs(1)).toBeUndefined();
+    expect(await createLaunchArgs(2)).toBeUndefined();
+    expect(await createLaunchArgs(3, "default")).toEqual(["--permission-mode", "default"]);
+    expect(await createLaunchArgs(4)).toEqual(["--permission-mode", "default"]);
+  });
+
   it("seeds the permission mode from the last pick for claude-native on a new session", async () => {
     // A returning user's last pick for this harness is on record; the new
     // session must auto-fill it (the "Mode:" pill reflects it) and post it

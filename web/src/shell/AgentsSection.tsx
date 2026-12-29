@@ -50,6 +50,7 @@ import {
   type OmniAgent,
 } from "@/lib/omniAgentsApi";
 import starfishIcon from "@/assets/omnigent-starfish-icon.png";
+import { AgentShareDialog } from "./AgentShareDialog";
 import { copyLinkWithToast } from "./copyLinkWithToast";
 import { DeleteAgentDialog } from "./DeleteAgentDialog";
 import {
@@ -116,6 +117,7 @@ export function AgentsSection({ onNavigate }: { onNavigate?: () => void } = {}) 
   const [collapsed, setCollapsed] = useState(false);
   const [creating, setCreating] = useState(false);
   const [deleting, setDeleting] = useState<OmniAgent | null>(null);
+  const [sharing, setSharing] = useState<OmniAgent | null>(null);
   // Creators the viewer expanded or collapsed by hand; otherwise a creator is open
   // only while one of its agents is still new.
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
@@ -228,6 +230,7 @@ export function AgentsSection({ onNavigate }: { onNavigate?: () => void } = {}) 
                   onOpen={() => void open(agent)}
                   onOpenSettings={() => navigate(omniAgentSettingsPath(agent.id))}
                   onDelete={canEditOmniAgent(agent) ? () => setDeleting(agent) : undefined}
+                  onShare={canEditOmniAgent(agent) ? () => setSharing(agent) : undefined}
                   caret={
                     children.length > 0
                       ? {
@@ -253,6 +256,7 @@ export function AgentsSection({ onNavigate }: { onNavigate?: () => void } = {}) 
                           onOpenSettings={() => navigate(omniAgentSettingsPath(child.id))}
                           onPromote={() => void promote(child)}
                           onDelete={canEditOmniAgent(child) ? () => setDeleting(child) : undefined}
+                          onShare={canEditOmniAgent(child) ? () => setSharing(child) : undefined}
                         />
                       </li>
                     ))}
@@ -275,6 +279,7 @@ export function AgentsSection({ onNavigate }: { onNavigate?: () => void } = {}) 
                       onOpen={() => void open(agent)}
                       onOpenSettings={() => navigate(omniAgentSettingsPath(agent.id))}
                       onDelete={canEditOmniAgent(agent) ? () => setDeleting(agent) : undefined}
+                      onShare={canEditOmniAgent(agent) ? () => setSharing(agent) : undefined}
                     />
                   </li>
                 ))}
@@ -284,6 +289,7 @@ export function AgentsSection({ onNavigate }: { onNavigate?: () => void } = {}) 
         </ul>
       )}
       {!collapsed && <RecentlyDeletedAgents onRestore={(agent) => void restore(agent)} />}
+      {sharing && <AgentShareDialog agent={sharing} onClose={() => setSharing(null)} />}
       {deleting && (
         <DeleteAgentDialog
           agent={deleting}
@@ -314,6 +320,7 @@ function AgentRow({
   onOpen,
   onOpenSettings,
   onPromote,
+  onShare,
   onDelete,
 }: {
   agent: OmniAgent;
@@ -324,6 +331,7 @@ function AgentRow({
   onOpen: () => void;
   onOpenSettings: () => void;
   onPromote?: () => void;
+  onShare?: () => void;
   onDelete?: () => void;
 }) {
   const testId = `sidebar-agent-${agent.builtin ?? agent.id}`;
@@ -383,6 +391,7 @@ function AgentRow({
           besideCaret={Boolean(caret)}
           onOpenSettings={onOpenSettings}
           onPromote={onPromote}
+          onShare={onShare}
           onDelete={onDelete}
         />
       )}
@@ -397,6 +406,7 @@ function AgentRowMenu({
   besideCaret,
   onOpenSettings,
   onPromote,
+  onShare,
   onDelete,
 }: {
   agent: OmniAgent;
@@ -404,6 +414,8 @@ function AgentRowMenu({
   besideCaret: boolean;
   onOpenSettings: () => void;
   onPromote?: () => void;
+  /** Opens the share dialog; absent when the caller can't share the agent. */
+  onShare?: () => void;
   onDelete?: () => void;
 }) {
   const link = () => `${window.location.origin}${agentDestination(agent, null)}`;
@@ -430,12 +442,7 @@ function AgentRowMenu({
             Promote
           </DropdownMenuItem>
         )}
-        {/* Its settings page's Access row holds the share list. */}
-        <DropdownMenuItem
-          data-testid={`${testId}-share`}
-          disabled={!canEditOmniAgent(agent)}
-          onSelect={onOpenSettings}
-        >
+        <DropdownMenuItem data-testid={`${testId}-share`} disabled={!onShare} onSelect={onShare}>
           <UserPlusIcon />
           Share…
         </DropdownMenuItem>

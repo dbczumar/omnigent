@@ -4223,6 +4223,66 @@ describe("NewChatLandingScreen", () => {
     );
   });
 
+  it("defaults to the online host on the server's commit over the name order", async () => {
+    // machine-1 sorts first by name, so only the build preference picks machine-2.
+    mockHosts([
+      { ...host("online", 1), build_commit: null, on_server_build: null },
+      { ...host("online", 2), build_commit: "abc123", on_server_build: true },
+    ]);
+    renderLanding();
+
+    await waitFor(() =>
+      expect(screen.getByTestId("new-chat-landing-host-chip")).toHaveAccessibleName(
+        "Host: machine-2, Online",
+      ),
+    );
+  });
+
+  it("moves its own pick to the host on the server's commit once that host reconnects", async () => {
+    // After a server restart both hosts list as online before their tunnels report a build.
+    mockHosts([
+      { ...host("online", 1), on_server_build: null },
+      { ...host("online", 2), on_server_build: null },
+    ]);
+    renderLanding();
+    const chip = screen.getByTestId("new-chat-landing-host-chip");
+    await waitFor(() => expect(chip).toHaveAccessibleName("Host: machine-1, Online"));
+
+    mockHosts([
+      { ...host("online", 1), on_server_build: null },
+      { ...host("online", 2), on_server_build: true },
+    ]);
+    fireEvent.change(screen.getByTestId("new-chat-landing-input"), {
+      target: { value: "rerender" },
+    });
+
+    await waitFor(() => expect(chip).toHaveAccessibleName("Host: machine-2, Online"));
+  });
+
+  it("keeps a remembered host when a host on the server's commit appears", async () => {
+    localStorage.setItem("omnigent:last-host-choice", "host_1");
+    mockHosts([
+      { ...host("online", 1), on_server_build: null },
+      { ...host("online", 2), on_server_build: null },
+    ]);
+    renderLanding();
+    const chip = screen.getByTestId("new-chat-landing-host-chip");
+    await waitFor(() => expect(chip).toHaveAccessibleName("Host: machine-1, Online"));
+
+    mockHosts([
+      { ...host("online", 1), on_server_build: null },
+      { ...host("online", 2), on_server_build: true },
+    ]);
+    fireEvent.change(screen.getByTestId("new-chat-landing-input"), {
+      target: { value: "rerender" },
+    });
+
+    await new Promise((resolve) => {
+      setTimeout(resolve, 50);
+    });
+    expect(chip).toHaveAccessibleName("Host: machine-1, Online");
+  });
+
   it.each([false, true])(
     "restores an offline remembered host and requires an explicit switch (managed=%s)",
     async (managedSandboxesEnabled) => {

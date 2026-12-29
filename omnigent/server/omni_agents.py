@@ -327,6 +327,11 @@ def _clean(value: str | None, *, field: str, max_chars: int, required: bool = Fa
     return text
 
 
+def _stored_instructions(block: dict[str, Any]) -> str:
+    value = block.get("instructions")
+    return value if isinstance(value, str) else ""
+
+
 def _block(
     *, description: str, instructions: str, builtin: str | None, identity: str | None
 ) -> dict[str, Any]:
@@ -601,7 +606,7 @@ class OmniAgentService:
                 if description is None
                 else _clean(description, field="description", max_chars=DESCRIPTION_MAX_CHARS),
                 # Not agent.instructions: once the board is on that is the sealed mandate.
-                instructions=stored.get("instructions")
+                instructions=_stored_instructions(stored)
                 if instructions is None
                 else _clean(instructions, field="instructions", max_chars=INSTRUCTIONS_MAX_CHARS),
                 builtin=agent.builtin,

@@ -17,7 +17,7 @@ from __future__ import annotations
 import logging
 import re
 from collections.abc import Callable, Iterable, Mapping
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, TypedDict
 
 if TYPE_CHECKING:
     from omnigent.stores.conversation_store import Conversation, ConversationStore
@@ -29,6 +29,12 @@ _logger = logging.getLogger(__name__)
 DEFAULT_AGENT_EFFORT = "medium"
 #: Marks a session whose defaults were applied, so they're applied only once.
 DEFAULTS_APPLIED_LABEL_KEY = "omni_agent.launch_defaults"
+
+
+class _LaunchDefaultUpdates(TypedDict, total=False):
+    reasoning_effort: str
+    model_override: str
+
 
 # Lighter variants never win over a full model, whatever their version.
 _LIGHTWEIGHT_TOKENS = frozenset({"haiku", "mini", "nano", "lite", "flash", "small", "spark"})
@@ -181,12 +187,12 @@ async def _apply(
         else None
     )
 
-    def write() -> dict[str, str]:
+    def write() -> _LaunchDefaultUpdates:
         # Re-read: a pick made while the host listed its models wins.
         fresh = conversation_store.get_conversation(conv.id)
         if fresh is None:
             return {}
-        updates: dict[str, str] = {}
+        updates: _LaunchDefaultUpdates = {}
         if fresh.reasoning_effort is None and effort is not None:
             updates["reasoning_effort"] = effort
         if fresh.model_override is None and model is not None:
