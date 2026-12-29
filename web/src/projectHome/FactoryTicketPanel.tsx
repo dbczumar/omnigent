@@ -116,10 +116,10 @@ import {
   ESCALATES_TO_LABEL,
   TARGET_DATE_LABEL,
   assigneeIsRole,
+  briefForViewer,
   labelWithKindName,
   personLabel,
   personName,
-  questionForViewer,
   ticketAssignee,
 } from "./factoryTicketLabels";
 import { FactoryTicketLayout } from "./FactoryTicketLayout";
@@ -819,7 +819,7 @@ function FactoryTicketPanelBody({
           />
           {agent && ticket.latest_update && (
             <p data-testid="factory-ticket-latest-update" className="text-sm text-muted-foreground">
-              {questionForViewer(currentBriefWording(ticket.latest_update), viewerId, {
+              {briefForViewer(currentBriefWording(ticket.latest_update), viewerId, {
                 address: ticket.ask != null,
               })}
             </p>

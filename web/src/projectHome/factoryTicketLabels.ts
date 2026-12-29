@@ -170,3 +170,22 @@ export function questionForViewer(
   if (!text.trim()) return question;
   return capitalize ? text.replace(/^\s*/, "").replace(/^./, (c) => c.toUpperCase()) : text;
 }
+
+// The server's brief for a waiting task: "Question: …" or "Question on “Title”: …".
+const QUESTION_BRIEF =
+  /^(Question(?: on (?:“[^\n]*?”|a (?:sub-task|milestone) on another board))?: )/;
+
+/**
+ * A task's brief as the viewer reads it. A question brief keeps its prefix and reads the
+ * question after it as addressed to them: "Question: @ada@example.com Which?" is
+ * "Question: Which?". Any other brief is read as ``questionForViewer`` reads it.
+ */
+export function briefForViewer(
+  brief: string,
+  viewerId: string | null,
+  options: { address?: boolean } = {},
+): string {
+  const prefix = QUESTION_BRIEF.exec(brief)?.[1];
+  if (!prefix) return questionForViewer(brief, viewerId, options);
+  return prefix + questionForViewer(brief.slice(prefix.length), viewerId);
+}

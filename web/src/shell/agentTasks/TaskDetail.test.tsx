@@ -772,6 +772,21 @@ it("shows a question for the viewer as a sentence under the title and in the act
   expect(screen.getByTestId("factory-ticket-latest-update")).not.toHaveTextContent(`@${VIEWER}`);
 });
 
+it("reads the server's question brief without the viewer's address", async () => {
+  const question = `@${VIEWER} Which color should the demo use?`;
+  server.ticket = {
+    ...server.ticket,
+    latest_update: `Question: ${question}`,
+    ask: { reason: "question", question, responders: [VIEWER] },
+  };
+  mount(<TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={() => undefined} />);
+  await waitFor(() =>
+    expect(screen.getByTestId("factory-ticket-latest-update")).toHaveTextContent(
+      /^Question: Which color should the demo use\?$/,
+    ),
+  );
+});
+
 it("reads the task's state as the Tasks page does, never its board stage", async () => {
   server.ticket = { ...server.ticket, ask: null };
   mount(<TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={() => undefined} />);

@@ -33,7 +33,7 @@ import {
   NOT_STARTED_GROUP,
   type TaskGroups,
 } from "@/pages/globalTasks/taskGrouping";
-import { questionForViewer } from "@/projectHome/factoryTicketLabels";
+import { briefForViewer, questionForViewer } from "@/projectHome/factoryTicketLabels";
 import { projectHomePath } from "@/projectHome/projectHomeNavigation";
 import { currentBriefWording } from "@/shell/agentTasks/taskBriefWording";
 import { listedTaskState } from "@/shell/agentTasks/taskState";
@@ -290,7 +290,7 @@ export function TaskRow({
         viewerId,
       )
     : task.latest_update &&
-      questionForViewer(currentBriefWording(task.latest_update), viewerId, {
+      briefForViewer(currentBriefWording(task.latest_update), viewerId, {
         address: task.ask != null,
       });
   const overdue = isOverdue(task);
