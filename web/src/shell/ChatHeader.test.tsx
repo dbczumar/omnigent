@@ -498,44 +498,33 @@ describe("ChatHeader — conversation breadcrumb", () => {
     expect(screen.getByRole("button", { name: "Nested agent" })).toBeInTheDocument();
   });
 
-  it("links an agent thread to its agent's Settings page", () => {
-    renderHeader({
-      sidebarOpen: true,
-      conversationId: "thread-1",
-      conversationTitle: "Chat with Omni",
-      projectName: "Omni",
-      agentSettingsTo: "/agents/a1",
-    });
-    const link = screen.getByTestId("chat-header-agent-settings");
-    expect(link).toHaveAttribute("href", "/agents/a1");
-    fireEvent.click(link);
-    expect(screen.getByLabelText("Current URL")).toHaveTextContent("/agents/a1");
-  });
-
-  it("moves an agent thread's Settings link into the phone's actions menu", () => {
-    isMobileMock.mockReturnValue(true);
-    renderHeader({
-      sidebarOpen: false,
-      conversationId: "thread-1",
-      conversationTitle: "Chat with Omni",
-      agentSettingsTo: "/agents/a1",
-      actionConversation: {
-        id: "thread-1",
-        object: "conversation",
-        title: "Chat with Omni",
-        created_at: 1,
-        updated_at: 2,
-        labels: {},
-        permission_level: 3,
-      },
-    });
-    expect(screen.queryByTestId("chat-header-agent-settings")).toBeNull();
-    fireEvent.pointerDown(screen.getByRole("button", { name: "Conversation actions" }), {
-      button: 0,
-    });
-    fireEvent.click(screen.getByRole("menuitem", { name: "Agent settings" }));
-    expect(screen.getByLabelText("Current URL")).toHaveTextContent("/agents/a1");
-  });
+  it.each([false, true])(
+    "opens an agent thread's Settings page from the actions menu, not a header button (mobile=%s)",
+    (mobile) => {
+      isMobileMock.mockReturnValue(mobile);
+      renderHeader({
+        sidebarOpen: !mobile,
+        conversationId: "thread-1",
+        conversationTitle: "Chat with Omni",
+        agentSettingsTo: "/agents/a1",
+        actionConversation: {
+          id: "thread-1",
+          object: "conversation",
+          title: "Chat with Omni",
+          created_at: 1,
+          updated_at: 2,
+          labels: {},
+          permission_level: 3,
+        },
+      });
+      expect(screen.queryByRole("link", { name: "Agent settings" })).toBeNull();
+      fireEvent.pointerDown(screen.getByRole("button", { name: "Conversation actions" }), {
+        button: 0,
+      });
+      fireEvent.click(screen.getByRole("menuitem", { name: "Agent settings" }));
+      expect(screen.getByLabelText("Current URL")).toHaveTextContent("/agents/a1");
+    },
+  );
 
   it("titles an agent thread with the agent's icon, name, description and scope", () => {
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -663,7 +652,7 @@ describe("ChatHeader — conversation breadcrumb", () => {
 
   it("shows no agent settings link on an ordinary chat", () => {
     renderHeader({ sidebarOpen: true, conversationId: "c1", conversationTitle: "Plain" });
-    expect(screen.queryByTestId("chat-header-agent-settings")).toBeNull();
+    expect(screen.queryByRole("link", { name: "Agent settings" })).toBeNull();
   });
 
   it.each([false, true])(

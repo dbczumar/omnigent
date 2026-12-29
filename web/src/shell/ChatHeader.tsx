@@ -23,7 +23,6 @@ import {
   SearchIcon,
   ShareIcon,
   SquareKanbanIcon,
-  Settings2Icon,
   TerminalIcon,
   UserPlusIcon,
   XIcon,
@@ -652,7 +651,7 @@ export function ChatHeader({
         workspaceItems={isMobile ? workspaceItems : null}
         agentChat={agentChat}
         agentName={threadAgent?.name ?? null}
-        agentSettingsTo={isMobile && !isChildSession ? agentSettingsTo : null}
+        agentSettingsTo={isChildSession ? null : agentSettingsTo}
       />
     ) : null;
   // Slack-style "Move to…" shortcut on the breadcrumb's folder tag: click it to
@@ -831,20 +830,6 @@ export function ChatHeader({
           isMobile && agentChat && "gap-1",
         )}
       >
-        {/* A phone's bar leaves room for the agent's name; the "…" menu carries Settings. */}
-        {!pending && conversationId && !isChildSession && agentSettingsTo && !isMobile && (
-          <MobileHeaderLink
-            to={agentSettingsTo}
-            variant="ghost"
-            size="icon-xs"
-            aria-label="Agent settings"
-            title="Agent settings"
-            data-testid="chat-header-agent-settings"
-            className="shrink-0"
-          >
-            <Settings2Icon aria-hidden className="size-4" />
-          </MobileHeaderLink>
-        )}
         {!pending && conversationId && !isChildSession && factoryEnabled && projectLinkTo && (
           <MobileHeaderLink
             to={projectLinkTo}
