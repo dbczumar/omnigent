@@ -36,10 +36,12 @@ from omnigent.factory.ticket_store import (
 )
 from omnigent.factory.ticket_workers import STRANDED_AFTER_SECONDS, TICKET_WORKER_LABEL_KEY
 from omnigent.omni_agents.failure_watch import (
+    BOARD_REVIVES_PER_WINDOW,
     HAND_OFF_RETRY_SECONDS,
     MARKER_KEY,
     MAX_RESTARTS,
     RESTART_COOLDOWN_S,
+    REVIVED_BRIEF,
     STUCK_LABEL,
     URGENT_MAX_RESTARTS,
     FailureWatch,
@@ -1975,18 +1977,24 @@ def test_an_echo_bucket_keeps_its_newest_entries_within_one_label() -> None:
 
 
 class _RoleStarts:
-    """Records the board role starts the watch asks for; a start with ``fail`` set raises."""
+    """Stands in for the identity start: records each start, and a start with ``fail`` raises.
+
+    A start makes a fresh active session for the role, as the real start does.
+    """
 
     def __init__(self, db_uri: str) -> None:
         self._db_uri = db_uri
-        self.calls: list[tuple[str, str | None]] = []
+        self.calls: list[str] = []
+        self.started: list[str] = []
         self.fail = False
 
-    async def __call__(self, project: Any, identity_id: str, stale: str | None) -> str | None:
-        self.calls.append((identity_id, stale))
+    async def __call__(self, project: Any, identity_id: str) -> str | None:
+        self.calls.append(identity_id)
         if self.fail:
             raise RuntimeError("no host is available")
-        return _role_session(self._db_uri, project.id, identity_id)
+        session = _role_session(self._db_uri, project.id, identity_id)
+        self.started.append(session)
+        return session
 
 
 async def _board_with_work(client_for: Any, db_uri: str) -> Any:  # noqa: F811
@@ -2052,7 +2060,7 @@ async def test_a_board_coordinator_that_lost_its_runner_is_revived_once_on_the_t
 
     # No ticket was written: the timer alone notices the coordinator is down and replaces it.
     await watch.check_once()
-    assert starts.calls == [(board.roles.router, board.coordinator)]
+    assert starts.calls == [board.roles.router]
     lines = _watch_events(board.tickets, board.project_id, board.ticket.id)
     assert [event.payload[MARKER_KEY]["kind"] for event in lines] == ["revive"]
     assert lines[0].payload["text"] == "The coordinator wasn't running, so it was started again."
@@ -2091,7 +2099,7 @@ async def test_a_board_back_office_that_is_archived_is_started_again_on_the_time
 
     await watch.check_once()
     # An archived session isn't replaced: the back office is simply started.
-    assert starts.calls == [(BACK_OFFICE_IDENTITY_UUID, None)]
+    assert starts.calls == [BACK_OFFICE_IDENTITY_UUID]
     lines = _watch_events(board.tickets, board.project_id, board.ticket.id)
     assert [event.payload["text"] for event in lines] == [
         "The back office wasn't running, so it was started again."
@@ -2158,7 +2166,7 @@ async def test_a_worker_restart_with_no_coordinator_starts_one_instead_of_return
 
     await watch.check_once()
     # The coordinator is started, and the worker's restart goes to that new coordinator.
-    assert starts.calls and starts.calls[0] == (board.roles.router, None)
+    assert starts.calls == [board.roles.router]
     revived = _watch_events(board.tickets, board.project_id, board.ticket.id)[0]
     revived_id = revived.payload[MARKER_KEY]["session_id"]
     restart = [request for target, request in delivery.sent if target == revived_id]
@@ -2192,3 +2200,136 @@ async def test_an_idle_board_coordinator_and_back_office_are_not_restarted(
     await watch.check_once()
     assert starts.calls == []
     assert _watch_events(board.tickets, board.project_id, board.ticket.id) == []
+
+
+@pytest.mark.asyncio
+async def test_an_idle_coordinator_that_stopped_on_one_turn_is_prompted_not_replaced(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    board = await _board_with_work(client_for, db_uri)
+    board.conversations.set_labels(board.coordinator, {LATEST_ACTIVITY_ERROR_LABEL_KEY: "error"})
+    starts = _RoleStarts(db_uri)
+    delivery = _RecordingDelivery()
+    watch = FailureWatch(
+        board.factory,
+        board.conversations,
+        delivery,
+        start_role=starts,
+        clock=lambda: time.time(),
+    )
+
+    await watch.check_once()
+    # The brief to the existing session is the revive: no fresh start.
+    assert starts.calls == []
+    assert [target for target, _ in delivery.sent] == [board.coordinator]
+    assert delivery.sent[0][1].text == REVIVED_BRIEF
+    lines = _watch_events(board.tickets, board.project_id, board.ticket.id)
+    assert [event.payload["text"] for event in lines] == [
+        "The coordinator wasn't running, so it was started again."
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_coordinator_whose_failure_a_restart_would_repeat_is_flagged_once_not_retried(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    board = await _board_with_work(client_for, db_uri)
+    board.conversations.set_labels(
+        board.coordinator,
+        {
+            LATEST_ACTIVITY_ERROR_LABEL_KEY: "error",
+            "omnigent.last_task_error_code": "native_turn_error",
+            "omnigent.last_task_error_message": (
+                'API Error: 403 Budget "shared" has reached its limit'
+            ),
+        },
+    )
+    starts = _RoleStarts(db_uri)
+    clock = [time.time()]
+    watch = FailureWatch(
+        board.factory,
+        board.conversations,
+        _RecordingDelivery(),
+        start_role=starts,
+        clock=lambda: clock[0],
+    )
+
+    for _ in range(3):
+        clock[0] += RESTART_COOLDOWN_S + 1
+        await watch.check_once()
+    assert starts.calls == []
+    lines = _watch_events(board.tickets, board.project_id, board.ticket.id)
+    assert [event.payload["text"] for event in lines] == [
+        "Flagged Stuck: the coordinator stopped: model error (budget)."
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_board_role_that_keeps_stopping_is_capped_and_flagged_once(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    board = await _board_with_work(client_for, db_uri)
+    board.conversations.archive_conversation_if_project(
+        board.coordinator, expected_project_id=board.project_id
+    )
+    starts = _RoleStarts(db_uri)
+    clock = [time.time()]
+    watch = FailureWatch(
+        board.factory,
+        board.conversations,
+        _RecordingDelivery(),
+        start_role=starts,
+        clock=lambda: clock[0],
+    )
+
+    # Each revived coordinator stops again straight away.
+    for _ in range(BOARD_REVIVES_PER_WINDOW + 2):
+        clock[0] += RESTART_COOLDOWN_S + 1
+        await watch.check_once()
+        if starts.started:
+            board.conversations.archive_conversation_if_project(
+                starts.started[-1], expected_project_id=board.project_id
+            )
+    assert len(starts.calls) == BOARD_REVIVES_PER_WINDOW
+    lines = _watch_events(board.tickets, board.project_id, board.ticket.id)
+    stuck = [event for event in lines if event.payload[MARKER_KEY]["kind"] == "stuck"]
+    assert len(stuck) == 1
+    assert stuck[0].payload["text"].startswith("Flagged Stuck: the coordinator has been started")
+
+
+@pytest.mark.asyncio
+async def test_a_board_flag_clears_itself_once_the_role_runs_again_and_leaves_other_work_alone(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    board = await _board_with_work(client_for, db_uri)
+    board.conversations.archive_conversation_if_project(
+        board.coordinator, expected_project_id=board.project_id
+    )
+    starts = _RoleStarts(db_uri)
+    starts.fail = True
+    clock = [time.time()]
+    watch = FailureWatch(
+        board.factory,
+        board.conversations,
+        _RecordingDelivery(),
+        start_role=starts,
+        clock=lambda: clock[0],
+    )
+    await watch.check_once()
+    stored = board.tickets.get_ticket(board.project_id, board.ticket.id)
+    assert stored is not None and STUCK_LABEL in [label["key"] for label in stored.labels]
+
+    # The next start works: the flag lifts, and the ticket says the coordinator is back.
+    starts.fail = False
+    clock[0] += RESTART_COOLDOWN_S + 1
+    await watch.check_once()
+    stored = board.tickets.get_ticket(board.project_id, board.ticket.id)
+    assert stored is not None
+    keys = [label["key"] for label in stored.labels]
+    assert STUCK_LABEL not in keys and "needs-human" not in keys
+    lines = _watch_events(board.tickets, board.project_id, board.ticket.id)
+    assert lines[-1].payload["text"] == "The coordinator is running again."
