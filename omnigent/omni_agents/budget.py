@@ -465,7 +465,8 @@ class BudgetGatedDelivery:
 
     async def deliver(self, session_id: str, request: TurnDeliveryRequest) -> bool | None:
         factory = self._factory()
-        if factory is not None:
+        # Another workspace's request is the inner delivery's to refuse, before any read.
+        if factory is not None and request.workspace_id == _workspace():
             try:
                 held = await asyncio.to_thread(
                     contextvars.copy_context().run,
