@@ -1070,8 +1070,6 @@ export function ChatHeader({
           </Tooltip>
         )}
         {!conversationId && pageActions}
-        {/* Mobile-only session-actions kebab, rightmost in the cluster. Same
-            menu the desktop breadcrumb hangs off its title. */}
         {isMobile && conversationId && !pending && onOpenAgentTasks && (
           <Button
             type="button"
@@ -1096,6 +1094,8 @@ export function ChatHeader({
             )}
           </Button>
         )}
+        {/* Mobile-only session-actions kebab, rightmost in the cluster. Same
+            menu the desktop breadcrumb hangs off its title. */}
         {isMobile && conversationMenu}
         {canvas && !canvas.compact && (
           <>

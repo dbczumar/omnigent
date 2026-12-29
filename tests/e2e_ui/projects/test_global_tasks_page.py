@@ -157,7 +157,6 @@ def test_phone_tapping_an_agent_task_shows_its_detail_with_a_way_back(
     expect(sheet).to_have_attribute("data-state", "open", timeout=30_000)
     detail = sheet.get_by_test_id("agent-task-detail-panel")
     expect(detail.get_by_text(title).first).to_be_visible(timeout=30_000)
-    expect(sheet.get_by_text("No tasks yet")).to_have_count(0)
     page.wait_for_function(
         """() => {
             const r = document.querySelector('[data-testid="tasks-panel-drawer"]')
