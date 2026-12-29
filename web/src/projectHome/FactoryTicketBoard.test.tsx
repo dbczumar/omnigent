@@ -2272,6 +2272,17 @@ describe("Factory project spend", () => {
     expect(recorded.filter(({ path }) => path.startsWith(spendPath))).toHaveLength(1);
   });
 
+  it("gives the spend button a phone-sized tap target", async () => {
+    serve({
+      owned: true,
+      level: LEVEL_MANAGE,
+      betaAvailable: true,
+      override: (_method, path) => (path === spendPath ? [200, spend] : undefined),
+    });
+    renderHome(true, undefined, { title: true });
+    expect(await screen.findByRole("button", { name: /^Total spend:/ })).toHaveClass("max-md:h-11");
+  });
+
   it.each([false, true])(
     "distinguishes an empty window from unreadable totals (unreadable %s)",
     async (unreadable) => {
