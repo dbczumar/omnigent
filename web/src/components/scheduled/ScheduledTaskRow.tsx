@@ -55,7 +55,7 @@ import {
 import { cn } from "@/lib/utils";
 import { describeSchedule, formatNextRunAt } from "@/lib/scheduleText";
 import { describeOmnigentEventTrigger } from "@/lib/omnigentEventTriggers";
-import { isTriggerPrompt } from "./triggerTemplates";
+import { isTriggerPrompt, triggerWatchSummary } from "./triggerTemplates";
 import { AutomationAgentSuffix } from "./automationAgents";
 import { automationOwnerName, isSharedWithViewer, OWNER_ONLY_REASONS } from "./ownerOnlyActions";
 import { useOmnigentAnalytics } from "@/lib/analytics";
@@ -186,7 +186,9 @@ function ScheduledTaskRowContent({
               {" · "}
             </>
           )}
-          {triggerMode && !task.triggerConfig ? "Runs when new items match" : scheduleSummary}
+          {triggerMode && !task.triggerConfig
+            ? (triggerWatchSummary(task.prompt) ?? "Runs when new items match")
+            : scheduleSummary}
           {!triggerMode && !task.triggerConfig && nextRun && (
             <>
               {" · "}
