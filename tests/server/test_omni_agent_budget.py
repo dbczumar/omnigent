@@ -227,6 +227,82 @@ async def test_crossing_80_percent_files_one_question_for_the_owner_and_managers
 
 
 @pytest.mark.asyncio
+async def test_crossing_the_limit_rewords_the_open_heads_up_in_place(agent: Any) -> None:
+    """Guards that spend passing the limit after the 80% heads-up turns that one item into
+    the "reached" ask, without filing another, and that answering it still closes it."""
+    worker = _session(agent.db_uri, agent.id, ALICE, role=True)[ORCHESTRATION_SOURCE_HEADER]
+    _spend(agent, worker, 0.85)
+    _turn_end(agent, worker)
+    (near,) = _items(agent)
+    assert near.title == "This agent is near its monthly spend limit"
+    before = (await _tasks(agent))[near.id]["ask"]
+
+    _spend(agent, worker, 0.3)
+    _turn_end(agent, worker)
+    await _settle(agent)
+    (item,) = _items(agent)
+    assert item.id == near.id
+    assert item.title == "This agent has reached its monthly spend limit"
+    assert item.description.startswith("This agent has reached its monthly spend limit, so ")
+    row = (await _tasks(agent))[item.id]
+    assert row["needs_you"] is True
+    assert (
+        "has reached its monthly spend limit, so its new work is paused"
+        in (row["ask"]["question"])
+    )
+    assert "$" not in row["ask"]["question"]
+    assert row["ask"]["options"] == before["options"]
+    assert set(row["ask"]["responders"]) == set(before["responders"])
+    # The at-limit behavior is unchanged: the team's session stops after its turn.
+    assert agent.stopped == [worker]
+
+    # Another turn at the limit leaves it alone.
+    _turn_end(agent, worker)
+    await _settle(agent)
+    (again,) = _items(agent)
+    assert again.title == item.title
+    assert (await _tasks(agent))[item.id]["ask"]["position"] == row["ask"]["position"]
+
+    answered = await agent.client.post(
+        f"/v1/projects/{agent.id}/tickets/{item.id}/comments",
+        json={"text": omni_budget.WAIT_OPTION},
+        headers=HEADERS,
+    )
+    assert answered.status_code == 200, answered.text
+    await _settle(agent)
+    closed = agent.factory.tickets.get_ticket(agent.id, item.id)
+    assert closed is not None and closed.stage_id != item.stage_id
+
+
+@pytest.mark.asyncio
+async def test_crossing_the_limit_leaves_an_answered_heads_up_alone(agent: Any) -> None:
+    """Guards that a heads-up answered before spend passes the limit isn't reopened,
+    reworded or filed again."""
+    worker = _session(agent.db_uri, agent.id, ALICE, role=True)[ORCHESTRATION_SOURCE_HEADER]
+    _spend(agent, worker, 0.85)
+    _turn_end(agent, worker)
+    (near,) = _items(agent)
+    answered = await agent.client.post(
+        f"/v1/projects/{agent.id}/tickets/{near.id}/comments",
+        json={"text": omni_budget.WAIT_OPTION},
+        headers=HEADERS,
+    )
+    assert answered.status_code == 200, answered.text
+    await _settle(agent)
+    closed = agent.factory.tickets.get_ticket(agent.id, near.id)
+    assert closed is not None and closed.stage_id != near.stage_id
+
+    _spend(agent, worker, 0.3)
+    _turn_end(agent, worker)
+    await _settle(agent)
+    (item,) = _items(agent)
+    assert item.id == near.id
+    assert item.stage_id == closed.stage_id
+    assert item.title == "This agent is near its monthly spend limit"
+    assert agent.stopped == [worker]
+
+
+@pytest.mark.asyncio
 async def test_at_the_limit_the_team_pauses_and_chat_keeps_answering(agent: Any) -> None:
     """Guards the pause: a team session is stopped after its turn, no role session starts,
     no Factory turn reaches the team, open tasks show paused, and the person's chat still

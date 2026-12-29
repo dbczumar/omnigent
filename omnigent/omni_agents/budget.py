@@ -48,7 +48,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from omnigent.factory.agent_spend import month_spend, month_window, unflushed_spend
-from omnigent.factory.asks import ASK_RESPONDERS_MAX
+from omnigent.factory.asks import ASK_EVENT, ASK_RESPONDERS_MAX
 from omnigent.factory.background import background_scope
 from omnigent.factory.priority import priority_rank
 from omnigent.factory.signoffs import NEEDS_HUMAN_LABEL, label_values
@@ -303,10 +303,13 @@ def _done_stage(project: Project) -> str | None:
     )
 
 
+_NEAR_TITLE = "This agent is near its monthly spend limit"
+
+
 def _title(budget: Budget) -> str:
     if budget.at_limit:
         return "This agent has reached its monthly spend limit"
-    return "This agent is near its monthly spend limit"
+    return _NEAR_TITLE
 
 
 def _question(budget: Budget) -> str:
@@ -407,6 +410,68 @@ def ensure_item(factory: FactoryRuntime, project: Project, budget: Budget) -> Ti
     factory.ticket_events_written(ticket, events)
     _logger.info("Filed the budget heads-up %s for agent %s", ticket.id, project.id)
     return ticket
+
+
+_items_reached: set[tuple[int, str, str]] = set()
+
+
+def mark_item_reached(factory: FactoryRuntime, project: Project, budget: Budget) -> bool:
+    """Reword the month's open "near" heads-up once spend reaches its limit.
+
+    It's filed once per month and limit, so without this it would still say "near" after
+    the limit is passed. An answered or closed one is left as it is.
+    """
+    if not budget.at_limit:
+        return False
+    marker = (_workspace(), project.id, budget.key)
+    if marker in _items_reached:
+        return False
+    stages = project_stages(factory_settings(project.config))
+    title = _title(budget)
+    question = _question(budget)
+    changed = False
+    items = _budget_items(factory, project, every_stage=False)
+    # Set before writing, so an item that can't take the edit isn't retried every turn.
+    _items_reached.add(marker)
+    for ticket in items:
+        if label_values(ticket.labels).get(BUDGET_LABEL) != budget.key:
+            continue
+
+        def edit(_project: Any, locked: Ticket, latest: Any) -> TicketChange:
+            stage = stages.get(locked.stage_id)
+            unanswered = NEEDS_HUMAN_LABEL in label_values(locked.labels)
+            if (stage is not None and stage.is_complete) or not unanswered:
+                return TicketChange()
+            # Only the wording this module wrote at 80%; a renamed or reworded one stays.
+            if locked.title != _NEAR_TITLE:
+                return TicketChange()
+            labels = [
+                {**label, "value": question[:200]}
+                if label.get("key") == NEEDS_HUMAN_LABEL
+                else label
+                for label in locked.labels
+            ]
+            ask = dict(latest.payload) if latest is not None else {"reason": "question"}
+            return TicketChange(
+                title=title,
+                description=_description(budget),
+                labels=labels,
+                payload={"system_actor": "budget"},
+                events=[(ASK_EVENT, {**ask, "question": question})],
+            )
+
+        written = factory.tickets.edit_ticket(
+            project.id,
+            ticket.id,
+            actor=EventActor(agent_id=BUDGET_AGENT_ID),
+            edit=edit,
+            latest_kind=ASK_EVENT,
+        )
+        if written is not None and written[1]:
+            factory.ticket_events_written(written[0], written[1])
+            _logger.info("Budget heads-up %s now says the limit is reached", ticket.id)
+            changed = True
+    return changed
 
 
 def close_item(factory: FactoryRuntime, project: Project, ticket: Ticket, text: str) -> bool:
@@ -574,6 +639,10 @@ class BudgetWatch:
                 _logger.warning("Couldn't file the budget heads-up", exc_info=True)
         if not budget.at_limit:
             return
+        try:
+            mark_item_reached(factory, project, budget)
+        except Exception:
+            _logger.warning("Couldn't reword the budget heads-up", exc_info=True)
         session = factory.session_conversation(
             conversation.id, label_keys=(PROJECT_IDENTITY_LABEL_KEY,)
         )
