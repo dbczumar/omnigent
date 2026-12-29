@@ -153,6 +153,15 @@ def test_a_persons_chat_talks_warmly_and_keeps_its_machinery_out_of_replies() ->
     assert "4. **Your defaults** come last, including how you talk." in CONFLICT_ORDER
 
 
+def test_a_persons_chat_writes_readable_times_and_no_raw_ids() -> None:
+    text = " ".join(OMNI_GUIDANCE.format(name="Omni", purpose=DEFAULT_AGENT_PURPOSE).split())
+    voice = text[text.index("### How you talk") : text.index("### Pick a mode")]
+    assert '"Fri, Jan 1 at 4 PM"' in voice and "never as ISO dates" in voice
+    assert "never paste raw ids" in voice
+    # The chat shows a made automation as a chip, so the reply needn't restate it.
+    assert "shows it as a chip people can open and edit" in voice
+
+
 @pytest.mark.parametrize(
     ("description", "purpose"),
     [
