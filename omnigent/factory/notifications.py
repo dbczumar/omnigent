@@ -2981,7 +2981,11 @@ class FactoryNotifications:
             turn = priority_turn(ticket, str(previous) if isinstance(previous, str) else None)
             deliveries.append(_Delivery(worker, turn))
         # Raised to Urgent on an agent's board, the coordinator hears of it now too.
-        if is_agent_board(project) and changes.get("priority") == priority_name(PRIORITY_URGENT):
+        raised = changes.get("priority")
+        # A change records {"before", "after"} levels; older events hold the name.
+        if isinstance(raised, dict):
+            raised = raised.get("after")
+        if is_agent_board(project) and raised in (PRIORITY_URGENT, priority_name(PRIORITY_URGENT)):
             router = self._router(project, load_roles)
             if (
                 router is not None
