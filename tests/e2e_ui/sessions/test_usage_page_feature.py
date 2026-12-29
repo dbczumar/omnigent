@@ -79,6 +79,51 @@ def test_usage_page_route_and_navigation_are_available_when_feature_is_on(
     expect(page.get_by_text("$0.00", exact=True)).to_be_visible()
 
 
+def test_usage_range_chips_fit_one_even_row_on_a_phone(
+    page: Page,
+    live_server: str,
+) -> None:
+    """At 390x844 the five range chips share one row, one line each, at the touch height."""
+    _stub_server_info(page, usage_page=True)
+    report = json.dumps(
+        {
+            "cost_today": 0.0,
+            "cost_last_7d": 0.0,
+            "cost_last_30d": 0.0,
+            "total_cost_usd": 0.0,
+            "daily_costs": [],
+            "sessions": [],
+        }
+    )
+    page.route(
+        "**/v1/usage",
+        lambda route: route.fulfill(status=200, content_type="application/json", body=report),
+    )
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.goto(f"{live_server}/usage")
+
+    expect(page.get_by_role("heading", name="Usage", exact=True)).to_be_visible(timeout=30_000)
+    chips = page.get_by_role("group", name="Date range").get_by_role("button")
+    expect(chips).to_have_count(5)
+    expect(page.get_by_role("button", name="7 days").locator("span:visible")).to_have_text("7d")
+    expect(page.get_by_role("button", name="30 days")).to_have_attribute("aria-pressed", "true")
+
+    boxes = [chips.nth(i).bounding_box() for i in range(5)]
+    assert all(box is not None for box in boxes)
+    tops = {round(box["y"]) for box in boxes if box}
+    heights = {round(box["height"]) for box in boxes if box}
+    assert len(tops) == 1, f"chips span rows: {boxes}"
+    assert len(heights) == 1, f"chip heights differ: {boxes}"
+    assert heights.pop() >= 44
+    for i in range(5):
+        # One line of text: the label is no taller than its line height.
+        label = chips.nth(i).locator("span:visible")
+        assert label.evaluate(
+            "el => el.getClientRects().length === 1 && el.getBoundingClientRect().height"
+            " <= parseFloat(getComputedStyle(el).lineHeight) + 1"
+        ), f"chip {i} wraps"
+
+
 def test_session_table_shows_other_harnesses_badge(
     page: Page,
     live_server: str,
