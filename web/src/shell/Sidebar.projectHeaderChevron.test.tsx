@@ -33,6 +33,7 @@ vi.mock("@/hooks/useConversations", async () => {
 vi.mock("@/components/PermissionsModal", () => ({ PermissionsModal: () => null }));
 
 import { type Conversation, useConversations } from "@/hooks/useConversations";
+import { showWholeSidebarForTests } from "@/test/sidebarNavDefaults";
 
 const useConvMock = vi.mocked(useConversations);
 
@@ -58,6 +59,7 @@ function classOf(el: Element): string {
 
 beforeEach(() => {
   mockConversations([]);
+  showWholeSidebarForTests();
 });
 
 afterEach(() => {
@@ -221,6 +223,7 @@ describe("project folder header icon/chevron", () => {
 
 it("opens the project home from the row and expands or collapses it only from the chevron", () => {
   localStorage.clear();
+  showWholeSidebarForTests();
   renderSidebarAt({ features: { project_kanban: true } });
   const header = headerButton("My Project");
   const title = within(header).getByText("My Project");
@@ -246,6 +249,7 @@ it("opens the project home from the row and expands or collapses it only from th
 
 it("keeps the project row a collapse toggle when the board is turned off in Settings", () => {
   localStorage.clear();
+  showWholeSidebarForTests();
   localStorage.setItem(PROJECT_KANBAN_BOARD_STORAGE_KEY, "false");
   renderSidebarAt({ features: { project_kanban: true } });
   const header = headerButton("My Project");
@@ -257,6 +261,7 @@ it("keeps the project row a collapse toggle when the board is turned off in Sett
   fireEvent.click(title);
   expect(header).toHaveAttribute("aria-expanded", "false");
   localStorage.clear();
+  showWholeSidebarForTests();
 });
 
 it("opens New project without toggling the Projects header", () => {
@@ -277,6 +282,7 @@ function NavigationPath() {
 
 function renderBrowserSidebar(path = "/c/conv_a", basePath = "", embedPath = "") {
   localStorage.clear();
+  showWholeSidebarForTests();
   window.__OMNIGENT_BASE_PATH__ = basePath;
   window.history.replaceState({}, "", `${basePath}${embedPath}${path}`);
   mockConversations([conversation("conv_a"), conversation("conv_b")]);
@@ -304,7 +310,7 @@ function renderBrowserSidebar(path = "/c/conv_a", basePath = "", embedPath = "")
 it.each([
   ["session", () => screen.getByText("conv_b"), "/c/conv_b"],
   ["project", () => headerButton("My Project"), "/projects/My%20Project"],
-  ["nav", () => screen.getByRole("link", { name: "Inbox" }), "/inbox"],
+  ["nav", () => screen.getByRole("link", { name: "Tasks" }), "/inbox"],
   ["removed", () => screen.getByText("conv_b"), null],
 ] as const)(
   "defers the sidebar %s click until native detach acknowledges",
@@ -340,7 +346,7 @@ it("restores a canceled source click, ignores superseded clicks, and caps the la
   await act(async () => fireEvent.click(screen.getByText("conv_a")));
   expect(browserSetActive).toHaveBeenLastCalledWith("conv_a");
   await act(async () => fireEvent.click(screen.getByText("conv_b")));
-  await act(async () => fireEvent.click(screen.getByRole("link", { name: "Inbox" })));
+  await act(async () => fireEvent.click(screen.getByRole("link", { name: "Tasks" })));
   await act(async () => {
     acknowledgements[0]();
     acknowledgements[1]();
@@ -418,7 +424,7 @@ it.each([
 it("leaves web navigation synchronous without the native bridge", () => {
   const { browserSetActive } = renderBrowserSidebar();
   vi.stubGlobal("omnigentDesktop", undefined);
-  fireEvent.click(screen.getByRole("link", { name: "Inbox" }));
+  fireEvent.click(screen.getByRole("link", { name: "Tasks" }));
   expect(screen.getByTestId("navigation-path")).toHaveTextContent("/inbox");
   expect(browserSetActive).not.toHaveBeenCalled();
 });

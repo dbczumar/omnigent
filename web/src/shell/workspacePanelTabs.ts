@@ -30,6 +30,8 @@ export interface WorkspacePanelTabContext {
   showGithubTab: boolean;
   /** Whether the session has a Tasks tab. */
   showTasksTab: boolean;
+  /** Questions on an agent chat's board waiting on the viewer, counted on its Tasks tab. */
+  tasksWaiting?: number;
   showContentSearch: boolean;
   changedCount: number;
   agentCount: number;
@@ -92,6 +94,15 @@ export const WORKSPACE_PANEL_TABS: Record<WorkspacePanelTab, WorkspacePanelTabDe
     label: "Tasks",
     icon: ListChecksIcon,
     shown: ({ showTasksTab }) => showTasksTab,
+    ariaLabel: ({ tasksWaiting = 0 }) =>
+      tasksWaiting > 0 ? `Tasks ${tasksWaiting} waiting on you` : "Tasks",
+    badge: ({ tasksWaiting = 0 }) =>
+      tasksWaiting > 0
+        ? {
+            text: tasksWaiting,
+            className: cn(TAB_BADGE_BASE, "bg-pink-600 font-semibold text-white"),
+          }
+        : null,
   },
   subagents: {
     label: "Agents",

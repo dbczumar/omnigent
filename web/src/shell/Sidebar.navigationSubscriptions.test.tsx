@@ -1,7 +1,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter, Route, Routes, useNavigate } from "react-router-dom";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { SidebarDataProvider } from "@/hooks/useSidebarData";
 import { conversation, conversationPage } from "@/test/sidebarMockHelpers";
@@ -28,10 +28,15 @@ vi.mock("./useSessionActions", async (importOriginal) => {
 import type * as SessionActionsModule from "./useSessionActions";
 import { useConversations } from "@/hooks/useConversations";
 import { Sidebar } from "./Sidebar";
+import { showWholeSidebarForTests } from "@/test/sidebarNavDefaults";
+
+// Every nav row shown and every section open; see sidebarNavDefaults.ts.
+beforeEach(showWholeSidebarForTests);
 
 afterEach(() => {
   cleanup();
   localStorage.clear();
+  showWholeSidebarForTests();
   renders.mockClear();
 });
 

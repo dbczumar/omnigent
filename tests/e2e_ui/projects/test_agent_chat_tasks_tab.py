@@ -1,0 +1,121 @@
+"""An agent chat's right panel opens on the agent's Tasks, with its asks answered in place.
+
+Real server, built web app: a chat is labeled as a person's thread with an agent, whose
+board holds a ticket with an ask routed to that person. The panel shows the agent's
+Tasks tab (and not the session tabs), the ask under Waiting on you with a count, and
+replying from the card writes the answering comment to the ticket.
+"""
+
+from __future__ import annotations
+
+import os
+import uuid
+from collections.abc import Iterator
+from pathlib import Path
+
+import httpx
+import pytest
+from playwright.sync_api import Page, expect
+
+from omnigent.factory.asks import ASK_EVENT, QUESTION, Ask
+from omnigent.factory.ticket_store import EventActor, SqlAlchemyProjectTicketStore, TicketChange
+from tests._helpers.compat import compat_server_cwd, server_executable, server_pythonpath
+from tests._helpers.live_server import isolated_local_server
+from tests._helpers.session import post_session_bundle
+from tests.e2e_ui.conftest import _BUILD_OUTPUT, _REPO_ROOT, _build_hello_world_bundle
+
+_DESKTOP = pytest.mark.browser_context_args(viewport={"width": 1400, "height": 900})
+#: The label T-5's agent threads carry; its value is the agent (and its board's) id.
+_AGENT_THREAD_LABEL = "omni_agent_thread"
+
+
+@pytest.fixture(scope="module")
+def board_server(
+    built_spa: None, tmp_path_factory: pytest.TempPathFactory
+) -> Iterator[tuple[str, str]]:
+    """A server with project boards on; yields its URL and database URI."""
+    root: Path = tmp_path_factory.mktemp("agent_tasks_server")
+    with isolated_local_server(
+        root,
+        env={
+            "OMNIGENT_FEATURES": "factory,project_kanban",
+            "OMNIGENT_WEB_UI_DIST": str(_BUILD_OUTPUT),
+            "PYTHONPATH": server_pythonpath(_REPO_ROOT),
+        },
+        executable=server_executable(),
+        cwd=compat_server_cwd(),
+        health_timeout=180.0,
+    ) as base_url:
+        yield base_url, f"sqlite:///{root / 'chat.db'}"
+
+
+def _post(base_url: str, path: str, body: dict[str, object]) -> dict[str, object]:
+    resp = httpx.post(f"{base_url}{path}", json=body, timeout=20.0)
+    resp.raise_for_status()
+    return resp.json()
+
+
+@_DESKTOP
+@pytest.mark.timeout(300)
+def test_agent_chat_opens_on_tasks_and_answers_an_ask_in_place(
+    page: Page, board_server: tuple[str, str]
+) -> None:
+    base_url, db_uri = board_server
+    suffix = uuid.uuid4().hex[:6]
+    board = str(
+        _post(base_url, "/v1/projects", {"name": f"agent-{suffix}", "config": {"host_type": "managed"}})[
+            "id"
+        ]
+    )
+    httpx.put(
+        f"{base_url}/v1/projects/{board}/factory", json={"enabled": True}, timeout=30.0
+    ).raise_for_status()
+    _post(base_url, f"/v1/projects/{board}/tickets", {"title": "Timer wake-ups are never lost"})
+    asked = _post(base_url, f"/v1/projects/{board}/tickets", {"title": "Ship the export fix"})
+    me = str(asked["requested_by"])
+    question = "OK to merge the export fix?"
+    SqlAlchemyProjectTicketStore(db_uri).edit_ticket(
+        board,
+        str(asked["id"]),
+        actor=EventActor(user_id=me, session_id=uuid.uuid4().hex),
+        edit=lambda _project, ticket, _event: TicketChange(
+            labels=[*ticket.labels, {"key": "needs-human", "value": "merge ok"}],
+            events=[(ASK_EVENT, Ask(QUESTION, (me,), question).payload())],
+        ),
+    )
+
+    created = post_session_bundle(
+        httpx.post, f"{base_url}/v1/sessions", _build_hello_world_bundle(), timeout=30.0
+    )
+    created.raise_for_status()
+    session_id = str(created.json()["session_id"])
+    httpx.patch(
+        f"{base_url}/v1/sessions/{session_id}",
+        json={"project_id": board, "labels": {_AGENT_THREAD_LABEL: board}},
+        timeout=20.0,
+    ).raise_for_status()
+
+    page.goto(f"{base_url}/c/{session_id}")
+    tasks_tab = page.get_by_role("tab", name="Tasks 1 waiting on you")
+    expect(tasks_tab).to_be_visible(timeout=60_000)
+    expect(tasks_tab).to_have_attribute("aria-selected", "true")
+    for name in ("Files", "Changes", "Pull Requests"):
+        expect(page.get_by_role("tab", name=name, exact=True)).to_have_count(0)
+    waiting = page.get_by_test_id("agent-tasks-waiting")
+    expect(waiting.get_by_text(question)).to_be_visible()
+    expect(page.get_by_test_id("agent-tasks-open").get_by_text("Timer wake-ups are never lost")).to_be_visible()
+    if shots := os.environ.get("AGENT_TASKS_SCREENSHOT_DIR"):
+        page.screenshot(path=str(Path(shots) / "agent-tasks-tab.png"))
+
+    waiting.get_by_role("button", name="Reply", exact=True).click()
+    page.get_by_label("Reply to Ship the export fix").fill("Yes, merge it.")
+    waiting.get_by_role("button", name="Send", exact=True).click()
+
+    expect(waiting).to_be_hidden(timeout=30_000)
+    expect(page.get_by_role("tab", name="Tasks", exact=True)).to_be_visible()
+    events = httpx.get(
+        f"{base_url}/v1/projects/{board}/tickets/{asked['id']}/events", timeout=20.0
+    ).json()["data"]
+    assert any(
+        e["kind"] == "comment" and e["payload"].get("text") == "Yes, merge it." for e in events
+    )

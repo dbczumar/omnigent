@@ -187,18 +187,17 @@ def test_custom_codex_native_session_shows_model_and_effort_controls(
         gear = page.get_by_test_id("composer-config-gear")
         expect(gear).to_be_visible(timeout=15_000)
         gear.click()
-        page.get_by_test_id("composer-agent-edit").click()
         expect(page.get_by_test_id("composer-agent-config-menu")).to_be_visible()
 
         # The Codex model picker is selected and lists Codex's raw catalog.
         model_trigger = page.get_by_test_id("composer-agent-models")
         expect(model_trigger).to_be_visible()
 
-        model_row = page.locator(f'[role="menuitemcheckbox"][data-model-id="{_MODEL_ID}"]')
+        model_row = model_trigger.locator(f'[data-model-id="{_MODEL_ID}"]')
         expect(model_row).to_be_visible()
         expect(model_row).to_contain_text(_MODEL_DISPLAY_NAME)
-        # The Effort section, in the same submenu, derives its ladder from the
-        # selected Codex model.
+        # The model's Effort flyout derives its ladder from the selected Codex model.
+        model_row.hover()
         expect(page.get_by_test_id("composer-agent-efforts")).to_be_visible()
 
         for effort in ("low", "medium", "high", "xhigh"):

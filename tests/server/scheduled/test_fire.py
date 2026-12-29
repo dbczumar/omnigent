@@ -3609,6 +3609,42 @@ async def test_continue_sends_the_prompt_into_the_session(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("continued", [False, True], ids=["new_session", "continued_session"])
+async def test_a_run_as_an_agent_carries_the_outcome_brief(continued: bool) -> None:
+    conv_store = _ExistingConversationStore(_continued_session())
+    agent_config = {"omni_agent": {"v": 1, "description": "", "instructions": "", "builtin": None}}
+    projects = FakeProjectStore({("proj_1", RESERVED_USER_LOCAL)}, config=agent_config)
+    # A continued run reads its agent through Factory, as the agent's owner here.
+    factory = SimpleNamespace(
+        enabled_for=lambda owner: True,
+        project=lambda project_id, refresh_gate: SimpleNamespace(
+            id=project_id, config=agent_config, user_id=RESERVED_USER_LOCAL
+        ),
+    )
+    task = (_continuing_task if continued else _task)(project_id="proj_1")
+    store = FakeScheduledTaskStore(rows={"task_1": task})
+    sent: list[str] = []
+
+    async def _launch(conv: Any, task: Any) -> None:
+        sent.append(run_prompt_text(task))
+
+    deps = _deps(
+        store,
+        conversation_store=conv_store,
+        project_store=projects,
+        app_state=SimpleNamespace(factory=factory if continued else None),
+    )
+    await build_on_fire(deps, launch_dispatch=_launch)(0, "task_1")
+    await _drain()
+
+    assert len(sent) == 1
+    assert sent[0].startswith("do the thing\n\n<omni-agent-automation>")
+    assert "OUTCOME:" in sent[0] and "TASK:" in sent[0]
+    # A continued run sends into the session it keeps instead of starting one.
+    assert len(conv_store.created) == (0 if continued else 1)
+
+
+@pytest.mark.asyncio
 async def test_continue_without_a_session_creates_one_and_keeps_it() -> None:
     conv_store = FakeConversationStore()
     store = FakeScheduledTaskStore(rows={"task_1": _task(session_mode="continue")})
@@ -7320,3 +7356,42 @@ def test_an_asking_automation_refuses_a_genie_session_that_runs_with_full_access
         assert problem is not None and problem[1] == "permission_mode_not_allowed"
     else:
         assert problem is None
+
+
+class _FactoryOffWithProject:
+    """Factory briefly off for the owner while the project still exists."""
+
+    def enabled_for(self, user_id: Any) -> bool:
+        return False
+
+    def may_be_enabled(self) -> bool:
+        return False
+
+    def project(self, project_id: str, *, refresh_gate: bool = True) -> Any:
+        return SimpleNamespace(id=project_id, user_id="someone-else", config={})
+
+
+@pytest.mark.asyncio
+async def test_fire_keeps_a_project_it_cannot_use_right_now() -> None:
+    conv_store = FakeConversationStore()
+    store = FakeScheduledTaskStore(rows={"task_1": _task(project_id="proj_1")})
+
+    async def _launch(conv: Any, task: Any) -> None:
+        return None
+
+    on_fire = build_on_fire(
+        _deps(
+            store,
+            conversation_store=conv_store,
+            project_store=FakeProjectStore(set()),
+            app_state=SimpleNamespace(factory=_FactoryOffWithProject()),
+        ),
+        launch_dispatch=_launch,
+    )
+    await on_fire(0, "task_1")
+    await _drain()
+
+    # The run goes unfiled, but the task keeps its project for when it's usable again.
+    assert conv_store.created[0]["project_id"] is None
+    assert store.clear_calls == []
+    assert store._rows["task_1"].project_id == "proj_1"

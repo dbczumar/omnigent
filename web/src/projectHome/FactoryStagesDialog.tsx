@@ -570,10 +570,11 @@ function StageRow({
         />
         <Input
           aria-label={`Instructions for ${label}`}
+          required
           value={stage.instructions}
           maxLength={500}
           disabled={pending}
-          placeholder="Optional instruction for this stage…"
+          placeholder="What a ticket in this stage needs…"
           onChange={(event) => onChange({ instructions: event.target.value })}
         />
       </div>

@@ -95,6 +95,13 @@ const InboxPage = withPageView(
   "inbox",
   withPaneLoading(lazy(() => import("@/pages/InboxPage").then((m) => ({ default: m.InboxPage })))),
 );
+// The global Tasks list replaces Inbox at its route; the old Inbox stays reachable below it.
+const GlobalTasksPage = withPageView(
+  "inbox",
+  withPaneLoading(
+    lazy(() => import("@/pages/GlobalTasksPage").then((m) => ({ default: m.GlobalTasksPage }))),
+  ),
+);
 // The shell owns the board so selecting a conversation never unmounts it.
 const CanvasLandingPage = withPageView("canvas", () => null);
 const GridPage = withPageView("grid", () => null);
@@ -109,6 +116,9 @@ const TicketLinkPage = withPageView(
   withPaneLoading(
     lazy(() => import("@/pages/TicketLinkPage").then((m) => ({ default: m.TicketLinkPage }))),
   ),
+);
+const AgentSettingsPage = withPaneLoading(
+  lazy(() => import("@/pages/AgentSettingsPage").then((m) => ({ default: m.AgentSettingsPage }))),
 );
 const TasksPage = withPaneLoading(
   lazy(() => import("@/pages/TasksPage").then((m) => ({ default: m.TasksPage }))),
@@ -326,7 +336,19 @@ function AppRoutes({ basename }: AppProps) {
               </FeatureGatedPage>
             }
           />
-          <Route path={`${prefix}/inbox`} element={<InboxPage />} />
+          <Route
+            path={`${prefix}/inbox`}
+            element={
+              info === "loading" ? (
+                <PaneLoading />
+              ) : info.factory_available === true ? (
+                <GlobalTasksPage />
+              ) : (
+                <InboxPage />
+              )
+            }
+          />
+          <Route path={`${prefix}/inbox/legacy`} element={<InboxPage />} />
           <Route
             path={`${prefix}/main`}
             element={
@@ -336,6 +358,7 @@ function AppRoutes({ basename }: AppProps) {
             }
           />
           <Route path={`${prefix}/projects/:projectName`} element={<ProjectHomeRoute />} />
+          <Route path={`${prefix}/agents/:agentId`} element={<AgentSettingsPage />} />
           <Route
             path={`${prefix}/projects/:projectId/:ticketRef`}
             element={

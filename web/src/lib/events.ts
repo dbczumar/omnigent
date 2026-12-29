@@ -508,6 +508,27 @@ export interface CompactionFailed {
   type: "compaction_failed";
 }
 
+/** A `session.harness.switched` transcript item: the thread moved to another harness. */
+export interface HarnessSwitched {
+  type: "harness_switched";
+  /** The harness the thread came from, e.g. "Claude Code". */
+  from: string;
+  /** The harness the thread continues on, e.g. "Codex". */
+  to: string;
+  /** Whether the new harness was given the thread; false when it starts fresh. */
+  carried: boolean;
+  itemId: string;
+  responseId: string;
+}
+
+/** An `omni.task.visibility_notice` transcript item: who can see a person's tasks. */
+export interface TaskNoticeEvent {
+  type: "task_notice";
+  text: string;
+  itemId: string;
+  responseId: string;
+}
+
 // ── Async client-tool cancel ─────────────────────────────
 
 /**
@@ -1086,6 +1107,8 @@ export type StreamEvent =
   | CompactionInProgress
   | CompactionCompleted
   | CompactionFailed
+  | HarnessSwitched
+  | TaskNoticeEvent
   | ClientTaskCancel
   | ElicitationRequest
   | ElicitationResolved

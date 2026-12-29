@@ -20,6 +20,8 @@ import {
   type CompactionBlock,
   type ElicitationBlock,
   type ErrorBlock,
+  type HarnessSwitchBlock,
+  type TaskNoticeBlock,
   type NativeToolBlock,
   type ReasoningBlock,
   type RoutingDecisionBlock,
@@ -61,8 +63,10 @@ import {
   isTerminalCommandItem,
   terminalCommandSubmission,
 } from "./conversationItems";
+import { readHarnessSwitch } from "./harnessSwitch";
 import { nativePolicyNameForAgentName } from "./nativeCodingAgents";
 import { routingExtrasFromWire } from "./routingDecision";
+import { readTaskNotice } from "./taskNotice";
 import { isClaudeAgentMessageContent, taskNotificationMarkerContent } from "./systemMessage";
 import { readSubagentActivity } from "./subagentActivity";
 import { subagentHandbackReport } from "./subagentHandback";
@@ -274,6 +278,17 @@ function answerEnd(
 
 function itemToBlock(item: ConversationItem, agentName?: string | null): AnyBlock | null {
   const data = item as unknown as Record<string, unknown>;
+  // A standalone divider, like a compaction marker; it must not fold into a notice.
+  const harnessSwitch = readHarnessSwitch(data);
+  if (harnessSwitch) return harnessSwitchToBlock(item, harnessSwitch);
+  const taskNotice = readTaskNotice(data);
+  if (taskNotice) {
+    return {
+      type: "task_notice",
+      ctx: ctxFor(item),
+      text: taskNotice.text,
+    } satisfies TaskNoticeBlock;
+  }
   // Task markers place and fold like sub-agent markers, so they share the notice kind.
   if (readSubagentActivity(data) || readTaskActivity(data)) {
     return {
@@ -492,6 +507,13 @@ function compactionToBlock(item: CompactionItem): CompactionBlock {
     type: "compaction",
     ctx: ctxFor(item),
   };
+}
+
+function harnessSwitchToBlock(
+  item: ConversationItem,
+  { from, to, carried }: { from: string; to: string; carried: boolean },
+): HarnessSwitchBlock {
+  return { type: "harness_switch", ctx: ctxFor(item), from, to, carried };
 }
 
 /**

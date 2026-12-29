@@ -1,0 +1,113 @@
+// Which task each chat is focused on. Focus is per chat and lasts for the browser tab, so a
+// reload keeps it and another tab starts unfocused.
+import { useSyncExternalStore } from "react";
+import type { FocusedTaskRef } from "@/lib/taskFocusHint";
+
+export type { FocusedTaskRef } from "@/lib/taskFocusHint";
+
+const STORAGE_PREFIX = "omnigent.taskFocus.";
+
+const focused = new Map<string, FocusedTaskRef | null>();
+const listeners = new Set<() => void>();
+
+function storage(): Storage | null {
+  try {
+    return typeof window === "undefined" ? null : window.sessionStorage;
+  } catch {
+    return null;
+  }
+}
+
+function isFocusedTaskRef(value: unknown): value is FocusedTaskRef {
+  if (typeof value !== "object" || value === null) return false;
+  const task = value as Record<string, unknown>;
+  return (
+    typeof task.projectId === "string" &&
+    typeof task.ticketId === "string" &&
+    typeof task.title === "string" &&
+    (task.number === undefined || task.number === null || typeof task.number === "number")
+  );
+}
+
+function read(conversationId: string): FocusedTaskRef | null {
+  if (focused.has(conversationId)) return focused.get(conversationId) ?? null;
+  let task: FocusedTaskRef | null;
+  try {
+    const raw = storage()?.getItem(STORAGE_PREFIX + conversationId);
+    const parsed: unknown = raw ? JSON.parse(raw) : null;
+    task = isFocusedTaskRef(parsed) ? parsed : null;
+  } catch {
+    task = null;
+  }
+  focused.set(conversationId, task);
+  return task;
+}
+
+function write(conversationId: string, task: FocusedTaskRef | null) {
+  focused.set(conversationId, task);
+  try {
+    if (task) storage()?.setItem(STORAGE_PREFIX + conversationId, JSON.stringify(task));
+    else storage()?.removeItem(STORAGE_PREFIX + conversationId);
+  } catch {
+    // Storage full or blocked: focus still holds for this page.
+  }
+  for (const listener of listeners) listener();
+}
+
+/** Focus *conversationId*'s chat on *task*, replacing any task it was focused on. */
+export function openTask(conversationId: string, task: FocusedTaskRef): void {
+  const current = read(conversationId);
+  if (
+    current &&
+    current.projectId === task.projectId &&
+    current.ticketId === task.ticketId &&
+    current.title === task.title &&
+    (current.number ?? null) === (task.number ?? null)
+  ) {
+    return;
+  }
+  write(conversationId, { ...task });
+}
+
+/** End *conversationId*'s task focus. */
+export function clearTaskFocus(conversationId: string): void {
+  if (read(conversationId) === null) return;
+  write(conversationId, null);
+}
+
+/** The task *conversationId*'s chat is focused on, outside React. */
+export function getFocusedTask(conversationId: string | null | undefined): FocusedTaskRef | null {
+  return conversationId ? read(conversationId) : null;
+}
+
+function subscribe(listener: () => void) {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+}
+
+/** The task *conversationId*'s chat is focused on, or null. */
+export function useFocusedTask(conversationId: string | null | undefined): FocusedTaskRef | null {
+  return useSyncExternalStore(
+    subscribe,
+    () => getFocusedTask(conversationId),
+    () => null,
+  );
+}
+
+/** Forget every chat's focus, for tests. */
+export function resetTaskFocusForTesting(): void {
+  focused.clear();
+  try {
+    const store = storage();
+    if (store) {
+      for (const key of Object.keys(store)) {
+        if (key.startsWith(STORAGE_PREFIX)) store.removeItem(key);
+      }
+    }
+  } catch {
+    // Nothing stored.
+  }
+  for (const listener of listeners) listener();
+}

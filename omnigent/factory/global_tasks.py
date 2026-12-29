@@ -1,0 +1,207 @@
+"""The global Tasks list: Factory tickets across every project a person can see.
+
+A task is a ticket. Its state is read from the board it's on: Done in an end stage
+(cancelled ones are labeled so), In progress in any active stage. An open ask the
+caller can answer puts it in "Needs you". Nothing new is stored.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from typing import Any, Literal
+
+from fastapi import APIRouter, Query, Request
+
+from omnigent.db.utils import now_epoch
+from omnigent.entities import Project
+from omnigent.factory.access import FactoryAccess, FactoryCaller, available_factory
+from omnigent.factory.asks import answers, needs_human, open_ask
+from omnigent.factory.project_settings import factory_settings
+from omnigent.factory.runtime import FactoryRuntime
+from omnigent.factory.stages import CANCELLED, Stages, project_stages
+from omnigent.factory.ticket_store import Ticket
+from omnigent.omni_agents import agent_block
+from omnigent.server.auth import LEVEL_EDIT
+from omnigent.server.routes._auth_helpers import require_user
+
+#: Most tickets the list reads, newest update first, in one statement.
+TASKS_READ_MAX = 500
+#: An in-progress task with no update for this long is flagged stuck.
+STUCK_AFTER_SECONDS = 2 * 24 * 3600
+#: The label a task's optional target date (``YYYY-MM-DD``) is kept in.
+TARGET_DATE_LABEL = "target-date"
+ASSIGNEE_LABEL = "assignee"
+DAY_SECONDS = 24 * 3600
+
+
+def _label(ticket: Ticket, key: str) -> str | None:
+    return next(
+        (label.get("value") or None for label in ticket.labels if label.get("key") == key), None
+    )
+
+
+def _stage_view(stages: Stages, stage_id: str) -> dict[str, Any]:
+    stage = stages.get(stage_id)
+    if stage is None:
+        return {"id": stage_id, "name": stage_id, "is_complete": False, "outcome": None}
+    return {
+        "id": stage.id,
+        "name": stage.name,
+        "is_complete": stage.is_complete,
+        "outcome": stage.outcome,
+    }
+
+
+def _task_row(
+    ticket: Ticket,
+    project: Project,
+    level: int,
+    stages: Stages,
+    settings: dict[str, Any],
+    ask_event: Any,
+    user_id: str | None,
+    now: int,
+) -> dict[str, Any]:
+    stage = _stage_view(stages, ticket.stage_id)
+    done = bool(stage["is_complete"])
+    ask = open_ask(
+        ticket.labels,
+        ask_event,
+        requested_by=ticket.requested_by,
+        owner=project.user_id,
+        stage_id=ticket.stage_id,
+        settings=settings,
+    )
+    caller = FactoryCaller(user_id, project, level)
+    needs_you = ask is not None and answers(caller, ask)
+    mine = (
+        needs_you
+        or (user_id is not None and user_id in (ticket.requested_by, ticket.owner_id))
+        or (user_id is not None and project.user_id == user_id)
+    )
+    return {
+        "id": ticket.id,
+        "number": ticket.number,
+        "project_id": project.id,
+        "project_name": project.name,
+        "title": ticket.title,
+        "latest_update": ticket.latest_update,
+        "stage": stage,
+        "state": "done" if done else "in_progress",
+        "canceled": done and stage["outcome"] == CANCELLED,
+        "requested_by": ticket.requested_by,
+        "owner_id": ticket.owner_id,
+        "agent": _label(ticket, ASSIGNEE_LABEL),
+        "target_date": _label(ticket, TARGET_DATE_LABEL),
+        "created_at": ticket.created_at,
+        "updated_at": ticket.updated_at,
+        "ask": ask.view(owner=project.user_id) if ask is not None else None,
+        "needs_you": needs_you,
+        "needs_human": needs_human(ticket.labels),
+        "mine": mine,
+        "stuck": not done and now - ticket.updated_at >= STUCK_AFTER_SECONDS,
+    }
+
+
+def list_tasks(
+    factory: FactoryRuntime,
+    user_id: str | None,
+    *,
+    show: Literal["mine", "all"] = "mine",
+    done_days: int = 7,
+    project_id: str | None = None,
+) -> dict[str, Any]:
+    """The caller's Tasks list: one ticket read across all their projects.
+
+    *project_id* narrows it to one board, such as an agent's admin board in its chat;
+    a board the caller can't see reads as empty. An agent's board also carries the
+    tasks of the agents it made that the caller can see, each marked ``via`` that
+    agent's name: the creator handed that work over but still answers for it.
+    """
+    visible = factory.task_projects(user_id)
+    projects = {
+        project.id: (project, level)
+        for project, level in visible
+        if project_id is None or project.id == project_id
+    }
+    via: dict[str, str] = {}
+    if project_id is not None and project_id in projects:
+        creator = projects[project_id][0]
+        for project, level in visible:
+            block = agent_block(project.config)
+            # A created agent always shares its creator's owner; anything else claiming
+            # the creator in its config isn't one of its agents.
+            if (
+                block is not None
+                and block.get("created_by") == project_id
+                and project.id != project_id
+                and project.user_id == creator.user_id
+            ):
+                projects[project.id] = (project, level)
+                via[project.id] = project.name
+    tickets = factory.tickets.list_recent_tickets_across(list(projects), limit=TASKS_READ_MAX)
+    now = now_epoch()
+    settings = {key: factory_settings(project.config) for key, (project, _) in projects.items()}
+    stages = {key: project_stages(value) for key, value in settings.items()}
+    asked: dict[str, list[str]] = {}
+    for ticket in tickets:
+        if needs_human(ticket.labels) is not None:
+            asked.setdefault(ticket.project_id, []).append(ticket.id)
+    # Only boards with an open ask are read again, for the ask's routing.
+    asks: dict[tuple[str, str], Any] = {}
+    for project_id, ticket_ids in asked.items():
+        for ticket_id, event in factory.tickets.card_asks(project_id, ticket_ids).items():
+            asks[(project_id, ticket_id)] = event
+    rows = []
+    done_since = now - max(done_days, 0) * DAY_SECONDS
+    for ticket in tickets:
+        project, level = projects[ticket.project_id]
+        row = _task_row(
+            ticket,
+            project,
+            level,
+            stages[ticket.project_id],
+            settings[ticket.project_id],
+            asks.get((ticket.project_id, ticket.id)),
+            user_id,
+            now,
+        )
+        row["via"] = via.get(ticket.project_id)
+        if show == "mine" and not row["mine"]:
+            continue
+        if row["state"] == "done" and (done_days == 0 or ticket.updated_at < done_since):
+            continue
+        rows.append(row)
+    return {
+        "object": "list",
+        "data": rows,
+        "projects": sorted(
+            (
+                {"id": project.id, "name": project.name, "can_file": level >= LEVEL_EDIT}
+                for project, level in projects.values()
+                if project.id not in via
+            ),
+            key=lambda entry: (entry["name"].casefold(), entry["id"]),
+        ),
+        "truncated": len(tickets) >= TASKS_READ_MAX,
+    }
+
+
+def create_global_tasks_router(access: FactoryAccess) -> APIRouter:
+    router = APIRouter(include_in_schema=False)
+
+    @router.get("/factory/tasks")
+    async def get_tasks(
+        request: Request,
+        show: Literal["mine", "all"] = "mine",
+        done_days: int = Query(default=7, ge=0, le=365),
+        project: str | None = Query(default=None, min_length=1, max_length=64),
+    ) -> dict[str, Any]:
+        """Tickets across every Factory project the caller can see, for the Tasks page."""
+        user_id = require_user(request, access.auth_provider)
+        factory = available_factory(request)
+        return await asyncio.to_thread(
+            list_tasks, factory, user_id, show=show, done_days=done_days, project_id=project
+        )
+
+    return router

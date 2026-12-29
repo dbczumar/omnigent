@@ -20,6 +20,15 @@ built on top of `omnigent-ai/omnigent` `main` and is not an upstream release.
 - Keep pull requests small, one change each.
 - Prototype features ship without feature flags.
 
+## CI
+
+Pull requests into `omni-agents` merge after their own local tests and one
+review pass; GitHub CI does not run on them. CI, Lint, E2E Tests, E2E UI Tests,
+Integration Tests, web Tests and UI Snapshot run on every push to
+`omni-agents` instead. Each workflow keeps one run per branch, so a newer
+merge cancels the run still going for an older one. Failures are fixed after
+merge in small follow-up pull requests.
+
 ## Upstream sync
 
 `.github/workflows/sync-omni-agents.yml` merges upstream `main` into this branch
@@ -42,6 +51,12 @@ git push origin HEAD
 Open a pull request from that branch into `omni-agents` and merge it with
 "Create a merge commit". Squash or rebase would drop the upstream parent and the
 next sync would conflict again.
+
+The sync keeps this branch's CI triggers. When upstream changes a conflicting
+part of one of the CI workflows listed in `CI_KEEPER_WORKFLOWS`, the sync keeps
+this branch's side of each conflicting hunk and takes upstream's other edits, and
+it refuses to push a merge that drops a workflow's `omni-agents` push trigger.
+Conflicts in any other file still fail the sync as above.
 
 If the failure says the push was rejected for changes under
 `.github/workflows/`, the `OMNI_AGENTS_SYNC_TOKEN` secret is not set; if the

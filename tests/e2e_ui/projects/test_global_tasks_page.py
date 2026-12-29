@@ -1,0 +1,110 @@
+"""The Tasks page lists tickets from every board and answers an agent's ask in place.
+
+Real server, built web app: two projects each get a ticket, an agent asks this
+user a question on one, and the page shows both tickets with the ask on top.
+Replying from the row writes a comment that answers the ask.
+"""
+
+from __future__ import annotations
+
+import os
+import uuid
+from collections.abc import Iterator
+from pathlib import Path
+
+import httpx
+import pytest
+from playwright.sync_api import Page, expect
+
+from omnigent.factory.asks import ASK_EVENT, QUESTION, Ask
+from omnigent.factory.ticket_store import EventActor, SqlAlchemyProjectTicketStore, TicketChange
+from tests._helpers.compat import compat_server_cwd, server_executable, server_pythonpath
+from tests._helpers.live_server import isolated_local_server
+from tests.e2e_ui.conftest import _BUILD_OUTPUT, _REPO_ROOT
+
+_DESKTOP = pytest.mark.browser_context_args(viewport={"width": 1400, "height": 900})
+
+
+@pytest.fixture(scope="module")
+def board_server(
+    built_spa: None, tmp_path_factory: pytest.TempPathFactory
+) -> Iterator[tuple[str, str]]:
+    """A server with project boards on; yields its URL and database URI."""
+    root: Path = tmp_path_factory.mktemp("global_tasks_server")
+    with isolated_local_server(
+        root,
+        env={
+            "OMNIGENT_FEATURES": "factory,project_kanban",
+            "OMNIGENT_WEB_UI_DIST": str(_BUILD_OUTPUT),
+            "PYTHONPATH": server_pythonpath(_REPO_ROOT),
+        },
+        executable=server_executable(),
+        cwd=compat_server_cwd(),
+        health_timeout=180.0,
+    ) as base_url:
+        yield base_url, f"sqlite:///{root / 'chat.db'}"
+
+
+def _post(base_url: str, path: str, body: dict[str, object]) -> dict[str, object]:
+    resp = httpx.post(f"{base_url}{path}", json=body, timeout=20.0)
+    resp.raise_for_status()
+    return resp.json()
+
+
+def _board(base_url: str, name: str) -> str:
+    project_id = str(
+        _post(base_url, "/v1/projects", {"name": name, "config": {"host_type": "managed"}})["id"]
+    )
+    httpx.put(
+        f"{base_url}/v1/projects/{project_id}/factory", json={"enabled": True}, timeout=30.0
+    ).raise_for_status()
+    return project_id
+
+
+@_DESKTOP
+@pytest.mark.timeout(300)
+def test_tasks_page_lists_both_boards_and_answers_an_ask_in_place(
+    page: Page, board_server: tuple[str, str]
+) -> None:
+    base_url, db_uri = board_server
+    suffix = uuid.uuid4().hex[:6]
+    launch = _board(base_url, f"launch-{suffix}")
+    exports = _board(base_url, f"exports-{suffix}")
+    _post(base_url, f"/v1/projects/{launch}/tickets", {"title": "Draft the launch post"})
+    asked = _post(base_url, f"/v1/projects/{exports}/tickets", {"title": "Pick the export format"})
+    me = str(asked["requested_by"])
+
+    # An agent's ask, as a worker session raises it: routed to the person who filed.
+    question = "CSV or JSON for the first export?"
+    ask = Ask(QUESTION, (me,), question)
+    SqlAlchemyProjectTicketStore(db_uri).edit_ticket(
+        exports,
+        str(asked["id"]),
+        actor=EventActor(user_id=me, session_id=uuid.uuid4().hex),
+        edit=lambda _project, ticket, _event: TicketChange(
+            labels=[*ticket.labels, {"key": "needs-human", "value": "export format"}],
+            events=[(ASK_EVENT, ask.payload())],
+        ),
+    )
+
+    page.goto(f"{base_url}/inbox")
+    needs_you = page.get_by_test_id("global-tasks-needs-you")
+    expect(needs_you.get_by_text("Pick the export format")).to_be_visible(timeout=60_000)
+    expect(needs_you.get_by_text(question)).to_be_visible()
+    in_progress = page.get_by_test_id("global-tasks-group-in-progress")
+    expect(in_progress.get_by_text("Draft the launch post")).to_be_visible()
+    if shots := os.environ.get("GLOBAL_TASKS_SCREENSHOT_DIR"):
+        page.screenshot(path=str(Path(shots) / "tasks-page.png"), full_page=True)
+
+    needs_you.get_by_role("button", name="Reply", exact=True).click()
+    page.get_by_label("Reply to Pick the export format").fill("JSON, please.")
+    page.get_by_role("button", name="Send", exact=True).click()
+
+    expect(needs_you).to_be_hidden(timeout=30_000)
+    expect(page.get_by_text("Pick the export format")).to_be_visible()
+    events = httpx.get(
+        f"{base_url}/v1/projects/{exports}/tickets/{asked['id']}/events", timeout=20.0
+    ).json()["data"]
+    assert any(
+        e["kind"] == "comment" and e["payload"].get("text") == "JSON, please." for e in events
+    )

@@ -1,0 +1,153 @@
+"""E2E: two people share an Omni Agent, and each chat reads only its person's work.
+
+Starts a real ``omnigent server`` subprocess with Factory on and header auth,
+then drives it over HTTP as Alice and Bob. The test seeds sessions in the
+server's SQLite file the way a runner-bound session is stored, then proves:
+
+- Bob's chat can't get, list, search or read events for Alice's task;
+- Bob's chat can't message Alice's thread, even with access to it;
+- a worker on Alice's task reports to Alice's thread, never to Bob's.
+"""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+import tempfile
+import time
+from collections.abc import AsyncIterator
+from pathlib import Path
+
+import httpx
+import pytest_asyncio
+
+from omnigent.factory.ticket_store import SqlAlchemyProjectTicketStore
+from omnigent.omni_agents.scope import NOT_YOUR_THREAD, OUT_OF_SCOPE, WORKER_NOT_REQUESTER
+from omnigent.runner.identity import ORCHESTRATION_SOURCE_HEADER
+from omnigent.stores.agent_store.sqlalchemy_store import SqlAlchemyAgentStore
+from omnigent.stores.artifact_store.local import LocalArtifactStore
+from tests._helpers.live_server import find_free_port
+from tests._helpers.session import bundle_files
+from tests.server.routes.test_factory_identity_sessions import (
+    AGENT_SPECS,
+    ALICE,
+    IDENTITY_AGENT_ID,
+    _spec,
+)
+from tests.server.routes.test_factory_routes import BOB
+from tests.server.test_factory_tools import _call
+from tests.server.test_omni_agent_scope import (
+    _authorized,
+    _ids,
+    _message,
+    _refused_with,
+    _session,
+    _share,
+    _shared_agent,
+    _task,
+)
+
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+
+
+@pytest_asyncio.fixture
+async def factory_server() -> AsyncIterator[tuple[httpx.AsyncClient, str]]:
+    """A live server with Factory on, in a scrubbed environment; yields (client, db_uri)."""
+    root = Path(tempfile.mkdtemp(prefix="omni-scope-e2e-"))
+    for name in ("home", "config", "data", "tmp", "artifacts"):
+        (root / name).mkdir()
+    db_uri = f"sqlite:///{root / 'server.db'}"
+    port = find_free_port()
+    env = {
+        "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+        "PYTHONPATH": str(_REPO_ROOT),
+        "HOME": str(root / "home"),
+        "OMNIGENT_CONFIG_HOME": str(root / "config"),
+        "OMNIGENT_DATA_DIR": str(root / "data"),
+        "TMPDIR": str(root / "tmp"),
+        "OMNIGENT_FEATURES": "factory",
+        "OPENAI_API_KEY": "stub-not-used",
+    }
+    log = open(root / "server.log", "w")  # noqa: SIM115 — the subprocess holds the FD
+    proc = subprocess.Popen(
+        [
+            sys.executable,
+            "-m",
+            "omnigent.cli",
+            "server",
+            "--port",
+            str(port),
+            "--database-uri",
+            db_uri,
+            "--artifact-location",
+            str(root / "artifacts"),
+        ],
+        env=env,
+        cwd=str(root),
+        stdout=log,
+        stderr=subprocess.STDOUT,
+    )
+    base_url = f"http://127.0.0.1:{port}"
+    try:
+        deadline = time.monotonic() + 60.0
+        while True:
+            try:
+                if httpx.get(f"{base_url}/health", timeout=2.0).status_code == 200:
+                    break
+            except httpx.TransportError:
+                pass
+            if proc.poll() is not None or time.monotonic() > deadline:
+                raise RuntimeError(f"server failed to start; log: {root / 'server.log'}")
+            time.sleep(0.2)
+        # The test's sessions run the role agent, stored as an upload would store it.
+        name, executor = AGENT_SPECS[IDENTITY_AGENT_ID]
+        location = f"{IDENTITY_AGENT_ID}/bundle"
+        LocalArtifactStore(str(root / "artifacts")).put(
+            location, bundle_files({"config.yaml": _spec(name, executor)})
+        )
+        SqlAlchemyAgentStore(db_uri).create(IDENTITY_AGENT_ID, name, location)
+        async with httpx.AsyncClient(base_url=base_url, timeout=60.0) as client:
+            yield client, db_uri
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=10.0)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+        log.close()
+
+
+async def test_two_people_on_one_agent_see_and_message_only_their_own(
+    factory_server: tuple[httpx.AsyncClient, str],
+) -> None:
+    client, db_uri = factory_server
+    project_id = await _shared_agent(client, db_uri)
+    alice = _session(db_uri, project_id, ALICE)
+    bob = _session(db_uri, project_id, BOB)
+    alice_task = await _task(client, alice, "Rotate the release signing key")
+    bob_task = await _task(client, bob, "Rotate the staging signing key")
+
+    # Bob's chat can't get Alice's task or read its events.
+    for tool in ("ticket_get", "ticket_events"):
+        failed, text = await _call(client, bob, tool, parse_json=False, ticket_id=alice_task)
+        assert failed and text == OUT_OF_SCOPE, (tool, text)
+    # Listing and searching show each person only their own task.
+    assert await _ids(client, bob, "ticket_list") == {bob_task}
+    assert await _ids(client, bob, "ticket_search", query="signing") == {bob_task}
+    assert await _ids(client, alice, "ticket_search", query="signing") == {alice_task}
+    failed, got = await _call(client, alice, "ticket_get", ticket_id=alice_task)
+    assert not failed and got["id"] == alice_task
+
+    # Bob can't message Alice's thread, even once she has shared it with him.
+    _share(db_uri, BOB, alice)
+    assert _refused_with(await _message(client, bob, alice), NOT_YOUR_THREAD)
+
+    # A worker on Alice's task reports to Alice, never to Bob.
+    worker = _session(db_uri, project_id, ALICE, role=True)
+    SqlAlchemyProjectTicketStore(db_uri).link_session(
+        project_id, alice_task, worker[ORCHESTRATION_SOURCE_HEADER]
+    )
+    _share(db_uri, ALICE, bob)
+    assert _refused_with(await _message(client, worker, bob), WORKER_NOT_REQUESTER)
+    assert _authorized(await _message(client, worker, alice))

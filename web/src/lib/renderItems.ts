@@ -291,6 +291,8 @@ export type Bubble =
     }
   | { kind: "compaction_loading"; itemId: string; createdAtS?: number }
   | { kind: "compaction"; itemId: string }
+  | { kind: "harness_switch"; itemId: string; from: string; to: string; carried: boolean }
+  | { kind: "task_notice"; itemId: string; text: string }
   | { kind: "subagent_activity"; itemId: string; data: Record<string, unknown> }
   | {
       kind: "routing_decision";
@@ -394,10 +396,13 @@ function newestAssistantTurnId(blocks: AnyBlock[]): string | null {
       isTerminalCommandInput(b) ||
       b.type === "compaction" ||
       b.type === "compaction_loading" ||
+      b.type === "harness_switch" ||
       b.type === "routing_decision"
     ) {
       return null;
     }
+    // Published from inside the tool call that recorded the task, mid-turn.
+    if (b.type === "task_notice") continue;
     if (isNonRenderingBlock(b) || b.type === "tool_result" || isSubagentActivityBlock(b)) continue;
     if (isAnonymousRid(b.ctx.responseId)) continue;
     return b.ctx.responseId;
@@ -1030,6 +1035,35 @@ function walkBubbles(
       continue;
     }
 
+    if (b.type === "harness_switch") {
+      // A thread divider between the two harnesses' turns, so it ends the turn it follows.
+      lastBubbleStart = i;
+      lastBubbleCount = 1;
+      bubbles.push({
+        kind: "harness_switch",
+        itemId: b.ctx.itemId ?? `harness_switch_${i}`,
+        from: b.from,
+        to: b.to,
+        carried: b.carried,
+      });
+      i += 1;
+      continue;
+    }
+
+    if (b.type === "task_notice") {
+      // A notice with no turn around it gets its own row; one inside a turn is
+      // lifted out of the turn's bubble below, so it doesn't split the reply.
+      lastBubbleStart = i;
+      lastBubbleCount = 1;
+      bubbles.push({
+        kind: "task_notice",
+        itemId: b.ctx.itemId ?? `task_notice_${i}`,
+        text: b.text,
+      });
+      i += 1;
+      continue;
+    }
+
     if (b.type === "routing_decision") {
       // The create-time pick the first turn immediately repeats — the turn
       // chip stands for both, so this one renders nothing.
@@ -1093,9 +1127,14 @@ function walkBubbles(
         isTerminalCommandInput(cur) ||
         cur.type === "compaction" ||
         cur.type === "compaction_loading" ||
+        cur.type === "harness_switch" ||
         cur.type === "routing_decision"
       )
         break;
+      if (cur.type === "task_notice") {
+        i += 1;
+        continue;
+      }
       if (isNonRenderingBlock(cur)) {
         i += 1;
         continue;
@@ -1133,9 +1172,26 @@ function walkBubbles(
       i += 1;
     }
     const groupBlocks = blocks.slice(groupStart, i).filter(isAssistantSideBlock);
+    // Notices published mid-turn render after the turn's bubble.
+    const noticeBubbles: Bubble[] = [];
+    for (let n = groupStart; n < i; n += 1) {
+      const nb = blocks[n]!;
+      if (nb.type === "task_notice") {
+        noticeBubbles.push({
+          kind: "task_notice",
+          itemId: nb.ctx.itemId ?? `task_notice_${n}`,
+          text: nb.text,
+        });
+      }
+    }
     // A group of only tool_results renders nothing itself — skip it so
     // an orphan late output doesn't paint an empty assistant bubble.
     if (groupBlocks.length > 0 && groupBlocks.every((bk) => bk.type === "tool_result")) {
+      if (noticeBubbles.length > 0) {
+        lastBubbleStart = groupStart;
+        lastBubbleCount = noticeBubbles.length;
+        bubbles.push(...noticeBubbles);
+      }
       continue;
     }
     const lifecycle =
@@ -1175,7 +1231,7 @@ function walkBubbles(
     }
 
     lastBubbleStart = groupStart;
-    lastBubbleCount = 1;
+    lastBubbleCount = 1 + noticeBubbles.length;
     // A notice is stamped when the sub-agent reported, not when this turn worked.
     const workBlocks = groupBlocks.filter((bk) => !isSubagentActivityBlock(bk));
     const workedForS = turnWorkedForS(workBlocks);
@@ -1231,6 +1287,7 @@ function walkBubbles(
         ? { defaultExpanded: true }
         : {}),
     });
+    bubbles.push(...noticeBubbles);
     expandNextAssistantResponseId = null;
   }
 
@@ -1670,6 +1727,8 @@ function isAssistantSideBlock(b: AnyBlock): boolean {
     b.type !== "user_message" &&
     !isTerminalCommandInput(b) &&
     b.type !== "compaction" &&
+    b.type !== "harness_switch" &&
+    b.type !== "task_notice" &&
     // compaction_loading has its own top-level bubble slot and must not
     // end up in an assistant bubble's item list.
     b.type !== "compaction_loading" &&
@@ -2167,6 +2226,12 @@ export function bubblesEqual(a: Bubble, b: Bubble): boolean {
     (a.kind === "compaction_loading" && b.kind === "compaction_loading")
   ) {
     return a.itemId === b.itemId;
+  }
+  if (a.kind === "harness_switch" && b.kind === "harness_switch") {
+    return a.itemId === b.itemId && a.from === b.from && a.to === b.to && a.carried === b.carried;
+  }
+  if (a.kind === "task_notice" && b.kind === "task_notice") {
+    return a.itemId === b.itemId && a.text === b.text;
   }
   if (a.kind === "routing_decision" && b.kind === "routing_decision") {
     // Verdict fields are immutable per item, so the id alone identifies it.

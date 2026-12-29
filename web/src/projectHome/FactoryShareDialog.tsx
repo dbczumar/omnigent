@@ -134,6 +134,7 @@ export function FactoryShareDialog({
   const grantableLevels = shares.data?.pages[0]?.grantable_levels ?? FACTORY_SHARE_LEVELS;
   const selectedNewLevel = grantableLevels.includes(newLevel) ? newLevel : grantableLevels[0];
   const sharingUnavailable = grantableLevels.length === 0;
+  const managerWarning = shares.data?.pages[0]?.manager_warning ?? null;
   const [error, setError] = useState<string | null>(null);
   // A change that may end the caller's own Manager access waits for them to confirm it.
   const [selfChange, setSelfChange] = useState<ShareChange | null>(null);
@@ -313,6 +314,10 @@ export function FactoryShareDialog({
         ) : grantableLevels.length === 1 && grantableLevels[0] === "viewer" ? (
           <p className="text-sm text-muted-foreground">
             Only read-only sharing is available for this project.
+          </p>
+        ) : managerWarning && selectedNewLevel === "manager" ? (
+          <p className="text-sm text-muted-foreground" role="note">
+            {managerWarning}
           </p>
         ) : null}
         {/* Shown above the scrolling list, so they stay in view whichever row asked. */}

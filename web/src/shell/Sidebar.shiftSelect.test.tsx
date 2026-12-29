@@ -124,6 +124,7 @@ vi.mock("@/lib/identity", async (importOriginal) => ({
 }));
 
 import { useConversations } from "@/hooks/useConversations";
+import { showWholeSidebarForTests } from "@/test/sidebarNavDefaults";
 
 const useConvMock = vi.mocked(useConversations);
 
@@ -151,6 +152,7 @@ beforeEach(() => {
   bulkArchiveMock.mutate.mockReset();
   bulkMoveMock.mutate.mockReset();
   localStorage.clear();
+  showWholeSidebarForTests();
   projectsMock.length = 0;
   projectSessionsMock.current = {};
 });

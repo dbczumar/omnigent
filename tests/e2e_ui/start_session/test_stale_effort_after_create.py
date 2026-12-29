@@ -223,9 +223,10 @@ def _pick_effort_in_session(page: Page, level: str) -> None:
     expect(gear).to_be_visible(timeout=60_000)
     expect(gear).to_be_enabled(timeout=60_000)
     gear.click()
-    config_row = page.get_by_test_id("composer-agent-edit")
-    expect(config_row).to_be_visible(timeout=30_000)
-    config_row.click()
+    # Effort lives in the current model's flyout.
+    current_model = page.locator('[data-testid="composer-agent-models"] [data-active="true"]')
+    expect(current_model).to_be_visible(timeout=30_000)
+    current_model.hover()
     option = page.get_by_test_id(f"composer-agent-effort-{level}")
     expect(option).to_be_visible(timeout=30_000)
     option.click()

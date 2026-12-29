@@ -314,6 +314,8 @@ function renderWorkspace(
     openFiles?: string[];
     changedCount?: number;
     showGithubTab?: boolean;
+    agentBoardId?: string | null;
+    agentFilesOpen?: boolean;
     showContentSearch?: boolean;
     showFilesPanel?: boolean;
     showBrowserTab?: boolean;
@@ -394,6 +396,8 @@ function renderWorkspace(
           showFilesPanel={overrides.showFilesPanel ?? true}
           showContentSearch={overrides.showContentSearch}
           showGithubTab={overrides.showGithubTab ?? false}
+          agentBoardId={overrides.agentBoardId ?? null}
+          agentFilesOpen={overrides.agentFilesOpen}
           showBrowserTab={overrides.showBrowserTab ?? false}
           showChromeBrowser={overrides.showChromeBrowser}
           chromeBrowserPending={overrides.chromeBrowserPending}
@@ -540,6 +544,81 @@ describe("WorkspacePanel warm-switch mask", () => {
 });
 
 describe("WorkspacePanel surface presentation", () => {
+  it("shows only the agent's Tasks tab, with its waiting count, in an agent chat", async () => {
+    vi.spyOn(identity, "authenticatedFetch").mockImplementation(async (path) => {
+      if (String(path).startsWith("/v1/factory/tasks?")) {
+        return new Response(
+          JSON.stringify({
+            object: "list",
+            projects: [],
+            truncated: false,
+            data: [
+              {
+                id: "t-ask",
+                number: 7,
+                project_id: "p-agent",
+                project_name: "Omni",
+                title: "Ship the export fix",
+                latest_update: "PR approved.",
+                stage: { id: "review", name: "Review", is_complete: false, outcome: null },
+                state: "in_progress",
+                canceled: false,
+                requested_by: "me@example.com",
+                owner_id: null,
+                agent: null,
+                target_date: null,
+                created_at: 1,
+                updated_at: 2,
+                ask: { reason: "question", question: "OK to merge?", responders: ["me"] },
+                needs_you: true,
+                needs_human: "OK to merge?",
+                mine: true,
+                stuck: false,
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response("{}", { status: 200 });
+    });
+    writePinnedWorkspaceTabs(["files", "changes", "github", "subagents"]);
+    renderWorkspace({
+      agentBoardId: "p-agent",
+      rightRailTab: "tasks",
+      showGithubTab: true,
+      showBrowserTab: true,
+    });
+
+    expect(await screen.findByRole("tab", { name: "Tasks 1 waiting on you" })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    for (const name of ["Files", "Changes", "Pull Requests", /^Agents/]) {
+      expect(screen.queryByRole("tab", { name })).toBeNull();
+    }
+    expect(await screen.findByText("OK to merge?")).toBeInTheDocument();
+    fireEvent.pointerDown(screen.getByRole("button", { name: "Open new" }), { button: 0 });
+    expect(await screen.findByRole("menuitem", { name: /Browser/ })).toBeInTheDocument();
+    expect(screen.queryByRole("menuitem", { name: "Changes" })).toBeNull();
+  });
+
+  it("adds Files to an agent chat's strip once a reply's file is opened", () => {
+    vi.spyOn(identity, "authenticatedFetch").mockResolvedValue(
+      new Response(JSON.stringify({ data: [], projects: [], truncated: false }), { status: 200 }),
+    );
+    renderWorkspace({
+      agentBoardId: "p-agent",
+      agentFilesOpen: true,
+      rightRailTab: "files",
+      openFiles: ["notes.md"],
+      selectedFilePath: "notes.md",
+    });
+    expect(screen.getByRole("tab", { name: "Files" })).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: "Tasks" })).toBeInTheDocument();
+    expect(screen.queryByRole("tab", { name: "Changes" })).toBeNull();
+  });
+
   it("offers unpinned pages in + without requiring shell or browser support", () => {
     writePinnedWorkspaceTabs(["files", "subagents"]);
     const { onRightRailTabChange } = renderWorkspace({ showGithubTab: true });

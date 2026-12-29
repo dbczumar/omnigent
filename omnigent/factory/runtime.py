@@ -2311,6 +2311,23 @@ class FactoryRuntime:
             )
         return visible
 
+    def task_projects(self, user_id: str | None) -> list[tuple[Project, int]]:
+        """The Factory projects *user_id* owns or has been shared, with its level on each.
+
+        Bounded: the first ``MAX_LEVELS_BATCH`` owned projects and the first shared page.
+        """
+        owned: list[str] = []
+        if self._project_store is not None:
+            owned = [project.id for project in self._project_store.list(user_id=user_id)]
+        found = dict(self.visible_projects(user_id, owned)) if owned else {}
+        for project, level in self.shared_projects_page(user_id)[0]:
+            found.setdefault(project.id, (project, level))
+        return [
+            (project, level)
+            for project, level in found.values()
+            if self.enabled_for(project.user_id)
+        ]
+
     def session_identity(
         self,
         session_id: str,
@@ -2421,6 +2438,11 @@ class FactoryRuntime:
                 if store is None:
                     store = self._stores[name] = build()
         return store
+
+    @property
+    def project_store(self) -> ProjectStore | None:
+        """The server's project store, or ``None`` on a server without projects."""
+        return self._project_store
 
     def project(self, project_id: str, *, refresh_gate: bool = True) -> Project | None:
         """The project with *project_id* in the current workspace, whoever owns it.

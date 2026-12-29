@@ -377,6 +377,8 @@ class RoleSessionRequest(BaseModel):
     caller_slice_keyed: bool = False
     started_by: str | None = None
     starter_authority: RoleSessionAuthority | None = None
+    #: Set for one ticket's own session, which is labeled with it and not bound as the role's.
+    ticket_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
 
 
 class RoleSessionReply(BaseModel):

@@ -1,0 +1,336 @@
+"""E2E: an automation aimed at an Omni Agent runs as the agent and records what it did.
+
+A real server, a real host daemon and the mock LLM behind them. The agent is an Omni Agent:
+a hidden project whose config carries an ``omni_agent`` block, with Factory on so its board
+exists. Two automations target it. Each is fired with Run now, so its run starts on the
+agent's project and its prompt carries the brief that asks the agent to end with one outcome
+line. The quick reply ends with an ``OUTCOME:`` line and only that line is recorded. The
+tracked reply ends with a ``TASK:`` line, so the server files a ticket on the agent's board,
+labelled with the automation's source and requested by its owner.
+
+Run::
+
+    uv run --no-sync pytest tests/e2e/test_omni_agent_automation_outcomes_e2e.py -v
+"""
+
+from __future__ import annotations
+
+import json
+import uuid
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+
+from tests._helpers.host import isolated_host
+from tests._helpers.live_server import isolated_local_server
+from tests._helpers.polling import poll_until
+from tests.e2e.conftest import configure_mock_llm, lookup_agent_id, reset_mock_llm, upload_agent
+
+_UNFINISHED = {"pending", "scheduled", "starting", "running", "queued"}
+_OMNI_AGENT_BLOCK = {
+    "v": 1,
+    "description": "Test agent",
+    "instructions": "",
+    "builtin": None,
+    "identity": None,
+}
+# Far enough off that the schedule never comes due during the test; Run now fires each one.
+_NEVER_DUE_RULE = "FREQ=YEARLY;BYMONTH=2;BYMONTHDAY=29;BYHOUR=0;BYMINUTE=0"
+_QUICK_REPLY = (
+    "Looked it up and answered in the thread.\nOUTCOME: Answered the question in the thread."
+)
+_TRACKED_REPLY = "Needs a fix.\nTASK: Fix the flaky deploy\nThe deploy fails one run in five."
+_BRIEF_MARKER = "<omni-agent-automation>"
+
+
+def _write_agent(tmp_path: Path) -> Path:
+    """A plain openai-agents agent; the mock LLM answers for it."""
+    agent_dir = tmp_path / "omni-agent"
+    agent_dir.mkdir()
+    (agent_dir / "omni-agent.yaml").write_text(
+        "name: omni-agent\n"
+        "executor:\n"
+        "  harness: openai-agents\n"
+        "  model: gpt-4o\n"
+        "prompt: You are a terse test assistant.\n"
+    )
+    return agent_dir
+
+
+def _ok(response: httpx.Response) -> Any:
+    assert response.status_code in (200, 201), (response.request.url, response.text)
+    return response.json()
+
+
+def _run_now(client: httpx.Client, task_id: str) -> None:
+    """Fire the automation once, as Run now does; the run is recorded in the background."""
+    response = client.post(f"/v1/scheduled-tasks/{task_id}/run")
+    assert response.status_code == 202, (response.request.url, response.text)
+
+
+def _runs(client: httpx.Client, task_id: str) -> list[dict[str, Any]]:
+    return _ok(client.get(f"/v1/scheduled-tasks/{task_id}/runs", params={"limit": 50}))["runs"]
+
+
+def _settled_run(
+    client: httpx.Client, task_id: str, *, timeout_s: float = 300.0
+) -> dict[str, Any]:
+    """The automation's run once it has left the unfinished statuses."""
+    settled: list[dict[str, Any]] = []
+
+    def done() -> bool:
+        settled[:] = [run for run in _runs(client, task_id) if run["status"] not in _UNFINISHED]
+        return bool(settled)
+
+    poll_until(done, timeout_s=timeout_s, interval_s=2.0)
+    return settled[0]
+
+
+def _run_row(client: httpx.Client, task_id: str) -> dict[str, Any]:
+    rows = _runs(client, task_id)
+    assert len(rows) == 1, rows
+    return rows[0]
+
+
+def _items_mentioning(client: httpx.Client, session_id: str, marker: str) -> list[dict[str, Any]]:
+    """The session's items that carry *marker*."""
+    items = _ok(client.get(f"/v1/sessions/{session_id}/items?limit=200")).get("data", [])
+    return [item for item in items if marker in json.dumps(item)]
+
+
+def _create_automation(
+    client: httpx.Client,
+    *,
+    name: str,
+    prompt: str,
+    agent_id: str,
+    host_id: str,
+    workspace: Path,
+    omni_agent_id: str,
+    session_mode: str = "new",
+) -> str:
+    created = _ok(
+        client.post(
+            "/v1/scheduled-tasks",
+            json={
+                "name": name,
+                "prompt": prompt,
+                "rrule": _NEVER_DUE_RULE,
+                "agent_id": agent_id,
+                "host_id": host_id,
+                "workspace": str(workspace),
+                "session_mode": session_mode,
+                "omni_agent_id": omni_agent_id,
+                "overlap_mode": "allow",
+            },
+        )
+    )
+    assert created["omni_agent_id"] == omni_agent_id, created
+    return str(created["id"])
+
+
+@pytest.mark.timeout(900)
+def test_automation_aimed_at_an_omni_agent_runs_as_the_agent_and_records_its_outcome(
+    tmp_path: Path, mock_llm_server_url: str
+) -> None:
+    _with_server_and_host(tmp_path, mock_llm_server_url, _run_against_agent)
+
+
+@pytest.mark.timeout(900)
+def test_a_run_that_continues_its_session_reports_its_outcome_too(
+    tmp_path: Path, mock_llm_server_url: str
+) -> None:
+    _with_server_and_host(tmp_path, mock_llm_server_url, _continue_as_agent)
+
+
+def _with_server_and_host(
+    tmp_path: Path,
+    mock_llm_server_url: str,
+    body: Callable[[httpx.Client, str, Path, str], None],
+) -> None:
+    server_root = tmp_path / "server"
+    with (
+        isolated_local_server(server_root, env={"OMNIGENT_FEATURES": "factory"}) as base_url,
+        httpx.Client(base_url=base_url, timeout=60.0, trust_env=False) as http_client,
+    ):
+        with isolated_host(
+            tmp_path / "host",
+            base_url,
+            env={"OPENAI_BASE_URL": f"{mock_llm_server_url}/v1", "OPENAI_API_KEY": "mock-key"},
+            ready=lambda host: host.wait_online(http_client, timeout=90),
+        ) as host:
+            body(http_client, host.host_id, tmp_path, mock_llm_server_url)
+
+
+def _continue_as_agent(
+    http_client: httpx.Client, host_id: str, tmp_path: Path, mock_llm_url: str
+) -> None:
+    """A keep-session automation's second run goes into its first run's session.
+
+    That run gets the brief as well, so it can report a task, which the server files.
+    """
+    agent_id, workspace, omni_agent_id, suffix = _agent_setup(
+        http_client, host_id, tmp_path, mock_llm_url
+    )
+    marker = f"continued-{uuid.uuid4().hex[:10]}"
+    task_id = _create_automation(
+        http_client,
+        name=f"Kept session {suffix}",
+        prompt=f"automation run {marker}: anything new on the deploy?",
+        agent_id=agent_id,
+        host_id=host_id,
+        workspace=workspace,
+        omni_agent_id=omni_agent_id,
+        session_mode="continue",
+    )
+    configure_mock_llm(
+        mock_llm_url, [{"text": _QUICK_REPLY}, {"text": _TRACKED_REPLY}], match=marker
+    )
+
+    _run_now(http_client, task_id)
+    first = _settled_run(http_client, task_id)
+    assert first["status"] == "succeeded", first
+    poll_until(lambda: _run_row(http_client, task_id).get("agent_outcome"), timeout_s=90)
+
+    _run_now(http_client, task_id)
+    runs: list[dict[str, Any]] = []
+
+    def both_settled() -> bool:
+        runs[:] = _runs(http_client, task_id)
+        return len(runs) == 2 and all(run["status"] not in _UNFINISHED for run in runs)
+
+    poll_until(both_settled, timeout_s=300, interval_s=2.0)
+    second = next(run for run in runs if run["id"] != first["id"])
+    assert second["status"] == "succeeded", second
+    assert second["conversation_id"] == first["conversation_id"], (first, second)
+    # Both prompts in the one session carry the brief.
+    prompts = [
+        item
+        for item in _items_mentioning(http_client, first["conversation_id"], _BRIEF_MARKER)
+        if item.get("type") == "message"
+        and item.get("role", item.get("data", {}).get("role")) == "user"
+    ]
+    assert len(prompts) == 2, prompts
+
+    def second_row() -> dict[str, Any]:
+        return next(row for row in _runs(http_client, task_id) if row["id"] == second["id"])
+
+    poll_until(lambda: second_row().get("agent_outcome"), timeout_s=90)
+    row = second_row()
+    assert row["agent_outcome"] == "Made a task: Fix the flaky deploy", row
+    assert row["agent_ticket"] is not None and row["agent_ticket"]["project_id"] == omni_agent_id
+
+
+def _agent_setup(
+    http_client: httpx.Client, host_id: str, tmp_path: Path, mock_llm_url: str
+) -> tuple[str, Path, str, str]:
+    """Upload the test agent and make an Omni Agent; returns its ids, workspace and a suffix."""
+    agent_name = upload_agent(http_client, _write_agent(tmp_path))
+    agent_id = lookup_agent_id(http_client, agent_name)
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    reset_mock_llm(mock_llm_url)
+
+    suffix = uuid.uuid4().hex[:8]
+    project = _ok(
+        http_client.post(
+            "/v1/projects",
+            json={
+                "name": f"Omni agent {suffix}",
+                "factory_enabled": True,
+                "config": {
+                    "host_id": host_id,
+                    "workspace": str(workspace),
+                    "omni_agent": _OMNI_AGENT_BLOCK,
+                },
+            },
+        )
+    )
+    omni_agent_id = project["id"]
+    _ok(http_client.put(f"/v1/projects/{omni_agent_id}/factory", json={"enabled": True}))
+    return agent_id, workspace, omni_agent_id, suffix
+
+
+def _run_against_agent(
+    http_client: httpx.Client, host_id: str, tmp_path: Path, mock_llm_url: str
+) -> None:
+    agent_id, workspace, omni_agent_id, suffix = _agent_setup(
+        http_client, host_id, tmp_path, mock_llm_url
+    )
+
+    quick_marker = f"quick-{uuid.uuid4().hex[:10]}"
+    tracked_marker = f"tracked-{uuid.uuid4().hex[:10]}"
+    quick_name = f"Quick check {suffix}"
+    tracked_name = f"Deploy check {suffix}"
+    quick_task = _create_automation(
+        http_client,
+        name=quick_name,
+        prompt=f"automation run {quick_marker}: did the login question get answered?",
+        agent_id=agent_id,
+        host_id=host_id,
+        workspace=workspace,
+        omni_agent_id=omni_agent_id,
+    )
+    tracked_task = _create_automation(
+        http_client,
+        name=tracked_name,
+        prompt=f"automation run {tracked_marker}: is the deploy still flaky?",
+        agent_id=agent_id,
+        host_id=host_id,
+        workspace=workspace,
+        omni_agent_id=omni_agent_id,
+    )
+    configure_mock_llm(mock_llm_url, [{"text": _QUICK_REPLY}], match=quick_marker)
+    configure_mock_llm(mock_llm_url, [{"text": _TRACKED_REPLY}], match=tracked_marker)
+
+    # A quick run records its line and files nothing.
+    _run_now(http_client, quick_task)
+    quick_run = _settled_run(http_client, quick_task)
+    assert quick_run["status"] == "succeeded", quick_run
+    _assert_run_ran_as_agent(http_client, quick_run, omni_agent_id, quick_marker)
+    poll_until(lambda: _run_row(http_client, quick_task).get("agent_outcome"), timeout_s=90)
+    quick_row = _run_row(http_client, quick_task)
+    assert quick_row["agent_outcome"] == "Answered the question in the thread. No task", quick_row
+    assert quick_row["agent_ticket"] is None, quick_row
+    assert (
+        _ok(http_client.get(f"/v1/projects/{omni_agent_id}/tickets", params={"limit": 50}))["data"]
+        == []
+    ), "a quick run filed a ticket on the agent's board"
+
+    # A tracked run files its task on the agent's board.
+    _run_now(http_client, tracked_task)
+    tracked_run = _settled_run(http_client, tracked_task)
+    assert tracked_run["status"] == "succeeded", tracked_run
+    _assert_run_ran_as_agent(http_client, tracked_run, omni_agent_id, tracked_marker)
+    poll_until(lambda: _run_row(http_client, tracked_task).get("agent_outcome"), timeout_s=90)
+    tracked_row = _run_row(http_client, tracked_task)
+    assert tracked_row["agent_outcome"] == "Made a task: Fix the flaky deploy", tracked_row
+    ticket_link = tracked_row["agent_ticket"]
+    assert ticket_link is not None, tracked_row
+    assert ticket_link["project_id"] == omni_agent_id, ticket_link
+    assert ticket_link["title"] == "Fix the flaky deploy", ticket_link
+
+    tickets = _ok(http_client.get(f"/v1/projects/{omni_agent_id}/tickets", params={"limit": 50}))
+    assert [ticket["id"] for ticket in tickets["data"]] == [ticket_link["id"]], tickets
+    ticket = _ok(http_client.get(f"/v1/projects/{omni_agent_id}/tickets/{ticket_link['id']}"))
+    labels = {(label["key"], label["value"]) for label in ticket["labels"]}
+    assert ("source", f"via Schedule · {tracked_name}") in labels, ticket["labels"]
+    owner = _ok(http_client.get(f"/v1/scheduled-tasks/{tracked_task}"))["owner_user_id"]
+    assert ticket["requested_by"] == owner, (ticket["requested_by"], owner)
+
+
+def _assert_run_ran_as_agent(
+    client: httpx.Client, run: dict[str, Any], omni_agent_id: str, marker: str
+) -> None:
+    """The run's session sits on the agent's project and was sent the automation's brief."""
+    session_id = run["conversation_id"]
+    assert session_id is not None, run
+    session = _ok(client.get(f"/v1/sessions/{session_id}"))
+    assert session["project_id"] == omni_agent_id, session
+    assert _items_mentioning(client, session_id, marker), "the automation's prompt never arrived"
+    brief_items = _items_mentioning(client, session_id, _BRIEF_MARKER)
+    assert brief_items, "the run's prompt carries no outcome brief"
+    assert "OUTCOME:" in json.dumps(brief_items[0]), brief_items[0]

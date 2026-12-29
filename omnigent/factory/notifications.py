@@ -105,6 +105,7 @@ from omnigent.factory.notification_outcomes import (
 )
 from omnigent.factory.project_settings import factory_settings
 from omnigent.factory.responder import (
+    ASSIGNEE,
     MENTIONED,
     MENTIONED_AWAY,
     ROUTER,
@@ -146,6 +147,7 @@ from omnigent.factory.ticket_store import (
     notification_singleton_recipient,
 )
 from omnigent.inner._subprocess_lifecycle import to_thread_joined
+from omnigent.omni_agents.wakes import coordinator_wake, is_agent_board, wakes_now
 from omnigent.planes.api import TurnDeliveryRequest
 from omnigent.server.auth import LEVEL_EDIT, LEVEL_READ
 from omnigent.stores.conversation_store import PROJECT_IDENTITY_LABEL_KEY
@@ -867,7 +869,7 @@ class FactoryNotifications:
                                         continue
                                     event = replace(event, notification_state=state)
                                 if event.notification_state == NOTIFICATION_DIGEST_PENDING and (
-                                    self._digest_due(event)
+                                    self._digest_due(event, project)
                                 ):
                                     due.append(event)
                             except Exception as error:  # noqa: BLE001 - Logged by kind; left pending.
@@ -1548,15 +1550,27 @@ class FactoryNotifications:
         return router
 
     @staticmethod
-    def _digest_window(event: TicketEvent | PendingNotification) -> tuple[int, bool]:
-        """The grouping window and whether the event can be delivered immediately."""
+    def _digest_window(
+        event: TicketEvent | PendingNotification, project: Project | None = None
+    ) -> tuple[int, bool]:
+        """The grouping window and whether the event can be delivered immediately.
+
+        On an agent's board, an agent's new ticket or finished ticket wakes the coordinator
+        now (:func:`~omnigent.omni_agents.wakes.coordinator_wake`); without *project*
+        that isn't known, so the event waits out its window.
+        """
         person = event.actor.session_id is None and event.actor.agent_id is None
         if person:
             return PERSON_UPDATE_SECONDS, event.kind == "created"
-        return BACKGROUND_DIGEST_SECONDS, False
+        immediate = project is not None and wakes_now(
+            coordinator_wake(project, event, factory_settings(project.config))
+        )
+        return BACKGROUND_DIGEST_SECONDS, immediate
 
-    def _digest_due(self, event: TicketEvent | PendingNotification) -> bool:
-        window, immediate = self._digest_window(event)
+    def _digest_due(
+        self, event: TicketEvent | PendingNotification, project: Project | None = None
+    ) -> bool:
+        window, immediate = self._digest_window(event, project)
         return immediate or self._clock() >= (event.created_at // window + 1) * window
 
     @contextlib.contextmanager
@@ -1618,7 +1632,7 @@ class FactoryNotifications:
                     await self._settle_all([event], NOTIFICATION_SKIPPED, Decision("expired"))
                     self._forget_batch(self._singleton_retry_key(event))
                 elif (
-                    not self._digest_due(event)
+                    not self._digest_due(event, project)
                     or self._clock()
                     < self._retry_at.get(self._singleton_retry_key(event), (0, 0.0))[1]
                 ):
@@ -2723,11 +2737,51 @@ class FactoryNotifications:
         if (
             isinstance(plan, int)
             and plan == NOTIFICATION_DIGEST_PENDING
+            and decision.reason != "relay_limit"
+        ):
+            to_worker = self._agent_comment_to_worker(project, ticket, event, load_roles)
+            if to_worker is not None:
+                return to_worker
+        if (
+            isinstance(plan, int)
+            and plan == NOTIFICATION_DIGEST_PENDING
             and self._routine_agent_event(project, event, load_roles)
         ):
             decision.reason = decision.reason or "routine"
             return NOTIFICATION_SKIPPED
         return plan
+
+    def _agent_comment_to_worker(
+        self, project: Project, ticket: Ticket, event: TicketEvent, load_roles: _HopRoles
+    ) -> _Plan | None:
+        """On an agent's board, another session's comment wakes the ticket's worker at once.
+
+        Scope changes and answers the front lead copies onto a ticket must reach a worker
+        that's already running. Final updates, asks and comments that @mention a role keep
+        their own paths. These wakes share the ticket's relay budget, so two workers
+        commenting on each other's tickets can't loop.
+        """
+        if event.kind != "comment" or not _agent_authored(event) or not is_agent_board(project):
+            return None
+        payload = event.payload
+        if payload.get("final") is True or payload.get("ask"):
+            return None
+        text = str(payload.get("text") or "")
+        if "@" in text and mentioned_roles(
+            text, {role.id: role.name for role in load_roles().values()}, strict=True
+        ):
+            return None
+        if not self._relay_allowed(event):
+            return None
+        worker_id = self._assignee_session(project, ticket, load_roles())
+        if worker_id is None or worker_id == event.actor.session_id:
+            return None
+        worker = self._project_session(project, worker_id)
+        if worker is None:
+            return None
+        author = f"Session `{event.actor.session_id}`"
+        turn = comment_turn(ticket, author, text, ASSIGNEE)
+        return _Plan([[_Delivery(worker, turn)]], relay=True)
 
     def _routine_agent_event(
         self, project: Project, event: TicketEvent, load_roles: _HopRoles
@@ -3087,7 +3141,16 @@ class FactoryNotifications:
     def _assignee_session(
         self, project: Project, ticket: Ticket, roles: dict[str, ProjectIdentity]
     ) -> str | None:
-        session = self._role_session(project, roles.get(_assigned_identity_id(ticket) or ""))
+        role = roles.get(_assigned_identity_id(ticket) or "")
+        # On an agent's board the ticket's own worker session hears it, not the role's.
+        from omnigent.factory.ticket_workers import open_ticket_worker
+
+        worker = open_ticket_worker(
+            self._runtime, project, ticket.id, role.id if role is not None else None
+        )
+        if worker is not None:
+            return worker.id
+        session = self._role_session(project, role)
         return session.id if session is not None else None
 
     def _worker_tiers(

@@ -211,6 +211,7 @@ import { type Conversation, useConversations } from "@/hooks/useConversations";
 import { resetReadStateForTests, seedReadState } from "@/hooks/useUnseenConversations";
 import { HeaderTitle } from "./HeaderTitle";
 import { Sidebar } from "./Sidebar";
+import { showWholeSidebarForTests } from "@/test/sidebarNavDefaults";
 
 const useConvMock = vi.mocked(useConversations);
 
@@ -374,6 +375,7 @@ beforeEach(() => {
   mocks.isMobile = false;
   useConvMock.mockReset();
   localStorage.clear();
+  showWholeSidebarForTests();
   // Existing scenarios pin the wide layout; the narrow-panel describe sets 280.
   setSidebarWidth(320);
   // Reset the server pinned set between tests.

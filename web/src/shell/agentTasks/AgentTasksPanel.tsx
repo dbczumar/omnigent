@@ -1,0 +1,182 @@
+import { useQuery } from "@tanstack/react-query";
+import { useMemo } from "react";
+
+import { agentTaskKeys, type GlobalTask, listAgentTasks } from "@/lib/globalTasksApi";
+import { useNavigate } from "@/lib/routing";
+import { cn } from "@/lib/utils";
+import { AnswerInPlace } from "@/pages/globalTasks/AnswerInPlace";
+import { compareTasks } from "@/pages/globalTasks/taskGrouping";
+
+const DAY_SECONDS = 24 * 3600;
+
+/** Refetch often enough that a new question shows up while the chat is open. */
+const AGENT_TASKS_REFETCH_MS = 30_000;
+
+/** The agent's tasks and the questions waiting on the viewer, read from its admin board. */
+export function useAgentTasks(projectId: string | null) {
+  return useQuery({
+    queryKey: agentTaskKeys.board(projectId ?? ""),
+    queryFn: ({ signal }) => listAgentTasks(projectId as string, signal),
+    enabled: projectId != null,
+    refetchInterval: AGENT_TASKS_REFETCH_MS,
+  });
+}
+
+/** How many questions on the agent's board are waiting on the viewer, for the tab's count. */
+export function useAgentTasksWaitingCount(projectId: string | null): number {
+  const { data } = useAgentTasks(projectId);
+  return useMemo(() => (data ?? []).filter((task) => task.needs_you).length, [data]);
+}
+
+/** Splits a board into Waiting on you and the rest, each in blocking, then date, then age order. */
+export function splitAgentTasks(tasks: GlobalTask[]): {
+  waiting: GlobalTask[];
+  open: GlobalTask[];
+  done: GlobalTask[];
+} {
+  const sorted = [...tasks].sort(compareTasks);
+  return {
+    waiting: sorted.filter((task) => task.needs_you),
+    open: sorted.filter((task) => task.state === "in_progress"),
+    done: sorted.filter((task) => task.state === "done"),
+  };
+}
+
+function formatTarget(date: string | null): string | null {
+  if (!date) return null;
+  const parsed = new Date(`${date}T00:00:00`);
+  if (Number.isNaN(parsed.getTime())) return date;
+  return parsed.toLocaleDateString(undefined, { month: "short", day: "numeric" });
+}
+
+function stuckDays(task: GlobalTask): number {
+  return Math.max(2, Math.floor((Date.now() / 1000 - task.updated_at) / DAY_SECONDS));
+}
+
+/**
+ * The Tasks tab in an agent's chat: questions waiting on you at the top, answered in
+ * place, then the agent's tasks with their state and latest update.
+ */
+export function AgentTasksPanel({ projectId }: { projectId: string }) {
+  const navigate = useNavigate();
+  const { data, error, isLoading } = useAgentTasks(projectId);
+  const { waiting, open, done } = useMemo(() => splitAgentTasks(data ?? []), [data]);
+  const openTask = (task: GlobalTask) => {
+    if (task.number != null) navigate(`/projects/${task.project_id}/T-${task.number}`);
+  };
+
+  if (isLoading) {
+    return <div className="p-4 text-sm text-muted-foreground">Loading tasks…</div>;
+  }
+  if (error) {
+    return (
+      <div role="alert" className="p-4 text-sm text-destructive">
+        {error instanceof Error ? error.message : "Couldn't load tasks"}
+      </div>
+    );
+  }
+
+  return (
+    <div className="flex h-full min-h-0 flex-col overflow-y-auto px-4 py-3" data-testid="agent-tasks-panel">
+      {waiting.length > 0 && (
+        <section data-testid="agent-tasks-waiting" className="mb-4">
+          <SectionHeading title="Waiting on you" count={String(waiting.length)} />
+          <div className="flex flex-col gap-2">
+            {waiting.map((task) => (
+              <WaitingCard key={task.id} task={task} onOpen={openTask} />
+            ))}
+          </div>
+        </section>
+      )}
+      <section data-testid="agent-tasks-open">
+        <SectionHeading title="Tasks" count={`${open.length} open`} />
+        {open.length === 0 && done.length === 0 && (
+          <p className="py-6 text-center text-sm text-muted-foreground">
+            No tasks yet. Ask in the chat, and bigger jobs show up here.
+          </p>
+        )}
+        {open.map((task) => (
+          <TaskItem key={task.id} task={task} onOpen={openTask} />
+        ))}
+        {done.length > 0 && (
+          <>
+            <SectionHeading title="Done this week" count={String(done.length)} />
+            {done.map((task) => (
+              <TaskItem key={task.id} task={task} onOpen={openTask} />
+            ))}
+          </>
+        )}
+      </section>
+    </div>
+  );
+}
+
+function SectionHeading({ title, count }: { title: string; count: string }) {
+  return (
+    <h3 className="mb-2 mt-1 flex items-center justify-between text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
+      <span>{title}</span>
+      <span>{count}</span>
+    </h3>
+  );
+}
+
+function WaitingCard({ task, onOpen }: { task: GlobalTask; onOpen: (task: GlobalTask) => void }) {
+  const target = formatTarget(task.target_date);
+  return (
+    <div
+      role="button"
+      tabIndex={0}
+      data-testid={`agent-task-waiting-${task.id}`}
+      className="cursor-pointer rounded-lg border border-pink-300 bg-pink-50/60 px-3 py-2.5 dark:border-pink-800 dark:bg-pink-950/30"
+      onClick={() => onOpen(task)}
+      onKeyDown={(event) => {
+        if (event.key === "Enter") onOpen(task);
+      }}
+    >
+      <div className="text-sm font-semibold">{task.ask?.question ?? task.needs_human ?? task.title}</div>
+      <div className="mt-0.5 truncate text-xs text-muted-foreground">
+        {[task.title, task.via ? `via ${task.via}` : null, target ? `due ${target}` : null]
+          .filter(Boolean)
+          .join(" · ")}
+      </div>
+      <AnswerInPlace task={task} />
+    </div>
+  );
+}
+
+function TaskItem({ task, onOpen }: { task: GlobalTask; onOpen: (task: GlobalTask) => void }) {
+  const target = formatTarget(task.target_date);
+  return (
+    <div
+      role="button"
+      tabIndex={0}
+      data-testid={`agent-task-${task.id}`}
+      className="cursor-pointer border-b border-border py-2.5 last:border-b-0 hover:bg-muted/40"
+      onClick={() => onOpen(task)}
+      onKeyDown={(event) => {
+        if (event.key === "Enter") onOpen(task);
+      }}
+    >
+      <div className="truncate text-sm font-semibold">{task.title}</div>
+      {task.latest_update && (
+        <div className="truncate text-xs text-muted-foreground">{task.latest_update}</div>
+      )}
+      <div className="mt-1 flex items-center gap-2 text-xs">
+        <StateChip task={task} />
+        {task.via && <span className="text-muted-foreground">via {task.via}</span>}
+        {target && <span className="text-muted-foreground">{target}</span>}
+      </div>
+    </div>
+  );
+}
+
+function StateChip({ task }: { task: GlobalTask }) {
+  const [label, tone] = task.needs_you
+    ? ["Waiting on you", "bg-amber-100 text-amber-800 dark:bg-amber-950/40 dark:text-amber-300"]
+    : task.state === "done"
+      ? [task.canceled ? "Canceled" : "Done", "bg-muted text-muted-foreground"]
+      : task.stuck
+        ? [`Stuck ${stuckDays(task)}d`, "bg-red-50 text-red-700 dark:bg-red-950/40 dark:text-red-300"]
+        : [task.stage.name, "bg-muted text-muted-foreground"];
+  return <span className={cn("rounded px-1.5 py-0.5 font-medium", tone)}>{label}</span>;
+}

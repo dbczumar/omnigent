@@ -5,6 +5,9 @@ name: web Tests
 
 on:
   pull_request:
+    # omni-agents runs these on push after merge (see push below).
+    branches-ignore:
+      - omni-agents
     types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - "web/**"
@@ -24,6 +27,7 @@ on:
   push:
     branches:
       - main
+      - omni-agents
     paths:
       - "web/**"
       - "tests/spaces/bug_burndown_guard_rules.json"
@@ -45,7 +49,7 @@ permissions:
 
 concurrency:
   # PRs key by number (old runs cancel); push keys by SHA (each merge runs).
-  group: web-tests-${{ github.event.pull_request.number || github.sha }}
+  group: web-tests-${{ github.event.pull_request.number || (github.event_name == 'push' && github.ref == 'refs/heads/omni-agents' && github.ref) || github.sha }}
   cancel-in-progress: true
 
 jobs:

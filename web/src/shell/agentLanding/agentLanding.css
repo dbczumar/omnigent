@@ -1,0 +1,92 @@
+/* `new-session-home` on the section supplies the home cards' colour variables. */
+.agent-landing {
+  display: flex;
+  width: 100%;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding-top: 32px;
+  margin-bottom: 24px;
+  text-align: center;
+  overflow: visible;
+}
+
+.agent-landing-icon {
+  display: flex;
+  height: 56px;
+  align-items: center;
+  justify-content: center;
+  font-size: 44px;
+  line-height: 1;
+}
+
+.agent-landing-heading {
+  color: var(--foreground);
+  font-size: 1.6rem;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+}
+
+.agent-landing-intro {
+  max-width: 34rem;
+  color: var(--muted-foreground);
+}
+
+.agent-landing-starters {
+  display: flex;
+  width: 100%;
+  flex-direction: column;
+  gap: 12px;
+  margin-top: 20px;
+}
+
+.agent-landing-starter-row {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 12px;
+}
+
+.agent-starter {
+  min-height: 0;
+}
+
+.agent-starter-icon {
+  margin-bottom: 10px;
+  color: var(--muted-foreground);
+}
+
+.agent-starter-cta {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-top: 10px;
+  color: var(--muted-foreground);
+}
+
+.agent-starter:hover:not(:disabled) .agent-starter-cta,
+.agent-starter:focus-visible .agent-starter-cta {
+  color: var(--home-project-accent);
+}
+
+.agent-landing-connect {
+  margin-top: 16px;
+  width: 100%;
+  max-width: 36rem;
+  text-align: left;
+}
+
+.agent-landing-waiting {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+  color: var(--muted-foreground);
+}
+
+.agent-landing-waiting-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 9999px;
+  background: var(--muted-foreground);
+  opacity: 0.6;
+}

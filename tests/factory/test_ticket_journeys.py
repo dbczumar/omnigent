@@ -539,7 +539,7 @@ async def test_ticket_moves_labels_assignees_and_final_updates(board: Any) -> No
     ]
     assert moves[-1]["payload"]["changes"] == {"stage_id": "done"}
     reopened = await call("PATCH", ticket, stage_id="open")
-    assert reopened["stage_id"] == "open" and reopened["latest_update"] == "Moved to Open"
+    assert reopened["stage_id"] == "open" and reopened["latest_update"] == "Moved to To do"
     retired = await board.client.post(
         identity_path + "/" + role + "/retire", headers=AS_ALICE, json={"reason": "Finished"}
     )
@@ -3178,7 +3178,7 @@ async def test_board_action_filter_totals_are_proved_within_one_budget(
             assert len(found) == matches and page["next_cursor"] is None
     assert (await call("GET", "/summary"))["stages"][0] == {
         "id": "open",
-        "name": "Open",
+        "name": "To do",
         "is_complete": False,
         "outcome": None,
         "count": min(candidates + 1, 500),

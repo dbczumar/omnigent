@@ -23,6 +23,7 @@ import {
   SearchIcon,
   ShareIcon,
   SquareKanbanIcon,
+  Settings2Icon,
   TerminalIcon,
   UserPlusIcon,
   XIcon,
@@ -210,6 +211,8 @@ interface ChatHeaderProps {
   projectIcon?: string | null;
   /** Link a project team member’s chat to the authorized project home. */
   projectLinkTo?: string;
+  /** An agent thread's link to that agent's Settings page. */
+  agentSettingsTo?: string;
   leadPortrait?: ReactNode;
   /** Hide project controls for the currently gated role row. */
   projectReadOnly?: boolean;
@@ -263,6 +266,8 @@ interface ChatHeaderProps {
   hasRailContent: boolean;
   /** Whether the right workspace panel is currently open. */
   rightPanelOpen: boolean;
+  /** Questions waiting on the viewer in an agent chat's Tasks tab, shown while the panel is closed. */
+  rightPanelWaiting?: number;
   /** Toggle the right workspace panel. */
   onToggleRightPanel: () => void;
   /** Show dependency-free disabled chrome while the server session is pending. */
@@ -398,6 +403,7 @@ export function ChatHeader({
   projectName,
   projectIcon,
   projectLinkTo,
+  agentSettingsTo,
   leadPortrait,
   projectReadOnly = false,
   titleLinkTo,
@@ -419,6 +425,7 @@ export function ChatHeader({
   showFilesPanel,
   hasRailContent,
   rightPanelOpen,
+  rightPanelWaiting = 0,
   onToggleRightPanel,
   pending = false,
   viewToggleHidden = false,
@@ -765,6 +772,19 @@ export function ChatHeader({
       </div>
 
       <MobileHeaderButtonGroup className="flex items-center gap-2 max-md:empty:hidden md:group-has-[[data-factory-project-header]]/project-header:shrink-0">
+        {!pending && conversationId && !isChildSession && agentSettingsTo && (
+          <MobileHeaderLink
+            to={agentSettingsTo}
+            variant="ghost"
+            size="icon-xs"
+            aria-label="Agent settings"
+            title="Agent settings"
+            data-testid="chat-header-agent-settings"
+            className="shrink-0"
+          >
+            <Settings2Icon aria-hidden className="size-4" />
+          </MobileHeaderLink>
+        )}
         {!pending && conversationId && !isChildSession && factoryEnabled && projectLinkTo && (
           <MobileHeaderLink
             to={projectLinkTo}
@@ -1001,16 +1021,30 @@ export function ChatHeader({
                 type="button"
                 variant="ghost"
                 size="icon-xs"
-                aria-label={rightPanelOpen ? "Collapse right panel" : "Expand right panel"}
+                aria-label={
+                  rightPanelOpen
+                    ? "Collapse right panel"
+                    : rightPanelWaiting > 0
+                      ? `Expand right panel, ${rightPanelWaiting} waiting on you`
+                      : "Expand right panel"
+                }
                 aria-keyshortcuts={rightSidebarToggleAriaShortcut()}
                 onClick={onToggleRightPanel}
                 componentId="chat.header.toggle_right_panel"
-                className="hidden md:inline-flex text-muted-foreground hover:text-foreground border-none"
+                className="relative hidden md:inline-flex text-muted-foreground hover:text-foreground border-none"
               >
                 {rightPanelOpen ? (
                   <PanelRightCloseIcon className="size-4" />
                 ) : (
                   <PanelRightIcon className="size-4" />
+                )}
+                {!rightPanelOpen && rightPanelWaiting > 0 && (
+                  <span
+                    data-testid="right-panel-waiting"
+                    className="absolute -right-1.5 -top-1 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-pink-600 px-1 text-[9px] font-semibold leading-none text-white tabular-nums"
+                  >
+                    {rightPanelWaiting}
+                  </span>
                 )}
               </Button>
             </TooltipTrigger>
