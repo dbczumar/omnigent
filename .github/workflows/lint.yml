@@ -8,9 +8,8 @@ name: Lint
 
 on:
   pull_request:
-    # omni-agents runs these on push after merge (see push below).
-    branches-ignore:
-      - omni-agents
+    # Runs on PRs into omni-agents too, as a non-required signal: those PRs merge
+    # before CI, so this is the first place a type or lint break shows up.
     types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches:
