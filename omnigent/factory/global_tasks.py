@@ -165,6 +165,9 @@ def _task_row(
         "updated_at": ticket.updated_at,
         "ask": ask.view(owner=project.user_id) if ask is not None else None,
         "needs_you": needs_you,
+        # Whether the viewer answers the task's own ask or prompt. A waiting sub-task also
+        # makes the row need them (``needs_you``), but its question isn't this one.
+        "ask_needs_you": needs_you,
         "needs_human": needs_human(ticket.labels),
         "mine": mine,
         # Flagged with its reason (a hand-off that never arrived), or quiet too long.
@@ -341,6 +344,7 @@ def _sub_task_rows(
         row["needs_you"] = ask is not None and answers(
             FactoryCaller(user_id, project, levels[project.id]), ask
         )
+        row["ask_needs_you"] = row["needs_you"]
         row["mine"] = row["mine"] or row["needs_you"]
         if project.id not in roles and names_a_role(ticket.labels):
             # Its board's roles weren't read, so a raw role id isn't shown as its agent.
@@ -610,6 +614,7 @@ def list_tasks(
         row["approval"] = approval
         if approval is not None:
             row["needs_you"] = True
+            row["ask_needs_you"] = True
             row["mine"] = True
         row["paused"] = paused_reason(
             ticket,
@@ -638,6 +643,7 @@ def list_tasks(
             # A sub-task's worker stopped on a prompt stops its task too.
             task_row["approval"] = approval
             task_row["needs_you"] = True
+            task_row["ask_needs_you"] = True
 
     def from_my_projects(ticket: Ticket) -> bool:
         parent = families[(ticket.project_id, ticket.id)].parent

@@ -617,3 +617,55 @@ async def test_the_old_sub_task_path_still_answers_for_one_release(
     assert next(row for row in dropped.json()["data"] if row["title"] == "Ship")["status"] == (
         "dropped"
     )
+
+
+async def test_a_task_row_says_whether_its_own_ask_is_the_viewers(
+    server: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    """Guards that a viewer waited on only through a sub-task isn't told the task's own
+    question is theirs: the row carries that ask whoever answers it."""
+    client, _provider, _app = await server("factory")
+    board = await _project(client, db_uri)
+    _agent_board(db_uri, board)
+    _share(db_uri, board, LEVEL_EDIT)
+    task = await _ticket(client, board, "Tidy the chat")
+    created = await client.post(
+        f"/v1/projects/{board}/tickets", headers=AS_BOB, json={"title": "Pick the code colours"}
+    )
+    assert created.status_code == 200, created.text
+    step = created.json()["id"]
+    placed = await client.put(
+        f"/v1/projects/{board}/tickets/{task}/children",
+        headers=AS_ALICE,
+        json={"child_ticket_id": step, "child_project_id": board},
+    )
+    assert placed.status_code == 200, placed.text
+    # Bob asks the task's requester (Alice); Alice asks the sub-task's requester (Bob).
+    await _patch(
+        client,
+        board,
+        task,
+        {"add_labels": [{"key": "needs-human", "value": "Which repo?"}]},
+        headers=AS_BOB,
+    )
+    await _patch(
+        client,
+        board,
+        step,
+        {"add_labels": [{"key": "needs-human", "value": "Which code colours?"}]},
+        headers=AS_ALICE,
+    )
+
+    listed = await client.get(
+        "/v1/factory/tasks", params={"show": "all", "project": board}, headers=AS_BOB
+    )
+    assert listed.status_code == 200, listed.text
+    bobs = {row["id"]: row for row in listed.json()["data"]}[task]
+    assert bobs["ask"]["question"] == "Which repo?"
+    assert bobs["needs_you"] is True
+    assert bobs["ask_needs_you"] is False
+    assert [entry["ticket_id"] for entry in bobs["waiting_on_all"]] == [step]
+
+    alices = await _row(client, board, task)
+    assert alices["ask_needs_you"] is True

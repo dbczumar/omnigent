@@ -43,6 +43,11 @@ export interface GlobalTask {
   updated_at: number;
   ask: TicketAsk | null;
   needs_you: boolean;
+  /**
+   * Whether the viewer answers the task's own ask or prompt; `needs_you` also counts its
+   * sub-tasks' questions. Omitted by older servers.
+   */
+  ask_needs_you?: boolean;
   /** The ticket's `needs-human` label value, while its ask is open. */
   needs_human: string | null;
   mine: boolean;
@@ -219,7 +224,9 @@ export interface TaskSubtasks {
  */
 export function taskAsks(task: GlobalTask): GlobalTask[] {
   const subtasks = task.waiting_on_all ?? (task.waiting_on ? [task.waiting_on] : []);
-  const own = task.ask != null || task.approval != null || subtasks.length === 0;
+  // The server sends the task's own ask whoever answers it; older servers don't say whose.
+  const own =
+    subtasks.length === 0 || (task.ask_needs_you ?? (task.ask != null || task.approval != null));
   return [
     ...(own ? [task] : []),
     // Answering writes to the sub-task. The task's own prompt stays on the task's entry.
