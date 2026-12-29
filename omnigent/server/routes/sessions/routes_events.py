@@ -4198,7 +4198,9 @@ def register_events_routes(
             data = await _enrich_terminal_status_with_subagent_output(
                 body.data, status, session_id, conversation_store
             )
-            _skip_unserved_model(status, data, conv)
+            # Only the session's own runner may steer the host's launches.
+            if _has_bound_runner_authority(request, conv):
+                _skip_unserved_model(status, data, conv)
             # Surface the failure reason a native forwarder carries so a
             # top-level session sees it on its own status edge and persisted
             # last_task_error, not only the sub-agent parent-inbox path.
@@ -6279,6 +6281,6 @@ def _skip_unserved_model(status: str, data: dict[str, Any], conv: Conversation) 
     from omnigent.omni_agents.launch_defaults import note_model_unresponsive
 
     native_model = context.get("native_model")
-    # The pick may be an alias of the served id; skip whichever names it.
-    for model in {native_model if isinstance(native_model, str) else None, conv.model_override}:
-        note_model_unresponsive(conv.host_id, "claude-native", model)
+    # Rows match on their model too, so the served id covers an alias of it.
+    model = native_model if isinstance(native_model, str) and native_model else None
+    note_model_unresponsive(conv.host_id, "claude-native", model or conv.model_override)
