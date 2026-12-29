@@ -239,9 +239,15 @@ async def test_a_task_whose_worker_waits_on_an_approval_waits_on_its_requester(
         }
         assert rows[blocked]["needs_you"] is True
         assert rows[blocked]["approval"] == {
+            "project_id": project,
+            "ticket_id": blocked,
             "session_id": worker.id,
             "action": "approve git checkout",
             "elicitation_id": "elicit_1",
+            "through_agent": False,
+            "yes_no": True,
+            "native_delivery_attempt": None,
+            "native_delivery_action": None,
         }
         assert rows[working]["approval"] is None
         assert rows[working]["needs_you"] is False
@@ -318,9 +324,15 @@ async def test_a_milestones_approval_waits_on_its_task_unless_an_ask_comes_first
         pending_elicitations.resolve(step_worker.id, "elicit_1")
         pending_elicitations.resolve(asked_worker.id, "elicit_1")
     expected = {
+        "project_id": board,
+        "ticket_id": step,
         "session_id": step_worker.id,
         "action": "approve git tag",
         "elicitation_id": "elicit_1",
+        "through_agent": False,
+        "yes_no": True,
+        "native_delivery_attempt": None,
+        "native_delivery_action": None,
     }
     # The list shows the task, not its milestones.
     assert step not in rows

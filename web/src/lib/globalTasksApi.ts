@@ -71,6 +71,45 @@ export interface TaskApproval {
   action: string;
   /** The prompt this names; older servers omit it, and the row then only opens the session. */
   elicitation_id?: string;
+  /** The board and ticket the prompt is on: a milestone's shows on its task's row. */
+  project_id?: string;
+  ticket_id?: string;
+  /**
+   * Answered through the agent's API: the person asked for the task or manages the agent,
+   * but can't open the worker's session, which runs as the agent.
+   */
+  through_agent?: boolean;
+  /** Whether Approve or Deny answers it, with nothing to fill in. */
+  yes_no?: boolean;
+  /** A native harness's delivery attempt, sent back with the answer as the card sends it. */
+  native_delivery_attempt?: string | null;
+  /** The answer a resend must repeat, after a delivery the worker may not have seen. */
+  native_delivery_action?: "accept" | "decline" | null;
+}
+
+/** Approve or deny a task's prompt through its agent, for someone who can't open the worker. */
+export async function answerTaskPrompt(
+  approval: TaskApproval,
+  action: "accept" | "decline",
+): Promise<unknown> {
+  if (!approval.project_id || !approval.ticket_id || !approval.elicitation_id)
+    throw new Error("Open the task to answer this prompt.");
+  const res = await authenticatedFetch(
+    `/v1/omni-agents/${encodeURIComponent(approval.project_id)}/tasks/${encodeURIComponent(
+      approval.ticket_id,
+    )}/prompt`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        elicitation_id: approval.elicitation_id,
+        action,
+        native_delivery_attempt: approval.native_delivery_attempt ?? null,
+      }),
+    },
+  );
+  if (!res.ok) throw await apiErrorFromResponse(res);
+  return res.json();
 }
 
 /** "Waiting on you · approve git checkout" for a task only a permission prompt holds up. */
