@@ -1295,6 +1295,38 @@ html:not(.dark) .conversations-sidebar:not(.is-peek) {
   }
 }
 
+/* An agent's round orb sits wholly below the header: the thread, its task banner and its
+   navigation start under it. A chat pane has its own strip under the header, so it shows no orb. */
+.chat-header:has(> [data-factory-lead-avatar="round"])
+  ~ main[data-session-id]
+  .chat-conversation-content[data-clears-header]:not([data-chat-pane-body-host] *) {
+  @variant md {
+    padding-top: 9.5rem;
+  }
+}
+
+.chat-header:has(> [data-factory-lead-avatar="round"])
+  ~ main[data-session-id]
+  .chat-tasks-banner:not([data-chat-pane-body-host] *) {
+  @variant md {
+    margin-top: 9rem;
+  }
+}
+
+.chat-header:has(> [data-factory-lead-avatar="round"])
+  ~ main[data-session-id]
+  .chat-jump-to-top:not([data-chat-pane-body-host] *)
+  > button {
+  @variant md {
+    translate: 0 96px;
+  }
+}
+
+.chat-header:has(~ main[data-session-id] [data-chat-pane-body-host])
+  > [data-factory-lead-avatar="round"] {
+  display: none;
+}
+
 .session-chat-transcript > [role="log"] {
   @variant max-md {
     --chat-edge-fade: linear-gradient(

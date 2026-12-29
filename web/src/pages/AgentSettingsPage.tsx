@@ -25,13 +25,17 @@ import {
   OMNI_AGENTS_QUERY_KEY,
   addOmniAgentToSlack,
   canEditOmniAgent,
+  deleteOmniAgentSkill,
   getOmniAgent,
+  getOmniAgentSkill,
   getOmniAgentSources,
   getOmniAgentSlackApp,
   getOmniAgentSpend,
   getOmniAgentThread,
   getWorkerHarness,
   limitStatus,
+  listOmniAgentSkills,
+  omniAgentSkillsQueryKey,
   omniAgentSlackAppQueryKey,
   omniAgentSourcesQueryKey,
   omniAgentSpendQueryKey,
@@ -42,7 +46,10 @@ import {
   spendSummary,
   updateOmniAgent,
   workerHarnessQueryKey,
+  updateOmniAgentSkill,
   type OmniAgent,
+  type OmniAgentSkill,
+  type OmniAgentSkillDetail,
   type OmniAgentSlackApp,
   type WorkerHarnessOption,
 } from "@/lib/omniAgentsApi";
@@ -407,6 +414,8 @@ function AgentSettings({ agent }: { agent: OmniAgent }) {
       </SettingsGroup>
 
       <AgentAutomations agent={agent} canCreate={canEdit} />
+
+      <SkillsSettings agent={agent} canEdit={canEdit} />
 
       {isOmni && isOwner && <SourcesSettings agentId={agent.id} />}
 
@@ -853,5 +862,244 @@ function SourcesSettings({ agentId }: { agentId: string }) {
         </div>
       )}
     </SettingsGroup>
+  );
+}
+
+/**
+ * The procedures the agent saved as it learned them. Anyone who can read the agent sees
+ * them; its owner and Managers can edit or delete one, as the agent's own tools can.
+ */
+function SkillsSettings({ agent, canEdit }: { agent: OmniAgent; canEdit: boolean }) {
+  const skills = useQuery({
+    queryKey: omniAgentSkillsQueryKey(agent.id),
+    queryFn: ({ signal }) => listOmniAgentSkills(agent.id, signal),
+    retry: retryTransientErrors,
+  });
+  return (
+    <SettingsGroup title="Skills" testId="agent-settings-skills">
+      {skills.isError ? (
+        <p className="text-ui text-muted-foreground">Couldn't load the skills. Try again later.</p>
+      ) : !skills.data ? (
+        <p className="text-ui text-muted-foreground">Loading…</p>
+      ) : skills.data.length === 0 ? (
+        <p className="text-ui text-muted-foreground" data-testid="agent-settings-skills-empty">
+          No skills yet. The agent saves skills as it learns procedures.
+        </p>
+      ) : (
+        <ul
+          className="flex flex-col divide-y divide-border"
+          data-testid="agent-settings-skills-list"
+        >
+          {skills.data.map((skill) => (
+            <SkillItem key={skill.name} agentId={agent.id} skill={skill} canEdit={canEdit} />
+          ))}
+        </ul>
+      )}
+    </SettingsGroup>
+  );
+}
+
+type SkillMode = "view" | "edit" | "confirm-delete";
+
+function SkillItem({
+  agentId,
+  skill,
+  canEdit,
+}: {
+  agentId: string;
+  skill: OmniAgentSkill;
+  canEdit: boolean;
+}) {
+  const queryClient = useQueryClient();
+  const [mode, setMode] = useState<SkillMode>("view");
+  const [error, setError] = useState<string | null>(null);
+  const [deleting, setDeleting] = useState(false);
+
+  const remove = async () => {
+    setDeleting(true);
+    setError(null);
+    try {
+      await deleteOmniAgentSkill(agentId, skill.name);
+      await queryClient.invalidateQueries({ queryKey: omniAgentSkillsQueryKey(agentId) });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+      setMode("view");
+      // The agent may have deleted it already; a fresh list drops the stale row.
+      void queryClient.invalidateQueries({ queryKey: omniAgentSkillsQueryKey(agentId) });
+    } finally {
+      setDeleting(false);
+    }
+  };
+
+  return (
+    <li
+      className="flex flex-col gap-2 py-3 first:pt-0 last:pb-0"
+      data-testid={`agent-settings-skill-${skill.name}`}
+    >
+      <div className="flex flex-col gap-2 md:flex-row md:items-start md:justify-between md:gap-6">
+        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+          <span className="font-medium break-words">{skill.name}</span>
+          <span className="text-sm text-muted-foreground break-words">{skill.description}</span>
+        </div>
+        {canEdit && mode === "view" && (
+          <div className="flex shrink-0 gap-2">
+            <Button size="sm" variant="outline" onClick={() => setMode("edit")}>
+              Edit
+            </Button>
+            <Button size="sm" variant="destructive" onClick={() => setMode("confirm-delete")}>
+              Delete
+            </Button>
+          </div>
+        )}
+      </div>
+      {mode === "edit" && (
+        <SkillEditForm
+          agentId={agentId}
+          name={skill.name}
+          onDone={(notice) => {
+            setMode("view");
+            setError(notice ?? null);
+          }}
+        />
+      )}
+      {mode === "confirm-delete" && (
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-ui">Delete the skill {skill.name}? The agent will forget it.</span>
+          <Button size="sm" variant="destructive" disabled={deleting} onClick={() => void remove()}>
+            Delete skill
+          </Button>
+          <Button size="sm" variant="ghost" onClick={() => setMode("view")}>
+            Cancel
+          </Button>
+        </div>
+      )}
+      {error && (
+        <p className="text-sm text-destructive" role="alert">
+          {error}
+        </p>
+      )}
+    </li>
+  );
+}
+
+/** Loads the skill's instructions before the form, so the form starts from what's saved. */
+function SkillEditForm({
+  agentId,
+  name,
+  onDone,
+}: {
+  agentId: string;
+  name: string;
+  onDone: (notice?: string) => void;
+}) {
+  const detail = useQuery({
+    queryKey: [...omniAgentSkillsQueryKey(agentId), name],
+    queryFn: ({ signal }) => getOmniAgentSkill(agentId, name, signal),
+    retry: retryTransientErrors,
+  });
+  if (detail.isError) {
+    return (
+      <div className="flex flex-wrap items-center gap-2">
+        <p className="text-sm text-destructive">Couldn't load this skill.</p>
+        <Button size="sm" variant="ghost" onClick={() => onDone()}>
+          Cancel
+        </Button>
+      </div>
+    );
+  }
+  if (!detail.data) return <p className="text-sm text-muted-foreground">Loading…</p>;
+  return <SkillFields agentId={agentId} saved={detail.data} onDone={onDone} />;
+}
+
+/**
+ * Only the fields that changed are sent, so the skill's files, and anything the agent
+ * saved while the form was open, stay as they are.
+ */
+function SkillFields({
+  agentId,
+  saved,
+  onDone,
+}: {
+  agentId: string;
+  saved: OmniAgentSkillDetail;
+  onDone: (notice?: string) => void;
+}) {
+  const queryClient = useQueryClient();
+  const [description, setDescription] = useState(saved.description);
+  const [instructions, setInstructions] = useState(saved.instructions);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const unchanged =
+    description.trim() === saved.description.trim() &&
+    instructions.trim() === saved.instructions.trim();
+
+  const save = async () => {
+    setSaving(true);
+    setError(null);
+    try {
+      const change: { description?: string; instructions?: string } = {};
+      if (description.trim() !== saved.description.trim()) change.description = description.trim();
+      if (instructions.trim() !== saved.instructions.trim()) {
+        change.instructions = instructions.trim();
+      }
+      const result = await updateOmniAgentSkill(agentId, saved.name, change);
+      await queryClient.invalidateQueries({ queryKey: omniAgentSkillsQueryKey(agentId) });
+      // A save is an upsert, so a skill deleted while the form was open comes back.
+      onDone(
+        result.status === "created"
+          ? `${saved.name} had been deleted while you edited it, so it was saved again.`
+          : undefined,
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <form
+      className="flex flex-col gap-3"
+      onSubmit={(event) => {
+        event.preventDefault();
+        void save();
+      }}
+    >
+      <label className="flex flex-col gap-1 text-ui">
+        <span className="text-muted-foreground">Description</span>
+        <Input
+          aria-label={`Description of ${saved.name}`}
+          value={description}
+          maxLength={1024}
+          onChange={(event) => setDescription(event.target.value)}
+        />
+      </label>
+      <label className="flex flex-col gap-1 text-ui">
+        <span className="text-muted-foreground">Instructions</span>
+        <Textarea
+          aria-label={`Instructions of ${saved.name}`}
+          value={instructions}
+          rows={8}
+          onChange={(event) => setInstructions(event.target.value)}
+        />
+      </label>
+      <div className="flex flex-wrap gap-2">
+        <Button
+          type="submit"
+          size="sm"
+          disabled={saving || unchanged || description.trim() === "" || instructions.trim() === ""}
+        >
+          Save skill
+        </Button>
+        <Button type="button" size="sm" variant="ghost" disabled={saving} onClick={() => onDone()}>
+          Cancel
+        </Button>
+      </div>
+      {error && (
+        <p className="text-sm text-destructive" role="alert">
+          {error}
+        </p>
+      )}
+    </form>
   );
 }

@@ -187,7 +187,7 @@ function omniAgent(extra: Partial<OmniAgent> & Pick<OmniAgent, "id" | "name">): 
     builtin: null,
     owner: "me@example.com",
     access: "owner",
-    icon: null,
+    icon: "",
     worker_harness: null,
     created_at: 0,
     updated_at: 0,
@@ -1733,7 +1733,7 @@ describe("ChatHeader — agent chat Tasks on a phone", () => {
 
   it("leaves a page with no session room for its own actions only on a phone", () => {
     isMobileMock.mockReturnValue(true);
-    const { unmount } = renderHeader({ sidebarOpen: false, conversationId: null });
+    const { unmount } = renderHeader({ sidebarOpen: false, conversationId: undefined });
     expect(screen.getByTestId("mobile-header-actions-slot")).toBeInTheDocument();
     unmount();
     renderHeader({ sidebarOpen: false, conversationId: "conv_agent", onOpenAgentTasks: () => {} });

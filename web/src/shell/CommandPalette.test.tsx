@@ -874,9 +874,7 @@ describe("CommandPalette — mobile full-screen sheet", () => {
     expect(screen.queryByText("Go to Inbox")).toBeNull();
     expect(screen.queryByText("Toggle workspace sidebar")).toBeNull();
     expect(document.querySelectorAll('[data-slot="kbd"]')).toHaveLength(0);
-    expect(screen.getByTestId("command-palette-input").getAttribute("placeholder")).toBe(
-      "Search",
-    );
+    expect(screen.getByTestId("command-palette-input").getAttribute("placeholder")).toBe("Search");
     // The title gets the row; every row would repeat the agent.
     expect(labelRow("Fix the parser")).toBeTruthy();
     expect(screen.queryByText("research-agent")).toBeNull();
