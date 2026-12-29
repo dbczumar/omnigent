@@ -66,7 +66,7 @@ function agentIntroduction(name: string, description: string | null | undefined)
   const text = description
     ?.trim()
     .replace(/\s+([.!?])$/, "$1")
-    .replace(/(?<!\.)\.\.$/, ".");
+    .replace(/(^|[^.])\.\.$/, "$1.");
   if (!text) return `I'm ${name}.`;
   if (/^(your|my|our|a|an|the)\s/.test(text) && !CLOSED_SENTENCE.test(text)) {
     return `I'm ${name}, ${text}.`;

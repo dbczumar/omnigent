@@ -57,7 +57,7 @@ export function AgentShareDialog({ agent, onClose }: { agent: OmniAgent; onClose
     initialPageParam: null as string | null,
     getNextPageParam: (page) => page.next_cursor,
     enabled: board.data?.enabled === true,
-    retry: false,
+    retry: retryTransientErrors,
   });
   const grantable = shares.data?.pages[0]?.grantable_levels;
   const editorNotAllowed = grantable !== undefined && !grantable.includes("editor");

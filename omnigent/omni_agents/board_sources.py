@@ -196,7 +196,9 @@ def _unavailable(reason: str) -> dict[str, Any]:
 def _with_sources(result: dict[str, Any], receipt: dict[str, Any]) -> dict[str, Any]:
     """*result* with the check in its output, as a key of a JSON object or appended text."""
     inner = result.get("result")
-    output = inner.get("output") if isinstance(inner, dict) else None
+    if not isinstance(inner, dict):
+        return result
+    output = inner.get("output")
     if not isinstance(output, str):
         return result
     try:
