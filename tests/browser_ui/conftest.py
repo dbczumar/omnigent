@@ -194,6 +194,17 @@ def _same_origin(url: str, base_url: str) -> bool:
     return parsed.hostname == base.hostname and parsed.port == base.port
 
 
+# The app shell (sidebar, new-chat dialog) reads these on every page, so each
+# test would otherwise have to mock them. Registered after the deny routes and
+# before the test body, so a test's own mock for the same path still wins.
+_APP_SHELL_EMPTY_LISTS = ("/v1/omni-agents", "/v1/omni-agents/deleted")
+
+
+def _register_app_shell_defaults(contract: BrowserContract) -> None:
+    for path in _APP_SHELL_EMPTY_LISTS:
+        contract.json(path, {"object": "list", "data": []})
+
+
 @pytest.fixture
 def browser_contract(
     context: BrowserContext,
@@ -229,6 +240,7 @@ def browser_contract(
     # so tests can add concise explicit mocks on top of these catch-alls.
     context.route("**/*", deny_http)
     context.route_web_socket("**/*", deny_websocket)
+    _register_app_shell_defaults(contract)
     try:
         yield contract
     finally:
