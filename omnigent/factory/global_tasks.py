@@ -16,6 +16,14 @@ from omnigent.db.utils import now_epoch
 from omnigent.entities import Project
 from omnigent.factory.access import FactoryAccess, FactoryCaller, available_factory
 from omnigent.factory.asks import answers, needs_human, open_ask
+from omnigent.factory.assignees import (
+    ASSIGNEE_LABEL,
+    REMOVED_ROLE,
+    Roles,
+    assigned_identity,
+    names_a_role,
+    project_roles,
+)
 from omnigent.factory.project_settings import factory_settings
 from omnigent.factory.runtime import FactoryRuntime
 from omnigent.factory.stages import CANCELLED, Stages, project_stages
@@ -30,7 +38,6 @@ TASKS_READ_MAX = 500
 STUCK_AFTER_SECONDS = 2 * 24 * 3600
 #: The label a task's optional target date (``YYYY-MM-DD``) is kept in.
 TARGET_DATE_LABEL = "target-date"
-ASSIGNEE_LABEL = "assignee"
 DAY_SECONDS = 24 * 3600
 
 
@@ -38,6 +45,15 @@ def _label(ticket: Ticket, key: str) -> str | None:
     return next(
         (label.get("value") or None for label in ticket.labels if label.get("key") == key), None
     )
+
+
+def _shown_assignee(ticket: Ticket, roles: Roles | None) -> str | None:
+    """The assignee as people read it: a role by its current name, a person as stored."""
+    value = _label(ticket, ASSIGNEE_LABEL)
+    identity_id = assigned_identity(value)
+    if identity_id is None or roles is None:
+        return value
+    return roles.names.get(identity_id, REMOVED_ROLE)
 
 
 def _stage_view(stages: Stages, stage_id: str) -> dict[str, Any]:
@@ -61,6 +77,7 @@ def _task_row(
     ask_event: Any,
     user_id: str | None,
     now: int,
+    roles: Roles | None,
 ) -> dict[str, Any]:
     stage = _stage_view(stages, ticket.stage_id)
     done = bool(stage["is_complete"])
@@ -79,6 +96,8 @@ def _task_row(
         or (user_id is not None and user_id in (ticket.requested_by, ticket.owner_id))
         or (user_id is not None and project.user_id == user_id)
     )
+    # A task on an agent's own board is that agent's, not a project's.
+    block = agent_block(project.config)
     return {
         "id": ticket.id,
         "number": ticket.number,
@@ -91,7 +110,9 @@ def _task_row(
         "canceled": done and stage["outcome"] == CANCELLED,
         "requested_by": ticket.requested_by,
         "owner_id": ticket.owner_id,
-        "agent": _label(ticket, ASSIGNEE_LABEL),
+        "agent": project.name if block is not None else _shown_assignee(ticket, roles),
+        "agent_id": project.id if block is not None else None,
+        "agent_builtin": _builtin(block),
         "target_date": _label(ticket, TARGET_DATE_LABEL),
         "created_at": ticket.created_at,
         "updated_at": ticket.updated_at,
@@ -100,6 +121,22 @@ def _task_row(
         "needs_human": needs_human(ticket.labels),
         "mine": mine,
         "stuck": not done and now - ticket.updated_at >= STUCK_AFTER_SECONDS,
+    }
+
+
+def _builtin(block: dict[str, Any] | None) -> str | None:
+    builtin = block.get("builtin") if block is not None else None
+    return builtin if isinstance(builtin, str) and builtin else None
+
+
+def _agent_entry(project: Project, level: int, block: dict[str, Any]) -> dict[str, Any]:
+    description = block.get("description")
+    return {
+        "id": project.id,
+        "name": project.name,
+        "description": description if isinstance(description, str) else "",
+        "builtin": _builtin(block),
+        "can_file": level >= LEVEL_EDIT,
     }
 
 
@@ -147,6 +184,14 @@ def list_tasks(
     for ticket in tickets:
         if needs_human(ticket.labels) is not None:
             asked.setdefault(ticket.project_id, []).append(ticket.id)
+    # Only boards with a task assigned to a role read their roles, to show its name.
+    roled = {
+        ticket.project_id
+        for ticket in tickets
+        if names_a_role(ticket.labels)
+        and agent_block(projects[ticket.project_id][0].config) is None
+    }
+    roles = {key: project_roles(factory.identities, projects[key][0]) for key in roled}
     # Only boards with an open ask are read again, for the ask's routing.
     asks: dict[tuple[str, str], Any] = {}
     for project_id, ticket_ids in asked.items():
@@ -165,6 +210,7 @@ def list_tasks(
             asks.get((ticket.project_id, ticket.id)),
             user_id,
             now,
+            roles.get(ticket.project_id),
         )
         row["via"] = via.get(ticket.project_id)
         if show == "mine" and not row["mine"]:
@@ -172,16 +218,25 @@ def list_tasks(
         if row["state"] == "done" and (done_days == 0 or ticket.updated_at < done_since):
             continue
         rows.append(row)
+    listed = [(project, level) for project, level in projects.values() if project.id not in via]
     return {
         "object": "list",
         "data": rows,
         "projects": sorted(
             (
                 {"id": project.id, "name": project.name, "can_file": level >= LEVEL_EDIT}
-                for project, level in projects.values()
-                if project.id not in via
+                for project, level in listed
             ),
             key=lambda entry: (entry["name"].casefold(), entry["id"]),
+        ),
+        # Which of those boards are agents', the built-in Omni first.
+        "agents": sorted(
+            (
+                _agent_entry(project, level, block)
+                for project, level in listed
+                if (block := agent_block(project.config)) is not None
+            ),
+            key=lambda entry: (entry["builtin"] != "omni", entry["name"].casefold(), entry["id"]),
         ),
         "truncated": len(tickets) >= TASKS_READ_MAX,
     }

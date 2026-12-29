@@ -18,9 +18,9 @@ from tests.server.routes.test_factory_identity_sessions import (
     client_for,  # noqa: F401
 )
 from tests.server.test_factory_tools import _call
-from tests.server.test_omni_agent_create import BOB, CAROL, _as, _omni_with_team
+from tests.server.test_omni_agent_create import BOB, CAROL, _as, _omni_with_team, _plain_board
 from tests.server.test_omni_agent_scope import _session
-from tests.server.test_omni_agent_sessions import _register
+from tests.server.test_omni_agent_sessions import _agent_project, _register
 
 pytestmark = pytest.mark.asyncio
 
@@ -121,3 +121,44 @@ async def test_only_the_creators_own_agents_count_as_made_by_it(
     body = await _tasks(client, omni_id, HEADERS)
     assert {row["id"]: row["via"] for row in body["data"]} == {own: None}
     assert [entry["id"] for entry in body["projects"]] == [omni_id]
+
+
+async def test_global_tasks_name_the_agent_or_role_doing_each_task(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    """Guards that a task on an agent's board reads as that agent's, Omni marked built-in,
+    and a project task assigned to a role shows the role's name rather than its stored id."""
+    client = client_for("factory")
+    omni_id = _agent_project(db_uri)
+    activated = await client.post(f"/v1/omni-agents/{omni_id}/activate", headers=HEADERS)
+    assert activated.status_code == 200, activated.text
+    board = _plain_board(db_uri)
+    role = await client.post(
+        f"/v1/projects/{board}/identities",
+        json={"name": "Reviewer", "instructions": "Review changes."},
+        headers=HEADERS,
+    )
+    assert role.status_code == 200, role.text
+    for_omni = await _file(client, omni_id, "Answer the release question")
+    for_role = await client.post(
+        f"/v1/projects/{board}/tickets",
+        json={"title": "Review change", "labels": [{"key": "assignee", "value": "Reviewer"}]},
+        headers=HEADERS,
+    )
+    assert for_role.status_code == 200, for_role.text
+
+    listed = await client.get("/v1/factory/tasks", params={"show": "all"}, headers=HEADERS)
+    assert listed.status_code == 200, listed.text
+    body = listed.json()
+    rows = {row["id"]: row for row in body["data"]}
+    omni_row = rows[for_omni]
+    assert (omni_row["agent"], omni_row["agent_id"], omni_row["agent_builtin"]) == (
+        "Omni",
+        omni_id,
+        "omni",
+    )
+    role_row = rows[for_role.json()["id"]]
+    assert (role_row["agent"], role_row["agent_id"]) == ("Reviewer", None)
+    assert [(entry["id"], entry["builtin"]) for entry in body["agents"]] == [(omni_id, "omni")]
+    assert {entry["id"] for entry in body["projects"]} >= {omni_id, board}

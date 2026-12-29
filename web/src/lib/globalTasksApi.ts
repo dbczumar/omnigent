@@ -24,7 +24,12 @@ export interface GlobalTask {
   canceled: boolean;
   requested_by: string | null;
   owner_id: string | null;
+  /** Who is doing it: the agent whose board it's on, else the assignee's role name or email. */
   agent: string | null;
+  /** The agent's id when the task is on an agent's own board, so it has no project. */
+  agent_id?: string | null;
+  /** `"omni"` when that agent is the built-in Omni. */
+  agent_builtin?: string | null;
   target_date: string | null;
   created_at: number;
   updated_at: number;
@@ -44,9 +49,16 @@ export interface GlobalTaskProject {
   can_file: boolean;
 }
 
+/** One of `projects` that is an agent's board, so a task can be handed to that agent. */
+export interface GlobalTaskAgent extends GlobalTaskProject {
+  description: string;
+  builtin: string | null;
+}
+
 export interface GlobalTaskList {
   data: GlobalTask[];
   projects: GlobalTaskProject[];
+  agents?: GlobalTaskAgent[];
   truncated: boolean;
 }
 
@@ -139,7 +151,10 @@ export const agentTaskKeys = {
 };
 
 /** One agent's tasks: every ticket on its admin board, with the asks routed to the caller. */
-export async function listAgentTasks(projectId: string, signal?: AbortSignal): Promise<GlobalTask[]> {
+export async function listAgentTasks(
+  projectId: string,
+  signal?: AbortSignal,
+): Promise<GlobalTask[]> {
   const params = new URLSearchParams({ show: "all", done_days: "7", project: projectId });
   const res = await authenticatedFetch(`/v1/factory/tasks?${params}`, { signal });
   if (!res.ok) throw await apiErrorFromResponse(res);
