@@ -76,6 +76,16 @@ function doneHeading(days: number): string {
   return `Done in the past ${days} days`;
 }
 
+/** Phone controls are full 44px tap targets; desktop keeps its compact toolbar. */
+const PHONE_TAP_HEIGHT = "max-md:h-11";
+
+function formatUpdated(updatedAt: number): string | null {
+  // updated_at is in seconds.
+  const parsed = new Date(updatedAt * 1000);
+  if (!updatedAt || Number.isNaN(parsed.getTime())) return null;
+  return parsed.toLocaleDateString(undefined, { month: "short", day: "numeric" });
+}
+
 function formatTarget(date: string | null): string | null {
   if (!date) return null;
   const parsed = new Date(`${date}T00:00:00`);
@@ -120,7 +130,7 @@ export function GlobalTasksPage() {
       <div className="mb-6 flex items-start justify-between gap-4">
         <h1 className="text-2xl font-medium">Tasks</h1>
         <Button
-          className="shrink-0"
+          className={cn("shrink-0", PHONE_TAP_HEIGHT)}
           componentId="global-tasks.new"
           data-testid="global-tasks-new"
           onClick={() => setNewOpen(true)}
@@ -136,6 +146,7 @@ export function GlobalTasksPage() {
             <Button
               variant="outline"
               size="sm"
+              className={PHONE_TAP_HEIGHT}
               componentId="global-tasks.show"
               data-testid="global-tasks-show"
             >
@@ -161,7 +172,10 @@ export function GlobalTasksPage() {
             <span
               key={key}
               data-testid={`global-tasks-chip-${key}`}
-              className="inline-flex h-7 items-center gap-1.5 rounded-md border border-border px-2 text-sm"
+              className={cn(
+                "inline-flex h-7 items-center gap-1.5 rounded-md border border-border px-2 text-sm",
+                PHONE_TAP_HEIGHT,
+              )}
             >
               <span className="text-muted-foreground">{FILTER_NAMES[key]} is</span>
               {filters[key]
@@ -172,7 +186,7 @@ export function GlobalTasksPage() {
               <button
                 type="button"
                 aria-label={`Clear ${FILTER_NAMES[key]} filter`}
-                className="text-muted-foreground hover:text-foreground"
+                className="text-muted-foreground hover:text-foreground max-md:-mr-2 max-md:flex max-md:size-11 max-md:items-center max-md:justify-center"
                 onClick={() => setFilters((current) => ({ ...current, [key]: [] }))}
               >
                 <XIcon className="size-3.5" />
@@ -187,7 +201,10 @@ export function GlobalTasksPage() {
               size="sm"
               componentId="global-tasks.filter"
               data-testid="global-tasks-filter"
-              className="border border-dashed border-border text-muted-foreground"
+              className={cn(
+                "border border-dashed border-border text-muted-foreground",
+                PHONE_TAP_HEIGHT,
+              )}
             >
               <FilterIcon className="size-3.5" />
               Filter
@@ -230,6 +247,7 @@ export function GlobalTasksPage() {
               <Button
                 variant="outline"
                 size="sm"
+                className={PHONE_TAP_HEIGHT}
                 componentId="global-tasks.display"
                 data-testid="global-tasks-display"
               >
@@ -374,7 +392,7 @@ function TaskGroup({
         <span className="font-normal text-muted-foreground">{tasks.length}</span>
       </h2>
       {tasks.map((task) => (
-        <TaskRow key={task.id} task={task} onOpen={onOpen} />
+        <TaskRow key={task.id} task={task} groupTitle={title} onOpen={onOpen} />
       ))}
     </section>
   );
@@ -393,43 +411,91 @@ function StateIcon({ task }: { task: GlobalTask }) {
   return <CircleDotIcon className="size-4 text-amber-500" aria-label="In progress" />;
 }
 
-function TaskRow({ task, onOpen }: { task: GlobalTask; onOpen: (task: GlobalTask) => void }) {
+function TaskRow({
+  task,
+  groupTitle,
+  onOpen,
+}: {
+  task: GlobalTask;
+  /** The heading the row sits under; a state it already names isn't repeated on the row. */
+  groupTitle?: string;
+  onOpen: (task: GlobalTask) => void;
+}) {
   const subtitle = task.needs_you ? (task.ask?.question ?? "Waiting on you") : task.latest_update;
   const overdue = isOverdue(task);
   // The words the task's detail and its agent's Tasks panel use, never the board's stage;
   // a paused task's badge stands in for it, as on the panel.
   const state = listedTaskState(task);
+  const showState =
+    state !== "Done" &&
+    state !== "Waiting on you" &&
+    state !== groupTitle &&
+    task.paused !== "budget";
+  const target = formatTarget(task.target_date);
+  // A phone has no date column, so a task without a target date shows when it last moved.
+  const phoneDate = target ?? formatUpdated(task.updated_at);
+  const owner = task.agent_id ? task.agent : task.project_name;
   return (
     <div
       role="button"
       tabIndex={0}
       data-testid={`global-task-${task.id}`}
-      className="flex cursor-pointer flex-wrap items-center gap-x-3 gap-y-2 border-b border-border px-3 py-2.5 hover:bg-muted/50"
+      className="flex cursor-pointer flex-wrap items-start gap-x-3 gap-y-2 border-b border-border px-3 py-2.5 hover:bg-muted/50 md:items-center"
       onClick={() => onOpen(task)}
       onKeyDown={(event) => {
         if (event.key === "Enter") onOpen(task);
       }}
     >
-      <StateIcon task={task} />
+      <span className="flex h-5 shrink-0 items-center md:h-auto">
+        <StateIcon task={task} />
+      </span>
       {/* Beside answer buttons the text keeps a readable width; past it they wrap below. */}
       <div className={cn("flex-1", task.needs_you ? "min-w-56" : "min-w-0")}>
-        <div className="flex items-center gap-2">
-          <span className="truncate text-sm">{task.title}</span>
+        <div className="flex items-start gap-2 md:items-center">
+          <span
+            className="line-clamp-2 min-w-0 text-sm break-words md:line-clamp-none md:truncate"
+            data-testid={`global-task-title-${task.id}`}
+          >
+            {task.title}
+          </span>
           <UrgentMark priority={task.priority} />
-          {state !== "Done" && state !== "Waiting on you" && task.paused !== "budget" && (
-            <span className="text-xs text-muted-foreground">{state}</span>
+          {showState && (
+            <span
+              className="shrink-0 whitespace-nowrap text-xs text-muted-foreground"
+              data-testid={`global-task-state-${task.id}`}
+            >
+              {state}
+            </span>
           )}
         </div>
         {subtitle && (
           <div
             className={cn(
-              "truncate text-xs",
+              "line-clamp-2 text-xs break-words md:line-clamp-none md:truncate",
               task.needs_you ? "text-pink-700 dark:text-pink-300" : "text-muted-foreground",
             )}
           >
             {subtitle}
           </div>
         )}
+        <div
+          className="mt-0.5 flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground md:hidden"
+          data-testid={`global-task-meta-${task.id}`}
+        >
+          {task.agent_id && <AgentMark builtin={task.agent_builtin} />}
+          {owner && <span className="truncate">{owner}</span>}
+          {owner && phoneDate && <span aria-hidden="true">·</span>}
+          {phoneDate && (
+            <span
+              className={cn(
+                "shrink-0 whitespace-nowrap",
+                target && overdue && "font-medium text-red-700 dark:text-red-300",
+              )}
+            >
+              {phoneDate}
+            </span>
+          )}
+        </div>
       </div>
       {task.needs_you && <AnswerInPlace task={task} inline />}
       {task.paused === "budget" && (
@@ -441,22 +507,22 @@ function TaskRow({ task, onOpen }: { task: GlobalTask; onOpen: (task: GlobalTask
         </span>
       )}
       {task.stuck && (
-        <span className="rounded bg-red-50 px-1.5 py-0.5 text-xs font-semibold text-red-700 dark:bg-red-950/40 dark:text-red-300">
+        <span className="shrink-0 rounded bg-red-50 px-1.5 py-0.5 text-xs font-semibold text-red-700 dark:bg-red-950/40 dark:text-red-300">
           Stuck
         </span>
       )}
       {overdue && (
-        <span className="rounded bg-red-50 px-1.5 py-0.5 text-xs font-semibold text-red-700 dark:bg-red-950/40 dark:text-red-300">
+        <span className="shrink-0 rounded bg-red-50 px-1.5 py-0.5 text-xs font-semibold text-red-700 dark:bg-red-950/40 dark:text-red-300">
           Overdue
         </span>
       )}
       {/* One unit, so when it wraps below a question's answers it stays at the right,
-          under the other rows' columns. */}
+          under the other rows' columns. A phone shows them in the meta line instead. */}
       <div
-        className="ml-auto flex shrink-0 items-center gap-3"
+        className="ml-auto hidden shrink-0 items-center gap-3 md:flex"
         data-testid={`global-task-columns-${task.id}`}
       >
-        <span className="hidden w-56 items-center gap-1.5 truncate text-xs text-muted-foreground md:flex">
+        <span className="flex w-56 items-center gap-1.5 truncate text-xs text-muted-foreground">
           {/* A task on an agent's own board belongs to the agent, not a project. */}
           {!task.agent_id && (
             <>
@@ -465,7 +531,7 @@ function TaskRow({ task, onOpen }: { task: GlobalTask; onOpen: (task: GlobalTask
             </>
           )}
         </span>
-        <span className="hidden w-32 items-center gap-1.5 truncate text-xs md:flex">
+        <span className="flex w-32 items-center gap-1.5 truncate text-xs">
           {task.agent_id && <AgentMark builtin={task.agent_builtin} />}
           <span className="truncate">{task.agent ?? ""}</span>
         </span>
@@ -475,7 +541,7 @@ function TaskRow({ task, onOpen }: { task: GlobalTask; onOpen: (task: GlobalTask
             overdue ? "font-medium text-red-700 dark:text-red-300" : "text-muted-foreground",
           )}
         >
-          {formatTarget(task.target_date) ?? ""}
+          {target ?? ""}
         </span>
       </div>
     </div>

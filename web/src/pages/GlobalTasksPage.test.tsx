@@ -204,15 +204,85 @@ describe("GlobalTasksPage", () => {
         ],
       },
     });
+    // Under the In progress heading the rows don't repeat it.
     const open = await screen.findByTestId("global-task-t-open");
-    expect(open).toHaveTextContent("In progress");
+    expect(within(open).queryByTestId("global-task-state-t-open")).toBeNull();
     expect(open).not.toHaveTextContent("To do");
+    // Grouped by project, the heading no longer names the state, so each row does.
+    const user = userEvent.setup();
+    await user.click(screen.getByTestId("global-tasks-display"));
+    await user.click(await screen.findByRole("menuitemradio", { name: "Project" }));
+    expect(screen.getByTestId("global-task-state-t-open")).toHaveTextContent("In progress");
     const working = screen.getByTestId("global-task-t-working");
-    expect(working).toHaveTextContent("In progress");
+    expect(within(working).getByTestId("global-task-state-t-working")).toHaveTextContent(
+      "In progress",
+    );
     expect(working).not.toHaveTextContent("Working");
     const paused = screen.getByTestId("global-task-t-paused");
     expect(paused).toHaveTextContent("Paused · budget");
-    expect(paused).not.toHaveTextContent("In progress");
+    expect(within(paused).queryByTestId("global-task-state-t-paused")).toBeNull();
+  });
+
+  it("gives every row one phone block: title on two lines, then its agent and date", async () => {
+    renderPage({
+      list: {
+        ...listing,
+        data: [
+          task({
+            id: "t-dated",
+            title: "UX test: pick a demo color for the launch page header",
+            target_date: "2026-12-31",
+          }),
+          task({
+            id: "t-undated",
+            title: "UX test: open task sheet",
+            agent: "Omni",
+            agent_id: "p-omni",
+            agent_builtin: "omni",
+            updated_at: Date.UTC(2026, 11, 28, 12) / 1000,
+          }),
+        ],
+      },
+    });
+    const dated = await screen.findByTestId("global-task-t-dated");
+    // The title wraps to two lines on a phone and keeps one truncated line on desktop.
+    expect(within(dated).getByTestId("global-task-title-t-dated")).toHaveClass(
+      "line-clamp-2",
+      "md:truncate",
+    );
+    // A phone drops the fixed-width columns for a meta line inside the text block.
+    expect(within(dated).getByTestId("global-task-columns-t-dated")).toHaveClass(
+      "hidden",
+      "md:flex",
+    );
+    const datedMeta = within(dated).getByTestId("global-task-meta-t-dated");
+    expect(datedMeta).toHaveClass("md:hidden");
+    expect(datedMeta).toHaveTextContent("Launch");
+    expect(datedMeta).toHaveTextContent(
+      new Date("2026-12-31T00:00:00").toLocaleDateString(undefined, {
+        month: "short",
+        day: "numeric",
+      }),
+    );
+    // Without a target date the row still shows a date: when it last moved.
+    const undatedMeta = screen.getByTestId("global-task-meta-t-undated");
+    expect(undatedMeta).toHaveTextContent("Omni");
+    expect(undatedMeta).toHaveTextContent(
+      new Date(Date.UTC(2026, 11, 28, 12)).toLocaleDateString(undefined, {
+        month: "short",
+        day: "numeric",
+      }),
+    );
+    // Desktop's date column stays a target date only.
+    expect(screen.getByTestId("global-task-columns-t-undated")).not.toHaveTextContent(/\d/);
+  });
+
+  it("makes the toolbar's controls full tap targets on a phone", async () => {
+    renderPage();
+    await screen.findByTestId("global-tasks-list");
+    for (const id of ["new", "show", "filter", "display"]) {
+      expect(screen.getByTestId(`global-tasks-${id}`)).toHaveClass("max-md:h-11");
+    }
   });
 
   it("answers a question in place by commenting on its ticket", async () => {
@@ -236,12 +306,14 @@ describe("GlobalTasksPage", () => {
   it("shows an agent's own task with no project, and flags a passed target date", async () => {
     renderPage();
     const omni = await screen.findByTestId("global-task-t-omni");
-    expect(within(omni).queryByText("Omni")).toBeTruthy();
+    const omniColumns = within(omni).getByTestId("global-task-columns-t-omni");
+    expect(within(omniColumns).queryByText("Omni")).toBeTruthy();
     expect(within(omni).queryByText("Launch")).toBeNull();
     const late = screen.getByTestId("global-task-t-late");
+    const lateColumns = within(late).getByTestId("global-task-columns-t-late");
     expect(within(late).getByText("Overdue")).toBeTruthy();
-    expect(within(late).getByText("Reviewer")).toBeTruthy();
-    expect(within(late).getByText("Launch")).toBeTruthy();
+    expect(within(lateColumns).getByText("Reviewer")).toBeTruthy();
+    expect(within(lateColumns).getByText("Launch")).toBeTruthy();
     expect(within(omni).queryByText("Overdue")).toBeNull();
   });
 
