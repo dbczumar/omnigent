@@ -343,7 +343,7 @@ class TriggerTemplateInput(BaseModel):
     # The event's inline value, e.g. the reviewer of a GitHub review request.
     target: str | None = Field(default=None, max_length=200)
     instructions: str
-    # Left out, the event's own default applies.
+    # Left out, nothing is posted on the item.
     link_back: bool | None = None
 
 
