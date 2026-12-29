@@ -49,6 +49,7 @@ from omnigent._platform import (
     installed_interactive_shells,
     normalize_interactive_shells,
 )
+from omnigent.build_commit import running_build_commit
 from omnigent.cli_invocation import cli_invocation
 from omnigent.debug_logging import (
     ORIGIN_WORKSPACE_ID_ENV_VAR,
@@ -7237,6 +7238,7 @@ class HostProcess:
             workspace_file_mentions=self._workspace_file_mentions,
             # First hello only: a reconnect's age says nothing about startup.
             process_age_ms=None if self._hello_sent else _proc.process_age_ms(),
+            build_commit=await asyncio.to_thread(running_build_commit),
         )
         try:
             encoded_hello = self._encode_frame(hello)

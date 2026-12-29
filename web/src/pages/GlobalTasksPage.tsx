@@ -1,24 +1,16 @@
-import { useQuery } from "@tanstack/react-query";
 import {
   AlertTriangleIcon,
   ChevronDownIcon,
-  ChevronRightIcon,
-  CircleAlertIcon,
-  CircleCheckIcon,
-  CircleDotIcon,
-  CircleIcon,
-  CircleXIcon,
   FilterIcon,
   FolderIcon,
   PlusIcon,
   SlidersHorizontalIcon,
   XIcon,
 } from "lucide-react";
-import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 
 import { PageScroll } from "@/components/PageScroll";
-import { UrgentMark } from "@/components/TicketPriority";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -34,23 +26,13 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { useDocumentTitle } from "@/lib/documentTitle";
-import {
-  type GlobalTask,
-  globalTaskKeys,
-  approvalWait,
-  handOffStatus,
-  listGlobalTasks,
-  PAUSED_BUDGET_LABEL,
-  type TaskShow,
-} from "@/lib/globalTasksApi";
+import type { GlobalTask, TaskShow } from "@/lib/globalTasksApi";
+import { useViewerId } from "@/hooks/useViewerId";
 import { useNavigate } from "@/lib/routing";
 import { cn } from "@/lib/utils";
-import { AgentMark } from "@/pages/globalTasks/AgentMark";
-import { AnswerInPlace } from "@/pages/globalTasks/AnswerInPlace";
 import { type CreatedTask, NewTaskDialog } from "@/pages/globalTasks/NewTaskDialog";
 import { openGlobalTask } from "@/pages/globalTasks/openGlobalTask";
-import { listedTaskState } from "@/shell/agentTasks/taskState";
-import { TASK_LIST_TITLE_CLASS } from "@/shell/agentTasks/taskTitle";
+import { TaskList, useTaskList } from "@/pages/globalTasks/TaskList";
 import {
   applyTaskFilters,
   EMPTY_TASK_FILTERS,
@@ -59,13 +41,10 @@ import {
   type GroupBy,
   groupTasks,
   hasProject,
-  isOverdue,
   NO_PROJECT,
-  NOT_STARTED_GROUP,
   type TaskFilters,
   type TaskGroups,
 } from "@/pages/globalTasks/taskGrouping";
-import { currentBriefWording } from "@/shell/agentTasks/taskBriefWording";
 
 const FILTER_NAMES: Record<FilterKey, string> = {
   project: "Project",
@@ -80,28 +59,8 @@ const DONE_WINDOWS = [
   { days: 30, label: "Past 30 days" },
 ] as const;
 
-function doneHeading(days: number): string {
-  if (days === 1) return "Done today";
-  if (days === 7) return "Done this week";
-  return `Done in the past ${days} days`;
-}
-
 /** Phone controls are full 44px tap targets; desktop keeps its compact toolbar. */
 const PHONE_TAP_HEIGHT = "max-md:h-11";
-
-function formatUpdated(updatedAt: number): string | null {
-  // updated_at is in seconds.
-  const parsed = new Date(updatedAt * 1000);
-  if (!updatedAt || Number.isNaN(parsed.getTime())) return null;
-  return parsed.toLocaleDateString(undefined, { month: "short", day: "numeric" });
-}
-
-function formatTarget(date: string | null): string | null {
-  if (!date) return null;
-  const parsed = new Date(`${date}T00:00:00`);
-  if (Number.isNaN(parsed.getTime())) return date;
-  return parsed.toLocaleDateString(undefined, { month: "short", day: "numeric" });
-}
 
 /** The global Tasks list: every task you can see, one list with filters, Needs you on top. */
 export function GlobalTasksPage() {
@@ -111,7 +70,6 @@ export function GlobalTasksPage() {
   const [doneDays, setDoneDays] = useState(7);
   const [groupBy, setGroupBy] = useState<GroupBy>("state");
   const [filters, setFilters] = useState<TaskFilters>(EMPTY_TASK_FILTERS);
-  const [doneOpen, setDoneOpen] = useState(false);
   const [newOpen, setNewOpen] = useState(false);
   // The task just filed here: it leads its group, and is scrolled to and lit up once listed.
   const [fresh, setFresh] = useState<CreatedTask | null>(null);
@@ -119,11 +77,8 @@ export function GlobalTasksPage() {
   // Only a Retry the person asked for swaps the error for loading; a background poll doesn't.
   const [retrying, setRetrying] = useState(false);
 
-  const tasks = useQuery({
-    queryKey: globalTaskKeys.list(show, doneDays),
-    queryFn: ({ signal }) => listGlobalTasks(show, doneDays, signal),
-    refetchInterval: 30_000,
-  });
+  const viewerId = useViewerId();
+  const tasks = useTaskList({ show, doneDays });
   const rows = useMemo(() => tasks.data?.data ?? [], [tasks.data]);
   const options = useMemo(() => filterOptions(rows), [rows]);
   const filtered = useMemo(() => applyTaskFilters(rows, filters), [rows, filters]);
@@ -397,60 +352,14 @@ export function GlobalTasksPage() {
         </p>
       )}
 
-      <div className="flex flex-col gap-3" data-testid="global-tasks-list">
-        {groups.needsYou.length > 0 && (
-          <TaskGroup
-            id="needs-you"
-            tone="needs"
-            icon={<CircleAlertIcon className="size-4 text-pink-600" />}
-            title="Needs you"
-            tasks={groups.needsYou}
-            lit={lit}
-            onOpen={open}
-          />
-        )}
-        {groups.active.map((group) => (
-          <TaskGroup
-            key={group.key}
-            id={`group-${group.key}`}
-            tone="active"
-            icon={
-              grouping === "project" ? (
-                <FolderIcon className="size-4 text-muted-foreground" />
-              ) : group.key === NOT_STARTED_GROUP ? (
-                <CircleIcon className="size-4 text-muted-foreground" />
-              ) : (
-                <CircleDotIcon className="size-4 text-amber-500" />
-              )
-            }
-            title={group.title}
-            tasks={group.tasks}
-            lit={lit}
-            onOpen={open}
-          />
-        ))}
-        {groups.done.length > 0 && (
-          <section data-testid="global-tasks-done">
-            <button
-              type="button"
-              className="flex items-center gap-2 px-3 py-2 text-sm text-muted-foreground hover:text-foreground"
-              aria-expanded={doneOpen}
-              onClick={() => setDoneOpen((value) => !value)}
-            >
-              <CircleCheckIcon className="size-4 text-violet-600" />
-              {doneHeading(doneDays)}
-              <span>{groups.done.length}</span>
-              {doneOpen ? (
-                <ChevronDownIcon className="size-3.5" />
-              ) : (
-                <ChevronRightIcon className="size-3.5" />
-              )}
-            </button>
-            {doneOpen &&
-              groups.done.map((task) => <TaskRow key={task.id} task={task} onOpen={open} />)}
-          </section>
-        )}
-      </div>
+      <TaskList
+        groups={groups}
+        grouping={grouping}
+        doneDays={doneDays}
+        lit={lit}
+        onOpen={open}
+        context={{ viewerId }}
+      />
       {newOpen && (
         <NewTaskDialog
           open={newOpen}
@@ -476,208 +385,4 @@ function leadWith(groups: TaskGroups, id: string | undefined): TaskGroups {
     active: groups.active.map((group) => ({ ...group, tasks: lead(group.tasks) })),
     done: groups.done,
   };
-}
-
-function TaskGroup({
-  id,
-  tone,
-  icon,
-  title,
-  tasks,
-  lit,
-  onOpen,
-}: {
-  id: string;
-  tone: "needs" | "active";
-  icon: ReactNode;
-  title: string;
-  tasks: GlobalTask[];
-  /** The row to light up, as a just-filed task. */
-  lit?: string | null;
-  onOpen: (task: GlobalTask) => void;
-}) {
-  return (
-    <section data-testid={`global-tasks-${id}`}>
-      <h2
-        className={cn(
-          "flex items-center gap-2 rounded-md px-3 py-1.5 text-sm font-semibold",
-          tone === "needs"
-            ? "bg-pink-50 text-pink-700 dark:bg-pink-950/40 dark:text-pink-300"
-            : "bg-muted",
-        )}
-      >
-        {icon}
-        {title}
-        <span className="font-normal text-muted-foreground">{tasks.length}</span>
-      </h2>
-      {tasks.map((task) => (
-        <TaskRow key={task.id} task={task} lit={task.id === lit} onOpen={onOpen} />
-      ))}
-    </section>
-  );
-}
-
-function StateIcon({ task }: { task: GlobalTask }) {
-  if (task.needs_you)
-    return <CircleAlertIcon className="size-4 text-pink-600" aria-label="Needs you" />;
-  if (task.state === "done") {
-    return task.canceled ? (
-      <CircleXIcon className="size-4 text-muted-foreground" aria-label="Canceled" />
-    ) : (
-      <CircleCheckIcon className="size-4 text-violet-600" aria-label="Done" />
-    );
-  }
-  if (task.started === false)
-    return <CircleIcon className="size-4 text-muted-foreground" aria-label="Not started" />;
-  return <CircleDotIcon className="size-4 text-amber-500" aria-label="In progress" />;
-}
-
-function TaskRow({
-  task,
-  lit = false,
-  onOpen,
-}: {
-  task: GlobalTask;
-  lit?: boolean;
-  onOpen: (task: GlobalTask) => void;
-}) {
-  const subtitle = task.needs_you
-    ? (task.ask?.question ?? approvalWait(task) ?? "Waiting on you")
-    : task.latest_update && currentBriefWording(task.latest_update);
-  const overdue = isOverdue(task);
-  // The row's icon carries its state, whatever the grouping, so only Canceled (which
-  // shares Done's section) is spelled out; Stuck and Paused have their own flags.
-  const state = listedTaskState(task);
-  const showState = state === "Canceled";
-  const target = formatTarget(task.target_date);
-  // A phone has no date column, so a task without a target date shows when it last moved.
-  const phoneDate = target ?? formatUpdated(task.updated_at);
-  const owner = task.agent_id ? task.agent : task.project_name;
-  return (
-    <div
-      role="button"
-      tabIndex={0}
-      data-testid={`global-task-${task.id}`}
-      data-lit={lit || undefined}
-      className={cn(
-        "flex cursor-pointer flex-wrap items-start gap-x-3 gap-y-2 border-b border-border px-3 py-2.5 transition-colors duration-700 hover:bg-muted/50 md:items-center",
-        lit && "bg-amber-100/70 dark:bg-amber-900/30",
-      )}
-      onClick={() => onOpen(task)}
-      onKeyDown={(event) => {
-        if (event.key === "Enter") onOpen(task);
-      }}
-    >
-      <span className="flex h-5 shrink-0 items-center md:h-auto">
-        <StateIcon task={task} />
-      </span>
-      {/* Beside answer buttons the text keeps a readable width; past it they wrap below. */}
-      <div className={cn("flex-1", task.needs_you ? "min-w-56" : "min-w-0")}>
-        <div className="flex items-start gap-2 md:items-center">
-          <span
-            className={cn(TASK_LIST_TITLE_CLASS, "text-sm")}
-            data-testid={`task-row-title-${task.id}`}
-          >
-            {task.title}
-          </span>
-          <UrgentMark priority={task.priority} />
-          {showState && (
-            <span
-              className="shrink-0 whitespace-nowrap text-xs text-muted-foreground"
-              data-testid={`task-row-state-${task.id}`}
-            >
-              {state}
-            </span>
-          )}
-        </div>
-        {subtitle && (
-          <div
-            className={cn(
-              "line-clamp-2 text-xs break-words md:line-clamp-none md:truncate",
-              task.needs_you ? "text-pink-700 dark:text-pink-300" : "text-muted-foreground",
-            )}
-          >
-            {subtitle}
-          </div>
-        )}
-        <div
-          className="mt-0.5 flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground md:hidden"
-          data-testid={`task-row-meta-${task.id}`}
-        >
-          {task.agent_id && <AgentMark builtin={task.agent_builtin} />}
-          {owner && <span className="truncate">{owner}</span>}
-          {owner && phoneDate && <span aria-hidden="true">·</span>}
-          {phoneDate && (
-            <span
-              className={cn(
-                "shrink-0 whitespace-nowrap",
-                target && overdue && "font-medium text-red-700 dark:text-red-300",
-              )}
-            >
-              {phoneDate}
-            </span>
-          )}
-        </div>
-      </div>
-      {task.needs_you && <AnswerInPlace task={task} inline />}
-      {task.paused === "budget" && (
-        <span
-          className="shrink-0 whitespace-nowrap rounded bg-sky-50 px-1.5 py-0.5 text-xs font-semibold text-sky-800 dark:bg-sky-950/40 dark:text-sky-300"
-          data-testid={`task-row-paused-${task.id}`}
-        >
-          {PAUSED_BUDGET_LABEL}
-        </span>
-      )}
-      {handOffStatus(task) && (
-        <span
-          className="shrink-0 whitespace-nowrap rounded bg-muted px-1.5 py-0.5 text-xs font-semibold text-muted-foreground"
-          data-testid={`task-row-hand-off-${task.id}`}
-        >
-          {handOffStatus(task)}
-        </span>
-      )}
-      {task.stuck && (
-        <span
-          className="shrink-0 rounded bg-red-50 px-1.5 py-0.5 text-xs font-semibold text-red-700 dark:bg-red-950/40 dark:text-red-300"
-          title={task.stuck_reason ?? undefined}
-          data-testid={`task-row-stuck-${task.id}`}
-        >
-          {task.stuck_reason ? `Stuck: ${task.stuck_reason}` : "Stuck"}
-        </span>
-      )}
-      {overdue && (
-        <span className="shrink-0 rounded bg-red-50 px-1.5 py-0.5 text-xs font-semibold text-red-700 dark:bg-red-950/40 dark:text-red-300">
-          Overdue
-        </span>
-      )}
-      {/* One unit, so when it wraps below a question's answers it stays at the right,
-          under the other rows' columns. A phone shows them in the meta line instead. */}
-      <div
-        className="ml-auto hidden shrink-0 items-center gap-3 md:flex"
-        data-testid={`task-row-columns-${task.id}`}
-      >
-        <span className="flex w-56 items-center gap-1.5 truncate text-xs text-muted-foreground">
-          {/* A task on an agent's own board belongs to the agent, not a project. */}
-          {!task.agent_id && (
-            <>
-              <FolderIcon className="size-3.5 shrink-0" />
-              <span className="truncate">{task.project_name}</span>
-            </>
-          )}
-        </span>
-        <span className="flex w-32 items-center gap-1.5 truncate text-xs">
-          {task.agent_id && <AgentMark builtin={task.agent_builtin} />}
-          <span className="truncate">{task.agent ?? ""}</span>
-        </span>
-        <span
-          className={cn(
-            "w-14 text-right text-xs",
-            overdue ? "font-medium text-red-700 dark:text-red-300" : "text-muted-foreground",
-          )}
-        >
-          {target ?? ""}
-        </span>
-      </div>
-    </div>
-  );
 }

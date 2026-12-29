@@ -2236,6 +2236,30 @@ body {
   text-indent: -2.5rem;
 }
 
+/* On the phone layout a short block keeps only its outer card: no inner frame
+ * and no line numbers, so its text gets the full width. With the number gutter
+ * gone, wrapped lines need no hang-indent past it. */
+.chat-code-short > [data-streamdown="code-block"] > [data-streamdown="code-block-body"] {
+  @variant max-md {
+    padding: 0 0.25rem 0.25rem;
+    border-width: 0;
+    background-color: transparent;
+  }
+}
+.chat-code-short
+  > [data-streamdown="code-block"]
+  > [data-streamdown="code-block-body"]
+  code
+  > span {
+  @variant max-md {
+    padding-left: 0;
+    text-indent: 0;
+    &::before {
+      display: none;
+    }
+  }
+}
+
 /* Reserve the 1.5rem fullscreen button plus Streamdown's 0.5rem action gap.
  * The fullscreen overlay sits outside the Mermaid block's 1px border. */
 .chat-mermaid [data-streamdown="mermaid-block-actions"] {

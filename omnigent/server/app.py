@@ -3458,6 +3458,14 @@ def create_app(
         start_child_question_registrations()
         _to_thread.current_default_thread_limiter().total_tokens = 200
 
+        # Read the running commit now: a dev clone's HEAD can move before the first
+        # /v1/hosts request, and the cached value must describe the code loaded here.
+        from omnigent.build_commit import running_build_commit
+
+        app_inst.state.build_commit_warmup = asyncio.create_task(
+            asyncio.to_thread(running_build_commit), name="build-commit-warmup"
+        )
+
         # Warn about dropped framing sources and log the effective policy once at startup.
         _web_ui_frame_ancestors_policy(os.environ.get(_WEB_UI_FRAME_ANCESTORS_ENV, ""))
 
@@ -3978,6 +3986,11 @@ def create_app(
                 conversation_store,
                 app.state.turn_delivery,
                 reconcile=ticket_workers.reconcile if ticket_workers is not None else None,
+                resume_inputs=(
+                    partial(app.state.session_inputs.deliver_pending, app)
+                    if getattr(app.state, "session_inputs", None) is not None
+                    else None
+                ),
                 budget=budget_watch,
                 owner_scope=resolved_factory_owner_scope,
                 owned_projects=factory_owned_projects,

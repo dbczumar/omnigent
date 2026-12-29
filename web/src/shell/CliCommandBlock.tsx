@@ -46,11 +46,45 @@ function useCopy(text: string) {
 export function CliCommandBlock({
   command,
   testIdPrefix,
+  singleLine = false,
 }: {
   command: string;
   testIdPrefix: string;
+  /**
+   * Keep the command on one line, scrolling sideways when it is too long, with a
+   * labelled Copy button. For a lone command a newcomer must copy; wrapped, a long
+   * URL breaks mid-token and reads as two commands.
+   */
+  singleLine?: boolean;
 }) {
   const { copied, copy } = useCopy(command);
+
+  if (singleLine) {
+    return (
+      <div className="flex w-full items-center gap-2 rounded-md border border-border bg-muted py-1 pr-1 pl-3 font-mono text-sm">
+        {/* Focusable so a keyboard can scroll a long command into view. */}
+        <code
+          tabIndex={0}
+          className="min-w-0 flex-1 overflow-x-auto whitespace-pre [scrollbar-width:none] [font-variant-ligatures:none] [font-feature-settings:'liga'_0,'calt'_0]"
+          data-testid={`${testIdPrefix}-command`}
+        >
+          {command}
+        </code>
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          aria-label={copied ? "Copied" : "Copy command"}
+          data-testid={`${testIdPrefix}-copy`}
+          onClick={() => void copy()}
+          className="shrink-0 gap-1.5 font-sans"
+        >
+          {copied ? <CheckIcon className="size-3.5" /> : <CopyIcon className="size-3.5" />}
+          {copied ? "Copied" : "Copy"}
+        </Button>
+      </div>
+    );
+  }
 
   return (
     // items-start: copy button anchors to top-right next to the first

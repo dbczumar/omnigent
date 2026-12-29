@@ -87,6 +87,40 @@ describe("automation chip in a reply", () => {
     );
   });
 
+  it("stays outside the Worked fold in an Omni Agent chat", () => {
+    const items: RenderItem[] = [
+      { kind: "text", itemId: "m0", text: "On it.", final: true },
+      tool(1, "Bash", "ok"),
+      tool(2, "mcp__omnigent__sys_scheduled_task_create", JSON.stringify(TASK)),
+      { kind: "text", itemId: "m1", text: "Done! It runs weekdays at 9 AM.", final: true },
+    ];
+    render(
+      <MemoryRouter>
+        <FileViewerContext.Provider value={FILE_VIEWER_NOOP}>
+          <BlockRenderer
+            items={items}
+            sessionStatus="idle"
+            turnLifecycle="completed"
+            workedForS={5}
+            conversationOnly
+          />
+        </FileViewerContext.Provider>
+      </MemoryRouter>,
+    );
+    const fold = screen.getByTestId("turn-worked-fold");
+    expect(screen.getByRole("button", { name: "Worked for 5s" })).toHaveAttribute(
+      "aria-expanded",
+      "false",
+    );
+    const chip = screen.getByTestId("automation-chip");
+    expect(fold.contains(chip)).toBe(false);
+    expect(chip).toHaveTextContent("Find work for me");
+    expect(screen.getByRole("link", { name: "Edit" })).toHaveAttribute(
+      "href",
+      "/automations/task_1",
+    );
+  });
+
   it("leaves a failed create as an ordinary tool row", () => {
     render(
       <MemoryRouter>

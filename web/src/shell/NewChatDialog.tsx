@@ -542,6 +542,10 @@ const AGENT_PICKER_DESCRIPTIONS: Record<string, string> = {
 // out — other agents keep the "/" menu as the only skill surface.
 const SKILL_PILL_AGENTS = new Set(["polly", "debby"]);
 
+// Remembered with a Claude Code mode the person picked. Every create also saves the mode it
+// launched with, so a saved Manual alone doesn't show that anyone chose it.
+const PERMISSION_MODE_CHOSEN_KEY = "modeChosen";
+
 function createdHarnessOptions({
   harness,
   supportsPermissionMode,
@@ -552,6 +556,7 @@ function createdHarnessOptions({
   supportsModelPicker,
   supportsEffortPicker,
   permissionMode,
+  permissionModeChosen,
   approvalMode,
   bypassSandbox,
   cursorExecMode,
@@ -571,6 +576,7 @@ function createdHarnessOptions({
   supportsModelPicker: boolean;
   supportsEffortPicker: boolean;
   permissionMode: string;
+  permissionModeChosen: boolean;
   approvalMode: string;
   bypassSandbox: boolean;
   cursorExecMode: string;
@@ -588,6 +594,7 @@ function createdHarnessOptions({
   if (supportsEffortPicker && !supportsPermissionMode) options.effort = pickedEffort;
   if (supportsPermissionMode) {
     options.mode = permissionMode;
+    options[PERMISSION_MODE_CHOSEN_KEY] = permissionModeChosen ? "1" : "";
     options.effort = pickedEffort;
   } else if (supportsApprovalMode) {
     options.mode = bypassSandbox ? CODEX_NATIVE_BYPASS_APPROVAL_VALUE : approvalMode;
@@ -752,7 +759,8 @@ export function ConnectHostInstructions({
   const quotedServerUrl = quoteShellArgument(serverUrl);
   const sshConnectAvailable = useSshConnectAvailable();
   return (
-    <div className="flex flex-col gap-4 rounded-lg border border-dashed border-border p-4">
+    // No frame of its own: the command pill is the one box a newcomer needs to find.
+    <div className="flex flex-col gap-4">
       {label && <p className="text-sm text-muted-foreground">{label}</p>}
       {databricksFeatures ? (
         <Tabs defaultValue="local" componentId="new_chat.host_tabs">
@@ -768,6 +776,7 @@ export function ConnectHostInstructions({
             <CliCommandBlock
               command={`omni host --server ${quotedServerUrl}`}
               testIdPrefix="connect-host"
+              singleLine
             />
           </TabsContent>
           <TabsContent value="lakebox" className="flex flex-col gap-1.5">
@@ -778,6 +787,7 @@ export function ConnectHostInstructions({
             <CliCommandBlock
               command={`omni sandbox connect --provider lakebox --sandbox-id <id> --server ${quotedServerUrl}`}
               testIdPrefix="connect-lakebox-connect"
+              singleLine
             />
           </TabsContent>
         </Tabs>
@@ -785,6 +795,7 @@ export function ConnectHostInstructions({
         <CliCommandBlock
           command={`omni host --server ${quotedServerUrl}`}
           testIdPrefix="connect-host"
+          singleLine
         />
       )}
       {sshConnectAvailable && <SshConnectForm onConnected={onSshConnected} />}
@@ -3427,6 +3438,13 @@ function NewChatLandingContent({
   const [permissionMode, setPermissionMode] = useState<string>(
     () => restoredDraft?.permissionMode ?? CLAUDE_NATIVE_DEFAULT_PERMISSION_MODE,
   );
+  // Whether the person chose that mode, now or in a remembered pick. A chosen Manual is
+  // sent as a flag: left off, Claude Code would start in its own configured default.
+  const [permissionModeChosen, setPermissionModeChosen] = useState<boolean>(
+    () =>
+      restoredDraft?.permissionMode != null &&
+      restoredDraft.permissionMode !== CLAUDE_NATIVE_DEFAULT_PERMISSION_MODE,
+  );
   // Codex approval preset, selected from the composer permissions menu.
   const [approvalMode, setApprovalMode] = useState<string>(
     () => restoredDraft?.approvalMode ?? CODEX_NATIVE_DEFAULT_APPROVAL_MODE,
@@ -5347,8 +5365,14 @@ function NewChatLandingContent({
       return;
     }
     if (!permissionHarness) return;
-    if (supportsPermissionMode) setPermissionMode(mode);
-    else if (supportsApprovalMode) {
+    if (supportsPermissionMode) {
+      setPermissionMode(mode);
+      setPermissionModeChosen(true);
+      if (remember) {
+        rememberPickerOptions(permissionHarness, { mode, [PERMISSION_MODE_CHOSEN_KEY]: "1" });
+      }
+      return;
+    } else if (supportsApprovalMode) {
       if (selectedNativeHarness === "codex-native") {
         // Bypass is launch-only and preserves the underlying approval preset.
         const selection = applyCodexApprovalSelection(mode, approvalMode);
@@ -5558,7 +5582,8 @@ function NewChatLandingContent({
     // harness's mode in place — e.g. codex's "full-access" carried onto
     // OpenCode — and flow into the launch args unchanged. A stale value not in
     // the current list resolves to the default for the same reason.
-    const seededMode = omniAgentAutoMode !== null ? editedOptions.mode : stored.mode;
+    const seededOptions = omniAgentAutoMode !== null ? editedOptions : stored;
+    const seededMode = seededOptions.mode;
     const resolve = (modes: readonly { value: string }[], dflt: string) =>
       seededMode != null && modes.some((m) => m.value === seededMode)
         ? seededMode
@@ -5616,6 +5641,12 @@ function NewChatLandingContent({
     if (supportsPermissionMode) {
       setPermissionMode(
         resolve(CLAUDE_NATIVE_PERMISSION_MODES, CLAUDE_NATIVE_DEFAULT_PERMISSION_MODE),
+      );
+      setPermissionModeChosen(
+        seededMode != null &&
+          CLAUDE_NATIVE_PERMISSION_MODES.some((m) => m.value === seededMode) &&
+          (seededMode !== CLAUDE_NATIVE_DEFAULT_PERMISSION_MODE ||
+            seededOptions[PERMISSION_MODE_CHOSEN_KEY] === "1"),
       );
       // The model + effort picker remembers its own last pick (same per-harness
       // snapshot the mode knob uses), validated against the current vocab. With
@@ -5795,6 +5826,7 @@ function NewChatLandingContent({
   useEffect(() => {
     if (pickedHarness !== AUTO_NATIVE_HARNESS_ID) return;
     setPermissionMode(CLAUDE_NATIVE_DEFAULT_PERMISSION_MODE);
+    setPermissionModeChosen(false);
   }, [pickedHarness]);
   // Native harnesses receive skill invocations as plain text for their CLI to interpret.
   const isNativeTerminalAgent = isNativeCodingAgent(selectedAgent);
@@ -7676,7 +7708,7 @@ function NewChatLandingContent({
             smartRoutingHarnessSelected || isGenieAgent
               ? undefined
               : agentSupportsPermissionMode &&
-                  permissionMode !== CLAUDE_NATIVE_DEFAULT_PERMISSION_MODE
+                  (permissionModeChosen || permissionMode !== CLAUDE_NATIVE_DEFAULT_PERMISSION_MODE)
                 ? ["--permission-mode", permissionMode]
                 : agentSupportsApprovalMode && approvalMode !== CODEX_NATIVE_DEFAULT_APPROVAL_MODE
                   ? (approvalModeTable.find((m) => m.value === approvalMode)?.args ?? [])
@@ -7831,6 +7863,7 @@ function NewChatLandingContent({
           supportsEffortPicker:
             selectedNativeHarness === "pi-native" || selectedNativeHarness === "codex-native",
           permissionMode,
+          permissionModeChosen,
           approvalMode,
           bypassSandbox,
           cursorExecMode,
@@ -8176,7 +8209,16 @@ function NewChatLandingContent({
   const homeProjectClose = (
     <HomeProjectCloseButton disabled={creating || homeProjectSaved} onClick={leaveHomeProject} />
   );
-  const workspaceControls = (
+  // With no host there is no folder or branch to pick, so the bar is hidden rather
+  // than showing unlabeled, disabled chips, unless it still carries other controls.
+  const showHostWorkspaceBar =
+    !sandboxSelected &&
+    homeProjectDraft === null &&
+    (!noExecutionTargetSelected || mcpRegistryPicker !== null || onClose !== undefined);
+  // Null when no bar shows, so a phone doesn't render an empty glass tray.
+  const workspaceControls = (sandboxSelected ||
+    homeProjectDraft !== null ||
+    showHostWorkspaceBar) && (
     <NewChatWorkspaceControls>
       {/* Keep the tray mounted while the execution target changes. */}
       {sandboxSelected && (
@@ -8330,7 +8372,7 @@ function NewChatLandingContent({
           />
         </ComposerWorkspaceBar>
       )}
-      {!sandboxSelected && homeProjectDraft === null && (
+      {showHostWorkspaceBar && (
         <ComposerWorkspaceBar
           key="workspace-controls"
           className="px-2 py-0.5 md:h-[37px] md:px-3 md:py-1.5"
@@ -8345,7 +8387,7 @@ function NewChatLandingContent({
             />
           )}
           <Popover open={workspacePopoverOpen} onOpenChange={setWorkspacePopoverOpen}>
-            {(!workspaceLoading || cachedWorkspace !== null) && (
+            {!noExecutionTargetSelected && (!workspaceLoading || cachedWorkspace !== null) && (
               <PopoverTrigger asChild>{workspaceChip}</PopoverTrigger>
             )}
             <PopoverContent
@@ -8418,7 +8460,8 @@ function NewChatLandingContent({
           )}
           {/* Worktree selection stays a separate real action from the directory picker. */}
           {(!workspaceLoading || cachedWorkspace !== null) &&
-            (noExecutionTargetSelected || workspaceIsGit) && (
+            !noExecutionTargetSelected &&
+            workspaceIsGit && (
               <Popover open={worktreePopoverOpen} onOpenChange={setWorktreePopoverOpen}>
                 <PopoverTrigger asChild>
                   <ComposerWorkspaceTrigger

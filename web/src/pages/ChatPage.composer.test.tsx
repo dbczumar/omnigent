@@ -4294,8 +4294,9 @@ describe("Composer model/effort label", () => {
 
   it("keeps the harness visible when model and effort are unresolved", () => {
     // A claude-native session before the snapshot fills llmModel/sessionReasoningEffort
-    // has no model label and no effort label. The read-only label renders
-    // nothing rather than a placeholder — the gear still owns the config path.
+    // has no model label and no effort label. Claude Code runs its default model
+    // when none is requested, so the label names it; the harness stays visible
+    // in the agent icon, and the gear still owns the config path.
     useChatStore.setState({
       sessionModelOverride: null,
       sessionReasoningEffort: null,
@@ -4313,7 +4314,7 @@ describe("Composer model/effort label", () => {
         })}
       />,
     );
-    expect(screen.getByTestId("composer-agent-config-value")).toHaveTextContent("Claude Code");
+    expect(screen.getByTestId("composer-agent-config-value")).toHaveTextContent(/^Default$/);
     // The gear is still present so the user can open the config modal.
     expect(screen.getByTestId("composer-config-gear")).toBeTruthy();
   });
@@ -4399,7 +4400,7 @@ describe("Composer model/effort label", () => {
 
   it("does NOT fall back to the bare vendor name for a native wrapper with no model", () => {
     // A native wrapper's harnessLabel is the bare vendor name ("Claude"), which
-    // the gear tooltip owns now — the label must stay empty when unresolved
+    // the gear tooltip owns now — an unresolved model names the harness default
     // rather than resurrecting it. Only SDK/bundle agents get the fallback.
     useChatStore.setState({
       sessionModelOverride: null,
@@ -4418,7 +4419,7 @@ describe("Composer model/effort label", () => {
         })}
       />,
     );
-    expect(screen.getByTestId("composer-agent-config-value")).toHaveTextContent("Claude Code");
+    expect(screen.getByTestId("composer-agent-config-value")).toHaveTextContent(/^Default$/);
   });
 
   it("surfaces a cursor-native session's model from the override", () => {

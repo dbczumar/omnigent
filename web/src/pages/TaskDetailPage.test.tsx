@@ -947,6 +947,18 @@ describe("header actions", () => {
     );
   });
 
+  it("a tap on the Switch's wider hit area pauses the task too", () => {
+    setTask(task({ state: "active" }));
+    renderPage();
+    const hitArea = screen.getByTestId("task-detail-pause-hit-area");
+    expect(hitArea).toHaveClass("mobile-touch-target");
+    fireEvent.click(hitArea);
+    expect(updateMutate).toHaveBeenCalledWith(
+      { id: "st_1", input: { state: "paused" } },
+      expect.anything(),
+    );
+  });
+
   it("toggling the Switch on resumes a paused task (update to active)", () => {
     setTask(task({ state: "paused" }));
     renderPage();
@@ -2406,6 +2418,78 @@ describe("runs of a saved workflow", () => {
     );
     fireEvent.click(within(row).getByTestId("run-graph-button"));
     expect(screen.getByTestId("workflow-graph-overlay")).toHaveAttribute("data-title", "Triage");
+  });
+});
+
+describe("retrying a run whose host dropped", () => {
+  const HOST_DROP_DETAIL = "Runner disconnected unexpectedly.";
+
+  it("says the run stopped partway and retries it with Run now, without opening the session", () => {
+    setTask(task());
+    setRuns([
+      run({
+        id: "run_drop",
+        status: "failed",
+        errorCode: "runner_disconnected",
+        errorDetail: HOST_DROP_DETAIL,
+        conversationId: "c_7",
+      }),
+    ]);
+    renderPage();
+    const row = screen.getByTestId("task-detail-run");
+    expect(within(row).getByTestId("run-failure-stage")).toHaveTextContent("Host");
+    expect(within(row).getByTestId("run-failure")).toHaveTextContent(
+      "The connection to the host dropped before the run finished, so the agent stopped partway.",
+    );
+    // The friendly reason already says what happened, so the raw error text is left out.
+    expect(within(row).queryByTestId("run-failure-detail")).toBeNull();
+    expect(screen.queryByText(HOST_DROP_DETAIL)).toBeNull();
+
+    const link = within(row).getByTestId("run-open");
+    const retry = within(row).getByTestId("run-retry");
+    expect(link.contains(retry)).toBe(false);
+    fireEvent.click(retry);
+    expect(runNowMutate).toHaveBeenCalledOnce();
+    expect(runNowMutate).toHaveBeenCalledWith("st_1", expect.anything());
+    expect(navigate).not.toHaveBeenCalled();
+    expect(link).toHaveAttribute("href", "/c/c_7");
+  });
+
+  it("offers the retry only on the latest run", () => {
+    setTask(task());
+    setRuns([
+      run({ id: "run_new", status: "failed", errorCode: "runner_disconnected" }),
+      run({ id: "run_old", status: "failed", errorCode: "runner_interrupted" }),
+    ]);
+    renderPage();
+    const [latest, older] = screen.getAllByTestId("task-detail-run");
+    expect(within(latest!).getByTestId("run-retry")).toBeInTheDocument();
+    expect(within(older!).getByTestId("run-failure")).toHaveTextContent(
+      "Host · The host restarted during the run, so the agent stopped partway.",
+    );
+    expect(within(older!).queryByTestId("run-retry")).toBeNull();
+  });
+
+  it("offers the retry on the latest host-drop run only", () => {
+    setTask(task());
+    setRuns([run({ id: "run_fail", status: "failed", errorCode: "runner_start_failed" })]);
+    renderPage();
+    expect(screen.queryByTestId("run-retry")).toBeNull();
+  });
+
+  it("offers no retry where Run now is not allowed", () => {
+    vi.mocked(useViewerId).mockReturnValue("bob@example.com");
+    setTask(task({ ownerUserId: "alice@example.com", viewerRole: "viewer" }));
+    setRuns([run({ status: "failed", errorCode: "runner_disconnected" })]);
+    render(
+      <CapabilitiesProvider
+        info={{ ...SERVER_INFO_OFFLINE_FALLBACK, scheduled_task_sharing: true }}
+      >
+        {pageTree()}
+      </CapabilitiesProvider>,
+    );
+    expect(screen.getByTestId("task-detail-run")).toBeInTheDocument();
+    expect(screen.queryByTestId("run-retry")).toBeNull();
   });
 });
 

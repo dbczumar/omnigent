@@ -154,7 +154,8 @@ def _sandbox_source(chat: ChatSessionContract) -> list[dict[str, Any]]:
 def _open_fork(page: Page, session_id: str, entry: str) -> None:
     if entry == "message":
         page.locator('[data-testid="message-bubble"][data-role="assistant"]').first.hover()
-        page.get_by_test_id("fork-from-response").first.click()
+        page.get_by_test_id("reply-actions-menu").first.click()
+        page.get_by_test_id("fork-from-response").click()
     elif entry.startswith("sidebar"):
         row = page.locator(f'li[data-sidebar-session-id="{session_id}"]')
         row.hover()

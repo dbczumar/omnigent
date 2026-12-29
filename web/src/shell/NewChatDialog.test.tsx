@@ -2353,20 +2353,11 @@ describe("NewChatLandingScreen initial picker loading", () => {
       expect(screen.getByTestId("new-chat-landing-host-chip")).toHaveAccessibleName(
         expect.stringContaining("No host selected"),
       );
-      expect(screen.getByTestId("new-chat-landing-workspace-chip")).toHaveAccessibleName(
-        "Working directory: No host selected",
-      );
-      expect(screen.getByTestId("new-chat-landing-workspace-chip")).toBeDisabled();
-      expect(screen.getByTestId("new-chat-landing-workspace-chip")).not.toHaveTextContent(
-        "No host selected",
-      );
-      expect(screen.getByTestId("new-chat-landing-branch-chip")).toHaveAccessibleName(
-        "No host selected",
-      );
-      expect(screen.getByTestId("new-chat-landing-branch-chip")).toBeDisabled();
-      expect(screen.getByTestId("new-chat-landing-branch-chip")).not.toHaveTextContent(
-        "No host selected",
-      );
+      // With no host there is nothing to pick, so the folder and branch chips are hidden
+      // instead of showing as unlabeled icons.
+      expect(screen.queryByTestId("new-chat-landing-workspace-controls")).toBeNull();
+      expect(screen.queryByTestId("new-chat-landing-workspace-chip")).toBeNull();
+      expect(screen.queryByTestId("new-chat-landing-branch-chip")).toBeNull();
       expect(screen.getByTestId("new-chat-landing-agent-select")).toHaveAccessibleName(
         "No host selected",
       );
@@ -16539,6 +16530,19 @@ describe("NewChatLandingScreen agent landing", () => {
     expect(JSON.stringify(setPendingInitialPromptMock.mock.calls[0]![1])).toContain(
       "Set this up as an automation, then run it once now.",
     );
+  });
+
+  it("starts in Auto even when Manual was picked for another chat", async () => {
+    localStorage.setItem(
+      "omnigent:last-mode-by-harness",
+      JSON.stringify({ "claude-native": { mode: "default", modeChosen: "1" } }),
+    );
+    renderLanding({}, "/?project=Omni");
+    const cards = await screen.findAllByTestId("agent-starter");
+    await waitFor(() => expect(cards[0]).toBeEnabled());
+    fireEvent.click(cards[0]);
+    const { body } = await readCreateBody();
+    expect(body.terminal_launch_args).toEqual(["--permission-mode", "auto"]);
   });
 
   it("shows the agent's Tasks beside the greeting before its thread exists", async () => {

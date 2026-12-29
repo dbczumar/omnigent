@@ -36,4 +36,15 @@ describe("describeSendFailure", () => {
     const error = new ApiError("Session not found", 404, "not_found");
     expect(describeSendFailure(error)).toEqual({ message: "Session not found", code: "not_found" });
   });
+
+  it("never shows routing detail when a send reached the wrong replica", () => {
+    const error = new ApiError(
+      "session runner is on another replica; resend with header X-Databricks-Omnigent-Slice-Key: h1",
+      400,
+      "wrong_replica",
+    );
+    const { message, code } = describeSendFailure(error);
+    expect(code).toBe("wrong_replica");
+    expect(message).not.toMatch(/replica|header|slice/i);
+  });
 });

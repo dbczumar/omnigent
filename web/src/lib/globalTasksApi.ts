@@ -175,20 +175,54 @@ export interface GlobalTaskList {
 
 export type TaskShow = "mine" | "all";
 
+/** Whose tasks an agent's panel lists; "all" is for the agent's owner and Managers. */
+export type AgentTaskFilter = "mine" | "projects" | "all";
+
+/**
+ * Which tasks a list reads. With no `project` it's every board the caller can see, under
+ * `show`; with one it's that board (an agent's or a project's) under `filter`, plus the
+ * asks there routed to the caller.
+ */
+export interface TaskListScope {
+  show?: TaskShow;
+  doneDays: number;
+  project?: string;
+  filter?: AgentTaskFilter;
+}
+
 export const globalTaskKeys = {
   all: ["global-tasks"] as const,
   list: (show: TaskShow, doneDays: number) => ["global-tasks", show, doneDays] as const,
+  scope: (scope: TaskListScope) =>
+    scope.project == null
+      ? globalTaskKeys.list(scope.show ?? "mine", scope.doneDays)
+      : (["global-tasks", "board", scope.project, scope.filter ?? "mine", scope.doneDays] as const),
 };
 
 export { TARGET_DATE_LABEL };
 
-/** Every task the caller can see, read in one request across all their boards. */
-export async function listGlobalTasks(
-  show: TaskShow,
-  doneDays: number,
+/** How long done tasks stay listed in an agent's Tasks tab. */
+export const AGENT_TASKS_DONE_DAYS = 7;
+
+/** An agent's Tasks tab: its board under *filter*, with the past week's done tasks. */
+export function agentBoardScope(
+  projectId: string,
+  filter: AgentTaskFilter = "mine",
+): TaskListScope {
+  return { project: projectId, filter, doneDays: AGENT_TASKS_DONE_DAYS };
+}
+
+/** The tasks in *scope*, read in one request across every board it covers. */
+export async function listTasks(
+  scope: TaskListScope,
   signal?: AbortSignal,
 ): Promise<GlobalTaskList> {
-  const params = new URLSearchParams({ show, done_days: String(doneDays) });
+  const doneDays = String(scope.doneDays);
+  const params = new URLSearchParams(
+    scope.project == null
+      ? { show: scope.show ?? "mine", done_days: doneDays }
+      : { done_days: doneDays, project: scope.project, filter: scope.filter ?? "mine" },
+  );
   const res = await authenticatedFetch(`/v1/factory/tasks?${params}`, { signal });
   if (!res.ok) throw await apiErrorFromResponse(res);
   return (await res.json()) as GlobalTaskList;
@@ -259,26 +293,6 @@ export async function holdTask(task: GlobalTask): Promise<unknown> {
   );
   if (!res.ok) throw await apiErrorFromResponse(res);
   return res.json();
-}
-
-/** Whose tasks an agent's panel lists; "all" is for the agent's owner and Managers. */
-export type AgentTaskFilter = "mine" | "projects" | "all";
-
-export const agentTaskKeys = {
-  board: (projectId: string, filter: AgentTaskFilter = "mine") =>
-    ["global-tasks", "board", projectId, filter] as const,
-};
-
-/** One agent's tasks under *filter*, with the asks routed to the caller under any filter. */
-export async function listAgentTasks(
-  projectId: string,
-  filter: AgentTaskFilter = "mine",
-  signal?: AbortSignal,
-): Promise<GlobalTask[]> {
-  const params = new URLSearchParams({ done_days: "7", project: projectId, filter });
-  const res = await authenticatedFetch(`/v1/factory/tasks?${params}`, { signal });
-  if (!res.ok) throw await apiErrorFromResponse(res);
-  return ((await res.json()) as GlobalTaskList).data;
 }
 
 export const taskMilestoneKeys = {

@@ -75,10 +75,10 @@ _TRACK_REPLY_ACTIONS = """
     const bubble = [...document.querySelectorAll(
       '[data-testid="message-bubble"][data-role="assistant"]')].find(
       (b) => (b.textContent || '').includes(reply));
-    const link = bubble && bubble.querySelector('[data-testid="copy-message-link"]');
-    if (link) {
+    const menu = bubble && bubble.querySelector('[data-testid="reply-actions-menu"]');
+    if (menu) {
       window.__replyActionOpacity.push(
-        Number(getComputedStyle(link.parentElement.parentElement).opacity));
+        Number(getComputedStyle(menu.parentElement.parentElement).opacity));
     }
   };
   const frame = () => {

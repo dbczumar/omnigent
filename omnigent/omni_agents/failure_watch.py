@@ -41,7 +41,6 @@ from typing import TYPE_CHECKING, Any, Literal
 from omnigent.entities import Conversation, Project
 from omnigent.factory.assignees import Roles, project_roles
 from omnigent.factory.background import OwnedProjects, background_scope, project_owner_scope
-from omnigent.factory.identity_store import BACK_OFFICE_IDENTITY_UUID, identity_key
 from omnigent.factory.instructions import WRAPPER_TAGS, defuse_tags, fenced_data
 from omnigent.factory.runtime import FactoryRuntime
 from omnigent.factory.stages import project_stages
@@ -74,13 +73,19 @@ from omnigent.omni_agents.hand_offs import (
 from omnigent.omni_agents.scope import TASK_LABEL_KEY
 from omnigent.planes.api import TurnDelivery, TurnDeliveryRequest
 from omnigent.planes.project_records import (
+    BACK_OFFICE_IDENTITY_UUID,
     EventActor,
     Ticket,
     TicketChange,
     TicketEvent,
     factory_settings,
+    identity_key,
 )
-from omnigent.stores.conversation_store import PROJECT_IDENTITY_LABEL_KEY, ConversationStore
+from omnigent.stores.conversation_store import (
+    PROJECT_IDENTITY_LABEL_KEY,
+    STARTUP_LABEL,
+    ConversationStore,
+)
 from omnigent.stores.conversation_store.activity_error import LATEST_ACTIVITY_ERROR_LABEL_KEY
 from omnigent.util.session_lifecycle import CLOSED_LABEL_KEY, is_session_closed
 from omnigent.util.uuid import parse_uuid as parse_id
@@ -112,6 +117,8 @@ _SESSION_LABEL_KEYS = (
 Health = Literal["ok", "prompt", "dead", "stalled"]
 #: Restarts the ticket's worker through the per-ticket worker path: (project id, ticket id).
 Reconcile = Callable[[str, str], Awaitable[Any]]
+#: Sends a session's saved inputs on, starting its runner if it's gone: (session id).
+ResumeInputs = Callable[[str], Awaitable[Any]]
 
 
 @dataclass(frozen=True)
@@ -237,6 +244,7 @@ class FailureWatch:
         delivery: TurnDelivery,
         *,
         reconcile: Reconcile | None = None,
+        resume_inputs: ResumeInputs | None = None,
         owner_scope: Callable[[str | None], AbstractContextManager[object]] | None = None,
         owned_projects: OwnedProjects | None = None,
         budget: BudgetWatch | None = None,
@@ -247,6 +255,7 @@ class FailureWatch:
         self._conversations = conversations
         self._delivery = delivery
         self._reconcile = reconcile
+        self._resume_inputs = resume_inputs
         self._owner_scope = owner_scope
         self._owned_projects = owned_projects
         self._clock = clock
@@ -392,7 +401,7 @@ class FailureWatch:
         agent = label_value(ticket, HANDED_OFF_LABEL) or "The agent"
         thread_id = label_value(ticket, HAND_OFF_THREAD_LABEL)
         waited = self._clock() - ticket.created_at
-        if thread_id is None or waited < HAND_OFF_STALL_SECONDS:
+        if thread_id is None or waited < OWN_WORK_RETRY_SECONDS:
             return
         flag_prefix = hand_off_stall_reason(agent, 0).rsplit(" after ", 1)[0]
         stuck = label_value(ticket, STUCK_LABEL)
@@ -402,6 +411,11 @@ class FailureWatch:
         started = await asyncio.to_thread(
             hand_off_started, self._conversations, ticket.id, thread_id
         )
+        # Once flagged Stuck, the person decides whether to send it again.
+        if started is not True and not ours and self._resume_inputs is not None:
+            await self._resume_thread(thread_id)
+        if waited < HAND_OFF_STALL_SECONDS:
+            return
         if started is None:
             # Unknown, such as a delivery that already failed and says so: never a false flag.
             return
@@ -430,6 +444,31 @@ class FailureWatch:
             ),
             seed="omni-hand-off-stalled",
         )
+
+    async def _resume_thread(self, thread_id: str) -> None:
+        """Send a hand-off thread's saved request on, starting its runner if it's gone.
+
+        One saved while the thread's host was away isn't sent when the host returns, and a
+        runner that exited never asks for it. A closed thread, or one whose start failed,
+        is left for the person.
+        """
+        assert self._resume_inputs is not None
+        thread = await asyncio.to_thread(
+            self._conversations.get_conversation,
+            thread_id,
+            label_keys=(CLOSED_LABEL_KEY, STARTUP_LABEL),
+        )
+        if (
+            thread is None
+            or thread.archived
+            or thread.labels.get(STARTUP_LABEL) == "failed"
+            or is_session_closed(thread.labels, thread.title, conversation_id=thread.id)
+        ):
+            return
+        try:
+            await self._resume_inputs(thread_id)
+        except Exception:
+            _logger.warning("Failure watch could not resume a hand-off's thread", exc_info=True)
 
     async def _own_work(
         self,

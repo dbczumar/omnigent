@@ -102,6 +102,36 @@ import { FileEditDiffView } from "./FileEditBody";
 import { ToolValueView } from "./ToolValueView";
 import { FilePathAwareMessageResponse, SessionMentionPill } from "./ChatMarkdown";
 
+// Omnigent's own review of an automation change. Its message is already written for the
+// person approving it, so the card drops the policy id and shows the raw settings on demand.
+const AUTOMATION_REVIEW_POLICIES = new Set([
+  "__ask_on_scheduled_task_change",
+  "__check_scheduled_task_change",
+]);
+
+/** The review's text without the ``<policy>: `` prefix the policy engine adds to an ask. */
+function automationReviewMessage(policyName: string, message: string): string {
+  const prefix = `${policyName}: `;
+  return message.startsWith(prefix) ? message.slice(prefix.length) : message;
+}
+
+/** The automation change's raw settings, folded away: the message above already says them. */
+function AutomationDetails({ preview }: { preview: string }) {
+  return (
+    <Collapsible className="group text-sm">
+      <CollapsibleTrigger className="flex cursor-pointer items-center gap-1 text-muted-foreground hover:text-foreground">
+        <ChevronRightIcon className="size-3 transition-transform group-data-[state=open]:rotate-90" />
+        Details
+      </CollapsibleTrigger>
+      <CollapsibleContent className="pt-2">
+        <pre className="max-h-48 overflow-y-auto rounded bg-muted px-2 py-1 font-mono text-sm text-foreground whitespace-pre-wrap break-words">
+          {preview}
+        </pre>
+      </CollapsibleContent>
+    </Collapsible>
+  );
+}
+
 const AUTO_RESOLVED_DETAIL =
   "This request was answered outside this view, for example in the " +
   "agent's own terminal, another tab, or the approve page.";
@@ -516,7 +546,7 @@ export function ApprovalCard({
   sendFailure = null,
   nativeDelivery,
   elicitationId,
-  message,
+  message: rawMessage,
   phase,
   policyName,
   contentPreview,
@@ -540,6 +570,8 @@ export function ApprovalCard({
   requester,
   className,
 }: ApprovalCardProps) {
+  const isAutomationReview = AUTOMATION_REVIEW_POLICIES.has(policyName);
+  const message = isAutomationReview ? automationReviewMessage(policyName, rawMessage) : rawMessage;
   // Only the prompt that ⌘↵ and Esc act on names them on its buttons.
   const hotkeyTarget = useApprovesOnHotkey(elicitationId, status === "pending");
   useApprovalPromptOnScreen(elicitationId, inChat && status === "pending");
@@ -669,11 +701,15 @@ export function ApprovalCard({
   // that asked — and show nothing when the stamp names no vendor. A real policy
   // name renders verbatim so users can tell which of their policies asked.
   const isNativePolicy = isNativePolicyName(policyName);
-  const policyLabel = isNativePolicy ? (nativePolicyDisplayName(policyName) ?? "") : policyName;
+  const policyLabel = isAutomationReview
+    ? ""
+    : isNativePolicy
+      ? (nativePolicyDisplayName(policyName) ?? "")
+      : policyName;
   // Native prompts also stamp a constant, internal-sounding phase
   // ("pre_tool_use", "codex_command_approval", ...). It carries no
   // information the card doesn't already show, so hide it for them.
-  const showPhase = phase !== "" && !isNativePolicy;
+  const showPhase = phase !== "" && !isNativePolicy && !isAutomationReview;
   const askUserQuestionTitle = questionPromptTitle(policyName, phase, message);
 
   const fileEditDiff = useMemo(
@@ -1208,7 +1244,9 @@ export function ApprovalCard({
               ? askUserQuestionTitle
               : isMultiChoice
                 ? "Choose an option"
-                : "Approval required"}
+                : isAutomationReview
+                  ? "Automation approval"
+                  : "Approval required"}
         {policyLabel && !isAskUserQuestion && !isExitPlanMode && (
           <span className="text-muted-foreground text-sm">· {policyLabel}</span>
         )}
@@ -1270,7 +1308,17 @@ export function ApprovalCard({
           </>
         ) : (
           <>
-            <ElicitationMessage message={message} className="whitespace-pre-line" />
+            {isAutomationReview ? (
+              // Capped so Approve and Reject stay on screen above a phone's composer.
+              <div
+                data-testid="automation-review-message"
+                className="max-h-[35vh] overflow-y-auto overscroll-contain"
+              >
+                <ElicitationMessage message={message} className="whitespace-pre-line" />
+              </div>
+            ) : (
+              <ElicitationMessage message={message} className="whitespace-pre-line" />
+            )}
             {agyPermission?.actionDescription && (
               <span className="text-sm text-muted-foreground" data-testid="agy-action-description">
                 {agyPermission.actionDescription}
@@ -1284,6 +1332,8 @@ export function ApprovalCard({
             )}
             {shellCommand !== null ? (
               <ShellCommandView subject={shellCommand} preview={formattedPreview} />
+            ) : isAutomationReview ? (
+              formattedPreview && <AutomationDetails preview={formattedPreview} />
             ) : (
               formattedPreview && (
                 <pre className="max-h-64 overflow-y-auto rounded bg-muted px-2 py-1 font-mono text-sm text-foreground whitespace-pre-wrap break-words">

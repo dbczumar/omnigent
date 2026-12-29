@@ -14,6 +14,7 @@ from omnigent.factory.identity_store import (
     BACK_OFFICE_IDENTITY_UUID,
     BACK_OFFICE_NAME,
     LEAD_IDENTITY_UUID,
+    identity_key,
     retired_identities,
 )
 from omnigent.factory.project_settings import (
@@ -47,6 +48,7 @@ __all__ = [
     "TicketRef",
     "factory_enabled",
     "factory_settings",
+    "identity_key",
     "retired_identities",
     "stored_file_view",
     "validate_mandate",

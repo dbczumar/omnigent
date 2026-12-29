@@ -9,6 +9,7 @@ import { useServerInfo } from "@/lib/CapabilitiesContext";
 import { isFeatureEnabled } from "@/lib/capabilities";
 import { hasPendingOwnElicitation } from "@/lib/blocks";
 import { parentIdFromLabels } from "@/lib/sessionHost";
+import { turnEndedWithReply } from "@/lib/turnStopReason";
 import {
   pausedLabel,
   sessionTaskList,
@@ -35,8 +36,8 @@ export interface SessionTasksView extends SessionTaskList {
   sessionWorking: boolean;
   /**
    * What the list says while the session is idle with tasks the agent could
-   * run and none waiting for the user: "Stopped", or "Run ended" after an
-   * automation run. Null otherwise.
+   * run and none waiting for the user: "Waiting on you" after the agent's
+   * reply, "Run ended" after an automation run, else "Stopped". Null otherwise.
    */
   paused: PausedLabel | null;
 }
@@ -71,6 +72,9 @@ export function useSessionTasks(
       conversationId ?? null,
     ),
   );
+  const endedWithReply = useConversationEntryValue(conversationId ?? null, (state) =>
+    turnEndedWithReply(state.blocks),
+  );
   const entries = journalSupported ? journal.entries : NO_ENTRIES;
   const tasks = sessionTaskList(
     entries,
@@ -84,6 +88,6 @@ export function useSessionTasks(
     journalSupported,
     loading: serverInfo === "loading" || journal.isLoading,
     sessionWorking,
-    paused: pausedLabel(tasks.progress, entries, sessionWorking),
+    paused: pausedLabel(tasks.progress, entries, sessionWorking, undefined, endedWithReply),
   };
 }

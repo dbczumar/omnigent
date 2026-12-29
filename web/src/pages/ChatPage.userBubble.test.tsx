@@ -828,7 +828,7 @@ describe("UserBubble copy-link button", () => {
   });
 });
 
-describe("AssistantBubble copy-link button", () => {
+describe("AssistantBubble copy link", () => {
   afterEach(() => {
     vi.unstubAllGlobals();
   });
@@ -845,7 +845,8 @@ describe("AssistantBubble copy-link button", () => {
       "data-message-id",
       "codex_turn_123",
     );
-    fireEvent.click(screen.getByRole("button", { name: "Copy link" }));
+    await userEvent.click(screen.getByRole("button", { name: "More actions" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Copy link" }));
     await waitFor(() =>
       expect(writeText).toHaveBeenCalledWith("https://app.example/c/conv_1?message=codex_turn_123"),
     );
