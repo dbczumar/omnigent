@@ -71,7 +71,7 @@ export interface TaskRowContext {
   viewerId?: string | null;
   /** Who asked for the task, when the list mixes requesters. */
   requesterOf?: (task: GlobalTask) => string | null;
-  /** Extra text at the end of the row's details, such as an agent's task cost. */
+  /** Extra text at the end of the row's gray line, such as an agent's task cost. */
   extraOf?: (task: GlobalTask) => ReactNode;
   /** The agent whose list this is: its rows don't name it again. */
   listAgentId?: string | null;
@@ -218,6 +218,46 @@ function TaskGroup({
   );
 }
 
+/** The automation row's status pill; pink only for what's waiting on the viewer. */
+const PILL_CLASS = "shrink-0 whitespace-nowrap rounded-full px-1.5 py-0.5 text-[10px] font-medium";
+const MUTED_PILL_CLASS = "bg-muted text-muted-foreground";
+const NEEDS_YOU_PILL_CLASS = "bg-pink-50 text-pink-700 dark:bg-pink-950/40 dark:text-pink-300";
+
+const DAY_SECONDS = 24 * 60 * 60;
+
+/** "Stuck 2d" once a stuck task has sat a day or more since it last moved. */
+function stuckLabel(updatedAt: number): string {
+  if (!updatedAt) return "Stuck";
+  const seconds = Math.max(0, Date.now() / 1000 - updatedAt);
+  if (seconds >= DAY_SECONDS) return `Stuck ${Math.floor(seconds / DAY_SECONDS)}d`;
+  if (seconds >= 3600) return `Stuck ${Math.floor(seconds / 3600)}h`;
+  return `Stuck ${Math.max(1, Math.floor(seconds / 60))}m`;
+}
+
+/** An ask's question alone: the sentence that asks it, without the lead-up or what follows. */
+export function shortQuestion(text: string): string {
+  const flat = text.replace(/\s+/g, " ").trim();
+  // A "?" inside code is part of the code, not the end of the question.
+  let ticks = 0;
+  let end = -1;
+  for (let i = 0; i < flat.length; i += 1) {
+    if (flat[i] === "`") ticks += 1;
+    else if (flat[i] === "?" && ticks % 2 === 0) {
+      end = i;
+      break;
+    }
+  }
+  if (end < 0) return flat;
+  const before = flat.slice(0, end);
+  const sentenceStart = Math.max(
+    before.lastIndexOf(". "),
+    before.lastIndexOf("! "),
+    before.lastIndexOf(": "),
+  );
+  const asked = flat.slice(sentenceStart < 0 ? 0 : sentenceStart + 2, end + 1).trim();
+  return asked.charAt(0).toUpperCase() + asked.slice(1);
+}
+
 /** A task realized through a project links to its page; the nav calls it a project. */
 function ProjectLink({
   task,
@@ -245,19 +285,6 @@ function ProjectLink({
   );
 }
 
-/** The automation row's status pill; pink only for what's waiting on the viewer. */
-const PILL_CLASS = "shrink-0 whitespace-nowrap rounded-full px-1.5 py-0.5 text-[10px] font-medium";
-const MUTED_PILL_CLASS = "bg-muted text-muted-foreground";
-const NEEDS_YOU_PILL_CLASS = "bg-pink-50 text-pink-700 dark:bg-pink-950/40 dark:text-pink-300";
-
-const DAY_SECONDS = 24 * 60 * 60;
-
-/** "Stuck 2d" once a stuck task has sat a day or more since it last moved. */
-function stuckLabel(updatedAt: number): string {
-  const days = updatedAt ? Math.floor((Date.now() / 1000 - updatedAt) / DAY_SECONDS) : 0;
-  return days >= 1 ? `Stuck ${days}d` : "Stuck";
-}
-
 export function TaskRow({
   task,
   lit = false,
@@ -275,18 +302,22 @@ export function TaskRow({
   // A question on one of the task's milestones is answered on that milestone.
   const milestone = task.ask == null ? (task.waiting_on ?? null) : null;
   const asked = milestone ? waitingMilestoneTask(task) : task;
-  // Only the question itself: an ask's "Waiting: … Meanwhile: …" stays in the task.
+  // Only the question itself: the rest of the ask, and its "Waiting: … Meanwhile: …", stay
+  // in the task.
   const question = task.needs_you
-    ? splitAskContext(
-        questionForViewer(
-          asked.ask?.question ?? approvalWait(asked) ?? asked.needs_human ?? "Waiting on you",
-          viewerId,
-        ),
-      ).question
+    ? shortQuestion(
+        splitAskContext(
+          questionForViewer(
+            asked.ask?.question ?? approvalWait(asked) ?? asked.needs_human ?? "Waiting on you",
+            viewerId,
+          ),
+        ).question,
+      )
     : null;
   // Why a task is stuck says more than its last update did.
   const update =
     question ??
+    handOffStatus(task) ??
     (task.stuck && task.stuck_reason
       ? task.stuck_reason
       : task.latest_update &&
@@ -310,20 +341,20 @@ export function TaskRow({
   // A project task names its project too, so same-titled tasks from two projects differ.
   const project =
     hasProject(task) && task.project_name !== shownOwner && !onListAgent ? task.project_name : null;
+  // One gray line: the question alone, or what's happening, who, and when. The rest
+  // (milestones, progress, the task's own project) is on the task.
+  const requester = requesterOf?.(task) ?? null;
   const line = question
     ? [question]
-    : [update, shownOwner, project, date].filter((part): part is string => Boolean(part));
-  const requester = requesterOf?.(task) ?? null;
-  const extra = extraOf?.(task) ?? null;
-  const details = [
-    milestone ? `on “${milestone.title}”` : null,
-    task.progress ? `${task.progress.done}/${task.progress.total} done` : null,
-    task.via ? `via ${task.via}` : null,
-    requester ? `requested by ${requester}` : null,
-  ].filter(Boolean);
-  const handOff = handOffStatus(task);
-  const hasDetails =
-    details.length > 0 || handOff != null || task.task_project != null || extra != null;
+    : [
+        update,
+        shownOwner,
+        task.via && `via ${task.via}`,
+        project,
+        requester && `requested by ${requester}`,
+        date,
+      ].filter((part): part is string => Boolean(part));
+  const extra = question ? null : (extraOf?.(task) ?? null);
   return (
     <div
       role="button"
@@ -396,35 +427,21 @@ export function TaskRow({
           )}
         </span>
       </div>
-      {line.length > 0 && (
+      {(line.length > 0 || extra != null || task.task_project != null) && (
         <div
-          className="flex min-w-0 items-center text-ui text-muted-foreground/80"
+          className="flex min-w-0 items-center gap-1.5 text-ui text-muted-foreground/80"
           data-testid={`task-row-subtitle-${task.id}`}
         >
-          <span className="line-clamp-2 min-w-0 break-words @2xl:line-clamp-none @2xl:truncate">
+          <span
+            className="line-clamp-2 min-w-0 break-words @2xl:line-clamp-none @2xl:truncate"
+            title={line.join(" · ")}
+          >
             {line.join(" · ")}
           </span>
-        </div>
-      )}
-      {hasDetails && (
-        <div
-          className="flex min-w-0 flex-wrap items-center gap-x-1.5 text-xs text-muted-foreground"
-          data-testid={`task-row-details-${task.id}`}
-        >
-          {details.length > 0 && <span className="min-w-0 truncate">{details.join(" · ")}</span>}
-          {handOff && details.length > 0 && <span aria-hidden="true">·</span>}
-          {handOff && (
-            <span
-              className="max-w-full min-w-0 shrink truncate"
-              title={handOff}
-              data-testid={`task-row-hand-off-${task.id}`}
-            >
-              {handOff}
-            </span>
-          )}
           {task.task_project && <ProjectLink task={task} project={task.task_project} />}
           {extra != null && (
-            <span className="min-w-0 truncate" data-testid={`task-row-extra-${task.id}`}>
+            <span className="shrink-0" data-testid={`task-row-extra-${task.id}`}>
+              {line.length > 0 && <span aria-hidden="true">· </span>}
               {extra}
             </span>
           )}
