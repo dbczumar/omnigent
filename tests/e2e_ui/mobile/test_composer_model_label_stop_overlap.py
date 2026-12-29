@@ -70,14 +70,16 @@ _IPHONE_VIEWPORT = {"width": 390, "height": 664}
 # label to fit on one row with room to spare.
 _DESKTOP_VIEWPORT = {"width": 1800, "height": 900}
 
-# The reporter's session shape: a Databricks-served Claude model (shown raw —
-# the id is not in the alias catalog) at xhigh effort. The composer label
-# reads ``databricks-claude-fable-5-extended-thinking xHigh``. Long enough
-# (~282px at text-sm) that it can never share a phone-width action row with
-# the other controls — so the row MUST collapse it to the harness icon. On the
-# buggy build it either extends beneath the Stop button or wraps the whole
-# right-hand group onto a second line.
+# The reporter's session shape: a Databricks-served Claude model (the id is not
+# in the alias catalog) at xhigh effort. Shown raw, the composer label read
+# ``databricks-claude-fable-5-extended-thinking xHigh``, too long (~282px at
+# text-sm) to share a phone-width action row with the other controls — so the
+# row MUST collapse it to the harness icon. On the buggy build it either
+# extends beneath the Stop button or wraps the whole right-hand group onto a
+# second line.
 _MODEL_ID = "databricks-claude-fable-5-extended-thinking"
+# This fork's trigger names a full Claude model id by its family.
+_MODEL_LABEL = "Fable"
 _EFFORT = "xhigh"
 
 # Unique sentinel so the mock LLM's blocking gate fires only for this test's
@@ -335,8 +337,8 @@ def test_composer_model_label_stays_clear_of_stop_button_on_mobile(
         trigger = page.get_by_test_id("composer-config-gear")
         label = page.get_by_test_id("composer-agent-config-value")
         expect(trigger).to_be_visible(timeout=15_000)
-        expect(label).to_contain_text(_MODEL_ID)
-        expect(page.get_by_test_id("mobile-header-controls-slot")).to_contain_text(_MODEL_ID)
+        expect(label).to_contain_text(_MODEL_LABEL)
+        expect(page.get_by_test_id("mobile-header-controls-slot")).to_contain_text(_MODEL_LABEL)
         expect(label).to_have_class(re.compile(r"\bsr-only\b"))
         _screenshot(page, "chat-composer-phone-collapsed")
 
@@ -384,7 +386,7 @@ def test_composer_model_label_stays_clear_of_stop_button_on_mobile(
         # Widening preserves the model in the accessible trigger even when the
         # expanded action set still requires icon-only labels.
         page.set_viewport_size(_DESKTOP_VIEWPORT)
-        expect(label).to_contain_text(_MODEL_ID)
+        expect(label).to_contain_text(_MODEL_LABEL)
         # Measured against the model trigger, not the Stop button: the gated turn
         # may have finished by now, and the row check doesn't depend on it.
         _assert_same_row(_box(page.get_by_test_id("composer-attach")), _box(trigger))

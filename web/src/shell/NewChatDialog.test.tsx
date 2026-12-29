@@ -16562,6 +16562,34 @@ describe("NewChatLandingScreen agent landing", () => {
     ).toBe(true);
   });
 
+  it("on a phone, gives the greeting the space above the composer and a placeholder that fits", async () => {
+    const restoreViewport = forceMobileViewport();
+    try {
+      renderLanding({}, "/?project=Omni");
+      await screen.findByRole("heading", { name: "What can I take off your plate?" });
+      // The greeting area grows and scrolls on its own, so the composer sits at the bottom.
+      expect(screen.getByTestId("agent-landing-area")).toHaveClass(
+        "max-md:flex-1",
+        "max-md:overflow-y-auto",
+      );
+      expect(screen.getByTestId("new-chat-landing-input")).toHaveAttribute(
+        "placeholder",
+        "Ask anything…",
+      );
+    } finally {
+      restoreViewport();
+    }
+  });
+
+  it("names the agent in a desktop placeholder", async () => {
+    renderLanding({}, "/?project=Omni");
+    await screen.findByRole("heading", { name: "What can I take off your plate?" });
+    expect(screen.getByTestId("new-chat-landing-input")).toHaveAttribute(
+      "placeholder",
+      "Ask Omni anything…",
+    );
+  });
+
   it("shows the connect steps instead when no host is online", async () => {
     mockHosts([host("offline")]);
     renderLanding({}, "/?project=Omni");
@@ -16570,6 +16598,27 @@ describe("NewChatLandingScreen agent landing", () => {
     );
     expect(screen.queryByTestId("agent-starter")).toBeNull();
   });
+
+  it.each([
+    ["has failed", { status: "error", isError: true, isLoading: false, isPending: false }],
+    ["has not run", { fetchStatus: "idle", isLoading: false, isFetching: false }],
+  ] as const)("does not say a computer is needed when the host list %s", async (_, state) => {
+    mockHosts(undefined, state);
+    renderLanding({}, "/?project=Omni");
+    await screen.findByRole("heading", { name: "What can I take off your plate?" });
+    expect(screen.queryByTestId("agent-landing-no-host")).toBeNull();
+  });
+
+  it.each([[[2, 1, 3]], [[3, 1, 2]]])(
+    "defaults to the same host however the server orders the list (%j)",
+    async (order) => {
+      mockHosts(order.map((i) => host("online", i)));
+      renderLanding({}, "/?project=Omni");
+      await waitFor(() =>
+        expect(screen.getByTestId("new-chat-landing-host-chip")).toHaveAccessibleName(/machine-1/),
+      );
+    },
+  );
 
   it("keeps the plain composer for ordinary projects", async () => {
     useProjectsMock.mockReturnValue({

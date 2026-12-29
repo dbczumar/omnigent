@@ -2664,6 +2664,24 @@ describe("chatStore — handleSessionEvent (session.* events)", () => {
       expect(useChatStore.getState().claudePermissionMode).toBe("");
     });
 
+    it("flags Auto refused at startup until the next mode change", () => {
+      useChatStore.setState({ conversationId: "conv_abc", claudePermissionMode: "auto" });
+      handleSessionEvent({
+        type: "session_permission_mode",
+        conversationId: "conv_abc",
+        permissionMode: "default",
+        autoUnavailable: true,
+      });
+      expect(useChatStore.getState().claudeAutoUnavailable).toBe(true);
+      // A person's own switch to Manual later is not a refusal.
+      handleSessionEvent({
+        type: "session_permission_mode",
+        conversationId: "conv_abc",
+        permissionMode: "default",
+      });
+      expect(useChatStore.getState().claudeAutoUnavailable).toBe(false);
+    });
+
     it("ignores a permission-mode event from a different session", () => {
       // A late frame from an aborted stream must not retarget the open chat.
       useChatStore.setState({ conversationId: "conv_open", claudePermissionMode: "default" });

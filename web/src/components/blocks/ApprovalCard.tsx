@@ -836,13 +836,16 @@ export function ApprovalCard({
         <Button
           size="sm"
           variant="outline"
-          className={MOBILE_CHOICE_CLASS}
+          className={cn(
+            "h-auto min-h-8 max-w-full whitespace-normal text-left wrap-anywhere",
+            MOBILE_CHOICE_CLASS,
+          )}
           onClick={submitRemember}
           title={rememberTitle}
           data-testid="approval-card-remember"
           componentId="approval.approve_remember"
         >
-          <CheckIcon className="mr-1 size-3.5" />
+          <CheckIcon className="mr-1 size-3.5 shrink-0" />
           Approve &amp; don't ask again for {rememberTarget}
         </Button>
       )}
@@ -1107,10 +1110,12 @@ export function ApprovalCard({
         data-state="responded"
         className={cn("flex flex-col gap-1 border-muted", className)}
       >
-        <AlertTitle className="flex items-center gap-2 text-ui">
+        <AlertTitle className="flex items-start gap-2 text-ui *:[svg]:mt-0.5 *:[svg]:shrink-0">
           {icon}
-          {label}
-          {policyLabel && <span className="text-muted-foreground text-sm">· {policyLabel}</span>}
+          <span className="min-w-0 wrap-anywhere">
+            {label}
+            {policyLabel && <span className="text-muted-foreground text-sm"> · {policyLabel}</span>}
+          </span>
         </AlertTitle>
         {hasBody && (
           <AlertDescription className="flex flex-col gap-1 text-sm">

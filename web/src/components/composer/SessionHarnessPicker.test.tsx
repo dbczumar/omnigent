@@ -33,6 +33,13 @@ vi.mock("@/lib/harnessSwitch", async (importOriginal) => ({
   switchSessionHarness: vi.fn(),
 }));
 
+// A phone's menu opens pages in place of flyouts; the viewport is the browser's to report.
+const viewport = vi.hoisted(() => ({ mobile: false }));
+vi.mock("@/hooks/useIsMobileViewport", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  useIsMobileViewport: () => viewport.mobile,
+}));
+
 // Records each render of the ⌘K settings, so a picker without a source can prove it never mounts them.
 const settingsRenders = vi.hoisted(() => ({ count: 0 }));
 vi.mock("./composerSectionSettings", async (importOriginal) => {
@@ -61,6 +68,7 @@ afterEach(() => {
   useChatStore.setState(initialState, true);
   usePaletteCommandsStore.setState({ groups: {} });
   settingsRenders.count = 0;
+  viewport.mobile = false;
 });
 
 /** The open session's picker, as ChatPage's composer renders it, with `quick_pick_palette` on. */
@@ -237,11 +245,13 @@ function renderDesktopPicker({
   hosts,
   harnessLabel = "Claude Code",
   modelPickerKind = "claude",
+  options = OPTIONS,
 }: {
   hostId?: string | null;
   hosts?: Host[];
   harnessLabel?: string;
-  modelPickerKind?: "claude" | null;
+  modelPickerKind?: "claude" | "codex" | "cursor" | null;
+  options?: typeof OPTIONS;
 } = {}) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   // The shared host list every useHosts consumer reads.
@@ -260,8 +270,8 @@ function renderDesktopPicker({
           effortLevels={["low", "medium", "high", "xhigh", "max"]}
           modelPickerKind={modelPickerKind}
           supportsModelReset={false}
-          codexModelOptions={OPTIONS}
-          modelLabelOptions={OPTIONS}
+          codexModelOptions={options}
+          modelLabelOptions={options}
           modelLabelHostId={hostId}
           costRoutingEligible={false}
           modelPickWakesSession={false}
@@ -361,6 +371,34 @@ it("picks a model in one click and an effort from the model's flyout", async () 
   expect(setModel).toHaveBeenCalledTimes(1);
 });
 
+it("an effort under the current model reported by its catalog id changes only the effort", async () => {
+  // Claude Code reports a workspace catalog id for the bare row the session picked.
+  useChatStore.setState({
+    conversationId: "active",
+    sessionHarness: "claude-native",
+    llmModel: "workspace.default.claude-opus-5-5",
+    sessionModelOverride: "claude-opus-5-5",
+    sessionReasoningEffort: null,
+  });
+  const store = useChatStore.getState();
+  const setModel = vi.spyOn(store, "setModel").mockResolvedValue(true);
+  const setEffort = vi.spyOn(store, "setEffort").mockResolvedValue();
+  renderDesktopPicker({
+    options: [
+      { id: "claude-opus-5-5", displayName: "Claude Opus 5.5" },
+      { id: "claude-sonnet-4-6", displayName: "Claude Sonnet 4.6" },
+    ],
+  });
+  fireEvent.keyDown(screen.getByTestId("composer-config-gear"), { key: "ArrowDown" });
+
+  const current = await screen.findByTestId("composer-agent-model-claude-opus-5-5");
+  expect(current.getAttribute("aria-checked")).toBe("true");
+  fireEvent.keyDown(current, { key: "ArrowRight" });
+  fireEvent.click(await screen.findByTestId("composer-agent-effort-medium"));
+  await waitFor(() => expect(setEffort).toHaveBeenCalledWith("medium"));
+  expect(setModel).not.toHaveBeenCalled();
+});
+
 it("an effort under another model switches to that model at that effort", async () => {
   useChatStore.setState({
     conversationId: "active",
@@ -416,6 +454,67 @@ it("the Harness row lists Claude Code, Codex, Pi and Other…, checking the curr
   expect(
     Array.from(other.querySelectorAll('[role="menuitemcheckbox"]')).map((row) => row.textContent),
   ).toEqual(["Goose"]);
+});
+
+it("on a phone, a Harness row under the session row opens the host's harnesses", async () => {
+  viewport.mobile = true;
+  vi.mocked(fetchAgentCatalog).mockResolvedValue(BUILTIN_CATALOG);
+  vi.mocked(switchSessionHarness).mockResolvedValue({
+    sessionId: "active",
+    agentId: "agent_codex",
+    agentName: "codex-native-ui",
+    previousAgentName: "claude-native-ui",
+    harnessLabel: "Codex",
+    previousHarnessLabel: "Claude Code",
+    itemId: "item_1",
+  });
+  useChatStore.setState({
+    conversationId: "active",
+    sessionHarness: "claude-native",
+    llmModel: "opus",
+  });
+  renderDesktopPicker();
+  fireEvent.keyDown(screen.getByTestId("composer-config-gear"), { key: "ArrowDown" });
+  const menu = await screen.findByTestId("composer-agent-menu");
+  const sessionRow = screen.getByTestId("composer-agent-edit");
+  const harnessRow = screen.getByTestId("composer-harness-row");
+  expect(Array.from(menu.querySelectorAll('[role^="menuitem"]'))).toEqual([sessionRow, harnessRow]);
+  expect(harnessRow).toHaveClass("mobile-touch-target");
+  expect(harnessRow).toHaveTextContent("Claude Code");
+
+  fireEvent.click(harnessRow);
+  const page = await screen.findByTestId("composer-harness-menu");
+  await waitFor(() =>
+    expect(screen.getByTestId("composer-harness-codex")).not.toHaveAttribute("data-disabled"),
+  );
+  // Other harnesses list on the page itself; a nested flyout doesn't fit a phone.
+  expect(screen.queryByTestId("composer-harness-other")).toBeNull();
+  expect(
+    Array.from(page.querySelectorAll('[role="menuitemcheckbox"]')).map((row) => [
+      row.textContent,
+      row.getAttribute("aria-checked"),
+    ]),
+  ).toEqual([
+    ["Claude Code", "true"],
+    ["Codex", "false"],
+    ["Pi", "false"],
+    ["Goose", "false"],
+  ]);
+  expect(page).toHaveTextContent("Other");
+
+  fireEvent.click(screen.getByTestId("composer-harness-back"));
+  expect(await screen.findByTestId("composer-harness-row")).toBeInTheDocument();
+  expect(screen.queryByTestId("composer-harness-menu")).toBeNull();
+
+  fireEvent.click(screen.getByTestId("composer-harness-row"));
+  fireEvent.click(await screen.findByTestId("composer-harness-codex"));
+  await waitFor(() => expect(switchSessionHarness).toHaveBeenCalledWith("active", "agent_codex"));
+  await waitFor(() => expect(screen.queryByTestId("composer-agent-menu")).toBeNull());
+
+  // The switch closed the menu itself; the next open starts from the menu's first page.
+  fireEvent.keyDown(screen.getByTestId("composer-config-gear"), { key: "ArrowDown" });
+  expect(await screen.findByTestId("composer-harness-row")).toBeInTheDocument();
+  expect(screen.queryByTestId("composer-harness-menu")).toBeNull();
 });
 
 it("switches the session's harness from the Harness row and closes the menu", async () => {
@@ -625,6 +724,54 @@ it("gates by an offline host's last readiness report", async () => {
     expect(screen.getByTestId("composer-harness-codex")).not.toHaveAttribute("data-disabled"),
   );
   expect(screen.queryByTestId("composer-harness-pi")).toBeNull();
+});
+
+it.each([
+  ["desktop", false],
+  ["phone", true],
+])(
+  "right after a switch to Codex, names its default model with the effort on %s",
+  async (_, mobile) => {
+    viewport.mobile = mobile;
+    // A switched session has no report from Codex yet, and its model list is still empty.
+    useChatStore.setState({
+      conversationId: "active",
+      sessionHarness: "codex-native",
+      llmModel: null,
+      sessionReasoningEffort: "high",
+    });
+    renderDesktopPicker({ harnessLabel: "Codex", modelPickerKind: "codex", options: [] });
+    const gear = screen.getByTestId("composer-config-gear");
+    expect(gear).toHaveTextContent("Default·High");
+    expect(screen.queryByTestId("composer-model-loading")).toBeNull();
+    fireEvent.keyDown(gear, { key: "ArrowDown" });
+    const menu = await screen.findByTestId("composer-agent-menu");
+    expect(menu).not.toHaveTextContent(/Loading model|Model name unavailable/);
+  },
+);
+
+it("doesn't call a kept model request the default after a switch", () => {
+  useChatStore.setState({
+    conversationId: "active",
+    sessionHarness: "codex-native",
+    llmModel: null,
+    sessionModelOverride: "gpt-5.5",
+    sessionReasoningEffort: "high",
+  });
+  renderDesktopPicker({ harnessLabel: "Codex", modelPickerKind: "codex", options: [] });
+  expect(screen.getByTestId("composer-config-gear")).not.toHaveTextContent("Default");
+});
+
+it("doesn't call a vendor-owned model the default before it is reported", () => {
+  useChatStore.setState({
+    conversationId: "active",
+    sessionHarness: "cursor-native",
+    llmModel: null,
+    nativeVendorOwnsModel: true,
+    sessionReasoningEffort: "high",
+  });
+  renderDesktopPicker({ harnessLabel: "Cursor", modelPickerKind: "cursor", options: [] });
+  expect(screen.getByTestId("composer-config-gear")).not.toHaveTextContent("Default");
 });
 
 it("names a Claude model id by its family next to the effort", () => {

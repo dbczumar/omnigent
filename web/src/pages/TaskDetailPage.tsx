@@ -110,6 +110,7 @@ import { nativeCodingAgentForAvailableAgent } from "@/lib/nativeCodingAgents";
 import { canonicalNativeHarness, nativePermissionOptions } from "@/lib/nativeHarnessModes";
 import { formatStatusEffortLabel, formatStatusModelLabel } from "@/lib/composerModelLabel";
 import { formatSessionCostUsd } from "@/lib/formatCost";
+import { localTimezone } from "@/lib/timezones";
 import { DEFAULT_RUN_HISTORY_DAYS } from "@/lib/runHistory";
 import { groupRunsBySession } from "@/lib/runSessionGroups";
 import {
@@ -439,6 +440,21 @@ function TaskDetailContent({
   const scheduleSummary = task.triggerConfig
     ? describeOmnigentEventTrigger(task.triggerConfig)
     : describeSchedule(task.rrule, task.timezone);
+  // Configuration lists only what differs from its default, so a plain automation's page
+  // reads as its prompt and runs. A schedule in the viewer's own timezone needs no zone.
+  const scheduled = !triggerMode && !task.triggerConfig;
+  const showTimezone = scheduled && task.timezone !== localTimezone();
+  const showSessionMode = !triggerMode && task.sessionMode === "continue";
+  const showCostLimit = task.maxCostUsd != null;
+  const showRetries = (task.maxRetries ?? 0) > 0;
+  const showOverlap = (task.overlapMode ?? "allow") !== "allow";
+  const showConfiguration =
+    aimedAgent === null ||
+    showTimezone ||
+    showSessionMode ||
+    showCostLimit ||
+    showRetries ||
+    showOverlap;
   const readOnly = isSharedWithViewer(task);
   const agentLock = agentManagerLock(task);
   const managerActs = managerActsOn(task);
@@ -566,11 +582,14 @@ function TaskDetailContent({
         }}
       />
 
-      {/* Header: title + right-aligned actions. */}
-      <div className="mt-4 flex items-start justify-between gap-4">
+      {/* Header: title + right-aligned actions. A phone gives the title the full width and
+          puts the actions on their own row. */}
+      <div className="mt-4 flex flex-col gap-3 md:flex-row md:items-start md:justify-between md:gap-4">
         <div className="flex min-w-0 flex-col gap-1">
           <h1
-            className="min-w-0 break-words text-2xl font-semibold"
+            // A phone caps a long name at two lines; the tooltip and the edit form keep all of it.
+            className="min-w-0 break-words text-2xl font-semibold max-md:line-clamp-2 max-md:text-xl"
+            title={task.name}
             data-testid="task-detail-title"
           >
             {task.name}
@@ -582,7 +601,10 @@ function TaskDetailContent({
             </p>
           )}
         </div>
-        <div className="flex shrink-0 items-center gap-2">
+        <div
+          className="flex shrink-0 flex-wrap items-center gap-2"
+          data-testid="task-detail-actions"
+        >
           {(watcher.lock || readOnly || agentLock) &&
           !shareAvailability.available &&
           isCommandListed(shareAvailability) ? (
@@ -594,6 +616,7 @@ function TaskDetailContent({
               <Button
                 variant="ghost"
                 size="icon-sm"
+                className="mobile-touch-target"
                 aria-label="Share automation"
                 data-testid="task-detail-share"
                 disabled
@@ -616,6 +639,7 @@ function TaskDetailContent({
                     <Button
                       variant="ghost"
                       size="icon-sm"
+                      className="mobile-touch-target"
                       aria-label="Share automation"
                       data-testid="task-detail-share"
                       disabled
@@ -630,6 +654,7 @@ function TaskDetailContent({
               <Button
                 variant="ghost"
                 size="icon-sm"
+                className="mobile-touch-target"
                 aria-label="Share automation"
                 data-testid="task-detail-share"
                 onClick={() => setShareOpen(true)}
@@ -647,6 +672,7 @@ function TaskDetailContent({
             <Button
               variant="ghost"
               size="icon-sm"
+              className="mobile-touch-target"
               aria-label="Edit automation"
               data-testid="task-detail-edit"
               disabled={!actionAvailable("edit")}
@@ -664,6 +690,7 @@ function TaskDetailContent({
             <Button
               variant="ghost"
               size="icon-sm"
+              className="mobile-touch-target"
               aria-label="Delete automation"
               data-testid="task-detail-delete"
               disabled={!actionAvailable("delete")}
@@ -681,6 +708,7 @@ function TaskDetailContent({
               reason={agentLock ?? OWNER_ONLY_REASONS.runNow}
             >
               <Button
+                className="mobile-touch-target"
                 data-testid="task-detail-run-now"
                 disabled={!actionAvailable("run-now")}
                 onClick={handleRunNow}
@@ -775,118 +803,121 @@ function TaskDetailContent({
       </Section>
 
       {/* Saved configuration for launching sessions. */}
-      <Collapsible className="mt-6">
-        <h2 className="mb-2 text-sm font-medium text-muted-foreground">
-          <CollapsibleTrigger className="group flex cursor-pointer items-center gap-1 rounded-sm text-left transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
-            <ChevronDownIcon
-              aria-hidden="true"
-              className="size-4 transition-transform group-data-[state=closed]:-rotate-90"
-            />
-            Configuration
-          </CollapsibleTrigger>
-        </h2>
-        <CollapsibleContent>
-          <dl className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-            {/* An agent runs where it runs, with its own settings: it replaces the
-                harness, host and launch settings. */}
-            <ConfigField
-              label="Agent"
-              value={aimedAgent?.name ?? agentLabel}
-              testId="task-detail-agent"
-            />
-            {aimedAgent === null && (
-              <ConfigField label="Host" value={hostLabel} testId="task-detail-host" />
-            )}
-            {aimedAgent === null && (
-              <ConfigField
-                label="Model"
-                value={
-                  CLAUDE_NATIVE_MODELS.find((model) => model.id === task.modelOverride)?.label ??
-                  formatStatusModelLabel(task.modelOverride) ??
-                  "Agent default"
-                }
-                testId="task-detail-model"
+      {showConfiguration && (
+        <Collapsible className="mt-6">
+          <h2 className="mb-2 text-sm font-medium text-muted-foreground">
+            <CollapsibleTrigger className="group flex cursor-pointer items-center gap-1 rounded-sm text-left transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring max-md:min-h-11">
+              <ChevronDownIcon
+                aria-hidden="true"
+                className="size-4 transition-transform group-data-[state=closed]:-rotate-90"
               />
-            )}
-            {aimedAgent === null && (
-              <ConfigField
-                label="Effort"
-                value={formatStatusEffortLabel(task.reasoningEffort) ?? "Agent default"}
-                testId="task-detail-effort"
-              />
-            )}
-            {aimedAgent === null && (
-              <ConfigField
-                label="Permission mode"
-                value={permissionLabel}
-                testId="task-detail-permission"
-              />
-            )}
-            <ConfigField
-              label="Session"
-              value={
-                task.sessionMode === "continue"
-                  ? "Continue in the same session"
-                  : "New session each run"
-              }
-              testId="task-detail-session-mode"
-            />
-            {aimedAgent === null && (
-              <ConfigField
-                label="Workspace"
-                value={
-                  task.workspace ??
-                  (task.executionTarget === "managed_sandbox"
-                    ? "Sandbox default"
-                    : "Host home directory")
-                }
-                testId="task-detail-workspace"
-              />
-            )}
-            {/* The project is the owner's, so a viewer has no name for it. An agent's
-                automation runs in the agent's own project. */}
-            {aimedAgent === null &&
-              !readOnly &&
-              (task.projectId != null || (info !== "loading" && info.scheduled_task_projects)) && (
+              Configuration
+            </CollapsibleTrigger>
+          </h2>
+          <CollapsibleContent>
+            <dl className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              {/* An agent runs where it runs, with its own settings: it replaces the
+                harness, host and launch settings, and the header already names it. */}
+              {aimedAgent === null && (
+                <ConfigField label="Agent" value={agentLabel} testId="task-detail-agent" />
+              )}
+              {aimedAgent === null && (
+                <ConfigField label="Host" value={hostLabel} testId="task-detail-host" />
+              )}
+              {aimedAgent === null && (
                 <ConfigField
-                  label="Project"
+                  label="Model"
                   value={
-                    projects?.find((project) => project.id === task.projectId)?.name ??
-                    task.projectId ??
-                    "No project"
+                    CLAUDE_NATIVE_MODELS.find((model) => model.id === task.modelOverride)?.label ??
+                    formatStatusModelLabel(task.modelOverride) ??
+                    "Agent default"
                   }
-                  testId="task-detail-project"
+                  testId="task-detail-model"
                 />
               )}
-            <ConfigField label="Timezone" value={task.timezone} testId="task-detail-timezone" />
-            <ConfigField
-              label="Cost limit per run"
-              value={task.maxCostUsd == null ? "No limit" : formatSessionCostUsd(task.maxCostUsd)}
-              testId="task-detail-cost-limit"
-            />
-            {(task.maxRetries ?? 0) > 0 && (
-              <ConfigField
-                label="Retries"
-                value={retrySummary(task.maxRetries ?? 0)}
-                testId="task-detail-retries"
-              />
+              {aimedAgent === null && (
+                <ConfigField
+                  label="Effort"
+                  value={formatStatusEffortLabel(task.reasoningEffort) ?? "Agent default"}
+                  testId="task-detail-effort"
+                />
+              )}
+              {aimedAgent === null && (
+                <ConfigField
+                  label="Permission mode"
+                  value={permissionLabel}
+                  testId="task-detail-permission"
+                />
+              )}
+              {showSessionMode && (
+                <ConfigField
+                  label="Session"
+                  value="Continue in the same session"
+                  testId="task-detail-session-mode"
+                />
+              )}
+              {aimedAgent === null && (
+                <ConfigField
+                  label="Workspace"
+                  value={
+                    task.workspace ??
+                    (task.executionTarget === "managed_sandbox"
+                      ? "Sandbox default"
+                      : "Host home directory")
+                  }
+                  testId="task-detail-workspace"
+                />
+              )}
+              {/* The project is the owner's, so a viewer has no name for it. An agent's
+                automation runs in the agent's own project. */}
+              {aimedAgent === null &&
+                !readOnly &&
+                (task.projectId != null ||
+                  (info !== "loading" && info.scheduled_task_projects)) && (
+                  <ConfigField
+                    label="Project"
+                    value={
+                      projects?.find((project) => project.id === task.projectId)?.name ??
+                      task.projectId ??
+                      "No project"
+                    }
+                    testId="task-detail-project"
+                  />
+                )}
+              {showTimezone && (
+                <ConfigField label="Timezone" value={task.timezone} testId="task-detail-timezone" />
+              )}
+              {showCostLimit && (
+                <ConfigField
+                  label="Cost limit per run"
+                  value={formatSessionCostUsd(task.maxCostUsd ?? 0)}
+                  testId="task-detail-cost-limit"
+                />
+              )}
+              {showRetries && (
+                <ConfigField
+                  label="Retries"
+                  value={retrySummary(task.maxRetries ?? 0)}
+                  testId="task-detail-retries"
+                />
+              )}
+              {showOverlap && (
+                <ConfigField
+                  label="Overlapping runs"
+                  value={OVERLAP_MODE_LABELS[task.overlapMode ?? "allow"]}
+                  testId="task-detail-overlap"
+                />
+              )}
+            </dl>
+            {aimedAgent === null && task.sessionMode === "continue" && task.sessionId && (
+              <p className="mt-3 text-xs text-muted-foreground">
+                Model, effort, and permission mode are the saved launch settings. The continued
+                session may have changed settings since it started.
+              </p>
             )}
-            {(task.overlapMode ?? "allow") !== "allow" && (
-              <ConfigField
-                label="Overlapping runs"
-                value={OVERLAP_MODE_LABELS[task.overlapMode ?? "allow"]}
-                testId="task-detail-overlap"
-              />
-            )}
-          </dl>
-          {aimedAgent === null && task.sessionMode === "continue" && task.sessionId && (
-            <p className="mt-3 text-xs text-muted-foreground">
-              Model, effort, and permission mode are the saved launch settings. The continued
-              session may have changed settings since it started.
-            </p>
-          )}
-        </CollapsibleContent>
-      </Collapsible>
+          </CollapsibleContent>
+        </Collapsible>
+      )}
 
       <hr className="my-6 border-border" />
 
@@ -989,7 +1020,7 @@ function BackLink() {
     <Link
       to="/automations"
       data-testid="task-detail-back"
-      className="inline-flex items-center gap-1 text-sm text-muted-foreground transition-colors hover:text-foreground"
+      className="inline-flex items-center gap-1 text-sm text-muted-foreground transition-colors hover:text-foreground max-md:min-h-11"
     >
       <ChevronLeftIcon className="size-4" />
       Automations

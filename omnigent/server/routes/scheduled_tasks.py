@@ -45,6 +45,7 @@ from omnigent.automation_permissions import (
 from omnigent.db.account_authority import account_generation, current_account_user
 from omnigent.entities import Agent, Conversation, Project, ScheduledTask, ScheduledTaskRun
 from omnigent.entities.scheduled_task import (
+    DEFAULT_AUTOMATION_PROJECT_NAME,
     DEFAULT_SCHEDULED_TASK_RETRIES,
     MAX_SCHEDULED_TASK_POLICIES,
     MAX_SCHEDULED_TASK_RETRIES,
@@ -63,6 +64,7 @@ from omnigent.inner._subprocess_lifecycle import await_cleanup_task, await_joine
 from omnigent.native.permission_modes import APPROVAL_SKIPPING_PERMISSION_MODES
 from omnigent.omni_agents import activation as omni_agent_activation
 from omnigent.omni_agents import automations as omni_agent_automations
+from omnigent.runner.identity import ORCHESTRATION_SOURCE_HEADER
 from omnigent.runtime import pending_elicitations
 from omnigent.server.agent_session_scope import (
     AUTOMATION_SOURCE_LABEL_KEYS,
@@ -352,7 +354,9 @@ class CreateScheduledTaskRequest(BaseModel):
     rrule: str | None = None
     # An event trigger, e.g. {"provider": "omnigent", "events": ["turn.completed"]}.
     trigger_config: dict[str, Any] | None = None
-    agent_id: str
+    # Left out, the task runs as the agent of the session that asks for it, and from an
+    # Omni Agent's chat as that Omni Agent (see ``_target_calling_agent``).
+    agent_id: str | None = Field(default=None, min_length=1)
     # Only explicit null opts into the owner's recorded zone; omission stays UTC.
     timezone: str | None = "UTC"
     model_override: str | None = None
@@ -2467,6 +2471,57 @@ def create_scheduled_tasks_router(
         # feature is off the create below refuses it instead.
         return await _create_task(request, create, cloned_from=task)
 
+    def _is_default_automation_project(project_id: str, owner: str) -> bool:
+        """Whether *project_id* is the owner's default project, which runners add."""
+        if project_store is None:
+            return False
+        project = project_store.get(project_id, user_id=_project_owner(owner))
+        return project is not None and project.name == DEFAULT_AUTOMATION_PROJECT_NAME
+
+    def _target_calling_agent(
+        request: Request, body: CreateScheduledTaskRequest, source_id: str | None
+    ) -> CreateScheduledTaskRequest:
+        """Aim a create that names no agent at the agent of the session asking for it.
+
+        An agent asked in chat for an automation means one that runs as itself. A run
+        that continues a session runs as that session's agent. From a person's chat
+        with an Omni Agent, the task targets that Omni Agent, in place of the default
+        project a runner adds, but not of a project the call names.
+
+        :raises OmnigentError: 400 when no verified source session names an agent.
+        """
+        owner = _owner(request)
+        if source_id is None and (auth_provider is None or owner == RESERVED_USER_LOCAL):
+            # Without auth the runner's source header is the only record of the caller.
+            source_id = (request.headers.get(ORCHESTRATION_SOURCE_HEADER) or "").strip() or None
+        source = conversation_store.get_conversation(source_id) if source_id else None
+        if body.session_id is not None:
+            # Scope and ownership checks on the continued session follow in the create.
+            continued = conversation_store.get_conversation(body.session_id)
+            if continued is not None and continued.agent_id:
+                return body.model_copy(update={"agent_id": continued.agent_id})
+        if source is None or not source.agent_id:
+            raise OmnigentError(
+                "agent_id is required: name the agent each run starts",
+                code=ErrorCode.INVALID_INPUT,
+            )
+        update: dict[str, Any] = {"agent_id": source.agent_id}
+        if (
+            body.omni_agent_id is None
+            and body.session_id is None
+            and source.project_id is not None
+            and (body.project_id is None or _is_default_automation_project(body.project_id, owner))
+        ):
+            agent_project = omni_agent_automations.read_agent_project(
+                getattr(request.app.state, "factory", None),
+                source.project_id,
+                owner=_project_owner(owner),
+            )
+            if agent_project is not None:
+                # model_copy skips the validator that mirrors omni_agent_id into project_id.
+                update["omni_agent_id"] = update["project_id"] = agent_project.id
+        return body.model_copy(update=update)
+
     async def _create_task(
         request: Request,
         body: CreateScheduledTaskRequest,
@@ -2487,6 +2542,8 @@ def create_scheduled_tasks_router(
             permission_store=permission_store,
             required=guarded,
         )
+        if body.agent_id is None:
+            body = await asyncio.to_thread(_target_calling_agent, request, body, agent_source_id)
         scope = request.app.state.agent_session_scope
         origin = await asyncio.to_thread(scope.automation_origin, request)
         factory = getattr(request.app.state, "factory", None)
@@ -3002,9 +3059,21 @@ def create_scheduled_tasks_router(
         assert permission_store is not None
         project: Project | None = None
         if project_id is not None:
-            project = await asyncio.to_thread(
-                readable_automation_project, request, project_id, owner
-            )
+
+            def listed_project(listed_id: str) -> Project | None:
+                # An agent's project has no Lead until Factory runs there, so a fresh
+                # agent would fail the project read; its own access decides instead.
+                factory = getattr(request.app.state, "factory", None)
+                agent = omni_agent_automations.read_agent_project(factory, listed_id, owner=owner)
+                if (
+                    agent is not None
+                    and factory.enabled_for(agent.user_id)
+                    and omni_agent_automations.agent_level(factory, agent, owner) is not None
+                ):
+                    return agent
+                return readable_automation_project(request, listed_id, owner)
+
+            project = await asyncio.to_thread(listed_project, project_id)
             if project is None:
                 raise OmnigentError("Project not found", code=ErrorCode.NOT_FOUND)
         agent_page = None
@@ -3598,6 +3667,7 @@ def create_scheduled_tasks_router(
             source_session_id=stored.source_session_id,
             automation_project=automation_project,
             existing_target=True,
+            editing=True,
             load_session=load_automation_session,
             cache=automation_scope_cache,
         )
@@ -3929,6 +3999,7 @@ def create_scheduled_tasks_router(
                 source_session_id=continuing.source_session_id,
                 automation_project=automation_project,
                 existing_target=True,
+                editing=True,
                 load_session=load_automation_session,
                 cache=automation_scope_cache,
             )
@@ -4022,6 +4093,7 @@ def create_scheduled_tasks_router(
                         source_session_id=target["source_session_id"],
                         automation_project=locked_project,
                         existing_target=True,
+                        editing=True,
                         load_session=load_locked_session,
                         cache=locked_scope_cache,
                     )

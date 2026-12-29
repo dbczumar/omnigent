@@ -2370,6 +2370,23 @@ describe("Sidebar shipped nav defaults", () => {
     );
   });
 
+  it("keeps Usage under More", () => {
+    mockConversations(THREE_TYPE_CONVERSATIONS);
+    renderSidebar(true, "/", undefined, {
+      ...WORKFLOWS_INFO,
+      features: { workflows: true, usage_page: true },
+    });
+
+    expect(within(primaryNav()).queryByTestId("usage-nav")).toBeNull();
+    const menu = openMoreMenu();
+    expect(
+      within(menu)
+        .getAllByRole("menuitem")
+        .map((item) => item.textContent),
+    ).toEqual(["New session", "Workflows", "Usage", "Edit sidebar…"]);
+    expect(within(menu).getByRole("menuitem", { name: "Usage" })).toHaveAttribute("href", "/usage");
+  });
+
   it("puts New session back on top from Edit sidebar, and remembers it", () => {
     mockConversations(THREE_TYPE_CONVERSATIONS);
     const first = renderSidebar(true, "/", undefined, AUTOMATIONS_INFO);
@@ -7347,6 +7364,17 @@ describe("sidebar_grouping_ui release flag", () => {
     expect(within(projects).getByTestId("session-filter")).toBe(filter);
   });
 
+  it("keeps Projects on the Others filter once the viewer has a project", () => {
+    mockConversations(SHARED_AND_OWNED);
+    projectsMock.push("Alpha");
+    renderGroupingSidebar();
+
+    showSharedTab();
+    const projects = screen.getByRole("button", { name: "Projects" }).closest("section")!;
+    expect(within(projects).getByTestId("session-filter")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Alpha" })).toBeNull();
+  });
+
   it("centers empty project rows with a dashed border without changing row sizing", () => {
     projectsMock.push("Alpha");
     mockConversations([]);
@@ -7545,6 +7573,27 @@ describe("sidebar_grouping_ui release flag", () => {
     showSharedTab();
     const shared = screen.getByRole("button", { name: "Shared with me" }).closest("section")!;
     expect(within(shared).getByRole("status")).toHaveTextContent("Loading…");
+  });
+
+  it("keeps the Owner menu open when choosing Others moves it to the Shared header", () => {
+    mockConversations(SHARED_AND_OWNED);
+    renderGroupingSidebar();
+    expect(screen.queryByRole("button", { name: "Projects", exact: true })).toBeNull();
+    const sessions = screen.getByRole("button", { name: "Sessions" }).closest("section")!;
+    fireEvent.pointerDown(within(sessions).getByTestId("session-filter"), {
+      button: 0,
+      ctrlKey: false,
+    });
+    fireEvent.keyDown(screen.getByTestId("session-display-menu"), { key: "ArrowRight" });
+
+    fireEvent.click(screen.getByTestId("session-owner-shared"));
+
+    // The open menu hides the rest of the tree from the accessibility tree.
+    const shared = screen
+      .getByRole("button", { name: "Shared with me", hidden: true })
+      .closest("section")!;
+    expect(within(shared).getByTestId("session-filter")).toBeInTheDocument();
+    expect(screen.getByTestId("session-owner-shared")).toHaveAttribute("aria-checked", "true");
   });
 
   it("selects from the Shared list when it's the only list", () => {

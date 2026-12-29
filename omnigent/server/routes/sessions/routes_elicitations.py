@@ -48,6 +48,7 @@ from omnigent.server.routes._sessions.common import (
 )
 from omnigent.server.routes._sessions.helpers import (
     _apply_pending_policy_ask_writes,
+    _persist_approval_card_permission_mode,
 )
 from omnigent.server.routes._sessions.orchestration import (
     _resolve_elicitation,
@@ -141,6 +142,7 @@ def register_elicitations_routes(
             if conv is None:
                 raise _session_not_found()
         _resolve_data = {"elicitation_id": elicitation_id, **body.model_dump(exclude_none=True)}
+        card = pending_elicitations.identity_for(session_id, elicitation_id)
         resolution = await _resolve_elicitation(
             session_id,
             _resolve_data,
@@ -152,6 +154,14 @@ def register_elicitations_routes(
             return {"queued": False, "already_answered": True}
         if resolution in ("stale", "expired"):
             return {"queued": False}
+        await _persist_approval_card_permission_mode(
+            session_id,
+            card,
+            _resolve_data,
+            user_id=user_id,
+            permission_store=permission_store,
+            conversation_store=conversation_store,
+        )
         await settle_pending_count_writes()
         # Apply any policy writes deferred by the relay tool-call ASK gate
         # (e.g. a cost-budget checkpoint) now that the verdict is in.

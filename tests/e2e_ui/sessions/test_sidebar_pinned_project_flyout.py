@@ -21,7 +21,11 @@ from __future__ import annotations
 import uuid
 
 import httpx
+import pytest
 from playwright.sync_api import Locator, Page, expect
+
+# The fork shows the Projects header only once the viewer has a project.
+pytestmark = pytest.mark.usefixtures("projects_section_shown")
 
 
 def _set_title(base_url: str, session_id: str, title: str) -> None:

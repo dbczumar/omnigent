@@ -181,11 +181,16 @@ async def test_observed_role_permissions_persist_only_downgrades_across_reconnec
     await persist(session.id, session, event, store)
     resumed = store.get_conversation(session.id)
     assert resumed is not None
+    # A plain session's startup report of default under a stored auto is Claude refusing
+    # auto, which keeps the stored mode.
+    refused_auto = initial_observation and (initial, changed) == ("auto", "default")
     expected = (
         role_expected
         if identity_role
         else (
-            changed if harness == "claude-native" and changed in {"default", "plan"} else initial
+            changed
+            if harness == "claude-native" and changed in {"default", "plan"} and not refused_auto
+            else initial
         )
     )
     assert resumed.terminal_launch_args == role_permission_args(harness, expected)

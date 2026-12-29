@@ -81,7 +81,7 @@ import {
   MobileHeaderButtonGroup,
   MobileHeaderLink,
 } from "./MobileHeaderButton";
-import { MobileHeaderControlsSlot } from "./MobileHeaderControlsSlot";
+import { MobileHeaderControlsSlot, MobileHeaderTitleSlot } from "./MobileHeaderControlsSlot";
 import { SessionMenuHeader } from "./SessionMenuHeader";
 
 /**
@@ -273,6 +273,11 @@ interface ChatHeaderProps {
   rightPanelWaiting?: number;
   /** Toggle the right workspace panel. */
   onToggleRightPanel: () => void;
+  /**
+   * Open an agent chat's Tasks as a full-screen sheet. Set only in agent chats; phones
+   * show it as a labeled header button because their right-panel toggle is hidden.
+   */
+  onOpenAgentTasks?: () => void;
   /** Show dependency-free disabled chrome while the server session is pending. */
   pending?: boolean;
   /** Gating + handlers for the mobile session-menu FAB. */
@@ -416,7 +421,7 @@ export function ChatHeader({
   workspacePanelOffset,
   boundAgent,
   wrapperLabel,
-  canShare,
+  canShare: canShareSession,
   canFork,
   forkDisabledReason,
   shareDisabled = false,
@@ -431,6 +436,7 @@ export function ChatHeader({
   rightPanelOpen,
   rightPanelWaiting = 0,
   onToggleRightPanel,
+  onOpenAgentTasks,
   pending = false,
   viewToggleHidden = false,
   mobileMenu,
@@ -449,6 +455,12 @@ export function ChatHeader({
   useCanvasHeaderPaletteCommands(canvas);
   const { trackClick } = useOmnigentAnalytics();
   const hasPageTitle = !conversationId && pageTitle !== undefined;
+  // A person's thread with an agent: its right panel drops the session tools, so its menu does too.
+  const agentChat = agentThreadId !== null && !isChildSession;
+  // Session sharing isn't how an agent is shared; an agent chat offers neither until it can.
+  const canShare = canShareSession && !agentChat;
+  // The session tabs an agent chat's right panel drops; its own Tasks has a header button.
+  const sessionTabs = !agentChat;
   // Workspace-rail entries (Files · Changes · Agents · Shells · Logs), each
   // opening the matching rail tab as a full-screen drawer. Mobile only: they
   // ride in the header's single kebab rather than a second trigger of their
@@ -468,9 +480,11 @@ export function ChatHeader({
     !mobileMenu.tasksPanelOpen &&
     !mobileMenu.contentSearchPanelOpen &&
     !mobileMenu.sideChatsPanelOpen &&
-    (hasRailContent || mobileMenu.debugMode) ? (
+    (sessionTabs
+      ? hasRailContent || mobileMenu.debugMode
+      : (mobileMenu.spaces?.length ?? 0) > 0 || mobileMenu.debugMode) ? (
       <>
-        {showFilesPanel && (
+        {sessionTabs && showFilesPanel && (
           <DropdownMenuItem
             onSelect={mobileMenu.onOpenFiles}
             className="mobile-touch-target gap-2.5 px-2.5 py-2 text-ui"
@@ -479,7 +493,7 @@ export function ChatHeader({
             Files
           </DropdownMenuItem>
         )}
-        {showFilesPanel && (
+        {sessionTabs && showFilesPanel && (
           <DropdownMenuItem
             onSelect={mobileMenu.onOpenChanges}
             className="mobile-touch-target gap-2.5 px-2.5 py-2 text-ui"
@@ -493,7 +507,7 @@ export function ChatHeader({
             )}
           </DropdownMenuItem>
         )}
-        {mobileMenu.showContentSearch && (
+        {sessionTabs && mobileMenu.showContentSearch && (
           <DropdownMenuItem
             onSelect={mobileMenu.onOpenContentSearch}
             className="mobile-touch-target gap-2.5 px-2.5 py-2 text-ui"
@@ -502,7 +516,7 @@ export function ChatHeader({
             Content search
           </DropdownMenuItem>
         )}
-        {showFilesPanel && (
+        {sessionTabs && showFilesPanel && (
           <DropdownMenuItem
             onSelect={mobileMenu.onOpenGithub}
             className="mobile-touch-target gap-2.5 px-2.5 py-2 text-ui"
@@ -514,26 +528,28 @@ export function ChatHeader({
         {/* Agents — always present (the panel lists at least
             the main agent); the badge counts the whole tree,
             main agent included. */}
-        <DropdownMenuItem
-          onSelect={mobileMenu.onOpenSubagents}
-          className="mobile-touch-target gap-2.5 px-2.5 py-2 text-ui"
-        >
-          <BotIcon className="size-4" />
-          Agents
-          <span
-            className={cn(
-              TAB_BADGE_BASE,
-              "ml-auto",
-              mobileMenu.subagentsWorking > 0
-                ? "bg-success/15 text-success"
-                : "bg-muted text-muted-foreground",
-            )}
+        {sessionTabs && (
+          <DropdownMenuItem
+            onSelect={mobileMenu.onOpenSubagents}
+            className="mobile-touch-target gap-2.5 px-2.5 py-2 text-ui"
           >
-            {mobileMenu.subagentsWorking > 0
-              ? `${mobileMenu.subagentsWorking}/${mobileMenu.agentCount}`
-              : mobileMenu.agentCount}
-          </span>
-        </DropdownMenuItem>
+            <BotIcon className="size-4" />
+            Agents
+            <span
+              className={cn(
+                TAB_BADGE_BASE,
+                "ml-auto",
+                mobileMenu.subagentsWorking > 0
+                  ? "bg-success/15 text-success"
+                  : "bg-muted text-muted-foreground",
+              )}
+            >
+              {mobileMenu.subagentsWorking > 0
+                ? `${mobileMenu.subagentsWorking}/${mobileMenu.agentCount}`
+                : mobileMenu.agentCount}
+            </span>
+          </DropdownMenuItem>
+        )}
         {mobileMenu.showTasks && (
           <DropdownMenuItem
             onSelect={mobileMenu.onOpenTasks}
@@ -544,7 +560,7 @@ export function ChatHeader({
             {PLAN_TAB_LABEL}
           </DropdownMenuItem>
         )}
-        {mobileMenu.showSideChats && (
+        {sessionTabs && mobileMenu.showSideChats && (
           <DropdownMenuItem
             onSelect={mobileMenu.onOpenSideChats}
             className="mobile-touch-target gap-2.5 px-2.5 py-2 text-ui"
@@ -568,7 +584,7 @@ export function ChatHeader({
             visible when a real shell exists, or when the agent spec
             declares shell access so the empty-state "+ New shell"
             affordance is reachable on mobile too. */}
-        {!mobileMenu.hideTerminalsTab && mobileMenu.showShellsTab && (
+        {sessionTabs && !mobileMenu.hideTerminalsTab && mobileMenu.showShellsTab && (
           <DropdownMenuItem
             onSelect={mobileMenu.onOpenShells}
             className="mobile-touch-target gap-2.5 px-2.5 py-2 text-ui"
@@ -594,6 +610,7 @@ export function ChatHeader({
       </>
     ) : null;
   const showShare = !pending && canShare;
+  const threadAgent = useOmniAgent(isChildSession || pending ? null : agentThreadId);
   // Session actions (pin/share/rename/project/archive/delete). Desktop hangs
   // them off the breadcrumb title; mobile puts the kebab in the right-hand
   // control cluster instead — the native iOS/Android shells hide the
@@ -617,6 +634,8 @@ export function ChatHeader({
         onAgentInfo={onAgentInfo}
         viewItems={isMobile ? <ViewModeMenuItems /> : null}
         workspaceItems={isMobile ? workspaceItems : null}
+        agentChat={agentChat}
+        agentName={threadAgent?.name ?? null}
       />
     ) : null;
   // Slack-style "Move to…" shortcut on the breadcrumb's folder tag: click it to
@@ -670,7 +689,6 @@ export function ChatHeader({
         canAddNestedAgent={actionConversation != null && !actionConversation.archived}
       />
     ) : null;
-  const threadAgent = useOmniAgent(isChildSession || pending ? null : agentThreadId);
   // The agent stands in for the session title; a nested-agents switcher still follows it.
   const titleSlot = threadAgent ? (
     <>
@@ -688,6 +706,7 @@ export function ChatHeader({
   );
   return (
     <header
+      data-page-header={conversationId ? undefined : ""}
       style={
         workspacePanelOffset === undefined
           ? undefined
@@ -705,6 +724,7 @@ export function ChatHeader({
         "md:has-[[data-factory-project-header]]:gap-3",
         "md:has-[[data-factory-project-header]]:@container/project-header",
         // Pages scroll under the header without a background, so only its controls take clicks.
+        // (On phones, index.css turns a routed page's header into a solid bar.)
         !conversationId && "pointer-events-none *:pointer-events-auto",
         settingsMode && !sidebarOpen && "settings-mobile-header",
       )}
@@ -779,6 +799,7 @@ export function ChatHeader({
           />
         )}
         {hasPageTitle && pageTitle}
+        {isMobile && !conversationId && !hasPageTitle && !settingsMode && <MobileHeaderTitleSlot />}
       </div>
 
       <MobileHeaderButtonGroup className="flex items-center gap-2 max-md:empty:hidden md:group-has-[[data-factory-project-header]]/project-header:shrink-0">
@@ -1064,6 +1085,30 @@ export function ChatHeader({
           </Tooltip>
         )}
         {!conversationId && pageActions}
+        {isMobile && conversationId && !pending && onOpenAgentTasks && (
+          <Button
+            type="button"
+            variant="ghost"
+            aria-label={
+              rightPanelWaiting > 0 ? `Tasks, ${rightPanelWaiting} waiting on you` : "Tasks"
+            }
+            onClick={onOpenAgentTasks}
+            componentId="chat.header.mobile_agent_tasks"
+            data-testid="mobile-agent-tasks-button"
+            className="h-11 shrink-0 gap-1.5 rounded-full border-none bg-transparent px-3 text-ui font-medium shadow-none hover:bg-transparent"
+          >
+            <ListChecksIcon className="size-5" />
+            Tasks
+            {rightPanelWaiting > 0 && (
+              <span
+                data-testid="mobile-agent-tasks-waiting"
+                className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-pink-600 px-1 text-[9px] font-semibold leading-none text-white tabular-nums"
+              >
+                {rightPanelWaiting}
+              </span>
+            )}
+          </Button>
+        )}
         {/* Mobile-only session-actions kebab, rightmost in the cluster. Same
             menu the desktop breadcrumb hangs off its title. */}
         {isMobile && conversationMenu}

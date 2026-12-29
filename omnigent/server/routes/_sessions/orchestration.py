@@ -120,6 +120,7 @@ from omnigent.native.permission_modes import (
     automatic_review_launch_args,
     manual_review_launch_args,
 )
+from omnigent.omni_agents import is_agent_config
 from omnigent.planes.api import RoleSessionRequest
 from omnigent.policies.types import (
     ElicitationRequest,
@@ -176,6 +177,7 @@ from omnigent.server._elicitation_registry import (
     _harness_elicitation_registry,
     _harness_parked_elicitations,
     _harness_pre_resolved_elicitations,
+    _harness_reparking_elicitations,
     _HarnessElicitationEffects,
     _ParkedHarnessElicitation,
     _PreResolvedHarnessElicitation,
@@ -1084,6 +1086,15 @@ def _schedule_deferred_elicitation_clear(
         raise
     _deferred_elicitation_clear_tasks.add(task)
     task.add_done_callback(_deferred_elicitation_clear_tasks.discard)
+    _harness_reparking_elicitations[elicitation_id] = (session_id, task)
+
+    def forget_reparking(done: asyncio.Task[None]) -> None:
+        # A later severed wait for the same id owns the entry once it scheduled its own clear.
+        entry = _harness_reparking_elicitations.get(elicitation_id)
+        if entry is not None and entry[1] is done:
+            _harness_reparking_elicitations.pop(elicitation_id, None)
+
+    task.add_done_callback(forget_reparking)
 
 
 async def _best_effort_stop(
@@ -6274,7 +6285,8 @@ async def _publish_runner_recovered_status_impl(
         if last_error is None or last_error.get("code") != "runner_disconnected":
             return
     if _session_last_applied_intake.get(session_id, 0) > status_intake:
-        _logger.debug(
+        # INFO: a dropped edge can leave a chat showing a finished turn as running.
+        _logger.info(
             "Dropping stale recovered idle for session=%s: current=%s intake=%s last_applied=%s",
             session_id,
             _session_status_cache.get(session_id),
@@ -15969,24 +15981,26 @@ def _automatic_approval_launch_args(
     smart_routing: bool,
     selected_harness: str | None,
     spec: AgentSpec | None,
+    omni_agent: bool = False,
 ) -> list[str] | None:
     """
     Launch args that start a top-level session in its harness's review mode.
 
-    A Smart Routing create gets the routed harness's automatic-review mode, or its
-    explicit manual mode when it opts out with ``automatic_approval: false``. Any
-    other create gets the automatic mode only when it asks with ``true``. Applied once
-    the launch harness is resolved.
+    A Smart Routing create, or a person's chat in an Omni Agent's project, gets the
+    harness's automatic-review mode, or its explicit manual mode when it opts out with
+    ``automatic_approval: false``. Any other create gets the automatic mode only when
+    it asks with ``true``. Applied once the launch harness is resolved.
 
     :param body: The create request.
     :param smart_routing: Whether the router picked this session's harness.
     :param selected_harness: The harness the create resolved from the request and spec.
     :param spec: The agent's own spec, when it loaded.
+    :param omni_agent: Whether the session is filed in an Omni Agent's project.
     :returns: The CLI args, or ``None`` to keep the harness default.
     """
-    # Outside Smart Routing the caller picks the harness and its mode, so only an
-    # explicit request changes anything.
-    if not smart_routing and body.automatic_approval is not True:
+    # Elsewhere the caller picks the harness and its mode, so only an explicit
+    # request changes anything.
+    if not (smart_routing or omni_agent) and body.automatic_approval is not True:
         return None
     # Codex's full bypass rides a label rather than launch args.
     if body.labels.get(CODEX_NATIVE_BYPASS_SANDBOX_LABEL_KEY) == "1":
@@ -16350,6 +16364,7 @@ async def _create_session_from_existing_agent(
             project_store=project_store,
             launchable_sandbox_providers=server_sandbox_providers(request),
             factory=factory,
+            host_store=getattr(request.app.state, "host_store", None),
             # Only the start route's caller: an agent creating sessions itself is refused.
             source_session_id=identity_source_session_id,
             from_agent=request_from_agent(request),
@@ -17132,9 +17147,10 @@ async def _create_session_from_existing_agent(
                     )
                 )
 
-    # A person's own top-level Smart Routing session starts in the routed harness's
-    # automatic-review mode, or its explicit manual mode when it opts out, when nothing
-    # above chose a mode; another create gets automatic review only when it asks.
+    # A person's own top-level Smart Routing session, or their chat with an Omni Agent,
+    # starts in the harness's automatic-review mode, or its explicit manual mode when it
+    # opts out, when nothing above chose a mode; another create gets automatic review
+    # only when it asks.
     # Nested, worker, automation and role sessions keep the rules above.
     if (
         needs_launch_args_from_spec
@@ -17151,6 +17167,7 @@ async def _create_session_from_existing_agent(
             smart_routing=_native_smart_routing,
             selected_harness=selected_harness,
             spec=own_spec,
+            omni_agent=launch_project is not None and is_agent_config(launch_project.config),
         )
 
     # An unflagged Genie session runs with full access, which only a person picks, so a
@@ -18765,6 +18782,12 @@ async def _handle_mcp_tools_call(
             return _mcp_error_response(rpc_id, -32000, "Invalid elicitation id")
         pending = _pending_policy_ask_writes.get(elicitation_id_from_state)
         if pending is None:
+            # Reject in the UI resolves the request first, which drops its entry, so the
+            # harness's retry carrying that decline must still read as a denial: an
+            # unexplained error makes the agent propose the same call again.
+            response = input_responses.get(elicitation_id_from_state)
+            if isinstance(response, dict) and response.get("action") in ("decline", "cancel"):
+                return _mcp_error_response(rpc_id, -32000, "Tool call denied by user")
             return _mcp_error_response(rpc_id, -32000, "Elicitation not found or already resolved")
         call_identity = pending.mcp_call_identity
         if not pending.from_mcp or call_identity is None:

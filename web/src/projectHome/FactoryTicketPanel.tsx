@@ -7,6 +7,7 @@ import {
   useEffect,
   useId,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type ComponentProps,
@@ -17,6 +18,7 @@ import {
 } from "react";
 import { createPortal, flushSync } from "react-dom";
 import {
+  useInfiniteQuery,
   useIsMutating,
   useMutation,
   useMutationState,
@@ -58,6 +60,7 @@ import {
   type TicketOwnerChange,
   type TicketSignOffSubmission,
   factoryKeys,
+  listTicketSessions,
   updateTicket,
   writeErrorMessage,
   type FactoryStage,
@@ -71,14 +74,21 @@ import { activeStages, endStages, isEndStage } from "@/lib/factoryStages";
 import { isLastingRefusal } from "@/lib/queryRetry";
 import { ApiError } from "@/lib/sessionsApi";
 import { factoryUpdatesSocket } from "@/lib/sessionUpdatesSocket";
-import { useSearchParams } from "@/lib/routing";
+import { Link, useNavigate, useSearchParams } from "@/lib/routing";
+import { projectTicketPanelSearch } from "./projectHomeNavigation";
 import { cn } from "@/lib/utils";
 import { formatTargetDate } from "@/shell/agentTasks/taskDates";
+import { type TaskState, taskState } from "@/shell/agentTasks/taskState";
 import { SessionUpdatedLabel } from "@/shell/sessionRowMeta";
 import { CopyTicketLinkButton, FactoryRelatedTickets } from "./FactoryRelatedTickets";
 import { RoleMentionTextarea } from "./FactoryRoleMentions";
 import { StageIcon } from "./FactoryStageAppearance";
-import { FactoryTicketActivity, parseEventPosition } from "./FactoryTicketActivity";
+import {
+  ActivityAgentActorContext,
+  type ActivityAgentActor,
+  FactoryTicketActivity,
+  parseEventPosition,
+} from "./FactoryTicketActivity";
 import { useInitialUnreadPosition } from "./FactoryTicketUnreadDivider";
 import { FactoryTicketAttachments } from "./FactoryTicketAttachments";
 import { FactoryTaskCost } from "./FactoryTaskCost";
@@ -87,7 +97,12 @@ import { FactoryTicketDecision } from "./FactoryTicketDecisionPanel";
 import { FactoryTicketWaitCard } from "./FactoryTicketWaitCard";
 import { askCommentText } from "./factoryTicketEvents";
 import { useLoadedTicketEvents } from "./useFactoryTicketActivity";
-import { TaskMilestones } from "@/shell/agentTasks/TaskMilestones";
+import { TaskSubtasks } from "@/shell/agentTasks/TaskSubtasks";
+import { AgentMark } from "@/pages/globalTasks/AgentMark";
+import type { OmniAgent } from "@/lib/omniAgentsApi";
+import type { Milestone } from "@/lib/globalTasksApi";
+import type { FocusedTaskRef } from "@/lib/taskFocusHint";
+import { factoryTicketPath } from "@/lib/factoryTicketReferences";
 import { FactoryTicketSignOffs } from "./FactoryTicketSignOffs";
 import { FactoryTicketFinalResult } from "./FactoryTicketFinalResult";
 import {
@@ -99,9 +114,12 @@ import {
   ASSIGNEE_LABEL,
   ESCALATES_TO_LABEL,
   TARGET_DATE_LABEL,
+  assigneeIsRole,
   labelWithKindName,
   personLabel,
   personName,
+  questionForViewer,
+  ticketAssignee,
 } from "./factoryTicketLabels";
 import { FactoryTicketLayout } from "./FactoryTicketLayout";
 import { ProjectLinkCreate } from "./ProjectLinks";
@@ -134,6 +152,7 @@ import { LEVEL_EDIT, LEVEL_READ } from "@/lib/permissionsApi";
 
 import { ticketMediaEditorText, replaceTicketMediaText } from "./factoryTicketMediaFormat";
 import { FactoryTicketNumberCopy, factoryTicketNumberWithFallback } from "./FactoryTicketNumber";
+import { currentBriefWording } from "@/shell/agentTasks/taskBriefWording";
 
 const NO_RELATED: string[] = [];
 const NO_ROLES: ProjectIdentity[] = [];
@@ -148,6 +167,8 @@ interface TicketPanelLayoutProps {
   expanded: boolean;
   onExpandedChange: (expanded: boolean) => void;
   onClose: () => void;
+  /** Set in an agent's chat, which has no board around the panel; see FactoryTicketLayout. */
+  backLabel?: string;
 }
 
 export function FactoryTicketPanel(props: ComponentProps<typeof FactoryTicketPanelBody>) {
@@ -172,6 +193,9 @@ function FactoryTicketPanelBody({
   onFocusReturned,
   onAvailabilityChange,
   permissionLevel,
+  agent = null,
+  listedState,
+  onOpenTicket,
   ...layout
 }: {
   projectId: string;
@@ -188,6 +212,15 @@ function FactoryTicketPanelBody({
   onFocusReturned?: () => void;
   onAvailabilityChange?: (available: boolean) => void;
   permissionLevel?: number;
+  /**
+   * Set when the ticket is a task opened in its agent's chat. The agent's roles and sessions are
+   * its internals there, so the agent stands in for them, and closing goes back to its tasks.
+   */
+  agent?: OmniAgent | null;
+  /** For a task, the state its row in the agent's Tasks list shows, when it's listed. */
+  listedState?: TaskState;
+  /** Opens another ticket in this panel's place; without it, a ticket opens on the board. */
+  onOpenTicket?: (ticket: FocusedTaskRef) => void;
 } & TicketPanelLayoutProps) {
   const client = useQueryClient();
   const [attachmentContainer] = useState(() => document.createElement("div"));
@@ -214,6 +247,31 @@ function FactoryTicketPanelBody({
     [attachmentContainer],
   );
   const [search, setSearch] = useSearchParams();
+  const navigate = useNavigate();
+  // Roles and sessions are the board's; a chat about the task reads its activity instead.
+  const inChat = layout.backLabel !== undefined;
+  const agentActor = useMemo<ActivityAgentActor | null>(
+    () =>
+      agent && {
+        name: agent.name,
+        avatar: <AgentMark builtin={agent.builtin} className="size-5" />,
+      },
+    [agent],
+  );
+  const openSubtask = (subtask: Milestone) => {
+    if (onOpenTicket)
+      onOpenTicket({
+        projectId: subtask.project_id,
+        ticketId: subtask.ticket_id,
+        number: subtask.number,
+        title: subtask.title ?? "",
+      });
+    else if (subtask.project_id === projectId)
+      setSearch(new URLSearchParams(projectTicketPanelSearch(subtask.ticket_id, search)));
+    else if (subtask.number) navigate(factoryTicketPath(subtask.project_id, `T-${subtask.number}`));
+  };
+  const canOpenSubtask = (subtask: Milestone) =>
+    Boolean(onOpenTicket) || subtask.project_id === projectId || Boolean(subtask.number);
   // A role chat can change data while ticket activity is paused.
   // Refresh the ticket, attachments, linked pull requests and statuses on return.
   const wasPaused = useRef(activityPaused);
@@ -389,6 +447,14 @@ function FactoryTicketPanelBody({
   // The Assignee picker already shows who has the ticket, so the labels row leaves it out.
   const targetDate = ticket.labels.find((label) => label.key === TARGET_DATE_LABEL)?.value?.trim();
   const escalationPerson = ticket.escalation?.person;
+  // In its agent's chat, a task held by one of the agent's roles, or by no one, is the agent's.
+  const assigneeLabel = ticketAssignee(ticket.labels);
+  const agentAssignee =
+    agent &&
+    (!assigneeLabel ||
+      (identities.data?.data ?? NO_ROLES).some((role) => assigneeIsRole(assigneeLabel, role)))
+      ? agent
+      : null;
   // These show as their own rows; the label editor still edits them.
   const rowLabels = ticket.labels
     .filter(
@@ -410,69 +476,79 @@ function FactoryTicketPanelBody({
     <>
       <section aria-label="Ticket details" className="w-full">
         <dl className="flex flex-wrap items-center gap-x-3 gap-y-2 text-sm group-data-[columns=2]/ticket:grid group-data-[columns=2]/ticket:grid-cols-[auto_minmax(0,1fr)] group-data-[columns=2]/ticket:gap-y-3">
-          <div className="flex min-w-0 items-center gap-2 group-data-[columns=2]/ticket:contents">
-            <dt className="sr-only group-data-[columns=2]/ticket:not-sr-only group-data-[columns=2]/ticket:text-muted-foreground">
-              Stage
-            </dt>
-            <dd data-testid="factory-ticket-stage" className="flex min-w-0 items-center gap-2">
-              {canEdit ? (
-                <Select
-                  value={ticket.stage_id}
-                  disabled={writePending}
-                  onValueChange={(value) => changeStage.mutate(value)}
-                >
-                  <SelectTrigger aria-label="Stage" size="sm" className="min-w-0 flex-1">
-                    <SelectValue>
-                      <span className="flex min-w-0 items-center gap-1.5">
-                        <StageIcon stage={stage} />
-                        <span className="truncate">{stage?.name ?? ticket.stage_id}</span>
-                      </span>
-                    </SelectValue>
-                  </SelectTrigger>
-                  <SelectContent position="popper" side="bottom" align="start">
-                    {activeStages(stages).length > 0 && (
-                      <SelectGroup>
-                        {activeStages(stages).map((candidate) => (
-                          <SelectItem key={candidate.id} value={candidate.id}>
-                            <StageIcon stage={candidate} />
-                            {candidate.name}
-                          </SelectItem>
-                        ))}
-                      </SelectGroup>
-                    )}
-                    {endStages(stages).length > 0 && (
-                      <SelectGroup>
-                        <SelectLabel>Finish as</SelectLabel>
-                        {endStages(stages).map((candidate) => (
-                          <SelectItem key={candidate.id} value={candidate.id}>
-                            <StageIcon stage={candidate} />
-                            {candidate.name}
-                          </SelectItem>
-                        ))}
-                      </SelectGroup>
-                    )}
-                  </SelectContent>
-                </Select>
-              ) : (
-                <Badge variant="outline">
-                  <StageIcon stage={stage} />
-                  {stage?.name ?? ticket.stage_id}
-                </Badge>
-              )}
-              {canEdit && reopenTo !== undefined && isEndStage(stages, stage) && (
-                <Button
-                  size="sm"
-                  variant="outline"
-                  className="shrink-0"
-                  disabled={writePending}
-                  title={`Move back to ${reopenTo.name}`}
-                  onClick={() => changeStage.mutate(reopenTo.id)}
-                >
-                  <RotateCcwIcon aria-hidden /> Reopen
-                </Button>
-              )}
-            </dd>
-          </div>
+          {/* A task's requester sees its state, as on the Tasks page; the stage is the agent's. */}
+          {agent ? (
+            <div className="flex min-w-0 items-center gap-2 group-data-[columns=2]/ticket:contents">
+              <dt className="text-muted-foreground">State</dt>
+              <dd data-testid="factory-ticket-task-state">
+                {listedState ?? taskState(ticket, stage, viewerId)}
+              </dd>
+            </div>
+          ) : (
+            <div className="flex min-w-0 items-center gap-2 group-data-[columns=2]/ticket:contents">
+              <dt className="sr-only group-data-[columns=2]/ticket:not-sr-only group-data-[columns=2]/ticket:text-muted-foreground">
+                Stage
+              </dt>
+              <dd data-testid="factory-ticket-stage" className="flex min-w-0 items-center gap-2">
+                {canEdit ? (
+                  <Select
+                    value={ticket.stage_id}
+                    disabled={writePending}
+                    onValueChange={(value) => changeStage.mutate(value)}
+                  >
+                    <SelectTrigger aria-label="Stage" size="sm" className="min-w-0 flex-1">
+                      <SelectValue>
+                        <span className="flex min-w-0 items-center gap-1.5">
+                          <StageIcon stage={stage} />
+                          <span className="truncate">{stage?.name ?? ticket.stage_id}</span>
+                        </span>
+                      </SelectValue>
+                    </SelectTrigger>
+                    <SelectContent position="popper" side="bottom" align="start">
+                      {activeStages(stages).length > 0 && (
+                        <SelectGroup>
+                          {activeStages(stages).map((candidate) => (
+                            <SelectItem key={candidate.id} value={candidate.id}>
+                              <StageIcon stage={candidate} />
+                              {candidate.name}
+                            </SelectItem>
+                          ))}
+                        </SelectGroup>
+                      )}
+                      {endStages(stages).length > 0 && (
+                        <SelectGroup>
+                          <SelectLabel>Finish as</SelectLabel>
+                          {endStages(stages).map((candidate) => (
+                            <SelectItem key={candidate.id} value={candidate.id}>
+                              <StageIcon stage={candidate} />
+                              {candidate.name}
+                            </SelectItem>
+                          ))}
+                        </SelectGroup>
+                      )}
+                    </SelectContent>
+                  </Select>
+                ) : (
+                  <Badge variant="outline">
+                    <StageIcon stage={stage} />
+                    {stage?.name ?? ticket.stage_id}
+                  </Badge>
+                )}
+                {canEdit && reopenTo !== undefined && isEndStage(stages, stage) && (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="shrink-0"
+                    disabled={writePending}
+                    title={`Move back to ${reopenTo.name}`}
+                    onClick={() => changeStage.mutate(reopenTo.id)}
+                  >
+                    <RotateCcwIcon aria-hidden /> Reopen
+                  </Button>
+                )}
+              </dd>
+            </div>
+          )}
           <div className="flex min-w-0 items-center gap-2 group-data-[columns=2]/ticket:contents">
             <dt className="text-muted-foreground">Priority</dt>
             <dd data-testid="factory-ticket-priority" className="min-w-0">
@@ -500,14 +576,23 @@ function FactoryTicketPanelBody({
               Assignee
             </dt>
             <dd data-testid="factory-ticket-assignee" className="min-w-0">
-              <TicketAssigneePicker
-                labels={ticket.labels}
-                identities={identities.data}
-                canEdit={canEdit}
-                write={assigneeWrite}
-                labelId={assigneeLabelId}
-                agentRequired={ticket.escalation != null}
-              />
+              {agentAssignee ? (
+                <span className="flex min-w-0 items-center gap-1.5">
+                  <AgentMark builtin={agentAssignee.builtin} className="size-5" />
+                  <span data-testid="factory-ticket-agent-assignee" className="truncate">
+                    {agentAssignee.name}
+                  </span>
+                </span>
+              ) : (
+                <TicketAssigneePicker
+                  labels={ticket.labels}
+                  identities={identities.data}
+                  canEdit={canEdit}
+                  write={assigneeWrite}
+                  labelId={assigneeLabelId}
+                  agentRequired={ticket.escalation != null}
+                />
+              )}
             </dd>
           </div>
           {ticket.escalation && escalationPerson && (
@@ -570,7 +655,8 @@ function FactoryTicketPanelBody({
             </dd>
           </div>
           <FactoryTaskCost projectId={projectId} ticketId={ticket.id} labels={ticket.labels} />
-          {(rowLabels.length > 0 || canEdit) && (
+          {/* Labels are the board's workings, so a task in its agent's chat only shows any it has. */}
+          {(rowLabels.length > 0 || (canEdit && !agent)) && (
             <div className="flex w-full min-w-0 items-start gap-2 group-data-[columns=2]/ticket:contents">
               <dt className="sr-only self-start group-data-[columns=2]/ticket:not-sr-only group-data-[columns=2]/ticket:text-muted-foreground">
                 Labels
@@ -582,7 +668,7 @@ function FactoryTicketPanelBody({
                   viewerId={viewerId}
                   fullTextTooltips
                 >
-                  {canEdit && (
+                  {canEdit && !agent && (
                     <TicketLabelEditor
                       labels={ticket.labels}
                       write={labelWrite}
@@ -595,19 +681,27 @@ function FactoryTicketPanelBody({
           )}
         </dl>
       </section>
-      <div className="w-full empty:hidden">
-        <FactoryTicketRoles
-          projectId={projectId}
-          ticketId={ticketId}
-          labels={ticket.labels}
-          ask={ticket.ask}
-          viewerId={viewerId}
-          returnFocusSessionId={returnFocusSessionId}
-          onFocusReturned={onFocusReturned}
-        />
+      <div className="w-full empty:hidden" hidden={inChat}>
+        {!inChat && (
+          <FactoryTicketRoles
+            projectId={projectId}
+            ticketId={ticketId}
+            labels={ticket.labels}
+            ask={ticket.ask}
+            viewerId={viewerId}
+            returnFocusSessionId={returnFocusSessionId}
+            onFocusReturned={onFocusReturned}
+          />
+        )}
       </div>
       <div className="w-full empty:hidden">
-        <TaskMilestones projectId={projectId} ticketId={ticketId} canEdit={canEdit} />
+        <TaskSubtasks
+          projectId={projectId}
+          ticketId={ticketId}
+          canEdit={canEdit}
+          onOpen={openSubtask}
+          canOpen={canOpenSubtask}
+        />
       </div>
       <div className="w-full empty:hidden">
         <FactoryTicketPullRequests
@@ -687,11 +781,14 @@ function FactoryTicketPanelBody({
       }
       heading={
         <div className="flex w-full min-w-0 flex-col gap-2">
-          <FactoryTicketNumberCopy
-            number={ticket.number}
-            ticketId={ticketId}
-            projectId={projectId}
-          />
+          {/* In an agent's chat a task is named by its title alone. */}
+          {!agent && (
+            <FactoryTicketNumberCopy
+              number={ticket.number}
+              ticketId={ticketId}
+              projectId={projectId}
+            />
+          )}
           <FactoryTicketTitle
             title={ticket.title}
             value={title}
@@ -706,6 +803,13 @@ function FactoryTicketPanelBody({
             onStart={(field) => editor.start(ticket, field)}
             onCancel={() => editor.cancel("title")}
           />
+          {agent && ticket.latest_update && (
+            <p data-testid="factory-ticket-latest-update" className="text-sm text-muted-foreground">
+              {questionForViewer(currentBriefWording(ticket.latest_update), viewerId, {
+                address: ticket.ask != null,
+              })}
+            </p>
+          )}
           <div className="flex w-full flex-col gap-2 empty:hidden">
             {ticket.ask?.reason === "question" && renderAsk()}
             <FactoryTicketSignOffs
@@ -735,8 +839,10 @@ function FactoryTicketPanelBody({
             projectId={projectId}
             ticketId={ticketId}
             canEdit={canEdit}
-            roles={identities.data?.data ?? NO_ROLES}
+            // An agent's roles are its internals, so its chat offers no role to mention.
+            roles={agent ? NO_ROLES : (identities.data?.data ?? NO_ROLES)}
             commentBox={commentBox}
+            placeholder={agent ? `Add a comment for ${agent.name}…` : undefined}
           />
         )
       }
@@ -806,18 +912,59 @@ function FactoryTicketPanelBody({
             <WriteError error={changeStage.error} />
           )}
           {!twoColumns && <div ref={placeAttachments} className="w-full has-[>div:empty]:hidden" />}
-          <TicketActivity
-            projectId={projectId}
-            ticketId={ticketId}
-            lastPosition={ticket.last_position}
-            paused={activityPaused}
-            viewerId={viewerId}
-            fileSessionId={leadSessionId}
-            scrollRequest={scrollRequest}
-          />
+          <ActivityAgentActorContext.Provider value={agentActor}>
+            <TicketActivity
+              projectId={projectId}
+              ticketId={ticketId}
+              lastPosition={ticket.last_position}
+              paused={activityPaused}
+              viewerId={viewerId}
+              fileSessionId={leadSessionId}
+              scrollRequest={scrollRequest}
+            />
+          </ActivityAgentActorContext.Provider>
+          {agent && canManageShares(permissionLevel ?? 0) && ticket.number && (
+            <AgentTaskSessionsLink
+              projectId={projectId}
+              ticketId={ticketId}
+              reference={`T-${ticket.number}`}
+            />
+          )}
         </div>
       )}
     </FactoryTicketLayout>
+  );
+}
+
+/**
+ * For an agent's Managers, a way to the raw sessions behind a task, for debugging; requesters
+ * read its activity. Hidden until the task has one.
+ */
+function AgentTaskSessionsLink({
+  projectId,
+  ticketId,
+  reference,
+}: {
+  projectId: string;
+  ticketId: string;
+  reference: string;
+}) {
+  // Shares its cache with the board's role cards, which page through the same list.
+  const sessions = useInfiniteQuery({
+    queryKey: [...factoryKeys.ticket(projectId, ticketId), "sessions"],
+    queryFn: ({ pageParam }) => listTicketSessions(projectId, ticketId, pageParam),
+    initialPageParam: null as string | null,
+    getNextPageParam: (page) => page.next_cursor,
+  });
+  if (!sessions.data?.pages[0]?.data.length) return null;
+  return (
+    <Link
+      data-testid="factory-ticket-sessions-link"
+      to={factoryTicketPath(projectId, reference)}
+      className="self-start text-sm text-muted-foreground underline-offset-4 hover:text-foreground hover:underline"
+    >
+      Sessions <span className="text-xs">(Managers)</span>
+    </Link>
   );
 }
 
@@ -1185,12 +1332,14 @@ function TicketComment({
   canEdit,
   roles,
   commentBox,
+  placeholder = "Add a comment; @ mentions a role",
 }: {
   projectId: string;
   ticketId: string;
   canEdit: boolean;
   roles: readonly ProjectIdentity[];
   commentBox: RefObject<HTMLTextAreaElement | null>;
+  placeholder?: string;
 }) {
   const [text, setText] = useFactoryDraft(projectId, ticketId, "comment");
   const isMobile = useIsMobileViewport();
@@ -1264,7 +1413,7 @@ function TicketComment({
         <RoleMentionTextarea
           ref={commentBox}
           aria-label="Comment"
-          placeholder="Add a comment; @ mentions a role"
+          placeholder={placeholder}
           value={ticketMediaEditorText(text, projectId)}
           maxLength={2000}
           rows={3}

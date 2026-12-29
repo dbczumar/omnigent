@@ -386,6 +386,49 @@ class AgentSessionScope:
             return set()
         return {key for key, project in filings.items() if project is None or project in ordinary}
 
+    def _agent_chat_runs_itself(
+        self,
+        session_id: str | None,
+        project_id: str | None,
+        *,
+        session_mode: str | None,
+        agent_id: str | None,
+        source_session_id: str | None,
+        origin: Any,
+    ) -> bool:
+        """Whether a person's own chat with an Omni Agent creates one that runs as it.
+
+        Each run starts a new session on the agent's project, as the agent, so the run
+        stays where the agent's own sessions already are. The create route still
+        requires the caller to manage the agent. Helpers, role sessions and capped
+        chats don't count, as for :meth:`_between_agent_chats`.
+        """
+        from omnigent.omni_agents import agent_block
+
+        source = origin.source if origin is not None else None
+        if (
+            self._projects is None
+            or source is None
+            or session_mode != "new"
+            or session_id is not None
+            or source_session_id is not None
+            or not project_id
+            or source.project_id != project_id
+            or agent_id is None
+            or source.agent_id != agent_id
+        ):
+            return False
+        chat = self._conversations.get_conversation(source.id, label_keys=_CHAT_LABEL_KEYS)
+        if (
+            chat is None
+            or chat.parent_conversation_id
+            or chat.root_conversation_id not in (None, chat.id)
+            or any(chat.labels.get(key) for key in _CHAT_LABEL_KEYS)
+        ):
+            return False
+        project = self._projects.get_for_access([project_id]).get(project_id)
+        return project is not None and agent_block(project.config) is not None
+
     def _between_agent_chats(self, source: AgentSource, target: Any) -> bool:
         """Whether every origin and the target are people's own chats with Omni Agents.
 
@@ -527,10 +570,17 @@ class AgentSessionScope:
         source_session_id: str | None = None,
         automation_project: Any = None,
         existing_target: bool = False,
+        editing: bool = False,
         load_session: Callable[[str], Conversation | None] | None = None,
         cache: dict[str, Any] | None = None,
     ) -> bool:
-        """Scoped agents may schedule only a session whose scope can be checked."""
+        """Scoped agents may schedule only a session whose scope can be checked.
+
+        *editing* marks an update's checks, made on the task both before and after the
+        change: a person's own chat with an Omni Agent may change one that runs as that
+        Omni Agent, as it may create one, since the chat is where people manage them.
+        Deleting one still needs the owner.
+        """
         if cache is None:
             cache = connection.scope.get(_EVENT_ANCESTRY_KEY)
         cache = {} if cache is None else cache
@@ -626,6 +676,15 @@ class AgentSessionScope:
                     actor=actor,
                 ):
                     return True
+        if (not existing_target or editing) and self._agent_chat_runs_itself(
+            session_id,
+            project_id,
+            session_mode=session_mode,
+            agent_id=agent_id,
+            source_session_id=source_session_id,
+            origin=getattr(connection.state, "verified_agent_origin", None),
+        ):
+            return True
         scope_source = self.source(connection, cache)
         restricted = scope_source is not None
         if session_id is not None:

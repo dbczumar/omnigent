@@ -1522,6 +1522,9 @@ function sameRoutingVerdict(a: RoutingDecisionBlock, b: RoutingDecisionBlock): b
 }
 
 /** Lifecycle markers that produce no bubble of their own. */
+/** Claude Code commands that only echo a setting the composer chip shows. */
+const SETTING_ECHO_COMMANDS: ReadonlySet<string> = new Set(["model", "effort"]);
+
 function isNonRenderingBlock(b: AnyBlock): boolean {
   return b.type === "response_start" || b.type === "response_end";
 }
@@ -1903,6 +1906,13 @@ function buildAssistantItems(
     }
 
     if (b.type === "slash_command") {
+      // The composer chip already shows a model or effort change; its
+      // `/model <id>` echo would only repeat it as a raw id.
+      // A failed `/model` keeps its row: its output is the only feedback.
+      if (b.kind === "command" && SETTING_ECHO_COMMANDS.has(b.name) && !b.output) {
+        i += 1;
+        continue;
+      }
       items.push({
         kind: "slash_command",
         itemId: b.ctx.itemId,

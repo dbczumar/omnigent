@@ -723,6 +723,7 @@ export function parseEvent(rawType: string, data: Record<string, unknown>): Stre
       type: "session_permission_mode",
       conversationId,
       permissionMode,
+      autoUnavailable: data.auto_unavailable === true,
     } satisfies SessionPermissionModeEvent;
   }
   if (eventType === "session.background_tasks") {

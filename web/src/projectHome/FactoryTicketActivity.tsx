@@ -1,5 +1,7 @@
 import {
+  createContext,
   useCallback,
+  useContext,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -45,17 +47,19 @@ import {
   eventTag,
   groupTicketEvents,
   isAgentNote,
+  isTaskProgressPost,
   labelsBeforeChanges,
   namedChildTicket,
   ticketEventFoldKeys,
 } from "./factoryTicketEvents";
-import { apiRoleId, personLabel, personName } from "./factoryTicketLabels";
+import { apiRoleId, personLabel, personName, questionForViewer } from "./factoryTicketLabels";
 import { useFactoryTicketActivity } from "./useFactoryTicketActivity";
 import { FactoryTicketOutputLink } from "./FactoryTicketOutputLink";
 import { useKeepPlaceWhenEarlierLoads } from "./useKeepPlaceWhenEarlierLoads";
 import { FactoryTicketUnreadDivider } from "./FactoryTicketUnreadDivider";
 import type { RoleMentionForm } from "@/lib/mentionPills";
 import { identityRoleMentions, payloadPersonMentions } from "./factoryPersonMentions";
+import { TICKET_SECTION_HEADING_CLASS } from "./factoryBoardStyles";
 
 interface ProgrammaticScroll {
   scroller: HTMLElement | Window;
@@ -90,14 +94,29 @@ const neutralAvatar = (
   </span>
 );
 
-/** Entries identify their role, cached session harness, or person. */
+/** Who acted for the board's agent, when the board is an agent's own: its sessions are internal. */
+export interface ActivityAgentActor {
+  name: string;
+  avatar: ReactNode;
+}
+
+/**
+ * Set on an agent's own board, so its sessions' entries name the agent the user asked rather
+ * than the internal role or the harness the session ran on.
+ */
+export const ActivityAgentActorContext = createContext<ActivityAgentActor | null>(null);
+
+/** Entries identify the board's agent, their role, cached session harness, or person. */
 function useEntryActor(
   event: TicketEvent,
   roles: ReadonlyMap<string, ProjectIdentity>,
   viewerId: string | null,
 ): { name: string; avatar: ReactNode; title?: string } {
-  const role = event.session_id ? roles.get(event.session_id) : undefined;
-  const harness = useCachedFactoryHarness(!event.system && !role ? event.session_id : null);
+  const agent = useContext(ActivityAgentActorContext);
+  const role = event.session_id && !agent ? roles.get(event.session_id) : undefined;
+  const harness = useCachedFactoryHarness(
+    !event.system && !agent && !role ? event.session_id : null,
+  );
   if (event.system) {
     // A move the board made itself, such as a task closing when its milestones finish.
     const moved =
@@ -106,6 +125,7 @@ function useEntryActor(
     return { name: moved ? "Automatically" : "System", avatar: neutralAvatar };
   }
   if (event.session_id) {
+    if (agent) return { name: agent.name, title: agent.name, avatar: agent.avatar };
     if (role) {
       return {
         name: role.name,
@@ -172,15 +192,27 @@ export function FactoryTicketActivity({
   const [shownEntries, commentAt] = useMemo(() => {
     const folded = new Set<string>();
     const at = new Map<number, number>();
+    const progressPosts: number[] = [];
     for (const entry of entries) {
+      // A task's progress already shows as its latest update and its sub-task count.
+      if (isTaskProgressPost(entry)) {
+        folded.add(entry.id);
+        progressPosts.push(entry.position);
+      }
       const ask = askFor.get(entry.id);
       if (ask === undefined) continue;
       folded.add(ask.id);
       at.set(ask.position, entry.position);
     }
-    return [entries.filter((entry) => !folded.has(entry.id)), at] as const;
+    const shown = entries.filter((entry) => !folded.has(entry.id));
+    // A link or the unread boundary at a hidden progress post lands on the entry after it.
+    for (const position of progressPosts) {
+      const next = shown.find((entry) => entry.position > position);
+      if (next !== undefined) at.set(position, at.get(next.position) ?? next.position);
+    }
+    return [shown, at] as const;
   }, [entries, askFor]);
-  // A link or the unread boundary at a folded ask lands on the comment that shows it.
+  // A link or the unread boundary at a folded entry lands on the entry that shows it.
   const shownTarget = target === null ? null : (commentAt.get(target) ?? target);
   const shownUnread =
     firstUnreadPosition === null
@@ -349,7 +381,7 @@ export function FactoryTicketActivity({
   }, [shownTarget, target, targetPlacement, entries, scrollRequest]);
   return (
     <section ref={regionRef} aria-label="Ticket activity" className="flex flex-col gap-3">
-      <h3 className="text-sm font-medium text-muted-foreground">Activity</h3>
+      <h3 className={TICKET_SECTION_HEADING_CLASS}>Activity</h3>
       {query.isPending && <Spinner aria-label="Loading activity" />}
       {query.isLoadError && (
         <p role="alert" className="text-sm text-muted-foreground">
@@ -569,9 +601,17 @@ function ActivityEntry({
   since?: number;
   children?: ReactNode;
 }) {
-  const body = eventBody(event);
+  const rawBody = eventBody(event);
+  // A question reads as a sentence to the person it's for, not as an @address to them.
+  const body =
+    rawBody !== null && (ask || event.kind === "ask")
+      ? questionForViewer(rawBody, viewerId)
+      : rawBody;
   const tag = eventTag(event);
   const actor = useEntryActor(event, roles, viewerId);
+  // The agent's own icon already says an agent acted.
+  const boardAgent = useContext(ActivityAgentActorContext);
+  const agentBadge = event.session_id && !boardAgent;
   const onBehalfOf =
     event.session_id && event.user_id ? personLabel(event.user_id, viewerId) : null;
   const personMentions = useMemo(() => payloadPersonMentions(event.payload), [event.payload]);
@@ -584,7 +624,7 @@ function ActivityEntry({
     >
       <span className="relative z-10 flex size-6 shrink-0 items-center justify-center rounded-full bg-background [&>[data-slot=avatar]]:size-6">
         {actor.avatar}
-        {event.session_id && (
+        {agentBadge && (
           <span
             role="img"
             aria-label="Agent"

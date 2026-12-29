@@ -1,11 +1,19 @@
 import { useCallback, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { ArrowLeftIcon, ChevronRightIcon, Maximize2Icon, Minimize2Icon, XIcon } from "lucide-react";
+import {
+  ArrowLeftIcon,
+  ChevronLeftIcon,
+  ChevronRightIcon,
+  Maximize2Icon,
+  Minimize2Icon,
+  XIcon,
+} from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useElementWidth } from "@/hooks/useElementWidth";
 import { useIsMobileViewport } from "@/hooks/useIsMobileViewport";
 import { Link } from "@/lib/routing";
 import { cn } from "@/lib/utils";
+import { useMobilePanelHeaderTarget } from "@/shell/MobilePanelDrawer";
 import { useScrollRestore } from "@/shell/useScrollRestore";
 
 const TWO_COLUMN_MIN_WIDTH_PX = 900;
@@ -19,6 +27,7 @@ export function FactoryTicketLayout({
   expanded,
   onExpandedChange,
   onClose,
+  backLabel,
   properties,
   scrollKey,
   restoreScroll = true,
@@ -37,6 +46,11 @@ export function FactoryTicketLayout({
   expanded: boolean;
   onExpandedChange: (expanded: boolean) => void;
   onClose: () => void;
+  /**
+   * Where closing goes back to, such as an agent chat's task list. It replaces the board link,
+   * expand and close, since the panel then has no board around it.
+   */
+  backLabel?: string;
   properties?: ReactNode | ((twoColumns: boolean) => ReactNode);
   /** Stable ticket identity for restoring its reading position after closing. */
   scrollKey?: string;
@@ -48,6 +62,10 @@ export function FactoryTicketLayout({
   const mainRef = useRef<HTMLDivElement>(null);
   const onScroll = useScrollRestore(mainRef, scrollKey ?? null, true, restoreScroll);
   const phone = useIsMobileViewport();
+  // In a phone's drawer, a panel with a way back puts it in the drawer's own header, so the
+  // sheet has one header row rather than the drawer's and then the panel's.
+  const drawerHeader = useMobilePanelHeaderTarget();
+  const inDrawer = phone && backLabel !== undefined && drawerHeader !== undefined;
   const width = useElementWidth(panelRef);
   const hasProperties = properties !== undefined;
   const twoColumns = !phone && expanded && hasProperties && width >= TWO_COLUMN_MIN_WIDTH_PX;
@@ -64,6 +82,21 @@ export function FactoryTicketLayout({
       propertyFocus.current = null;
     },
     [propertyContainer],
+  );
+  const backButton = backLabel !== undefined && (
+    <button
+      type="button"
+      onClick={onClose}
+      data-testid="factory-ticket-back"
+      className={cn(
+        "inline-flex shrink-0 items-center gap-0.5 text-sm text-muted-foreground hover:text-foreground",
+        // It may sit in a phone sheet's header, outside the panel's own tap-target rule.
+        phone && "mobile-touch-target",
+      )}
+    >
+      <ChevronLeftIcon className="size-4" aria-hidden="true" />
+      {backLabel}
+    </button>
   );
   useLayoutEffect(() => {
     const active = document.activeElement;
@@ -83,12 +116,33 @@ export function FactoryTicketLayout({
       data-testid="factory-ticket-panel"
       data-columns={twoColumns ? "2" : "1"}
       className={cn(
-        "group/ticket flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background outline-none",
+        "group/ticket factory-ticket-touch flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background outline-none",
         !phone && "rounded-[16px] border",
       )}
     >
-      <header className="flex shrink-0 flex-wrap items-center gap-2 border-b px-4 py-3">
-        <div hidden={!phone && !expanded} className={cn((phone || expanded) && "contents")}>
+      {inDrawer &&
+        drawerHeader.title &&
+        createPortal(
+          <div data-mobile-panel-title className="flex min-w-0 items-center">
+            {backButton}
+          </div>,
+          drawerHeader.title,
+        )}
+      {inDrawer &&
+        drawerHeader.actions &&
+        createPortal(
+          <div className="flex items-center gap-1 [&>button]:size-11">{actions}</div>,
+          drawerHeader.actions,
+        )}
+      <header
+        hidden={inDrawer}
+        className="flex shrink-0 flex-wrap items-center gap-2 border-b px-4 py-3"
+      >
+        {backButton}
+        <div
+          hidden={backLabel !== undefined || (!phone && !expanded)}
+          className={cn(backLabel === undefined && (phone || expanded) && "contents")}
+        >
           <Link
             to={boardHref}
             replace={phone}
@@ -105,40 +159,54 @@ export function FactoryTicketLayout({
             className={cn("size-4 shrink-0 text-muted-foreground", phone && "hidden")}
           />
         </div>
-        <div className={cn("min-w-0 flex-1", phone && "order-last basis-full")}>
-          {titleContent ?? (
-            <h2
-              className={cn("min-w-0 font-medium", phone ? "break-words" : "truncate")}
-              title={title}
-            >
-              {title}
-            </h2>
+        {/* With a way back, the title follows just below, so the header doesn't repeat it. */}
+        <div
+          className={cn(
+            "min-w-0 flex-1",
+            phone && backLabel === undefined && "order-last basis-full",
           )}
+        >
+          {backLabel !== undefined
+            ? null
+            : (titleContent ?? (
+                <h2
+                  className={cn("min-w-0 font-medium", phone ? "break-words" : "truncate")}
+                  title={title}
+                >
+                  {title}
+                </h2>
+              ))}
         </div>
         <div
           className={cn("flex shrink-0 items-center gap-1", phone && "ml-auto [&>button]:size-10")}
         >
-          {actions}
+          {!inDrawer && actions}
         </div>
         <Button
-          hidden={phone}
+          hidden={phone || backLabel !== undefined}
           type="button"
           variant="ghost"
           size="icon-sm"
           aria-label={expanded ? "Restore ticket panel" : "Expand ticket"}
           title={expanded ? "Restore ticket panel" : "Expand ticket"}
-          className={cn("shrink-0 text-muted-foreground", phone && "hidden")}
+          className={cn(
+            "shrink-0 text-muted-foreground",
+            (phone || backLabel !== undefined) && "hidden",
+          )}
           onClick={() => onExpandedChange(!expanded)}
         >
           {expanded ? <Minimize2Icon /> : <Maximize2Icon />}
         </Button>
         <Button
-          hidden={phone}
+          hidden={phone || backLabel !== undefined}
           type="button"
           variant="ghost"
           size="icon-sm"
           aria-label="Close ticket"
-          className={cn("shrink-0 text-muted-foreground", phone && "hidden")}
+          className={cn(
+            "shrink-0 text-muted-foreground",
+            (phone || backLabel !== undefined) && "hidden",
+          )}
           onClick={onClose}
         >
           <XIcon />

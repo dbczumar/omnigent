@@ -99,26 +99,21 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe("SidebarServerPicker", () => {
-  it("keeps the profile footer in a browser without native server actions", async () => {
+  it("makes the profile row open Settings in a browser with nothing to put in its menu", async () => {
     supportsNativeServerPicker.mockReturnValue(false);
-    renderPicker();
+    renderPicker(["/"], browserServer({ login_url: null }));
 
-    expect(await screen.findByTestId("sidebar-server-picker")).toBeInTheDocument();
+    const row = await screen.findByTestId("sidebar-server-picker");
     expect(screen.getByText(window.location.host)).toHaveClass("text-sm");
-    await openMenu();
-    expect(screen.getByTestId("sidebar-profile-menu-settings")).toHaveAttribute(
-      "href",
-      "/settings",
+    // One server and no Sign out: no menu, and no second Settings beside the gear.
+    expect(row).toHaveAttribute("href", "/settings");
+    expect(row).toHaveAccessibleName(
+      `alice.smith@example.com. Server: ${window.location.host}. Open Settings`,
     );
-    // A browser keeps Cmd/Ctrl+Alt+, because Cmd/Ctrl+, opens its own settings.
-    expect(
-      Array.from(
-        screen.getByTestId("sidebar-profile-menu-settings").querySelectorAll("kbd"),
-        (key) => key.textContent,
-      ),
-    ).toEqual(["Ctrl", "Alt", ","]);
-    expect(screen.getByText("Server")).toBeInTheDocument();
-    expect(screen.queryByText("Connect to new server…")).toBeNull();
+    expect(row).not.toHaveAttribute("aria-haspopup");
+    fireEvent.pointerDown(row, { button: 0, ctrlKey: false });
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(screen.queryByText("Server")).toBeNull();
     expect(getServerPicker).not.toHaveBeenCalled();
   });
 
@@ -154,12 +149,17 @@ describe("SidebarServerPicker", () => {
     expect(signOutOfBrowserSession).toHaveBeenCalledWith(accountsEnabled);
   });
 
-  it("hides Sign out in a browser whose server has no sign-in", async () => {
+  it("gives a browser with sign-in a menu of just Sign out", async () => {
     supportsNativeServerPicker.mockReturnValue(false);
-    renderPicker(["/"], browserServer({ login_url: null }));
+    renderPicker(["/"], browserServer({ login_url: "/login" }));
     await openMenu();
-    expect(await screen.findByText("Server")).toBeInTheDocument();
-    expect(screen.queryByTestId("sidebar-server-sign-out")).toBeNull();
+    const menu = screen.getByRole("menu");
+    expect(
+      within(menu)
+        .getAllByRole("menuitem")
+        .map((item) => item.textContent),
+    ).toEqual(["Sign out"]);
+    expect(within(menu).queryByRole("separator")).toBeNull();
   });
 
   it("turns the footer gear into a Home link without the Settings shortcut on /settings", async () => {
@@ -250,7 +250,7 @@ describe("SidebarServerPicker", () => {
     expect(settingsToggle).toHaveAttribute("aria-label", "Home");
   });
 
-  it("orders Settings, server actions, and Sign out as three menu sections", async () => {
+  it("orders server actions, then Sign out, with no Settings entry", async () => {
     getServerPicker.mockResolvedValue({
       currentOrigin: "http://localhost:8000",
       recentServers: [],
@@ -262,13 +262,11 @@ describe("SidebarServerPicker", () => {
     const menu = screen.getByRole("menu");
     expect(menu).toHaveClass("min-w-[var(--radix-dropdown-menu-trigger-width)]");
     const items = within(menu).getAllByRole("menuitem");
-    expect(items[0]).toHaveTextContent("Settings");
+    expect(items[0]).toHaveTextContent("localhost:8000");
     expect(items.at(-2)).toHaveTextContent("Connect to new server…");
     expect(items.at(-1)).toHaveTextContent("Sign out of localhost:8000");
-    expect(screen.getByTestId("sidebar-profile-menu-settings")).toHaveAttribute(
-      "href",
-      "/settings",
-    );
+    // The gear beside the row is the way to Settings.
+    expect(items.some((item) => /Settings/.test(item.textContent ?? ""))).toBe(false);
   });
 
   it("shows managed servers before recents and switches to one", async () => {

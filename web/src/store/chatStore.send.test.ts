@@ -14,6 +14,7 @@ import {
   isStaleCompletedResponse,
   SEND_STILL_SENDING_AFTER_MS,
   useChatStore,
+  type ChatState,
   type PendingUserMessage,
 } from "./chatStore";
 import { conversationRegistry } from "./conversationRegistry";
@@ -776,6 +777,131 @@ describe("chatStore — send while streaming (queueing)", () => {
       error: null,
     });
     expect(state.status).toBe("streaming");
+  });
+
+  // The send clears the finished turn's `activeResponse`, but a stream replay (a reconnect
+  // while the host wakes) can set it again before the POST settles. A failed send belongs to
+  // the new message, never to an answer already on screen.
+  function failNextSendWhile(during: () => void): void {
+    fetchMock.mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url === "/v1/sessions/conv_abc/events" && init?.method === "POST") {
+        during();
+        return Promise.reject(new Error("network down"));
+      }
+      return defaultFetchHandler(input, init);
+    });
+  }
+
+  function seedFinishedAnswer(activeResponse: ChatState["activeResponse"]): void {
+    useChatStore.setState({
+      conversationId: "conv_abc",
+      boundAgentId: "agent_xyz",
+      abortController: new AbortController(),
+      status: "idle",
+      sessionStatus: "idle",
+      activeResponse,
+      blocks: itemsToBlocks([userMessage("resp_done", "hi"), assistantMessage("resp_done", "Au.")]),
+      pendingUserMessages: [],
+    });
+  }
+
+  for (const [label, before, replayed] of [
+    ["completed, replayed completed", "completed", "completed"],
+    ["completed, replayed streaming", "completed", "streaming"],
+    ["cleared by a reload, replayed streaming", null, "streaming"],
+    ["cleared by a reload, replayed completed", null, "completed"],
+  ] as const) {
+    it(`keeps a finished answer's outcome when the next send fails (${label})`, async () => {
+      seedFinishedAnswer(
+        before === null ? null : { responseId: "resp_done", state: before, error: null },
+      );
+      failNextSendWhile(() =>
+        useChatStore.setState({
+          activeResponse: { responseId: "resp_done", state: replayed, error: null },
+        }),
+      );
+
+      await useChatStore.getState().send("next question", "agent_xyz");
+
+      const state = useChatStore.getState();
+      expect(state.activeResponse?.state).not.toBe("failed");
+      expect(state.activeResponse?.error ?? null).toBeNull();
+      const errorBlocks = state.blocks.filter((b) => b.type === "error");
+      expect(errorBlocks).toHaveLength(1);
+      expect(errorBlocks[0]).toMatchObject({ type: "error", message: "network down" });
+      expect(state.status).toBe("idle");
+    });
+  }
+
+  it("keeps a finished answer's outcome when the next slash command fails", async () => {
+    seedFinishedAnswer(null);
+    failNextSendWhile(() =>
+      useChatStore.setState({
+        activeResponse: { responseId: "resp_done", state: "streaming", error: null },
+      }),
+    );
+
+    await useChatStore.getState().sendSlashCommand("grill-me", "", "agent_xyz");
+
+    const state = useChatStore.getState();
+    expect(state.activeResponse?.state).not.toBe("failed");
+    expect(state.blocks.filter((b) => b.type === "error")).toHaveLength(1);
+    expect(state.status).toBe("idle");
+  });
+
+  it("marks the turn this send started failed, on its own bubble", async () => {
+    seedFinishedAnswer({ responseId: "resp_done", state: "completed", error: null });
+    failNextSendWhile(() =>
+      useChatStore.setState((s) => ({
+        activeResponse: { responseId: "resp_new", state: "streaming", error: null },
+        blocks: [...s.blocks, ...itemsToBlocks([assistantMessage("resp_new", "Partial")])],
+      })),
+    );
+
+    await useChatStore.getState().send("next question", "agent_xyz");
+
+    const state = useChatStore.getState();
+    expect(state.activeResponse).toMatchObject({
+      responseId: "resp_new",
+      state: "failed",
+      error: "network down",
+    });
+    expect(state.blocks.filter((b) => b.type === "error")).toHaveLength(0);
+  });
+
+  it("adds the card when the failed turn this send started has no bubble yet", async () => {
+    seedFinishedAnswer({ responseId: "resp_done", state: "completed", error: null });
+    failNextSendWhile(() =>
+      useChatStore.setState({
+        activeResponse: { responseId: "resp_new", state: "streaming", error: null },
+      }),
+    );
+
+    await useChatStore.getState().send("next question", "agent_xyz");
+
+    const state = useChatStore.getState();
+    expect(state.activeResponse?.state).toBe("failed");
+    expect(state.blocks.filter((b) => b.type === "error")).toHaveLength(1);
+  });
+
+  it("leaves a turn this send started alone once the server settled it", async () => {
+    seedFinishedAnswer({ responseId: "resp_done", state: "completed", error: null });
+    failNextSendWhile(() =>
+      useChatStore.setState((s) => ({
+        activeResponse: { responseId: "resp_new", state: "failed", error: "model overloaded" },
+        blocks: [...s.blocks, ...itemsToBlocks([assistantMessage("resp_new", "Partial")])],
+      })),
+    );
+
+    await useChatStore.getState().send("next question", "agent_xyz");
+
+    const state = useChatStore.getState();
+    expect(state.activeResponse).toMatchObject({
+      responseId: "resp_new",
+      error: "model overloaded",
+    });
+    expect(state.blocks.filter((b) => b.type === "error")).toHaveLength(0);
   });
 
   it("isStaleCompletedResponse: only an old finalize is stale", () => {

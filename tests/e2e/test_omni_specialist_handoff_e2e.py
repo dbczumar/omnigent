@@ -12,6 +12,7 @@ from typing import Any
 
 import httpx
 
+from omnigent.factory.milestones import STUCK_LABEL
 from omnigent.factory.stall import WAITING_LABEL
 from omnigent.omni_agents.tools import TASK_LABEL_KEY, VIA_LABEL_KEY
 from omnigent.runner.identity import ORCHESTRATION_SOURCE_HEADER
@@ -69,10 +70,12 @@ async def test_a_fitting_agent_gets_the_task_and_its_word_comes_back(
         why="it turns code changes into PRs",
     )
     assert not failed, task
+    # This server has no host, so the request can't start a turn there: it reads Stuck.
     assert task["reply"] == (
-        f"Tracking {task['reference']}: Fix the flaky export test. Handing it to Authoring "
-        "PRs (it turns code changes into PRs); I'll pass on what it says here."
+        f"I couldn't hand {task['reference']} (Fix the flaky export test) to Authoring PRs: "
+        "its thread has no machine to run on. It's marked Stuck."
     )
+    assert task["delivered"] is False
     handed = task["handed_to"]
     assert handed["id"] == agents["Authoring PRs"] and handed["name"] == "Authoring PRs"
     ticket = await _ticket(client, omni_id, task["id"])
@@ -80,6 +83,13 @@ async def test_a_fitting_agent_gets_the_task_and_its_word_comes_back(
     keys = {label["key"] for label in ticket["labels"]}
     # Waiting on that agent, so Omni's own Lead doesn't pick it up too.
     assert {TASK_LABEL_KEY, WAITING_LABEL} <= keys
+    stuck = [label["value"] for label in ticket["labels"] if label["key"] == STUCK_LABEL]
+    assert stuck == ["its thread has no machine to run on"]
+    listed = await client.get("/v1/factory/tasks", headers=HEADERS)
+    assert listed.status_code == 200, listed.text
+    [row] = [row for row in listed.json()["data"] if row["id"] == task["id"]]
+    assert row["stuck"] is True
+    assert row["stuck_reason"] == "its thread has no machine to run on"
 
     # The request goes into Alice's thread with it, which files it and answers back.
     asked = await _send(
@@ -117,8 +127,7 @@ async def test_work_no_agent_fits_stays_with_omnis_workers(
     assert not failed, task
     assert "handed_to" not in task
     assert task["reply"] == (
-        f"Tracking {task['reference']}: Book the offsite venue. My own workers have it "
-        "(none of your agents takes on bookings). Progress is in the Tasks tab."
+        f"I've started on {task['reference']}: Book the offsite venue. Follow along in the tray."
     )
     own = await _ticket(client, omni_id, task["id"])
     assert _via(own) == []
@@ -142,7 +151,7 @@ async def test_the_agent_the_person_names_wins_and_a_wrong_one_files_nothing(
     )
     assert not failed, task
     assert task["handed_to"]["name"] == "Deploys"
-    assert "Handing it to Deploys (you asked for Deploys)" in task["reply"]
+    assert "to Deploys" in task["reply"] and "you asked" not in task["reply"]
     assert _via(await _ticket(client, omni_id, task["id"])) == ["Deploys"]
 
     # An agent that isn't one of Alice's is refused before anything is filed.

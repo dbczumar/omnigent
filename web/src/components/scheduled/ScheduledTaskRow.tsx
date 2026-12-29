@@ -260,7 +260,7 @@ function ScheduledTaskRowContent({
               onClick={(e) => e.stopPropagation()}
               onPointerDown={(e) => e.stopPropagation()}
               className={cn(
-                "-translate-y-1/2 absolute top-1/2 right-3 z-10 transition-opacity",
+                "mobile-touch-target -translate-y-1/2 absolute top-1/2 right-3 z-10 transition-opacity",
                 "md:opacity-0 md:group-hover:opacity-100 md:group-has-[:focus-visible]:opacity-100",
                 "md:aria-expanded:opacity-100",
               )}

@@ -32,7 +32,7 @@ from omnigent.db.envelope import EnvelopeCipherUnavailableError, EnvelopeDecodeE
 from omnigent.db.utils import now_epoch
 from omnigent.entities import Conversation, Project
 from omnigent.errors import ErrorCode, OmnigentError
-from omnigent.omni_agents import EARLIER_IDENTITIES_KEY
+from omnigent.omni_agents import EARLIER_IDENTITIES_KEY, agent_name
 from omnigent.planes.project_records import factory_enabled, factory_settings
 from omnigent.server.auth import LEVEL_EDIT, LEVEL_MANAGE, LEVEL_READ
 from omnigent.server.routes._auth_helpers import get_session_owner_id
@@ -134,6 +134,10 @@ class OmniAgent:
         return self.access != "owner"
 
     @property
+    def name(self) -> str:
+        return agent_name(self.project.name, self.project.config)
+
+    @property
     def deleted_at(self) -> int | None:
         at = (self.deleted or {}).get("at")
         return at if isinstance(at, int) else None
@@ -199,7 +203,7 @@ class OmniAgent:
             "object": "omni_agent",
             "id": self.id,
             "project_id": self.project.id,
-            "name": self.project.name,
+            "name": self.name,
             "description": self.description,
             "instructions": self.instructions,
             "builtin": self.builtin,
@@ -225,6 +229,19 @@ class OmniAgent:
         if self.access not in ("owner", SHARED_ACCESS[LEVEL_MANAGE]):
             del response["monthly_limit_micros"]
         return response
+
+
+def _deleted_project_name(name: str, agent_id: str) -> str:
+    """The name a deleted agent's project holds: unique by its id, so it frees *name*."""
+    suffix = f" (deleted {agent_id})"
+    return name[: NAME_MAX_CHARS - len(suffix)].rstrip() + suffix
+
+
+def _restored_names(name: str, agent_id: str) -> list[str]:
+    """*name*, then the variants a restore tries when a new agent took it; the last one
+    holds the agent's id, so a restore always finds a free name."""
+    variants = [" (restored)", *(f" (restored {n})" for n in range(2, 10)), f" ({agent_id})"]
+    return [name, *(name[: NAME_MAX_CHARS - len(v)].rstrip() + v for v in variants)]
 
 
 def _pending_transfer(value: Any) -> dict[str, Any] | None:
@@ -415,7 +432,15 @@ class OmniAgentService:
             config[OMNI_AGENT_CONFIG_KEY].update(
                 {"created_by": creator.id, "promoted": False, "opened": False}
             )
-        project = self._projects.create(uuid.uuid4().hex, clean_name, user_id, config)
+        try:
+            project = self._projects.create(uuid.uuid4().hex, clean_name, user_id, config)
+        except OmnigentError as exc:
+            if exc.code != ErrorCode.ALREADY_EXISTS:
+                raise
+            # Agents deleted before names were freed on delete still hold theirs.
+            if not self._free_deleted_name(user_id, clean_name):
+                raise self._name_in_use(user_id, clean_name) from exc
+            project = self._projects.create(uuid.uuid4().hex, clean_name, user_id, config)
         created = OmniAgent.from_project(project)
         assert created is not None
         return created
@@ -455,8 +480,50 @@ class OmniAgentService:
     def set_deleted(
         self, owner_id: str | None, agent: OmniAgent, record: dict[str, Any] | None
     ) -> OmniAgent:
-        """Record *agent* as deleted with *record*, or restored with ``None``."""
-        return self._set_flags(owner_id, agent, deleted=record)
+        """Record *agent* as deleted with *record*, or restored with ``None``.
+
+        Deleting frees its name for a new agent; restoring takes the name back, or the
+        first free "(restored)" variant when a new agent has it now.
+        """
+        if record is not None:
+            # The record goes first: if the rename then fails, the agent is still
+            # deleted and restorable, and its name is freed on the next reuse.
+            original = agent.name
+            deleted = self._set_flags(owner_id, agent, deleted={**record, "name": original})
+            self._rename_project(owner_id, agent, _deleted_project_name(original, agent.id))
+            renamed = self._projects.get(agent.id, user_id=owner_id)
+            return deleted if renamed is None else replace(deleted, project=renamed)
+        if agent.deleted is not None and agent.project.name != agent.name:
+            self._rename_project(owner_id, agent, *_restored_names(agent.name, agent.id))
+        return self._set_flags(owner_id, agent, deleted=None)
+
+    def _rename_project(self, owner_id: str | None, agent: OmniAgent, *names: str) -> None:
+        """Give *agent*'s project the first of *names* that's free."""
+        for name in names:
+            try:
+                self._projects.update(agent.id, user_id=owner_id, name=name)
+            except OmnigentError as exc:
+                if exc.code != ErrorCode.ALREADY_EXISTS:
+                    raise
+                continue
+            return
+        raise self._name_in_use(owner_id, names[0])
+
+    def _free_deleted_name(self, owner_id: str | None, name: str) -> bool:
+        """Release *name* from the owner's deleted agent that still holds it, if one does."""
+        for agent in self.owned(owner_id):
+            if agent.deleted is not None and agent.project.name == name:
+                self._set_flags(owner_id, agent, deleted={**agent.deleted, "name": name})
+                self._rename_project(owner_id, agent, _deleted_project_name(name, agent.id))
+                return True
+        return False
+
+    def _name_in_use(self, owner_id: str | None, name: str) -> OmnigentError:
+        if any(agent.deleted is None and agent.name == name for agent in self.owned(owner_id)):
+            message = f"You already have an agent named {name!r}. Choose another name."
+        else:
+            message = f"The name {name!r} is already in use. Choose another name."
+        return OmnigentError(message, code=ErrorCode.ALREADY_EXISTS)
 
     def list(self, user_id: str | None) -> list[OmniAgent]:
         """The caller's agents: Omni first, then the rest by creation.
@@ -542,14 +609,23 @@ class OmniAgentService:
             ),
         }
         config = {**agent.project.config, OMNI_AGENT_CONFIG_KEY: block}
-        project = self._projects.update(
-            agent.id,
-            user_id=user_id,
-            name=None
+        clean_name = (
+            None
             if name is None
-            else _clean(name, field="name", max_chars=NAME_MAX_CHARS, required=True),
-            config=config,
+            else _clean(name, field="name", max_chars=NAME_MAX_CHARS, required=True)
         )
+        try:
+            project = self._projects.update(
+                agent.id, user_id=user_id, name=clean_name, config=config
+            )
+        except OmnigentError as exc:
+            if exc.code != ErrorCode.ALREADY_EXISTS or clean_name is None:
+                raise
+            if not self._free_deleted_name(user_id, clean_name):
+                raise self._name_in_use(user_id, clean_name) from exc
+            project = self._projects.update(
+                agent.id, user_id=user_id, name=clean_name, config=config
+            )
         return OmniAgent.from_project(project) if project is not None else None
 
     # ── Transfer ──────────────────────────────────────────────────

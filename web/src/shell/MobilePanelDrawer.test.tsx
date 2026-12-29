@@ -74,6 +74,11 @@ describe("MobilePanelDrawer", () => {
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
+  it("gives Close a 44px tap target", () => {
+    renderDrawer({});
+    expect(screen.getByRole("button", { name: "Close" })).toHaveClass("size-11");
+  });
+
   it("mounts children only while open", () => {
     const { rerender } = renderDrawer({ open: false });
     expect(screen.queryByTestId("drawer-body")).toBeNull();

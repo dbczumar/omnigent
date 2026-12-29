@@ -199,7 +199,7 @@ describe("project folder header icon/chevron", () => {
     expect(action.querySelector("svg")).toBeNull();
   });
 
-  it("leaves iconless section headers with a hover-revealed trailing chevron and no swap", () => {
+  it("gives iconless section headers an always-visible trailing chevron and no swap", () => {
     renderSidebar();
     // The "Projects" group header carries no leading icon.
     const header = headerButton("Projects");
@@ -211,13 +211,13 @@ describe("project folder header icon/chevron", () => {
     expect(header.querySelector(".lucide-folder")).toBeNull();
 
     const chevrons = Array.from(header.querySelectorAll(".lucide-chevron-right"));
-    // Exactly one chevron (no in-slot swap), and it is the classic
-    // desktop-hover-revealed trailing caret — not mobile-only.
+    // Exactly one chevron (no in-slot swap), shown at rest on desktop too so a
+    // collapsed section reads as closed, not empty.
     expect(chevrons).toHaveLength(1);
     const [chevron] = chevrons;
     expect(classOf(chevron)).not.toMatch(/\babsolute\b/);
     expect(classOf(chevron)).not.toMatch(/md:hidden/);
-    expect(classOf(chevron)).toMatch(/md:group-hover:opacity-100/);
+    expect(classOf(chevron)).not.toMatch(/opacity-0/);
   });
 });
 

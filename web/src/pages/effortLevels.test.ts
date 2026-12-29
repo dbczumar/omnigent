@@ -257,18 +257,19 @@ describe("shouldShowCodexApprovalModeControl", () => {
 });
 
 describe("an agent's thread", () => {
-  it("shows no permission or approval mode, whatever its harness", () => {
+  // It's the person's own front-lead session, and a stalled one in Manual must say so.
+  it("shows the same permission or approval mode as any session on its harness", () => {
     const thread = { omni_agent_thread: "omni" };
     expect(
       shouldShowPermissionModeControl({
         labels: { "omnigent.wrapper": "claude-code-native-ui", ...thread },
       }),
-    ).toBe(false);
+    ).toBe(true);
     expect(
       shouldShowCodexApprovalModeControl({
         labels: { "omnigent.wrapper": "codex-native-ui", ...thread },
       }),
-    ).toBe(false);
+    ).toBe(true);
   });
 });
 

@@ -2410,22 +2410,78 @@ for (const key of ['omnigent:sidebar-hidden-nav-items', 'omnigent:collapsed-side
 """
 
 
+def _fork_landing_init_scripts(node: pytest.Item) -> list[str]:
+    """The baseline storage scripts *node* gets, minus the ones its markers opt out of."""
+    scripts = []
+    if node.get_closest_marker("first_visit_product_default") is None:
+        scripts.append("window.localStorage.setItem('omnigent:first-visit-done', '1')")
+    if node.get_closest_marker("sidebar_product_default") is None:
+        scripts.append(_WHOLE_SIDEBAR_INIT_SCRIPT)
+    return scripts
+
+
+def _install_init_script_patches(monkeypatch: pytest.MonkeyPatch, scripts: list[str]) -> None:
+    """Add *scripts* to every page and context a ``Browser`` opens, sync and async."""
+    from playwright.async_api import Browser as _AsyncBrowser
+    from playwright.sync_api import Browser as _SyncBrowser
+
+    orig_new_page = _AsyncBrowser.new_page
+    orig_new_context = _AsyncBrowser.new_context
+    orig_sync_new_page = _SyncBrowser.new_page
+    orig_sync_new_context = _SyncBrowser.new_context
+
+    async def _new_page(self: Any, *args: Any, **kwargs: Any) -> Any:
+        page = await orig_new_page(self, *args, **kwargs)
+        for script in scripts:
+            await page.add_init_script(script)
+        return page
+
+    async def _new_context(self: Any, *args: Any, **kwargs: Any) -> Any:
+        context = await orig_new_context(self, *args, **kwargs)
+        for script in scripts:
+            await context.add_init_script(script)
+        return context
+
+    def _sync_new_page(self: Any, *args: Any, **kwargs: Any) -> Any:
+        page = orig_sync_new_page(self, *args, **kwargs)
+        for script in scripts:
+            page.add_init_script(script)
+        return page
+
+    def _sync_new_context(self: Any, *args: Any, **kwargs: Any) -> Any:
+        context = orig_sync_new_context(self, *args, **kwargs)
+        for script in scripts:
+            context.add_init_script(script)
+        return context
+
+    monkeypatch.setattr(_AsyncBrowser, "new_page", _new_page)
+    monkeypatch.setattr(_AsyncBrowser, "new_context", _new_context)
+    monkeypatch.setattr(_SyncBrowser, "new_page", _sync_new_page)
+    monkeypatch.setattr(_SyncBrowser, "new_context", _sync_new_context)
+
+
 @pytest.fixture(autouse=True)
-def _fork_landing_test_baseline(request: pytest.FixtureRequest) -> None:
+def _fork_landing_test_baseline(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Start unrelated UI tests on the plain home page with the whole sidebar shown.
 
     Each test starts with no sessions of its own, which the app treats as a first visit
     and sends on to Omni; ``first_visit_product_default`` keeps that trip, and
     ``sidebar_product_default`` keeps the shipped sidebar defaults. Visual snapshot
-    tests set up their own landing and sidebar against committed baselines.
+    tests set up their own landing and sidebar against committed baselines. Pages and
+    contexts a test opens from ``browser`` itself get the same scripts.
     """
-    if "page" not in request.fixturenames or request.node.get_closest_marker("visual"):
+    if request.node.get_closest_marker("visual"):
         return
-    page = request.getfixturevalue("page")
-    if request.node.get_closest_marker("first_visit_product_default") is None:
-        page.add_init_script("window.localStorage.setItem('omnigent:first-visit-done', '1')")
-    if request.node.get_closest_marker("sidebar_product_default") is None:
-        page.add_init_script(_WHOLE_SIDEBAR_INIT_SCRIPT)
+    scripts = _fork_landing_init_scripts(request.node)
+    if not scripts:
+        return
+    _install_init_script_patches(monkeypatch, scripts)
+    if "page" in request.fixturenames:
+        page = request.getfixturevalue("page")
+        for script in scripts:
+            page.add_init_script(script)
 
 
 def _install_record_video_patches(monkeypatch: pytest.MonkeyPatch, record_dir: str) -> None:

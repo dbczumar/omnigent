@@ -1,0 +1,94 @@
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import type { ComponentProps } from "react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { AppShellWorkspacePanels } from "./AppShellWorkspacePanels";
+
+// The sheets' contents fetch their own data; these tests check only which one a sheet shows.
+vi.mock("./agentTasks/AgentTasksPanel", () => ({
+  AgentTasksPanel: ({ projectId }: { projectId: string }) => (
+    <div data-testid="agent-tasks-panel">{projectId}</div>
+  ),
+}));
+vi.mock("./TasksPanel", () => ({
+  TasksPanel: () => <div data-testid="session-tasks-panel" />,
+}));
+
+type Props = ComponentProps<typeof AppShellWorkspacePanels>;
+
+function renderPanels(overrides: Partial<Props>) {
+  const props: Props = {
+    conversationId: "conv_agent",
+    terminalFirst: false,
+    panelOpen: false,
+    panelInitialKey: null,
+    setPanelInitialKey: () => {},
+    permissionLevel: null,
+    executionLogsOpen: false,
+    executionLogsKey: null,
+    setExecutionLogsKey: () => {},
+    showFilesPanel: false,
+    filesPanelOpen: false,
+    setFilesPanelOpen: () => {},
+    openFileViewer: () => {},
+    filesDrawerFlatView: false,
+    filesPanelShowHidden: false,
+    setFilesPanelShowHidden: () => {},
+    filesPanelSort: "path" as Props["filesPanelSort"],
+    handleFilesSortChange: () => {},
+    rootSessionId: null,
+    subagentsPanelOpen: false,
+    setSubagentsPanelOpen: () => {},
+    shellsPanelOpen: false,
+    setShellsPanelOpen: () => {},
+    openTerminalsPanel: () => {},
+    githubPanelOpen: false,
+    setGithubPanelOpen: () => {},
+    tasksPanelOpen: true,
+    setTasksPanelOpen: () => {},
+    mobileViewport: true,
+    railTabsAvailable: { "content-search": false, tasks: true },
+    contentSearchPanelOpen: false,
+    setContentSearchPanelOpen: () => {},
+    openContentSearchResult: () => {},
+    setMobileFileTarget: () => {},
+    ...overrides,
+  };
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  return render(
+    <QueryClientProvider client={queryClient}>
+      <AppShellWorkspacePanels {...props} />
+    </QueryClientProvider>,
+  );
+}
+
+afterEach(cleanup);
+
+describe("AppShellWorkspacePanels — phone Tasks sheet", () => {
+  it("shows the agent's board as a full-screen Tasks sheet that closes back to the chat", () => {
+    const setTasksPanelOpen = vi.fn();
+    renderPanels({ agentBoardId: "proj_agent", setTasksPanelOpen });
+    const sheet = screen.getByTestId("tasks-panel-drawer");
+    expect(within(sheet).getByText("Tasks")).toBeInTheDocument();
+    expect(within(sheet).getByTestId("agent-tasks-panel")).toHaveTextContent("proj_agent");
+    expect(within(sheet).queryByTestId("session-tasks-panel")).toBeNull();
+    fireEvent.click(within(sheet).getByRole("button", { name: "Close" }));
+    expect(setTasksPanelOpen).toHaveBeenCalledWith(false);
+  });
+
+  it("shows an agent chat's own plan in the sheet when its Plan is opened", () => {
+    renderPanels({ agentBoardId: "proj_agent", tasksSheetShowsPlan: true });
+    const sheet = screen.getByTestId("tasks-panel-drawer");
+    expect(within(sheet).getByText("Plan")).toBeInTheDocument();
+    expect(within(sheet).getByTestId("session-tasks-panel")).toBeInTheDocument();
+    expect(within(sheet).queryByTestId("agent-tasks-panel")).toBeNull();
+  });
+
+  it("keeps the session's Plan sheet outside agent chats", () => {
+    renderPanels({ agentBoardId: null });
+    const sheet = screen.getByTestId("tasks-panel-drawer");
+    expect(within(sheet).getByText("Plan")).toBeInTheDocument();
+    expect(within(sheet).getByTestId("session-tasks-panel")).toBeInTheDocument();
+    expect(within(sheet).queryByTestId("agent-tasks-panel")).toBeNull();
+  });
+});

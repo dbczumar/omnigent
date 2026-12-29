@@ -990,6 +990,32 @@ async def test_create_fails_before_scheduling_when_the_default_project_cannot_be
     assert not [url for _, url, _ in client.calls if url.startswith("/v1/scheduled-tasks")]
 
 
+@pytest.mark.asyncio
+async def test_create_on_an_outside_trigger_makes_no_project_and_no_task() -> None:
+    """Refused before the default project is filed, so no empty project is left behind."""
+    client = _ProjectsClient([])
+    create = {**_PLAIN_CREATE}
+    create.pop("rrule")
+    out = await _execute_scheduled_task_tool(
+        "sys_scheduled_task_create",
+        json.dumps(
+            {
+                **create,
+                "trigger_config": {
+                    "provider": "pagerduty",
+                    "events": ["incident.triggered"],
+                    "filters": {"service": "omnigent-staging"},
+                },
+            }
+        ),
+        server_client=client,
+        conversation_id="conv_source",
+    )
+
+    assert "provider 'omnigent'" in json.loads(out)["error"]
+    assert client.calls == []
+
+
 def test_create_schema_accepts_a_null_project_id() -> None:
     """A schema-validating client can opt a new automation out of the default project."""
     parameters = SysScheduledTaskCreateTool().get_schema()["function"]["parameters"]
@@ -1167,9 +1193,9 @@ def test_create_tool_schema_makes_workspace_and_host_optional() -> None:
     assert "host_id" not in schema["required"]
     # workflow_id can stand in for prompt, and trigger_config can stand in for rrule.
     assert "trigger_config" in properties
+    # agent_id can be left out: the task then runs as the calling agent.
     assert set(schema["required"]) == {
         "name",
-        "agent_id",
         "permission_mode",
     }
 

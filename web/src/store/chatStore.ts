@@ -222,7 +222,7 @@ import { sendVerdictFromServer, snapshotRefusesSend } from "@/lib/userInputDeliv
 import type { ActiveResponse, UploadFailure } from "./types";
 import { supportsEffortControl } from "@/lib/sessionCapabilities";
 import { fetchHarnessCatalog, type HarnessCatalog } from "@/lib/agentLabels";
-import { claudePermissionModeFromSession } from "@/lib/claudePermissionMode";
+import { claudeAutoUnavailable, claudePermissionModeFromSession } from "@/lib/claudePermissionMode";
 import { codexApprovalModeFromSession } from "@/lib/codexApprovalMode";
 import { codexPlanModeFromSession, isCodexNativeSession } from "@/lib/codexPlanMode";
 import {
@@ -1061,6 +1061,8 @@ export interface ConversationState {
    * composer hides the picker rather than showing a guessed mode.
    */
   claudePermissionMode: string;
+  /** Whether Claude Code runs this chat in Manual after refusing the Auto it launched with. */
+  claudeAutoUnavailable: boolean;
   /**
    * Approval mode of a running codex-native session, one of
    * ``"ask-for-approval"``, ``"approve-for-me"``, ``"full-access"``,
@@ -2795,6 +2797,7 @@ export const useChatStore = create<ChatState>((_rootSet, get) => ({
   subagentRoutingOverride: null,
   codexPlanMode: false,
   claudePermissionMode: "",
+  claudeAutoUnavailable: false,
   codexApprovalMode: "",
   hasMoreHistory: false,
   loadingMoreHistory: false,
@@ -3505,6 +3508,9 @@ export const useChatStore = create<ChatState>((_rootSet, get) => ({
         : pinnedId === null
           ? get().status === "streaming"
           : setterForState(pinnedId)?.status === "streaming";
+    // Turns already on screen: a stream replay can reopen one while the POST is in flight, and
+    // a failed send must not mark that earlier answer failed.
+    const priorResponseIds = transcriptResponseIds(targetState);
     if (!alreadyStreaming && !opensSideChat) {
       // A new turn from an idle or waiting session supersedes a stop waiting on the last one.
       const startsTurn = targetState?.sessionStatus !== "running";
@@ -4242,18 +4248,12 @@ export const useChatStore = create<ChatState>((_rootSet, get) => ({
                 : { unansweredSend: { stableId, ...(sentText ? { text: sentText } : {}) } }),
             };
       if (!alreadyStreaming) {
-        if (failGet().activeResponse !== null) {
-          // A response bubble already exists (the turn started, then failed)
-          // — mark it failed so the error rides on that bubble.
-          finalizeActive(failSet, "failed", message, null);
-        } else if (!callerHandlesError && failureCard !== null) {
-          // No response bubble to carry the failure — the turn never started
-          // (e.g. the runner never came online, so POST /events 503'd). Append
-          // a standalone error block so the user sees WHY nothing happened
-          // instead of being left on a silent, empty composer. Skipped when the
-          // caller owns the error UX (it surfaces the failure elsewhere).
-          failSet((s) => ({ blocks: [...s.blocks, failureCard] }));
-        }
+        // With no turn of its own (e.g. the runner never came online, so POST /events 503'd)
+        // the failure gets a standalone card, unless the caller owns the error UX.
+        surfaceSendFailure(failSet, failGet, priorResponseIds, message, code, {
+          conversationId: failTarget,
+          card: callerHandlesError ? null : failureCard,
+        });
         // A message a rate limit put back in the queue changed nothing on the server. It waits
         // only behind a turn this session's stream reported, not a "running" replayed at open.
         const requeued = rateLimitedHere || waitsBehindHold || budgetSpent;
@@ -4306,6 +4306,10 @@ export const useChatStore = create<ChatState>((_rootSet, get) => ({
       pinnedId === null
         ? get().status === "streaming"
         : setterForState(pinnedId)?.status === "streaming";
+    // See `send`: a failure never marks a turn already on screen failed.
+    const priorResponseIds = transcriptResponseIds(
+      pinnedId === null ? get() : setterForState(pinnedId),
+    );
     if (!alreadyStreaming) {
       // See `send`: latch and status on one entry, in one patch.
       pinnedSetter({
@@ -4429,13 +4433,18 @@ export const useChatStore = create<ChatState>((_rootSet, get) => ({
         restoreQuotedSkillDraft(failTarget, opts.replyDraft);
       }
       opts?.onError?.(message, refused);
+      const { code } = describeSendFailure(err);
       if (!alreadyStreaming) {
-        finalizeActive(failSet, "failed", message, null);
+        const failGet = (): ChatState =>
+          failTarget === null ? get() : (setterForState(failTarget) ?? get());
+        surfaceSendFailure(failSet, failGet, priorResponseIds, message, code, {
+          conversationId: failTarget,
+          card: opts?.onError === undefined ? makeClientErrorBlock(message, code) : null,
+        });
         failSet({ status: "idle" });
       } else {
         // Same as `send`: surface the failure without settling a turn that may
         // still be live, so a failed command can't vanish silently.
-        const { code } = describeSendFailure(err);
         failSet((s) => ({ blocks: [...s.blocks, makeClientErrorBlock(message, code)] }));
       }
     } finally {
@@ -5178,7 +5187,7 @@ export const useChatStore = create<ChatState>((_rootSet, get) => ({
     const patchSet = setterFor(conversationId);
     // Optimistic, then reconciled against the mode the server confirms the
     // pane landed on — which may differ from what was asked.
-    patchSet({ claudePermissionMode: mode });
+    patchSet({ claudePermissionMode: mode, claudeAutoUnavailable: false });
     try {
       const session = await updateSession(conversationId, { claudePermissionMode: mode });
       patchSet({ claudePermissionMode: claudePermissionModeFromSession(session) ?? "" });
@@ -6705,6 +6714,7 @@ function sessionBindingPatch(
   | "subagentRoutingOverride"
   | "codexPlanMode"
   | "claudePermissionMode"
+  | "claudeAutoUnavailable"
   | "codexApprovalMode"
   | "contextWindow"
   | "gitBranch"
@@ -6741,6 +6751,9 @@ function sessionBindingPatch(
     claudePermissionMode: isNativeTerminalSessionFn(session)
       ? (claudePermissionModeFromSession(session) ?? "")
       : "",
+    claudeAutoUnavailable:
+      isNativeTerminalSessionFn(session) &&
+      claudeAutoUnavailable(session, claudePermissionModeFromSession(session) ?? ""),
     codexApprovalMode: isCodexNativeSession(session)
       ? (codexApprovalModeFromSession(session) ?? "")
       : "",
@@ -8762,7 +8775,10 @@ export async function startStreamPump(
               );
               // Local lifecycle only — see the 401/403 branch above for why
               // `sessionStatus` is left to the server.
-              finalizeActive(set, "failed", "stream unavailable (404)", null);
+              // A settled turn keeps its outcome: only a live one ends with the stream.
+              if (get().activeResponse?.state === "streaming") {
+                finalizeActive(set, "failed", "stream unavailable (404)", null);
+              }
               set({ status: "idle" });
               break;
             }
@@ -11085,6 +11101,7 @@ export function handleSessionEvent(event: StreamEvent, streamConversationId?: st
       // unreadable-footer debounce) maps to the unavailable state a reload shows.
       applyToNamedConversation(event.conversationId, {
         claudePermissionMode: event.permissionMode === "unknown" ? "" : event.permissionMode,
+        claudeAutoUnavailable: event.autoUnavailable === true,
       });
       return;
     case "session_collaboration_mode":
@@ -12272,6 +12289,64 @@ function finalizeCurrentActive(
   });
 }
 
+/** Response ids the transcript already shows, so a later send can tell them from its own turn. */
+function transcriptResponseIds(state: ChatState | null | undefined): Set<string> {
+  const ids = new Set<string>();
+  if (!state) return ids;
+  if (state.activeResponse) ids.add(state.activeResponse.responseId);
+  for (const block of state.blocks) {
+    const responseId = "ctx" in block ? block.ctx?.responseId : undefined;
+    if (responseId) ids.add(responseId);
+  }
+  return ids;
+}
+
+/**
+ * Show a failed send on the turn it started, else on `card`. A turn already on screen when the
+ * send began keeps its outcome, and so does this send's own turn once it settled: its bubble
+ * already says how it ended. A failed turn with no bubble to show it falls back to the card.
+ */
+function surfaceSendFailure(
+  set: Setter,
+  get: () => ChatState,
+  priorResponseIds: Set<string>,
+  message: string,
+  code: string | null,
+  opts: { conversationId: string | null; card: ErrorBlock | null },
+): void {
+  const active = get().activeResponse;
+  const ownTurn = active !== null && !priorResponseIds.has(active.responseId) ? active : null;
+  let shownOn: "turn" | "card" | "none" = "none";
+  if (ownTurn !== null && ownTurn.state !== "streaming") {
+    shownOn = "turn";
+  } else {
+    if (ownTurn !== null) {
+      finalizeActive(set, "failed", message, null);
+      const after = get();
+      if (
+        buildBubbles(after.blocks, after.activeResponse).some(
+          (bubble) => bubble.kind === "assistant" && bubble.responseId === ownTurn.responseId,
+        )
+      ) {
+        shownOn = "turn";
+      }
+    }
+    const { card } = opts;
+    if (shownOn === "none" && card !== null) {
+      set((s) => ({ blocks: [...s.blocks, card] }));
+      shownOn = "card";
+    }
+  }
+  // The bubble's banner is generic, so the console says which failure raised it, and where.
+  console.warn("Send failed", {
+    conversationId: opts.conversationId,
+    code,
+    message,
+    activeResponse: active === null ? null : { id: active.responseId, state: active.state },
+    shownOn,
+  });
+}
+
 /**
  * Move `activeResponse` to a terminal state. The matching assistant
  * bubble keeps showing the cancelled / failed marker until the next
@@ -12291,6 +12366,14 @@ function finalizeActive(
   set((s) => {
     if (s.activeResponse === null && !responseIdOverride) return {};
     const responseId = s.activeResponse?.responseId ?? responseIdOverride ?? "";
+    // A failed bubble shows a generic banner, so record which turn failed and from what state.
+    if (state === "failed") {
+      console.warn("Turn marked failed", {
+        responseId,
+        priorState: s.activeResponse?.state ?? null,
+        error,
+      });
+    }
     return {
       activeResponse: { responseId, state, error, completedAt: Date.now() },
     };

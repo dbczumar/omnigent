@@ -116,10 +116,18 @@ export const ConversationEmptyState = ({
   </div>
 );
 
-export type ConversationScrollButtonProps = ComponentProps<typeof Button>;
+export type ConversationScrollButtonProps = ComponentProps<typeof Button> & {
+  /**
+   * Dock the button at the right end of an opaque band on the overlaid composer's
+   * top edge, so on a narrow screen it never sits on message text: the text
+   * scrolls under the band instead.
+   */
+  docked?: boolean;
+};
 
 export const ConversationScrollButton = ({
   className,
+  docked = false,
   ...props
 }: ConversationScrollButtonProps) => {
   const { isAtBottom, scrollToBottom } = useStickToBottomContext();
@@ -128,28 +136,40 @@ export const ConversationScrollButton = ({
     scrollToBottom("instant");
   }, [scrollToBottom]);
 
+  if (isAtBottom) return null;
+  const button = (
+    <Button
+      aria-label="Jump to latest"
+      className={cn(
+        "rounded-full",
+        !docked && "absolute bottom-4 left-[50%] translate-x-[-50%]",
+        docked && "pointer-events-auto",
+        // Keep the fill OPAQUE on hover. The outline variant's hover (bg-muted)
+        // is a translucent black wash (--muted is #0000000f), so over the chat
+        // content behind it the button reads as transparent on hover. Hover
+        // feedback comes from a brightness filter instead, which stays opaque.
+        "bg-background hover:bg-background hover:brightness-95",
+        "dark:bg-background dark:hover:bg-background dark:hover:brightness-125",
+        className,
+      )}
+      data-testid="conversation-scroll-button"
+      onClick={handleScrollToBottom}
+      size="icon-sm"
+      type="button"
+      variant="outline"
+      {...props}
+    >
+      <ArrowDownIcon className="size-4" />
+    </Button>
+  );
+  if (!docked) return button;
   return (
-    !isAtBottom && (
-      <Button
-        className={cn(
-          "absolute bottom-4 left-[50%] translate-x-[-50%] rounded-full",
-          // Keep the fill OPAQUE on hover. The outline variant's hover (bg-muted)
-          // is a translucent black wash (--muted is #0000000f), so over the chat
-          // content behind it the button reads as transparent on hover. Hover
-          // feedback comes from a brightness filter instead, which stays opaque.
-          "bg-background hover:bg-background hover:brightness-95",
-          "dark:bg-background dark:hover:bg-background dark:hover:brightness-125",
-          className,
-        )}
-        onClick={handleScrollToBottom}
-        size="icon-sm"
-        type="button"
-        variant="outline"
-        {...props}
-      >
-        <ArrowDownIcon className="size-4" />
-      </Button>
-    )
+    <div
+      className="pointer-events-none absolute inset-x-0 bottom-[var(--session-composer-height,0px)] z-10 flex justify-end bg-gradient-to-t from-background from-80% to-transparent px-4 pt-3 pb-2"
+      data-testid="conversation-scroll-dock"
+    >
+      {button}
+    </div>
   );
 };
 

@@ -56,6 +56,8 @@ export interface PrioritySelectProps {
   canPick?: (priority: TicketPriority) => boolean;
   size?: "sm" | "default";
   className?: string;
+  /** Draw the list solid on a phone, for a picker that opens over a form. */
+  opaqueMenu?: boolean;
   "data-testid"?: string;
 }
 
@@ -67,6 +69,7 @@ export function PrioritySelect({
   canPick,
   size,
   className,
+  opaqueMenu,
   "data-testid": testId = "priority-select",
 }: PrioritySelectProps) {
   return (
@@ -79,7 +82,7 @@ export function PrioritySelect({
         <SignalIcon className="size-4 text-muted-foreground" />
         <SelectValue />
       </SelectTrigger>
-      <SelectContent position="popper">
+      <SelectContent position="popper" opaque={opaqueMenu}>
         {TICKET_PRIORITIES.map((option) => (
           <SelectItem
             key={option.value}

@@ -1084,6 +1084,18 @@ describe("leave a shared session", () => {
   });
 });
 
+describe("select sessions without projects", () => {
+  it("selects from the Sessions header while the grouped sidebar hides Projects", () => {
+    renderSidebar(undefined, serverInfo({ features: { sidebar_grouping_ui: true } }));
+    expect(screen.queryByRole("button", { name: "Projects", exact: true })).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Select sessions" }));
+    fireEvent.click(screen.getByRole("link", { name: /My Session/ }));
+
+    expect(screen.getByText("1 selected")).toBeInTheDocument();
+  });
+});
+
 describe("quick-archive owner gate", () => {
   // Archive is owner-only: the kebab renders its Archive item disabled for
   // non-owners ("Only the session owner can archive this session"). The hover

@@ -12,6 +12,9 @@ import uuid
 import pytest
 from playwright.sync_api import Locator, Page, expect
 
+# The fork shows the Projects header only once the viewer has a project.
+pytestmark = pytest.mark.usefixtures("projects_section_shown")
+
 
 def _create_project(page: Page, name: str) -> None:
     """Create an empty project from the Projects header action."""

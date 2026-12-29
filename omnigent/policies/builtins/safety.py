@@ -736,6 +736,21 @@ def _scheduled_task_settings(args: dict[str, object], *, skip: frozenset[str]) -
     return ", ".join([*known, *extra])
 
 
+def _scheduled_task_target_line(args: dict[str, object], *, action: str) -> str:
+    """Name the agent each run starts, so an approver can't miss a different target."""
+    if args.get("agent_id") is None:
+        if action != "create":
+            return ""
+        return (
+            "Runs as: this session's agent. From a chat with an Omni Agent, it runs as "
+            "that Omni Agent, on the agent's board in place of any default project.\n"
+        )
+    target = f"Runs as: agent {_clip(str(args['agent_id']))}"
+    if args.get("omni_agent_id") is not None:
+        target += f" on Omni Agent {_clip(str(args['omni_agent_id']))}"
+    return f"{target}\n"
+
+
 def scheduled_task_review_error(
     args: dict[str, object], *, action: str, require_complete: bool = True
 ) -> str | None:
@@ -780,7 +795,34 @@ def scheduled_task_review_error(
             return f"permission_mode must be {_PERMISSION_MODE_VALUES}."
     if action == "update" and not args.get("scheduled_task_id"):
         return "Provide the scheduled_task_id of the automation to update."
-    return None
+    return _trigger_provider_error(args.get("trigger_config"), action=action)
+
+
+def _trigger_provider_error(trigger_config: object, *, action: str) -> str | None:
+    """Refuse an event trigger the server can't run, before anyone is asked to approve it.
+
+    Servers run only Omnigent's own session and Factory events; one from an outside
+    service such as PagerDuty would be approved and then refused, so it never reaches
+    a card.
+    """
+    if not isinstance(trigger_config, dict):
+        return None
+    from omnigent.server.scheduled.session_triggers import SESSION_TRIGGER_PROVIDER
+
+    provider = trigger_config.get("provider")
+    if provider == SESSION_TRIGGER_PROVIDER:
+        return None
+    if provider is None:
+        return f"trigger_config needs provider {SESSION_TRIGGER_PROVIDER!r}; add it and retry."
+    outcome = "created" if action == "create" else "changed"
+    return (
+        f"Automations can't start on {_clip(str(provider))} events: trigger_config takes "
+        f"only provider {SESSION_TRIGGER_PROVIDER!r} (Omnigent session and Factory events). "
+        f"Nothing was {outcome}. Tell the person, and offer the template for that service "
+        "under New automation on the Automations page, which checks it on a schedule "
+        "(it needs that service's tools, such as its MCP server). Don't retry with "
+        "another trigger_config."
+    )
 
 
 def _scheduled_task_review(args: dict[str, object], *, action: str, subject: str) -> str:
@@ -867,6 +909,7 @@ def _scheduled_task_review(args: dict[str, object], *, action: str, subject: str
     return (
         f"Agent wants to {action} {subject}.\n"
         f"{legacy_notice}"
+        f"{_scheduled_task_target_line(args, action=action)}"
         f"Task permission setting: {permission_mode}\n"
         f"{project_notice}"
         f"Settings: {settings or '(none)'}\n"
@@ -1283,6 +1326,9 @@ def role_automation_review(
             if role_project is not None:
                 # The MCP route files this create into the role's project before it runs.
                 args = {**args, "project_id": role_project}
+            if action == "create" and args.get("agent_id") is None and source.agent_id:
+                # The server runs a create that names no agent as its caller.
+                args = {**args, "agent_id": source.agent_id}
             recorded_actor = (event.get("context") or {}).get("actor")
             actor = (
                 {"level_cap": recorded_actor["level_cap"]}

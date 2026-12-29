@@ -61,14 +61,18 @@ export function TaskComposerTray({ conversationId }: { conversationId: string | 
       {/* Where no agent Tasks tab can host it, the detail opens over the chat. */}
       <Dialog open={detailOpen} onOpenChange={setDetailOpen}>
         <DialogContent
-          className="max-h-[85dvh] overflow-y-auto p-0 sm:max-w-xl"
+          className="flex h-[85dvh] flex-col overflow-hidden p-0 sm:max-w-xl"
           aria-describedby={undefined}
+          // The panel's own back button closes it; a corner X would sit over its header actions.
+          showCloseButton={false}
         >
           <DialogTitle className="sr-only">{task.title}</DialogTitle>
           <TaskDetail
+            key={`${task.projectId}:${task.ticketId}`}
             projectId={task.projectId}
             ticketId={task.ticketId}
             onBack={() => setDetailOpen(false)}
+            onOpenTask={(next) => openTask(conversationId, next)}
           />
         </DialogContent>
       </Dialog>

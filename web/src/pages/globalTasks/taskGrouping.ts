@@ -15,12 +15,24 @@ export const EMPTY_TASK_FILTERS: TaskFilters = {
 /** The Project filter's value for tasks on no project's board (reserved for agent boards). */
 export const NO_PROJECT = "__no_project__";
 const NO_AGENT = "__no_agent__";
+/** The State filter's value for an open task nobody has picked up. */
+const NOT_STARTED = "not_started";
+/** The key of the Tasks page's group of open tasks nobody has picked up. */
+export const NOT_STARTED_GROUP = "not-started";
 
 export interface FilterOption {
   value: string;
   label: string;
   count: number;
 }
+
+/** Whether a task is on a project's board; an agent's own board isn't a project. */
+export function hasProject(task: GlobalTask): boolean {
+  return !task.agent_id && !!task.project_id;
+}
+
+/** The Group by Project heading for agent tasks, which have no project. */
+export const NO_PROJECT_GROUP_TITLE = "No project (agent tasks)";
 
 function filterValue(task: GlobalTask, key: FilterKey): string {
   switch (key) {
@@ -31,7 +43,7 @@ function filterValue(task: GlobalTask, key: FilterKey): string {
       if (task.agent_id) return `agent:${task.agent_id}`;
       return task.agent ? `name:${task.agent}` : NO_AGENT;
     case "state":
-      return task.state;
+      return task.state !== "done" && task.started === false ? NOT_STARTED : task.state;
     case "requestedBy":
       return task.requested_by ?? "";
   }
@@ -44,7 +56,8 @@ function filterLabel(task: GlobalTask, key: FilterKey): string {
     case "agent":
       return task.agent ?? "Unassigned";
     case "state":
-      return task.state === "done" ? "Done" : "In progress";
+      if (task.state === "done") return "Done";
+      return task.started === false ? "Not started" : "In progress";
     case "requestedBy":
       return task.requested_by ?? "Unknown";
   }
@@ -127,25 +140,40 @@ export function groupTasks(tasks: GlobalTask[], groupBy: GroupBy): TaskGroups {
     .sort((a, b) => b.updated_at - a.updated_at);
   const inProgress = rest.filter((task) => task.state !== "done").sort(compareTasks);
   if (groupBy === "state") {
+    const started = inProgress.filter((task) => task.started !== false);
+    const notStarted = inProgress.filter((task) => task.started === false);
     return {
       needsYou,
-      active: inProgress.length
-        ? [{ key: "in-progress", title: "In progress", tasks: inProgress }]
-        : [],
+      active: [
+        ...(started.length ? [{ key: "in-progress", title: "In progress", tasks: started }] : []),
+        ...(notStarted.length
+          ? [{ key: NOT_STARTED_GROUP, title: "Not started", tasks: notStarted }]
+          : []),
+      ],
       done,
     };
   }
   const byKey = new Map<string, { key: string; title: string; tasks: GlobalTask[] }>();
   for (const task of inProgress) {
     const key = groupBy === "project" ? filterValue(task, "project") : filterValue(task, "agent");
-    const title = groupBy === "project" ? filterLabel(task, "project") : filterLabel(task, "agent");
+    const title =
+      groupBy !== "project"
+        ? filterLabel(task, "agent")
+        : key === NO_PROJECT
+          ? NO_PROJECT_GROUP_TITLE
+          : filterLabel(task, "project");
     const group = byKey.get(key) ?? { key, title, tasks: [] };
     group.tasks.push(task);
     byKey.set(key, group);
   }
   return {
     needsYou,
-    active: [...byKey.values()].sort((a, b) => a.title.localeCompare(b.title)),
+    // Agent tasks, with no project, come after the projects.
+    active: [...byKey.values()].sort(
+      (a, b) =>
+        Number(a.key === NO_PROJECT) - Number(b.key === NO_PROJECT) ||
+        a.title.localeCompare(b.title),
+    ),
     done,
   };
 }

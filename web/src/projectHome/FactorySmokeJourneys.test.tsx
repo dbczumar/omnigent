@@ -2065,6 +2065,38 @@ it.each(["missing", "cached", "refused"])(
   },
 );
 
+it("hides a task's progress posts, landing the unread mark and a link on the entry after", async () => {
+  const server = serve();
+  const progress: TicketEvent = {
+    ...comment(1, ""),
+    kind: "execution",
+    user_id: null,
+    session_id: null,
+    payload: { text: "1 of 2 sub-tasks done.", task_progress: { done: 1, total: 2 } },
+  };
+  server.events.push(progress, comment(2, "Fix is ready for review"));
+  server.ticket.last_position = 2;
+  await resolveIdentity();
+  mount(
+    <>
+      <Link to="?event=1">See progress</Link>
+      <FactoryTicketActivity
+        projectId={PROJECT_ID}
+        ticketId={TICKET_ID}
+        firstUnreadPosition={1}
+        viewerId={OWNER}
+      />
+    </>,
+  );
+  await screen.findByText("Fix is ready for review");
+  expect(screen.queryByText("1 of 2 sub-tasks done.")).toBeNull();
+  expect(screen.queryByText("Work update")).toBeNull();
+  const row = () => document.querySelector('[data-ticket-event-position="2"]');
+  expect(screen.getByTestId("factory-ticket-unread-divider").nextElementSibling).toBe(row());
+  fireEvent.click(screen.getByRole("link", { name: "See progress" }));
+  await waitFor(() => expect(row()).toHaveAttribute("aria-current", "true"));
+});
+
 it("folds edits after intervening notes and preserves the unread marker", async () => {
   vi.useFakeTimers({ shouldAdvanceTime: true });
   vi.setSystemTime(new Date("2026-01-01T12:00:00Z"));
@@ -3032,7 +3064,7 @@ it("says a move its milestones made was automatic, and links the child ticket a 
   expect(entry("2")).not.toHaveTextContent("You");
 });
 
-it("shows a ticket's milestones in its board panel, as the agent's page does", async () => {
+it("shows a ticket's sub-tasks in its board panel, as the agent's page does", async () => {
   const server = serve();
   server.milestoneProgress = { done: 1, total: 2, state: "in_progress" };
   server.milestones = [
@@ -3067,10 +3099,10 @@ it("shows a ticket's milestones in its board panel, as the agent's page does", a
   ];
   await resolveIdentity();
   mount(<TicketView />);
-  const milestones = await screen.findByTestId("task-milestones");
-  expect(within(milestones).getByText("Spec")).toBeVisible();
-  expect(within(milestones).getByText("Fix merged")).toBeVisible();
-  expect(within(milestones).getByTestId("task-milestones-progress")).toHaveTextContent("1 of 2");
+  const subtasks = await screen.findByTestId("task-subtasks");
+  expect(within(subtasks).getByText("Spec")).toBeVisible();
+  expect(within(subtasks).getByText("Fix merged")).toBeVisible();
+  expect(within(subtasks).getByTestId("task-subtasks-progress")).toHaveTextContent("1 of 2");
 });
 
 it("keeps an already loaded full ask on the decision card after following an unrelated event link", async () => {

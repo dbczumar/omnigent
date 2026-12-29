@@ -149,7 +149,7 @@ from omnigent.factory.ticket_store import (
     ticket_filter,
 )
 from omnigent.factory.work_rules import InvalidWorkRules, WorkRules, project_work_rules
-from omnigent.omni_agents import escalation
+from omnigent.omni_agents import escalation, is_agent_config
 from omnigent.server.auth import LEVEL_EDIT, LEVEL_MANAGE, LEVEL_READ
 
 logger = logging.getLogger(__name__)
@@ -1532,9 +1532,18 @@ def comment_on_ticket(
         )
         comment_payload = _marked(posted, settled, audience, caller)
         settles = _settles_handoffs(caller, comment_payload, answering)
+        # An agent's task reads its agent's latest update; a person's comment or answer is
+        # in its activity, and the agent's reply brings the update up to date. A final
+        # update a person writes is the task's update, though.
+        person_on_agent_task = (
+            not final
+            and caller.source_session_id is None
+            and is_agent_config(caller.project.config)
+        )
+        latest_update = None if person_on_agent_task else _summary(comment_payload, text)
         if settled.cleared_by is None:
             return TicketChange(
-                latest_update=_summary(comment_payload, text),
+                latest_update=latest_update,
                 comment=comment_payload,
                 settles_handoffs_for=settles,
                 events=linked,
@@ -1542,7 +1551,7 @@ def comment_on_ticket(
         return TicketChange(
             labels=settled.labels,
             payload={"changes": {"labels": settled.labels}, "cleared_by": settled.cleared_by},
-            latest_update=_summary(comment_payload, text),
+            latest_update=latest_update,
             comment=comment_payload,
             settles_handoffs_for=settles,
             events=linked,

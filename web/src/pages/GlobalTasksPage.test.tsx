@@ -2,8 +2,10 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, useLocation } from "react-router-dom";
+import { toast, Toaster } from "sonner";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import type { ProjectSummary } from "@/hooks/useConversations";
 import { authenticatedFetch } from "@/lib/identity";
 import type { GlobalTask, GlobalTaskList } from "@/lib/globalTasksApi";
 import type { OmniAgent } from "@/lib/omniAgentsApi";
@@ -130,15 +132,22 @@ function renderPage({
   list = listing,
   omniThread = "c-omni",
   omniAgents,
+  sidebarProjects,
 }: {
-  list?: GlobalTaskList;
+  list?: GlobalTaskList | (() => GlobalTaskList);
   omniThread?: string | null | "forbidden";
   omniAgents?: Partial<OmniAgent>[];
+  sidebarProjects?: ProjectSummary[];
 } = {}) {
   fetchMock.mockImplementation(async (path, init) => {
     const url = String(path);
-    if (url.startsWith("/v1/factory/tasks")) return respond(list);
+    if (url.startsWith("/v1/factory/tasks"))
+      return respond(typeof list === "function" ? list() : list);
     if (url === "/v1/omni-agents" && omniAgents) return respond({ data: omniAgents });
+    if (url === "/v1/sessions/projects" && sidebarProjects) return respond(sidebarProjects);
+    if (/^\/v1\/omni-agents\/[^/]+\/activate$/.test(url)) return respond({ active: true });
+    if (/^\/v1\/projects\/[^/]+\/factory$/.test(url) && init?.method === "PUT")
+      return respond({ enabled: true });
     if (url === "/v1/omni-agents/p-omni/thread") {
       if (omniThread === "forbidden") {
         return new Response(JSON.stringify({ error: { code: "not_found" } }), { status: 404 });
@@ -156,6 +165,7 @@ function renderPage({
         <GlobalTasksPage />
         <Location />
         <DetailShown conversationId="c-omni" />
+        <Toaster />
       </MemoryRouter>
     </QueryClientProvider>,
   );
@@ -163,6 +173,7 @@ function renderPage({
 
 afterEach(() => {
   fetchMock.mockReset();
+  toast.dismiss();
   resetTaskFocusForTesting();
   useSessionTasksActions.setState({ tasksTabToOpen: null });
 });
@@ -204,15 +215,190 @@ describe("GlobalTasksPage", () => {
         ],
       },
     });
+    // Under the In progress heading the rows don't repeat it.
     const open = await screen.findByTestId("global-task-t-open");
-    expect(open).toHaveTextContent("In progress");
+    expect(within(open).queryByTestId("task-row-state-t-open")).toBeNull();
     expect(open).not.toHaveTextContent("To do");
+    // Grouped by project, the row's icon carries the state; no word is repeated per row.
+    const user = userEvent.setup();
+    await user.click(screen.getByTestId("global-tasks-display"));
+    await user.click(await screen.findByRole("menuitemradio", { name: "Project" }));
+    expect(screen.queryByTestId("task-row-state-t-open")).toBeNull();
+    expect(
+      within(screen.getByTestId("global-task-t-open")).getByLabelText("In progress"),
+    ).toBeTruthy();
     const working = screen.getByTestId("global-task-t-working");
-    expect(working).toHaveTextContent("In progress");
+    expect(within(working).queryByTestId("task-row-state-t-working")).toBeNull();
+    expect(working).not.toHaveTextContent("In progress");
     expect(working).not.toHaveTextContent("Working");
     const paused = screen.getByTestId("global-task-t-paused");
     expect(paused).toHaveTextContent("Paused · budget");
-    expect(paused).not.toHaveTextContent("In progress");
+    expect(within(paused).queryByTestId("task-row-state-t-paused")).toBeNull();
+  });
+
+  it("groups by project or agent without repeating the state, agent tasks last", async () => {
+    renderPage();
+    const user = userEvent.setup();
+    await screen.findByTestId("global-task-t-omni");
+    await user.click(screen.getByTestId("global-tasks-display"));
+    await user.click(await screen.findByRole("menuitemradio", { name: "Project" }));
+    const list = screen.getByTestId("global-tasks-list");
+    const headings = within(list)
+      .getAllByRole("heading")
+      .map((heading) => heading.textContent?.replace(/\d+$/, ""));
+    expect(headings).toEqual(["Needs you", "Launch", "No project (agent tasks)"]);
+    expect(within(list).queryByText("In progress")).toBeNull();
+    expect(
+      within(screen.getByTestId("global-tasks-group-__no_project__")).getByText(
+        "Answer the release question",
+      ),
+    ).toBeTruthy();
+
+    await user.click(screen.getByTestId("global-tasks-display"));
+    await user.click(await screen.findByRole("menuitemradio", { name: "Agent" }));
+    expect(
+      within(list)
+        .getAllByRole("heading")
+        .map((heading) => heading.textContent?.replace(/\d+$/, "")),
+    ).toContain("Omni");
+    expect(within(list).queryByText("In progress")).toBeNull();
+  });
+
+  it("offers Group by Project only when a task has a project", async () => {
+    renderPage({
+      list: {
+        ...listing,
+        data: [
+          task({
+            id: "t-omni",
+            project_id: "p-omni",
+            project_name: "Omni",
+            title: "Answer the release question",
+            agent: "Omni",
+            agent_id: "p-omni",
+            agent_builtin: "omni",
+          }),
+        ],
+      },
+    });
+    await screen.findByTestId("global-task-t-omni");
+    const user = userEvent.setup();
+    await user.click(screen.getByTestId("global-tasks-display"));
+    expect(await screen.findByRole("menuitemradio", { name: "State" })).toBeTruthy();
+    expect(screen.getByRole("menuitemradio", { name: "Agent" })).toBeTruthy();
+    expect(screen.queryByRole("menuitemradio", { name: "Project" })).toBeNull();
+  });
+
+  it("shows a handed-off task's agent and start, and why a stalled one is Stuck", async () => {
+    const handOff = { agent: "Builder", session_id: "s-1", since: 0, stalled: false };
+    renderPage({
+      list: {
+        ...listing,
+        data: [
+          task({ id: "t-waiting", title: "Draft notes", hand_off: { ...handOff, started: false } }),
+          task({
+            id: "t-stalled",
+            title: "Renew the certificate",
+            stuck: true,
+            stuck_reason: "Builder hasn't started it after 6 min",
+            hand_off: { ...handOff, started: false, stalled: true },
+          }),
+        ],
+      },
+    });
+    expect(await screen.findByTestId("task-row-hand-off-t-waiting")).toHaveTextContent(
+      "Handed to Builder · waiting to start",
+    );
+    expect(screen.queryByTestId("task-row-stuck-t-waiting")).toBeNull();
+    expect(screen.getByTestId("task-row-stuck-t-stalled")).toHaveTextContent(
+      "Stuck: Builder hasn't started it after 6 min",
+    );
+  });
+
+  it("lists a task nobody has picked up under Not started, never as in progress", async () => {
+    renderPage({
+      list: {
+        ...listing,
+        data: [
+          task({
+            id: "t-waiting",
+            title: "Ask me red or green",
+            stage: { id: "open", name: "To do", is_complete: false, outcome: null },
+            started: false,
+          }),
+        ],
+      },
+    });
+    const waiting = await screen.findByTestId("global-task-t-waiting");
+    expect(screen.getByRole("heading", { name: /^Not started/ })).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: /^In progress/ })).toBeNull();
+    expect(within(waiting).getByLabelText("Not started")).toBeTruthy();
+    expect(within(waiting).queryByLabelText("In progress")).toBeNull();
+    // Grouped by project, its hollow icon still says so, without a word on the row.
+    const user = userEvent.setup();
+    await user.click(screen.getByTestId("global-tasks-display"));
+    await user.click(await screen.findByRole("menuitemradio", { name: "Project" }));
+    expect(within(waiting).getByLabelText("Not started")).toBeTruthy();
+    expect(screen.queryByTestId("task-row-state-t-waiting")).toBeNull();
+  });
+
+  it("gives every row one phone block: title on two lines, then its agent and date", async () => {
+    renderPage({
+      list: {
+        ...listing,
+        data: [
+          task({
+            id: "t-dated",
+            title: "UX test: pick a demo color for the launch page header",
+            target_date: "2026-12-31",
+          }),
+          task({
+            id: "t-undated",
+            title: "UX test: open task sheet",
+            agent: "Omni",
+            agent_id: "p-omni",
+            agent_builtin: "omni",
+            updated_at: Date.UTC(2026, 11, 28, 12) / 1000,
+          }),
+        ],
+      },
+    });
+    const dated = await screen.findByTestId("global-task-t-dated");
+    // The title wraps to two lines on a phone and keeps one truncated line on desktop.
+    expect(within(dated).getByTestId("task-row-title-t-dated")).toHaveClass(
+      "line-clamp-2",
+      "md:truncate",
+    );
+    // A phone drops the fixed-width columns for a meta line inside the text block.
+    expect(within(dated).getByTestId("task-row-columns-t-dated")).toHaveClass("hidden", "md:flex");
+    const datedMeta = within(dated).getByTestId("task-row-meta-t-dated");
+    expect(datedMeta).toHaveClass("md:hidden");
+    expect(datedMeta).toHaveTextContent("Launch");
+    expect(datedMeta).toHaveTextContent(
+      new Date("2026-12-31T00:00:00").toLocaleDateString(undefined, {
+        month: "short",
+        day: "numeric",
+      }),
+    );
+    // Without a target date the row still shows a date: when it last moved.
+    const undatedMeta = screen.getByTestId("task-row-meta-t-undated");
+    expect(undatedMeta).toHaveTextContent("Omni");
+    expect(undatedMeta).toHaveTextContent(
+      new Date(Date.UTC(2026, 11, 28, 12)).toLocaleDateString(undefined, {
+        month: "short",
+        day: "numeric",
+      }),
+    );
+    // Desktop's date column stays a target date only.
+    expect(screen.getByTestId("task-row-columns-t-undated")).not.toHaveTextContent(/\d/);
+  });
+
+  it("makes the toolbar's controls full tap targets on a phone", async () => {
+    renderPage();
+    await screen.findByTestId("global-tasks-list");
+    for (const id of ["new", "show", "filter", "display"]) {
+      expect(screen.getByTestId(`global-tasks-${id}`)).toHaveClass("max-md:h-11");
+    }
   });
 
   it("answers a question in place by commenting on its ticket", async () => {
@@ -233,15 +419,40 @@ describe("GlobalTasksPage", () => {
     );
   });
 
+  it("names the permission prompt a task waits on and opens its session to review it", async () => {
+    renderPage({
+      list: {
+        ...listing,
+        data: [
+          task({
+            id: "t-gated",
+            title: "Move the buttons",
+            needs_you: true,
+            approval: { session_id: "c-worker", action: "approve git checkout" },
+          }),
+        ],
+      },
+    });
+    const needs = await screen.findByTestId("global-tasks-needs-you");
+    expect(within(needs).getByText("Waiting on you · approve git checkout")).toBeInTheDocument();
+    // Nothing on the ticket to approve or reply to: the prompt is answered in its session.
+    expect(within(needs).queryByRole("button", { name: "Approve" })).toBeNull();
+    expect(within(needs).queryByRole("button", { name: "Reply" })).toBeNull();
+    await userEvent.click(within(needs).getByRole("button", { name: "Review" }));
+    expect(screen.getByTestId("location")).toHaveTextContent("/c/c-worker");
+  });
+
   it("shows an agent's own task with no project, and flags a passed target date", async () => {
     renderPage();
     const omni = await screen.findByTestId("global-task-t-omni");
-    expect(within(omni).queryByText("Omni")).toBeTruthy();
+    const omniColumns = within(omni).getByTestId("task-row-columns-t-omni");
+    expect(within(omniColumns).queryByText("Omni")).toBeTruthy();
     expect(within(omni).queryByText("Launch")).toBeNull();
     const late = screen.getByTestId("global-task-t-late");
+    const lateColumns = within(late).getByTestId("task-row-columns-t-late");
     expect(within(late).getByText("Overdue")).toBeTruthy();
-    expect(within(late).getByText("Reviewer")).toBeTruthy();
-    expect(within(late).getByText("Launch")).toBeTruthy();
+    expect(within(lateColumns).getByText("Reviewer")).toBeTruthy();
+    expect(within(lateColumns).getByText("Launch")).toBeTruthy();
     expect(within(omni).queryByText("Overdue")).toBeNull();
   });
 
@@ -302,7 +513,7 @@ describe("GlobalTasksPage", () => {
     const paused = await screen.findByTestId("global-task-t-paused");
     expect(within(paused).getByText("Paused · budget")).toBeTruthy();
     // The flag sits beside a long title; it stays on one line rather than wrapping.
-    expect(screen.getByTestId("global-task-paused-t-paused")).toHaveClass(
+    expect(screen.getByTestId("task-row-paused-t-paused")).toHaveClass(
       "shrink-0",
       "whitespace-nowrap",
     );
@@ -351,10 +562,7 @@ describe("GlobalTasksPage", () => {
     expect(row).toHaveClass("flex-wrap");
     expect(within(row).getByTestId("answer-t-long")).toHaveClass("shrink-0");
     // The columns wrap as one unit, kept to the right under the other rows'.
-    expect(within(row).getByTestId("global-task-columns-t-long")).toHaveClass(
-      "ml-auto",
-      "shrink-0",
-    );
+    expect(within(row).getByTestId("task-row-columns-t-long")).toHaveClass("ml-auto", "shrink-0");
     // A row with no question keeps truncating its title in place.
     const plain = screen.getByTestId("global-task-t-plain");
     expect(within(plain).getByText("Write the changelog").closest("div.flex-1")).toHaveClass(
@@ -450,8 +658,13 @@ describe("GlobalTasksPage", () => {
     await userEvent.click(screen.getByTestId("global-tasks-new"));
     const dialog = await screen.findByTestId("new-task-dialog");
     await userEvent.type(within(dialog).getByLabelText("Task title"), "Ship the docs");
+    await userEvent.click(within(dialog).getByTestId("new-task-priority"));
+    // Both lists open over the form, so a phone keeps them solid rather than glass.
+    expect(screen.getByRole("listbox")).not.toHaveClass("mobile-menu-glass");
+    await userEvent.keyboard("{Escape}");
     await userEvent.click(within(dialog).getByTestId("new-task-assign"));
     const picker = await screen.findByTestId("new-task-assign-options");
+    expect(picker.closest(".mobile-menu-glass")).toBeNull();
     expect(within(picker).getByText("Agents")).toBeTruthy();
     expect(within(picker).getByText("Projects")).toBeTruthy();
     // Omni is offered once, as an agent, not again as a project.
@@ -477,6 +690,185 @@ describe("GlobalTasksPage", () => {
         labels: [{ key: "target-date", value: "2027-01-15" }],
       });
     });
+  });
+
+  it("offers every agent and project the sidebar lists, then turns on the one picked", async () => {
+    renderPage({
+      omniAgents: [
+        { id: "p-omni", project_id: "p-omni", name: "Omni", builtin: "omni", access: "owner" },
+        { id: "a-kv", project_id: "p-kv", name: "Kv agent", builtin: null, access: "owner" },
+        {
+          id: "a-theirs",
+          project_id: "p-theirs",
+          name: "Their agent",
+          builtin: null,
+          access: "viewer",
+          shared: true,
+        },
+      ],
+      sidebarProjects: [
+        { id: "p-auto", name: "Automation", factory_enabled: false },
+        { id: "p-launch", name: "Launch", factory_enabled: true },
+        { id: "p-kv", name: "Kv agent", omni_agent_id: "p-kv" },
+      ],
+    });
+    await screen.findByTestId("global-tasks-needs-you");
+    await userEvent.click(screen.getByTestId("global-tasks-new"));
+    const dialog = await screen.findByTestId("new-task-dialog");
+    await userEvent.type(within(dialog).getByLabelText("Task title"), "Rotate the keys");
+    await userEvent.click(within(dialog).getByTestId("new-task-assign"));
+    const picker = await screen.findByTestId("new-task-assign-options");
+    const [agentsGroup, projectsGroup] = within(picker).getAllByRole("group");
+    await waitFor(() => expect(within(agentsGroup).queryByText("Kv agent")).toBeTruthy());
+    const names = (group: HTMLElement) =>
+      within(group)
+        .getAllByRole("option")
+        .map((option) => option.textContent);
+    expect(names(agentsGroup)).toEqual(
+      ["Omni", "Kv agent"].map((name) => expect.stringContaining(name)),
+    );
+    // The sidebar's order, then a shared board the caller can file on.
+    expect(names(projectsGroup)).toEqual(["Automation", "Launch", "Docs"]);
+    expect(within(picker).queryByText("Their agent")).toBeNull();
+    await userEvent.click(within(agentsGroup).getByText("Kv agent"));
+    expect(within(dialog).getByTestId("new-task-turns-on")).toHaveTextContent(
+      "Creating this turns on Kv agent",
+    );
+    await userEvent.click(within(dialog).getByRole("button", { name: "Create task" }));
+    await waitFor(() => {
+      const paths = fetchMock.mock.calls
+        .filter(([, init]) => init?.method === "POST")
+        .map(([path]) => path);
+      expect(paths).toEqual(["/v1/omni-agents/a-kv/activate", "/v1/projects/p-kv/tickets"]);
+    });
+  });
+
+  it("turns on Factory for a plain project before filing on it", async () => {
+    renderPage({
+      sidebarProjects: [{ id: "p-auto", name: "Automation", factory_enabled: false }],
+    });
+    await screen.findByTestId("global-tasks-needs-you");
+    await userEvent.click(screen.getByTestId("global-tasks-new"));
+    const dialog = await screen.findByTestId("new-task-dialog");
+    await userEvent.type(within(dialog).getByLabelText("Task title"), "Tidy the runbook");
+    await userEvent.click(within(dialog).getByTestId("new-task-assign"));
+    await userEvent.click(
+      await within(await screen.findByTestId("new-task-assign-options")).findByText("Automation"),
+    );
+    expect(within(dialog).getByTestId("new-task-turns-on")).toHaveTextContent(
+      "Creating this turns on Factory for Automation",
+    );
+    await userEvent.click(within(dialog).getByRole("button", { name: "Create task" }));
+    await waitFor(() => {
+      const writes = fetchMock.mock.calls
+        .filter(([, init]) => init?.method === "PUT" || init?.method === "POST")
+        .map(([path, init]) => `${init?.method} ${path}`);
+      expect(writes).toEqual([
+        "PUT /v1/projects/p-auto/factory",
+        "POST /v1/projects/p-auto/tickets",
+      ]);
+    });
+  });
+
+  it("confirms a new task and shows it first in its group, lit up", async () => {
+    let filed = false;
+    const created = task({
+      id: "t-new",
+      number: 9,
+      project_id: "p-omni",
+      project_name: "Omni",
+      title: "Plan the offsite",
+      agent: "Omni",
+      agent_id: "p-omni",
+      created_at: now,
+    });
+    renderPage({
+      list: () => (filed ? { ...listing, data: [...listing.data, created] } : listing),
+    });
+    fetchMock.mockImplementation(
+      ((inner) => async (path: Parameters<typeof authenticatedFetch>[0], init?: RequestInit) => {
+        if (String(path) === "/v1/projects/p-omni/tickets" && init?.method === "POST") {
+          filed = true;
+          return respond({ id: "t-new", number: 9, title: "Plan the offsite" });
+        }
+        return inner(path, init);
+      })(fetchMock.getMockImplementation()!) as typeof authenticatedFetch,
+    );
+    await screen.findByTestId("global-tasks-needs-you");
+    await userEvent.click(screen.getByTestId("global-tasks-new"));
+    const dialog = await screen.findByTestId("new-task-dialog");
+    await userEvent.type(within(dialog).getByLabelText("Task title"), "Plan the offsite");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Create task" }));
+    expect((await screen.findAllByText("Task sent to Omni")).length).toBeGreaterThan(0);
+    const row = await screen.findByTestId("global-task-t-new");
+    expect(row).toHaveAttribute("data-lit", "true");
+    const group = screen.getByTestId("global-tasks-group-in-progress");
+    expect(within(group).getAllByRole("button")[0]).toBe(row);
+    await userEvent.click(screen.getByRole("button", { name: "Open" }));
+    await waitFor(() => expect(screen.getByTestId("location").textContent).toBe("/c/c-omni"));
+  });
+
+  it("files nothing when turning the board on fails, and says why in the dialog", async () => {
+    renderPage({
+      sidebarProjects: [{ id: "p-auto", name: "Automation", factory_enabled: false }],
+    });
+    const inner = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation((async (
+      path: Parameters<typeof authenticatedFetch>[0],
+      init?: RequestInit,
+    ) => {
+      if (String(path) === "/v1/projects/p-auto/factory")
+        return new Response(
+          JSON.stringify({
+            error: { code: "forbidden", message: "Factory is off on this server" },
+          }),
+          { status: 403, headers: { "Content-Type": "application/json" } },
+        );
+      return inner(path, init);
+    }) as typeof authenticatedFetch);
+    await screen.findByTestId("global-tasks-needs-you");
+    await userEvent.click(screen.getByTestId("global-tasks-new"));
+    const dialog = await screen.findByTestId("new-task-dialog");
+    await userEvent.type(within(dialog).getByLabelText("Task title"), "Tidy the runbook");
+    await userEvent.click(within(dialog).getByTestId("new-task-assign"));
+    await userEvent.click(
+      await within(await screen.findByTestId("new-task-assign-options")).findByText("Automation"),
+    );
+    await userEvent.click(within(dialog).getByRole("button", { name: "Create task" }));
+    expect(await within(dialog).findByRole("alert")).toBeTruthy();
+    expect(fetchMock.mock.calls.some(([path]) => String(path).endsWith("/tickets"))).toBe(false);
+    expect(screen.getByTestId("new-task-dialog")).toBeTruthy();
+  });
+
+  it("says a failed load in plain words, and Retry loads the list", async () => {
+    let fail = true;
+    renderPage({
+      list: () => {
+        if (fail) throw new Error("500 Internal Server Error");
+        return listing;
+      },
+    });
+    const error = await screen.findByTestId("global-tasks-load-error");
+    expect(error).toHaveTextContent(
+      "Couldn't load your tasks. Check your connection and try again.",
+    );
+    expect(error.textContent).not.toContain("500");
+    fail = false;
+    await userEvent.click(within(error).getByRole("button", { name: "Retry" }));
+    expect(await screen.findByTestId("global-tasks-needs-you")).toBeTruthy();
+    expect(screen.queryByTestId("global-tasks-load-error")).toBeNull();
+  });
+
+  it("shortens Show's long choice on a phone so the toolbar keeps one row", async () => {
+    renderPage();
+    await screen.findByTestId("global-tasks-needs-you");
+    await userEvent.click(screen.getByTestId("global-tasks-show"));
+    await userEvent.click(
+      await screen.findByRole("menuitemradio", { name: "Everything I can see" }),
+    );
+    const show = screen.getByTestId("global-tasks-show");
+    expect(within(show).getByText("Everything I can see")).toHaveClass("max-md:hidden");
+    expect(within(show).getByText("All")).toHaveClass("md:hidden");
   });
 
   it("files a task set Urgent in the modal with that priority", async () => {

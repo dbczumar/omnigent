@@ -38,7 +38,7 @@ from tests.e2e_ui.sessions._sidebar_helpers import sidebar_row, unread_dot
 
 _REPLY = "Refactor finished: 3 files changed, all tests green."
 _TURN_TIMEOUT_MS = 60_000
-_ANY_BADGE = re.compile(r"inbox items? waiting")
+_ANY_BADGE = re.compile(r"things? needs? you")
 # Lets a wrongly listed row render before the absence checks run.
 _SETTLE_MS = 1_000
 _RECORDING_HOLD_MS = 3_000
@@ -161,7 +161,7 @@ def test_inbox_lists_and_counts_only_what_needs_the_user(
         card = page.locator('[data-testid="approval-card"][data-state="pending"]')
         expect(card).to_be_visible(timeout=30_000)
         expect(page.get_by_test_id("inbox-item")).to_have_count(1)
-        expect(page.get_by_label("1 inbox item waiting")).to_be_visible()
+        expect(page.get_by_label("1 thing needs you")).to_be_visible()
         _hold_for_recording(page, request)
 
         # Answering it empties the Inbox and badge; the unread session keeps its dot.

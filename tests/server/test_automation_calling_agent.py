@@ -1,0 +1,219 @@
+"""An automation an agent creates without naming an agent runs as that agent.
+
+Asked in chat for an automation, an agent means one that runs as itself, so a create
+that leaves out ``agent_id`` targets the session asking for it: its agent, and on an
+Omni Agent's project, that Omni Agent.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+import pytest
+
+from omnigent.entities.scheduled_task import DEFAULT_AUTOMATION_PROJECT_NAME
+from omnigent.runner.identity import ORCHESTRATION_SOURCE_HEADER
+from omnigent.stores.scheduled_task_store.sqlalchemy_store import SqlAlchemyScheduledTaskStore
+from tests.server.routes.test_factory_identity_sessions import (
+    HEADERS,
+    IDENTITY_AGENT_ID,
+    PROJECT_AGENT_ID,
+    _agent_in,
+    client_for,  # noqa: F401
+)
+from tests.server.test_omni_agent_sessions import _agent_project
+
+pytestmark = pytest.mark.asyncio
+
+TRIGGER = {"provider": "omnigent", "events": ["ticket.created"]}
+
+
+def _client(make: Any, db_uri: str) -> Any:
+    return make(
+        "factory,automations_v2,session_triggers",
+        scheduled_tasks=SqlAlchemyScheduledTaskStore(db_uri),
+    )
+
+
+def _body(**overrides: Any) -> dict[str, Any]:
+    body: dict[str, Any] = {
+        "name": "staging pages",
+        "prompt": "Summarize the new ticket and reply ok in its thread.",
+        "trigger_config": TRIGGER,
+        "permission_mode": None,
+    }
+    body.update(overrides)
+    return body
+
+
+async def test_omni_chat_create_without_agent_targets_the_omni_agent(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client = _client(client_for, db_uri)
+    omni_id = _agent_project(db_uri)
+    activated = await client.post(f"/v1/omni-agents/{omni_id}/activate", headers=HEADERS)
+    assert activated.status_code == 200, activated.text
+    chat = _agent_in(db_uri, omni_id)
+    # A project-scoped agent's Omnigent events are filtered to its own projects.
+    trigger = {**TRIGGER, "project_ids": [omni_id]}
+    response = await client.post(
+        "/v1/scheduled-tasks", json=_body(trigger_config=trigger), headers=chat
+    )
+    assert response.status_code == 200, response.text
+    task = response.json()
+    assert task["agent_id"] == IDENTITY_AGENT_ID
+    assert task["omni_agent_id"] == omni_id
+    assert task["project_id"] == omni_id
+
+
+async def test_omni_chat_create_swaps_the_default_project_for_the_omni_agent(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client = _client(client_for, db_uri)
+    omni_id = _agent_project(db_uri)
+    activated = await client.post(f"/v1/omni-agents/{omni_id}/activate", headers=HEADERS)
+    assert activated.status_code == 200, activated.text
+    default = await client.post(
+        "/v1/projects", json={"name": DEFAULT_AUTOMATION_PROJECT_NAME}, headers=HEADERS
+    )
+    assert default.status_code == 200, default.text
+    chat = _agent_in(db_uri, omni_id)
+    trigger = {**TRIGGER, "project_ids": [omni_id]}
+    response = await client.post(
+        "/v1/scheduled-tasks",
+        json=_body(trigger_config=trigger, project_id=default.json()["id"]),
+        headers=chat,
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["omni_agent_id"] == omni_id
+
+
+async def test_omni_chat_still_cannot_delete_the_agents_automations(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    """Creating and changing one that runs as the chat's agent are let through, not deleting."""
+    client = _client(client_for, db_uri)
+    omni_id = _agent_project(db_uri)
+    activated = await client.post(f"/v1/omni-agents/{omni_id}/activate", headers=HEADERS)
+    assert activated.status_code == 200, activated.text
+    made = await client.post(
+        "/v1/scheduled-tasks",
+        json=_body(
+            agent_id=IDENTITY_AGENT_ID,
+            omni_agent_id=omni_id,
+            trigger_config={**TRIGGER, "project_ids": [omni_id]},
+        ),
+        headers=HEADERS,
+    )
+    assert made.status_code == 200, made.text
+    chat = _agent_in(db_uri, omni_id)
+    deleted = await client.delete(f"/v1/scheduled-tasks/{made.json()['id']}", headers=chat)
+    assert deleted.status_code == 403, deleted.text
+
+
+async def _omni_agent_automation(client: Any, db_uri: str) -> tuple[str, str]:
+    """An automation the owner made that runs as an activated Omni Agent: (task, agent)."""
+    omni_id = _agent_project(db_uri)
+    activated = await client.post(f"/v1/omni-agents/{omni_id}/activate", headers=HEADERS)
+    assert activated.status_code == 200, activated.text
+    made = await client.post(
+        "/v1/scheduled-tasks",
+        json=_body(
+            agent_id=IDENTITY_AGENT_ID,
+            omni_agent_id=omni_id,
+            trigger_config=None,
+            rrule="FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR;BYHOUR=9;BYMINUTE=0",
+        ),
+        headers=HEADERS,
+    )
+    assert made.status_code == 200, made.text
+    return made.json()["id"], omni_id
+
+
+async def test_omni_chat_can_change_an_automation_that_runs_as_its_agent(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    """Asked in chat to move it to 8am, the Omni Agent's change goes through."""
+    client = _client(client_for, db_uri)
+    task_id, omni_id = await _omni_agent_automation(client, db_uri)
+    chat = _agent_in(db_uri, omni_id)
+    moved = "FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR;BYHOUR=8;BYMINUTE=0"
+    response = await client.patch(
+        f"/v1/scheduled-tasks/{task_id}", json={"rrule": moved}, headers=chat
+    )
+    assert response.status_code == 200, response.text
+    shown = await client.get(f"/v1/scheduled-tasks/{task_id}", headers=HEADERS)
+    assert shown.json()["rrule"] == moved
+    assert shown.json()["agent_id"] == IDENTITY_AGENT_ID
+    assert shown.json()["project_id"] == omni_id
+
+
+@pytest.mark.parametrize(
+    "change",
+    ["agent", "project", "no-project", "omni-agent"],
+)
+async def test_omni_chat_cannot_aim_its_agents_automation_elsewhere(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    change: str,
+) -> None:
+    """An edit from the chat must leave the automation running as that Omni Agent."""
+    client = _client(client_for, db_uri)
+    task_id, omni_id = await _omni_agent_automation(client, db_uri)
+    other = await client.post("/v1/projects", json={"name": "elsewhere"}, headers=HEADERS)
+    assert other.status_code == 200, other.text
+    body = {
+        "agent": {"agent_id": PROJECT_AGENT_ID},
+        "project": {"project_id": other.json()["id"]},
+        "no-project": {"project_id": None},
+        "omni-agent": {"omni_agent_id": other.json()["id"]},
+    }[change]
+    chat = _agent_in(db_uri, omni_id)
+    response = await client.patch(f"/v1/scheduled-tasks/{task_id}", json=body, headers=chat)
+    assert response.status_code == 403, response.text
+    shown = (await client.get(f"/v1/scheduled-tasks/{task_id}", headers=HEADERS)).json()
+    assert (shown["agent_id"], shown["project_id"]) == (IDENTITY_AGENT_ID, omni_id)
+
+
+async def test_named_agent_is_kept(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client = _client(client_for, db_uri)
+    chat = _agent_in(db_uri, None)
+    response = await client.post(
+        "/v1/scheduled-tasks", json=_body(agent_id=PROJECT_AGENT_ID), headers=chat
+    )
+    assert response.status_code == 200, response.text
+    task = response.json()
+    assert task["agent_id"] == PROJECT_AGENT_ID
+    assert task.get("omni_agent_id") is None
+
+
+async def test_plain_session_create_without_agent_runs_as_that_session(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client = _client(client_for, db_uri)
+    chat = _agent_in(db_uri, None)
+    response = await client.post("/v1/scheduled-tasks", json=_body(), headers=chat)
+    assert response.status_code == 200, response.text
+    task = response.json()
+    assert task["agent_id"] == IDENTITY_AGENT_ID
+    assert task.get("omni_agent_id") is None
+    assert task["project_id"] is None
+
+
+async def test_create_without_agent_or_source_session_is_refused(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client = _client(client_for, db_uri)
+    response = await client.post("/v1/scheduled-tasks", json=_body(), headers=HEADERS)
+    assert response.status_code == 400, response.text
+    assert "agent_id is required" in response.text
+    assert ORCHESTRATION_SOURCE_HEADER not in HEADERS

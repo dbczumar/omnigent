@@ -9,6 +9,7 @@ import { Link, useSearchParams } from "@/lib/routing";
 import { projectTicketPanelSearch } from "./projectHomeNavigation";
 import { FactoryTicketNumberLabel, factoryTicketNumberWithFallback } from "./FactoryTicketNumber";
 import { useFactoryTicketLink } from "./useFactoryTicketLink";
+import { TICKET_SECTION_HEADING_CLASS } from "./factoryBoardStyles";
 
 export function FactoryRelatedTickets({
   projectId,
@@ -41,9 +42,7 @@ export function FactoryRelatedTickets({
       aria-label="Related tickets"
       className="flex flex-col gap-1.5 group-data-[columns=2]/ticket:gap-3"
     >
-      <h3 className="text-sm font-medium text-muted-foreground group-data-[columns=2]/ticket:text-base group-data-[columns=2]/ticket:font-semibold group-data-[columns=2]/ticket:text-foreground">
-        Related tickets
-      </h3>
+      <h3 className={TICKET_SECTION_HEADING_CLASS}>Related tickets</h3>
       <ul className="flex flex-col gap-1 text-sm group-data-[columns=2]/ticket:divide-y group-data-[columns=2]/ticket:gap-0 group-data-[columns=2]/ticket:rounded-lg group-data-[columns=2]/ticket:border">
         {tickets.map((ticket) => (
           <li key={ticket.id}>

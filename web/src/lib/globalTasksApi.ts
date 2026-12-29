@@ -22,6 +22,8 @@ export interface GlobalTask {
   latest_update: string;
   stage: { id: string; name: string; is_complete: boolean; outcome: "done" | "cancelled" | null };
   state: "in_progress" | "done";
+  /** False while it waits in its board's first stage with no update; older servers omit it. */
+  started?: boolean;
   canceled: boolean;
   requested_by: string | null;
   owner_id: string | null;
@@ -42,8 +44,12 @@ export interface GlobalTask {
   needs_human: string | null;
   mine: boolean;
   stuck: boolean;
+  /** Why it was flagged Stuck, e.g. a hand-off that never reached its agent; omitted by older servers. */
+  stuck_reason?: string | null;
   /** `"budget"` while the agent doing it is at its monthly spend limit. */
   paused?: "budget" | null;
+  /** For a task a chat handed to another agent, who has it and whether they've started. */
+  hand_off?: TaskHandOff | null;
   /** On a creator's board, the name of the agent it made that is doing this task. */
   via?: string | null;
   /** The project this task is realized through, when the viewer can open it. */
@@ -52,6 +58,39 @@ export interface GlobalTask {
   progress?: TaskProgress | null;
   /** The milestone whose question is waiting on the viewer, when one is. */
   waiting_on?: WaitingMilestone | null;
+  /** A permission prompt a session working it is stopped on; older servers omit it. */
+  approval?: TaskApproval | null;
+}
+
+/** The session stopped on a permission prompt for a task, and what the prompt asks. */
+export interface TaskApproval {
+  session_id: string;
+  /** e.g. "approve git checkout". */
+  action: string;
+}
+
+/** "Waiting on you · approve git checkout" for a task only a permission prompt holds up. */
+export function approvalWait(task: Pick<GlobalTask, "ask" | "approval">): string | null {
+  if (task.ask != null || !task.approval) return null;
+  return `Waiting on you · ${task.approval.action}`;
+}
+
+/** Where a handed-off task stands; `started` is null when the server can't tell. */
+export interface TaskHandOff {
+  agent: string;
+  session_id: string | null;
+  started: boolean | null;
+  since: number;
+  stalled: boolean;
+}
+
+/** "Handed to <agent> · waiting to start" for an open handed-off task, else null. */
+export function handOffStatus(task: GlobalTask): string | null {
+  const handOff = task.hand_off;
+  if (!handOff || task.state === "done") return null;
+  if (handOff.started === true) return `Handed to ${handOff.agent} · started`;
+  if (handOff.started === false) return `Handed to ${handOff.agent} · waiting to start`;
+  return `Handed to ${handOff.agent}`;
 }
 
 /** A task's state, read from its milestones' stages and asks; never stored. */

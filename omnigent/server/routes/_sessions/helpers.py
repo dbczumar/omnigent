@@ -493,18 +493,22 @@ def _publish_collaboration_mode(session_id: str, mode: str) -> None:
     session_stream.publish(session_id, event.model_dump())
 
 
-def _publish_permission_mode(session_id: str, mode: str) -> None:
+def _publish_permission_mode(
+    session_id: str, mode: str, *, auto_unavailable: bool = False
+) -> None:
     """
     Publish the live claude-native permission mode for a session.
 
     :param session_id: Session/conversation identifier, e.g. ``"conv_abc123"``.
     :param mode: The active permission mode, e.g. ``"auto"``.
+    :param auto_unavailable: Whether Claude Code refused the auto the session launched with.
     :returns: None.
     """
     event = SessionPermissionModeEvent(
         type="session.permission_mode",
         conversation_id=session_id,
         permission_mode=mode,
+        auto_unavailable=auto_unavailable,
     )
     session_stream.publish(session_id, event.model_dump())
 
@@ -3046,7 +3050,7 @@ async def _persist_external_model_change(
     conv: Conversation,
     body: SessionEventInput,
     conversation_store: ConversationStore,
-) -> None:
+) -> bool:
     """
     Persist and broadcast the model the harness reports it is running.
 
@@ -3074,6 +3078,7 @@ async def _persist_external_model_change(
         be a non-empty string — the harness's verbatim model, e.g.
         ``"claude-opus-4-8[1m]"`` or ``"gpt-5.6-luna"``.
     :param conversation_store: Store used to upsert ``reported_model``.
+    :returns: Whether the reported model changed.
     :raises OmnigentError: If ``data.model`` is missing or not a
         non-empty string.
     """
@@ -3104,7 +3109,7 @@ async def _persist_external_model_change(
                 model,
             )
     if model is None or conv.reported_model == model:
-        return
+        return False
     await asyncio.to_thread(
         conversation_store.update_conversation,
         session_id,
@@ -3116,6 +3121,58 @@ async def _persist_external_model_change(
         model=model,
     )
     session_stream.publish(session_id, event.model_dump())
+    return True
+
+
+_detached_auto_restores: set[asyncio.Task[None]] = set()
+
+
+def _restore_refused_auto_after_model_change(session_id: str, conv: Conversation) -> None:
+    """
+    Ask a Claude pane for the auto it launched with, once its model has changed.
+
+    Claude Code starts a launch that asked for auto in default when the model has no
+    auto, and the stored args keep auto for that case. Switching ``/model`` leaves the
+    pane's mode alone, so a switch onto a model that has auto would otherwise stay in
+    default. If the new model has no auto either, the runner's switch fails and the
+    pane stays as it was.
+
+    :param session_id: Session/conversation identifier, e.g. ``"conv_abc123"``.
+    :param conv: Conversation row from before the model change, e.g. one labeled
+        ``default`` whose ``terminal_launch_args`` pin ``auto``.
+    """
+    from omnigent.factory.role_launch import role_requires_approval
+
+    if (
+        conv.labels.get(_CLAUDE_NATIVE_WRAPPER_LABEL_KEY) != _CLAUDE_NATIVE_WRAPPER_LABEL_VALUE
+        or conv.reported_model is None
+        or conv.labels.get(_CLAUDE_NATIVE_PERMISSION_MODE_LABEL_KEY) != "default"
+        or _claude_native_args_pin_mode(conv.terminal_launch_args) != "auto"
+        or role_requires_approval(conv.labels)
+    ):
+        return
+
+    async def _restore() -> None:
+        # Detached: the runner drives this through the pane, and the forwarder that
+        # reported the model is waiting on this request.
+        try:
+            await _forward_session_change_to_runner(
+                session_id,
+                get_server_runner_router(),
+                {"type": "permission_mode_change", "permission_mode": "auto"},
+                timeout_s=_TUI_INJECT_FORWARD_TIMEOUT_S,
+            )
+        except Exception:  # noqa: BLE001 — must never die unobserved
+            _logger.warning(
+                "Could not restore auto after a model change in session %s",
+                session_id,
+                exc_info=True,
+                extra={"session_id": session_id},
+            )
+
+    task = asyncio.create_task(_restore())
+    _detached_auto_restores.add(task)
+    task.add_done_callback(_detached_auto_restores.discard)
 
 
 async def _persist_external_session_title(
@@ -3542,6 +3599,17 @@ async def _persist_external_permission_mode_change(
         mode,
         add_if_missing=not initial_observation,
     )
+    # Claude Code starts a launch that asked for auto in default when auto is unavailable,
+    # e.g. on a model without it. Nobody chose that, and a relaunch on a model that has
+    # auto should get it back, so a startup report keeps the stored auto.
+    auto_refused = (
+        body.data.get("initial_observation") is True
+        and mode == "default"
+        and not role_requires_approval(conv.labels)
+        and _claude_native_args_pin_mode(conv.terminal_launch_args) == "auto"
+    )
+    if auto_refused:
+        merged_args = conv.terminal_launch_args
     identity_role = (
         PROJECT_IDENTITY_LABEL_KEY in conv.labels and conv.parent_conversation_id is None
     )
@@ -3587,7 +3655,9 @@ async def _persist_external_permission_mode_change(
             session_id,
             terminal_launch_args=merged_args,
         )
-    if _CLAUDE_NATIVE_PERMISSION_MODE_LABEL_KEY in labels_to_set:
+    if auto_refused:
+        _publish_permission_mode(session_id, mode, auto_unavailable=True)
+    elif _CLAUDE_NATIVE_PERMISSION_MODE_LABEL_KEY in labels_to_set:
         _publish_permission_mode(session_id, mode)
 
 
@@ -3814,6 +3884,128 @@ def _claude_launch_memory_labels_for_mode(conv: Conversation, mode: str) -> dict
     wanted = mode if mode in _CLAUDE_NATIVE_OWNER_PERMISSION_MODES else ""
     current = conv.labels.get(_CLAUDE_NATIVE_LAUNCH_PERMISSION_MODE_LABEL_KEY) or ""
     return {_CLAUDE_NATIVE_LAUNCH_PERMISSION_MODE_LABEL_KEY: wanted} if current != wanted else None
+
+
+def _approval_card_permission_mode(
+    pending_event: Mapping[str, Any] | None, data: Mapping[str, Any]
+) -> str | None:
+    """The mode an accepted card answer switches to, when the card offered that switch."""
+    content = data.get("content")
+    params = (pending_event or {}).get("params")
+    if data.get("action") != "accept" or not isinstance(content, dict):
+        return None
+    if not isinstance(params, dict):
+        return None
+    if content.get("allow_auto_mode") is True and params.get("allow_auto_mode") is True:
+        return "auto"
+    if content.get("allow_all_edits") is True and params.get("allow_all_edits") is True:
+        # The plan card's "use auto mode" shares the edit card's flag.
+        return "auto" if params.get("exit_plan_mode") else "acceptEdits"
+    return None
+
+
+async def _persist_approval_card_permission_mode(
+    session_id: str,
+    pending_event: Mapping[str, Any] | None,
+    data: Mapping[str, Any],
+    *,
+    user_id: str | None,
+    permission_store: PermissionStore | None,
+    conversation_store: ConversationStore,
+) -> None:
+    """
+    Keep the owner's mode switch from an approval card for the rest of the session.
+
+    The card's ``setMode`` reaches only the running pane, and a relaunch rebuilds
+    Claude from ``terminal_launch_args``. So without this, the next turn reopens in
+    the old mode and asks again. Only the owner's answer is stored, as only the owner
+    may set the mode with PATCH. A collaborator's switch, and a role's, stay live-only.
+    The mode label is written last, so a partial write never shows a mode a relaunch
+    would not restore.
+
+    :param session_id: Session/conversation identifier, e.g. ``"conv_abc123"``.
+    :param pending_event: The card as published, read before it resolved.
+    :param data: The answer, e.g. ``{"action": "accept", "content": {...}}``.
+    :param user_id: The authenticated person who answered.
+    :param permission_store: Store for the owner check; ``None`` when auth is off.
+    :param conversation_store: Store holding the session row.
+    """
+    mode = _approval_card_permission_mode(pending_event, data)
+    if mode is None:
+        return
+    try:
+        await _store_owner_card_permission_mode(
+            session_id,
+            mode,
+            user_id=user_id,
+            permission_store=permission_store,
+            conversation_store=conversation_store,
+        )
+    except Exception:
+        # The live switch still applies; only its survival across a relaunch is lost.
+        _logger.exception("Could not store the card's permission mode for %s", session_id)
+
+
+async def _store_owner_card_permission_mode(
+    session_id: str,
+    mode: str,
+    *,
+    user_id: str | None,
+    permission_store: PermissionStore | None,
+    conversation_store: ConversationStore,
+) -> None:
+    from omnigent.factory.role_launch import role_requires_approval
+    from omnigent.server.permissions import check_session_access
+
+    if permission_store is not None and not await asyncio.to_thread(
+        check_session_access,
+        user_id,
+        session_id,
+        LEVEL_OWNER,
+        permission_store,
+        conversation_store,
+    ):
+        return
+    conv = await asyncio.to_thread(conversation_store.get_conversation, session_id)
+    if conv is None or role_requires_approval(conv.labels or {}):
+        return
+    if conv.labels.get(_CLAUDE_NATIVE_WRAPPER_LABEL_KEY) != _CLAUDE_NATIVE_WRAPPER_LABEL_VALUE:
+        return
+    pinned = _pin_claude_permission_launch_args(conv.terminal_launch_args, mode)
+    if pinned != conv.terminal_launch_args:
+        # Clear the grant until the pinned args are durable, as the picker does.
+        await asyncio.to_thread(
+            conversation_store.set_labels,
+            session_id,
+            {_CLAUDE_NATIVE_LAUNCH_PERMISSION_MODE_LABEL_KEY: ""},
+        )
+        await asyncio.to_thread(
+            conversation_store.update_conversation_with_changes,
+            session_id,
+            terminal_launch_args=pinned,
+        )
+    labels = {
+        _CLAUDE_NATIVE_PERMISSION_MODE_LABEL_KEY: mode,
+        _CLAUDE_NATIVE_PERMISSION_MODE_REVISION_LABEL_KEY: secrets.token_hex(16),
+    }
+    remembered = _claude_native_owner_mode_from_args(pinned) or ""
+    if (
+        pinned != conv.terminal_launch_args
+        or (conv.labels.get(_CLAUDE_NATIVE_LAUNCH_PERMISSION_MODE_LABEL_KEY) or "") != remembered
+    ):
+        labels[_CLAUDE_NATIVE_LAUNCH_PERMISSION_MODE_LABEL_KEY] = remembered
+    # A mode the owner picked meanwhile wins; its PATCH pins its own args.
+    if await asyncio.to_thread(
+        conversation_store.set_labels_if_match,
+        session_id,
+        {
+            _CLAUDE_NATIVE_PERMISSION_MODE_REVISION_LABEL_KEY: conv.labels.get(
+                _CLAUDE_NATIVE_PERMISSION_MODE_REVISION_LABEL_KEY
+            ),
+        },
+        labels,
+    ):
+        _publish_permission_mode(session_id, mode)
 
 
 def _merge_claude_permission_launch_args(
@@ -6151,7 +6343,8 @@ def _publish_status(
     if status_intake is None:
         status_intake = _next_status_intake()
     if _session_last_applied_intake.get(session_id, 0) > status_intake:
-        _logger.debug(
+        # INFO: a dropped edge can leave a chat showing a finished turn as running.
+        _logger.info(
             "Dropping stale session status for session=%s: incoming=%s current=%s "
             "intake=%s last_applied_intake=%s",
             session_id,
@@ -7908,6 +8101,69 @@ def _log_host_launch_refusal(refusal_code: object) -> None:
     )
 
 
+# Under the picker's 15s ceiling: a slow host only delays an agent session's first launch.
+_AGENT_DEFAULT_MODEL_OPTIONS_TIMEOUT_S = 5.0
+
+
+async def _apply_agent_launch_defaults(
+    conv: Conversation,
+    conversation_store: ConversationStore,
+    harness: str | None,
+    host_registry: HostRegistry,
+    host_conn: HostConnection,
+    *,
+    after_harness_switch: bool = False,
+) -> None:
+    """See :func:`omnigent.omni_agents.launch_defaults.apply_agent_launch_defaults`."""
+    from omnigent.omni_agents.launch_defaults import apply_agent_launch_defaults
+    from omnigent.server.routes._host_model_options import request_host_model_options
+
+    async def model_options(launch_harness: str) -> list[Any]:
+        result = await request_host_model_options(
+            host_registry=host_registry,
+            host_conn=host_conn,
+            harness=launch_harness,
+            timeout_s=_AGENT_DEFAULT_MODEL_OPTIONS_TIMEOUT_S,
+        )
+        models = result.get("models") if result.get("status") == "ok" else None
+        return models if isinstance(models, list) else []
+
+    await apply_agent_launch_defaults(
+        conv,
+        conversation_store,
+        harness,
+        model_options,
+        after_harness_switch=after_harness_switch,
+    )
+
+
+async def apply_agent_defaults_after_harness_switch(
+    session_id: str, conversation_store: ConversationStore, host_registry: HostRegistry | None
+) -> None:
+    """Re-pin an agent's session after a switch dropped its model and effort.
+
+    The switched session keeps its runner, so no first launch would pick the
+    new harness's strongest model.
+    """
+    try:
+        conv = await asyncio.to_thread(conversation_store.get_conversation, session_id)
+        host_conn = (
+            host_registry.get(conv.host_id)
+            if conv is not None and conv.host_id is not None and host_registry is not None
+            else None
+        )
+        if conv is None or host_conn is None:
+            return
+        harness = await asyncio.to_thread(_resolve_harness, conv)
+    except Exception:  # noqa: BLE001
+        # The switch is committed; a missing default must not fail it.
+        _logger.warning("Couldn't read the switched session %s", session_id, exc_info=True)
+        return
+    await _apply_agent_launch_defaults(
+        conv, conversation_store, harness, host_registry, host_conn, after_harness_switch=True
+    )
+
+
 async def _launch_runner_on_host_locked(
     conv: Conversation,
     conversation_store: ConversationStore,
@@ -7931,6 +8187,14 @@ async def _launch_runner_on_host_locked(
     if is_move_claim(conv.runner_id) and not replace_move_claim:
         # The session is moving onto a new sandbox; that launch starts its runner.
         return _move_in_progress_attempt(conv.runner_id or "")
+    # Before anything is bound, so a slow host can't strand a half-made launch.
+    await _apply_agent_launch_defaults(
+        conv,
+        conversation_store,
+        await asyncio.to_thread(_resolve_harness, conv),
+        host_registry,
+        host_conn,
+    )
     await host_registry.admit_launch(host_conn, conv.id)
     if recovery is not None and (
         recovery_allowed is None
@@ -14879,6 +15143,7 @@ __all__ = [
     "_parse_skill_slash_command",
     "_pending_elicitation_snapshot_for_session",
     "_permission_level_from_grants",
+    "_persist_approval_card_permission_mode",
     "_persist_external_assistant_message",
     "_persist_external_codex_approval_mode_change",
     "_persist_external_codex_collaboration_mode_change",
@@ -14961,6 +15226,7 @@ __all__ = [
     "_resolve_skill_meta_text_via_runner",
     "_resolve_subagent_spec",
     "_resource_event_item_from_sse",
+    "_restore_refused_auto_after_model_change",
     "_routing_decision_item_from_sse",
     "_runner_launch_owner",
     "_same_provider_family",

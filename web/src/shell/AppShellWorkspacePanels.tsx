@@ -8,6 +8,7 @@ import { FilesPanelDrawer } from "./FilesPanelDrawer";
 import { PLAN_TAB_LABEL } from "./railTabs";
 import type { ChangedSort } from "./FlatFileList";
 import { InlineTerminalsSection } from "./InlineTerminalsSection";
+import { AgentTasksPanel } from "./agentTasks/AgentTasksPanel";
 import { MobilePanelDrawer } from "./MobilePanelDrawer";
 import { PullRequestPanel } from "./PullRequestPanel";
 import { SubagentsPanel } from "./SubagentsPanel";
@@ -52,6 +53,10 @@ export interface AppShellWorkspacePanelsProps {
   setMobileFileTarget: (element: HTMLDivElement | null) => void;
   /** Session is read-only by its labels (e.g. a sub-agent), whatever the grant. */
   structurallyReadOnly?: boolean;
+  /** In a person's thread with an agent, the agent's board; its Tasks sheet shows that board. */
+  agentBoardId?: string | null;
+  /** In that thread, the sheet shows the chat's own plan instead. */
+  tasksSheetShowsPlan?: boolean;
 }
 
 /**
@@ -95,7 +100,10 @@ export const AppShellWorkspacePanels = memo(function AppShellWorkspacePanels({
   openContentSearchResult,
   setMobileFileTarget,
   structurallyReadOnly = false,
+  agentBoardId = null,
+  tasksSheetShowsPlan = false,
 }: AppShellWorkspacePanelsProps) {
+  const sheetBoardId = tasksSheetShowsPlan ? null : agentBoardId;
   return (
     <>
       {/* Push panels — flex siblings to main, animate width. Only one is open at a time.
@@ -180,23 +188,29 @@ export const AppShellWorkspacePanels = memo(function AppShellWorkspacePanels({
       {conversationId && mobileViewport && railTabsAvailable.tasks && (
         <MobilePanelDrawer
           open={tasksPanelOpen}
-          title={PLAN_TAB_LABEL}
+          title={sheetBoardId !== null ? "Tasks" : PLAN_TAB_LABEL}
           onClose={() => setTasksPanelOpen(false)}
           testId="tasks-panel-drawer"
         >
-          <RenderErrorBoundary name="tasks" resetKey={conversationId}>
-            <TasksPanel
-              conversationId={conversationId}
-              active={tasksPanelOpen}
-              // Close the drawer so the workflow dialog opens over the chat.
-              onStartWorkflow={() => setTasksPanelOpen(false)}
-              // And so the chat a task's click scrolls to shows.
-              onShowInChat={() => setTasksPanelOpen(false)}
-              renderWorkflowRuns={(workflowId) => (
-                <SessionDescendantRuns sessionId={conversationId} workflowId={workflowId} />
-              )}
-            />
-          </RenderErrorBoundary>
+          {sheetBoardId !== null ? (
+            <RenderErrorBoundary name="agent tasks" resetKey={sheetBoardId}>
+              <AgentTasksPanel projectId={sheetBoardId} conversationId={conversationId} />
+            </RenderErrorBoundary>
+          ) : (
+            <RenderErrorBoundary name="tasks" resetKey={conversationId}>
+              <TasksPanel
+                conversationId={conversationId}
+                active={tasksPanelOpen}
+                // Close the drawer so the workflow dialog opens over the chat.
+                onStartWorkflow={() => setTasksPanelOpen(false)}
+                // And so the chat a task's click scrolls to shows.
+                onShowInChat={() => setTasksPanelOpen(false)}
+                renderWorkflowRuns={(workflowId) => (
+                  <SessionDescendantRuns sessionId={conversationId} workflowId={workflowId} />
+                )}
+              />
+            </RenderErrorBoundary>
+          )}
         </MobilePanelDrawer>
       )}
       {conversationId && mobileViewport && railTabsAvailable["content-search"] && (
