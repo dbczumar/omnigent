@@ -1596,6 +1596,47 @@ async def test_a_manager_is_refused_each_launch_override_the_owner_sets(
     assert cleared.status_code == 200 and cleared.json()["owner_set"] == []
 
 
+async def test_an_agents_managers_change_a_roles_harness_and_editors_cannot(
+    board: Any, db_uri: str, tmp_path: Path
+) -> None:
+    """On an agent's project a Manager in person changes a role's harness like its
+    owner; an Editor, an agent and a plain project's Manager are refused."""
+    client, _, project_id = board
+    pm = await _create(client, project_id, "PM", agent_id=_server_agent(db_uri, tmp_path))
+    url = _url(project_id, f"/{pm}")
+    harness = {"session_overrides": {"harness": "cursor-native"}}
+
+    # A project that isn't an agent's keeps the harness the owner's alone.
+    _share(db_uri, project_id, LEVEL_MANAGE)
+    plain = await client.patch(url, json=harness, headers=AS_BOB)
+    assert plain.status_code == 403, plain.text
+
+    projects = SqlAlchemyProjectStore(db_uri)
+    project = projects.get(project_id, user_id=ALICE)
+    assert project is not None
+    projects.update(project_id, user_id=ALICE, config={**project.config, "omni_agent": {"v": 1}})
+    _share(db_uri, project_id, LEVEL_EDIT)
+    editor = await client.patch(url, json=harness, headers=AS_BOB)
+    assert editor.status_code == 403, editor.text
+    _share(db_uri, project_id, LEVEL_MANAGE)
+    managed = await client.patch(url, json=harness, headers=AS_BOB)
+    assert managed.status_code == 200, managed.text
+    # Managers see what runs, though the override itself stays the owner's to read.
+    assert managed.json()["effective_harness"] == "cursor-native", managed.json()
+    assert managed.json()["owner_set"] == ["agent_id", "harness"]
+    owner_view = await client.get(url, headers=AS_ALICE)
+    assert owner_view.json()["session_overrides"] == harness["session_overrides"]
+    # The rest stay the owner's, and an agent never changes the harness.
+    mode = {"session_overrides": {"harness": "cursor-native", "permission_mode": "ask"}}
+    refused = await client.patch(url, json=mode, headers=AS_BOB)
+    assert refused.status_code == 403 and "permission_mode" in refused.text, refused.text
+    back = {"session_overrides": {"harness": "claude-native"}}
+    by_agent = await client.patch(url, json=back, headers=_from_agent(db_uri, ALICE))
+    assert by_agent.status_code == 403, by_agent.text
+    owned = await client.patch(url, json=back, headers=AS_ALICE)
+    assert owned.status_code == 200, owned.text
+
+
 @pytest.mark.parametrize("own_copies", [False, True], ids=["shared", "copies"])
 async def test_listing_roles_reads_agents_once(
     board: Any, db_uri: str, tmp_path: Path, own_copies: bool

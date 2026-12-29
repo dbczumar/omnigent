@@ -1010,11 +1010,17 @@ def update_identity(
         if own_copy is not None:
             agent_id = own_copy
     agents = _RoleAgents(factory, caller.project, launch_request)
-    if _owner_in_person(caller) and (
-        agent_id is not UNCHANGED_AGENT
-        or isinstance((session_overrides or {}).get("permission_mode"), str)
-        or isinstance((session_overrides or {}).get("harness"), str)
-    ):
+    # An agent's Managers choose its roles' harness, as they choose its workers'.
+    manager_override_keys = frozenset({"harness"}) if caller.acts_as_owner else frozenset()
+    sets_harness = isinstance((session_overrides or {}).get("harness"), str)
+    if (
+        _owner_in_person(caller)
+        and (
+            agent_id is not UNCHANGED_AGENT
+            or isinstance((session_overrides or {}).get("permission_mode"), str)
+            or sets_harness
+        )
+    ) or (sets_harness and manager_override_keys):
         current = current or factory.identities.get_identity(caller.project.id, identity_id)
         if current is None:
             raise _identity_not_found()
@@ -1056,6 +1062,7 @@ def update_identity(
         name=name,
         instructions=instructions,
         session_overrides=session_overrides,
+        manager_override_keys=manager_override_keys,
         on_updated=record_update,
     )
     if identity is None:
