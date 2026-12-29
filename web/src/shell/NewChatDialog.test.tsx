@@ -16527,16 +16527,34 @@ describe("NewChatLandingScreen agent landing", () => {
     const cards = screen.getAllByTestId("agent-starter");
     expect(cards).toHaveLength(4);
     expect(cards[0]).toHaveTextContent("Find work for me");
-    expect(screen.queryByTestId("new-chat-landing-permission-chip")).toBeNull();
+    await waitFor(() =>
+      expect(screen.getByTestId("new-chat-landing-permission-chip")).toHaveTextContent("Auto"),
+    );
 
     await waitFor(() => expect(cards[0]).toBeEnabled());
     fireEvent.click(cards[0]);
     const { body } = await readCreateBody();
     expect(body.labels).toMatchObject({ omni_agent_thread: "omni_proj" });
+    expect(body.terminal_launch_args).toEqual(["--permission-mode", "auto"]);
+    expect(body).not.toHaveProperty("automatic_approval");
     await waitFor(() => expect(setPendingInitialPromptMock).toHaveBeenCalled());
     expect(JSON.stringify(setPendingInitialPromptMock.mock.calls[0]![1])).toContain(
       "Set this up as an automation, then run it once now.",
     );
+  });
+
+  it("keeps a person's Default pick for an agent chat instead of Auto", async () => {
+    renderLanding({}, "/?project=Omni");
+    await waitFor(() =>
+      expect(screen.getByTestId("new-chat-landing-permission-chip")).toHaveTextContent("Auto"),
+    );
+    pickPermissionOption("default");
+    const cards = screen.getAllByTestId("agent-starter");
+    await waitFor(() => expect(cards[0]).toBeEnabled());
+    fireEvent.click(cards[0]);
+    const { body } = await readCreateBody();
+    expect(body.automatic_approval).toBe(false);
+    expect(body).not.toHaveProperty("terminal_launch_args");
   });
 
   it("shows the agent's Tasks beside the greeting before its thread exists", async () => {

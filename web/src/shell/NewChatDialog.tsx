@@ -390,6 +390,7 @@ import {
   SMART_ROUTING_APPROVAL_OPTIONS,
   SMART_ROUTING_MANUAL,
   type SmartRoutingApproval,
+  automaticReviewPermissionMode,
 } from "@/lib/nativeHarnessModes";
 import { profileHarnessId } from "@/lib/harnessAliases";
 import { CODEX_NATIVE_COLLABORATION_MODE_LABEL_KEY } from "@/lib/codexPlanMode";
@@ -5521,6 +5522,11 @@ function NewChatLandingContent({
     ).some((option) => option.value === projectDefaultEffort)
       ? projectDefaultEffort
       : null;
+  // A chat with an Omni Agent starts in the harness's automatic reviewer, not the
+  // last pick or the harness default; a pick made during this visit still wins.
+  const omniAgentAutoMode = resolvedProject?.omni_agent_id
+    ? automaticReviewPermissionMode(selectedNativeHarness)
+    : null;
   // Seed the harness's knobs from the user's last picks when the selected
   // harness changes (including the first mount), so a returning user starts a
   // new session on the options they used last for that harness instead of the
@@ -5544,8 +5550,13 @@ function NewChatLandingContent({
     // harness's mode in place — e.g. codex's "full-access" carried onto
     // OpenCode — and flow into the launch args unchanged. A stale value not in
     // the current list resolves to the default for the same reason.
+    const seededMode = omniAgentAutoMode !== null ? editedOptions.mode : stored.mode;
     const resolve = (modes: readonly { value: string }[], dflt: string) =>
-      stored.mode != null && modes.some((m) => m.value === stored.mode) ? stored.mode : dflt;
+      seededMode != null && modes.some((m) => m.value === seededMode)
+        ? seededMode
+        : omniAgentAutoMode !== null && modes.some((m) => m.value === omniAgentAutoMode)
+          ? omniAgentAutoMode
+          : dflt;
     // A remembered "route every turn" outranks a remembered concrete model: the
     // two are mutually exclusive, and sending both makes the server treat the
     // session as model-pinned and never route. Read from storage (not state) so
@@ -5621,7 +5632,7 @@ function NewChatLandingContent({
     } else if (supportsApprovalMode) {
       setBypassSandbox(
         selectedNativeHarness === "codex-native" &&
-          stored.mode === CODEX_NATIVE_BYPASS_APPROVAL_VALUE,
+          seededMode === CODEX_NATIVE_BYPASS_APPROVAL_VALUE,
       );
       setApprovalMode(resolve(CODEX_NATIVE_APPROVAL_MODES, CODEX_NATIVE_DEFAULT_APPROVAL_MODE));
       // A remembered routing "on" outranks a remembered concrete model, and
@@ -5683,6 +5694,7 @@ function NewChatLandingContent({
     projectDefaultModel,
     projectDefaultEffort,
     readRememberedHarnessOptions,
+    omniAgentAutoMode,
   ]);
   useEffect(() => {
     if (!sandboxDefaultModelsEnabled || !previewHarness) return;
@@ -7433,6 +7445,18 @@ function NewChatLandingContent({
       )
         createLabels[OMNI_AGENT_THREAD_LABEL] = resolvedProject.omni_agent_id;
 
+      // The server starts a chat with an Omni Agent in automatic review, so a person who
+      // picked the harness's own default asks for its manual mode instead.
+      const omniAgentManualPick =
+        createLabels[OMNI_AGENT_THREAD_LABEL] !== undefined &&
+        (agentSupportsPermissionMode
+          ? permissionMode === CLAUDE_NATIVE_DEFAULT_PERMISSION_MODE
+          : agentSupportsApprovalMode && !isGenieAgent
+            ? approvalMode === CODEX_NATIVE_DEFAULT_APPROVAL_MODE && !bypassSandbox
+            : agentSupportsCursorMode
+              ? cursorExecMode === CURSOR_NATIVE_DEFAULT_EXEC_MODE
+              : agentSupportsDevinPermission &&
+                devinPermissionMode === DEVIN_NATIVE_DEFAULT_PERMISSION_MODE);
       if (siblingSource) createLabels[CLIENT_CREATE_TOKEN_LABEL] = nestedProvisional.token;
       const skill = isNativeTerminalAgent
         ? null
@@ -7672,9 +7696,10 @@ function NewChatLandingContent({
                         : undefined,
           // Smart Routing starts the routed CLI in automatic review; Manual asks the
           // server for the routed CLI's explicit manual mode.
-          ...(smartRoutingHarnessSelected &&
-          smartRoutingApprovalSupported &&
-          smartRoutingApproval === SMART_ROUTING_MANUAL
+          ...((smartRoutingHarnessSelected &&
+            smartRoutingApprovalSupported &&
+            smartRoutingApproval === SMART_ROUTING_MANUAL) ||
+          (!smartRoutingHarnessSelected && omniAgentManualPick)
             ? { automatic_approval: false }
             : {}),
           // Model + reasoning effort, persisted on the session row before
@@ -9261,44 +9286,38 @@ function NewChatLandingContent({
                       </DropdownMenu>
                     </MobileHeaderControlPortal>
 
-                    {/* An agent's thread is a chat with the agent, not a coding session, so
-                it has no permission mode to pick. */}
-                    {landingAgentId === null && (
-                      <SessionControlPortal sessionId={null} slot="permission">
-                        {noExecutionTargetSelected ? (
-                          <ComposerPermissionPicker
-                            label="Permission mode"
-                            value="No host selected"
-                            harness={permissionHarness}
-                            disabled
-                            iconOnly
-                            options={directModeOptions}
-                            onSelect={selectDirectMode}
-                            testIdPrefix="new-chat-landing"
-                          />
-                        ) : pickerLoading &&
-                          !interactiveWhileLoading &&
-                          cachedPermission === null ? (
-                          <NewChatPickerLoading
-                            label="Loading permissions"
-                            testId="new-chat-landing-permission-loading"
-                          />
-                        ) : visiblePermissionRow ? (
-                          <ComposerPermissionPicker
-                            label={visiblePermissionRow.label}
-                            value={visiblePermissionRow.value}
-                            harness={smartRoutingHarnessSelected ? null : permissionHarness}
-                            selectedValue={selectedDirectMode}
-                            loading={pickerLoading}
-                            interactiveWhileLoading={interactiveWhileLoading}
-                            disabled={homeProjectSaved}
-                            options={permissionOptions}
-                            onSelect={selectPermissionOption}
-                            testIdPrefix="new-chat-landing"
-                          />
-                        ) : null}
-                      </SessionControlPortal>
-                    )}
+                    <SessionControlPortal sessionId={null} slot="permission">
+                      {noExecutionTargetSelected ? (
+                        <ComposerPermissionPicker
+                          label="Permission mode"
+                          value="No host selected"
+                          harness={permissionHarness}
+                          disabled
+                          iconOnly
+                          options={directModeOptions}
+                          onSelect={selectDirectMode}
+                          testIdPrefix="new-chat-landing"
+                        />
+                      ) : pickerLoading && !interactiveWhileLoading && cachedPermission === null ? (
+                        <NewChatPickerLoading
+                          label="Loading permissions"
+                          testId="new-chat-landing-permission-loading"
+                        />
+                      ) : visiblePermissionRow ? (
+                        <ComposerPermissionPicker
+                          label={visiblePermissionRow.label}
+                          value={visiblePermissionRow.value}
+                          harness={smartRoutingHarnessSelected ? null : permissionHarness}
+                          selectedValue={selectedDirectMode}
+                          loading={pickerLoading}
+                          interactiveWhileLoading={interactiveWhileLoading}
+                          disabled={homeProjectSaved}
+                          options={permissionOptions}
+                          onSelect={selectPermissionOption}
+                          testIdPrefix="new-chat-landing"
+                        />
+                      ) : null}
+                    </SessionControlPortal>
                     {codexPlanModeSelectable && codexPlanMode && (
                       <span
                         data-testid="new-chat-landing-plan-mode"

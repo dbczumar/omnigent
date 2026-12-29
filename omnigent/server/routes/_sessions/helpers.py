@@ -89,6 +89,7 @@ from omnigent.harness_plugins import (
     NativeCodingAgent,
 )
 from omnigent.harnesses.codex_native.side_chat import is_side_chat_child
+from omnigent.terminals.program_status import plain_blocked_reason
 from omnigent.host.frames import RUNNER_LOG_TAIL_HEADING
 from omnigent.inner._subprocess_lifecycle import to_thread_joined
 from omnigent.mcp_selection import mcp_selection_revision
@@ -1823,7 +1824,7 @@ def _set_blocked_on(session_id: str, blocked_on: str | None) -> None:
     :param session_id: Session/conversation identifier, e.g. ``"conv_abc123"``.
     :param blocked_on: The edge's reason, e.g. ``"permission prompt"``, or ``None``.
     """
-    reason = blocked_on[:_BLOCKED_ON_LIST_MAX_CHARS] if blocked_on else ""
+    reason = plain_blocked_reason(blocked_on)[:_BLOCKED_ON_LIST_MAX_CHARS] if blocked_on else ""
     _session_blocked_on_cache[session_id] = reason
     session_live_state.persist_blocked_on(session_id, reason or None)
 
@@ -1840,7 +1841,7 @@ def _blocked_on_for(conversation_id: str, db_value: str | None) -> str | None:
     cached = _session_blocked_on_cache.get(conversation_id)
     if cached is not None:
         return cached or None
-    return db_value or None
+    return plain_blocked_reason(db_value) if db_value else None
 
 
 async def _collect_descendant_conversation_ids(
@@ -6346,6 +6347,8 @@ def _publish_status(
         _session_response_opener_cache.pop(session_id, None)
         _session_forwarded_input_ids.pop(session_id, None)
         return
+    if blocked_on:
+        blocked_on = plain_blocked_reason(blocked_on)
     previous_status = _session_status_cache.get(session_id)
     _session_status_cache[session_id] = status
     if status in ("running", "waiting"):

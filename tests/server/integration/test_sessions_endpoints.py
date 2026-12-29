@@ -1577,6 +1577,35 @@ async def test_session_read_reports_attention_fields_like_the_list(
         sessions_module._session_blocked_on_cache.pop(session["id"], None)
 
 
+async def test_a_terminal_block_reaches_the_app_without_host_paths(
+    client: httpx.AsyncClient,
+) -> None:
+    """A broken host hook and a file's host path stay out of the reason people see."""
+    from omnigent.server.routes import sessions as sessions_module
+
+    agent = await create_test_agent(client)
+    session = await _create_session(client, agent["id"])
+    raw = (
+        "PreToolUse hook failed: Failed with non-blocking status code: bash: "
+        "/srv/host/home/.config/cli/hooks/check.sh: No such file or directory"
+        " · approve Write: /srv/host/scratch/repo/test_release_notes.py"
+    )
+    try:
+        resp = await client.post(
+            f"/v1/sessions/{session['id']}/events",
+            json={
+                "type": "external_session_status",
+                "data": {"status": "running", "blocked_on": raw},
+            },
+        )
+        assert resp.status_code in (200, 202), resp.text
+        read = (await client.get(f"/v1/sessions/{session['id']}")).json()
+        assert read["blocked_on"] == "approve Write: test_release_notes.py"
+    finally:
+        sessions_module._session_status_cache.pop(session["id"], None)
+        sessions_module._session_blocked_on_cache.pop(session["id"], None)
+
+
 async def test_external_background_work_from_a_replaced_runner_is_rejected(
     client: httpx.AsyncClient,
     db_uri: str,

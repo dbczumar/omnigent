@@ -24,6 +24,7 @@ import {
 import { useNavigate } from "@/lib/routing";
 import { cn } from "@/lib/utils";
 import { useViewerId } from "@/hooks/useViewerId";
+import { AgentSessionApprovalCards, useAgentSessionApprovals } from "./AgentSessionApprovals";
 import { projectHomePath } from "@/projectHome/projectHomeNavigation";
 import { AnswerInPlace } from "@/pages/globalTasks/AnswerInPlace";
 import { compareTasks } from "@/pages/globalTasks/taskGrouping";
@@ -91,7 +92,10 @@ export function agentTaskFilters(agent: OmniAgent | null): AgentTaskFilter[] {
 /** How many questions on the agent's board are waiting on the viewer, for the tab's count. */
 export function useAgentTasksWaitingCount(projectId: string | null): number {
   const { data } = useAgentTasks(projectId);
-  return useMemo(() => (data ?? []).filter((task) => task.needs_you).length, [data]);
+  const agent = useBoardAgent(projectId ?? "") ?? null;
+  const approvals = useAgentSessionApprovals(projectId ? (agent?.name ?? null) : null);
+  const questions = useMemo(() => (data ?? []).filter((task) => task.needs_you).length, [data]);
+  return questions + approvals.items.length;
 }
 
 /** Splits a board into Waiting on you and the rest, each in blocking, priority, date, then age order. */
@@ -189,6 +193,9 @@ function AgentTaskList({
     return task.requested_by === viewerId ? "you" : personName(task.requested_by);
   };
   const { waiting, open, done } = useMemo(() => splitAgentTasks(data ?? []), [data]);
+  // A tool approval in the agent's own sessions waits on the viewer just like a question.
+  const approvals = useAgentSessionApprovals(agentName);
+  const waitingCount = waiting.length + approvals.items.length;
   // Only the agent's own tasks have a cost here; a task from another agent's board is its own,
   // and a ticket working on a task has its cost counted in that task's.
   // Work it handed to other agents is charged to them, so it's listed by who paid.
@@ -290,10 +297,11 @@ function AgentTaskList({
           )}
         </section>
       )}
-      {waiting.length > 0 && (
+      {waitingCount > 0 && (
         <section data-testid="agent-tasks-waiting" className="mb-4">
-          <SectionHeading title="Waiting on you" count={String(waiting.length)} />
+          <SectionHeading title="Waiting on you" count={String(waitingCount)} />
           <div className="flex flex-col gap-2">
+            <AgentSessionApprovalCards approvals={approvals} />
             {waiting.map((task) => (
               <WaitingCard
                 key={task.id}
@@ -306,7 +314,7 @@ function AgentTaskList({
           </div>
         </section>
       )}
-      {waiting.length === 0 && open.length === 0 && done.length === 0 ? (
+      {waitingCount === 0 && open.length === 0 && done.length === 0 ? (
         <div
           data-testid="agent-tasks-empty"
           className="flex flex-col items-center gap-1.5 px-6 pt-48 text-center"

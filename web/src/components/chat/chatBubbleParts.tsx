@@ -17,6 +17,7 @@ import {
 } from "react";
 import {
   ArrowUpIcon,
+  BotIcon,
   CheckIcon,
   ChevronRightIcon,
   ChevronUpIcon,
@@ -149,7 +150,7 @@ import { codexAsyncQuestionReplyText } from "@/lib/codexAsyncQuestionReply";
 import { showToast } from "@/components/ui/toast";
 import { useIsMobileViewport } from "@/hooks/useIsMobileViewport";
 import { useFoldAssistantNarration } from "@/lib/foldNarrationPreferences";
-import { useIsOmniAgentThread } from "@/hooks/useIsOmniAgentThread";
+import { useIsOmniAgentThread, useOmniAgentThreadAgent } from "@/hooks/useIsOmniAgentThread";
 import { useServerInfo } from "@/lib/CapabilitiesContext";
 import { isFeatureEnabled } from "@/lib/capabilities";
 import { usePeerSessionMessageDisplay } from "@/lib/peerSessionMessagePreferences";
@@ -914,6 +915,8 @@ export function WorkingIndicator() {
     hasPendingOwnElicitation(s.blocks, s.conversationId),
   );
   const rootAgentWorking = useAgentTurnActive();
+  const rootConversationId = useChatStore((s) => s.conversationId);
+  const threadAgent = useOmniAgentThreadAgent(scopedConversationId ?? rootConversationId);
   const terminalFirst = useTerminalFirst();
   const bgCount = scopedConversationId ? scopedState.backgroundTaskCount : rootBgCount;
   const blockedOn = scopedConversationId ? scopedState.blockedOn : rootBlockedOn;
@@ -995,10 +998,31 @@ export function WorkingIndicator() {
       <Message from="assistant" data-testid="working-indicator" aria-hidden="true">
         <MessageContent>
           <div className="flex items-center gap-1.5 py-0.5">
-            <BrandLogo variant="icon" className="otto-working h-4 w-auto shrink-0" />
-            <Shimmer className="text-sm" duration={1.5}>
-              {label}
-            </Shimmer>
+            {threadAgent && threadAgent.icon !== "starfish" ? (
+              // A created agent's chat shows that agent working, not Omni.
+              <BotIcon
+                data-testid="working-indicator-agent-icon"
+                className={cn(
+                  "size-4 shrink-0 text-muted-foreground",
+                  !blockedOn && "otto-working",
+                )}
+              />
+            ) : (
+              <BrandLogo
+                variant="icon"
+                className={cn("h-4 w-auto shrink-0", !blockedOn && "otto-working")}
+              />
+            )}
+            {blockedOn && !stopRequested ? (
+              // A block waits on the person, so it reads as steady text, not a fading shimmer.
+              <span className="text-sm text-foreground" data-testid="working-indicator-blocked">
+                {label}
+              </span>
+            ) : (
+              <Shimmer className="text-sm" duration={1.5}>
+                {label}
+              </Shimmer>
+            )}
           </div>
         </MessageContent>
       </Message>

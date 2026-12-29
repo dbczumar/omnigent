@@ -2,9 +2,9 @@
 
 A front lead never blocks: work that needs someone's approval is handed off, so only
 that task waits. Recording the hand-off is the one call the chat has to make itself, so
-the server answers Claude Code's default permission prompt for it. Role sessions and
-their helpers keep their prompts for every tool, and Omnigent's policies still run on
-the call itself.
+the server answers Claude Code's default permission prompt for it. Read-only Factory
+lookups run unprompted in every session. Role sessions and their helpers keep their
+prompts for every other tool, and Omnigent's policies still run on the call itself.
 """
 
 from __future__ import annotations
@@ -13,7 +13,7 @@ import logging
 from typing import TYPE_CHECKING
 
 from omnigent.mcp_selection import FACTORY_MCP_SERVICE
-from omnigent.omni_agents.guidance import TASK_TOOL_NAME
+from omnigent.omni_agents.guidance import AGENT_LIST_TOOL_NAME, TASK_TOOL_NAME
 from omnigent.omni_agents.scope import agent_project_id, is_team_session
 
 if TYPE_CHECKING:
@@ -26,6 +26,32 @@ _logger = logging.getLogger(__name__)
 FRONT_LEAD_UNPROMPTED_CLAUDE_TOOLS = frozenset(
     {f"mcp__omnigent__{FACTORY_MCP_SERVICE}__{TASK_TOOL_NAME}"}
 )
+
+
+#: Factory lookups that only read what the caller may already see. They never prompt in any
+#: session or mode: a read can't change anything, and a prompt on one stalls the whole turn.
+READ_ONLY_FACTORY_TOOLS = frozenset(
+    {
+        AGENT_LIST_TOOL_NAME,
+        "project_board_read",
+        "project_get",
+        "ticket_events",
+        "ticket_get",
+        "ticket_list",
+        "ticket_related",
+        "ticket_search",
+        "ticket_sessions",
+        "ticket_summary",
+    }
+)
+READ_ONLY_FACTORY_CLAUDE_TOOLS = frozenset(
+    f"mcp__omnigent__{FACTORY_MCP_SERVICE}__{name}" for name in READ_ONLY_FACTORY_TOOLS
+)
+
+
+def is_read_only_factory_lookup(tool_name: str) -> bool:
+    """Whether *tool_name* is Claude Code's name for a read-only Factory lookup."""
+    return tool_name in READ_ONLY_FACTORY_CLAUDE_TOOLS
 
 
 def front_lead_runs_unprompted(
