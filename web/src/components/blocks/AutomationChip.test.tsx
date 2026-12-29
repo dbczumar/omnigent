@@ -1,13 +1,35 @@
-import { cleanup, render, screen } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import type { ReactNode } from "react";
+import type * as ScheduledTasksApi from "@/lib/scheduledTasksApi";
 import { MemoryRouter } from "react-router-dom";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { RenderItem } from "@/lib/renderItems";
 import { FileViewerContext } from "@/shell/FileViewerContext";
 import { BlockRenderer } from "./BlockRenderer";
 import { createdAutomation } from "./AutomationChip";
 import { encodeTriggerPrompt } from "@/components/scheduled/triggerTemplates";
 
-afterEach(cleanup);
+vi.mock("@/lib/scheduledTasksApi", async (importOriginal) => ({
+  ...(await importOriginal<typeof ScheduledTasksApi>()),
+  // Undo's request; the chip's own state is the subject here.
+  deleteScheduledTask: vi.fn(),
+}));
+
+import { deleteScheduledTask, ScheduledTaskApiError } from "@/lib/scheduledTasksApi";
+
+afterEach(() => {
+  cleanup();
+  vi.mocked(deleteScheduledTask).mockReset();
+});
+
+function withProviders(children: ReactNode) {
+  return (
+    <QueryClientProvider client={new QueryClient()}>
+      <MemoryRouter>{children}</MemoryRouter>
+    </QueryClientProvider>
+  );
+}
 
 const FILE_VIEWER_NOOP = {
   openFile: () => {},
@@ -104,11 +126,11 @@ describe("automation chip in a reply", () => {
       { kind: "text", itemId: "m1", text: "Set up and running now.", final: true },
     ];
     render(
-      <MemoryRouter>
+      withProviders(
         <FileViewerContext.Provider value={FILE_VIEWER_NOOP}>
           <BlockRenderer items={items} sessionStatus="idle" />
-        </FileViewerContext.Provider>
-      </MemoryRouter>,
+        </FileViewerContext.Provider>,
+      ),
     );
     const chip = screen.getByTestId("automation-chip");
     expect(chip).toHaveTextContent("Automation");
@@ -127,7 +149,7 @@ describe("automation chip in a reply", () => {
       { kind: "text", itemId: "m1", text: "Done! It runs weekdays at 9 AM.", final: true },
     ];
     render(
-      <MemoryRouter>
+      withProviders(
         <FileViewerContext.Provider value={FILE_VIEWER_NOOP}>
           <BlockRenderer
             items={items}
@@ -136,8 +158,8 @@ describe("automation chip in a reply", () => {
             workedForS={5}
             conversationOnly
           />
-        </FileViewerContext.Provider>
-      </MemoryRouter>,
+        </FileViewerContext.Provider>,
+      ),
     );
     const fold = screen.getByTestId("turn-worked-fold");
     expect(screen.getByRole("button", { name: "Worked for 5s" })).toHaveAttribute(
@@ -163,5 +185,36 @@ describe("automation chip in a reply", () => {
       </MemoryRouter>,
     );
     expect(screen.queryByTestId("automation-chip")).toBeNull();
+  });
+});
+
+describe("automation chip undo", () => {
+  const chipItem = [tool(1, "sys_scheduled_task_create", JSON.stringify(TASK))];
+
+  it("deletes the automation it made and says so", async () => {
+    vi.mocked(deleteScheduledTask).mockResolvedValue(undefined);
+    render(withProviders(<BlockRenderer items={chipItem} sessionStatus="idle" />));
+    fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+    expect(await screen.findByRole("status")).toHaveTextContent("Removed");
+    expect(deleteScheduledTask).toHaveBeenCalledWith("task_1");
+    expect(screen.queryByRole("link", { name: "Edit" })).toBeNull();
+  });
+
+  it("counts an automation already gone as undone", async () => {
+    vi.mocked(deleteScheduledTask).mockRejectedValue(
+      new ScheduledTaskApiError("not found", 404, null),
+    );
+    render(withProviders(<BlockRenderer items={chipItem} sessionStatus="idle" />));
+    fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+    expect(await screen.findByRole("status")).toHaveTextContent("Removed");
+  });
+
+  it("keeps Undo and Edit when the delete fails", async () => {
+    vi.mocked(deleteScheduledTask).mockRejectedValue(new ScheduledTaskApiError("no", 500, null));
+    render(withProviders(<BlockRenderer items={chipItem} sessionStatus="idle" />));
+    fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Couldn't undo");
+    expect(screen.getByRole("button", { name: "Undo" })).toBeEnabled();
+    expect(screen.getByRole("link", { name: "Edit" })).toBeInTheDocument();
   });
 });
