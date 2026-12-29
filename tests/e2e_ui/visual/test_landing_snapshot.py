@@ -19,7 +19,7 @@ Determinism strategy -- mock every HTTP call the landing makes:
 feed, which on a fresh server is empty), but the rendered *data* is volatile and
 async: the agent catalog, host list, and session list arrive after mount, so a
 naive capture races them (the picker flips from "No agents" to a real agent, the
-sidebar from "Loading..." to "No sessions"). Rather than wait-and-mask each one,
+sidebar from "Loading..." to its loaded list). Rather than wait-and-mask each one,
 we ``page.route``-stub the landing's HTTP endpoints with fixed
 fixtures (same pattern as ``tests/e2e_ui/start_session``). That makes the view a
 pure function of the committed bundle + these stubs, so the snapshot needs no
@@ -40,8 +40,12 @@ _HOST_ID = "host_e2e"
 # Bare session list/scan endpoint: ``/v1/sessions`` with an optional query, but
 # NOT ``/v1/sessions/{id}/...`` (the per-session agent enrich) nor the
 # ``/v1/sessions/updates`` WebSocket. Stubbed empty so the sidebar reads
-# "No sessions" and no custom agents leak into the picker.
+# no sessions and no custom agents leak into the picker.
 _SESSIONS_RE = re.compile(r"/v1/sessions(\?.*)?$")
+# The home page's first-visit probe: with no sessions of the viewer's own, the bare
+# "/" sends them on to Omni. Answered with one session so this is a returning
+# visit and the plain landing stays on screen.
+_FIRST_VISIT_PROBE_RE = re.compile(r"/v1/sessions\?limit=1&visibility=mine$")
 _FILESYSTEM_RE = re.compile(r"/v1/hosts/[^/]+/filesystem")
 
 _AGENTS_BODY = {
@@ -60,6 +64,7 @@ _HOSTS_BODY = {
     "hosts": [{"host_id": _HOST_ID, "name": "e2e-host", "owner": "e2e", "status": "online"}]
 }
 _EMPTY_LIST_BODY = {"object": "list", "data": [], "has_more": False}
+_RETURNING_VIEWER_BODY = {"object": "list", "data": [{"id": "conv_earlier"}], "has_more": False}
 
 
 @pytest.mark.visual
@@ -90,6 +95,8 @@ def test_empty_landing_matches_baseline(
     page.route("**/v1/hosts", lambda r: fulfill_json(r, _HOSTS_BODY))
     page.route(_FILESYSTEM_RE, lambda r: fulfill_json(r, _EMPTY_LIST_BODY))
     page.route(_SESSIONS_RE, lambda r: fulfill_json(r, _EMPTY_LIST_BODY))
+    # Registered after the bare list so it takes precedence for the probe alone.
+    page.route(_FIRST_VISIT_PROBE_RE, lambda r: fulfill_json(r, _RETURNING_VIEWER_BODY))
 
     # Seed a recent workspace for the stubbed host so the working-directory chip
     # auto-fills to a fixed value ("repo") without hitting the file browser. Set
@@ -115,9 +122,12 @@ def test_empty_landing_matches_baseline(
         "aria-label", "Claude Code, unavailable", timeout=30_000
     )
     expect(page.get_by_test_id("new-chat-landing-workspace-chip")).to_be_visible()
-    # `.first`: an expanded project with no chats renders the same empty-state
-    # copy, so don't depend on this being the only match.
-    expect(page.get_by_text("No sessions").first).to_be_visible(timeout=30_000)
+    # The Sessions list starts collapsed, showing only its header whether or not
+    # the (empty) list has arrived, so wait for the header, not empty-state copy.
+    sidebar = page.get_by_role("complementary", name="Conversations", exact=True)
+    expect(sidebar.get_by_role("heading", name="Sessions", exact=True)).to_be_visible(
+        timeout=30_000
+    )
 
     # Settle web fonts + kill the blinking caret (both time-dependent).
     settle_for_snapshot(page)

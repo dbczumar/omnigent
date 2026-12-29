@@ -205,6 +205,7 @@ def test_populated_sidebar_matches_baseline(
     snapshot_page: Page,
     live_server: str,
     fulfill_json,
+    expand_sidebar_sessions,
     settle_for_snapshot,
     assert_snapshot,
 ) -> None:
@@ -219,6 +220,8 @@ def test_populated_sidebar_matches_baseline(
     :param live_server: Base URL of the spawned ``omnigent server`` serving the
         built SPA. Every data call the sidebar makes is stubbed below.
     :param fulfill_json: 200-JSON route helper (suite ``conftest.py``).
+    :param expand_sidebar_sessions: opens the sidebar's Sessions list (suite
+        ``conftest.py``).
     :param settle_for_snapshot: fonts + caret settle, run before capture.
     :param assert_snapshot: ``pytest-playwright-visual-snapshot`` fixture; writes
         the baseline under ``--update-snapshots`` and otherwise compares against
@@ -260,6 +263,7 @@ def test_populated_sidebar_matches_baseline(
         f" {json.dumps(json.dumps([_PROJECT_OPEN]))});"
     )
 
+    expand_sidebar_sessions(page)
     page.goto(f"{live_server}/")
 
     landing = page.get_by_test_id("new-chat-landing")

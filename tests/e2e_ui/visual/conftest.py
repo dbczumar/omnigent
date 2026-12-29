@@ -35,6 +35,24 @@ def snapshot_page(page: Page) -> Page:
 
 
 @pytest.fixture
+def expand_sidebar_sessions():
+    """Return a helper that opens the sidebar's Sessions list before boot.
+
+    The Sessions list starts collapsed until the viewer toggles a section header,
+    so a page whose snapshot covers session rows stores that preference first.
+
+    :returns: ``expand(page)`` -- call before ``page.goto``.
+    """
+
+    def _expand(page: Page) -> None:
+        page.add_init_script(
+            'window.localStorage.setItem("omnigent:collapsed-sidebar-sections", "[]");'
+        )
+
+    return _expand
+
+
+@pytest.fixture
 def fulfill_json():
     """Return a helper that answers a route with a 200 JSON body.
 
