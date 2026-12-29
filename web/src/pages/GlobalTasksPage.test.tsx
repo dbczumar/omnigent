@@ -625,6 +625,33 @@ describe("GlobalTasksPage", () => {
     );
   });
 
+  it("wraps a long answer choice instead of letting it run past the list", async () => {
+    const choice =
+      "Leave the milestones open; I'll describe them in the thread once the notes are drafted";
+    renderPage({
+      list: {
+        ...listing,
+        data: [
+          task({
+            id: "t-choice",
+            title: "Pick the milestones",
+            needs_you: true,
+            ask: {
+              reason: "question",
+              question: "Which milestones stay open?",
+              options: ["Red", choice],
+              responders: [],
+            },
+          }),
+        ],
+      },
+    });
+    const row = await screen.findByTestId("global-task-t-choice");
+    const button = within(row).getByRole("button", { name: choice });
+    expect(button).toHaveClass("whitespace-normal", "max-w-full", "h-auto");
+    expect(button).not.toHaveClass("whitespace-nowrap");
+  });
+
   it("moves an open reply to its own line, leaving the row's text its width", async () => {
     renderPage();
     const row = await screen.findByTestId("global-task-t-asked");
