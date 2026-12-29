@@ -1218,7 +1218,7 @@ function StatusOverlay({
             size="xs"
             variant="secondary"
             onClick={onRetry}
-            className="border-zinc-500/50 bg-zinc-100 text-zinc-950 hover:bg-white"
+            className="border-zinc-500/50 bg-zinc-100 text-zinc-950 hover:bg-white max-md:h-11 max-md:px-4"
             componentId="diagnostics.terminal.retry_refused"
           >
             Try again

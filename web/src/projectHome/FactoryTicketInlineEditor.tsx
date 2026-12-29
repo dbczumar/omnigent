@@ -211,17 +211,26 @@ export function FactoryTicketDescription({
     <section aria-label="Description" className="flex min-w-0 flex-col gap-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h3 className={TICKET_SECTION_HEADING_CLASS}>Description</h3>
-        {canEdit && !editing && !empty && (
+        {/* Each section's actions sit at the right of its header, as the other sections' do. */}
+        {canEdit && !editing && (
           <Button
             ref={triggerRef}
             type="button"
             variant="ghost"
             size="sm"
-            aria-label="Edit description"
+            aria-label={empty ? undefined : "Edit description"}
             disabled={busy}
             onClick={() => onStart("description")}
           >
-            <PencilIcon aria-hidden /> Edit
+            {empty ? (
+              <>
+                <PlusIcon aria-hidden /> Add description
+              </>
+            ) : (
+              <>
+                <PencilIcon aria-hidden /> Edit
+              </>
+            )}
           </Button>
         )}
       </div>
@@ -251,17 +260,6 @@ export function FactoryTicketDescription({
             <TicketMarkdown sessionId={sessionId} projectId={projectId}>
               {description}
             </TicketMarkdown>
-          ) : canEdit ? (
-            <Button
-              ref={triggerRef}
-              type="button"
-              variant="outline"
-              size="sm"
-              disabled={busy}
-              onClick={() => onStart("description")}
-            >
-              <PlusIcon aria-hidden /> Add description
-            </Button>
           ) : (
             <p className="text-sm text-muted-foreground">No description</p>
           )}

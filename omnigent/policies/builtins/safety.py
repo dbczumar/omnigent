@@ -927,16 +927,13 @@ def _trigger_template_error(args: dict[str, object]) -> str | None:
     if args.get("first_run_at") is not None or args.get("kind", "automation") != "automation":
         return "trigger_template makes an automation with no first run or kind."
     from omnigent.server.scheduled.trigger_templates import (
-        TRIGGER_TEMPLATE_INSTRUCTIONS_MAX_CHARS,
-        trigger_config_error,
         trigger_template_config,
+        trigger_template_error,
     )
 
     if any(not isinstance(key, str) for key in template):
         return "trigger_template must be an object with source, event, scope and instructions."
-    problem = trigger_config_error(
-        trigger_template_config(template), TRIGGER_TEMPLATE_INSTRUCTIONS_MAX_CHARS
-    )
+    problem = trigger_template_error(trigger_template_config(template))
     return None if problem is None else f"trigger_template: {problem}"
 
 
@@ -948,6 +945,10 @@ def _trigger_template_link_back_line(template: dict[object, object]) -> str:
     if link_back is None:
         link_back = default_link_back(str(template.get("source")), str(template.get("event")))
     service = _TRIGGER_TEMPLATE_SERVICES.get(str(template.get("source")), "the service")
+    if template.get("source") == "slack":
+        # Slack sessions answer in the message's thread whether or not they link back.
+        link = "its session's link, then " if link_back else ""
+        return f"Replies: posts {link}each session's results in the message's thread, as you\n"
     if link_back:
         return f"Link back: posts each session's link on its item in {service}, as you\n"
     return f"Link back: posts nothing in {service}\n"
@@ -965,9 +966,22 @@ _TRIGGER_TEMPLATE_SERVICES = {
 
 
 def _trigger_template_words(template: dict[object, object]) -> str:
-    """What a trigger_template watches, e.g. 'checks PagerDuty for triggered on ...'."""
+    """What a trigger_template watches, in its prompt's words when it is one the server takes."""
     source = str(template.get("source", ""))
     service = _TRIGGER_TEMPLATE_SERVICES.get(source, _clip(source))
+    from omnigent.server.scheduled.trigger_templates import (
+        trigger_template_config,
+        trigger_template_error,
+        trigger_watch_text,
+    )
+
+    config = trigger_template_config({str(key): value for key, value in template.items()})
+    if trigger_template_error(config) is None:
+        watch = trigger_watch_text(config).removeprefix("Watch: ")
+        return (
+            f"checks {service} every few minutes and starts a session for each new item. "
+            f"Watches: {watch}"
+        )
     event = _clip(str(template.get("event", "")))
     scope = _clip(str(template.get("scope", "")))
     operator = template.get("scope_operator")
