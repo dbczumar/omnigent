@@ -50,13 +50,21 @@ async def test_tasks_list_spans_projects_with_needs_you_and_mine(server: Any, db
         f"/v1/projects/{first}/tickets/{finished}", json={"stage_id": "done"}, headers=AS_ALICE
     )
     assert moved.status_code == 200, moved.text
+    # The default stages let a requester cancel; it finishes as Canceled, not delivered.
+    dropped = await _file(client, first, "Dropped idea", AS_ALICE)
+    canceled = await client.patch(
+        f"/v1/projects/{first}/tickets/{dropped}",
+        json={"stage_id": "canceled", "comment": "Canceled by its requester."},
+        headers=AS_ALICE,
+    )
+    assert canceled.status_code == 200, canceled.text
 
     with recorded_statements(db_uri) as statements:
         listed = await client.get("/v1/factory/tasks", params={"show": "all"}, headers=AS_ALICE)
     assert listed.status_code == 200, listed.text
     body = listed.json()
     rows = {row["id"]: row for row in body["data"]}
-    assert set(rows) == {mine, asked, finished}
+    assert set(rows) == {mine, asked, finished, dropped}
     assert {entry["id"] for entry in body["projects"]} == {first, second}
     ticket_reads = [s for s in _counted(statements) if "FROM project_tickets " in s]
     assert len(ticket_reads) == 1, ticket_reads
@@ -65,6 +73,7 @@ async def test_tasks_list_spans_projects_with_needs_you_and_mine(server: Any, db
     assert rows[asked]["ask"]["responders"] == [ALICE]
     assert rows[mine]["needs_you"] is False
     assert rows[finished]["state"] == "done" and rows[finished]["canceled"] is False
+    assert rows[dropped]["state"] == "done" and rows[dropped]["canceled"] is True
     assert rows[mine]["state"] == "in_progress"
     assert rows[asked]["project_id"] == second
 
@@ -78,7 +87,7 @@ async def test_tasks_list_spans_projects_with_needs_you_and_mine(server: Any, db
 
     # Done older than the window drops out.
     recent = await client.get("/v1/factory/tasks", params={"done_days": 0}, headers=AS_ALICE)
-    assert finished not in {row["id"] for row in recent.json()["data"]}
+    assert {finished, dropped}.isdisjoint(row["id"] for row in recent.json()["data"])
 
     # Hold restates the ask's label with its comment, so the ask stays open with Alice.
     assert rows[asked]["needs_human"] == "CSV or JSON?"
