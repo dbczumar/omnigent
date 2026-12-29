@@ -770,14 +770,16 @@ def test_ask_on_scheduled_task_change_asks_for_create_with_preview(data_name: st
     )
     assert result["result"] == "ASK"
     assert "nightly triage" in result["reason"]
-    assert "rrule=FREQ=DAILY;BYHOUR=9" in result["reason"]
-    assert "Task permission setting: agent default (no task override)" in result["reason"]
+    # A rule the words can't state exactly is shown as it is.
+    assert (
+        "When: FREQ=DAILY;BYHOUR=9 (your time zone, or UTC if none is set)"
+        in result["reason"].splitlines()
+    )
+    # The agent's own permission mode is the default, so it isn't spelled out.
+    assert "Permissions:" not in result["reason"]
 
 
-_DEFAULT_PROJECT_LINE = (
-    "Project: Omnigent Automation (default if the server supports automation projects;"
-    " ask the agent for another project or none)"
-)
+_DEFAULT_PROJECT_LINE = "Project: Omnigent Automation, unless you ask for another"
 
 
 @pytest.mark.parametrize(
@@ -980,10 +982,11 @@ def test_ask_on_scheduled_task_change_notes_a_continued_sessions_own_mode() -> N
         }
     )
     assert result["result"] == "ASK"
+    lines = result["reason"].splitlines()
     assert (
-        "Task permission setting: dontAsk (skips approval prompts, so unattended runs act "
-        "without asking); a continued session keeps its own permission mode"
-    ) in result["reason"].splitlines()
+        "Permissions: dontAsk, which skips approval prompts, so unattended runs act without asking"
+    ) in lines
+    assert "Each run continues session conv_1; that session keeps its own permission mode" in lines
 
 
 def test_ask_on_scheduled_task_change_keeps_full_prompt_and_settings_visible() -> None:
@@ -1020,25 +1023,26 @@ def test_ask_on_scheduled_task_change_keeps_full_prompt_and_settings_visible() -
     )
     reason = result["reason"]
     assert result["result"] == "ASK"
+    lines = reason.splitlines()
+    assert "Runs as: agent ag_" + "a" * 54 + "..." in lines
+    assert "When: Weekdays at 9:00 AM (America/Los_Angeles)" in lines
+    assert "Project: Nightly triage" in lines
+    assert (
+        "Permissions: bypassPermissions, which skips approval prompts, so unattended runs "
+        "act without asking"
+    ) in lines
     for setting in (
-        "agent_id=ag_" + "a" * 54 + "...",
-        "rrule=FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR;BYHOUR=9;BYMINUTE=0",
-        "timezone=America/Los_Angeles",
         "host_id=host_" + "b" * 52 + "...",
         "workspace=/srv/",
         "execution_target=managed_sandbox",
-        "project_name=Nightly triage",
-        "permission_mode=bypassPermissions",
         "max_cost_usd=2.5",
         "max_retries=3",
         "overlap_mode=skip",
     ):
         assert setting in reason, reason
+    # Each setting is stated once.
+    assert "rrule=" not in reason and "permission_mode=" not in reason
     assert prompt in reason
-    assert (
-        "Task permission setting: bypassPermissions "
-        "(skips approval prompts, so unattended runs act without asking)"
-    ) in reason.splitlines()
 
 
 @pytest.mark.parametrize(
@@ -1081,7 +1085,7 @@ def test_ask_on_scheduled_task_change_shows_the_saved_workflow_it_runs(
     reason = result["reason"]
     assert result["result"] == "ASK", reason
     assert "workflow_id=0123456789abcdef0123456789abcdef" in reason
-    instructions = reason.split("Full automation instructions:\n", 1)[1]
+    instructions = reason.split("Instructions:\n", 1)[1]
     assert instructions.startswith("Runs the saved workflow 0123456789abcdef0123456789abcdef")
     assert details in instructions
     assert "workflow_details=" not in reason
@@ -1116,7 +1120,7 @@ def test_an_update_that_keeps_a_workflows_specifics_shows_them(workflow_id: str)
             },
         }
     )
-    instructions = result["reason"].split("Full automation instructions:\n", 1)[1]
+    instructions = result["reason"].split("Instructions:\n", 1)[1]
     assert instructions.startswith(f"Runs the saved workflow {workflow_id}.")
     assert "keeping the specifics of the current prompt below" in instructions
     assert saved in instructions
@@ -1169,7 +1173,7 @@ def test_an_update_says_what_the_server_keeps_of_the_prompt_it_sends(
             },
         }
     )
-    instructions = result["reason"].split("Full automation instructions:\n", 1)[1]
+    instructions = result["reason"].split("Instructions:\n", 1)[1]
     assert effect in instructions
     # The server reads a run in that prompt exactly when the card says it can keep one.
     assert (saved_workflow_run(prompt) is not None) is keeps
@@ -1206,8 +1210,8 @@ def test_a_details_only_update_says_what_replaces_the_current_specifics(
             },
         }
     )
-    assert "Agent wants to update scheduled task st_1." in result["reason"]
-    instructions = result["reason"].split("Full automation instructions:\n", 1)[1]
+    assert result["reason"].startswith("Change automation st_1\n")
+    instructions = result["reason"].split("Instructions:\n", 1)[1]
     assert instructions.startswith("Runs its saved workflow.")
     assert effect in instructions
     assert "Only the upload tests" in instructions
@@ -1229,7 +1233,7 @@ def test_an_update_that_leaves_the_prompt_out_claims_no_outcome() -> None:
             },
         }
     )
-    instructions = result["reason"].split("Full automation instructions:\n", 1)[1]
+    instructions = result["reason"].split("Instructions:\n", 1)[1]
     assert "if it already runs a saved workflow" in instructions
     assert "whose instructions no longer run" not in instructions
 
@@ -1254,7 +1258,7 @@ def test_an_update_that_attaches_a_workflow_says_the_plain_prompt_stops_running(
             },
         }
     )
-    instructions = result["reason"].split("Full automation instructions:\n", 1)[1]
+    instructions = result["reason"].split("Instructions:\n", 1)[1]
     assert "whose instructions no longer run" in instructions
     assert "keeping the specifics" not in instructions
     assert plain in instructions
@@ -1401,13 +1405,13 @@ def test_ask_on_scheduled_task_change_bounds_the_preview(
     )
     reason = result["reason"]
     assert result["result"] == "ASK"
-    assert "'" + "N" * 57 + "...'" in reason
+    assert reason.startswith('Create automation "' + "N" * 57 + '..."\n')
     assert reason.count("v" * 58) == 0
-    assert "Settings: name=" in reason
-    assert f"timezone=UTC, permission_mode=None, {expected}" in reason
-    settings = reason.split("Settings: ", 1)[1].split("\nFull automation instructions:", 1)[0]
-    # These known fields use at most 102 characters; extras have a 200-character budget.
-    assert len(settings) <= 302
+    # Name, time zone and permission mode have lines of their own, so only extras remain.
+    assert f"Other settings: {expected}\n" in reason
+    settings = reason.split("Other settings: ", 1)[1].split("\nInstructions:", 1)[0]
+    # Extras have a 200-character budget.
+    assert len(settings) <= 200
 
 
 def test_ask_on_scheduled_task_change_names_missing_identifiers() -> None:
@@ -1442,7 +1446,7 @@ def test_ask_on_scheduled_task_change_names_missing_identifiers() -> None:
             },
         }
     )
-    assert "scheduled task '(unnamed)'" in create["reason"]
+    assert create["reason"].startswith('Create automation "(unnamed)"\n')
     assert update["result"] == "DENY"
     assert "scheduled_task_id" in update["reason"]
 
@@ -1681,19 +1685,20 @@ def test_legacy_scheduled_task_approval_identifies_omitted_fields(
         else:
             expected_prompt = "Review every issue."
             if action == "create":
-                expected_permission = "agent default (no task override)"
+                # The agent's own mode, which the card doesn't spell out.
+                expected_permission = None
             elif agent_id is not None:
                 expected_permission = (
-                    "existing override retained if agent_id is unchanged; "
-                    "cleared to agent default (no task override) if agent_id changes "
+                    "the current one if the agent stays the same, otherwise the agent's own "
                     "(not supplied by legacy caller)"
                 )
             else:
                 expected_permission = "unchanged (not supplied by legacy caller)"
-        assert f"Task permission setting: {expected_permission}" in result["reason"].splitlines()
-        assert result["reason"].endswith(
-            f"Full automation instructions:\n{expected_prompt}\nApprove?"
-        )
+        if expected_permission is None:
+            assert "Permissions:" not in result["reason"]
+        else:
+            assert f"Permissions: {expected_permission}" in result["reason"].splitlines()
+        assert result["reason"].endswith(f"Instructions:\n{expected_prompt}")
         if action == "update":
             assert "Legacy partial update" in result["reason"]
             assert "unchanged values were not supplied" not in result["reason"]
@@ -1799,22 +1804,22 @@ def test_block_skills_alias_matching_does_not_over_block() -> None:
 
 
 @pytest.mark.parametrize(
-    ("extra", "target_line"),
+    ("extra", "runs_as", "target_line"),
     [
-        (
-            {},
-            "Runs as: this session's agent. From a chat with an Omni Agent, it runs as "
-            "that Omni Agent, on the agent's board in place of any default project.",
-        ),
-        ({"agent_id": "ag_debby"}, "Runs as: agent ag_debby"),
+        ({}, None, "Runs as: the agent in this chat"),
+        ({}, "Omni", "Runs as: Omni"),
+        ({"agent_id": "ag_debby"}, "Omni", "Runs as: agent ag_debby"),
     ],
-    ids=["calling-agent", "named-agent"],
+    ids=["calling-agent", "omni-agent-chat", "named-agent"],
 )
 def test_create_approval_names_the_target_agent(
-    extra: dict[str, object], target_line: str
+    extra: dict[str, object], runs_as: str | None, target_line: str
 ) -> None:
     """The approver sees which agent each run starts and the full prompt."""
-    from omnigent.policies.builtins.safety import ask_on_scheduled_task_change
+    from omnigent.policies.builtins.safety import (
+        SCHEDULED_TASK_CARD_CONTEXT_KEY,
+        ask_on_scheduled_task_change,
+    )
 
     result = ask_on_scheduled_task_change(
         {
@@ -1829,9 +1834,145 @@ def test_create_approval_names_the_target_agent(
                     **extra,
                 }
             },
+            "context": {SCHEDULED_TASK_CARD_CONTEXT_KEY: {"runs_as": runs_as}},
         }
     )
     assert result["result"] == "ASK"
     reason = result["reason"]
     assert target_line in reason.splitlines()
+    # A run as the chat's Omni Agent lands on its project, so there's no project to pick.
+    assert (_DEFAULT_PROJECT_LINE in reason.splitlines()) == (runs_as is None)
     assert "Summarize the triggering incident and reply in its thread." in reason
+
+
+def _automation_card(tool: str, arguments: dict[str, object], card=None) -> list[str]:
+    from omnigent.policies.builtins.safety import (
+        SCHEDULED_TASK_CARD_CONTEXT_KEY,
+        ask_on_scheduled_task_change,
+    )
+
+    event: dict[str, object] = {
+        "type": "tool_call",
+        "target": tool,
+        "data": {"arguments": arguments},
+    }
+    if card is not None:
+        event["context"] = {SCHEDULED_TASK_CARD_CONTEXT_KEY: card}
+    result = ask_on_scheduled_task_change(event)
+    assert result["result"] == "ASK", result
+    return result["reason"].splitlines()
+
+
+_FULL_UPDATE = {
+    "scheduled_task_id": "sched_0123456789abcdef",
+    "prompt": "Triage new issues.",
+    "permission_mode": "default",
+}
+
+
+@pytest.mark.parametrize(
+    ("tool", "extra", "card", "when"),
+    [
+        (
+            "sys_scheduled_task_create",
+            {},
+            None,
+            "When: Every day at 9:00 AM (your time zone, or UTC if none is set)",
+        ),
+        (
+            "sys_scheduled_task_create",
+            {"timezone": "Asia/Tokyo"},
+            None,
+            "When: Every day at 9:00 AM (Asia/Tokyo)",
+        ),
+        (
+            "sys_scheduled_task_update",
+            {},
+            {"timezone": "America/New_York"},
+            "When: Every day at 9:00 AM (America/New_York)",
+        ),
+        (
+            "sys_scheduled_task_update",
+            {},
+            None,
+            "When: Every day at 9:00 AM (its current time zone)",
+        ),
+    ],
+    ids=["create-owner-zone", "create-named-zone", "update-stored-zone", "update-unread-zone"],
+)
+def test_automation_card_names_the_time_zone_that_runs(tool, extra, card, when) -> None:
+    """A rule without a zone runs in the owner's (create) or the task's (update), not UTC."""
+    base = (
+        {"name": "triage", "prompt": "Triage new issues.", "permission_mode": None}
+        if tool == "sys_scheduled_task_create"
+        else dict(_FULL_UPDATE)
+    )
+    lines = _automation_card(
+        tool, {**base, "rrule": "FREQ=DAILY;BYHOUR=9;BYMINUTE=0", **extra}, card
+    )
+    assert when in lines
+
+
+@pytest.mark.parametrize(
+    ("extra", "card", "subject"),
+    [
+        ({}, None, "Change automation sched_0123456789abcdef"),
+        (
+            {"name": "Daily summary"},
+            None,
+            'Change automation sched_0123456789abcdef, renaming it "Daily summary"',
+        ),
+        ({"name": "Prod watcher"}, {"title": "Prod watcher"}, 'Change automation "Prod watcher"'),
+        (
+            {"name": "Daily summary"},
+            {"title": "Prod watcher"},
+            'Change automation "Prod watcher", renaming it "Daily summary"',
+        ),
+    ],
+    ids=["id", "id-renamed", "title", "title-renamed"],
+)
+def test_automation_update_card_names_the_automation_it_changes(extra, card, subject) -> None:
+    """A new name alone could pass for another automation, so it reads as a rename."""
+    lines = _automation_card("sys_scheduled_task_update", {**_FULL_UPDATE, **extra}, card)
+    assert lines[0] == subject
+
+
+@pytest.mark.parametrize(
+    ("extra", "line"),
+    [
+        ({"timezone": "Asia/Tokyo"}, "When: same schedule, now in Asia/Tokyo"),
+        (
+            {"session_id": "conv_other"},
+            "Each run continues session conv_other; that session keeps its own permission mode",
+        ),
+        (
+            {"session_mode": "continue"},
+            "Each run continues the session it already continues; that session keeps its own "
+            "permission mode",
+        ),
+        ({"session_mode": "new"}, "Each run starts a new session"),
+        ({"permission_mode": None}, "Permissions: the agent's own, with no override"),
+    ],
+    ids=["timezone-only", "session-only", "continue-kept", "new-session", "override-cleared"],
+)
+def test_automation_update_card_states_each_change(extra, line) -> None:
+    """A change to when or where runs happen, or to their permissions, is on the card."""
+    assert line in _automation_card("sys_scheduled_task_update", {**_FULL_UPDATE, **extra})
+
+
+def test_automation_create_card_states_no_project() -> None:
+    lines = _automation_card(
+        "sys_scheduled_task_create",
+        {"name": "triage", "prompt": "Triage.", "permission_mode": None, "project_id": None},
+    )
+    assert "Project: none" in lines
+
+
+def test_automation_update_card_reads_the_stored_session_mode() -> None:
+    """A session named on a task that starts new sessions isn't described as continued."""
+    lines = _automation_card(
+        "sys_scheduled_task_update",
+        {**_FULL_UPDATE, "session_id": "conv_other"},
+        {"session_mode": "new"},
+    )
+    assert not any(line.startswith("Each run continues") for line in lines)

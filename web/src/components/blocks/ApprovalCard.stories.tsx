@@ -26,6 +26,22 @@ export const PolicyApproval: Story = {
   },
 };
 
+export const AutomationApproval: Story = {
+  args: {
+    message: [
+      '__ask_on_scheduled_task_change: Create automation "Morning digest"',
+      "When: Weekdays at 9:00 AM (your time zone)",
+      "Runs as: Omni",
+      "Instructions:",
+      "Summarize my unread email and list anything that needs a reply today.",
+    ].join("\n"),
+    phase: "tool_call",
+    policyName: "__ask_on_scheduled_task_change",
+    contentPreview:
+      '{"name":"Morning digest","rrule":"FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR;BYHOUR=9;BYMINUTE=0"}',
+  },
+};
+
 export const NativeEditPermission: Story = {
   args: {
     message: "Claude wants to update the authentication callback.",
