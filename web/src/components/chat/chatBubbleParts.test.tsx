@@ -13,7 +13,7 @@ import {
 import { buildBubbles, type Bubble } from "@/lib/renderItems";
 import { itemsToBlocks } from "@/lib/itemsToBlocks";
 import type { ConversationItem } from "@/lib/conversationItems";
-import type { PendingInput } from "@/lib/types";
+import type { PendingInput, SessionStatus } from "@/lib/types";
 import { SESSION_MENTION_HINT } from "@/lib/composerMentions";
 import { PEER_SESSION_MESSAGES_STORAGE_KEY } from "@/lib/peerSessionMessagePreferences";
 import { formatLocalReviewComments } from "@/lib/localReviewComments";
@@ -2831,7 +2831,15 @@ describe("AssistantBubble actions row mid-turn", () => {
 
   function renderLiveBubble(
     items: Extract<Bubble, { kind: "assistant" }>["items"],
-    { lifecycle = "streaming", sessionStatus = "running", showsWorking = false } = {},
+    {
+      lifecycle = "streaming",
+      sessionStatus = "running",
+      showsWorking = false,
+    }: {
+      lifecycle?: Extract<Bubble, { kind: "assistant" }>["lifecycle"];
+      sessionStatus?: SessionStatus;
+      showsWorking?: boolean;
+    } = {},
   ) {
     useChatStore.setState({ sessionStatus });
     render(
