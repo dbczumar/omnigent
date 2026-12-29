@@ -130,3 +130,18 @@ export async function holdTask(task: GlobalTask): Promise<unknown> {
   if (!res.ok) throw await apiErrorFromResponse(res);
   return res.json();
 }
+
+/** The label that marks a chat as a person's thread with an agent; its value is the agent id. */
+export const AGENT_THREAD_LABEL = "omni_agent_thread";
+
+export const agentTaskKeys = {
+  board: (projectId: string) => ["global-tasks", "board", projectId] as const,
+};
+
+/** One agent's tasks: every ticket on its admin board, with the asks routed to the caller. */
+export async function listAgentTasks(projectId: string, signal?: AbortSignal): Promise<GlobalTask[]> {
+  const params = new URLSearchParams({ show: "all", done_days: "7", project: projectId });
+  const res = await authenticatedFetch(`/v1/factory/tasks?${params}`, { signal });
+  if (!res.ok) throw await apiErrorFromResponse(res);
+  return ((await res.json()) as GlobalTaskList).data;
+}

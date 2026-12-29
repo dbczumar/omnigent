@@ -1,0 +1,139 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { MemoryRouter } from "react-router-dom";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import type { GlobalTask } from "@/lib/globalTasksApi";
+import { authenticatedFetch } from "@/lib/identity";
+import { AgentTasksPanel, splitAgentTasks } from "./AgentTasksPanel";
+
+vi.mock("@/lib/identity", () => ({ authenticatedFetch: vi.fn() }));
+
+const fetchMock = vi.mocked(authenticatedFetch);
+const now = Math.floor(Date.now() / 1000);
+
+function task(overrides: Partial<GlobalTask>): GlobalTask {
+  return {
+    id: "t-1",
+    number: 1,
+    project_id: "p-agent",
+    project_name: "Omni",
+    title: "Task",
+    latest_update: "",
+    stage: { id: "in_progress", name: "Build", is_complete: false, outcome: null },
+    state: "in_progress",
+    canceled: false,
+    requested_by: "me@example.com",
+    owner_id: null,
+    agent: null,
+    target_date: null,
+    created_at: now - 100,
+    updated_at: now - 10,
+    ask: null,
+    needs_you: false,
+    needs_human: null,
+    mine: true,
+    stuck: false,
+    ...overrides,
+  };
+}
+
+const board: GlobalTask[] = [
+  task({ id: "t-work", title: "Timer wake-ups are never lost", latest_update: "Both PRs in review." }),
+  task({
+    id: "t-later",
+    number: 2,
+    title: "Pick a date for the review sync",
+    needs_you: true,
+    needs_human: "Pick a date",
+    ask: { reason: "question", question: "Pick a date for the review sync", responders: ["me"] },
+    created_at: now - 50,
+  }),
+  task({
+    id: "t-merge",
+    number: 3,
+    title: "Session export works for large transcripts",
+    target_date: "2026-12-29",
+    needs_you: true,
+    needs_human: "OK to merge PR #123?",
+    ask: { reason: "question", question: "OK to merge PR #123?", responders: ["me"] },
+  }),
+  task({
+    id: "t-stuck",
+    number: 4,
+    title: "Long sessions can finish",
+    stuck: true,
+    updated_at: now - 3 * 24 * 3600,
+  }),
+];
+
+function renderPanel() {
+  fetchMock.mockImplementation(async (path, init) => {
+    const url = String(path);
+    if (url.startsWith("/v1/factory/tasks?")) {
+      return new Response(JSON.stringify({ data: board, projects: [], truncated: false }), {
+        status: 200,
+      });
+    }
+    if (init?.method === "POST") return new Response("{}", { status: 200 });
+    throw new Error(`unexpected ${url}`);
+  });
+  render(
+    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+      <MemoryRouter>
+        <AgentTasksPanel projectId="p-agent" />
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+}
+
+afterEach(() => {
+  fetchMock.mockReset();
+});
+
+describe("splitAgentTasks", () => {
+  it("orders what's waiting by target date, then age", () => {
+    const { waiting, open } = splitAgentTasks(board);
+    expect(waiting.map((t) => t.id)).toEqual(["t-merge", "t-later"]);
+    expect(open[0].id).toBe("t-merge");
+  });
+});
+
+describe("AgentTasksPanel", () => {
+  it("reads only the agent's board and lists Waiting on you above its tasks", async () => {
+    renderPanel();
+    const waiting = await screen.findByTestId("agent-tasks-waiting");
+    expect(fetchMock.mock.calls[0][0]).toBe(
+      "/v1/factory/tasks?show=all&done_days=7&project=p-agent",
+    );
+    const cards = within(waiting).getAllByRole("button", { name: /OK to merge|Pick a date/ });
+    expect(cards[0]).toHaveTextContent("OK to merge PR #123?");
+    expect(within(waiting).getByText("Waiting on you")).toBeInTheDocument();
+    const tasks = screen.getByTestId("agent-tasks-open");
+    expect(within(tasks).getByText("Both PRs in review.")).toBeInTheDocument();
+    expect(within(tasks).getByText("4 open")).toBeInTheDocument();
+    expect(within(tasks).getByText("Stuck 3d")).toBeInTheDocument();
+  });
+
+  it("answers a question in place by commenting on its ticket", async () => {
+    renderPanel();
+    const card = await screen.findByTestId("agent-task-waiting-t-merge");
+    await userEvent.click(within(card).getByRole("button", { name: "Reply" }));
+    await userEvent.type(
+      within(card).getByLabelText("Reply to Session export works for large transcripts"),
+      "Merge it",
+    );
+    await userEvent.click(within(card).getByRole("button", { name: "Send" }));
+    await waitFor(() =>
+      expect(
+        fetchMock.mock.calls.some(
+          ([path, init]) =>
+            path === "/v1/projects/p-agent/tickets/t-merge/comments" &&
+            init?.method === "POST" &&
+            JSON.parse(String(init.body)).text === "Merge it",
+        ),
+      ).toBe(true),
+    );
+  });
+});

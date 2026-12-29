@@ -1,0 +1,93 @@
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useState } from "react";
+
+import { Button } from "@/components/ui/button";
+import {
+  approveTask,
+  type GlobalTask,
+  globalTaskKeys,
+  holdTask,
+  replyToTask,
+} from "@/lib/globalTasksApi";
+
+/** Approve, Hold or Reply, written to the task's ticket without leaving the list. */
+export function AnswerInPlace({ task }: { task: GlobalTask }) {
+  const queryClient = useQueryClient();
+  const [replying, setReplying] = useState(false);
+  const [text, setText] = useState("");
+  const answer = useMutation({
+    mutationFn: (action: () => Promise<unknown>) => action(),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: globalTaskKeys.all }),
+  });
+  const isQuestion = task.ask?.reason === "question" && (task.ask.options ?? []).length === 0;
+  const stop = (event: { stopPropagation: () => void }) => event.stopPropagation();
+
+  return (
+    // The row opens the task; clicks on its answers stay here.
+    <div className="mt-1.5 flex flex-wrap items-center gap-2" onClick={stop} onKeyDown={stop}>
+      {!isQuestion && (
+        <>
+          <Button
+            size="xs"
+            className="bg-pink-600 text-white hover:bg-pink-700"
+            componentId="global-tasks.approve"
+            disabled={answer.isPending}
+            onClick={() => answer.mutate(() => approveTask(task))}
+          >
+            Approve
+          </Button>
+          <Button
+            size="xs"
+            variant="outline"
+            componentId="global-tasks.hold"
+            disabled={answer.isPending}
+            onClick={() => answer.mutate(() => holdTask(task))}
+          >
+            Hold
+          </Button>
+        </>
+      )}
+      {!replying ? (
+        <Button
+          size="xs"
+          variant="outline"
+          componentId="global-tasks.reply"
+          disabled={answer.isPending}
+          onClick={() => setReplying(true)}
+        >
+          Reply
+        </Button>
+      ) : (
+        <form
+          className="flex flex-1 items-center gap-2"
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (!text.trim()) return;
+            answer.mutate(() => replyToTask(task, text.trim()));
+          }}
+        >
+          <input
+            autoFocus
+            value={text}
+            aria-label={`Reply to ${task.title}`}
+            className="h-7 min-w-0 flex-1 rounded-md border border-input bg-background px-2 text-sm"
+            onChange={(event) => setText(event.target.value)}
+          />
+          <Button
+            size="xs"
+            type="submit"
+            componentId="global-tasks.reply.send"
+            disabled={answer.isPending || !text.trim()}
+          >
+            Send
+          </Button>
+        </form>
+      )}
+      {answer.error && (
+        <span role="alert" className="text-xs text-destructive">
+          {answer.error instanceof Error ? answer.error.message : "Couldn't answer"}
+        </span>
+      )}
+    </div>
+  );
+}
