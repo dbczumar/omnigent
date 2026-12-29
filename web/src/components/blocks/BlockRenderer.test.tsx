@@ -3460,3 +3460,195 @@ describe("BlockRenderer pull request references", () => {
     expect(within(prose).queryByRole("link")).not.toBeInTheDocument();
   });
 });
+
+describe("BlockRenderer conversation-only chats", () => {
+  const step = (n: number, state: ToolState = "output-available"): RenderItem => ({
+    kind: "tool",
+    itemId: `fc_${n}`,
+    execution: {
+      name: `tool_${n}`,
+      arguments: {},
+      argsSummary: "",
+      callId: `c_${n}`,
+      agentName: "omni",
+      executedBy: "server",
+      output: "ok",
+    },
+    output: state === "input-available" ? null : "ok",
+    state,
+    startedAt: null,
+    duration: undefined,
+  });
+  const messageToHelper: RenderItem = {
+    kind: "tool",
+    itemId: "fc_send",
+    execution: {
+      name: "sys_session_send",
+      arguments: { agent: "helper", title: "Look it up" },
+      argsSummary: "",
+      callId: "c_send",
+      agentName: "omni",
+      executedBy: "server",
+      output: "ok",
+    },
+    output: "ok",
+    state: "output-available",
+    startedAt: null,
+    duration: undefined,
+  };
+  const turn: RenderItem[] = [
+    { kind: "text", itemId: "m0", text: "Let me check.", final: true },
+    step(1),
+    messageToHelper,
+    step(2),
+    step(3),
+    { kind: "text", itemId: "m1", text: "Here is the answer.", final: true },
+  ];
+  const wrap = (node: ReactNode) => (
+    <FileViewerContext.Provider value={FILE_VIEWER_NOOP}>{node}</FileViewerContext.Provider>
+  );
+
+  it("folds a finished turn's steps, narration and agent messages into one Worked fold", () => {
+    render(
+      wrap(
+        <BlockRenderer
+          items={turn}
+          sessionStatus="idle"
+          turnLifecycle="completed"
+          workedForS={12}
+          conversationOnly
+        />,
+      ),
+    );
+    const folds = screen.getAllByTestId("turn-worked-fold");
+    expect(folds).toHaveLength(1);
+    const trigger = screen.getByRole("button", { name: "Worked for 12s" });
+    expect(trigger).toHaveAttribute("aria-expanded", "false");
+    expect(screen.getByText("Here is the answer.")).toBeDefined();
+    expect(screen.queryByText("Let me check.")).toBeNull();
+    expect(screen.queryByText("Start child session:")).toBeNull();
+
+    fireEvent.click(trigger);
+    expect(trigger).toHaveAttribute("aria-expanded", "true");
+    const fold = within(folds[0]!);
+    expect(fold.getByText("Let me check.")).toBeDefined();
+    expect(fold.getByText("Start child session:")).toBeDefined();
+  });
+
+  it("keeps a live turn's work behind one collapsed Working row", () => {
+    const live: RenderItem[] = [
+      { kind: "text", itemId: "m0", text: "Let me check.", final: true },
+      step(1),
+      messageToHelper,
+      step(2),
+      step(3, "input-available"),
+    ];
+    render(
+      wrap(
+        <BlockRenderer
+          items={live}
+          sessionStatus="running"
+          turnLifecycle="streaming"
+          isLastAssistant
+          conversationOnly
+        />,
+      ),
+    );
+    expect(screen.getAllByTestId("turn-worked-fold")).toHaveLength(1);
+    const trigger = screen.getByRole("button", { name: "Working…" });
+    expect(trigger).toHaveAttribute("aria-expanded", "false");
+    // Messages stay visible; the steps and the message to the helper don't.
+    expect(screen.getByText("Let me check.")).toBeDefined();
+    expect(screen.queryByText("Start child session:")).toBeNull();
+
+    fireEvent.click(trigger);
+    expect(screen.getByText("Start child session:")).toBeDefined();
+  });
+
+  it("leaves a plain session's transcript as it is", () => {
+    render(
+      wrap(
+        <BlockRenderer
+          items={turn}
+          sessionStatus="idle"
+          turnLifecycle="completed"
+          workedForS={12}
+        />,
+      ),
+    );
+    // Narration and the dispatch card stay visible, as in any chat today.
+    expect(screen.getByText("Let me check.")).toBeDefined();
+    expect(screen.getByText("Start child session:")).toBeDefined();
+    expect(screen.queryByRole("button", { name: "Working…" })).toBeNull();
+  });
+
+  it("streams a plain live turn's steps instead of hiding them", () => {
+    const live: RenderItem[] = [step(1), step(2, "input-available")];
+    render(
+      wrap(
+        <BlockRenderer
+          items={live}
+          sessionStatus="running"
+          turnLifecycle="streaming"
+          isLastAssistant
+        />,
+      ),
+    );
+    expect(screen.queryByTestId("turn-worked-fold")).toBeNull();
+  });
+});
+
+describe("BlockRenderer conversation-only failures", () => {
+  const step: RenderItem = {
+    kind: "tool",
+    itemId: "fc_1",
+    execution: {
+      name: "tool_1",
+      arguments: {},
+      argsSummary: "",
+      callId: "c_1",
+      agentName: "omni",
+      executedBy: "server",
+      output: "ok",
+    },
+    output: "ok",
+    state: "output-available",
+    startedAt: null,
+    duration: undefined,
+  };
+  const failed: RenderItem[] = [
+    { kind: "text", itemId: "m0", text: "Let me check.", final: true },
+    step,
+    {
+      kind: "error",
+      itemId: "e1",
+      message: "The model is unavailable.",
+      source: "execution",
+      code: "x",
+    },
+  ];
+
+  it.each([
+    ["running", "streaming", "Working…"],
+    ["failed", "failed", "Worked for 4s"],
+  ] as const)(
+    "keeps an error visible and its steps folded (%s)",
+    (sessionStatus, turnLifecycle, label) => {
+      render(
+        <FileViewerContext.Provider value={FILE_VIEWER_NOOP}>
+          <BlockRenderer
+            items={failed}
+            sessionStatus={sessionStatus}
+            turnLifecycle={turnLifecycle}
+            workedForS={4}
+            isLastAssistant
+            conversationOnly
+          />
+        </FileViewerContext.Provider>,
+      );
+      expect(screen.getByTestId("error-pill")).toBeDefined();
+      expect(screen.getByRole("button", { name: label })).toHaveAttribute("aria-expanded", "false");
+      expect(screen.queryByText("Tool 1")).toBeNull();
+    },
+  );
+});
