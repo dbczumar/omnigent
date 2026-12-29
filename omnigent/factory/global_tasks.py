@@ -14,6 +14,7 @@ Nothing new is stored.
 from __future__ import annotations
 
 import asyncio
+import copy
 import logging
 from typing import Annotated, Any, Literal
 
@@ -294,21 +295,26 @@ def _sub_task_rows(
     now: int,
     settings: dict[str, dict[str, Any]],
     stages: dict[str, Stages],
+    roles: dict[str, Roles],
 ) -> list[dict[str, Any]]:
     """A task's sub-tasks as rows of the list, in the task's order, from what's read.
 
-    Only sub-tasks on boards the viewer can read are shown; the task's progress still
-    counts the rest. A sub-task the list read is its own row; another is built from the
-    milestone read, without its sessions, prompts or budget.
+    One level deep: a sub-task's own sub-tasks show in it, not here. A sub-task the list
+    read is its own row; another is built from the milestone read, without its sessions,
+    prompts or budget.
     """
     rows: list[dict[str, Any]] = []
     for milestone in milestones:
         ticket, project = milestone.ticket, milestone.project
+        # The milestones were read without a visibility check, so this gate is what keeps
+        # a board the viewer can't read out; its sub-tasks still count in the progress.
         if ticket is None or project is None or project.id not in levels:
             continue
         listed = built.get((project.id, ticket.id))
         if listed is not None:
-            rows.append({key: value for key, value in listed.items() if key != "sub_tasks"})
+            rows.append(
+                copy.deepcopy({key: value for key, value in listed.items() if key != "sub_tasks"})
+            )
             continue
         board = settings.get(project.id)
         if board is None:
@@ -322,13 +328,19 @@ def _sub_task_rows(
             None,
             user_id,
             now,
-            None,
+            roles.get(project.id),
             False,
         )
-        row["ask"] = (
-            milestone.ask.view(owner=project.user_id) if milestone.ask is not None else None
+        ask = milestone.ask
+        row["ask"] = ask.view(owner=project.user_id) if ask is not None else None
+        # The same test as a listed row's: the ask is one the viewer answers.
+        row["needs_you"] = ask is not None and answers(
+            FactoryCaller(user_id, project, levels[project.id]), ask
         )
-        row["needs_you"] = milestone_needs(milestone, user_id, levels)
+        row["mine"] = row["mine"] or row["needs_you"]
+        if project.id not in roles and names_a_role(ticket.labels):
+            # Its board's roles weren't read, so a raw role id isn't shown as its agent.
+            row["agent"] = None
         row.update(
             via=None,
             hand_off=None,
@@ -602,10 +614,6 @@ def list_tasks(
             budget=budgets.get(ticket.project_id),
         )
         built[(ticket.project_id, ticket.id)] = row
-    for key, row in built.items():
-        row["sub_tasks"] = _sub_task_rows(
-            milestones.get(key, []), built, levels, user_id, now, settings, stages
-        )
     # A milestone that's the viewer's makes its task theirs too.
     for key in children:
         parent = families[key].parent
@@ -674,6 +682,18 @@ def list_tasks(
         elif key not in emitted:
             continue
         rows.append(built[key])
+    # After every row is final, so a sub-task reads as it would listed on its own.
+    for row in rows:
+        row["sub_tasks"] = _sub_task_rows(
+            milestones.get((row["project_id"], row["id"]), []),
+            built,
+            levels,
+            user_id,
+            now,
+            settings,
+            stages,
+            roles,
+        )
     listed = [
         (project, level)
         for project, level in projects.values()

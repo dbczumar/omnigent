@@ -450,6 +450,18 @@ async def test_a_task_lists_its_sub_tasks_in_order_with_their_own_state(
         headers=AS_BOB,
     )
     assert asked.status_code == 200, asked.text
+    # A sub-task with its own sub-task waiting on Alice reads as waiting on her too.
+    nested = await _file(client, board, "Pick the venue", AS_ALICE)
+    await _place(client, board, steps[2], board, nested)
+    nested_ask = await client.patch(
+        f"/v1/projects/{board}/tickets/{nested}",
+        json={
+            "add_labels": [{"key": "needs-human", "value": "Which venue?"}],
+            "comment": "@" + ALICE + " Which venue?",
+        },
+        headers=AS_BOB,
+    )
+    assert nested_ask.status_code == 200, nested_ask.text
 
     async def task_row(headers: dict[str, str], **params: str) -> dict[str, Any]:
         listed = await client.get(
@@ -466,7 +478,8 @@ async def test_a_task_lists_its_sub_tasks_in_order_with_their_own_state(
     subs = row["sub_tasks"]
     assert [sub["id"] for sub in subs] == [*steps, private]
     assert [sub["state"] for sub in subs] == ["done", "in_progress", "in_progress", "in_progress"]
-    assert [sub["needs_you"] for sub in subs] == [False, True, False, False]
+    assert [sub["needs_you"] for sub in subs] == [False, True, True, False]
+    assert subs[2]["waiting_on"]["ticket_id"] == nested
     assert subs[1]["ask"]["question"]
     # Each is a full row: the same columns as a task's.
     assert {"project_name", "agent", "updated_at", "title"} <= subs[3].keys()
