@@ -47,7 +47,7 @@ from omnigent.factory.ticket_store import (
     TicketStoreError,
 )
 from omnigent.factory.tickets import require_level
-from omnigent.omni_agents import agent_block
+from omnigent.omni_agents import agent_block, escalation
 from omnigent.server.auth import LEVEL_EDIT, LEVEL_READ
 from omnigent.util.uuid import parse_uuid as parse_id
 
@@ -633,15 +633,17 @@ def drop_milestone(
     if milestone.status in ("done", "dropped"):
         raise OmnigentError("That milestone is already finished", code=ErrorCode.INVALID_INPUT)
     dropped = dropped_stage(project_stages(factory_settings(project.config)))
-    # A board without a cancelled stage keeps the ticket where it is, unassigned so no
-    # worker carries on; its label is what marks it dropped.
+    # A board without a cancelled stage keeps the ticket where it is; its label is what
+    # marks it dropped. An ordinary board unassigns it so no worker carries on. An
+    # agent's board always keeps an agent assignee, which the comment tells to stop.
+    unassign = dropped is None and not escalation.applies(project)
     tickets.update_ticket(
         factory,
         acting,
         child.ticket_id,
         stage_id=dropped.id if dropped is not None else None,
         add_labels=[{"key": DROPPED_BY_LABEL, "value": _who(caller)}],
-        remove_labels=[ASSIGNEE_LABEL] if dropped is None else (),
+        remove_labels=[ASSIGNEE_LABEL] if unassign else (),
         comment=f"{_who(caller)} dropped this milestone from the task: {reason}",
     )
     _note(factory, caller, task, {"action": "dropped", **child.view(), "reason": reason})
