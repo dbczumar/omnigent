@@ -233,6 +233,11 @@ describe("external chat link clicks", () => {
     expect(openSpy).not.toHaveBeenCalled();
   });
 
+  it("leaves a chat path with any other query to a new tab", () => {
+    const link = renderExternalLink("/c/worker_1?file=secret.env", "/c/coordinator");
+    expect(link).toHaveAttribute("target", "_blank");
+  });
+
   it.each([
     ["a browser", false],
     ["the desktop shell", true],

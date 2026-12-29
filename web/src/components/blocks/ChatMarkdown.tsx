@@ -403,13 +403,14 @@ function PullRequestLinkLabel({ children }: { children: React.ReactNode }) {
   );
 }
 
+// A chat on this server written as a path, or a hand-over's `/c/<id>?task=T-4`. Only
+// the task query routes in place, so agent text can't set other chat params with a click.
+const RELATIVE_CHAT_PATH = /^\/c\/[A-Za-z0-9_-]{1,64}(?:\?task=T-[1-9][0-9]{0,14})?$/;
+
 /**
  * The in-app chat path for an `omnigent://<host>/c/<id>` link to the server this
- * page is on, or null. Links to other servers keep their deep-link href.
+ * page is on, or a chat path, or null. Links to other servers keep their deep-link href.
  */
-// A chat on this server written as a path, e.g. a hand-over's `/c/<id>?task=T-4`.
-const RELATIVE_CHAT_PATH = /^\/c\/[A-Za-z0-9_-]{1,64}(?:\?[^#\s]*)?$/;
-
 function currentServerSessionPath(href: unknown): string | null {
   if (typeof href !== "string" || typeof window === "undefined") return null;
   if (RELATIVE_CHAT_PATH.test(href)) return href;
@@ -583,8 +584,7 @@ export function WorkspaceFileLink({
         </ServerSessionLink>
       );
     }
-    // Rebase an app-internal link (e.g. an agent's `/clear` "the new chat"
-    // `/c/<id>`) under the deployment base path; no-op for external URLs, `#`
+    // Rebase an app-internal link (e.g. `/space/<id>`) under the deployment base path; no-op for external URLs, `#`
     // fragments, and at the origin root. The router basename does not reach raw
     // markdown anchors, so they are prefixed here.
     const destination = projectHref ?? href;
