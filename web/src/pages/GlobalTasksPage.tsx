@@ -97,8 +97,8 @@ export function GlobalTasksPage() {
   const hasProjects = useMemo(() => rows.some(hasProject), [rows]);
   const grouping: GroupBy = groupBy === "project" && !hasProjects ? "state" : groupBy;
   const groups = useMemo(
-    () => leadWith(groupTasks(filtered, grouping), fresh?.ticket.id),
-    [filtered, grouping, fresh],
+    () => leadWith(groupTasks(filtered, grouping, tasks.data?.recovery_asks), fresh?.ticket.id),
+    [filtered, grouping, fresh, tasks.data?.recovery_asks],
   );
   const rowsRef = useRef(rows);
   rowsRef.current = rows;
@@ -425,6 +425,7 @@ function leadWith(groups: TaskGroups, id: string | undefined): TaskGroups {
     return index <= 0 ? tasks : [tasks[index], ...tasks.slice(0, index), ...tasks.slice(index + 1)];
   };
   return {
+    recoveries: groups.recoveries,
     needsYou: lead(groups.needsYou),
     active: groups.active.map((group) => ({ ...group, tasks: lead(group.tasks) })),
     done: groups.done,

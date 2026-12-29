@@ -280,7 +280,7 @@ function joined(phrases: readonly string[]): string {
  * labels it left.
  */
 /** A person’s change to one of a task’s sub-tasks, made from the task. */
-function milestonePhrase(change: {
+function subtaskPhrase(change: {
   action?: unknown;
   title?: unknown;
   target_date?: unknown;
@@ -389,7 +389,8 @@ export function eventSummary(event: TicketEvent, labelsBefore?: readonly TicketL
               : `${verb} a child ticket`,
         );
       }
-      const milestone = fields.milestone as
+      // Events stored before the rename name the change `milestone`.
+      const subtask = (fields.sub_task ?? fields.milestone) as
         | {
             action?: unknown;
             title?: unknown;
@@ -398,8 +399,8 @@ export function eventSummary(event: TicketEvent, labelsBefore?: readonly TicketL
             references?: unknown;
           }
         | undefined;
-      if (typeof milestone === "object" && milestone !== null) {
-        phrases.push(milestonePhrase(milestone));
+      if (typeof subtask === "object" && subtask !== null) {
+        phrases.push(subtaskPhrase(subtask));
       }
       if ("parent" in fields) {
         phrases.push(
