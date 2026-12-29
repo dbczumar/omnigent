@@ -456,6 +456,44 @@ it("reports a refused harness switch and keeps the menu open", async () => {
   expect(screen.getByTestId("composer-harness-menu")).toBeInTheDocument();
 });
 
+it("keeps a switch pending across closing the menu, and still reports its failure", async () => {
+  vi.mocked(fetchAgentCatalog).mockResolvedValue(BUILTIN_CATALOG);
+  let refuse: (error: Error) => void = () => {};
+  vi.mocked(switchSessionHarness).mockReturnValue(
+    new Promise((_, reject) => {
+      refuse = reject;
+    }),
+  );
+  const error = vi.spyOn(toast, "error").mockImplementation(() => "");
+  useChatStore.setState({
+    conversationId: "active",
+    sessionHarness: "claude-native",
+    llmModel: "opus",
+  });
+  renderDesktopPicker();
+  await openHarnessMenu();
+  const pi = screen.getByTestId("composer-harness-pi");
+  await waitFor(() => expect(pi).not.toHaveAttribute("data-disabled"));
+  fireEvent.click(pi);
+  await waitFor(() => expect(switchSessionHarness).toHaveBeenCalledTimes(1));
+
+  fireEvent.keyDown(screen.getByTestId("composer-agent-menu"), { key: "Escape" });
+  await waitFor(() => expect(screen.queryByTestId("composer-agent-menu")).toBeNull());
+  await openHarnessMenu();
+  expect(screen.getByTestId("composer-harness-pi")).toHaveTextContent("Switching…");
+  const codex = screen.getByTestId("composer-harness-codex");
+  expect(codex).toHaveAttribute("data-disabled");
+  fireEvent.click(codex);
+  expect(switchSessionHarness).toHaveBeenCalledTimes(1);
+
+  fireEvent.keyDown(screen.getByTestId("composer-agent-menu"), { key: "Escape" });
+  await waitFor(() => expect(screen.queryByTestId("composer-agent-menu")).toBeNull());
+  refuse(new Error("The turn did not end in time."));
+  await waitFor(() =>
+    expect(error).toHaveBeenCalledWith("Couldn't switch to Pi: The turn did not end in time."),
+  );
+});
+
 it("keeps the Effort section in the menu when the current model has no row of its own", async () => {
   // A model outside the catalog shows as a disabled "(current)" row with no flyout.
   useChatStore.setState({

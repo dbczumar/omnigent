@@ -30,7 +30,7 @@ import {
   nativeCodingAgentForHarness,
   type NativeCodingAgentSpec,
 } from "@/lib/nativeCodingAgents";
-import { useSwitchSessionHarness } from "@/hooks/useSwitchSessionHarness";
+import { usePendingHarnessSwitch, useSwitchSessionHarness } from "@/hooks/useSwitchSessionHarness";
 import { AGENT_CATALOG_QUERY_KEY, fetchAgentCatalog } from "@/hooks/useAvailableAgents";
 import { nativeModelLabel } from "@/components/HarnessConfigControls";
 import {
@@ -773,6 +773,9 @@ function HarnessSwitchChoices({
   onSwitched: () => void;
 }) {
   const switchHarness = useSwitchSessionHarness(sessionId ?? "");
+  // From the mutation cache, so a switch begun before the menu closed still counts.
+  const pendingAgentId = usePendingHarnessSwitch(sessionId ?? "");
+  const switching = pendingAgentId !== undefined;
   const catalog = useQuery({
     queryKey: AGENT_CATALOG_QUERY_KEY,
     queryFn: fetchAgentCatalog,
@@ -797,22 +800,21 @@ function HarnessSwitchChoices({
     event.preventDefault();
     const agentId = builtinIds.get(spec.agentName);
     if (spec === current || agentId === undefined || sessionId === null) return;
-    if (switchHarness.isPending) return;
-    switchHarness.mutate(agentId, {
-      onSuccess: () => onSwitched(),
-      onError: (error) => toast.error(`Couldn't switch to ${spec.displayName}: ${error.message}`),
-    });
+    if (switching) return;
+    // The promise settles even if the menu unmounts first, unlike mutate's callbacks.
+    switchHarness.mutateAsync(agentId).then(
+      () => onSwitched(),
+      (error: Error) => toast.error(`Couldn't switch to ${spec.displayName}: ${error.message}`),
+    );
   };
   const choice = (spec: NativeCodingAgentSpec) => {
-    const pending =
-      switchHarness.isPending && switchHarness.variables === builtinIds.get(spec.agentName);
+    const pending = switching && pendingAgentId === builtinIds.get(spec.agentName);
     return (
       <DropdownMenuCheckboxItem
         key={spec.key}
         checked={spec === current}
         disabled={
-          spec !== current &&
-          (sessionId === null || switchHarness.isPending || !builtinIds.has(spec.agentName))
+          spec !== current && (sessionId === null || switching || !builtinIds.has(spec.agentName))
         }
         onSelect={pick(spec)}
         className="mobile-touch-target"
