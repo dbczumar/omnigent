@@ -610,6 +610,7 @@ export function ChatHeader({
       </>
     ) : null;
   const showShare = !pending && canShare;
+  const threadAgent = useOmniAgent(isChildSession || pending ? null : agentThreadId);
   // Session actions (pin/share/rename/project/archive/delete). Desktop hangs
   // them off the breadcrumb title; mobile puts the kebab in the right-hand
   // control cluster instead — the native iOS/Android shells hide the
@@ -634,6 +635,7 @@ export function ChatHeader({
         viewItems={isMobile ? <ViewModeMenuItems /> : null}
         workspaceItems={isMobile ? workspaceItems : null}
         agentChat={agentChat}
+        agentName={threadAgent?.name ?? null}
       />
     ) : null;
   // Slack-style "Move to…" shortcut on the breadcrumb's folder tag: click it to
@@ -687,7 +689,6 @@ export function ChatHeader({
         canAddNestedAgent={actionConversation != null && !actionConversation.archived}
       />
     ) : null;
-  const threadAgent = useOmniAgent(isChildSession || pending ? null : agentThreadId);
   // The agent stands in for the session title; a nested-agents switcher still follows it.
   const titleSlot = threadAgent ? (
     <>
