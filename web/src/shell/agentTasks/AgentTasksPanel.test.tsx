@@ -503,6 +503,21 @@ describe("AgentTasksPanel", () => {
     );
   });
 
+  it("lists a task stopped on a permission prompt under Waiting on you, naming it", async () => {
+    renderPanel([
+      task({
+        id: "t-gated",
+        title: "Move the buttons",
+        needs_you: true,
+        approval: { session_id: "c-worker", action: "approve git checkout" },
+      }),
+    ]);
+    const card = await screen.findByTestId("agent-task-waiting-t-gated");
+    expect(within(card).getByText("Waiting on you · approve git checkout")).toBeInTheDocument();
+    await userEvent.click(within(card).getByRole("button", { name: "Review" }));
+    expect(screen.getByLabelText("Location")).toHaveTextContent("/c/c-worker");
+  });
+
   it("answers a question with choices by picking one, never offering Approve", async () => {
     renderPanel();
     const card = await screen.findByTestId("agent-task-waiting-t-later");

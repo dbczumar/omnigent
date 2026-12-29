@@ -419,6 +419,29 @@ describe("GlobalTasksPage", () => {
     );
   });
 
+  it("names the permission prompt a task waits on and opens its session to review it", async () => {
+    renderPage({
+      list: {
+        ...listing,
+        data: [
+          task({
+            id: "t-gated",
+            title: "Move the buttons",
+            needs_you: true,
+            approval: { session_id: "c-worker", action: "approve git checkout" },
+          }),
+        ],
+      },
+    });
+    const needs = await screen.findByTestId("global-tasks-needs-you");
+    expect(within(needs).getByText("Waiting on you · approve git checkout")).toBeInTheDocument();
+    // Nothing on the ticket to approve or reply to: the prompt is answered in its session.
+    expect(within(needs).queryByRole("button", { name: "Approve" })).toBeNull();
+    expect(within(needs).queryByRole("button", { name: "Reply" })).toBeNull();
+    await userEvent.click(within(needs).getByRole("button", { name: "Review" }));
+    expect(screen.getByTestId("location")).toHaveTextContent("/c/c-worker");
+  });
+
   it("shows an agent's own task with no project, and flags a passed target date", async () => {
     renderPage();
     const omni = await screen.findByTestId("global-task-t-omni");

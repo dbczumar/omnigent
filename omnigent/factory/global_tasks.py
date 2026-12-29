@@ -3,7 +3,8 @@
 A task is a ticket. Its state is read from the board it's on: Done in an end stage
 (cancelled ones are labeled so), In progress in any active stage, though one still in
 the board's first stage with no session on it and no milestones hasn't started. An open ask the
-caller can answer puts it in "Needs you", and an open task on an agent at its monthly
+caller can answer puts it in "Needs you", as does a permission prompt in a session
+working it (:mod:`omnigent.factory.task_approvals`), and an open task on an agent at its monthly
 limit is paused for the budget. A task's child tickets are its milestones
 (:mod:`omnigent.factory.milestones`): they show in it rather than as tasks, its
 progress counts them, and a question on one the caller answers is the task's.
@@ -421,6 +422,19 @@ def list_tasks(
     from omnigent.omni_agents.hand_offs import hand_off_stall_reason, hand_off_view
 
     sessions = factory.conversation_store
+    from omnigent.factory.task_approvals import pending_approvals
+
+    # Permission prompts go to the board's Managers, so only their boards are read.
+    approvals = pending_approvals(
+        factory,
+        user_id,
+        [
+            ticket
+            for ticket in tickets
+            if projects[ticket.project_id][1] >= LEVEL_MANAGE
+            and not _stage_view(stages[ticket.project_id], ticket.stage_id)["is_complete"]
+        ],
+    )
     for ticket in tickets:
         project, level = projects[ticket.project_id]
         row = _task_row(
@@ -453,6 +467,12 @@ def list_tasks(
             user_id,
             levels,
         )
+        # An ask on the ticket is what the row asks first; the prompt shows once it's answered.
+        approval = approvals.get((ticket.project_id, ticket.id)) if row["ask"] is None else None
+        row["approval"] = approval
+        if approval is not None:
+            row["needs_you"] = True
+            row["mine"] = True
         row["paused"] = paused_reason(
             ticket,
             done=row["state"] == "done",
@@ -465,8 +485,21 @@ def list_tasks(
         parent = families[key].parent
         assert parent is not None
         task_row = built.get((parent.project_id, parent.ticket_id))
-        if task_row is not None and built[key]["mine"]:
+        if task_row is None:
+            continue
+        if built[key]["mine"]:
             task_row["mine"] = True
+        approval = built[key]["approval"]
+        if (
+            approval is not None
+            and task_row["state"] != "done"
+            and task_row["approval"] is None
+            and task_row["ask"] is None
+            and task_row["waiting_on"] is None
+        ):
+            # A milestone's worker stopped on a prompt stops its task too.
+            task_row["approval"] = approval
+            task_row["needs_you"] = True
 
     def from_my_projects(ticket: Ticket) -> bool:
         parent = families[(ticket.project_id, ticket.id)].parent
