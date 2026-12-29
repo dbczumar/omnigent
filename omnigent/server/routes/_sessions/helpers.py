@@ -6290,7 +6290,8 @@ def _publish_status(
     if status_intake is None:
         status_intake = _next_status_intake()
     if _session_last_applied_intake.get(session_id, 0) > status_intake:
-        _logger.debug(
+        # INFO: a dropped edge can leave a chat showing a finished turn as running.
+        _logger.info(
             "Dropping stale session status for session=%s: incoming=%s current=%s "
             "intake=%s last_applied_intake=%s",
             session_id,
