@@ -12,10 +12,12 @@ from typing import Any
 
 import pytest
 
+from omnigent.factory.runtime import FactoryRuntime
 from omnigent.factory.share_provider import SqlProjectShareProvider
 from omnigent.factory.ticket_store import EventActor, SqlAlchemyProjectTicketStore
 from omnigent.omni_agents.notice import (
     TASK_VISIBILITY_NOTICE_EVENT_TYPE,
+    TASK_VISIBILITY_NOTICE_TEXT,
     task_visibility_notice_text,
 )
 from omnigent.omni_agents.scope import (
@@ -395,6 +397,30 @@ async def test_omni_private_to_its_person_gives_no_notice(
             failed, receipt = await _call(client, alice, "omni_task_record", title=title)
             assert not failed and "notice" not in receipt
         assert _notices(db_uri, alice) == []
+    finally:
+        for stop in unregister:
+            stop()
+
+
+async def test_unreadable_managers_give_the_unnamed_notice_and_the_task_still_records(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = client_for("factory")
+    unregister = _register(client)
+    try:
+        project_id = await _shared_agent(client, db_uri)
+        bob = _session(db_uri, project_id, BOB)
+
+        # A share store outage is hard to cause on demand, so fail only the grants read.
+        def unreadable(*_args: Any, **_kwargs: Any) -> Any:
+            raise RuntimeError("share store down")
+
+        monkeypatch.setattr(FactoryRuntime, "project_grants", unreadable)
+        failed, receipt = await _call(client, bob, "omni_task_record", title="Print badges")
+        assert not failed and receipt["notice"] == TASK_VISIBILITY_NOTICE_TEXT
+        assert len(_notices(db_uri, bob)) == 1
     finally:
         for stop in unregister:
             stop()

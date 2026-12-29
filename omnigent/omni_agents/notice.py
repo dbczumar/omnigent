@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING, Any
 from omnigent.entities.conversation import NewConversationItem, parse_item_data
 from omnigent.factory.mentions import person_display_name
 from omnigent.omni_agents.scope import _root, front_lead_scope
-from omnigent.server.auth import LEVEL_MANAGE
+from omnigent.server.auth import LEVEL_MANAGE, RESERVED_USER_LOCAL, RESERVED_USER_PUBLIC
 
 if TYPE_CHECKING:
     from omnigent.entities import Conversation
@@ -61,28 +61,36 @@ def task_visibility_notice_text(viewers: list[str]) -> str:
 def _other_viewers(factory: FactoryRuntime, project_id: str, person: str) -> list[str] | None:
     """Who besides *person* sees the agent's whole board: its owner and its Managers.
 
-    ``None`` when they couldn't all be read, so the notice says so without names.
+    Each must hold Manager now by the server's own access rules, so a stored share
+    that doesn't apply (sharing off, say) names no one. ``None`` when they couldn't
+    all be read, so the notice says so without names; it never fails the task.
     """
-    project = factory.project(project_id, refresh_gate=False)
-    if project is None:
-        return None
-    viewers: list[str] = [project.user_id] if project.user_id else []
-    after = None
     try:
+        project = factory.project(project_id, refresh_gate=False)
+        if project is None:
+            return None
+        candidates: list[str] = [project.user_id] if project.user_id else []
+        after = None
         for _ in range(_GRANT_PAGES_MAX):
             page = factory.project_grants(project, after=after, limit=_GRANTS_PAGE)
-            viewers.extend(g.user_id for g in page.items if g.level == LEVEL_MANAGE)
+            candidates.extend(g.user_id for g in page.items if g.level == LEVEL_MANAGE)
             if page.next_cursor in (None, after):
                 break
             after = page.next_cursor
         else:
             return None
+        return [
+            viewer
+            for viewer in dict.fromkeys(candidates)
+            if viewer != person
+            and viewer not in (RESERVED_USER_LOCAL, RESERVED_USER_PUBLIC)
+            and factory.project_level(project, viewer) == LEVEL_MANAGE
+        ]
     except Exception:
         _logger.warning(
             "omni task notice: couldn't read the Managers of %s", project_id, exc_info=True
         )
         return None
-    return [viewer for viewer in dict.fromkeys(viewers) if viewer != person]
 
 
 def record_first_task_notice(
