@@ -63,7 +63,23 @@ import { resetSpaceTabOrders } from "@/spaces/ui/SpaceRailTabs";
 
 import { lazy, Suspense, useCallback, useContext, useLayoutEffect, useState } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  renderHook,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import {
+  focusNextAgentThread,
+  getFocusedTask,
+  resetTaskFocusForTesting,
+  takeNextAgentThreadFocus,
+  useTaskDetailShown,
+} from "@/store/taskFocus";
 import {
   Link,
   MemoryRouter,
@@ -979,6 +995,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  resetTaskFocusForTesting();
   shellRunner.reading = null;
   shellRunner.asked = [];
   shellRunner.held = null;
@@ -4516,6 +4533,32 @@ describe("Right workspace card visibility", () => {
     await waitFor(() => expect(workspaceRail()).toBeInTheDocument());
     expect(screen.getByRole("tab", { name: "Tasks" })).toHaveAttribute("aria-selected", "true");
     expect(useSessionTasksActions.getState().tasksTabToOpen).toBeNull();
+  });
+
+  it("focuses an agent's new thread on the task a Tasks page click chose before it existed", async () => {
+    writeWorkspacePanelDefault("collapsed");
+    bindSessionWithTasks();
+    bindConversationForTest(null);
+    mockConversations([]);
+    const task = { projectId: "p-agent", ticketId: "t-7", number: 7, title: "Ship the export" };
+    focusNextAgentThread("p-agent", task);
+    useSessionMock.mockReturnValue({
+      session: sessionSnapshot({
+        id: "conv_new",
+        projectId: "p-agent",
+        labels: { [OMNI_AGENT_THREAD_LABEL]: "p-agent" },
+      }),
+      isLoading: false,
+      error: null,
+    });
+    renderShell("/c/conv_new", serverInfo({ session_journal: false }));
+
+    await waitFor(() => expect(workspaceRail()).toBeInTheDocument());
+    expect(screen.getByRole("tab", { name: "Tasks" })).toHaveAttribute("aria-selected", "true");
+    expect(getFocusedTask("conv_new")).toEqual(task);
+    expect(renderHook(() => useTaskDetailShown("conv_new")).result.current).toBe(true);
+    // Only once: the next thread with the agent opens unfocused.
+    expect(takeNextAgentThreadFocus("p-agent")).toBeNull();
   });
 
   it.each([

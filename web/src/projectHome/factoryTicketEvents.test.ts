@@ -4,6 +4,7 @@ import {
   askingComments,
   eventSummary,
   groupTicketEvents,
+  namedChildTicket,
   ticketEventFoldKeys,
 } from "./factoryTicketEvents";
 
@@ -180,6 +181,25 @@ describe("eventSummary", () => {
     expect(eventSummary(child("added"))).toBe("added a child ticket");
     expect(eventSummary(child("moved"))).toBe("moved a child ticket");
     expect(eventSummary(child("removed"))).toBe("removed a child ticket");
+  });
+
+  it("names the child when the viewer can read it", () => {
+    const named = (ticket: Record<string, unknown>) =>
+      event(1, "updated", {
+        changes: {
+          children: { action: "added", project_id: "p", ticket_id: "t", position: 0, ticket },
+        },
+      });
+    expect(eventSummary(named({ number: 12, title: "Fix merged" }))).toBe(
+      "added child ticket T-12 “Fix merged”",
+    );
+    expect(eventSummary(named({ number: 12 }))).toBe("added child ticket T-12");
+    expect(namedChildTicket(named({ number: 12, title: "Fix merged" }))).toEqual({
+      projectId: "p",
+      reference: "T-12",
+      text: "T-12 “Fix merged”",
+    });
+    expect(namedChildTicket(child("added"))).toBeNull();
   });
 
   it("says when a child gains or loses its parent", () => {

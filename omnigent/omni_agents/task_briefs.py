@@ -25,6 +25,7 @@ from omnigent.factory.background import background_scope
 from omnigent.factory.milestones import Milestone, TaskProgress, brief, done_stage, task_progress
 from omnigent.factory.project_settings import factory_settings
 from omnigent.factory.stages import DONE, Stages, project_stages
+from omnigent.factory.system_actors import TASK_PROGRESS_AGENT_ID
 from omnigent.factory.ticket_store import EventActor, Ticket, TicketChange, TicketRef
 from omnigent.omni_agents import agent_block
 
@@ -35,7 +36,6 @@ if TYPE_CHECKING:
 _logger = logging.getLogger(__name__)
 
 SYSTEM_ACTOR_NAME = "task-progress"
-TASK_PROGRESS_AGENT_ID = uuid.uuid5(uuid.NAMESPACE_URL, "omnigent:omni-agents:task-progress").hex
 #: The payload key whose value marks an event as this watcher's, holding what it said.
 MARKER_KEY = "task_progress"
 #: How far back a task's activity is read for the last brief.

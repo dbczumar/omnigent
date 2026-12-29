@@ -12,6 +12,11 @@ const focused = new Map<string, FocusedTaskRef | null>();
 // a reload comes back to the list, still focused.
 const detailShown = new Set<string>();
 const listeners = new Set<() => void>();
+// A task to focus the viewer's thread with an agent on once that thread exists: a Tasks page
+// click on the agent's task starts a new chat when there's none yet. In memory, and only
+// briefly, so a chat started much later, or after a reload, opens unfocused.
+const PENDING_AGENT_FOCUS_MS = 10 * 60 * 1000;
+const pendingAgentFocus = new Map<string, { task: FocusedTaskRef; at: number }>();
 
 function storage(): Storage | null {
   try {
@@ -131,6 +136,7 @@ export function useFocusedTask(conversationId: string | null | undefined): Focus
 export function resetTaskFocusForTesting(): void {
   focused.clear();
   detailShown.clear();
+  pendingAgentFocus.clear();
   try {
     const store = storage();
     if (store) {
@@ -142,4 +148,17 @@ export function resetTaskFocusForTesting(): void {
     // Nothing stored.
   }
   notify();
+}
+
+/** Focus the viewer's next thread with *agentId* on *task*, once that thread exists. */
+export function focusNextAgentThread(agentId: string, task: FocusedTaskRef): void {
+  pendingAgentFocus.set(agentId, { task: { ...task }, at: Date.now() });
+}
+
+/** The task a new thread with *agentId* should open focused on, at most once. */
+export function takeNextAgentThreadFocus(agentId: string): FocusedTaskRef | null {
+  const pending = pendingAgentFocus.get(agentId);
+  pendingAgentFocus.delete(agentId);
+  if (!pending || Date.now() - pending.at > PENDING_AGENT_FOCUS_MS) return null;
+  return pending.task;
 }

@@ -200,6 +200,8 @@ function serve({
   let remainingRoutingRefusals = routingRefusals;
   let projectConfig = config;
   const state = {
+    milestones: [] as Record<string, unknown>[],
+    milestoneProgress: null as Record<string, unknown> | null,
     enabled,
     agents: [{ id: "intake-agent", name: "intake", harness: null as string | null, skills: [] }],
     ownedProjects: [{ id: PROJECT_ID, name: "Payments" }] as ProjectSummary[],
@@ -669,6 +671,13 @@ function serve({
     // Project settings' repository picker lists GitHub repos; none are connected here.
     if (path === "/v1/connections/github/repos" && method === "GET")
       return json({ connected: false, repos: [] });
+    // The ticket panel's milestones section reads the ticket's children as milestones.
+    if (path === `${TICKET}/milestones` && method === "GET")
+      return json({
+        task_id: TICKET_ID,
+        progress: state.milestoneProgress,
+        data: state.milestones,
+      });
     // The new-chat agent picker lists Omni Agents; this journey has none.
     if (path === "/v1/omni-agents" && method === "GET") return json({ data: [] });
     unhandled.push(`${method} ${path}`);
@@ -2970,6 +2979,98 @@ it("shows an automatic board check as System, not as the project owner who autho
   expect(within(entry("1")).getByText("System")).toBeVisible();
   expect(within(entry("1")).queryByTestId("factory-avatar")).toBeNull();
   expect(within(entry("2")).getByTestId("factory-avatar")).toBeVisible();
+});
+
+it("says a move its milestones made was automatic, and links the child ticket a task gained", async () => {
+  // The watcher's entries keep the owner's user id, so without the flag they read "You".
+  const server = serve();
+  server.events.push(
+    {
+      ...comment(1, ""),
+      kind: "updated",
+      payload: {
+        changes: {
+          children: {
+            action: "added",
+            project_id: PROJECT_ID,
+            ticket_id: "t-child",
+            position: 0,
+            ticket: { number: 12, title: "Fix merged" },
+          },
+        },
+      },
+    },
+    {
+      ...comment(2, ""),
+      kind: "updated",
+      system: true,
+      payload: {
+        changes: { stage_id: "done" },
+        stage: { id: "done", name: "Done" },
+        previous_stage: { id: "in_progress", name: "In progress" },
+      },
+    },
+  );
+  server.ticket.last_position = 2;
+  await resolveIdentity();
+  mount(
+    <FactoryTicketActivity
+      projectId={PROJECT_ID}
+      ticketId={TICKET_ID}
+      firstUnreadPosition={null}
+      viewerId={PERSON}
+    />,
+  );
+  const child = await screen.findByRole("link", { name: "T-12 “Fix merged”" });
+  expect(child).toHaveAttribute("href", `/projects/${PROJECT_ID}/T-12`);
+  const entry = (position: string) =>
+    screen
+      .getAllByTestId("factory-ticket-event")
+      .find((item) => item.dataset.ticketEventPosition === position)!;
+  expect(entry("1")).toHaveTextContent("added child ticket T-12 “Fix merged”");
+  expect(entry("2")).toHaveTextContent("Automatically moved it from In progress to Done");
+  expect(entry("2")).not.toHaveTextContent("You");
+});
+
+it("shows a ticket's milestones in its board panel, as the agent's page does", async () => {
+  const server = serve();
+  server.milestoneProgress = { done: 1, total: 2, state: "in_progress" };
+  server.milestones = [
+    {
+      project_id: PROJECT_ID,
+      ticket_id: "t-spec",
+      number: 11,
+      title: "Spec",
+      status: "done",
+      target_date: null,
+      question: null,
+      needs_you: false,
+      dropped_by: null,
+      hidden: false,
+      editable: true,
+      updated_at: 1,
+    },
+    {
+      project_id: PROJECT_ID,
+      ticket_id: "t-fix",
+      number: 12,
+      title: "Fix merged",
+      status: "in_progress",
+      target_date: null,
+      question: null,
+      needs_you: false,
+      dropped_by: null,
+      hidden: false,
+      editable: true,
+      updated_at: 2,
+    },
+  ];
+  await resolveIdentity();
+  mount(<TicketView />);
+  const milestones = await screen.findByTestId("task-milestones");
+  expect(within(milestones).getByText("Spec")).toBeVisible();
+  expect(within(milestones).getByText("Fix merged")).toBeVisible();
+  expect(within(milestones).getByTestId("task-milestones-progress")).toHaveTextContent("1 of 2");
 });
 
 it("keeps an already loaded full ask on the decision card after following an unrelated event link", async () => {

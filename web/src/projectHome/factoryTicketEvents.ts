@@ -285,6 +285,27 @@ function milestonePhrase(change: {
   return "changed a milestone";
 }
 
+/**
+ * The child an entry added, moved or removed, when the server could name it for the
+ * reader: its reference to link and the words that stand for it in the entry.
+ */
+export function namedChildTicket(
+  event: TicketEvent,
+): { projectId: string; reference: string; text: string } | null {
+  const changes = event.payload.changes as Record<string, unknown> | undefined;
+  const child = changes?.children as
+    { project_id?: unknown; ticket?: { number?: unknown; title?: unknown } | null } | undefined;
+  const number = child?.ticket?.number;
+  if (typeof child?.project_id !== "string" || typeof number !== "number") return null;
+  const reference = `T-${number}`;
+  const title = child.ticket?.title;
+  return {
+    projectId: child.project_id,
+    reference,
+    text: typeof title === "string" && title ? `${reference} “${title}”` : reference,
+  };
+}
+
 export function eventSummary(event: TicketEvent, labelsBefore?: readonly TicketLabel[]): string {
   const { payload } = event;
   switch (event.kind) {
@@ -336,7 +357,14 @@ export function eventSummary(event: TicketEvent, labelsBefore?: readonly TicketL
       const child = fields.children as { action?: unknown } | undefined;
       if (typeof child === "object" && child !== null) {
         const verb = { added: "added", moved: "moved", removed: "removed" }[String(child.action)];
-        phrases.push(verb ? `${verb} a child ticket` : "changed the child tickets");
+        const named = namedChildTicket(event);
+        phrases.push(
+          !verb
+            ? "changed the child tickets"
+            : named
+              ? `${verb} child ticket ${named.text}`
+              : `${verb} a child ticket`,
+        );
       }
       const milestone = fields.milestone as
         { action?: unknown; title?: unknown; target_date?: unknown; reason?: unknown } | undefined;
