@@ -31,6 +31,32 @@ describe("defaultOnlineHost", () => {
     expect(defaultOnlineHost([host("h_z", "Laptop"), host("h_a", "laptop")])?.host_id).toBe("h_a");
   });
 
+  it("prefers an online host on the server's commit over the name order", () => {
+    const hosts = [
+      { ...host("h_a", "alpha"), on_server_build: false },
+      { ...host("h_m", "mid"), on_server_build: null },
+      { ...host("h_z", "zulu"), on_server_build: true },
+      { ...host("h_y", "yankee", "offline"), on_server_build: true },
+    ];
+    expect(defaultOnlineHost(hosts)?.host_id).toBe("h_z");
+    expect(defaultOnlineHost([...hosts].reverse())?.host_id).toBe("h_z");
+  });
+
+  it("orders hosts on the server's commit by name, and falls back to it when none is", () => {
+    expect(
+      defaultOnlineHost([
+        { ...host("h_b", "host2"), on_server_build: true },
+        { ...host("h_a", "host1"), on_server_build: true },
+      ])?.host_id,
+    ).toBe("h_a");
+    expect(
+      defaultOnlineHost([
+        { ...host("h_b", "host2"), on_server_build: false },
+        { ...host("h_a", "host1") },
+      ])?.host_id,
+    ).toBe("h_a");
+  });
+
   it("has no default when nothing is online", () => {
     expect(defaultOnlineHost([host("h_1", "host1", "offline")])).toBeUndefined();
   });
