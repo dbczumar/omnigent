@@ -6550,6 +6550,8 @@ def _publish_status(
     ):
         # Events an automation held while this session was busy can go out now.
         session_triggers.notify_session_idle(session_id)
+        # The next turn, not this one, decides who it was started by.
+        session_live_state.clear_turn_source(session_id, time.time())
     if status == "idle" and previous_status in ("running", "waiting") and persist_live_status:
         # A turn can open or merge a PR while nobody watches, and the first turn's
         # reply can name a session better than its first message did. Stops and

@@ -10878,6 +10878,10 @@ def _runner_reject_detail(response: httpx.Response) -> str:
     return f"{code}: {detail}" if code else detail
 
 
+# A non-person input whose turn never reported its end stops blocking the mark after this.
+_TURN_SOURCE_PENDING_TTL_S = 15 * 60
+
+
 async def _record_turn_source(
     conversation_store: ConversationStore,
     conv: Conversation,
@@ -10887,33 +10891,54 @@ async def _record_turn_source(
 ) -> None:
     """Mark whether a person's own message started the turn in their chat with an agent.
 
-    A person's message that starts a turn there marks it ``"person"``; one sent mid-turn
-    leaves the mark. Any other input, mid-turn or not, clears it to ``"other"``, so text
-    an agent, automation or event sent can never ride on a person's turn. Sessions that
-    are never marked get no label.
+    A person's message that starts a turn there marks it as theirs; one sent mid-turn
+    leaves the mark as it is. Any other input marks the session pending, written before
+    it is forwarded. Until that input's turn ends, a person's message can't claim the
+    turn, even before the runner reports it running. Turn ends clear both marks (see
+    :func:`session_live_state.clear_turn_source`). Sessions that are never marked get
+    no label.
     """
+    from omnigent.turn_source import (
+        pending_mark,
+        pending_since,
+        person_mark,
+        person_started,
+    )
+
     # Read fresh: the row the caller holds may carry only some labels.
     current = (
         await asyncio.to_thread(
             conversation_store.get_labels, conv.id, (_TURN_PERSON_STARTED_LABEL,)
         )
     ).get(_TURN_PERSON_STARTED_LABEL)
-    mid_turn = _session_status_cache.get(conv.id, conv.live_status) in _MID_TURN_STATUSES
-    if user_authored and mid_turn:
+    now = time.time()
+    if not user_authored:
+        if current is None and not (
+            factory is not None
+            and await asyncio.to_thread(_is_person_agent_chat, factory, conversation_store, conv)
+        ):
+            return
+        await asyncio.to_thread(
+            conversation_store.set_labels, conv.id, {_TURN_PERSON_STARTED_LABEL: pending_mark(now)}
+        )
         return
-    person = (
-        user_authored
-        and factory is not None
-        and await asyncio.to_thread(_is_person_agent_chat, factory, conversation_store, conv)
+    mid_turn = (
+        _session_status_cache.get(conv.id, conv.live_status) in _MID_TURN_STATUSES
+        or conv.live_status in _MID_TURN_STATUSES
     )
-    if person and current != "person":
-        value = "person"
-    elif not person and current == "person":
-        value = "other"
-    else:
+    pending = pending_since(current)
+    if (
+        mid_turn
+        or person_started(current)
+        or (pending is not None and now - pending < _TURN_SOURCE_PENDING_TTL_S)
+    ):
+        return
+    if factory is None or not await asyncio.to_thread(
+        _is_person_agent_chat, factory, conversation_store, conv
+    ):
         return
     await asyncio.to_thread(
-        conversation_store.set_labels, conv.id, {_TURN_PERSON_STARTED_LABEL: value}
+        conversation_store.set_labels, conv.id, {_TURN_PERSON_STARTED_LABEL: person_mark(now)}
     )
 
 
@@ -10933,11 +10958,14 @@ def _is_person_agent_chat(
             conv.id, (*REVIEW_SELECTION_LABEL_KEYS, PROJECT_IDENTITY_LABEL_KEY)
         )
         row = replace(conv, labels={**(conv.labels or {}), **labels})
-        return (
-            not started_by_an_agent(row)
-            and agent_project_id(factory, row) is not None
-            and not is_team_session(factory, row)
-        )
+        # Label-only exits first: every forward to every session asks this.
+        if (
+            row.project_id is None
+            or row.labels.get(PROJECT_IDENTITY_LABEL_KEY)
+            or started_by_an_agent(row)
+        ):
+            return False
+        return agent_project_id(factory, row) is not None and not is_team_session(factory, row)
     except Exception:
         logging.getLogger(__name__).warning(
             "Couldn't tell whether %s is an agent chat", conv.id, exc_info=True
@@ -10955,9 +10983,6 @@ async def _record_turn_actor(
     factory: FactoryRuntime | None = None,
 ) -> None:
     """Preserve a live Factory turn's actor across non-person inputs."""
-    await _record_turn_source(
-        conversation_store, conv, user_authored=user_authored, factory=factory
-    )
     if created_by is None:
         return
     if (
@@ -11167,6 +11192,9 @@ async def _forward_event_to_runner(
         caller_user_id = RESERVED_USER_LOCAL
     if caller_user_id is not None:
         runner_body["caller_user_id"] = caller_user_id
+    await _record_turn_source(
+        conversation_store, conv, user_authored=user_authored, factory=factory
+    )
     # Queued person inputs can still change the fallback label before acceptance;
     # verified opener proof takes precedence over it while the previous turn runs.
     await _record_turn_actor(
@@ -12424,6 +12452,9 @@ async def _dispatch_session_event_to_runner_impl(
             # Native initialization or model routing may outlast the run shown by the UI.
             await require_current_workflow_run(
                 conversation_store, session_id, body.workflow_run_id
+            )
+            await _record_turn_source(
+                conversation_store, conv, user_authored=user_authored, factory=factory
             )
             # A non-person input changes the actor only when no turn is live.
             # Recheck Factory live before adding its per-input label write.

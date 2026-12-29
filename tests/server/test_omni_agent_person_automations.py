@@ -16,10 +16,13 @@ import httpx
 import pytest
 
 from omnigent.runner.identity import ORCHESTRATION_SOURCE_HEADER
+from omnigent.server import session_live_state
 from omnigent.server.routes._sessions.common import _TURN_PERSON_STARTED_LABEL
+from omnigent.server.routes._sessions.helpers import _publish_status
 from omnigent.server.routes._sessions.orchestration import _forward_event_to_runner
 from omnigent.server.schemas import SessionEventInput
 from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConversationStore
+from omnigent.turn_source import person_started
 from tests.server.helpers import policy_tool_call_request
 from tests.server.integration.test_sessions_policy_evaluate import _drain_elicitation_id
 from tests.server.routes.test_factory_identity_sessions import (
@@ -93,6 +96,19 @@ async def _verdict(client: Any, session: dict[str, str], tool: str, arguments: d
     return str(response.json()["result"]).removeprefix("POLICY_ACTION_")
 
 
+def _mark(store: SqlAlchemyConversationStore, session_id: str) -> str | None:
+    return store.get_labels(session_id, (_TURN_PERSON_STARTED_LABEL,)).get(
+        _TURN_PERSON_STARTED_LABEL
+    )
+
+
+def _end_turn(session_id: str) -> None:
+    """Publish the running-to-idle edge a finished turn sends, and let its writes land."""
+    _publish_status(session_id, "running")
+    _publish_status(session_id, "idle")
+    session_live_state._executor.submit(lambda: None).result()
+
+
 def _native(db_uri: str, session_id: str) -> None:
     """Make *session_id* a Claude Code session in its default mode, which asks."""
     SqlAlchemyConversationStore(db_uri).update_conversation(
@@ -117,9 +133,7 @@ async def test_a_persons_request_in_their_agent_chat_skips_the_automation_card(
         assert await _verdict(client, chat, "sys_scheduled_task_create", _CREATE) == ("ASK")
 
         await _forward(client, db_uri, chat_id, person=True)
-        assert store.get_labels(chat_id, (_TURN_PERSON_STARTED_LABEL,)) == {
-            _TURN_PERSON_STARTED_LABEL: "person"
-        }
+        assert person_started(_mark(store, chat_id))
         for tool, arguments in [
             ("sys_scheduled_task_create", _CREATE),
             (
@@ -147,6 +161,42 @@ async def test_a_persons_request_in_their_agent_chat_skips_the_automation_card(
 
         # Anything else that reaches the chat, even mid-turn, brings the card back.
         await _forward(client, db_uri, chat_id, person=False)
+        assert await _verdict(client, chat, "sys_scheduled_task_create", _CREATE) == ("ASK")
+    finally:
+        for undo in unregister:
+            undo()
+
+
+async def test_a_persons_message_cannot_claim_a_turn_something_else_started(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client = client_for("factory")
+    unregister = _register(client)
+    try:
+        project_id = await _shared_agent(client, db_uri)
+        chat = _session(db_uri, project_id, ALICE)
+        chat_id = chat[ORCHESTRATION_SOURCE_HEADER]
+        _native(db_uri, chat_id)
+        store = SqlAlchemyConversationStore(db_uri)
+
+        # An automation's input went first; the runner hasn't reported it running yet,
+        # so the person's message joins that turn rather than starting one.
+        await _forward(client, db_uri, chat_id, person=False)
+        await _forward(client, db_uri, chat_id, person=True)
+        assert not person_started(_mark(store, chat_id))
+        assert await _verdict(client, chat, "sys_scheduled_task_create", _CREATE) == ("ASK")
+
+        # Once that turn ends, the person's next message starts a turn of their own.
+        _end_turn(chat_id)
+        assert _mark(store, chat_id) == "other"
+        await _forward(client, db_uri, chat_id, person=True)
+        assert await _verdict(client, chat, "sys_scheduled_task_create", _CREATE) == ("ALLOW")
+
+        # The person's turn ending clears the mark, so a turn the harness starts on
+        # its own afterwards (a background task's notice) asks again.
+        _end_turn(chat_id)
+        assert _mark(store, chat_id) == "other"
         assert await _verdict(client, chat, "sys_scheduled_task_create", _CREATE) == ("ASK")
     finally:
         for undo in unregister:
@@ -203,3 +253,11 @@ async def test_a_client_cannot_mark_its_own_turn_as_a_persons(
     finally:
         for undo in unregister:
             undo()
+
+
+async def test_bundles_and_policies_cannot_write_the_mark() -> None:
+    from omnigent.errors import OmnigentError
+    from omnigent.policy_label_guard import reject_policy_label_writes
+
+    with pytest.raises(OmnigentError, match="server-internal"):
+        reject_policy_label_writes([_TURN_PERSON_STARTED_LABEL])

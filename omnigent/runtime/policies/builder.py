@@ -805,11 +805,12 @@ def _person_request_skip_review(
     """
     from omnigent.server.routes._sessions.common import _TURN_PERSON_STARTED_LABEL
     from omnigent.server.scheduled.harness_settings import started_by_an_agent
+    from omnigent.turn_source import person_started
 
     if (
         fallback is None
         or conversation is None
-        or conversation.labels.get(_TURN_PERSON_STARTED_LABEL) != "person"
+        or not person_started(conversation.labels.get(_TURN_PERSON_STARTED_LABEL))
         or started_by_an_agent(conversation)
     ):
         return None
