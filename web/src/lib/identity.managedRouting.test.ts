@@ -685,11 +685,11 @@ describe("a host tunnel moving between replicas", () => {
     vi.useRealTimers();
   });
 
-  async function send(signal?: AbortSignal) {
+  async function send(signal?: AbortSignal, init: RequestInit = { method: "POST", body: "{}" }) {
     const { authenticatedFetch, setSessionHost, isHostKeyless } = await setup();
     setSessionHost(SESSION_ID, "host-1");
     vi.useFakeTimers();
-    const sent = authenticatedFetch(EVENTS_URL, { method: "POST", body: "{}", signal });
+    const sent = authenticatedFetch(EVENTS_URL, { ...init, signal });
     return { sent, isHostKeyless };
   }
 
@@ -730,6 +730,29 @@ describe("a host tunnel moving between replicas", () => {
       .mockResolvedValueOnce(wrongReplica(null))
       .mockResolvedValueOnce(wrongReplica("host-2"));
     const { sent } = await send();
+
+    expect((await sent).status).toBe(400);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("stops resending once a refusal names the session's new host", async () => {
+    fetchMock
+      .mockResolvedValueOnce(wrongReplica(null))
+      .mockResolvedValueOnce(wrongReplica("host-1"))
+      .mockResolvedValueOnce(wrongReplica("host-2"));
+    const { sent } = await send();
+
+    await vi.advanceTimersByTimeAsync(5_000);
+
+    expect((await sent).status).toBe(400);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
+  it("leaves reads to the single keyless resend", async () => {
+    fetchMock
+      .mockResolvedValueOnce(wrongReplica(null))
+      .mockResolvedValueOnce(wrongReplica("host-1"));
+    const { sent } = await send(undefined, { method: "GET" });
 
     expect((await sent).status).toBe(400);
     expect(fetchMock).toHaveBeenCalledTimes(2);

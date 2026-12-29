@@ -3,12 +3,13 @@
 Two server replicas share one database behind an ingress that routes by slice key, as a
 host-sharded deployment does (see ``test_session_message_cross_replica_e2e``). The
 session's host routes by its id, so its tunnel is on replica B. The person interrupts a
-turn and sends right away, as from the chat. The send first reaches replica A, as when the
-host's key misses while its tunnel moves. The web client handles that refusal by resending
-keyed (``web/src/lib/identity.ts``). This test pins the server side of it:
+turn and sends right away, but the send reaches replica A, which doesn't hold the tunnel.
+The web client answers such a refusal by resending with the host's key
+(``web/src/lib/identity.ts``). This test pins the server side that the resend relies on:
 - the refusal names the host's key;
 - it writes nothing;
-- the keyed resend is delivered, exactly once.
+- the keyed resend is delivered and answered, exactly once.
+The resend carries its own stable id, so dedup can't hide a copy the refusal wrote.
 Both replicas, the host, its runner and the ``openai-agents`` harness are real processes;
 only the model is scripted.
 """
@@ -145,7 +146,7 @@ def test_a_send_after_interrupt_that_hits_another_replica_is_delivered_once_on_r
         # Sent right after the Interrupt, without the host's key: replica A refuses it.
         missed = client.post(events, json=_message(carry_on, f"s2-{run}"))
         transcript_after_refusal = _transcript(client, session, keyed)
-        resent = client.post(events, json=_message(carry_on, f"s2-{run}"), headers=keyed)
+        resent = client.post(events, json=_message(carry_on, f"s3-{run}"), headers=keyed)
         poll_until(lambda: reply in _transcript(client, session, keyed), timeout_s=90)
         transcript = _transcript(client, session, keyed)
         sends = [hop for hop in ingress.hops if hop["method"] == "POST" and hop["path"] == events]

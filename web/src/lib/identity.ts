@@ -669,6 +669,13 @@ export function getCurrentAuthorId(): string | null {
 const HOST_TUNNEL_SETTLE_WAITS_MS = [500, 1_500, 3_000] as const;
 
 /**
+ * A session's event post (a message, an Interrupt): its route refuses a wrong replica
+ * before it writes, so only it is resent while a host's tunnel settles. Reads and other
+ * writes keep the single resend, so an unreachable host doesn't multiply their traffic.
+ */
+const SESSION_EVENTS_PATH = /^(?:https?:\/\/[^/]+)?\/v1\/sessions\/[^/?#]+\/events(?:[?#]|$)/;
+
+/**
  * The `error` object of the server's wrong-replica signal
  * ({@link WRONG_REPLICA_CODE}), or `null` for any other response. Gated on 400
  * first so the body is only read on the rare failure; reads a CLONE so the
@@ -978,11 +985,16 @@ async function fetchWithIdentity(
     refused: Response,
     hostId: string,
   ): Promise<Response> => {
+    const method = (init?.method ?? "GET").toUpperCase();
+    if (method !== "POST" || !SESSION_EVENTS_PATH.test(url)) return refused;
     if ((await _wrongReplicaResendKey(refused)) !== hostId) return refused;
     let res = refused;
     /* oxlint-disable no-await-in-loop -- each resend waits on the previous refusal */
     for (const waitMs of HOST_TUNNEL_SETTLE_WAITS_MS) {
       if (!(await _isWrongReplica(res))) return res;
+      // A keyed refusal names no key; one naming another host means the session moved.
+      const named = await _wrongReplicaResendKey(res);
+      if (named !== null && named !== hostId) return res;
       await waitUnlessAborted(waitMs, [init?.signal]);
       init?.signal?.throwIfAborted();
       const keyedHeaders = new Headers(headers);
