@@ -49,8 +49,14 @@ def test_the_job_mode_names_the_real_mandate_automation_and_task_tools() -> None
     text = _mode("Taking on a job")
     assert 'take it on as "Standing jobs" says' in text
     assert f"`{AUTOMATION_CREATE_TOOL_NAME}`" in text
-    assert "a `trigger_template` where its source has events" in text
-    assert "otherwise a weekday `rrule`" in text
+    # Slack's real events need named channels or senders; a broad sweep is a schedule.
+    assert "a `trigger_template` only when the person names the channels or senders" in text
+    assert "`posted` in #channels, `dm` from @sender or `group_dm` with @people" in text
+    assert "mention" not in text.lower()
+    assert (
+        'otherwise a weekday `rrule` whose run sweeps the source for new items, as for "look '
+        'at my Slack and get done what I need to do"' in text
+    )
     assert "start a first pass now through a helper, over about the last week" in text
     standing = _flat(STANDING_JOB_GUIDANCE)
     assert f"`{DESCRIBE_TOOL_NAME}`" in standing and f"`{MANDATE_TOOL_NAME}`" in standing
@@ -71,6 +77,25 @@ def test_the_job_itself_is_never_a_task_and_a_clear_one_off_still_is() -> None:
     standing = _flat(STANDING_JOB_GUIDANCE)
     assert "lives only in your description, mandate and automations, never in a task" in standing
     assert "never sub-tasks of the job" in standing
+
+
+def test_a_job_keeps_an_existing_description_and_omnis_general_one() -> None:
+    standing = _flat(STANDING_JOB_GUIDANCE)
+    assert "only when your description is empty or you were made for this job" in standing
+    assert "Otherwise leave the description as it is and only add the job" in standing
+    assert "The built-in Omni always keeps its general description." in standing
+
+
+def test_the_persons_own_job_is_not_routed_to_a_new_agent_or_a_hand_off() -> None:
+    automations = _mode("Automations, here")
+    own_job = automations.index('is "Taking on a job", below, not this.')
+    assert own_job < automations.index("Recurring work that needs a process of its own")
+    assert '"keep my PRs moving"' in automations[:own_job]
+    modes = _flat(_modes())
+    assert (
+        "When unsure, hand it off. The exception is a request that might be an ongoing job: "
+        'take it on as "Taking on a job" says.' in modes
+    )
 
 
 def test_an_editors_job_goes_to_their_preferences() -> None:
@@ -99,15 +124,24 @@ def test_a_job_for_an_existing_agent_is_an_instruction_not_a_hand_off() -> None:
 
 def test_a_handed_off_job_goes_in_the_receivers_mandate_and_only_a_piece_is_filed() -> None:
     # Imported here so the other tests here still run against a tree without it.
-    from omnigent.omni_agents.tools import HAND_OFF_ASK
+    from omnigent.omni_agents.hand_offs import _numbers, _their_number
+    from omnigent.omni_agents.tools import hand_off_ask
 
-    ask = _flat(HAND_OFF_ASK)
+    ask = _flat(hand_off_ask(7))
     assert "File it on your board as one task" in ask
     assert (
         f"If it's an ongoing job rather than a piece of work, add the job to your mandate "
         f"with `{MANDATE_TOOL_NAME}` instead and file only its first concrete piece" in ask
     )
     assert "what later passes find are tasks of their own" in ask
+    assert (
+        'If it has no concrete first piece, file nothing and reply "T-7: taken on as a job' in ask
+    )
+    # That reply names only the chat's own number, which its waiting record reads as an
+    # acknowledgement with no task of the receiver's.
+    reply = ask.split('reply "')[-1].split('"')[0]
+    assert reply == "T-7: taken on as a job, no task"
+    assert _numbers(reply) == [7] and _their_number(reply, 7, {7}) is None
     others = _section("Other agents")
     assert (
         'if it hands you an ongoing job, take the job on as "Standing jobs" says and record '

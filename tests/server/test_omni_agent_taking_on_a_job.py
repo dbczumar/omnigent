@@ -2,25 +2,25 @@
 
 The model's choices can't run here, so each test reads the exact text the model is given,
 then plays the turn that text asks for through the real server's tools and routes, and
-checks what's left on the boards. Three cases: an agent taking a job on itself, Omni
-making an agent for a job, and an agent that's handed a job by another.
+checks what's left on the boards. The cases: an agent taking a job on itself, Omni
+making an agent for a job, a job for an agent the person already has, and the agent that
+receives a hand-off that comes with a job.
 """
 
 from __future__ import annotations
 
-import uuid
 from typing import Any
 
 import pytest
 
 from omnigent.omni_agents.guidance import (
     AGENT_CREATE_TOOL_NAME,
+    CRAFT_FEEDBACK_PREFIX,
     MANDATE_TOOL_NAME,
     TASK_TOOL_NAME,
 )
 from omnigent.runner.identity import ORCHESTRATION_SOURCE_HEADER
 from omnigent.server.session_instructions import current_session_instructions
-from omnigent.stores.agent_store.sqlalchemy_store import SqlAlchemyAgentStore
 from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConversationStore
 from omnigent.stores.project_store.sqlalchemy_store import SqlAlchemyProjectStore
 from omnigent.stores.scheduled_task_store.sqlalchemy_store import SqlAlchemyScheduledTaskStore
@@ -44,6 +44,10 @@ FOUND = ("Reply to the launch date question", "Send the Q3 numbers")
 ONE_OFF = "Go through today's Slack once"
 A11Y_RULE = "Own the app's accessibility: find and fix accessibility problems as they appear."
 FIRST_PIECE = "Audit the Tasks page for accessibility"
+RELEASE_NOTES_RULE = "Own the release notes: draft them for every release."
+OMNI_DESCRIPTION = "Your front desk for everything you need done."
+#: The tool's name is spelled out, so a server without it fails on the call itself.
+DESCRIBE_TOOL = "omni_agent_describe"
 #: The job clause of the hand-off text, spelled out so the test reads what's sent.
 HAND_OFF_JOB_CLAUSE = (
     "If it's an ongoing job rather than a piece of work, add the job to your mandate "
@@ -75,24 +79,21 @@ async def _tickets(client: Any, project_id: str) -> list[dict[str, Any]]:
     return listed.json()["data"]
 
 
-async def _automation(client: Any, db_uri: str, agent_id: str, prompt: str) -> dict[str, Any]:
-    """The automation `sys_scheduled_task_create` makes, through the route it calls."""
-    harness = uuid.uuid4().hex
-    SqlAlchemyAgentStore(db_uri).create(
-        agent_id=harness, name=f"harness-{harness}", bundle_location=f"{harness}/bundle"
-    )
-    created = await client.post(
-        "/v1/scheduled-tasks",
-        headers=HEADERS,
-        json={
-            "name": "Find work for me",
-            "prompt": prompt,
-            "rrule": WEEKDAYS,
-            "agent_id": harness,
-            "timezone": "America/Los_Angeles",
-            "omni_agent_id": agent_id,
-        },
-    )
+async def _automation(
+    client: Any, chat: dict[str, str], prompt: str, project_id: str | None = None
+) -> dict[str, Any]:
+    """The automation `sys_scheduled_task_create` makes from *chat*, with the tool's own
+    arguments, posted to the route the runner dispatches it to."""
+    arguments: dict[str, Any] = {
+        "name": "Find work for me",
+        "prompt": prompt,
+        "rrule": WEEKDAYS,
+        "permission_mode": None,
+        "timezone": "America/Los_Angeles",
+    }
+    if project_id is not None:
+        arguments["project_id"] = project_id
+    created = await client.post("/v1/scheduled-tasks", headers=chat, json=arguments)
     assert created.status_code in (200, 201), created.text
     return created.json()
 
@@ -127,7 +128,8 @@ async def test_a_job_lands_in_the_mandate_and_an_automation_and_a_one_off_is_one
             text=SLACK_RULE,
         )
         assert not failed, receipt
-        automation = await _automation(client, db_uri, project_id, SLACK_RULE)
+        # No project_id: the chat's own agent runs it.
+        automation = await _automation(client, chat, SLACK_RULE)
         # The first pass runs through a helper in this turn: each find is its own task.
         for title in FOUND:
             failed, receipt = await _call(client, chat, TASK_TOOL_NAME, title=title)
@@ -176,7 +178,7 @@ async def test_omni_makes_an_agent_for_a_job_and_hands_off_only_its_first_piece(
         )
         assert not failed, made
         automation = await _automation(
-            client, db_uri, made["id"], "Check the app for accessibility problems."
+            client, chat, "Check the app for accessibility problems.", project_id=made["id"]
         )
         failed, handed = await _call(
             client, chat, TASK_TOOL_NAME, title=FIRST_PIECE, handed_to=made["id"]
@@ -207,11 +209,11 @@ class _RecordingDelivery:
         return True
 
 
-async def test_a_handed_off_job_goes_in_the_receivers_mandate_with_one_first_piece(
+async def test_a_receiver_handed_a_jobs_first_piece_files_only_that_piece(
     client_for: Any,  # noqa: F811
     db_uri: str,
 ) -> None:
-    """Case 3: the receiving agent is handed a job."""
+    """Case 3: the receiving agent's side of a hand-off that comes with a job."""
     client = client_for("factory,session_orchestration")
     unregister = _register(client)
     delivery = _RecordingDelivery()
@@ -220,40 +222,33 @@ async def test_a_handed_off_job_goes_in_the_receivers_mandate_with_one_first_pie
         omni_id = await _omni_with_team(client, db_uri)
         chat = _session(db_uri, omni_id, ALICE)
         failed, made = await _call(
-            client, chat, AGENT_CREATE_TOOL_NAME, name="Accessibility", description="A11y"
-        )
-        assert not failed, made
-        failed, handed = await _call(
             client,
             chat,
-            TASK_TOOL_NAME,
-            title="Own the app's accessibility from now on",
-            handed_to=made["id"],
+            AGENT_CREATE_TOOL_NAME,
+            name="Accessibility",
+            description="Owns the app's accessibility.",
+            instructions=A11Y_RULE,
+        )
+        assert not failed, made
+        # Omni hands off only the first piece; the job is in the agent's instructions.
+        failed, handed = await _call(
+            client, chat, TASK_TOOL_NAME, title=FIRST_PIECE, handed_to=made["id"]
         )
         assert not failed, handed
         assert len(delivery.sent) == 1, delivery.sent
-        thread_id, request = delivery.sent[0]
-        sent = " ".join(request.text.split())
+        sent = " ".join(delivery.sent[0][1].text.split())
         assert HAND_OFF_JOB_CLAUSE in sent
         assert "what later passes find are tasks of their own" in sent
+        number = next(t["number"] for t in await _tickets(client, omni_id))
+        assert f'file nothing and reply "T-{number}: taken on as a job, no task"' in sent
 
         # The receiving thread's own guidance says the same.
         receiver = _session(db_uri, made["id"], ALICE)
-        text = _launch_text(db_uri, receiver)
         assert (
             'if it hands you an ongoing job, take the job on as "Standing jobs" says and '
-            "record only its first concrete piece" in text
+            "record only its first concrete piece" in _launch_text(db_uri, receiver)
         )
-        # The turn that text asks for: the job in the mandate, one first-piece task.
-        failed, receipt = await _call(
-            client,
-            receiver,
-            MANDATE_TOOL_NAME,
-            operation="add_section",
-            section="Standing job",
-            text=A11Y_RULE,
-        )
-        assert not failed, receipt
+        # The turn that text asks for: one first-piece task, top-level.
         failed, piece = await _call(
             client,
             receiver,
@@ -263,10 +258,89 @@ async def test_a_handed_off_job_goes_in_the_receivers_mandate_with_one_first_pie
         )
         assert not failed, piece
         assert A11Y_RULE in _instructions(db_uri, made["id"])
-        tickets = await _tickets(client, made["id"])
-        assert [t["title"] for t in tickets] == [FIRST_PIECE]
-        assert not tickets[0].get("parent_id")
-        assert thread_id
+        for board in (omni_id, made["id"]):
+            tickets = await _tickets(client, board)
+            assert [t["title"] for t in tickets] == [FIRST_PIECE], board
+            assert not tickets[0].get("parent_id")
+    finally:
+        for stop in unregister:
+            stop()
+
+
+async def test_a_job_for_an_existing_agent_goes_to_its_mandate_as_craft_feedback(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    """Case 2b: a job for an agent the person already has is an instruction, not a task."""
+    client = client_for("factory", scheduled_tasks=SqlAlchemyScheduledTaskStore(db_uri))
+    unregister = _register(client)
+    try:
+        omni_id = await _omni_with_team(client, db_uri)
+        chat = _session(db_uri, omni_id, ALICE)
+        failed, made = await _call(
+            client, chat, AGENT_CREATE_TOOL_NAME, name="Deploys", description="Ships releases"
+        )
+        assert not failed, made
+        omni_text = _launch_text(db_uri, chat)
+        assert "is an instruction, not a hand-off" in omni_text
+        assert f'starting "{CRAFT_FEEDBACK_PREFIX}"' in omni_text
+
+        # What Omni sends that agent's thread, and the turn its guidance asks for there.
+        receiver = _session(db_uri, made["id"], ALICE)
+        receiver_text = _launch_text(db_uri, receiver)
+        assert f'starts with "{CRAFT_FEEDBACK_PREFIX}"' in receiver_text
+        assert 'a job also gets its automation, as "Taking on a job" says' in receiver_text
+        failed, receipt = await _call(
+            client,
+            receiver,
+            MANDATE_TOOL_NAME,
+            operation="add_section",
+            section="Standing job",
+            text=RELEASE_NOTES_RULE,
+        )
+        assert not failed, receipt
+        automation = await _automation(client, receiver, RELEASE_NOTES_RULE)
+
+        assert RELEASE_NOTES_RULE in _instructions(db_uri, made["id"])
+        assert automation["omni_agent_id"] == made["id"]
+        assert await _tickets(client, omni_id) == []
+        assert await _tickets(client, made["id"]) == []
+    finally:
+        for stop in unregister:
+            stop()
+
+
+async def test_omnis_description_stays_once_set_and_another_agents_may_change(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    """A job never replaces the built-in Omni's general description."""
+    # Imported here so the other tests here still run against a tree without it.
+    from omnigent.omni_agents.tools import OMNI_DESCRIPTION_KEPT
+
+    client = client_for("factory")
+    unregister = _register(client)
+    try:
+        omni_id = _agent_project(db_uri, description=OMNI_DESCRIPTION)
+        activated = await client.post(f"/v1/omni-agents/{omni_id}/activate", headers=HEADERS)
+        assert activated.status_code == 200, activated.text
+        chat = _session(db_uri, omni_id, ALICE)
+        failed, text = await _call(
+            client, chat, DESCRIBE_TOOL, parse_json=False, description=SLACK_RULE
+        )
+        assert failed and text == OMNI_DESCRIPTION_KEPT, text
+        agent = await client.get(f"/v1/omni-agents/{omni_id}", headers=HEADERS)
+        assert agent.status_code == 200, agent.text
+        assert agent.json()["description"] == OMNI_DESCRIPTION
+
+        # An agent of the person's own may still be described anew.
+        own_id = _agent_project(db_uri, name="Deploys", builtin=None, description="Old line.")
+        activated = await client.post(f"/v1/omni-agents/{own_id}/activate", headers=HEADERS)
+        assert activated.status_code == 200, activated.text
+        failed, receipt = await _call(
+            client, _session(db_uri, own_id, ALICE), DESCRIBE_TOOL, description="Ships releases."
+        )
+        assert not failed and receipt == {"description": "Ships releases."}, receipt
     finally:
         for stop in unregister:
             stop()
