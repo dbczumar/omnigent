@@ -27,7 +27,6 @@ over the same bridge. Both refuse outside an agent's project.
 
 from __future__ import annotations
 
-import hashlib
 import json
 import logging
 from typing import TYPE_CHECKING, Any, Literal
@@ -53,6 +52,11 @@ from omnigent.omni_agents.guidance import (
     SCALE_UP_TOOL_NAME,
     SESSION_MESSAGE_TOOL_NAME,
     TASK_TOOL_NAME,
+)
+from omnigent.omni_agents.hand_offs import (
+    HAND_OFF_CHAT_LABEL,
+    HAND_OFF_THREAD_LABEL,
+    hand_off_item_id,
 )
 from omnigent.omni_agents.mandate_edits import (
     MANDATE_TARGET_TOKENS,
@@ -491,6 +495,9 @@ class OmniTaskTools:
             # The wait, with the coordinator's guidance for omni-via tickets, keeps this agent's
             # own roles off it, so the work isn't done twice.
             labels.append({"key": WAITING_LABEL, "value": f"on {row['name']}, which does it"})
+            # What the Tasks list and the failure watch read to tell whether it has started.
+            labels.append({"key": HAND_OFF_THREAD_LABEL, "value": row["session_id"]})
+            labels.append({"key": HAND_OFF_CHAT_LABEL, "value": conversation.id})
         # The back office decides who does the task, unless the chat already handed it off;
         # without one it waits for the coordinator.
         back_office = handed is None and await to_thread_joined(
@@ -631,9 +638,7 @@ class OmniTaskTools:
             + "File it on your board, reply to this session with your task number, and again "
             "when it's done or waiting."
         )
-        stable_id = hashlib.sha256(
-            f"omni-hand-off:{ticket.get('id')}:{thread.id}".encode()
-        ).hexdigest()[:32]
+        stable_id = hand_off_item_id(str(ticket.get("id")), thread.id)
         try:
             delivered = await delivery.deliver(
                 thread.id,

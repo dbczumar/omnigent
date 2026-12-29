@@ -383,6 +383,9 @@ def list_tasks(
         if key in listed_boards and limit_of(project) is not None
     }
     done_since = now - max(done_days, 0) * DAY_SECONDS
+    from omnigent.omni_agents.hand_offs import hand_off_stall_reason, hand_off_view
+
+    sessions = factory.conversation_store
     for ticket in tickets:
         project, level = projects[ticket.project_id]
         row = _task_row(
@@ -397,6 +400,12 @@ def list_tasks(
             roles.get(ticket.project_id),
         )
         row["via"] = via.get(ticket.project_id)
+        hand_off = None if row["state"] == "done" else hand_off_view(ticket, sessions, now)
+        row["hand_off"] = hand_off
+        if hand_off is not None and hand_off["stalled"] and row["stuck_reason"] is None:
+            # The failure watch labels it within a pass; the list says so already.
+            row["stuck"] = True
+            row["stuck_reason"] = hand_off_stall_reason(hand_off["agent"], now - ticket.created_at)
         row["task_project"] = _task_project(ticket, visible_by_id)
         _with_progress(
             row,

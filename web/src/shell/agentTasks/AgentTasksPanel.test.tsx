@@ -364,6 +364,42 @@ describe("AgentTasksPanel", () => {
     expect(screen.getByTestId("agent-task-t-handed")).not.toHaveTextContent(/Stuck \d+d/);
   });
 
+  it("shows who a handed-off task went to and whether it has started", async () => {
+    const handOff = { agent: "Builder", session_id: "s-1", since: 0, stalled: false };
+    renderPanel([
+      task({
+        id: "t-waiting",
+        number: 8,
+        title: "Draft the release notes",
+        hand_off: { ...handOff, started: false },
+      }),
+      task({
+        id: "t-started",
+        number: 9,
+        title: "Fix the flaky export test",
+        hand_off: { ...handOff, started: true },
+      }),
+      task({
+        id: "t-stalled",
+        number: 10,
+        title: "Renew the certificate",
+        stuck: true,
+        stuck_reason: "Builder hasn't started it after 6 min",
+        hand_off: { ...handOff, started: false, stalled: true },
+      }),
+    ]);
+    expect(await screen.findByTestId("agent-task-hand-off-t-waiting")).toHaveTextContent(
+      "Handed to Builder · waiting to start",
+    );
+    expect(screen.getByTestId("agent-task-hand-off-t-started")).toHaveTextContent(
+      "Handed to Builder · started",
+    );
+    expect(screen.getByTestId("agent-task-stuck-t-stalled")).toHaveTextContent(
+      "Stuck: Builder hasn't started it after 6 min",
+    );
+    expect(screen.queryByTestId("agent-task-hand-off-t-work")).toBeNull();
+  });
+
   it("labels each task with its state, not its board stage", async () => {
     renderPanel([
       ...board,

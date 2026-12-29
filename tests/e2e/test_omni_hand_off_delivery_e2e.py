@@ -188,3 +188,10 @@ async def test_a_hand_off_to_a_new_agent_starts_a_turn_in_its_thread(
             ticket = owner.get(f"/v1/projects/{omni['id']}/tickets/{task['id']}")
             assert ticket.status_code == 200, ticket.text
             assert STUCK_LABEL not in {label["key"] for label in ticket.json()["labels"]}
+            # Omni's Tasks tab says who has it, and that they've started.
+            listed = owner.get("/v1/factory/tasks", params={"project": omni["id"]})
+            assert listed.status_code == 200, listed.text
+            row = next(entry for entry in listed.json()["data"] if entry["id"] == task["id"])
+            assert row["hand_off"]["agent"] == "Builder", row
+            assert row["hand_off"]["session_id"] == thread, row
+            assert row["hand_off"]["started"] is True and row["stuck"] is False, row
