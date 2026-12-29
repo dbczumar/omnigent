@@ -134,7 +134,8 @@ export function NewTaskDialog({
             Files a task on the board of the agent or project you assign it to.
           </DialogDescription>
         </DialogHeader>
-        <div className="grid grid-cols-2 gap-3">
+        {/* A phone stacks the pickers so each reads in full. */}
+        <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
           <Popover
             open={picking}
             onOpenChange={(next) => {
@@ -147,7 +148,7 @@ export function NewTaskDialog({
                 type="button"
                 aria-label="Assign to"
                 data-testid="new-task-assign"
-                className="flex h-9 min-w-0 items-center gap-2 rounded-md border border-input px-3 text-sm"
+                className="flex h-9 min-w-0 items-center gap-2 rounded-md border border-input px-3 text-sm max-md:h-11"
               >
                 <span className="text-muted-foreground">Assign to</span>
                 {chosenAgent && <AgentMark builtin={chosenAgent.builtin} />}
@@ -160,7 +161,8 @@ export function NewTaskDialog({
             </PopoverTrigger>
             <PopoverContent
               align="start"
-              className="w-80 max-w-[calc(100vw-2rem)] p-0"
+              opaque
+              className="w-80 max-w-[calc(100vw-2rem)] p-0 max-md:w-(--radix-popover-trigger-width)"
               data-testid="new-task-assign-options"
             >
               <Command label="Assign to" shouldFilter={false} defaultValue={assignee}>
@@ -220,7 +222,7 @@ export function NewTaskDialog({
               </Command>
             </PopoverContent>
           </Popover>
-          <label className="relative flex h-9 items-center gap-2 rounded-md border border-input px-3 text-sm">
+          <label className="relative flex h-9 items-center gap-2 rounded-md border border-input px-3 text-sm max-md:h-11">
             <CalendarIcon className="size-4 text-muted-foreground" />
             {/* An empty date field shows the browser's "mm/dd/yyyy"; it reads as the field's name
                 instead until it's focused or filled. */}
@@ -243,7 +245,7 @@ export function NewTaskDialog({
             {!targetDate && !targetDatePartial && (
               <span
                 aria-hidden
-                className="pointer-events-none absolute left-9 text-muted-foreground peer-focus:hidden"
+                className="pointer-events-none absolute right-3 left-9 truncate whitespace-nowrap text-muted-foreground peer-focus:hidden"
               >
                 Target date (optional)
               </span>
@@ -252,6 +254,8 @@ export function NewTaskDialog({
           <PrioritySelect
             value={priority}
             data-testid="new-task-priority"
+            className="mobile-touch-target max-md:w-full max-md:*:data-[slot=select-value]:flex-1"
+            opaqueMenu
             onChange={(next) => {
               setPriority(next);
               // Ask while the person is choosing Urgent, so its first question can notify them.
