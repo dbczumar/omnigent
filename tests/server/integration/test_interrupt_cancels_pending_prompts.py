@@ -75,6 +75,82 @@ async def test_interrupt_cancels_a_parked_permission_prompt(client: httpx.AsyncC
         pending_elicitations.reset_for_tests()
 
 
+async def test_a_waiting_hook_gets_the_stopped_reason_before_stop_reaches_the_runner(
+    client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Stop's Escape on Claude Code's own prompt records the call as rejected by the user,
+    so the waiting hook must already have handed Claude the stopped reason."""
+    from omnigent.server.routes.sessions import routes_events
+
+    agent = await create_test_agent(client, "test-interrupt-hook-before-escape")
+    session_id = await _create_session(client, agent["id"])
+    hook_task, elicitation_id = await _park_permission_hook(client, session_id)
+    hook_answered_at_forward: list[bool] = []
+
+    class _RunnerClient:
+        async def post(self, _url: str, **kwargs: Any) -> httpx.Response:
+            if (kwargs.get("json") or {}).get("type") == "interrupt":
+                hook_answered_at_forward.append(hook_task.done())
+            return httpx.Response(204)
+
+    async def runner_client(*_args: Any, **_kwargs: Any) -> _RunnerClient:
+        return _RunnerClient()
+
+    monkeypatch.setattr(routes_events, "_get_runner_client", runner_client)
+    monkeypatch.setattr(sessions_route, "_get_runner_client", runner_client, raising=False)
+    try:
+        resolved = await _interrupt_and_wait_resolved(client, session_id, elicitation_id)
+
+        assert resolved["action"] == "cancel"
+        assert hook_answered_at_forward == [True]
+        assert hook_task.result().json()["hookSpecificOutput"]["decision"] == _STOPPED_DECISION
+    finally:
+        if not hook_task.done():
+            hook_task.cancel()
+            await asyncio.gather(hook_task, return_exceptions=True)
+        pending_elicitations.reset_for_tests()
+
+
+async def test_a_turn_started_while_the_hook_verdict_lands_is_not_stopped(
+    client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The hook ended the stopped turn; Stop's Escape must not reach the one after it."""
+    from omnigent.server.routes.sessions import routes_events
+
+    agent = await create_test_agent(client, "test-interrupt-spares-newer-turn")
+    session_id = await _create_session(client, agent["id"])
+    hook_task, elicitation_id = await _park_permission_hook(client, session_id)
+    forwarded: list[dict] = []
+
+    class _RunnerClient:
+        async def post(self, _url: str, **kwargs: Any) -> httpx.Response:
+            if (kwargs.get("json") or {}).get("type") == "interrupt":
+                forwarded.append(kwargs["json"])
+            return httpx.Response(204)
+
+    async def runner_client(*_args: Any, **_kwargs: Any) -> _RunnerClient:
+        return _RunnerClient()
+
+    async def newer_turn_starts(sid: str, _stopped_turn_id: str | None) -> None:
+        routes_events._session_active_response_cache[sid] = "resp_newer"
+
+    monkeypatch.setattr(routes_events, "_get_runner_client", runner_client)
+    monkeypatch.setattr(sessions_route, "_get_runner_client", runner_client, raising=False)
+    monkeypatch.setattr(routes_events, "_let_hook_verdicts_land", newer_turn_starts)
+    routes_events._session_active_response_cache[session_id] = "resp_stopped"
+    try:
+        resolved = await _interrupt_and_wait_resolved(client, session_id, elicitation_id)
+
+        assert resolved["action"] == "cancel"
+        assert forwarded == []
+    finally:
+        routes_events._session_active_response_cache.pop(session_id, None)
+        if not hook_task.done():
+            hook_task.cancel()
+            await asyncio.gather(hook_task, return_exceptions=True)
+        pending_elicitations.reset_for_tests()
+
+
 async def test_interrupt_cancels_a_prompt_whose_hook_poll_was_severed(
     client: httpx.AsyncClient,
     monkeypatch: pytest.MonkeyPatch,
