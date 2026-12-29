@@ -1296,11 +1296,13 @@ def create_hosts_router(
         """The model and effort a new chat in an agent's project starts on, on this host.
 
         The same choice the first launch makes, so the composer can show it
-        before the session exists. Both are ``None`` outside an agent's project.
+        before the session exists. Both are ``None`` for a project of the
+        caller's own that isn't an agent's.
 
         :param project_id: The project the chat is filed in.
-        :raises HTTPException: as ``model-options``, and 404 when the caller
-            can't read the project, the same as for an unknown id.
+        :raises HTTPException: as ``model-options``, and 404 unless the caller
+            owns the project or it is an agent shared with them, the same as
+            for an unknown id.
         """
         from omnigent.omni_agents.automations import is_agent_project
         from omnigent.omni_agents.launch_defaults import (
@@ -1321,18 +1323,17 @@ def create_hosts_router(
             raise _host_absent_error(host)
         canonical = canonicalize_harness(harness) or harness
         project = await asyncio.to_thread(read_project, project_id)
-        readable = project is not None and (
-            user_id is None
-            or project.user_id == user_id
-            or bool(
-                await asyncio.to_thread(
-                    shared_agent_projects,
-                    getattr(request.app.state, "factory", None),
-                    user_id,
-                    [project_id],
-                )
+        owned = user_id is None or (project is not None and project.user_id == user_id)
+        # Looked up for unknown ids too, so a forbidden id costs what an unknown one does.
+        shared = owned or bool(
+            await asyncio.to_thread(
+                shared_agent_projects,
+                getattr(request.app.state, "factory", None),
+                user_id,
+                [project_id],
             )
         )
+        readable = project is not None and shared
         if not readable:
             raise HTTPException(status_code=404, detail="project not found")
         if not is_agent_project(project):
