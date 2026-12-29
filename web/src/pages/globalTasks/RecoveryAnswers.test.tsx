@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { RecoveryAsk } from "@/lib/globalTasksApi";
@@ -75,8 +75,37 @@ describe("RecoveryAnswers", () => {
     );
     mount();
     fireEvent.click(screen.getByRole("button", { name: "Cancel task" }));
-    await waitFor(() => expect(screen.getByTestId("answer-sending-t-1")).toBeInTheDocument());
+    await waitFor(() =>
+      expect(screen.getByTestId("answer-sending-t-1")).toHaveTextContent("Already answered"),
+    );
     expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("shows the answer on every row the ask covers, so none can be answered twice", async () => {
+    let finish: (res: Response) => void = () => {};
+    fetchMock.mockReturnValue(
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+    );
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={client}>
+        <div data-testid="row-a">
+          <RecoveryAnswers taskId="t-1" ask={ask} />
+        </div>
+        <div data-testid="row-b">
+          <RecoveryAnswers taskId="t-2" ask={ask} />
+        </div>
+      </QueryClientProvider>,
+    );
+    fireEvent.click(within(screen.getByTestId("row-a")).getByRole("button", { name: "Retry" }));
+    await waitFor(() =>
+      expect(screen.getByTestId("answer-sending-t-2")).toHaveTextContent("Retry…"),
+    );
+    expect(screen.queryByRole("button", { name: "Cancel task" })).toBeNull();
+    finish(new Response(JSON.stringify({ status: "running" }), { status: 202 }));
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
   it("offers the answers again when the answer isn't sent", async () => {
@@ -85,6 +114,17 @@ describe("RecoveryAnswers", () => {
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("Not sent.");
     expect(screen.getByRole("button", { name: "Retry" })).toBeInTheDocument();
+  });
+
+  it("offers answers again when the ask is raised again with the same question", async () => {
+    fetchMock.mockResolvedValue(
+      new Response(JSON.stringify({ status: "running" }), { status: 202 }),
+    );
+    const { rerender } = mount();
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(screen.getByTestId("answer-sending-t-1")).toBeInTheDocument());
+    rerender({ ...ask, id: "r-2", raised_at: 2 });
+    expect(await screen.findByRole("button", { name: "Retry" })).toBeInTheDocument();
   });
 
   it("offers answers again when a failed action brings the ask back with a new question", async () => {

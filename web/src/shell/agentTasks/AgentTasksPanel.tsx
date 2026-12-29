@@ -21,7 +21,7 @@ import { cn } from "@/lib/utils";
 import { useViewerId } from "@/hooks/useViewerId";
 import { openGlobalTask } from "@/pages/globalTasks/openGlobalTask";
 import { TaskList, useTaskList } from "@/pages/globalTasks/TaskList";
-import { groupTasks } from "@/pages/globalTasks/taskGrouping";
+import { groupTasks, needsYouItemCount } from "@/pages/globalTasks/taskGrouping";
 import { personName } from "@/projectHome/factoryTicketLabels";
 import {
   hideTaskDetail,
@@ -80,10 +80,8 @@ export function agentTaskFilters(agent: OmniAgent | null): AgentTaskFilter[] {
 export function useAgentTasksWaitingCount(projectId: string | null): number {
   const { data } = useAgentTasks(projectId);
   const approvals = useAgentSessionApprovals(projectId, data?.data);
-  const questions = useMemo(
-    () => (data?.data ?? []).filter((task) => task.needs_you).length,
-    [data],
-  );
+  // Stalled tasks are Needs you rows too, as the panel lists them.
+  const questions = useMemo(() => needsYouItemCount(data?.data ?? [], data?.recovery_asks), [data]);
   return questions + approvals.count;
 }
 
@@ -97,7 +95,10 @@ export function AgentTasksPanel({
   conversationId,
 }: {
   projectId: string;
-  /** The chat this panel sits beside; without one, a task opens on its board. */
+  /**
+   * The chat this panel sits beside. Without one, a task opens in the viewer's thread with
+   * its agent, as from the Tasks page; a task on a board with no agent opens on that board.
+   */
   conversationId: string | null;
 }) {
   const focused = useFocusedTask(conversationId);
@@ -185,6 +186,10 @@ function AgentTaskList({
         title: task.title,
       });
       showTaskDetail(conversationId);
+    } else if (agent && task.project_id === projectId) {
+      // Before the viewer's thread with the agent exists, its board stays internal: the new
+      // chat with the agent starts focused on the task, as from the Tasks page.
+      void openGlobalTask({ ...task, agent_id: task.agent_id ?? agent.id }, navigate);
     } else if (task.number != null) {
       navigate(`/projects/${task.project_id}/T-${task.number}`);
     }

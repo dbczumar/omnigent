@@ -5,6 +5,7 @@ import { isFeatureEnabled, type ServerInfo } from "./capabilities";
 const OWNER_STORAGE_KEY = "omnigent:sidebar-owner:v2";
 const LEGACY_OWNER_STORAGE_KEY = "omnigent:sidebar-owner";
 const ARCHIVED_STORAGE_KEY = "omnigent:session-filter";
+const AGENT_SESSIONS_STORAGE_KEY = "omnigent:sidebar-agent-sessions";
 
 /**
  * Which slice of sessions the sidebar shows. Mirrors the sidebar's tab
@@ -23,6 +24,24 @@ export function readSidebarArchived(): boolean {
     return value === "archived" || value === "archived-auto";
   } catch {
     return false;
+  }
+}
+
+/** Sessions agents started stay out of the list until the person asks for them. */
+export function readSidebarAgentSessions(): boolean {
+  try {
+    return window.localStorage.getItem(AGENT_SESSIONS_STORAGE_KEY) === "shown";
+  } catch {
+    return false;
+  }
+}
+
+export function writeSidebarAgentSessions(show: boolean): void {
+  try {
+    if (show) window.localStorage.setItem(AGENT_SESSIONS_STORAGE_KEY, "shown");
+    else window.localStorage.removeItem(AGENT_SESSIONS_STORAGE_KEY);
+  } catch {
+    /* Local preference only. */
   }
 }
 

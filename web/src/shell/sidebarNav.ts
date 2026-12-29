@@ -13,6 +13,11 @@ import {
 import type { SidebarCustomOrder } from "@/lib/sidebarViewPreferences";
 import { isIndentedSibling, isSessionPinned, orderSessionFamilies } from "@/lib/sessionFamilies";
 
+// Server-owned labels that mark a session something other than a person started.
+const CREATED_BY_SESSION_LABEL_KEY = "omnigent.created_by_session_id";
+const PROJECT_IDENTITY_LABEL_KEY = "omnigent.project_identity_id";
+const TICKET_WORKER_LABEL_KEY = "omnigent.factory_ticket_worker";
+
 export const PINNED_CONVERSATION_IDS_STORAGE_KEY = "omnigent:pinned-conversation-ids";
 
 // ── Legacy localStorage pin helpers ───────────────────────────────────────
@@ -214,6 +219,21 @@ export function isSharedAutomationRun(
   const labels = conversation.labels ?? {};
   return Boolean(
     (labels[SCHEDULED_TASK_ORIGIN_LABEL_KEY] && labels[SCHEDULED_TASK_INITIAL_RUN_LABEL_KEY]) ||
+    labels[SCHEDULED_TASK_LAUNCH_LABEL_KEY],
+  );
+}
+
+/**
+ * Whether something other than a person started *conversation*: another
+ * session, a project role or ticket worker, or an automation run.
+ */
+export function isStartedByAgent(conversation: Conversation): boolean {
+  const labels = conversation.labels ?? {};
+  return Boolean(
+    labels[CREATED_BY_SESSION_LABEL_KEY] ||
+    labels[PROJECT_IDENTITY_LABEL_KEY] ||
+    labels[TICKET_WORKER_LABEL_KEY] ||
+    labels[SCHEDULED_TASK_INITIAL_RUN_LABEL_KEY] ||
     labels[SCHEDULED_TASK_LAUNCH_LABEL_KEY],
   );
 }

@@ -939,6 +939,73 @@ describe("GlobalTasksPage", () => {
     expect(screen.getByTestId("location").textContent).toBe("/inbox");
   });
 
+  it("signs off a pull request with its two choices, never asking for a commit", async () => {
+    const signOff = {
+      id: "approved",
+      name: "Technical review",
+      stages: [],
+      applies: true,
+      recorded: false,
+      scope: "commit",
+      eligible: true,
+      action: "approve",
+      unavailable_reason: null,
+    };
+    renderPage({
+      list: {
+        ...listing,
+        data: [
+          task({
+            id: "t-pr",
+            title: "Ship the export",
+            needs_you: true,
+            ask: { reason: "approved", question: "Please review the export PR", responders: [] },
+          }),
+        ],
+      },
+    });
+    const listed = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation(async (path, init) => {
+      if (String(path).endsWith("/tickets/t-pr/sign-offs")) {
+        return respond({
+          snapshot: "a".repeat(64),
+          last_position: 1,
+          pending: [signOff],
+          approvals: [signOff],
+          stored_commits: [],
+        });
+      }
+      return listed(path, init);
+    });
+    const answer = within(await screen.findByTestId("answer-t-pr"));
+    expect(answer.getAllByRole("button").map((button) => button.textContent)).toEqual([
+      "Looks good, sign it off",
+      "I have changes",
+    ]);
+    await userEvent.click(answer.getByRole("button", { name: "Looks good, sign it off" }));
+    await waitFor(() =>
+      expect(
+        fetchMock.mock.calls.some(
+          ([path, init]) => String(path).endsWith("/sign-offs") && init?.method === "POST",
+        ),
+      ).toBe(true),
+    );
+    const posted = fetchMock.mock.calls.find(
+      ([path, init]) => String(path).endsWith("/sign-offs") && init?.method === "POST",
+    );
+    // The server reads the pull request's current head, so no SHA goes with it.
+    expect(JSON.parse(String(posted?.[1]?.body))).toEqual({
+      key: "approved",
+      snapshot: "a".repeat(64),
+    });
+
+    await userEvent.click(answer.getByRole("button", { name: "I have changes" }));
+    expect(answer.getByLabelText("Reply to Ship the export")).toBeInTheDocument();
+    expect(answer.queryByRole("button", { name: "I have changes" })).toBeNull();
+    await userEvent.type(answer.getByLabelText("Reply to Ship the export"), "Rename it");
+    expect(answer.getByRole("button", { name: "Looks good, sign it off" })).toBeDisabled();
+  });
+
   it("searches the list by title", async () => {
     renderPage();
     await screen.findByTestId("global-task-t-working");

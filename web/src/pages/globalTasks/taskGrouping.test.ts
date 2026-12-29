@@ -106,10 +106,24 @@ describe("taskGrouping", () => {
       ];
       const groups = groupTasks(tasks, "state", [restart]);
       const key = (t: GlobalTask) => `${t.project_id}/${t.id}`;
-      expect(groups.needsYou.map(key)).toEqual(["p-a/asked", "p-a/a", "p-b/b", "p-a/c"]);
+      expect(groups.needsYou.map(key)).toEqual(["p-a/a", "p-b/b", "p-a/c", "p-a/asked"]);
       expect([...groups.recoveries.values()]).toEqual([restart, restart, restart]);
       expect(groups.active.flatMap((g) => g.tasks.map(key))).toEqual(["p-c/b"]);
       expect(needsYouItemCount(tasks, [restart])).toBe(4);
+    });
+
+    it("answers a task through the ask it names, before an older one that lists it", () => {
+      const newer: RecoveryAsk = { ...restart, id: "r-2", raised_at: 20, ticket_ids: [] };
+      const tasks = [task("a", { ask: { reason: "question", question: "?", recovery_id: "r-2" } })];
+      expect(groupTasks(tasks, "state", [restart, newer]).recoveries.get("p-a\u0000a")).toBe(newer);
+    });
+
+    it("sorts a stalled task among the questions by priority", () => {
+      const tasks = [
+        task("low", { needs_you: true, priority: "low" }),
+        task("a", { priority: "urgent" }),
+      ];
+      expect(groupTasks(tasks, "state", [restart]).needsYou.map((t) => t.id)).toEqual(["a", "low"]);
     });
 
     it("leaves a done task out of its ask", () => {
@@ -118,6 +132,13 @@ describe("taskGrouping", () => {
       expect(groups.needsYou).toEqual([]);
       expect(needsYouItemCount([task("z")], [restart])).toBe(0);
     });
+  });
+
+  it("files a newer server's needs_you state under In progress in the State filter", () => {
+    const options = filterOptions([task("a", { state: "needs_you" }), task("b")], {
+      doneOpen: false,
+    }).state;
+    expect(options).toEqual([{ value: "in_progress", label: "In progress", count: 2 }]);
   });
 
   it("sets tasks nobody has picked up apart from those in progress", () => {

@@ -45,7 +45,8 @@ function filterValue(task: GlobalTask, key: FilterKey): string {
       return task.agent ? `name:${task.agent}` : NO_AGENT;
     case "state":
       if (task.state === "done") return task.canceled ? CANCELED : "done";
-      return task.started === false ? NOT_STARTED : task.state;
+      // A newer server's "needs_you" is open work too; Needs you is its own group.
+      return task.started === false ? NOT_STARTED : "in_progress";
     case "requestedBy":
       return task.requested_by ?? "";
   }
@@ -125,8 +126,12 @@ export function isOverdue(task: GlobalTask, today: string = localToday()): boole
  * Within a group: what waits on you first, then Urgent, High, Medium, Low and none, then
  * the nearest target date, then the oldest.
  */
-export function compareTasks(a: GlobalTask, b: GlobalTask): number {
-  if (a.needs_you !== b.needs_you) return a.needs_you ? -1 : 1;
+export function compareTasks(
+  a: GlobalTask,
+  b: GlobalTask,
+  waitsOnYou: (task: GlobalTask) => boolean = (task) => task.needs_you,
+): number {
+  if (waitsOnYou(a) !== waitsOnYou(b)) return waitsOnYou(a) ? -1 : 1;
   const byPriority = priorityRank(a.priority) - priorityRank(b.priority);
   if (byPriority !== 0) return byPriority;
   const aDate = a.target_date ?? "9999-12-31";
@@ -163,14 +168,16 @@ export function recoveryAsksByTask(
   asks: readonly RecoveryAsk[],
 ): Map<string, RecoveryAsk> {
   const byTask = new Map<string, RecoveryAsk>();
-  // The oldest ask wins a task two of them name.
-  for (const ask of [...asks].sort((a, b) => a.raised_at - b.raised_at)) {
-    for (const task of tasks) {
-      const key = recoveryKey(task);
-      if (task.state === "done" || byTask.has(key)) continue;
-      if (task.ask?.recovery_id === ask.id || ask.ticket_ids.some((ref) => refMatches(ref, task)))
-        byTask.set(key, ask);
-    }
+  const byId = new Map(asks.map((ask) => [ask.id, ask]));
+  const oldestFirst = [...asks].sort((a, b) => a.raised_at - b.raised_at);
+  for (const task of tasks) {
+    if (task.state === "done") continue;
+    // The ask the task names is its own; otherwise the oldest ask that lists it.
+    const named = task.ask?.recovery_id ? byId.get(task.ask.recovery_id) : undefined;
+    const ask =
+      named ??
+      oldestFirst.find((candidate) => candidate.ticket_ids.some((ref) => refMatches(ref, task)));
+    if (ask) byTask.set(recoveryKey(task), ask);
   }
   return byTask;
 }
@@ -197,10 +204,13 @@ export function groupTasks(
   recoveryAsks: readonly RecoveryAsk[] = [],
 ): TaskGroups {
   const recoveries = recoveryAsksByTask(tasks, recoveryAsks);
-  const needsYou = tasks.filter((task) => inNeedsYou(task, recoveries)).sort(compareTasks);
+  const waitsOnYou = (task: GlobalTask) => inNeedsYou(task, recoveries);
+  const needsYou = tasks.filter(waitsOnYou).sort((a, b) => compareTasks(a, b, waitsOnYou));
   const rest = tasks.filter((task) => !inNeedsYou(task, recoveries));
   const done = tasks.filter(inDoneSection).sort((a, b) => b.updated_at - a.updated_at);
-  const inProgress = rest.filter((task) => task.state !== "done").sort(compareTasks);
+  const inProgress = rest
+    .filter((task) => task.state !== "done")
+    .sort((a, b) => compareTasks(a, b));
   if (groupBy === "state") {
     const started = inProgress.filter((task) => task.started !== false);
     const notStarted = inProgress.filter((task) => task.started === false);

@@ -46,8 +46,8 @@ function useMyTasks(enabled: boolean): GlobalTask[] | undefined {
  *
  * Reads the page's default list under the same key, so the nav and the page share one
  * request and an answered ask (which invalidates every Tasks list) updates both.
- * Every ask the viewer answers is in "mine", so the default list holds them all. Tasks
- * stalled for one cause are one item, so they count once.
+ * Every ask the viewer answers is in "mine", so the default list holds them all. A task
+ * stalled for a cause is its own row, so each one counts.
  */
 export function useNeedsYouCount(enabled: boolean): number {
   const list = useMyTaskList(enabled);

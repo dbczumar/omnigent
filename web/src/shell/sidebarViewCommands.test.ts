@@ -11,6 +11,7 @@ function choices(
     view?: SidebarViewPreferences | null;
     multiUser?: boolean;
     filter?: "all" | "mine";
+    onAgentSessionsChange?: (shown: boolean) => void;
   } = {},
 ) {
   const onFilterChange = vi.fn();
@@ -20,6 +21,8 @@ function choices(
     multiUser: overrides.multiUser ?? true,
     archived: false,
     onArchivedChange: () => {},
+    agentSessions: false,
+    onAgentSessionsChange: overrides.onAgentSessionsChange ?? (() => {}),
     view: overrides.view === undefined ? DEFAULT_SIDEBAR_VIEW : overrides.view,
     onFilterChange,
     onViewChange,
@@ -42,8 +45,19 @@ describe("sidebarViewChoices", () => {
     const { result } = choices({ view: null });
     expect(result.grouping).toEqual([]);
     expect(result.ordering).toEqual([]);
-    expect(result.show.map((item) => item.field)).toEqual(["archived"]);
+    expect(result.show.map((item) => item.field)).toEqual(["archived", "agent-sessions"]);
     expect(result.display.length).toBeGreaterThan(0);
+  });
+
+  it("offers sessions agents started as a switch that starts off", () => {
+    const onAgentSessionsChange = vi.fn();
+    const toggle = choices({ onAgentSessionsChange }).result.show.find(
+      (item) => item.field === "agent-sessions",
+    );
+    expect(toggle?.menuLabel).toBe("Show sessions started by agents");
+    expect(toggle?.shown).toBe(false);
+    toggle?.toggle();
+    expect(onAgentSessionsChange).toHaveBeenCalledWith(true);
   });
 
   it("leaves Shared out for a single user", () => {
@@ -83,6 +97,7 @@ describe("sidebarViewCommands", () => {
       "Session List: Group by": "Default",
       "Sidebar: Owner": "All",
       "Session List: Archived": "Off",
+      "Session List: Show sessions started by agents": "Off",
       "Session List: Sort by": "Updated",
       "Session List: Property visibility: Last Updated Time": "Off",
       "Session List: Property visibility: Environment": "Off",
@@ -106,6 +121,7 @@ describe("sidebarViewCommands", () => {
     expect(settingValues(commands)).toEqual({
       "Sidebar: Owner": "Mine",
       "Session List: Archived": "Off",
+      "Session List: Show sessions started by agents": "Off",
     });
     expect(settingIn(commands, "Sidebar: Owner").choices.map((choice) => choice.label)).toEqual([
       "All",

@@ -8,7 +8,8 @@ export type TaskState = "Not started" | "In progress" | "Done" | "Canceled" | "W
  * A task's state, the one mapping from its board stage that the Tasks page, an agent's
  * Tasks panel and the task's detail all use. A task with milestones also reads from them:
  * a question on one that's the viewer's to answer is waiting on them. A stall isn't a state
- * of its own: it's a question for the requester, so it reads as waiting on them. *started*
+ * of its own: the server asks the requester about it, and that ask's question is what
+ * reads as waiting on them. *started*
  * is the Tasks list's word on whether anyone has picked it up; `false` reads as Not
  * started, never as work under way.
  */
