@@ -97,6 +97,7 @@ from omnigent.host.launch_audit import request_client_audit_attributes
 from omnigent.inner._subprocess_lifecycle import to_thread_joined
 from omnigent.omni_agents.guidance import OmniGuidanceProvider
 from omnigent.omni_agents.routes import create_omni_activation_router
+from omnigent.omni_agents.skill_delivery import AgentSkillsProvider, push_agent_skill_changes
 from omnigent.omni_agents.skill_routes import create_omni_skill_router
 from omnigent.omni_agents.skill_tools import OmniSkillsInstructionsProvider, OmniSkillTools
 from omnigent.omni_agents.tools import OmniTaskTools
@@ -3822,6 +3823,18 @@ def create_app(
             if app.state.factory is not None
             else None
         )
+        # Every session on an Omni Agent's project, roles included, gets the agent's skills.
+        unregister_agent_skills = (
+            register_session_instructions_provider(AgentSkillsProvider(app.state.factory))
+            if app.state.factory is not None
+            else None
+        )
+        # Each skill change reaches the agent's running sessions, like a mandate edit.
+        stop_agent_skill_pushes = (
+            push_agent_skill_changes(app, asyncio.get_running_loop())
+            if app.state.factory is not None
+            else None
+        )
         # Gated per project inside the provider; it reads nothing with the flag off.
         unregister_factory_instructions = (
             register_session_instructions_provider(
@@ -3934,6 +3947,10 @@ def create_app(
                 unregister_omni_skills_instructions()
             if unregister_omni_guidance is not None:
                 unregister_omni_guidance()
+            if stop_agent_skill_pushes is not None:
+                stop_agent_skill_pushes()
+            if unregister_agent_skills is not None:
+                unregister_agent_skills()
             install_background_title_coordinator(None)
             session_pull_requests.install_refresher(None)
             # Record the events the trigger worker still holds, briefly; then another app
