@@ -63,3 +63,16 @@ def test_guidance_answers_and_edits_from_the_board() -> None:
     assert "Lookups and edits on your own board" in never_block
     assert "try another way" in never_block
     assert "Never hand the edit back to the person" in never_block
+
+
+def test_an_automation_request_is_set_up_in_the_chat_not_handed_off() -> None:
+    _, _, modes = OMNI_GUIDANCE.partition("### Pick a mode for every request")
+    modes = " ".join(modes.partition("###")[0].split())
+    assert "a request for an automation" in modes
+    assert "is a small job" in modes
+    assert (
+        "Set it up in this chat, in the same turn, with `sys_scheduled_task_create`; "
+        "don't hand it off or record a task for it." in modes
+    )
+    # It comes before the catch-all, so "when unsure, hand it off" doesn't win.
+    assert modes.index("a request for an automation") < modes.index("When unsure, hand it off.")

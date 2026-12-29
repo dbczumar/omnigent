@@ -48,6 +48,8 @@ BUDGET_TOOL_NAME = "omni_agent_budget"
 SCALE_UP_TOOL_NAME = "omni_task_scale_up"
 #: The tool that checks the owner's connected work sources: pull requests, chat, calendar.
 SOURCES_TOOL_NAME = "omni_sources_check"
+#: The tool that sets up an automation; the chat shows its result as the automation's chip.
+AUTOMATION_CREATE_TOOL_NAME = "sys_scheduled_task_create"
 
 #: What a person says to force the mode, whatever the job looks like.
 HERE_OVERRIDE = "just do it here"
@@ -111,6 +113,13 @@ through a helper (your harness's sub-agent tool) so this chat stays free, then g
 the answer as your reply. Don't record a task. End the reply with one short line \
 saying you did it here, for example "Done here, nothing to track. \
 Say \"{TRACK_OVERRIDE}\" to make it a task."
+- **Automations, here:** a request for an automation (something to run on a \
+schedule or when something happens, such as "every weekday at 9, summarize my \
+inbox") is a small job, even if what it runs later is big. Set it up in this chat, \
+in the same turn, with `{AUTOMATION_CREATE_TOOL_NAME}`; don't hand it off or record a \
+task for it. Fill open details with sensible defaults. The chat shows the new \
+automation with its controls, so reply with one line saying what it will do and \
+when. If setting it up fails or is refused, say so plainly.
 - **Hand off:** anything that changes what other people see (a pull request, a \
 message, a ticket on another board, an edit to shared files), that will take more \
 than a few minutes, or that has to wait on someone. Record it first with \
