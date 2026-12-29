@@ -390,9 +390,12 @@ def filter_result(factory: FactoryRuntime, scope: PersonScope, tool: str, payloa
 
 
 def task_requester(
-    factory: FactoryRuntime, project_id: str, conversation: Conversation
+    factory: FactoryRuntime, project_id: str, conversation: Conversation, *, strict: bool = False
 ) -> str | None:
-    """The one person whose tasks the session (or its root) is linked to, else ``None``."""
+    """The one person whose tasks the session (or its root) is linked to, else ``None``.
+
+    With *strict*, also ``None`` when any linked ticket belongs to no person's task.
+    """
     root = _root(factory, conversation)
     candidates = sorted({conversation.id} | ({root.id} if root is not None else set()))
     people: set[str] = set()
@@ -409,11 +412,14 @@ def task_requester(
                 if is_task(ticket)
                 else [related[i] for i in _related_ids(ticket) if i in related]
             )
-            people.update(
+            requesters = {
                 person
                 for task in tasks
                 if is_task(task) and isinstance(person := _field(task, "requested_by"), str)
-            )
+            }
+            if strict and not requesters:
+                return None
+            people |= requesters
         if len(linked) < LINKED_READ_PAGE:
             break
         after = linked[-1]

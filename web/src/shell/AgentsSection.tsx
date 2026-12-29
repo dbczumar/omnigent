@@ -31,6 +31,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { RadioGroupSegment, RadioGroupSegmented } from "@/components/ui/radio-group";
 import { Textarea } from "@/components/ui/textarea";
 import { useNavigate, useParams } from "@/lib/routing";
 import { useOmniAgentThreadId } from "@/hooks/useIsOmniAgentThread";
@@ -514,6 +515,27 @@ function NewAgentDialog({
             onChange={(event) => setName(event.target.value)}
             autoFocus
           />
+          <div className="flex flex-col gap-1.5">
+            <span id="new-agent-owner" className="text-sm font-medium">
+              Owner
+            </span>
+            {/* Service principal owners need their credentials connected first. */}
+            <RadioGroupSegmented aria-labelledby="new-agent-owner" value="me">
+              <RadioGroupSegment value="me" data-testid="new-agent-owner-me">
+                You
+              </RadioGroupSegment>
+              <RadioGroupSegment
+                value="service_principal"
+                disabled
+                data-testid="new-agent-owner-service-principal"
+              >
+                A service principal
+              </RadioGroupSegment>
+            </RadioGroupSegmented>
+            <span className="text-sm text-muted-foreground">
+              It works with your credentials. Service principal owners are coming.
+            </span>
+          </div>
           <Input
             aria-label="Description"
             placeholder="What it's for (optional)"

@@ -369,6 +369,8 @@ export interface Ticket {
   children?: TicketLink[];
   /** Omitted by older servers, which read as no priority. */
   priority?: TicketPriority;
+  /** On an Omni Agent's board only: who the ticket escalates to. */
+  escalation?: TicketEscalation | null;
 }
 
 /** A parent or child link; `ticket` is null where the caller can't read it. */
@@ -388,6 +390,16 @@ export interface TicketLink {
     requested_by: string | null;
     updated_at: number;
   } | null;
+}
+
+/** Who an agent's ticket escalates to when it needs a review or hands-on work. */
+export interface TicketEscalation {
+  /** The person the ticket names, or null when it names none. */
+  person: string | null;
+  /** False once the named person lost access to the agent. */
+  has_access: boolean;
+  /** Who escalations go to now: the named person, else the project's owner. */
+  escalates_to: string | null;
 }
 
 /** Where the search matched, with server-truncated context for description hits. */
