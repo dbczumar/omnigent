@@ -81,7 +81,7 @@ import {
   MobileHeaderButtonGroup,
   MobileHeaderLink,
 } from "./MobileHeaderButton";
-import { MobileHeaderControlsSlot } from "./MobileHeaderControlsSlot";
+import { MobileHeaderControlsSlot, MobileHeaderTitleSlot } from "./MobileHeaderControlsSlot";
 import { SessionMenuHeader } from "./SessionMenuHeader";
 
 /**
@@ -785,6 +785,7 @@ export function ChatHeader({
           />
         )}
         {hasPageTitle && pageTitle}
+        {isMobile && !conversationId && !hasPageTitle && !settingsMode && <MobileHeaderTitleSlot />}
       </div>
 
       <MobileHeaderButtonGroup className="flex items-center gap-2 max-md:empty:hidden md:group-has-[[data-factory-project-header]]/project-header:shrink-0">

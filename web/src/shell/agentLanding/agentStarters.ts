@@ -62,7 +62,11 @@ const CLOSED_SENTENCE = /[.!?…]["'”’)]*$/;
  * one like "writes release notes"), stands as its own.
  */
 function agentIntroduction(name: string, description: string | null | undefined): string {
-  const text = description?.trim();
+  // A typo'd ending ("x..", "x .") would otherwise show as typed; an ellipsis stays.
+  const text = description
+    ?.trim()
+    .replace(/\s+([.!?])$/, "$1")
+    .replace(/(?<!\.)\.\.$/, ".");
   if (!text) return `I'm ${name}.`;
   if (/^(your|my|our|a|an|the)\s/.test(text) && !CLOSED_SENTENCE.test(text)) {
     return `I'm ${name}, ${text}.`;

@@ -115,3 +115,12 @@
   background: var(--muted-foreground);
   opacity: 0.6;
 }
+
+/* The mobile layout centres the greeting above the composer, so it needs no offsets.
+   Matches the `max-md` variant in index.css, which leaves the desktop app out. */
+@media (width < 1181px) {
+  .agent-landing:not([data-desktop-app] *) {
+    padding-top: 0;
+    margin-bottom: 0;
+  }
+}
