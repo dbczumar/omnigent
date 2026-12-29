@@ -4,7 +4,7 @@ import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type * as FactoryApi from "@/lib/factoryApi";
 import type * as OmniAgentsApi from "@/lib/omniAgentsApi";
-import type { OmniAgent, OmniAgentSpend } from "@/lib/omniAgentsApi";
+import type { OmniAgent, OmniAgentSpend, WorkerHarnessSetting } from "@/lib/omniAgentsApi";
 
 const api = vi.hoisted(() => ({
   getOmniAgent: vi.fn(),
@@ -16,6 +16,8 @@ const api = vi.hoisted(() => ({
   updateMandate: vi.fn(),
   getOmniAgentDeletion: vi.fn(),
   deleteOmniAgent: vi.fn(),
+  getWorkerHarness: vi.fn(),
+  setWorkerHarness: vi.fn(),
   viewerId: vi.fn<() => string | null>(),
 }));
 
@@ -28,6 +30,8 @@ vi.mock("@/lib/omniAgentsApi", async (importOriginal) => ({
   getOmniAgentSpend: api.getOmniAgentSpend,
   getOmniAgentDeletion: api.getOmniAgentDeletion,
   deleteOmniAgent: api.deleteOmniAgent,
+  getWorkerHarness: api.getWorkerHarness,
+  setWorkerHarness: api.setWorkerHarness,
 }));
 vi.mock("@/lib/factoryApi", async (importOriginal) => ({
   ...(await importOriginal<typeof FactoryApi>()),
@@ -91,6 +95,24 @@ function spend(overrides: Partial<OmniAgentSpend> = {}): OmniAgentSpend {
   };
 }
 
+function workerHarness(
+  worker_harness = "claude-native",
+  overrides: Partial<WorkerHarnessSetting> = {},
+): WorkerHarnessSetting {
+  return {
+    object: "omni_agent.worker_harness",
+    agent_id: "a1",
+    worker_harness,
+    is_default: worker_harness === "claude-native",
+    options: [
+      { harness: "claude-native", name: "Claude", ready: true },
+      { harness: "codex-native", name: "Codex", ready: true },
+      { harness: "pi-native", name: "Pi", ready: false },
+    ],
+    ...overrides,
+  };
+}
+
 function renderPage(id = "a1") {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const invalidate = vi.spyOn(queryClient, "invalidateQueries");
@@ -114,6 +136,7 @@ beforeEach(() => {
   // Where Factory is off, the board's settings route answers 404.
   api.readFactorySettings.mockRejectedValue(Object.assign(new Error("Not found"), { status: 404 }));
   api.getOmniAgentSpend.mockResolvedValue(spend());
+  api.getWorkerHarness.mockResolvedValue(workerHarness());
 });
 
 describe("AgentSettingsPage", () => {
@@ -416,5 +439,74 @@ describe("AgentSettingsPage", () => {
     renderPage();
 
     expect(await screen.findByTestId("agent-settings-spend")).toHaveTextContent("Not tracked");
+  });
+  it("lets a Manager pick the workers' harness from those on the agent's host", async () => {
+    api.getOmniAgent.mockResolvedValue(
+      agent({ owner: "ann.lee@example.com", identity: "ann.lee@example.com", access: "manager" }),
+    );
+    // The server keeps the choice, so the refetch after saving reads it back.
+    let stored = workerHarness();
+    api.getWorkerHarness.mockImplementation(async () => stored);
+    api.setWorkerHarness.mockImplementation(async (_id: string, harness: string) => {
+      stored = workerHarness(harness);
+      return stored;
+    });
+    const { invalidate } = renderPage();
+
+    const trigger = await screen.findByRole("combobox", { name: "Workers' harness" });
+    // The default reads as the harness it is, by its product name.
+    await waitFor(() => expect(trigger).toHaveTextContent("Claude Code"));
+    expect(trigger).not.toHaveTextContent("Default");
+    fireEvent.click(trigger);
+    // A harness the host doesn't have isn't offered.
+    expect(screen.queryByRole("option", { name: "Pi" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("option", { name: "Codex" }));
+
+    await waitFor(() => expect(api.setWorkerHarness).toHaveBeenCalledWith("a1", "codex-native"));
+    await waitFor(() =>
+      expect(screen.getByRole("combobox", { name: "Workers' harness" })).toHaveTextContent("Codex"),
+    );
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: ["omni-agents"] });
+  });
+
+  it("shows a refused harness change", async () => {
+    api.getOmniAgent.mockResolvedValue(agent());
+    api.setWorkerHarness.mockRejectedValue(new Error("Codex isn't set up on this agent's host"));
+    renderPage();
+
+    const trigger = await screen.findByRole("combobox", { name: "Workers' harness" });
+    await waitFor(() => expect(trigger).toHaveTextContent("Claude Code"));
+    fireEvent.click(trigger);
+    fireEvent.click(screen.getByRole("option", { name: "Codex" }));
+
+    expect(await screen.findByText("Codex isn't set up on this agent's host")).toBeInTheDocument();
+    expect(screen.getByRole("combobox", { name: "Workers' harness" })).toHaveTextContent(
+      "Claude Code",
+    );
+  });
+
+  it("shows an Editor the workers' harness read-only", async () => {
+    api.getOmniAgent.mockResolvedValue(agent({ access: "editor" }));
+    api.getWorkerHarness.mockResolvedValue(
+      workerHarness("codex-native", {
+        options: [
+          { harness: "claude-native", name: "Claude", ready: null },
+          { harness: "codex-native", name: "Codex", ready: null },
+        ],
+      }),
+    );
+    renderPage();
+
+    expect(await screen.findByTestId("agent-settings-harness")).toHaveTextContent("Codex");
+    expect(screen.queryByRole("combobox", { name: "Workers' harness" })).not.toBeInTheDocument();
+    expect(api.setWorkerHarness).not.toHaveBeenCalled();
+  });
+  it("reads the saved harness from the agent where the setting's route is off", async () => {
+    api.getOmniAgent.mockResolvedValue(agent());
+    api.getWorkerHarness.mockRejectedValue(Object.assign(new Error("Not found"), { status: 404 }));
+    renderPage();
+
+    expect(await screen.findByTestId("agent-settings-harness")).toHaveTextContent("Claude Code");
+    expect(screen.queryByRole("combobox", { name: "Workers' harness" })).not.toBeInTheDocument();
   });
 });

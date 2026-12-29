@@ -307,3 +307,48 @@ export async function listDeletedOmniAgents(signal?: AbortSignal): Promise<OmniA
   );
   return body.data;
 }
+
+/** A harness the agent's workers can run on (server: `agent_worker_harness._view`). */
+export interface WorkerHarnessOption {
+  harness: string;
+  name: string;
+  /** Whether the agent's host can start it; null when unknown or not shown to the caller. */
+  ready: boolean | null;
+}
+
+export interface WorkerHarnessSetting {
+  object: "omni_agent.worker_harness";
+  agent_id: string;
+  worker_harness: string;
+  is_default: boolean;
+  options: WorkerHarnessOption[];
+}
+
+export function workerHarnessQueryKey(projectId: string) {
+  return [...OMNI_AGENTS_QUERY_KEY, projectId, "worker-harness"] as const;
+}
+
+function workerHarnessPath(projectId: string): string {
+  return `/v1/projects/${encodeURIComponent(projectId)}/worker-harness`;
+}
+
+export async function getWorkerHarness(
+  projectId: string,
+  signal?: AbortSignal,
+): Promise<WorkerHarnessSetting> {
+  return json(await authenticatedFetch(workerHarnessPath(projectId), { signal }));
+}
+
+/** Managers only; only workers started afterwards use it. */
+export async function setWorkerHarness(
+  projectId: string,
+  harness: string,
+): Promise<WorkerHarnessSetting> {
+  return json(
+    await authenticatedFetch(workerHarnessPath(projectId), {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ harness }),
+    }),
+  );
+}

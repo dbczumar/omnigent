@@ -9,8 +9,16 @@ import { AgentAutomations } from "@/pages/AgentAutomations";
 import { SettingsGroup } from "@/components/SettingsGroup";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { factoryKeys, updateMandate } from "@/lib/factoryApi";
+import { nativeCodingAgentForHarness } from "@/lib/nativeCodingAgents";
 import { Link, useNavigate, useParams } from "@/lib/routing";
 import {
   OMNI_AGENTS_QUERY_KEY,
@@ -19,12 +27,16 @@ import {
   getOmniAgent,
   getOmniAgentSpend,
   getOmniAgentThread,
+  getWorkerHarness,
   omniAgentSpendQueryKey,
   parseUsdInput,
   resetOmni,
+  setWorkerHarness,
   spendSummary,
   updateOmniAgent,
+  workerHarnessQueryKey,
   type OmniAgent,
+  type WorkerHarnessOption,
 } from "@/lib/omniAgentsApi";
 import { FactoryMandateDialog } from "@/projectHome/FactoryMandateDialog";
 import { FactoryShareDialog } from "@/projectHome/FactoryShareDialog";
@@ -365,9 +377,7 @@ function AgentSettings({ agent }: { agent: OmniAgent }) {
 
       <AgentAutomations agent={agent} canCreate={canEdit} />
 
-      <SettingsGroup title="Workers" testId="agent-settings-workers">
-        <Row label="Harness">{agent.worker_harness ?? "Default"}</Row>
-      </SettingsGroup>
+      <WorkerHarnessSettings agent={agent} canManage={canEdit} />
 
       <BudgetSettings
         agent={agent}
@@ -557,6 +567,99 @@ function BudgetSettings({
                 : "Optional. In dollars per calendar month (UTC). You can also set it in the chat."}
             </span>
           </form>
+        )}
+      </Row>
+    </SettingsGroup>
+  );
+}
+
+/** What workers start on until a Manager picks (server: `DEFAULT_WORKER_HARNESS`). */
+const DEFAULT_WORKER_HARNESS = "claude-native";
+
+/** A harness's product name, as the rest of the app shows it ("Claude Code"). */
+function harnessName(option: WorkerHarnessOption): string {
+  return nativeCodingAgentForHarness(option.harness)?.displayName ?? option.name;
+}
+
+/** The harness new workers on the agent's board start on; Managers change it. */
+function WorkerHarnessSettings({ agent, canManage }: { agent: OmniAgent; canManage: boolean }) {
+  const queryClient = useQueryClient();
+  const queryKey = workerHarnessQueryKey(agent.project_id);
+  const setting = useQuery({
+    queryKey,
+    queryFn: ({ signal }) => getWorkerHarness(agent.project_id, signal),
+    retry: false,
+  });
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const data = setting.data;
+  const current = data?.options.find((option) => option.harness === data.worker_harness);
+  const currentName = current ? harnessName(current) : data?.worker_harness;
+  // Only harnesses the agent's host can start; readiness unknown still may launch.
+  const choices = (data?.options ?? []).filter(
+    (option) => option.ready !== false || option.harness === data?.worker_harness,
+  );
+
+  async function choose(harness: string) {
+    if (harness === data?.worker_harness) return;
+    setSaving(true);
+    setError(null);
+    try {
+      queryClient.setQueryData(queryKey, await setWorkerHarness(agent.project_id, harness));
+      void queryClient.invalidateQueries({ queryKey: OMNI_AGENTS_QUERY_KEY });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Couldn't save the harness.");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <SettingsGroup title="Workers" testId="agent-settings-workers">
+      <Row label="Harness">
+        {!data && setting.isError ? (
+          // Where the setting's route is off (no Factory), the agent's saved value still reads.
+          <span data-testid="agent-settings-harness">
+            {nativeCodingAgentForHarness(agent.worker_harness ?? DEFAULT_WORKER_HARNESS)
+              ?.displayName ?? agent.worker_harness}
+          </span>
+        ) : !data ? (
+          <span className="text-muted-foreground">Loading…</span>
+        ) : !canManage ? (
+          <span data-testid="agent-settings-harness">{currentName}</span>
+        ) : (
+          <div className="flex flex-col items-start gap-2">
+            <Select
+              value={data.worker_harness}
+              disabled={saving}
+              onValueChange={(harness) => void choose(harness)}
+              componentId="agents.settings.worker_harness"
+              valueHasNoPii
+            >
+              <SelectTrigger
+                aria-label="Workers' harness"
+                data-testid="agent-settings-harness-trigger"
+                className="w-48"
+              >
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {choices.map((option) => (
+                  <SelectItem key={option.harness} value={option.harness}>
+                    {harnessName(option)}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            <span className="text-sm text-muted-foreground">
+              New workers start on it; running ones keep theirs.
+            </span>
+          </div>
+        )}
+        {error && (
+          <p className="mt-1 text-sm text-destructive" role="alert">
+            {error}
+          </p>
         )}
       </Row>
     </SettingsGroup>
