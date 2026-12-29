@@ -12,6 +12,7 @@ vi.mock("@/hooks/useScopeCache", () => import("@/test/mockScopeCache"));
 import { SidebarDataProvider } from "@/hooks/useSidebarData";
 import { chooseSidebarOwners, conversationPage } from "@/test/sidebarMockHelpers";
 import { renderSidebar as renderSidebarAt } from "@/test/sidebarTestHelpers";
+import { restoreShippedSidebarDefaults, showWholeSidebarForTests } from "@/test/sidebarNavDefaults";
 import * as automationInboxHook from "@/hooks/useAutomationInbox";
 import * as proactiveInboxHook from "@/hooks/useProactiveInbox";
 import { rememberForkSource, takeListedForkSources } from "@/lib/forkSources";
@@ -454,6 +455,7 @@ beforeEach(() => {
   useSessionWorktreesMock.mockReset();
   useSessionWorktreesMock.mockReturnValue({ data: undefined });
   localStorage.clear();
+  showWholeSidebarForTests();
   resetReadStateForTests();
   clearSessionDrafts();
   clearOptimisticTitles();
@@ -1308,6 +1310,7 @@ describe("Sidebar session list", () => {
 
   it("keeps the picked filter across a remount", () => {
     localStorage.clear();
+    showWholeSidebarForTests();
     mockConversations([
       conv("conv_mine", "Claude Code"),
       conv("conv_shared", "Claude Code", { owner: "other@example.com" }),
@@ -1326,6 +1329,7 @@ describe("Sidebar session list", () => {
 
     cleanup();
     localStorage.clear();
+    showWholeSidebarForTests();
     renderSidebar();
 
     // Pick a non-default slice (default is "mine") so the remount below proves
@@ -1671,7 +1675,7 @@ describe("Sidebar session list", () => {
     expect(inbox).not.toHaveClass("h-8");
     expect(newChat.querySelector("svg")).toHaveClass("text-[var(--sidebar-active-foreground)]");
     expect(inbox.querySelector("svg")).toHaveClass("text-muted-foreground");
-    expect(within(inbox).getByText("Inbox")).toBeInTheDocument();
+    expect(within(inbox).getByText("Tasks")).toBeInTheDocument();
     expect(within(primaryNav).queryByTestId("toggle-selection-mode")).toBeNull();
   });
 
@@ -1684,7 +1688,7 @@ describe("Sidebar session list", () => {
 
     const inbox = screen.getByTestId("inbox-button");
     expect(inbox).not.toHaveClass("bg-[var(--sidebar-active)]");
-    const badge = within(inbox).getByLabelText("2 inbox items waiting");
+    const badge = within(inbox).getByLabelText("2 things need you");
     expect(badge).toHaveClass(
       "bg-[var(--sidebar-active)]",
       "text-[var(--sidebar-active-foreground)]",
@@ -1693,9 +1697,9 @@ describe("Sidebar session list", () => {
   });
 
   it.each([
-    { approvals: 0, automations: 0, label: "0 inbox items waiting", badge: "+" },
-    { approvals: 0, automations: 1, label: "1 inbox item waiting", badge: "1+" },
-    { approvals: 2, automations: 1, label: "3 inbox items waiting", badge: "3+" },
+    { approvals: 0, automations: 0, label: "0 things need you", badge: "+" },
+    { approvals: 0, automations: 1, label: "1 thing needs you", badge: "1+" },
+    { approvals: 2, automations: 1, label: "3 things need you", badge: "3+" },
   ])(
     "combines $approvals approvals and $automations failures until all task pages are checked",
     ({ approvals, automations, label, badge }) => {
@@ -1750,7 +1754,7 @@ describe("Sidebar session list", () => {
       mockConversations([]);
       renderSidebar();
       const inbox = within(screen.getByTestId("inbox-button"));
-      expect(inbox.getByLabelText("At least 100 inbox items waiting")).toHaveTextContent("100+");
+      expect(inbox.getByLabelText("At least 100 things need you")).toHaveTextContent("100+");
       cleanup();
 
       // Unchecked automations qualify the same label rather than replacing it.
@@ -1764,7 +1768,7 @@ describe("Sidebar session list", () => {
         renderSidebar();
         expect(
           within(screen.getByTestId("inbox-button")).getByLabelText(
-            "At least 100 inbox items waiting; more automations not yet checked",
+            "At least 100 things need you; more automations not yet checked",
           ),
         ).toHaveTextContent("100+");
       } finally {
@@ -1791,7 +1795,7 @@ describe("Sidebar session list", () => {
     const row = screen.getByRole("link", { name: /conv_done/ }).closest("li")!;
     expect(within(row).getByRole("img", { name: "New messages" })).toBeInTheDocument();
     expect(
-      within(screen.getByTestId("inbox-button")).getByLabelText("1 inbox item waiting"),
+      within(screen.getByTestId("inbox-button")).getByLabelText("1 thing needs you"),
     ).toHaveTextContent("1");
   });
 
@@ -1807,7 +1811,7 @@ describe("Sidebar session list", () => {
       "bg-[var(--sidebar-active)]",
       "text-[var(--sidebar-active-foreground)]",
     );
-    const badge = within(inbox).getByLabelText("2 inbox items waiting");
+    const badge = within(inbox).getByLabelText("2 things need you");
     expect(badge).toHaveClass("bg-transparent", "text-[var(--sidebar-active-foreground)]");
     expect(badge).not.toHaveClass("bg-[var(--sidebar-active)]");
   });
@@ -1936,7 +1940,7 @@ describe("Sidebar session list", () => {
     expect(within(sessionsSection!).queryByRole("link", { name: "New session" })).toBeNull();
   });
 
-  it("renders the 'Automations' nav row directly under 'New session' and routes to /tasks", () => {
+  it("renders the 'Automations' nav row directly under 'Tasks' and routes to /tasks", () => {
     mockConversations(THREE_TYPE_CONVERSATIONS);
     renderSidebar(true, "/", undefined, AUTOMATIONS_INFO);
 
@@ -1948,16 +1952,13 @@ describe("Sidebar session list", () => {
     // The removed icon-button version must be gone.
     expect(screen.queryByTestId("scheduled-tasks-button")).toBeNull();
 
-    // It sits in the primary nav group right after "New session" and before
-    // the "Inbox" row. Compare document order. (The search box now renders
-    // above this nav group upstream, so we anchor to New session + Inbox — the
-    // two items actually adjacent to Scheduled — rather than the search box.)
+    // Tasks leads the primary nav, Automations follows it, then New session.
+    const tasks = screen.getByTestId("inbox-button");
     const newSession = screen.getByTestId("new-chat-button");
-    const inbox = screen.getByTestId("inbox-button");
-    expect(newSession.compareDocumentPosition(scheduled) & Node.DOCUMENT_POSITION_FOLLOWING).toBe(
+    expect(tasks.compareDocumentPosition(scheduled) & Node.DOCUMENT_POSITION_FOLLOWING).toBe(
       Node.DOCUMENT_POSITION_FOLLOWING,
     );
-    expect(scheduled.compareDocumentPosition(inbox) & Node.DOCUMENT_POSITION_FOLLOWING).toBe(
+    expect(scheduled.compareDocumentPosition(newSession) & Node.DOCUMENT_POSITION_FOLLOWING).toBe(
       Node.DOCUMENT_POSITION_FOLLOWING,
     );
   });
@@ -2326,6 +2327,89 @@ describe("Sidebar session list", () => {
   });
 });
 
+describe("Sidebar shipped nav defaults", () => {
+  const WORKFLOWS_INFO: ServerInfo = { ...AUTOMATIONS_INFO, features: { workflows: true } };
+  const primaryNav = () => screen.getByTestId("sidebar-primary-nav");
+  const follows = (first: HTMLElement, second: HTMLElement) =>
+    (first.compareDocumentPosition(second) & Node.DOCUMENT_POSITION_FOLLOWING) ===
+    Node.DOCUMENT_POSITION_FOLLOWING;
+
+  beforeEach(restoreShippedSidebarDefaults);
+
+  function openMoreMenu() {
+    fireEvent.pointerDown(screen.getByTestId("sidebar-more-nav"), {
+      button: 0,
+      ctrlKey: false,
+      pointerType: "mouse",
+    });
+    return screen.getByTestId("sidebar-more-nav-menu");
+  }
+
+  it("leads with Tasks, then Automations, then More holding New session and Workflows", () => {
+    mockConversations(THREE_TYPE_CONVERSATIONS);
+    renderSidebar(true, "/", undefined, WORKFLOWS_INFO);
+
+    const tasks = within(primaryNav()).getByTestId("inbox-button");
+    const automations = within(primaryNav()).getByTestId("scheduled-tasks-nav");
+    const more = within(primaryNav()).getByTestId("sidebar-more-nav");
+    expect(tasks).toHaveTextContent("Tasks");
+    expect(tasks).toHaveAttribute("href", "/inbox");
+    expect(follows(tasks, automations)).toBe(true);
+    expect(follows(automations, more)).toBe(true);
+    expect(within(primaryNav()).queryByTestId("new-chat-button")).toBeNull();
+    expect(within(primaryNav()).queryByTestId("workflows-nav")).toBeNull();
+
+    const menu = openMoreMenu();
+    expect(
+      within(menu)
+        .getAllByRole("menuitem")
+        .map((item) => item.textContent),
+    ).toEqual(["New session", "Workflows", "Edit sidebar…"]);
+    expect(within(menu).getByRole("menuitem", { name: "New session" })).toHaveAttribute(
+      "href",
+      "/",
+    );
+  });
+
+  it("puts New session back on top from Edit sidebar, and remembers it", () => {
+    mockConversations(THREE_TYPE_CONVERSATIONS);
+    const first = renderSidebar(true, "/", undefined, AUTOMATIONS_INFO);
+    fireEvent.contextMenu(screen.getByTestId("inbox-button"));
+    fireEvent.click(
+      within(screen.getByTestId("sidebar-nav-item-menu")).getByRole("menuitem", {
+        name: "Edit sidebar…",
+      }),
+    );
+    const dialog = screen.getByRole("dialog", { name: "Edit sidebar" });
+    expect(within(dialog).getByRole("switch", { name: "New session" })).toHaveAttribute(
+      "aria-checked",
+      "false",
+    );
+    fireEvent.click(within(dialog).getByRole("switch", { name: "New session" }));
+    fireEvent.keyDown(dialog, { key: "Escape" });
+    first.unmount();
+
+    renderSidebar(true, "/", undefined, AUTOMATIONS_INFO);
+    expect(within(primaryNav()).getByTestId("new-chat-button")).toBeInTheDocument();
+    expect(screen.queryByTestId("sidebar-more-nav")).toBeNull();
+  });
+
+  it("starts with Sessions collapsed, its + still starting a plain session", () => {
+    mockConversations([conv("conv_recent", "Claude Code")]);
+    renderSidebar();
+
+    expect(screen.getByRole("button", { name: /Sessions/ })).toHaveAttribute(
+      "aria-expanded",
+      "false",
+    );
+    expect(screen.queryByText("conv_recent")).toBeNull();
+    expect(screen.getByTestId("sessions-new-session")).toHaveAttribute("href", "/");
+
+    fireEvent.click(screen.getByRole("button", { name: /Sessions/ }));
+    expect(screen.getByText("conv_recent")).toBeInTheDocument();
+  });
+});
+
 describe("Sidebar Edit sidebar", () => {
   const WORKFLOWS_INFO: ServerInfo = { ...AUTOMATIONS_INFO, features: { workflows: true } };
   const primaryNav = () => screen.getByTestId("sidebar-primary-nav");
@@ -2364,13 +2448,13 @@ describe("Sidebar Edit sidebar", () => {
         .getAllByRole("switch")
         .map((toggle) => [toggle.getAttribute("aria-label"), toggle.getAttribute("aria-checked")]),
     ).toEqual([
-      ["New session", "true"],
+      ["Tasks", "true"],
       ["Automations", "true"],
+      ["New session", "true"],
       ["Workflows", "true"],
-      ["Inbox", "true"],
     ]);
-    fireEvent.click(within(dialog).getByRole("switch", { name: "Inbox" }));
-    expect(within(dialog).getByRole("switch", { name: "Inbox" })).toHaveAttribute(
+    fireEvent.click(within(dialog).getByRole("switch", { name: "Tasks" }));
+    expect(within(dialog).getByRole("switch", { name: "Tasks" })).toHaveAttribute(
       "aria-checked",
       "false",
     );
@@ -2378,7 +2462,7 @@ describe("Sidebar Edit sidebar", () => {
 
     expect(screen.queryByTestId("inbox-button")).toBeNull();
     const menu = openMoreMenu();
-    const inbox = within(menu).getByRole("menuitem", { name: "Inbox" });
+    const inbox = within(menu).getByRole("menuitem", { name: "Tasks" });
     expect(inbox).toHaveAttribute("href", "/inbox");
     expect(within(menu).getByRole("menuitem", { name: "Edit sidebar…" })).toBeInTheDocument();
     expect(screen.getByTestId("new-chat-button")).toHaveClass("bg-[var(--sidebar-active)]");
@@ -2472,17 +2556,17 @@ describe("Sidebar Edit sidebar", () => {
 
     // Hiding the source row and showing it again re-creates it; focus still finds the row.
     dialog = openEditSidebarFrom(screen.getByTestId("inbox-button"));
-    fireEvent.click(within(dialog).getByRole("switch", { name: "Inbox" }));
+    fireEvent.click(within(dialog).getByRole("switch", { name: "Tasks" }));
     expect(screen.queryByTestId("inbox-button")).toBeNull();
     expect(screen.getByTestId("sidebar-more-nav")).toBeInTheDocument();
-    fireEvent.click(within(dialog).getByRole("switch", { name: "Inbox" }));
+    fireEvent.click(within(dialog).getByRole("switch", { name: "Tasks" }));
     expect(screen.getByTestId("inbox-button")).toBeInTheDocument();
     expect(screen.queryByTestId("sidebar-more-nav")).toBeNull();
     fireEvent.keyDown(dialog, { key: "Escape" });
     await waitFor(() => expect(screen.getByTestId("inbox-button")).toHaveFocus());
 
     dialog = openEditSidebarFrom(screen.getByTestId("inbox-button"));
-    fireEvent.click(within(dialog).getByRole("switch", { name: "Inbox" }));
+    fireEvent.click(within(dialog).getByRole("switch", { name: "Tasks" }));
     fireEvent.keyDown(dialog, { key: "Escape" });
     const more = screen.getByRole("button", { name: "More sidebar items" });
     await waitFor(() => expect(more).toHaveFocus());
@@ -2548,12 +2632,12 @@ describe("Sidebar Edit sidebar", () => {
 
     fireEvent.click(within(openMoreMenu()).getByRole("menuitem", { name: "Edit sidebar…" }));
     const dialog = screen.getByRole("dialog", { name: "Edit sidebar" });
-    fireEvent.click(within(dialog).getByRole("switch", { name: "Inbox" }));
+    fireEvent.click(within(dialog).getByRole("switch", { name: "Tasks" }));
     fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
 
     expect(screen.queryByTestId("sidebar-more-nav")).toBeNull();
     expect(screen.getByTestId("inbox-button")).toBeInTheDocument();
-    await waitFor(() => expect(screen.getByTestId("new-chat-button")).toHaveFocus());
+    await waitFor(() => expect(screen.getByTestId("inbox-button")).toHaveFocus());
   });
 
   it("carries a hidden Inbox's badge into More, with a dot on the More row", () => {
@@ -2563,8 +2647,8 @@ describe("Sidebar Edit sidebar", () => {
 
     const more = screen.getByRole("button", { name: "More sidebar items, new activity" });
     expect(within(more).getByTestId("sidebar-more-nav-dot")).toBeInTheDocument();
-    const inbox = within(openMoreMenu()).getByRole("menuitem", { name: /^Inbox/ });
-    expect(within(inbox).getByLabelText("1 inbox item waiting")).toHaveTextContent("1");
+    const inbox = within(openMoreMenu()).getByRole("menuitem", { name: /^Tasks/ });
+    expect(within(inbox).getByLabelText("1 thing needs you")).toHaveTextContent("1");
   });
 
   it("leaves the More row without a dot while no hidden row has a badge", () => {

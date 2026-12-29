@@ -29,6 +29,7 @@ import { Sidebar } from "./Sidebar";
 import { SIDEBAR_ACTIVE_HIGHLIGHT } from "./sidebarStyles";
 import { EXPANDED_PROJECT_SECTIONS_STORAGE_KEY } from "./sidebarNav";
 import { FactoryTeamPanel } from "@/projectHome/FactoryTeamPanel";
+import { showWholeSidebarForTests } from "@/test/sidebarNavDefaults";
 
 const activeHighlight = SIDEBAR_ACTIVE_HIGHLIGHT.split(" ");
 
@@ -110,6 +111,7 @@ afterEach(() => {
   client?.clear();
   resetLandingDraft();
   localStorage.clear();
+  showWholeSidebarForTests();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
@@ -122,6 +124,7 @@ function renderSharedProjects(
   showHarness = false,
 ) {
   localStorage.clear();
+  showWholeSidebarForTests();
   writeSidebarViewPreferences({ ...DEFAULT_SIDEBAR_VIEW, show: showHarness ? ["harness"] : [] });
   if (ownerFilter) writeSidebarOwnerFilter(ownerFilter);
   const sharing = {

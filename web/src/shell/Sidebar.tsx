@@ -119,7 +119,6 @@ import {
   GitForkIcon,
   GitPullRequestIcon,
   Grid2X2Icon,
-  InboxIcon,
   ListChecksIcon,
   ListChevronsDownUpIcon,
   ListChevronsUpDownIcon,
@@ -1010,7 +1009,7 @@ function InboxBadge({
 }) {
   return (
     <span
-      title={incomplete ? "Open Inbox to check older automations." : undefined}
+      title={incomplete ? "Open Tasks to check older automations." : undefined}
       aria-label={inboxBadgeLabel(count, incomplete, capped)}
       className={cn(
         "ml-auto inline-flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-[0.75em] font-medium text-[var(--sidebar-active-foreground)] tabular-nums",
@@ -1024,7 +1023,7 @@ function InboxBadge({
 }
 
 function inboxBadgeLabel(count: number, incomplete: boolean, capped: boolean): string {
-  const items = count === 1 ? "1 inbox item waiting" : `${count} inbox items waiting`;
+  const items = count === 1 ? "1 thing needs you" : `${count} things need you`;
   // The server stops counting suggestions at its limit, so the total is a floor.
   const label = capped ? `At least ${items}` : items;
   return incomplete ? `${label}; more automations not yet checked` : label;
@@ -1420,6 +1419,17 @@ function SidebarImpl({
     ) : null;
   // The promoted rows available to this viewer, in sidebar order, for Edit sidebar and More.
   const promotedNavItems: PromotedNavItem[] = [
+    // Tasks keeps the "inbox" ID so a device that hid Inbox keeps it hidden.
+    {
+      id: "inbox",
+      label: "Tasks",
+      icon: ListChecksIcon,
+      to: "/inbox",
+      badge: inboxBadge(false),
+    },
+    ...(automationsEnabled
+      ? [{ id: "automations", label: "Automations", icon: ClockIcon, to: "/tasks" }]
+      : []),
     {
       id: "new-session",
       label: "New session",
@@ -1427,19 +1437,9 @@ function SidebarImpl({
       to: "/",
       onClick: onNewSessionClick,
     },
-    ...(automationsEnabled
-      ? [{ id: "automations", label: "Automations", icon: ClockIcon, to: "/tasks" }]
-      : []),
     ...(workflowsPageEnabled
       ? [{ id: "workflows", label: "Workflows", icon: WorkflowIcon, to: "/workflows" }]
       : []),
-    {
-      id: "inbox",
-      label: "Inbox",
-      icon: InboxIcon,
-      to: "/inbox",
-      badge: inboxBadge(false),
-    },
     ...(spacesEnabled
       ? [{ id: "spaces", label: "Spaces", icon: SPACES_ICON, to: SPACES_PATH }]
       : []),
@@ -2052,6 +2052,65 @@ function SidebarImpl({
             send). Rendered as a Link so cmd/middle-click opens it in a new
             tab; onNavClick still closes the sidebar on a plain mobile tap. */}
               <PromotedNavCustomization items={promotedNavItems} hidden={hiddenNavItems}>
+                {isNavItemShown("inbox") && (
+                  <PromotedNavItemMenu id="inbox" to="/inbox">
+                    <Button
+                      asChild
+                      variant="ghost"
+                      className={cn(
+                        SIDEBAR_ROW,
+                        "w-full justify-start border-0 font-normal mobile-touch-target",
+                        SIDEBAR_HOVER_HIGHLIGHT,
+                        isInboxPage && SIDEBAR_ACTIVE_HIGHLIGHT,
+                      )}
+                      data-testid="inbox-button"
+                    >
+                      <Link to="/inbox" onClick={onNavClick} componentId="sidebar.inbox">
+                        <ListChecksIcon
+                          className={cn(
+                            "ui-icon",
+                            isInboxPage
+                              ? "text-[var(--sidebar-active-foreground)]"
+                              : "text-muted-foreground",
+                          )}
+                        />
+                        Tasks
+                        {inboxBadge(isInboxPage)}
+                      </Link>
+                    </Button>
+                  </PromotedNavItemMenu>
+                )}
+                {/* Automations stays a top-level row, right under Tasks. */}
+                {automationsEnabled && isNavItemShown("automations") && (
+                  <PromotedNavItemMenu id="automations" to="/tasks">
+                    <Button
+                      asChild
+                      className={cn(
+                        // Same shared nav-row construct as "New session" / "Inbox" so
+                        // the active-pill, hover, insets, icon column, and text weight
+                        // all match post-refactor.
+                        SIDEBAR_ROW,
+                        "w-full justify-start border-0 font-normal mobile-touch-target",
+                        SIDEBAR_HOVER_HIGHLIGHT,
+                        isTasksPage && SIDEBAR_ACTIVE_HIGHLIGHT,
+                      )}
+                      variant="ghost"
+                      data-testid="scheduled-tasks-nav"
+                    >
+                      <Link to="/tasks" onClick={onNavClick} componentId="sidebar.tasks">
+                        <ClockIcon
+                          className={cn(
+                            "ui-icon",
+                            isTasksPage
+                              ? "text-[var(--sidebar-active-foreground)]"
+                              : "text-muted-foreground",
+                          )}
+                        />
+                        Automations
+                      </Link>
+                    </Button>
+                  </PromotedNavItemMenu>
+                )}
                 {isNavItemShown("new-session") && (
                   <PromotedNavItemMenu id="new-session" to="/">
                     <Button
@@ -2086,37 +2145,6 @@ function SidebarImpl({
                     </Button>
                   </PromotedNavItemMenu>
                 )}
-                {/* Keep Scheduled in the primary nav group with the same row treatment as New session. */}
-                {automationsEnabled && isNavItemShown("automations") && (
-                  <PromotedNavItemMenu id="automations" to="/tasks">
-                    <Button
-                      asChild
-                      className={cn(
-                        // Same shared nav-row construct as "New session" / "Inbox" so
-                        // the active-pill, hover, insets, icon column, and text weight
-                        // all match post-refactor.
-                        SIDEBAR_ROW,
-                        "w-full justify-start border-0 font-normal mobile-touch-target",
-                        SIDEBAR_HOVER_HIGHLIGHT,
-                        isTasksPage && SIDEBAR_ACTIVE_HIGHLIGHT,
-                      )}
-                      variant="ghost"
-                      data-testid="scheduled-tasks-nav"
-                    >
-                      <Link to="/tasks" onClick={onNavClick} componentId="sidebar.tasks">
-                        <ClockIcon
-                          className={cn(
-                            "ui-icon",
-                            isTasksPage
-                              ? "text-[var(--sidebar-active-foreground)]"
-                              : "text-muted-foreground",
-                          )}
-                        />
-                        Automations
-                      </Link>
-                    </Button>
-                  </PromotedNavItemMenu>
-                )}
                 {workflowsPageEnabled && isNavItemShown("workflows") && (
                   <PromotedNavItemMenu id="workflows" to="/workflows">
                     <Button
@@ -2140,34 +2168,6 @@ function SidebarImpl({
                           )}
                         />
                         Workflows
-                      </Link>
-                    </Button>
-                  </PromotedNavItemMenu>
-                )}
-                {isNavItemShown("inbox") && (
-                  <PromotedNavItemMenu id="inbox" to="/inbox">
-                    <Button
-                      asChild
-                      variant="ghost"
-                      className={cn(
-                        SIDEBAR_ROW,
-                        "w-full justify-start border-0 font-normal mobile-touch-target",
-                        SIDEBAR_HOVER_HIGHLIGHT,
-                        isInboxPage && SIDEBAR_ACTIVE_HIGHLIGHT,
-                      )}
-                      data-testid="inbox-button"
-                    >
-                      <Link to="/inbox" onClick={onNavClick} componentId="sidebar.inbox">
-                        <InboxIcon
-                          className={cn(
-                            "ui-icon",
-                            isInboxPage
-                              ? "text-[var(--sidebar-active-foreground)]"
-                              : "text-muted-foreground",
-                          )}
-                        />
-                        Inbox
-                        {inboxBadge(isInboxPage)}
                       </Link>
                     </Button>
                   </PromotedNavItemMenu>
@@ -10582,11 +10582,23 @@ export function isMobileViewport(): boolean {
   return !isDesktopLayout();
 }
 
-// Default collapse state: every section (Pinned / Projects / Chats / Shared)
-// starts expanded. Archived no longer lives in the sidebar (it's on the
-// Settings page). Once the user toggles any header, the stored array (even an
-// empty one) becomes the preference and persists across reloads.
+// Default collapse state: the flat Sessions list ("Chats") starts collapsed, so
+// the nav leads with tasks, agents and projects; the other sections start
+// expanded. Archived no longer lives in the sidebar (it's on the Settings page).
+// Once the user toggles any header, the stored array (even an empty one) becomes
+// the preference and persists across reloads.
+const DEFAULT_COLLAPSED_SIDEBAR_SECTIONS: readonly string[] = ["Chats"];
+
 function readCollapsedSidebarSections(): string[] {
+  if (typeof window !== "undefined") {
+    try {
+      if (window.localStorage.getItem(COLLAPSED_SIDEBAR_SECTIONS_STORAGE_KEY) === null) {
+        return [...DEFAULT_COLLAPSED_SIDEBAR_SECTIONS];
+      }
+    } catch {
+      return [...DEFAULT_COLLAPSED_SIDEBAR_SECTIONS];
+    }
+  }
   return readStoredStringList(COLLAPSED_SIDEBAR_SECTIONS_STORAGE_KEY);
 }
 
