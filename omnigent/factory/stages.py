@@ -84,8 +84,8 @@ _DEFAULT_STAGES = {
     ),
     "review": (
         "In review",
-        "Waiting for review. List what changed and how it was tested; the reviewer "
-        "approves it or sends it back with what's missing.",
+        "Ready for review. List what changed and how it was tested, so a reviewer can "
+        "approve it or send it back with what's missing.",
     ),
     "done": (
         "Done",

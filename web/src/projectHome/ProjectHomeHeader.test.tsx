@@ -1419,7 +1419,7 @@ describe("ProjectHomeTitle", () => {
       mocks.realFactoryProject = true;
       renderTitle({ factoryAvailable: true, showActions: true });
       const newTicket = await screen.findByRole("button", { name: "New ticket" });
-      if (width >= 1181) await screen.findByRole("button", { name: "Chat" });
+      if (width >= 1181) await screen.findByRole("button", { name: "Chat with Coordinator" });
       expect(newTicket).toHaveAttribute("data-variant", width < 1181 ? "default" : "outline");
       expect(screen.getByRole("button", { name: "Connections" })).toBeInTheDocument();
       expect(screen.getByRole("button", { name: "Project settings" })).toBeInTheDocument();
@@ -1462,7 +1462,7 @@ describe("ProjectHomeTitle", () => {
         fireEvent.click(await screen.findByRole("button", { name: "New session" }));
         expect(useProjectComposerStore.getState().open).toBe(true);
       }
-      expect(screen.queryByRole("button", { name: "Chat" })).toBeNull();
+      expect(screen.queryByRole("button", { name: "Chat with Coordinator" })).toBeNull();
       expect(screen.queryByRole("button", { name: "New ticket" })).toBeNull();
     },
   );
@@ -1473,12 +1473,14 @@ describe("ProjectHomeTitle", () => {
     mocks.realFactoryProject = true;
     const client = renderTitle({ factoryAvailable: true, showActions: true });
     const newTicket = await screen.findByRole("button", { name: "New ticket" });
-    const chat = await screen.findByRole("button", { name: "Chat" });
-    expect(screen.getAllByRole("button", { name: /^(Chat|New ticket)$/ })).toHaveLength(2);
+    const chat = await screen.findByRole("button", { name: "Chat with Coordinator" });
+    expect(
+      screen.getAllByRole("button", { name: /^(Chat with Coordinator|New ticket)$/ }),
+    ).toHaveLength(2);
     expect(chat).toHaveAttribute("data-variant", "default");
     expect(newTicket).toHaveAttribute("data-variant", "outline");
     // Below xl both are icon-only, so their names come from aria-label.
-    expect(chat).toHaveAttribute("aria-label", "Chat");
+    expect(chat).toHaveAttribute("aria-label", "Chat with Coordinator");
     expect(newTicket).toHaveAttribute("aria-label", "New ticket");
     fireEvent.click(chat);
     await waitFor(() =>
@@ -1506,7 +1508,7 @@ describe("ProjectHomeTitle", () => {
         "default",
       ),
     );
-    expect(screen.queryByRole("button", { name: /^Chat$/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Chat with / })).toBeNull();
   });
 
   it.each([false, true])("opens owner settings and actions (Factory: %s)", (factoryFeature) => {
@@ -1543,7 +1545,7 @@ describe("ProjectHomeTitle", () => {
     const client = renderTitle({ sharedLevel: level, factoryAvailable: true, showActions: true });
     if (level === 1) {
       expect(screen.queryByRole("button", { name: "New session" })).toBeNull();
-      expect(screen.queryByRole("button", { name: "Chat" })).toBeNull();
+      expect(screen.queryByRole("button", { name: "Chat with Coordinator" })).toBeNull();
       expect(screen.queryByRole("button", { name: "New ticket" })).toBeNull();
     }
     expect(screen.queryByRole("button", { name: "Project settings" })).toBeNull();

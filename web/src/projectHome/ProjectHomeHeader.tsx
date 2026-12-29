@@ -507,7 +507,7 @@ function FactoryHeaderBoardActions({
               aria-expanded={open}
               aria-controls={open ? "project-session-panel" : undefined}
               className="w-7 min-w-0 px-0 xl:@3xl/project-header:w-auto xl:@3xl/project-header:max-w-56 xl:@3xl/project-header:px-2.5"
-              aria-label="Chat"
+              aria-label={`Chat with ${lead.name}`}
               onClick={() => {
                 if (open) {
                   closeComposer();
