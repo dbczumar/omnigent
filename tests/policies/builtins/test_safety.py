@@ -1643,6 +1643,19 @@ def test_the_example_watch_is_one_the_check_takes() -> None:
     assert result["result"] == "ASK", result
 
 
+def test_a_watch_of_all_services_is_refused_before_anyone_approves_it() -> None:
+    import json
+
+    from omnigent.server.scheduled.trigger_templates import TRIGGER_TEMPLATE_EXAMPLE
+
+    template = {**json.loads(TRIGGER_TEMPLATE_EXAMPLE), "scope": "all", "scope_operator": "is"}
+    result = _ask_to_create(
+        {"name": "All incidents", "permission_mode": "default", "trigger_template": template}
+    )
+    assert result["result"] == "DENY", result
+    assert "scope 'all' isn't a service name" in str(result["reason"])
+
+
 def test_the_tool_shows_the_same_example_as_the_refusals() -> None:
     from omnigent.server.scheduled import trigger_templates
     from omnigent.tools.builtins import scheduled_tasks

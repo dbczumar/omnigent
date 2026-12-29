@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import time
 import uuid
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager, contextmanager, nullcontext, suppress
@@ -165,6 +166,7 @@ from omnigent.stores.conversation_store import (
     ROLE_APPROVAL_REQUIRED_LABEL_KEY,
     ROLE_LAUNCH_WITHDRAWN_LABEL_KEY,
     RUN_INTERRUPTED_AT_LABEL_KEY,
+    RUNNER_LIVENESS_TTL_S,
     SCHEDULED_TASK_ACTIVITY_LABEL_KEY,
     SCHEDULED_TASK_INITIAL_RUN_LABEL_KEY,
     SCHEDULED_TASK_ORIGIN_LABEL_KEY,
@@ -9293,6 +9295,33 @@ class SqlAlchemyConversationStore(ConversationStore):
                         SqlConversationMetadata.blocked_on.is_not(None),
                     ),
                 )
+                .limit(limit)
+            ).all()
+        return [row.id for row in rows]
+
+    def list_running_session_ids(self, project_ids: Sequence[str], limit: int = 200) -> list[str]:
+        """
+        Return sessions of the projects whose stored turn status is running.
+
+        See the abstract method. The project index narrows it to the projects' sessions.
+        """
+        wanted = sorted({project_id for project_id in project_ids if project_id})
+        if not wanted or limit <= 0:
+            return []
+        # A row a dead runner left running stays so until it's settled, so only live
+        # runners' rows are read, and the limit can't fill up with stale ones.
+        seen_since = int(time.time()) - RUNNER_LIVENESS_TTL_S
+        with self._session("list_running_session_ids") as session:
+            rows = session.execute(
+                select(SqlConversationMetadata.id)
+                .where(
+                    SqlConversationMetadata.workspace_id == current_workspace_id(),
+                    SqlConversationMetadata.project_id.in_(wanted),
+                    SqlConversationMetadata.live_status == encode_session_live_status("running"),
+                    SqlConversationMetadata.runner_id.is_not(None),
+                    SqlConversationMetadata.runner_last_seen >= seen_since,
+                )
+                .order_by(SqlConversationMetadata.runner_last_seen.desc())
                 .limit(limit)
             ).all()
         return [row.id for row in rows]

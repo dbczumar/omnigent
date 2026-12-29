@@ -12,7 +12,7 @@ over the same bridge. Both refuse outside an agent's project.
   creating agent's owner and, copied once at creation, its Managers; it nests under its
   creator, is turned on, and lets its creator's board file work on it.
 - ``agent_list``: the person's other agents, each with what it takes on, its owner,
-  Managers and this month's activity, and the person's own thread with it. Naming one
+  Managers, and the person's own thread with it. Naming one
   gets that thread, made on first use, so a chat reaches the agent with
   ``sys_session_message`` under the usual thread rules.
 - ``omni_share_review_done``: records that the owner's chat showed its one-time review
@@ -285,9 +285,8 @@ _LIST_SCHEMA = {
     "description": (
         "The person's other Omni Agents, and those shared with them as Editor or Manager: "
         "id, name, description, `intake` (what it takes on and how to ask), `access` "
-        "(owner, editor or manager), `owner`, `managers`, `activity` (this month's work "
-        "from its board, with a one-line `summary`, or null while its board is off) and "
-        "`session_id`, the person's own thread with it, or null until they have one. "
+        "(owner, editor or manager), `owner`, `managers` and `session_id`, the person's "
+        "own thread with it, or null until they have one. "
         "Pass agent_id, or the name the person called it, to get that agent's thread, made "
         "on first use. Reach the agent "
         "by sending its session_id a message with "

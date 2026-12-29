@@ -965,23 +965,15 @@ describe("AgentTasksPanel", () => {
   });
 
   it("shows no Activity or month's spend, even to the owner and Managers", async () => {
-    const activity = {
-      merged_prs: 7,
-      merged_prs_more: false,
-      tasks_done: 12,
-      tasks_done_more: false,
-      since: now - 3600,
-      summary: "7 PRs merged · 12 tasks done this month",
-    };
     renderPanel(
       [task({ id: "t-own", title: "Answer the release question" })],
       "conv_1",
       spendBody(),
-      { access: "manager", activity },
+      { access: "manager" },
     );
     // Each task's cost still shows on its row.
     expect(await screen.findByTestId("task-row-extra-t-own")).toHaveTextContent("$4.50");
-    expect(screen.queryByTestId("agent-activity")).not.toBeInTheDocument();
+    expect(screen.queryByText(/merged|tasks done|No activity/)).not.toBeInTheDocument();
     expect(screen.queryByTestId("agent-spend")).not.toBeInTheDocument();
     expect(screen.queryByTestId("agent-spend-coordination")).not.toBeInTheDocument();
   });
@@ -1012,14 +1004,5 @@ describe("AgentTasksPanel", () => {
     expect(screen.getByTestId("task-row-subtitle-t-other")).toHaveTextContent(
       /^Waiting on the build\. · Deploys · /,
     );
-  });
-
-  it("shows an Editor no Activity", async () => {
-    renderPanel(board, "conv_1", undefined, {
-      access: "editor",
-      activity: { summary: "7 PRs merged · 12 tasks done" },
-    });
-    expect(await screen.findByTestId("global-tasks-needs-you")).toBeInTheDocument();
-    expect(screen.queryByTestId("agent-activity")).not.toBeInTheDocument();
   });
 });
