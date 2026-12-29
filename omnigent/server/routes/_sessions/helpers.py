@@ -12863,6 +12863,13 @@ def _reject_server_reserved_label_seed(
         raise OmnigentError(
             "The project identity label is server-owned", code=ErrorCode.INVALID_INPUT
         )
+    from omnigent.factory.ticket_workers import TICKET_WORKER_LABEL_KEY
+
+    if any(key.casefold() == TICKET_WORKER_LABEL_KEY for key in labels):
+        # It lets a session act as its role on that ticket, sign-offs included.
+        raise OmnigentError(
+            "The ticket worker label is server-owned", code=ErrorCode.INVALID_INPUT
+        )
     if AUTO_COMPACT_WINDOW_LABEL_KEY in labels:
         if not at_creation:
             raise OmnigentError(

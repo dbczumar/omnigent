@@ -181,6 +181,8 @@ class TicketWorker:
 
     ticket_id: str
     title: str
+    #: The ticket's review session from a reviewer role, apart from that role's worker.
+    review: bool = False
 
 
 async def wait_for_local_role_starts(project_id: str, identity_id: str) -> None:
@@ -1001,7 +1003,9 @@ async def _start_identity_session(
             return identity.active_session_id
         from omnigent.factory.ticket_workers import ticket_worker_id
 
-        return ticket_worker_id(factory, project, ticket.ticket_id, identity.id)
+        return ticket_worker_id(
+            factory, project, ticket.ticket_id, identity.id, review=ticket.review
+        )
 
     async def require_starter_access() -> None:
         if router_check is not None and not await asyncio.to_thread(router_check):
@@ -1336,7 +1340,11 @@ async def _start_identity_session(
                 {
                     **fields,
                     "agent_revision": (agent.bundle_location, agent.version) if agent else None,
-                    **({"ticket_worker": ticket.ticket_id} if ticket is not None else {}),
+                    **(
+                        {"ticket_worker": ticket.ticket_id, "ticket_review": ticket.review}
+                        if ticket is not None
+                        else {}
+                    ),
                 },
                 generated_worktree="git" in fields
                 and with_project_defaults(identity.session_overrides, project.config).get(
