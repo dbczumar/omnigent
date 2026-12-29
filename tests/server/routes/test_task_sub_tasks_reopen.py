@@ -1,4 +1,4 @@
-"""A done task's state follows its milestones: placing an open one under it reopens it."""
+"""A done task's state follows its sub-tasks: placing an open one under it reopens it."""
 
 from __future__ import annotations
 
@@ -70,7 +70,7 @@ async def _stage(client: httpx.AsyncClient, project_id: str, ticket_id: str) -> 
     return read.json()["stage_id"]
 
 
-async def test_placing_open_milestones_under_a_task_its_done_first_one_closed_reopens_it(
+async def test_placing_open_sub_tasks_under_a_task_its_done_first_one_closed_reopens_it(
     server: Any,  # noqa: F811
     db_uri: str,
 ) -> None:
@@ -90,19 +90,19 @@ async def test_placing_open_milestones_under_a_task_its_done_first_one_closed_re
         await _place(client, board, task, await _ticket(client, board, title))
         await briefs.heard(board, task)
 
-    # Back where it closed from, reading its milestones again.
+    # Back where it closed from, reading its sub-tasks again.
     assert await _stage(client, board, task) == "in_progress"
     row = await _task_row(client, board, task)
     assert row["progress"] == {"done": 1, "total": 4, "state": "in_progress"}
     assert row["latest_update"] == "1 of 4 sub-tasks done. Next: “Fix merged”."
 
 
-async def test_a_task_someone_closed_by_hand_reopens_only_when_a_milestone_is_added(
+async def test_a_task_someone_closed_by_hand_reopens_only_when_a_sub_task_is_added(
     server: Any,  # noqa: F811
     db_uri: str,
 ) -> None:
-    """Guards that a person's close stands through progress on its milestones, and that a
-    task reopened by a new milestone closes again once every milestone is done."""
+    """Guards that a person's close stands through progress on its sub-tasks, and that a
+    task reopened by a new sub-task closes again once every sub-task is done."""
     client, _provider, app = await server("factory")
     board = await _project(client, db_uri)
     _agent_board(db_uri, board)
@@ -123,7 +123,7 @@ async def test_a_task_someone_closed_by_hand_reopens_only_when_a_milestone_is_ad
     await _place(client, board, task, third)
     await briefs.heard(board, task)
     assert await _stage(client, board, task) == "in_progress"
-    # Progress on the milestones it was closed over leaves the close standing.
+    # Progress on the sub-tasks it was closed over leaves the close standing.
     closed = await client.patch(
         f"/v1/projects/{board}/tickets/{task}", headers=AS_ALICE, json={"stage_id": "done"}
     )
@@ -150,12 +150,12 @@ async def test_a_task_someone_closed_by_hand_reopens_only_when_a_milestone_is_ad
     assert await _stage(client, board, task) == "done"
 
 
-async def test_a_done_task_reopens_for_a_new_milestone_after_one_left_and_much_activity(
+async def test_a_done_task_reopens_for_a_new_sub_task_after_one_left_and_much_activity(
     server: Any,  # noqa: F811
     db_uri: str,
 ) -> None:
-    """Guards that a milestone swapped in at the same count, after more activity than one
-    page of events, still reopens the task: it's a new milestone, not the one it closed over."""
+    """Guards that a sub-task swapped in at the same count, after more activity than one
+    page of events, still reopens the task: it's a new sub-task, not the one it closed over."""
     client, _provider, app = await server("factory")
     board = await _project(client, db_uri)
     _agent_board(db_uri, board)
@@ -194,11 +194,11 @@ async def _move(client: httpx.AsyncClient, project_id: str, ticket_id: str, stag
     assert moved.status_code == 200, moved.text
 
 
-async def test_a_done_task_with_milestones_open_says_so_and_keeps_counting(
+async def test_a_done_task_with_sub_tasks_open_says_so_and_keeps_counting(
     server: Any,  # noqa: F811
     db_uri: str,
 ) -> None:
-    """Guards that a Done task whose milestones aren't all finished never claims they are:
+    """Guards that a Done task whose sub-tasks aren't all finished never claims they are:
     its brief reads the same counts as its progress, and follows them while it stays done."""
     client, _provider, app = await server("factory")
     board = await _project(client, db_uri)
@@ -222,7 +222,7 @@ async def test_a_done_task_with_milestones_open_says_so_and_keeps_counting(
         "Done: all 4 sub-tasks finished."
     )
 
-    # A milestone it closed over opening again leaves the close standing, not its claim.
+    # A sub-task it closed over opening again leaves the close standing, not its claim.
     await _move(client, board, opened[2], "in_progress")
     await briefs.heard(board, opened[2])
     assert await _stage(client, board, task) == "done"
@@ -232,7 +232,7 @@ async def test_a_done_task_with_milestones_open_says_so_and_keeps_counting(
     # Nothing changed since, so another pass writes nothing.
     assert await briefs.reconcile(board, task) is None
 
-    # A final update someone writes on the task stands through its milestones' progress.
+    # A final update someone writes on the task stands through its sub-tasks' progress.
     final = await client.post(
         f"/v1/projects/{board}/tickets/{task}/comments",
         headers=AS_ALICE,

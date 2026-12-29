@@ -4,7 +4,7 @@ import { PullRequestTiming } from "@/lib/pullRequestTiming";
 const timing = (cached = false) => new PullRequestTiming("conv_1", "host", cached, 1000);
 
 describe("PullRequestTiming", () => {
-  it("reports each milestone's first time, relative to the info request", () => {
+  it("reports each checkpoint's first time, relative to the info request", () => {
     const run = timing();
     run.mark("state", 1820.4, "ready");
     run.mark("state", 5000, "error");

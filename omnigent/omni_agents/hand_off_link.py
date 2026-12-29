@@ -20,9 +20,9 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING, Any
 
-from omnigent.factory.milestones import STUCK_LABEL
 from omnigent.factory.stages import CANCELLED, DONE, project_stages
 from omnigent.factory.stall import HANDED_OFF_LABEL, NEEDS_HUMAN_LABEL, system_event
+from omnigent.factory.sub_tasks import STUCK_LABEL
 from omnigent.omni_agents.hand_offs import (
     ASKED_BY_LABEL,
     HAND_OFF_CHAT_LABEL,

@@ -1,5 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type * as SessionsApiModule from "@/lib/sessionsApi";
 import { copyText } from "@/lib/clipboard";
@@ -1827,9 +1828,11 @@ describe("TaskNotice", () => {
     });
     render(
       <QueryClientProvider client={queryClient}>
-        <ConversationScopeContext.Provider value="chat-1">
-          <TaskNotice text="T-3 is done: shipped the export fix." />
-        </ConversationScopeContext.Provider>
+        <MemoryRouter>
+          <ConversationScopeContext.Provider value="chat-1">
+            <TaskNotice text="T-3 is done: shipped the export fix." />
+          </ConversationScopeContext.Provider>
+        </MemoryRouter>
       </QueryClientProvider>,
     );
 

@@ -21,8 +21,8 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from omnigent.entities.conversation import NewConversationItem, parse_item_data
 from omnigent.factory.instructions import WRAPPER_TAGS, defuse_tags
-from omnigent.factory.milestones import CANCELLED_WITH_LABEL, STUCK_LABEL
 from omnigent.factory.stages import CANCELLED, project_stages
+from omnigent.factory.sub_tasks import CANCELLED_WITH_LABEL, STUCK_LABEL
 from omnigent.omni_agents.hand_off_link import is_sync_close
 from omnigent.omni_agents.hand_offs import (
     ASKED_BY_LABEL,
@@ -57,7 +57,7 @@ _REASON_CHARS = 200
 _CHAT_ANCESTORS = 5
 #: How many sub-tasks' outcomes stand in for a parent whose own update only counts them.
 _SUB_TASK_OUTCOMES = 3
-#: The count-only brief a task closed by its sub-tasks gets (``milestones.done_brief`` and
+#: The count-only brief a task closed by its sub-tasks gets (``sub_tasks.done_brief`` and
 #: its legacy wording): it says nothing about what was delivered.
 _COUNT_BRIEF = re.compile(
     r"^done(:|\s+with\b).*\b(sub-tasks?|milestones?) finished\.?$", re.IGNORECASE

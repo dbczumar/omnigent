@@ -1672,7 +1672,8 @@ async def test_a_silent_turn_on_a_served_model_is_left_running(
                 await asyncio.wait({dedupe.model_check_task})
 
         assert checked == [None]
-        # A later quiet stretch of the same turn, after fresh hook activity, checks again.
+        # A later quiet stretch of the same turn is not checked again: the check may ask
+        # the model itself, so each prompt gets at most one.
         dedupe.hook_activity_at = time.monotonic() - 60.0
         dedupe.pane_next_read = 0.0
         panes.append(_claude_pane("✻ Working…"))
@@ -1686,7 +1687,7 @@ async def test_a_silent_turn_on_a_served_model_is_left_running(
         if dedupe.model_check_task is not None:
             await asyncio.wait({dedupe.model_check_task})
 
-    assert checked == [None, None]
+    assert checked == [None]
     assert _failed_status_posts(calls) == []
     assert sent_keys == []
 
