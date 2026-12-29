@@ -2815,7 +2815,6 @@ function NewChatLandingContent({
     enabled: taskChatAgentId !== null,
     staleTime: 0,
     refetchOnMount: "always",
-    retry: false,
   });
   const existingTaskChatId = existingTaskChat?.conversation_id ?? null;
   useEffect(() => {
