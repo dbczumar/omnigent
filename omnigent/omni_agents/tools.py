@@ -69,7 +69,7 @@ from omnigent.omni_agents.scope import (
     is_team_session,
     message_refusal,
 )
-from omnigent.server.auth import LEVEL_EDIT, LEVEL_MANAGE, LEVEL_OWNER
+from omnigent.server.auth import LEVEL_EDIT, LEVEL_MANAGE, LEVEL_OWNER, level_satisfies
 
 if TYPE_CHECKING:
     from fastapi import Request
@@ -711,7 +711,7 @@ class OmniTaskTools:
         agents.extend(
             agent
             for project, level in shared_agent_projects(factory, person)
-            if level >= LEVEL_EDIT
+            if level_satisfies(level, LEVEL_EDIT)
             and (agent := shared_agent(project, level)) is not None
             and agent.id not in mine
         )
@@ -758,8 +758,8 @@ class OmniTaskTools:
     ) -> str:
         """Start *person*'s thread with *agent*, placed like the agent's or this chat.
 
-        The agent's board is turned on first, as opening it from the Agents list does,
-        and an existing thread that wins the claim is kept.
+        The person's own agent has its board turned on first, as opening it from the Agents
+        list does. An existing thread that wins the claim is kept.
         """
         from omnigent.omni_agents.activation import ensure_agent_active
         from omnigent.server.project_session_cleanup import project_fence_options
@@ -767,8 +767,14 @@ class OmniTaskTools:
         factory = self._factory
         conversations = factory.conversation_store
         assert conversations is not None
-        project = ensure_agent_active(factory, agent.id, agent.project.user_id, host_store=hosts)
-        config = project.config or {}
+        if agent.project.user_id == person:
+            project = ensure_agent_active(factory, agent.id, person, host_store=hosts)
+            config = project.config or {}
+        else:
+            # A shared agent's board is already on, and the owner's saved launch defaults
+            # name their own hosts and folders, so the person's thread takes this chat's.
+            project = agent.project
+            config = {}
         saved_host = config.get("host_id")
         placed = isinstance(saved_host, str) and bool(saved_host)
         saved_agent = config.get("agent_id")

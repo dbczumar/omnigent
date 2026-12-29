@@ -70,7 +70,17 @@ async def test_a_grantees_omni_lists_agents_they_can_give_work_to(
         assert access[editor] == "editor" and access[manager] == "manager"
         assert viewer not in access and unshared not in access and bobs_omni not in access
 
-        for hidden in (viewer, unshared):
+        revoked = await _alices(client, "Payroll", "editor")
+        project = (await client.get(f"/v1/omni-agents/{revoked}", headers=_as(ALICE))).json()
+        dropped = await client.delete(
+            f"/v1/projects/{project['project_id']}/factory/shares/{BOB}", headers=_as(ALICE)
+        )
+        assert dropped.status_code in (200, 204), dropped.text
+        failed, listed = await _call(client, chat, AGENT_LIST_TOOL_NAME)
+        assert not failed, listed
+        assert revoked not in {row["id"] for row in listed["data"]}
+
+        for hidden in (viewer, unshared, revoked):
             failed, refused = await _call(client, chat, AGENT_LIST_TOOL_NAME, agent_id=hidden)
             assert failed and "not found" in str(refused).lower(), refused
             failed, refused = await _call(

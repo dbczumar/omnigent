@@ -17,7 +17,10 @@ from omnigent.runner.identity import (
     RUNNER_TUNNEL_TOKEN_HEADER,
     token_bound_runner_id,
 )
+from omnigent.server.auth import LEVEL_OWNER
 from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConversationStore
+from omnigent.stores.permission_store.sqlalchemy_store import SqlAlchemyPermissionStore
+from omnigent.stores.project_store.sqlalchemy_store import SqlAlchemyProjectStore
 from tests.e2e.test_omni_agent_list_e2e import _accepted, _send
 from tests.e2e.test_omni_agent_person_scope_e2e import factory_server  # noqa: F401
 from tests.server.routes.test_factory_identity_sessions import ALICE
@@ -83,6 +86,16 @@ async def test_bobs_omni_hands_a_task_to_an_agent_shared_with_him(
     deploys = await _alices_shared(client, "Deploys", "editor")
     billing = await _alices_shared(client, "Billing", "manager")
     audit = await _alices_shared(client, "Audit log", "viewer")
+    # Alice saved where her own chats with Deploys run; Bob's thread must not take it.
+    projects = SqlAlchemyProjectStore(db_uri)
+    saved = projects.get(deploys["project_id"], user_id=ALICE)
+    assert saved is not None
+    alices_launch = {"host_id": "alices-host", "workspace": "/srv/alice/deploys"}
+    projects.update(
+        deploys["project_id"],
+        user_id=ALICE,
+        config={**(saved.config or {}), **alices_launch, "agent_id": "alices-harness"},
+    )
     omni_id, omni_chat = await _bobs_omni(client, db_uri)
 
     # Editor and Manager shares are listed with Bob's access; a Viewer-only one isn't.
@@ -108,8 +121,15 @@ async def test_bobs_omni_hands_a_task_to_an_agent_shared_with_him(
     thread_id = task["handed_to"]["session_id"]
     mine = await client.get(f"/v1/omni-agents/{deploys['id']}/thread", headers=_as(BOB))
     assert mine.status_code == 200 and mine.json()["conversation_id"] == thread_id
-    alices = await client.get(f"/v1/omni-agents/{deploys['id']}/thread", headers=_as(ALICE))
-    assert alices.status_code == 200 and alices.json()["conversation_id"] != thread_id
+    permissions = SqlAlchemyPermissionStore(db_uri)
+    owned = permissions.get(BOB, thread_id)
+    assert owned is not None and owned.level == LEVEL_OWNER
+    assert permissions.get(ALICE, thread_id) is None
+    placed = SqlAlchemyConversationStore(db_uri).get_conversation(thread_id)
+    assert placed is not None
+    assert placed.host_id != "alices-host"
+    assert placed.workspace != "/srv/alice/deploys"
+    assert placed.agent_id != "alices-harness"
     [ticket] = [row for row in await _tickets(client, omni_id, BOB) if row["id"] == task["id"]]
     assert {"key": "omni-via", "value": "Deploys"} in [
         {"key": label["key"], "value": label["value"]} for label in ticket["labels"]
