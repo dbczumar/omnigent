@@ -86,6 +86,42 @@ class TestPickDefaultModel:
     def test_claude_with_nothing_named_a_default_stays_on_its_own_default(self) -> None:
         assert pick_default_model("claude-native", MANAGED_ROWS[1:]) is None
 
+    def test_a_lightweight_named_default_gives_way_to_a_full_model(self) -> None:
+        rows = [
+            {"id": "gw.claude-haiku-4-5", "model": "gw.claude-haiku-4-5", "isDefault": True},
+            {"id": "gw.claude-sonnet-5-5", "model": "gw.claude-sonnet-5-5"},
+            {"id": DEFAULT_OPUS, "model": DEFAULT_OPUS},
+        ]
+        assert pick_default_model("claude-native", rows) == DEFAULT_OPUS
+
+    def test_a_lightweight_default_stays_when_nothing_full_has_budget_left(self) -> None:
+        skip = frozenset({"claude-opus-5-5", "claude-sonnet-4-6"})
+        assert pick_default_model("claude-native", CLAUDE_ROWS, skip=skip) == "haiku"
+
+    def test_a_lightweight_default_gives_way_to_a_full_model_with_budget_left(self) -> None:
+        rows = [
+            {"id": "gw.claude-haiku-4-5", "model": "gw.claude-haiku-4-5", "isDefault": True},
+            {"id": NEWER_OPUS, "model": NEWER_OPUS},
+            {"id": DEFAULT_OPUS, "model": DEFAULT_OPUS},
+        ]
+        skip = frozenset({NEWER_OPUS})
+        assert pick_default_model("claude-native", rows, skip=skip) == DEFAULT_OPUS
+
+    def test_a_lightweight_default_never_reaches_a_newer_version_nothing_names(self) -> None:
+        rows = [
+            {"id": "gw.claude-haiku-4-5", "model": "gw.claude-haiku-4-5", "isDefault": True},
+            {"id": NEWER_OPUS, "model": NEWER_OPUS},
+            {"id": DEFAULT_OPUS, "model": DEFAULT_OPUS},
+        ]
+        assert pick_default_model("claude-native", rows) == DEFAULT_OPUS
+
+    def test_a_lightweight_default_with_only_a_newer_full_model_takes_it(self) -> None:
+        rows = [
+            {"id": "haiku", "model": "claude-haiku-4-5", "isDefault": True},
+            {"id": NEWER_OPUS, "model": NEWER_OPUS},
+        ]
+        assert pick_default_model("claude-native", rows) == NEWER_OPUS
+
     def test_other_harnesses_still_take_the_newest(self) -> None:
         rows = [
             {"id": "gpt-5.4", "model": "gpt-5.4", "isDefault": True},
