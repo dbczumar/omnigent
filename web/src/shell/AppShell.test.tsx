@@ -35,6 +35,7 @@ import type * as ResumeSandboxCommandModule from "@/shell/resumeSandboxCommand";
 import type * as ClaudeTerminalDraftModule from "@/lib/claudeTerminalDraft";
 import type * as UseTerminalsModule from "@/hooks/useTerminals";
 import type { TerminalInfo } from "@/lib/terminals";
+import { OMNI_AGENT_THREAD_LABEL } from "@/lib/omniAgentsApi";
 import type * as UsePullRequestsModule from "@/hooks/usePullRequests";
 import type * as UseChildSessionsModule from "@/hooks/useChildSessions";
 import type * as UseSessionModule from "@/hooks/useSession";
@@ -4486,6 +4487,35 @@ describe("Right workspace card visibility", () => {
 
     await waitFor(() => expect(workspaceRail()).toBeInTheDocument());
     expect(screen.getByRole("tab", { name: "Tasks" })).toHaveAttribute("aria-selected", "true");
+  });
+
+  it("keeps a Tasks tab request for an agent thread until the thread loads", async () => {
+    writeWorkspacePanelDefault("collapsed");
+    // Its desktop viewport, without its session's own tasks.
+    bindSessionWithTasks();
+    bindConversationForTest(null);
+    mockConversations([]);
+    useSessionMock.mockReturnValue({ session: null, isLoading: true, error: null });
+    act(() => openTasksTab("conv_agent"));
+    renderShell("/c/conv_agent", serverInfo({ session_journal: false }), { rerenderable: true });
+    await tasksSettled();
+    expect(useSessionTasksActions.getState().tasksTabToOpen).toBe("conv_agent");
+    expect(workspaceRail()).toBeNull();
+
+    useSessionMock.mockReturnValue({
+      session: sessionSnapshot({
+        id: "conv_agent",
+        projectId: "p-agent",
+        labels: { [OMNI_AGENT_THREAD_LABEL]: "p-agent" },
+      }),
+      isLoading: false,
+      error: null,
+    });
+    fireEvent.click(screen.getByTestId("rerender-shell"));
+
+    await waitFor(() => expect(workspaceRail()).toBeInTheDocument());
+    expect(screen.getByRole("tab", { name: "Tasks" })).toHaveAttribute("aria-selected", "true");
+    expect(useSessionTasksActions.getState().tasksTabToOpen).toBeNull();
   });
 
   it.each([
