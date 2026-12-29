@@ -20,6 +20,13 @@ export interface OmniAgent {
   icon: "starfish" | null;
   /** Harness the agent's workers run on, when one is set. */
   worker_harness: string | null;
+  /** The agent that made this one, when an agent did. */
+  created_by?: string | null;
+  promoted?: boolean;
+  /** The agent this one nests under in the nav, or null at the top level. */
+  parent_id?: string | null;
+  /** Made by an agent and not opened yet. */
+  is_new?: boolean;
   created_at: number;
   updated_at: number;
 }
@@ -81,5 +88,12 @@ export async function claimOmniAgentThread(
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ conversation_id: conversationId }),
     }),
+  );
+}
+
+/** Move an agent another agent made to the top level of the caller's nav. */
+export async function promoteOmniAgent(agentId: string): Promise<OmniAgent> {
+  return json(
+    await authenticatedFetch(`${BASE}/${encodeURIComponent(agentId)}/promote`, { method: "POST" }),
   );
 }
