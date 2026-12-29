@@ -534,6 +534,7 @@ export const factoryKeys = {
   settings: (projectId: string) => ["factory", projectId, "settings"] as const,
   spend: (projectId: string, days: number) => ["factory", projectId, "spend", days] as const,
   mandateProposals: (projectId: string) => ["factory", projectId, "mandate-proposals"] as const,
+  mandateHistory: (projectId: string) => ["factory", projectId, "mandate-history"] as const,
   mandateProposalState: (projectId: string, proposalId: string) =>
     ["factory", projectId, "mandate-proposal-state", proposalId] as const,
   board: (projectId: string) => ["factory", projectId, "board"] as const,
@@ -1775,6 +1776,43 @@ export function dismissMandateProposal(
   proposalId: string,
 ): Promise<{ dismissed: boolean }> {
   return request(mandateProposalPath(projectId, proposalId, "dismiss"), { method: "POST" });
+}
+
+/** How a mandate revision came about. A `baseline` is the text before the first change. */
+export type MandateRevisionVia = "baseline" | "session" | "person" | "restore";
+
+/** The mandate as one change left it (beta; only an Omni Agent's project keeps these). */
+export interface MandateRevision {
+  id: string;
+  text: string;
+  /** Epoch seconds. */
+  at: number;
+  via: MandateRevisionVia | null;
+  user_id: string | null;
+  session_id: string | null;
+  /** The role the writing session works as, when it has one. */
+  role: string | null;
+  restored_from: string | null;
+}
+
+/** The mandate's changes, newest first, and whether this project keeps them at all. */
+export interface MandateHistory {
+  kept: boolean;
+  items: MandateRevision[];
+}
+
+export function listMandateHistory(projectId: string): Promise<MandateHistory> {
+  return request(projectPath(projectId, "/factory/mandate-history"));
+}
+
+/** Make a revision's text the mandate again (Manager or owner, in person). */
+export function restoreMandateRevision(
+  projectId: string,
+  revisionId: string,
+): Promise<{ restored: boolean; revision_id: string | null }> {
+  return send(projectPath(projectId, "/factory/mandate-history/restore"), "POST", {
+    revision_id: revisionId,
+  });
 }
 
 /** Turn Factory on or off for the project: the owner only, in person. */

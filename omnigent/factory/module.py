@@ -382,6 +382,13 @@ def create_factory_router(access: FactoryAccess) -> APIRouter:
                     "Manager access required to edit kinds", code=ErrorCode.FORBIDDEN
                 )
 
+        authorize = check_manager if "work_rules" in changes and not caller.is_owner else None
+        replaced: list[str] = []
+        if "mandate" in changes:
+            # Imported here so loading the server app doesn't load the beta package.
+            from omnigent.factory.beta.text_history import capture_replaced
+
+            authorize, replaced = capture_replaced(authorize)
         project = await asyncio.to_thread(
             factory.settings.update,
             caller.project.id,
@@ -391,11 +398,22 @@ def create_factory_router(access: FactoryAccess) -> APIRouter:
             expected_config=request.headers.get("if-match"),
             expected_home_space_id=expected_home_space_id,
             require_no_home_space=require_no_home_space,
-            authorize=check_manager if "work_rules" in changes and not caller.is_owner else None,
+            authorize=authorize,
         )
         if project is None:
             raise not_found()
         if "mandate" in changes:
+            from omnigent.factory.beta.text_history import mandate_of, record_change
+
+            await asyncio.to_thread(
+                record_change,
+                factory,
+                project,
+                replaced[-1],
+                mandate_of(project),
+                via="person",
+                user_id=caller.user_id,
+            )
             refresh_after_project_text_edit(request.app, project)
         return await asyncio.to_thread(_settings_response, factory, project, caller)
 

@@ -14,7 +14,7 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import partial
 from typing import TYPE_CHECKING, Any
 
@@ -67,6 +67,7 @@ from omnigent.factory.memory_layout import (
 )
 from omnigent.factory.notifications import tool_turn
 from omnigent.server.auth import LEVEL_EDIT, LEVEL_MANAGE, LEVEL_READ
+from omnigent.server.project_text_refresh import refresh_after_project_text_edit
 from omnigent.stores.conversation_store import PROJECT_IDENTITY_LABEL_KEY
 
 if TYPE_CHECKING:
@@ -93,6 +94,8 @@ class BetaToolCall:
     arguments: dict[str, Any]
     actor: dict[str, str] | None
     level: int | None = None
+    #: Projects whose mandate or personas the tool changed, for their live sessions.
+    edited: list[Project] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -200,7 +203,9 @@ TOOLS: dict[str, BetaTool] = {
     ),
     "mandate_propose": BetaTool(
         "Propose a replacement project mandate for a person to review and accept. "
-        "It replaces this session's earlier proposals that still wait. Needs Editor access.",
+        "It replaces this session's earlier proposals that still wait. In an Omni Agent's "
+        "own project, it instead writes the agent's mandate at once, kept in a history "
+        "Managers can undo. Needs Editor access.",
         {
             "type": "object",
             "properties": {"text": {"type": "string"}},
@@ -260,7 +265,15 @@ class BetaToolProvider:
         if tool is None:
             return _result(f"Unknown Factory tool {name!r}", error=True)
         owner = getattr(request.state, "factory_credential_owner", None) if request else None
-        return await asyncio.to_thread(self._run, tool, conversation, arguments, actor, owner)
+        edited: list[Project] = []
+        result = await asyncio.to_thread(
+            self._run, tool, conversation, arguments, actor, owner, edited
+        )
+        if request is not None:
+            # On the event loop, as the push to running sessions starts a task.
+            for project in edited:
+                refresh_after_project_text_edit(request.app, project)
+        return result
 
     def _run(
         self,
@@ -269,6 +282,7 @@ class BetaToolProvider:
         arguments: dict[str, Any],
         actor: dict[str, str] | None,
         credential_owner: str | None = None,
+        edited: list[Project] | None = None,
     ) -> dict[str, Any]:
         runtime = self._runtime
         project_id = conversation.project_id
@@ -297,9 +311,12 @@ class BetaToolProvider:
         if caller.level < tool.min_level:
             return _result("You need more access to the project for this tool", error=True)
         try:
-            output = tool.run(
-                BetaToolCall(runtime, conversation, project, arguments, actor, caller.level)
-            )
+            call = BetaToolCall(runtime, conversation, project, arguments, actor, caller.level)
+            try:
+                output = tool.run(call)
+            finally:
+                if edited is not None:
+                    edited.extend(call.edited)
         except OmnigentError as exc:
             return _result(f"Refused: {exc.message}", error=True)
         except MemorySizeError as exc:

@@ -16,6 +16,12 @@ from omnigent.errors import ErrorCode, OmnigentError
 from omnigent.factory.beta.proposal_order import replaced_among
 from omnigent.factory.beta.routes import BetaCaller, BetaGate
 from omnigent.factory.beta.store import PAGE_MAX, BetaCapError, BetaStoreError, Doc
+from omnigent.factory.beta.text_history import (
+    capture_replaced,
+    keeps_history,
+    mandate_of,
+    record_change,
+)
 from omnigent.factory.instructions import UNTRUSTED_INPUT_NOTICE, WRAPPER_TAGS, defuse_tags
 from omnigent.factory.project_settings import PROJECT_MANDATE_MAX_BYTES, validate_mandate
 from omnigent.server.auth import LEVEL_EDIT, LEVEL_MANAGE
@@ -213,10 +219,55 @@ def proposal_for_agent(doc: Doc) -> str:
     )
 
 
-def propose_tool(call: "BetaToolCall") -> str:
-    """Suggest a mandate. This needs Editor access.
+def _write_own_mandate(call: "BetaToolCall") -> str:
+    """Make *call*'s text the agent's mandate at once, as its owner, and record it.
 
-    There is deliberately no tool that accepts a mandate."""
+    Only an Omni Agent's own sessions get here: the dispatcher acts on the calling
+    session's project. A Manager sees the change in the history and can put it back.
+    """
+    runtime, project = call.runtime, call.project
+    text = validate_mandate(call.arguments.get("text"))
+    if mandate_of(project) == text:
+        return "The mandate already reads that way; nothing changed."
+    # Resolved first, so a failed lookup can't leave a saved change unrecorded.
+    identity_id = runtime.session_identity(
+        call.conversation.id, project.id, conversation=call.conversation
+    )
+    identity = runtime.identities.get_identity(project.id, identity_id) if identity_id else None
+    authorize, replaced = capture_replaced()
+    updated = runtime.settings.update(
+        project.id,
+        actor_user_id=project.user_id,
+        changes={"mandate": text},
+        authorize=authorize,
+    )
+    if updated is None:
+        raise OmnigentError("Project not found", code=ErrorCode.NOT_FOUND)
+    call.edited.append(updated)
+    record_change(
+        runtime,
+        updated,
+        replaced[-1],
+        mandate_of(updated),
+        via="session",
+        user_id=call.actor.get("run_as") if call.actor else None,
+        session_id=call.conversation.id,
+        role=identity.name if identity is not None else None,
+    )
+    return (
+        "Mandate updated. It applies now: running sessions pick it up as they refresh. "
+        "Managers see the change in the mandate's history and can undo it."
+    )
+
+
+def propose_tool(call: "BetaToolCall") -> str:
+    """Suggest a mandate, or on an Omni Agent's project write it. This needs Editor access.
+
+    The write needs a Manager's level, which the agent's own sessions hold; an Editor, or
+    a turn capped for forwarded input, still proposes. Elsewhere there is deliberately no
+    tool that accepts a mandate."""
+    if keeps_history(call.project) and call.level is not None and call.level >= LEVEL_MANAGE:
+        return _write_own_mandate(call)
     doc = propose(
         call.runtime,
         call.project.id,
@@ -298,14 +349,24 @@ def add_routes(router: APIRouter, gate: BetaGate) -> None:
                 code=ErrorCode.CONFLICT,
             )
         mandate = text if edited is None else edited
+        authorize, replaced = capture_replaced()
         project = runtime.settings.update(
             project_id,
             actor_user_id=caller.user_id,
             actor_level=caller.level,
             changes={"mandate": mandate},
+            authorize=authorize,
         )
         if project is None:
             raise OmnigentError("Project not found", code=ErrorCode.NOT_FOUND)
+        record_change(
+            runtime,
+            project,
+            replaced[-1],
+            mandate_of(project),
+            via="person",
+            user_id=caller.user_id,
+        )
         outcome: Outcome = "accepted" if mandate == text else "edited"
         if runtime.beta.delete_doc(project_id, "mandate_proposal", proposal_id):
             _record_outcome(runtime, project_id, proposal_id, outcome, text)
