@@ -1,4 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
+import { apiErrorFromResponse } from "@/lib/apiError";
 import { authenticatedFetch } from "@/lib/identity";
 import { getOmnigentServerIdentity } from "@/lib/host";
 import { retryTransientErrors } from "@/lib/queryRetry";
@@ -17,7 +18,8 @@ async function fetchAgentLaunchDefaults(
   const res = await authenticatedFetch(
     `/v1/hosts/${encodeURIComponent(hostId)}/harnesses/${encodeURIComponent(harness)}/agent-defaults?project_id=${encodeURIComponent(projectId)}`,
   );
-  if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);
+  // An ApiError lets a lasting refusal (no such host, not your project) fail at once.
+  if (!res.ok) throw await apiErrorFromResponse(res);
   const body = (await res.json()) as Partial<AgentLaunchDefaults>;
   return { model: body.model ?? null, effort: body.effort ?? null };
 }
