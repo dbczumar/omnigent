@@ -2492,10 +2492,12 @@ def register_events_routes(
                 "This session is archived; only its owner can send messages to it.",
                 code=ErrorCode.FORBIDDEN,
             )
-        # A person's message reopens an archived chat through the Undo path, so its
-        # turn runs on a live session and its MCP routes see it as live.
-        if human_input and conv.archived and isinstance(request, Request):
-            unarchive = getattr(request.app.state, "session_unarchive", None)
+        # Any turn reopens an archived chat first, as Undo does, like a new message in
+        # an archived mail thread: the session's tool routes refuse archived chats, so
+        # a turn run while still archived would have no board tools.
+        if starts_turn and conv.archived:
+            app_state = getattr(getattr(request, "app", None), "state", None)
+            unarchive = getattr(app_state, "session_unarchive", None)
             if unarchive is None:
                 raise OmnigentError(
                     "This session is archived; unarchive it before sending a message.",
@@ -2503,19 +2505,6 @@ def register_events_routes(
                 )
             await unarchive(request, session_id)
             conv = replace(conv, archived=False)
-        # Agents, not people, must not wake an archived chat; its teardown and the
-        # person's remedy stay the only way back.
-        if (
-            starts_turn
-            and conv.archived
-            and not human_input
-            and isinstance(request, Request)
-            and request.headers.get(ORCHESTRATION_SOURCE_HEADER)
-        ):
-            raise OmnigentError(
-                "This session is archived; unarchive it or use another session.",
-                code=ErrorCode.FORBIDDEN,
-            )
         # Checked and marked with no await between, so an input and a
         # ``/clear`` moving the session cannot both proceed. Covers saved
         # startup inputs too, which are dispatched without ``in_flight``.

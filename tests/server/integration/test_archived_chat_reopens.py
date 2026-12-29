@@ -1,10 +1,9 @@
-"""A person's message reopens an archived chat; agent-origin traffic does not.
+"""A message that starts a turn reopens an archived chat, whoever sends it.
 
-Covers ``POST /v1/sessions/{id}/events`` on an archived session. The owner's
-message goes through the Undo unarchive before the turn is admitted, and a
-turn-starting message from a runner-bound agent source is refused while the
-chat stays archived. No runner is bound in these tests, so the assertions stop
-before turn dispatch and check the stored archive flag.
+Covers ``POST /v1/sessions/{id}/events`` on an archived session: the message goes
+through the Undo unarchive before its turn is admitted, so the turn's tool routes
+see a live chat. No runner is bound in these tests, so the assertions stop before
+turn dispatch and check the stored archive flag.
 """
 
 from __future__ import annotations
@@ -48,10 +47,8 @@ async def test_person_message_unarchives_the_chat(client: httpx.AsyncClient) -> 
     assert session.json()["archived"] is False
 
 
-async def test_agent_origin_message_to_archived_chat_stays_refused(
-    client: httpx.AsyncClient, db_uri: str
-) -> None:
-    """A turn-starting message from a runner-bound agent does not reopen an archived chat."""
+async def test_agent_message_also_reopens_the_chat(client: httpx.AsyncClient, db_uri: str) -> None:
+    """An agent's reply, such as a hand-off's result, reopens it the same way."""
     session_id = await _archived_chat(client)
     store = SqlAlchemyConversationStore(db_uri)
     token = uuid.uuid4().hex
@@ -63,7 +60,6 @@ async def test_agent_origin_message_to_archived_chat_stays_refused(
         f"/v1/sessions/{session_id}/events", json=_MESSAGE, headers=headers
     )
 
-    assert response.status_code == 403, response.text
-    assert "archived" in response.text
+    assert "archived" not in response.text
     session = await client.get(f"/v1/sessions/{session_id}")
-    assert session.json()["archived"] is True
+    assert session.json()["archived"] is False
