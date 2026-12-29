@@ -86,7 +86,7 @@ def test_side_chat_input_stays_above_ios_keyboard(
         page.add_init_script(_IOS_SHELL_INIT_SCRIPT)
         page.route(f"**/v1/sessions/{session_id}/fork", track_fork)
         page.goto(f"{base_url}/c/{session_id}")
-        composer = page.get_by_placeholder("Send a message…")
+        composer = page.get_by_placeholder("Reply…")
         expect(composer).to_be_visible(timeout=60_000)
         expect(page.locator(".app-shell")).to_have_attribute("data-ios-native", "true")
 

@@ -314,6 +314,11 @@ export const ChatComposer = forwardRef<HTMLDivElement, ChatComposerProps>(functi
             />
           )}
         </ComposerEngineContext.Provider>
+        {isMobile && !expanded && !needsHintPlaceholder && inputLayout.placeholder && (
+          <span data-composer-collapsed-hint aria-hidden="true">
+            {inputLayout.placeholder}
+          </span>
+        )}
         {slots?.inputHint}
       </ComposerInputArea>
       {slots?.attachments && (

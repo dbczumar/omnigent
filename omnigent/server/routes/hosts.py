@@ -1348,7 +1348,7 @@ def create_hosts_router(
             return models if isinstance(models, list) else []
 
         return {
-            "model": await default_model(canonical, model_options),
+            "model": await default_model(canonical, model_options, host_id=host.host_id),
             "effort": default_effort(canonical),
         }
 
@@ -1388,7 +1388,7 @@ def create_hosts_router(
             return models if isinstance(models, list) else []
 
         return {
-            "model": await default_model(canonical, model_options),
+            "model": await default_model(canonical, model_options, host_id=host.host_id),
             "effort": default_effort(canonical),
         }
 

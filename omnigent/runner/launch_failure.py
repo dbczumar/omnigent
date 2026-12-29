@@ -462,6 +462,8 @@ _BUDGET_EXHAUSTED_FRAGMENTS = (
     "has reached its limit",
     "rate limit is set to 0",
 )
+# The plain line Omnigent shows in place of the gateway's text.
+_PLAIN_BUDGET_LINE = re.compile(r"\A\s*(?:This model|[\w.:/-]+)'s budget is used up\.")
 # Claude Code's retry row can cut that message to the pane width, e.g.
 # '403 Budget "example" (00000000-…', before any fragment above. A narrow pane
 # cuts it to its 10-column minimum, leaving only '403 Budge…' or '403 Budget …'.
@@ -582,9 +584,11 @@ def classify_native_turn_error(code: str, message: str) -> str:
     ):
         return CODEX_PROVIDER_AUTH_FAILED
     lowered = message.lower()
-    if any(
-        fragment in lowered for fragment in _BUDGET_EXHAUSTED_FRAGMENTS
-    ) or _CLAUDE_BUDGET_REJECTION.search(message):
+    if (
+        any(fragment in lowered for fragment in _BUDGET_EXHAUSTED_FRAGMENTS)
+        or _CLAUDE_BUDGET_REJECTION.search(message)
+        or _PLAIN_BUDGET_LINE.match(message)
+    ):
         return "budget_exhausted"
     if code not in {"native_turn_error", "codex_turn_error"}:
         return code
@@ -637,7 +641,52 @@ def turn_error_display_message(code: str, message: str) -> str:
         return REQUEST_SIZE_OVERFLOW_GUIDANCE
     if code == "model_endpoint_disabled":
         return "The selected model endpoint is disabled because its configured rate limit is 0."
+    if code == "budget_exhausted":
+        # The gateway's text names internal budget ids and amounts; one plain line says enough.
+        return budget_exhausted_message(None, None)
     return message
+
+
+def _short_model_name(model: str) -> str:
+    # A gateway route such as "catalog.schema.claude-opus-5-6" reads as its last part.
+    tail = model.rsplit(".", 1)[-1]
+    return tail if tail.startswith("claude-") else model
+
+
+def plain_budget_api_error(text: str, model: str | None = None) -> str | None:
+    """The plain line for a Claude API-error message that is a budget refusal.
+
+    :param text: Claude Code's own error text, e.g.
+        ``'API Error: 403 Budget "example" has reached its limit of $1000'``.
+    :param model: The session's model, to name it, if known.
+    :returns: The plain line, or ``None`` when *text* is not that refusal.
+    """
+    stripped = text.strip()
+    if not stripped.startswith("API Error"):
+        return None
+    if classify_native_turn_error("native_turn_error", stripped) != "budget_exhausted":
+        return None
+    # The status card beside it says what happens next; the bubble only names the cause.
+    return f"{_budget_subject(model)} is used up."
+
+
+def _budget_subject(model: str | None) -> str:
+    return f"{_short_model_name(model)}'s budget" if model else "This model's budget"
+
+
+def budget_exhausted_message(model: str | None, fallback_model: str | None) -> str:
+    """The one line a chat shows when the gateway refused a turn for budget.
+
+    :param model: The model that ran out, e.g. ``"claude-opus-5-6"``, if known.
+    :param fallback_model: The model the chat moved to and continues on, if any.
+    """
+    subject = _budget_subject(model)
+    if fallback_model:
+        return (
+            f"{subject} is used up, so this chat switched to "
+            f"{_short_model_name(fallback_model)} and is continuing."
+        )
+    return f"{subject} is used up. Pick another model to keep going."
 
 
 def diagnose_client_update_required(message: str) -> FailureDiagnosis | None:
@@ -978,10 +1027,7 @@ _FAILURE_CODE_DESCRIPTIONS: dict[str, str] = {
         "The model service hit a temporary error mid-response; retrying usually "
         "continues the turn."
     ),
-    "budget_exhausted": (
-        "The AI gateway refused this turn because a spending budget or usage limit is "
-        "exhausted. Contact an admin to raise it, or use a different budget."
-    ),
+    "budget_exhausted": "This model's budget is used up. Pick another model to keep going.",
     "client_update_required": (
         "The agent CLI on the host is too old for the selected model. Update it on the "
         "host, then start a new session."

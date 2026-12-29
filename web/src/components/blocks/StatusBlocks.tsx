@@ -134,8 +134,7 @@ const FAILURE_CODE_DESCRIPTIONS: Record<string, string> = {
     "The selected model endpoint is disabled because its configured rate limit is 0.",
   transient_upstream_error:
     "The model service hit a temporary error mid-response; retrying usually continues the turn.",
-  budget_exhausted:
-    "The AI gateway refused this turn because a spending budget or usage limit is exhausted. Contact an admin to raise it, or use a different budget.",
+  budget_exhausted: "This model's budget is used up. Pick another model to keep going.",
   codex_compaction_model_failed:
     "Codex couldn't compact the conversation on the previous model, so this turn didn't run.",
   codex_provider_auth_failed:
@@ -410,7 +409,9 @@ export function ErrorBanner({
     [parsed.lastOutput, parsed.terminal],
   );
   // The hint already shows this card's error and cause, so its Message section would repeat them.
-  const inlineMessage = code === COMPACTION_MODEL_FAILED_CODE && Boolean(cause);
+  // A budget refusal is its one-line headline; the gateway's raw text is never shown.
+  const inlineMessage =
+    (code === COMPACTION_MODEL_FAILED_CODE && Boolean(cause)) || code === "budget_exhausted";
   const expandable = !inlineMessage || relatedDetails.length > 0 || diagnostics.length > 0;
   const [expanded, setExpanded] = useState(false);
   const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);

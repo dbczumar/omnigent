@@ -133,12 +133,14 @@ needed unless the person who asked tells you to."""
 #: deletes outside the working folder and long compound scripts, so plain steps avoid it.
 SCRATCH_FILES_GUIDANCE = """### Scratch files and screenshots
 - Keep scratch files, such as screenshots and logs, in a folder under your working \
-folder, for example `./.scratch/`, not elsewhere on the machine.
+folder, for example `./.scratch/`.
 - Overwrite a scratch file instead of deleting it first. When you do need to remove \
 files, name each one; don't delete with a glob or a path held in a variable.
-- Run one plain command per step, such as one screenshot per command, rather than one \
-long script that chains deletes, functions and background jobs. A command the safety \
-check stops is a refusal: don't retry it or work around it."""
+- Run one plain command per step, such as one screenshot per command, not a long \
+script chaining deletes and background jobs. A command the safety check stops is a \
+refusal: don't retry it or work around it.
+- You can't sign in to the deployed app: screenshot a local server \
+(`omni-screenshot`), say so once, and don't ask the person."""
 
 #: A task lists only its ticket's attachments under "Files it made", so a deliverable left
 #: on the machine never shows there; scratch files stay off so the list stays curated.
