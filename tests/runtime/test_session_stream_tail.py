@@ -119,3 +119,36 @@ async def test_a_late_local_publish_of_an_item_the_tail_sent_is_dropped(
         late = {"type": "response.output_item.done", "item": {"id": stored.id}}
         assert session_stream_tail.observe_published(conv.id, late) is True
     assert drops == [False]
+
+
+def _receipt(item_id: str) -> dict[str, object]:
+    return {"type": "session.input.consumed", "data": {"item_id": item_id}}
+
+
+async def test_a_receipt_published_here_keeps_the_tail_off_its_item(
+    store: SqlAlchemyConversationStore,
+) -> None:
+    conv = store.create_conversation(kind="default", title="t")
+    published = _Published()
+    async with session_stream_tail.tailing(conv.id, store, published, interval_s=_INTERVAL_S):
+        await _settle()
+        local, remote = store.append(conv.id, [_call("call_local"), _call("call_remote")])
+        assert session_stream_tail.observe_published(conv.id, _receipt(local.id)) is False
+        await published.wait_for(1)
+        await _settle()
+    assert [item.id for item in published.items] == [remote.id]
+
+
+async def test_items_expected_here_are_left_to_their_own_request(
+    store: SqlAlchemyConversationStore,
+) -> None:
+    conv = store.create_conversation(kind="default", title="t")
+    published = _Published()
+    async with session_stream_tail.tailing(conv.id, store, published, interval_s=_INTERVAL_S):
+        await _settle()
+        (expected,) = store.append(conv.id, [_call("call_1")])
+        session_stream_tail.expect_local_publish(conv.id, [expected.id])
+        (other,) = store.append(conv.id, [_call("call_2")])
+        await published.wait_for(1)
+        await _settle()
+    assert [item.id for item in published.items] == [other.id]
