@@ -18,6 +18,7 @@ import {
   customSortOrder,
   isOwnedByViewer,
   isSharedAutomationRun,
+  isStartedByAgent,
   migratePinnedConversationIds,
   moveCustomOrder,
   orderByPinnedTimestamp,
@@ -118,6 +119,25 @@ describe("computeNextActiveOverride", () => {
 
   it("drops the override while the new active chat hasn't loaded yet", () => {
     expect(computeNextActiveOverride("c", [a, b], { id: "a", updatedAt: 100 })).toBeNull();
+  });
+});
+
+describe("isStartedByAgent", () => {
+  const at = new Date(2026, 0, 1);
+  it.each([
+    ["omnigent.created_by_session_id", "parent"],
+    ["omnigent.project_identity_id", "role"],
+    ["omnigent.factory_ticket_worker", "ticket"],
+    ["omnigent.scheduled_task_initial_run", "run"],
+    ["omnigent.scheduled_task_launch", "run"],
+  ])("counts a session labeled %s", (key, value) => {
+    expect(isStartedByAgent(conversation("a", null, at, { labels: { [key]: value } }))).toBe(true);
+  });
+
+  it("leaves a person's sessions and their forks of a run alone", () => {
+    expect(isStartedByAgent(conversation("p", null, at))).toBe(false);
+    const fork = { "omnigent.scheduled_task_origin": "automation" };
+    expect(isStartedByAgent(conversation("f", null, at, { labels: fork }))).toBe(false);
   });
 });
 
