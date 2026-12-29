@@ -60,7 +60,9 @@ from omnigent.factory.stall import (
     WAITING_LABEL,
     assignee_role,
     genuine_activity,
+    parse_wait,
     stall_rules,
+    wait_ticket_number,
 )
 from omnigent.factory.ticket_card_status import _agent_state
 from omnigent.factory.ticket_workers import (
@@ -69,7 +71,7 @@ from omnigent.factory.ticket_workers import (
     ticket_worker_id,
     ticket_workers_on,
 )
-from omnigent.factory.waits import clear_wait_if_ended
+from omnigent.factory.waits import WAIT_CLEARED_KEY, clear_wait_if_ended
 from omnigent.mcp_selection import FACTORY_MCP_SERVICE
 from omnigent.omni_agents import agent_block
 from omnigent.omni_agents import budget as omni_budget
@@ -616,7 +618,7 @@ class FailureWatch:
         """
         try:
             written = await asyncio.to_thread(
-                clear_wait_if_ended, self._factory, project, ticket, stages, self._clock()
+                clear_wait_if_ended, self._factory, project, ticket, stages
             )
         except Exception:
             _logger.warning("Failure watch skipped a wait", exc_info=True)
@@ -1415,17 +1417,21 @@ class FailureWatch:
             stall_seconds=math.inf if _waits_on_someone(ticket) else stall_seconds,
         )
         actor = EventActor(user_id=project.user_id, agent_id=FAILURE_WATCH_AGENT_ID)
-        if has_label(ticket, WAITING_LABEL) and found.health == "dead":
-            # A timed or "on" wait ends by itself, so its worker restarts then. An open question
-            # is left alone: its worker is restarted now and resumes into the same ask.
-            await self._record(
-                ticket,
-                cycle,
-                f"waiting-down:{worker.id if worker is not None else 'none'}:{last_progress}",
-                f"The worker is down: {found.reason}. It restarts once the wait ends.",
-                actor,
-                session_id=worker.id if worker is not None else None,
-            )
+        if _ends_by_itself(ticket) and found.health == "dead":
+            # A timed or "on" wait ends by itself, so its worker restarts then. Any other
+            # worker that is down is restarted now, as a wait the watch can't end would have it.
+            session_id = worker.id if worker is not None else None
+            wait = label_value(ticket, WAITING_LABEL) or ""
+            marker = {"kind": "waiting-down", "session_id": session_id, "wait": wait}
+            if not _newest_watch_line_is(events, marker):
+                await self._record(
+                    ticket,
+                    cycle,
+                    f"waiting-down:{session_id or 'none'}:{wait}",
+                    f"The worker is down: {found.reason}. It restarts once the wait ends.",
+                    actor,
+                    marker=marker,
+                )
             return
         if found.health == "ok":
             # Running again isn't enough: a stalled worker can run and still do nothing.
@@ -1525,7 +1531,18 @@ class FailureWatch:
             session_id=worker.id if worker is not None else None,
         ):
             return
-        await self._restart(workspace, project, roles, ticket, role, worker, found, cycle, attempt)
+        await self._restart(
+            workspace,
+            project,
+            roles,
+            ticket,
+            role,
+            worker,
+            found,
+            cycle,
+            attempt,
+            wait_ended=_wait_ended_since(events, cycle),
+        )
 
     async def _restart(
         self,
@@ -1538,8 +1555,14 @@ class FailureWatch:
         found: Assessment,
         cycle: Cycle,
         attempt: int,
+        *,
+        wait_ended: str | None = None,
     ) -> None:
-        """Start a missing worker, else have the coordinator restart a wedged one."""
+        """Start a missing worker, else have the coordinator restart a wedged one.
+
+        *wait_ended* is why the ticket's wait on another ticket ended while its worker was
+        down, which the restarted worker is told rather than woken for separately.
+        """
         if self._reconcile is not None and (worker is None or worker.archived):
             try:
                 await self._reconcile(project.id, ticket.id)
@@ -1555,7 +1578,7 @@ class FailureWatch:
             target = worker.id
             text = (
                 f"{watch_notice_header('Session restarted')}\n"
-                f"Your session was restarted because {found.reason}. "
+                f"Your session was restarted because {found.reason}. {_ended_sentence(wait_ended)}"
                 f"Pick {reference} back up from its activity log.\n\n{details}"
             )
         else:
@@ -1573,7 +1596,7 @@ class FailureWatch:
             text = (
                 f"{watch_notice_header('Worker down')}\n"
                 f"The worker on {reference} needs a restart because "
-                f"{found.reason}. Role id: `{role}`.\n\n{details}\n\n"
+                f"{found.reason}. {_ended_sentence(wait_ended)}Role id: `{role}`.\n\n{details}\n\n"
                 f"Restart it now with {FACTORY_MCP_SERVICE}__identity_session {how}, then "
                 f"tell it to pick {reference} back up. This is try {attempt} of "
                 f"{_restart_limit(ticket)}; after that the task is flagged Stuck for a person."
@@ -1970,12 +1993,17 @@ class FailureWatch:
         actor: EventActor,
         *,
         session_id: str | None = None,
+        marker: dict[str, Any] | None = None,
     ) -> bool:
-        """Append one activity line; ``False`` when another pass already wrote it."""
+        """Append one activity line; ``False`` when another pass already wrote it.
+
+        *marker* replaces the line's marker, which otherwise names its kind, cycle and session.
+        """
         kind = what.split(":", 1)[0]
-        marker: dict[str, Any] = {"kind": kind, "cycle": cycle.key}
-        if session_id is not None:
-            marker["session_id"] = session_id
+        if marker is None:
+            marker = {"kind": kind, "cycle": cycle.key}
+            if session_id is not None:
+                marker["session_id"] = session_id
         event = await asyncio.to_thread(
             self._factory.tickets.append_event,
             ticket.project_id,
@@ -1995,8 +2023,54 @@ def _tries(count: int) -> str:
 
 
 def _waits_on_someone(ticket: Ticket) -> bool:
-    """A task waiting on an answer or another task, so its worker is quiet by design."""
-    return has_label(ticket, NEEDS_HUMAN_LABEL) or has_label(ticket, WAITING_LABEL)
+    """A task waiting on an answer or another task, so its worker is quiet by design.
+
+    The watch's own early ask for an Urgent task is not such an answer: its worker is still
+    expected to run, so a stall on it counts as before.
+    """
+    if has_label(ticket, WAITING_LABEL):
+        return True
+    return has_label(ticket, NEEDS_HUMAN_LABEL) and not _urgent_ask(ticket)
+
+
+def _urgent_ask(ticket: Ticket) -> bool:
+    return has_label(ticket, URGENT_ASK_LABEL) or any(
+        label.get("key") == NEEDS_HUMAN_LABEL
+        and str(label.get("value") or "").startswith(_URGENT_ASK_QUESTION)
+        for label in ticket.labels
+    )
+
+
+def _ends_by_itself(ticket: Ticket) -> bool:
+    """A ``waiting`` label on another ticket or a timestamp, which ends without a person."""
+    raw = label_value(ticket, WAITING_LABEL)
+    return raw is not None and (
+        parse_wait(ticket.labels) is not None or wait_ticket_number(raw) is not None
+    )
+
+
+def _newest_watch_line_is(events: Sequence[TicketEvent], marker: Mapping[str, Any]) -> bool:
+    """Whether the newest line the watch wrote on a ticket already says *marker*'s state."""
+    for event in sorted(events, key=lambda event: event.position, reverse=True):
+        found = event.payload.get(MARKER_KEY) if isinstance(event.payload, dict) else None
+        if isinstance(found, dict):
+            return all(found.get(key) == value for key, value in marker.items())
+    return False
+
+
+def _wait_ended_since(events: Sequence[TicketEvent], cycle: Cycle) -> str | None:
+    """Why the ticket's wait ended after its cycle's last restart, if it did and none has told."""
+    for event in sorted(events, key=lambda event: event.position, reverse=True):
+        if event.position <= cycle.last_try_position:
+            break
+        reason = event.payload.get(WAIT_CLEARED_KEY) if isinstance(event.payload, dict) else None
+        if isinstance(reason, str):
+            return reason
+    return None
+
+
+def _ended_sentence(reason: str | None) -> str:
+    return f"Its wait ended: {reason}. " if reason else ""
 
 
 def _own_work(ticket: Ticket) -> bool:

@@ -39,6 +39,7 @@ from omnigent.factory.stall import (
     agent_label,
     assignee_person,
     assignee_role,
+    check_wait_value,
     genuine_activity,
     needs_link,
     parse_wait,
@@ -51,6 +52,7 @@ from omnigent.factory.stall import (
 )
 from omnigent.factory.ticket_outputs import linked_pull_requests
 from omnigent.factory.ticket_store import EventActor, PendingNotification, ScanEvent, Ticket
+from omnigent.factory.waits import release_waits
 from omnigent.planes.api import TurnDeliveryRequest
 from omnigent.server import github_pr_status
 from omnigent.stores.conversation_store import PROJECT_IDENTITY_LABEL_KEY
@@ -76,6 +78,18 @@ UNTIMED_WAIT_NOTE = (
     'The "waiting" label has no ISO time with a zone. Replace it with a label that starts with '
     "an ISO time with a zone, then the note, so the scanner can remind you when it is due."
 )
+
+
+def _refused_wait(labels: Sequence[Mapping[str, Any]]) -> bool:
+    """Whether a ``waiting`` label holds free text that no wait form accepts."""
+    raw = next((label.get("value", "") for label in labels if label["key"] == "waiting"), None)
+    if raw is None:
+        return False
+    try:
+        check_wait_value(raw)
+    except ValueError:
+        return True
+    return False
 
 
 def reminder_id(
@@ -399,6 +413,8 @@ class BoardScan:
                 return  # Before opening the sealed settings, as reminders are off.
             configured = await asyncio.to_thread(factory_settings, project.config)
             stage_list = project_stages(configured)
+            # Waits on other tickets end on every board the scan reminds on, watched or not.
+            await asyncio.to_thread(release_waits, self._runtime, project, stage_list)
             board = stage_list.stages
             rules = stall_rules(project.config, board)
             if not rules.enabled:
@@ -775,7 +791,7 @@ class BoardScan:
                             f"stage: {rules.watched[ticket.stage_id]}. "
                             "Please check the work and decide the next step."
                         )
-                    if quiet:
+                    if quiet and _refused_wait(ticket.labels):
                         text += " " + UNTIMED_WAIT_NOTE
                     await self._append_reminder(
                         ticket,

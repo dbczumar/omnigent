@@ -1,9 +1,10 @@
-"""A ticket's wait ends by itself: its time passes, or the ticket it waits on is done.
+"""A ``waiting`` label on another ticket ends by itself when that ticket finishes.
 
-The notification path clears the waits on a ticket the moment it reaches a complete stage,
-and the failure watch's pass clears them on a timer. Both go through
+The notification path clears these waits the moment the blocker reaches a complete stage,
+and the board scan's timer clears them on every board. Both go through
 :func:`clear_wait_if_ended`, whose write is under the ticket's lock, so a wait clears once
-however many of them see the end.
+however many of them see the end. A timed wait isn't cleared here: the board scan reminds
+its setter when it is due, and the setter replaces the label.
 """
 
 from __future__ import annotations
@@ -12,8 +13,8 @@ import uuid
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any
 
-from omnigent.factory.stages import Stages
-from omnigent.factory.stall import WAITING_LABEL, parse_wait, wait_ticket_number
+from omnigent.factory.stages import CANCELLED, Stages
+from omnigent.factory.stall import WAITING_LABEL, wait_ticket_number
 from omnigent.planes.project_records import EventActor, Ticket, TicketChange, TicketEvent
 
 if TYPE_CHECKING:
@@ -35,21 +36,23 @@ def _waiting_value(labels: Sequence[dict[str, Any]]) -> str | None:
 
 
 def wait_cleared_reason(
-    factory: FactoryRuntime, project_id: str, ticket: Ticket, stages: Stages, now: float
+    factory: FactoryRuntime, project_id: str, ticket: Ticket, stages: Stages
 ) -> str | None:
-    """Why *ticket*'s wait is over, or ``None`` while it still holds or has no wait to end."""
-    wait = parse_wait(ticket.labels)
-    if wait is not None:
-        return "its time has passed" if wait[1] <= now else None
+    """Why *ticket*'s wait on another ticket is over, or ``None`` while it holds.
+
+    Numbers that aren't ready yet can't name a deleted ticket, so nothing ends then.
+    """
     raw = _waiting_value(ticket.labels)
     number = wait_ticket_number(raw) if raw is not None else None
-    if number is None:
+    if number is None or not factory.tickets.ticket_numbers_ready():
         return None
     blocker = factory.tickets.get_ticket_by_number(project_id, number)
-    stage = stages.get(blocker.stage_id) if blocker is not None else None
+    if blocker is None:
+        return f"T-{number} was deleted"
+    stage = stages.get(blocker.stage_id)
     if stage is None or not stage.is_complete:
         return None
-    return f"T-{number} is done"
+    return f"T-{number} was cancelled" if stage.outcome == CANCELLED else f"T-{number} is done"
 
 
 def clear_wait_if_ended(
@@ -57,7 +60,6 @@ def clear_wait_if_ended(
     project: Project,
     ticket: Ticket,
     stages: Stages,
-    now: float,
 ) -> tuple[Ticket, list[TicketEvent]] | None:
     """Clear *ticket*'s wait when it has ended, with one activity line.
 
@@ -65,7 +67,7 @@ def clear_wait_if_ended(
     cleared. The line is an ordinary ticket event, so the notification path wakes the
     ticket's worker for it as it does for a priority change.
     """
-    reason = wait_cleared_reason(factory, project.id, ticket, stages, now)
+    reason = wait_cleared_reason(factory, project.id, ticket, stages)
     if reason is None:
         return None
     raw = _waiting_value(ticket.labels)
@@ -94,7 +96,7 @@ def clear_wait_if_ended(
 
 
 def release_waits(
-    factory: FactoryRuntime, project: Project, stages: Stages, now: float
+    factory: FactoryRuntime, project: Project, stages: Stages
 ) -> list[tuple[Ticket, list[TicketEvent]]]:
     """End every wait in *project* that has ended, with the writes that ended them."""
     open_ids = [stage.id for stage in stages.stages if not stage.is_complete]
@@ -107,7 +109,7 @@ def release_waits(
         for ticket in page.items:
             if _waiting_value(ticket.labels) is None:
                 continue
-            written = clear_wait_if_ended(factory, project, ticket, stages, now)
+            written = clear_wait_if_ended(factory, project, ticket, stages)
             if written is not None:
                 cleared.append(written)
         after = page.next_cursor

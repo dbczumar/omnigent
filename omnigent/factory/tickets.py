@@ -295,6 +295,11 @@ def _wait_value(factory: FactoryRuntime, project: Project, value: str, own_id: s
     number = wait_ticket_number(stored)
     if number is None:
         return stored
+    if not factory.tickets.ticket_numbers_ready():
+        raise _invalid(
+            f"T-{number} can't be looked up yet, while ticket numbers are being set up. "
+            "Try again shortly."
+        )
     found = factory.tickets.get_ticket_by_number(project.id, number)
     if found is None:
         raise _invalid(
@@ -302,6 +307,10 @@ def _wait_value(factory: FactoryRuntime, project: Project, value: str, own_id: s
         )
     if own_id is not None and found.id == own_id:
         raise _invalid("A ticket can't wait on itself")
+    stage = _stages(project).get(found.stage_id)
+    if stage is not None and stage.is_complete:
+        outcome = "was cancelled" if stage.outcome == CANCELLED else "is already done"
+        raise _invalid(f"T-{number} {outcome}, so there is nothing to wait on")
     return stored
 
 

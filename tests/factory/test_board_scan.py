@@ -37,7 +37,10 @@ from omnigent.factory.board_scan import (
 )
 from omnigent.factory.identity_store import LEAD_IDENTITY_UUID
 from omnigent.factory.notifications import FactoryNotifications
+from omnigent.factory.project_settings import factory_settings
 from omnigent.factory.responder import ticket_batch_turn
+from omnigent.factory.stages import project_stages
+from omnigent.factory.stall import WAITING_LABEL
 from omnigent.factory.ticket_store import NOTIFICATION_QUEUED, EventActor
 from omnigent.factory.tickets import event_view
 from omnigent.factory.work_rules import software_template, work_rules_fingerprint
@@ -512,7 +515,8 @@ async def test_finished_wait_cursor_rotates_without_adding_another_write_budget(
     assert sum(counts) == 10
     assert sum(counts[:8]) == 7 and sum(counts[8:]) == 3
     queries = [sql for sql in statements if not sql.startswith(("PRAGMA", "BEGIN"))]
-    assert len(queries) <= 83
+    # One read more than before: the scan's timer reads the open tickets for waits it can end.
+    assert len(queries) <= 84
     print(f"FINISHED WAIT BUDGET: {len(queries)} queries, ten atomic wakes")
     for _ in range(2):
         clock.now += 61
@@ -772,10 +776,57 @@ async def test_untimed_wait_is_judged_like_an_idle_card(scan_board, wait, silent
     else:
         assert len(reminders) == 1
         assert "has stalled" in reminders[0].payload["text"]
-        assert UNTIMED_WAIT_NOTE in reminders[0].payload["text"]
+        # A wait form the watch can end needs no fixing, so no note tells the setter otherwise.
+        assert UNTIMED_WAIT_NOTE not in reminders[0].payload["text"]
         assert (
             ticket_store.notification_singleton_recipient(reminders[0]) == role.active_session_id
         )
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("legacy_waits")
+async def test_a_legacy_free_text_wait_that_stalls_is_told_how_to_fix_it(scan_board):
+    board, clock = scan_board
+    project = board.project()
+    role = board.role(project, "Engineer")
+    ticket = _ticket(board, project, role, stage_id="in_progress")
+    tickets.update_ticket(
+        board.factory,
+        board.agent(project, role.active_session_id),
+        ticket["id"],
+        add_labels=[{"key": "waiting", "value": "tomorrow Check the schema"}],
+    )
+    clock.now += 1801
+    await board.worker._board_scan.maybe_scan(leased=False)
+    [reminder] = _reminders(board, project, ticket)
+    assert UNTIMED_WAIT_NOTE in reminder.payload["text"]
+
+
+@pytest.mark.asyncio
+async def test_a_wait_on_a_ticket_ends_on_the_board_scan_timer(scan_board):
+    # No push runs for this write, so the scan's timer is what ends the wait.
+    board, clock = scan_board
+    project = board.project()
+    done = next(
+        stage.id
+        for stage in project_stages(factory_settings(project.config)).stages
+        if stage.is_complete
+    )
+    blocker = _ticket(board, project, stage_id="in_progress")
+    number = board.factory.tickets.get_ticket(project.id, blocker["id"])
+    assert number is not None and number.number is not None
+    waiting = _ticket(board, project, stage_id="in_progress")
+    tickets.update_ticket(
+        board.factory,
+        board.person(project),
+        waiting["id"],
+        add_labels=[{"key": "waiting", "value": f"on T-{number.number}"}],
+    )
+    tickets.update_ticket(board.factory, board.person(project), blocker["id"], stage_id=done)
+    await board.worker._board_scan.maybe_scan(leased=False)
+    stored = board.factory.tickets.get_ticket(project.id, waiting["id"])
+    assert stored is not None
+    assert WAITING_LABEL not in [label["key"] for label in stored.labels]
 
 
 @pytest.mark.asyncio

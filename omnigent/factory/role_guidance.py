@@ -115,8 +115,9 @@ a question.
   with the same key, and `remove_labels` removes labels by key, so the others stay.
 - A `waiting` label names what the ticket waits on, and is refused otherwise: an ISO time
   with a timezone (optionally followed by a note), `question` or `budget`, or `on T-12` for
-  another ticket in this project. The wait ends by itself when its time passes or that ticket
-  is done.
+  another ticket in this project, which ends by itself once that ticket is done. A timed
+  wait is reminded to whoever set it when its time passes; a question or budget wait ends
+  when its condition does.
 - Start each comment with the outcome or the current blocker. Don't post heartbeats or a
   log of your tool calls.
 - Attach screenshots and evidence with `sys_files_upload`, passing `factory_project_id`

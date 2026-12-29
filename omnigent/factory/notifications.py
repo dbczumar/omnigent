@@ -914,7 +914,7 @@ class FactoryNotifications:
             return []
         settings = await asyncio.to_thread(factory_settings, project.config)
         cleared = await asyncio.to_thread(
-            release_waits, self._runtime, project, project_stages(settings), time.time()
+            release_waits, self._runtime, project, project_stages(settings)
         )
         return [
             TicketActivityChange(
@@ -2905,13 +2905,24 @@ class FactoryNotifications:
     def _wait_cleared_to_worker(
         self, project: Project, ticket: Ticket, event: TicketEvent, load_roles: _HopRoles
     ) -> _Plan | None:
-        """A wait that ended wakes the ticket's worker with why, as a priority change does."""
+        """A wait that ended wakes the ticket's worker with why, as a priority change does.
+
+        A worker that is down gets nothing here: the failure watch restarts it with the same
+        reason, so it isn't sent the turn and a restart in one pass.
+        """
         reason = event.payload.get(WAIT_CLEARED_KEY)
         if event.kind != "updated" or not isinstance(reason, str):
             return None
         worker_id = self._assignee_session(project, ticket, load_roles())
         worker = self._project_session(project, worker_id) if worker_id is not None else None
         if worker is None:
+            return None
+        # Imported here: the failure watch imports the runtime this module is part of.
+        from omnigent.omni_agents.failure_watch import assess_worker
+
+        if assess_worker(worker, now=time.time(), last_progress=0.0, stall_seconds=0).health == (
+            "dead"
+        ):
             return None
         return _Plan([[_Delivery(worker, wait_cleared_turn(ticket, reason))]])
 
