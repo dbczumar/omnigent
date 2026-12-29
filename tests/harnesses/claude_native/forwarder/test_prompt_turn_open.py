@@ -100,7 +100,7 @@ async def test_a_prompt_written_after_the_last_turn_end_is_open(
     # Mirrored before its running edge or UserPromptSubmit hook: still its own open turn.
     await claude.prompt("first", time.time())
     await claude.hook("Stop")
-    time.sleep(0.01)
+    time.sleep(0.01)  # custom-lint: disable=sleep-then-assert -- ticks the clock
     await claude.prompt("second", time.time())
 
     assert _turn_open(posted, "first") is True
@@ -125,7 +125,7 @@ async def test_a_prompt_mirrored_after_its_turn_ended_is_not_open(
         # The next turn's submit is already seen; the late prompt still isn't its.
         await claude.hook("UserPromptSubmit")
     await claude.prompt("late", written)
-    time.sleep(0.01)
+    time.sleep(0.01)  # custom-lint: disable=sleep-then-assert -- ticks the clock
     await claude.prompt("next", time.time())
 
     assert _turn_open(posted, "first") is True

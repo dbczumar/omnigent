@@ -2667,7 +2667,7 @@ async def test_run_due_while_hosts_reconnect_after_a_server_start_waits_for_its_
         # The run is parked in the wait, not failed, until the host reconnects.
         await asyncio.sleep(0.2)
         assert launched == []
-        assert store.runs == [] or store.runs[0]["status"] not in ("failed", "skipped")
+        assert not any(run["status"] in ("failed", "skipped") for run in store.runs)
         registry.online.add("host_1")
     await asyncio.wait_for(_drain(), timeout=30)
 
