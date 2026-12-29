@@ -418,7 +418,7 @@ describe("GlobalTasksPage", () => {
     }
   });
 
-  it("puts a Stuck flag under a desktop row's title, not beside it", async () => {
+  it("puts a Stuck flag under a row's title, not beside it, at any width", async () => {
     renderPage({
       list: {
         ...listing,
@@ -444,10 +444,7 @@ describe("GlobalTasksPage", () => {
     const flags = await screen.findByTestId("task-row-flags-t-stalled");
     // A line of its own after the columns, holding every flag the row has.
     for (const id of ["t-stalled", "t-stuck"]) {
-      expect(screen.getByTestId(`task-row-flags-${id}`)).toHaveClass(
-        "@2xl:order-last",
-        "@2xl:basis-full",
-      );
+      expect(screen.getByTestId(`task-row-flags-${id}`)).toHaveClass("order-last", "basis-full");
     }
     for (const flag of ["stuck", "overdue"]) {
       expect(flags).toContainElement(screen.getByTestId(`task-row-${flag}-t-stalled`));
@@ -455,17 +452,16 @@ describe("GlobalTasksPage", () => {
     // Who it went to is a detail of the task, not a flag.
     expect(flags).not.toContainElement(screen.getByTestId("task-row-hand-off-t-stalled"));
     // A long reason wraps within that line instead of running off the row.
-    expect(flags).toHaveClass("@2xl:min-w-0");
-    expect(screen.getByTestId("task-row-stuck-t-stalled")).toHaveClass(
-      "@2xl:shrink",
-      "@2xl:break-words",
-    );
-    // A narrow list ignores the wrapper, so a phone row lays its flags out as before.
-    expect(flags).toHaveClass("contents");
+    expect(flags).toHaveClass("min-w-0");
+    expect(screen.getByTestId("task-row-stuck-t-stalled")).toHaveClass("shrink", "break-words");
+    // A long agent name shortens the hand-off status; its tooltip has the whole of it.
+    const handOff = screen.getByTestId("task-row-hand-off-t-stalled");
+    expect(handOff).toHaveClass("truncate");
+    expect(handOff).toHaveAttribute("title", "Handed to Builder · waiting to start");
     // A short flag alone stays beside the title.
     const late = screen.getByTestId("task-row-flags-t-late");
     expect(late).toHaveClass("contents");
-    expect(late).not.toHaveClass("@2xl:basis-full");
+    expect(late).not.toHaveClass("basis-full");
   });
 
   it("gives the list a page wide enough for its titles", async () => {

@@ -404,7 +404,11 @@ export function TaskRow({
             {details.length > 0 && <span className="min-w-0 truncate">{details.join(" · ")}</span>}
             {handOff && details.length > 0 && <span aria-hidden="true">·</span>}
             {handOff && (
-              <span className="min-w-0 truncate" data-testid={`task-row-hand-off-${task.id}`}>
+              <span
+                className="min-w-0 truncate"
+                title={handOff}
+                data-testid={`task-row-hand-off-${task.id}`}
+              >
                 {handOff}
               </span>
             )}
@@ -436,13 +440,12 @@ export function TaskRow({
         </div>
       </div>
       {task.needs_you && <AnswerInPlace task={asked} inline />}
-      {/* In a wide list, long flags take a line under the text, so they never squeeze the
-          title or move the columns. A narrow list lays each flag out in the row itself. */}
+      {/* Long flags take a line under the text, so they never squeeze the title or, in a
+          wide list, move the columns. Short ones sit in the row itself. */}
       <div
         className={cn(
           "contents",
-          flagsBelow &&
-            "@2xl:order-last @2xl:flex @2xl:min-w-0 @2xl:basis-full @2xl:flex-wrap @2xl:gap-2 @2xl:pl-7",
+          flagsBelow && "order-last flex min-w-0 basis-full flex-wrap gap-2 pl-7",
         )}
         data-testid={`task-row-flags-${task.id}`}
       >
@@ -461,7 +464,7 @@ export function TaskRow({
           <span
             className={cn(
               FLAG_CLASS,
-              "whitespace-normal @2xl:min-w-0 @2xl:shrink @2xl:break-words",
+              "min-w-0 shrink whitespace-normal break-words",
               RED_FLAG_CLASS,
             )}
             title={task.stuck_reason ?? undefined}
