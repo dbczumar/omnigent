@@ -58,6 +58,7 @@ function milestone(id: string, title: string, overrides: Partial<Milestone> = {}
     question: null,
     needs_you: false,
     dropped_by: null,
+    hidden: false,
     editable: true,
     updated_at: null,
     ...overrides,
