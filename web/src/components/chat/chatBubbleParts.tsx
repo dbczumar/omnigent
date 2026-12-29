@@ -1937,6 +1937,8 @@ function AssistantBubble({
   const conversationId = scopedConversationId ?? activeConversationId;
   const rootSessionStatus = useChatStore((s) => s.sessionStatus);
   const rootHasPendingElicitation = useChatStore((s) => hasPendingElicitationBlock(s.blocks));
+  // When this tab saw the latest turn end; its reply can still be on the way.
+  const rootTurnEndedAt = useChatStore((s) => s.activeResponse?.completedAt ?? null);
   const sessionStatus = scopedConversationId ? scopedState.sessionStatus : rootSessionStatus;
   // A pending blocking elicitation means the turn is parked awaiting the user — still in
   // flight even when its lifecycle or the session status reads settled.
@@ -2154,6 +2156,7 @@ function AssistantBubble({
           <TurnQuietNotice
             items={mainItems}
             lifecycle={bubble.lifecycle}
+            endedAt={scopedConversationId ? null : rootTurnEndedAt}
             // A turn parked on the person's answer isn't stuck, so it gets no quiet line.
             live={
               !hasPendingElicitation &&
