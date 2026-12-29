@@ -13,9 +13,8 @@ over the same bridge. Both refuse outside an agent's project.
   creating agent's owner and, copied once at creation, its Managers; it nests under its
   creator, is turned on, and lets its creator's board file work on it.
 - ``agent_list``: the person's other agents, each with what it takes on, its owner,
-  Managers, and the person's own thread with it. Naming one
-  gets that thread, made on first use, so a chat reaches the agent with
-  ``sys_session_message`` under the usual thread rules.
+  Managers, and the person's own thread with it, made on first use, so a chat
+  reaches the agent with ``sys_session_message`` under the usual thread rules.
 - ``omni_share_review_done``: records that the owner's chat showed its one-time review
   of a newly shared agent (see :mod:`omnigent.omni_agents.preferences`), so it stops.
 - ``omni_mandate_edit``: changes one section or bullet of the agent's mandate (see
@@ -417,8 +416,8 @@ class AgentList(BaseModel):
         max_length=200,
         description=(
             "An agent's name as the person said it or the sidebar shows it, in any case. "
-            "One match gets the person's thread with it in session_id, starting one if "
-            "they have none; several are all listed, without threads, to ask which."
+            "Every match is listed with the person's thread with it in session_id, "
+            "started if they have none; ask which when there are several."
         ),
     )
 
@@ -442,9 +441,9 @@ _LIST_SCHEMA = {
         "The person's other Omni Agents, and those shared with them as Editor or Manager: "
         "id, name, description, `intake` (what it takes on and how to ask), `access` "
         "(owner, editor or manager), `owner`, `managers` and `session_id`, the person's "
-        "own thread with it, or null until they have one. "
-        "Pass agent_id, or the name the person called it, to get that agent's thread, made "
-        "on first use. Reach the agent "
+        "own thread with it, started on first use. "
+        "Pass agent_id, or the name the person called it, to list just that agent. "
+        "Reach the agent "
         "by sending its session_id a message with "
         f"{SESSION_MESSAGE_TOOL_NAME}. Only works in a person's chat with an agent."
     ),
@@ -1622,10 +1621,16 @@ class OmniTaskTools:
         rows = []
         for agent in agents:
             thread = threads.current(person, agent)
-            if thread is None and agent_id is not None:
-                thread = self._start_thread(
-                    conversation, agent, person, threads, permissions, hosts
-                )
+            if thread is None:
+                try:
+                    thread = self._start_thread(
+                        conversation, agent, person, threads, permissions, hosts
+                    )
+                except OmnigentError:
+                    # One agent that can't start a thread shouldn't hide the rest; asked
+                    # for by itself, its reason is the answer.
+                    if agent_id is not None:
+                        raise
             rows.append(
                 {
                     "id": agent.id,
