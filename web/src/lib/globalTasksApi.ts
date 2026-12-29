@@ -9,6 +9,7 @@ import {
   type TicketLabel,
 } from "@/lib/factoryApi";
 import { authenticatedFetch } from "@/lib/identity";
+import type { TicketPriority } from "@/lib/ticketPriority";
 import { TARGET_DATE_LABEL } from "@/projectHome/factoryTicketLabels";
 
 /** A task is a Factory ticket, with the board it's on and its state read from that board. */
@@ -31,6 +32,8 @@ export interface GlobalTask {
   /** `"omni"` when that agent is the built-in Omni. */
   agent_builtin?: string | null;
   target_date: string | null;
+  /** Omitted by older servers, which read as no priority. */
+  priority?: TicketPriority;
   created_at: number;
   updated_at: number;
   ask: TicketAsk | null;
@@ -150,6 +153,7 @@ export interface NewTask {
   title: string;
   description: string;
   targetDate: string | null;
+  priority?: TicketPriority;
 }
 
 /** File a task on a project's board, where the project's lead takes it. */
@@ -161,6 +165,7 @@ export function createGlobalTask(task: NewTask): Promise<Ticket> {
     title: task.title,
     description: task.description,
     labels,
+    ...(task.priority && task.priority !== "none" ? { priority: task.priority } : {}),
   });
 }
 

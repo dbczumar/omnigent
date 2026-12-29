@@ -26,6 +26,7 @@ import {
 } from "@tanstack/react-query";
 import { RotateCcwIcon } from "lucide-react";
 import { useChangeStatusByItem } from "@/components/pendingChange/changeStatus";
+import { TicketPriorityField } from "@/components/TicketPriority";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
@@ -452,6 +453,16 @@ function FactoryTicketPanelBody({
                   <RotateCcwIcon aria-hidden /> Reopen
                 </Button>
               )}
+            </dd>
+          </div>
+          <div className="flex min-w-0 items-center gap-2 group-data-[columns=2]/ticket:contents">
+            <dt className="text-muted-foreground">Priority</dt>
+            <dd data-testid="factory-ticket-priority" className="min-w-0">
+              <TicketPriorityField
+                projectId={projectId}
+                ticket={ticket}
+                level={permissionLevel ?? (canEdit ? LEVEL_EDIT : LEVEL_READ)}
+              />
             </dd>
           </div>
           {typeof ticket.completed_at === "number" && (

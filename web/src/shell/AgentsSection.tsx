@@ -21,7 +21,6 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { copyText } from "@/lib/clipboard";
 import {
   Dialog,
   DialogContent,
@@ -51,6 +50,7 @@ import {
   type OmniAgent,
 } from "@/lib/omniAgentsApi";
 import starfishIcon from "@/assets/omnigent-starfish-icon.png";
+import { copyLinkWithToast } from "./copyLinkWithToast";
 import { DeleteAgentDialog } from "./DeleteAgentDialog";
 import { SIDEBAR_ACTIVE_HIGHLIGHT, SIDEBAR_HOVER_HIGHLIGHT, SIDEBAR_ROW } from "./sidebarStyles";
 
@@ -406,7 +406,10 @@ function AgentRowMenu({
           <SlidersHorizontalIcon />
           Agent settings
         </DropdownMenuItem>
-        <DropdownMenuItem onSelect={() => void copyText(link())}>
+        <DropdownMenuItem
+          data-testid={`${testId}-copy-link`}
+          onSelect={() => copyLinkWithToast(link())}
+        >
           <LinkIcon />
           Copy link
         </DropdownMenuItem>

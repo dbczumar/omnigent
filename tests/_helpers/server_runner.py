@@ -73,6 +73,8 @@ class ServerRunner:
         self.server: subprocess.Popen[bytes] | None = None
         self.runner: subprocess.Popen[bytes] | None = None
         self.host: subprocess.Popen[bytes] | None = None
+        #: The runners :meth:`spawn_runner` started, by runner id: process and binding token.
+        self.extra_runners: dict[str, tuple[subprocess.Popen[bytes], str]] = {}
 
     def _spawn(
         self,
@@ -113,7 +115,8 @@ class ServerRunner:
     def log_tail(self) -> str:
         """Include captured output and rolling process logs in startup failures."""
         paths = set(self.root.glob("*.log"))
-        for home in (self.runner_home, self.server_home):
+        homes = [self.runner_home, self.server_home, *self.root.glob("home-*")]
+        for home in homes:
             paths.update((home / ".omnigent" / "logs").rglob("*.log"))
         tails = []
         for path in sorted(paths):
@@ -273,6 +276,41 @@ class ServerRunner:
         )
         if wait_ready:
             self._wait_ready(runner=True)
+
+    def spawn_runner(
+        self,
+        name: str,
+        *,
+        bootstrap: str | None = None,
+        env: Mapping[str, str | None] | None = None,
+    ) -> str:
+        """Start another runner with its own token and home; return its id, not yet ready.
+
+        For tests with more than one signed-in person, since a runner serves only the
+        person it connects as. The caller waits for it as that person.
+        """
+        token = secrets.token_urlsafe(32)
+        runner_id = token_bound_runner_id(token)
+        home = self.root / f"home-{name}"
+        home.mkdir(parents=True, exist_ok=True)
+        args = ["-c", bootstrap] if bootstrap else ["-m", "omnigent.runner._entry"]
+        # Registered first, so it runs after the runner is terminated.
+        self._resources.callback(_reap, home / ".omnigent")
+        proc = self._spawn(
+            f"runner-{name}",
+            args,
+            home,
+            {
+                "OMNIGENT_RUNNER_ID": runner_id,
+                "OMNIGENT_RUNNER_TUNNEL_BINDING_TOKEN": token,
+                "OMNIGENT_RUNNER_PARENT_PID": str(os.getpid()),
+                "RUNNER_SERVER_URL": self.base_url,
+                "OMNIGENT_RUNNER_WORKSPACE": str(self.workspace),
+                **(env or {}),
+            },
+        )
+        self.extra_runners[runner_id] = (proc, token)
+        return runner_id
 
 
 def _reap(scope: Path) -> None:
