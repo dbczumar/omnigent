@@ -8,6 +8,7 @@ import re
 import pytest
 from playwright.async_api import async_playwright, expect
 
+from tests._helpers.picker_routes import OWN_AGENTS
 from tests.e2e_ui.start_session.test_model_flows_prelaunch import _CLAUDE_HOST_ROWS
 from tests.e2e_ui.start_session.test_start_session import (
     _HOST_ID,
@@ -60,7 +61,7 @@ async def _drive_adjacent_selector(base_url: str, session_id: str, width: int, t
                 create_bodies=[],
             )
             await page.route(
-                re.compile(r"/v1/agents\?(.*&)?scope=user"),
+                OWN_AGENTS,
                 lambda route: route.fulfill(
                     body=_user_agents_body(), content_type="application/json"
                 ),

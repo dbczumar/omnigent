@@ -1501,7 +1501,7 @@ async def _drive_preserves_unavailable_remembered_host(base_url: str, session_id
             chip = page.get_by_test_id("new-chat-landing-host-chip")
             # An empty slot also shows "Choose host", which leads the accessible name.
             await expect(chip).to_have_attribute(
-                "aria-label", re.compile(r"(^|\. )Host: No host selected$")
+                "aria-label", "Choose host. Host: No host selected"
             )
 
             # A later host refresh reports the continuously preferred VM again.
