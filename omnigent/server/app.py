@@ -86,6 +86,7 @@ from omnigent.factory.session_ids import UUID_SESSION_IDS
 from omnigent.factory.share_provider import SqlProjectShareProvider
 from omnigent.factory.sharing_policy import SharingPolicyProvider
 from omnigent.factory.ticket_activity_forward import TicketActivityForwarder
+from omnigent.factory.ticket_workers import TicketWorkers
 from omnigent.factory.tools import FactoryTools
 from omnigent.harness_plugins import (
     NativeHarnessProvider,
@@ -93,6 +94,9 @@ from omnigent.harness_plugins import (
 )
 from omnigent.host.launch_audit import request_client_audit_attributes
 from omnigent.inner._subprocess_lifecycle import to_thread_joined
+from omnigent.omni_agents.guidance import OmniGuidanceProvider
+from omnigent.omni_agents.routes import create_omni_activation_router
+from omnigent.omni_agents.tools import OmniTaskTools
 from omnigent.planes.home_spaces import HomeSpaceReads
 from omnigent.planes.routes import iter_effective_routes
 from omnigent.resources import examples as _examples_resources
@@ -2833,8 +2837,9 @@ def create_app(
         Revocation depends on the generation it binds: bind the owner's live saved
         generation, never a cached one or ``None``, and supply it on every replica.
     :param factory_owned_projects: Async batch ownership lookup for the Factory outbox,
-        board scan and deleted-project sweep. It must resolve deleted ids too. Each replica
-        polls its outbox and boards every minute and sweeps its projects every ten minutes.
+        board scan, failure watch and deleted-project sweep. It must resolve deleted ids
+        too. Each replica polls its outbox and boards every minute and sweeps its projects
+        every ten minutes.
         Without it all projects are eligible and the usual election and local wakes apply.
     :param factory_board_scan_delivery: Resolve live sessions and deliver reserved board
         reminders. Without it the scanner and outbox use local sessions and digests.
@@ -3791,6 +3796,12 @@ def create_app(
         unregister_fork_environment_instructions = register_session_instructions_provider(
             ForkEnvironmentInstructionsProvider(conversation_store)
         )
+        # An Omni Agent's guidance comes before Factory's notice and mandate.
+        unregister_omni_guidance = (
+            register_session_instructions_provider(OmniGuidanceProvider(app.state.factory))
+            if app.state.factory is not None
+            else None
+        )
         # Gated per project inside the provider; it reads nothing with the flag off.
         unregister_factory_instructions = (
             register_session_instructions_provider(
@@ -3807,10 +3818,21 @@ def create_app(
             if app.state.factory is not None
             else None
         )
+        unregister_omni_tools = (
+            app.state.factory.register_tool_provider(OmniTaskTools(app.state.factory))
+            if app.state.factory is not None
+            else None
+        )
         # Recover pending events across replicas, with every scan gated on Factory.
         factory_notifications = build_factory_notifications()
         if factory_notifications is not None:
             factory_notifications.start(turn_end_enabled=factory_background_open)
+        ticket_workers = (
+            TicketWorkers(app, app.state.factory) if app.state.factory is not None else None
+        )
+        if ticket_workers is not None:
+            ticket_workers.start()
+        app.state.ticket_workers = ticket_workers
         from omnigent.factory.stuck_tool_calls import StuckToolCallCheck
         from omnigent.server.routes._sessions.common import running_session_ids
 
@@ -3832,6 +3854,22 @@ def create_app(
         if stuck_tool_calls is not None and conversation_store is not None:
             conversation_store.stuck_tool_call_cleanup_enabled = factory_background_open
             stuck_tool_calls.start()
+        from omnigent.omni_agents.failure_watch import FailureWatch
+
+        failure_watch = (
+            FailureWatch(
+                app.state.factory,
+                conversation_store,
+                app.state.turn_delivery,
+                reconcile=ticket_workers.reconcile if ticket_workers is not None else None,
+                owner_scope=resolved_factory_owner_scope,
+                owned_projects=factory_owned_projects,
+            )
+            if stuck_tool_calls is not None and conversation_store is not None
+            else None
+        )
+        if failure_watch is not None:
+            failure_watch.start()
         # Startup is done; uvicorn starts serving once this lifespan yields.
         froze_startup_heap = _freeze_startup_heap()
         # The session plane serves no ticket writes, so it has nothing to forward.
@@ -3848,10 +3886,14 @@ def create_app(
             if froze_startup_heap:
                 # Lets a process that outlives this server (tests, embedders) collect it.
                 gc.unfreeze()
+            if failure_watch is not None:
+                await failure_watch.stop()
             if stuck_tool_calls is not None:
                 if conversation_store is not None:
                     conversation_store.stuck_tool_call_cleanup_enabled = None
                 await stuck_tool_calls.stop()
+            if ticket_workers is not None:
+                await ticket_workers.stop()
             if factory_notifications is not None:
                 await factory_notifications.stop()
             if unregister_factory_instructions is not None:
@@ -3859,6 +3901,10 @@ def create_app(
             unregister_fork_environment_instructions()
             if unregister_factory_tools is not None:
                 unregister_factory_tools()
+            if unregister_omni_tools is not None:
+                unregister_omni_tools()
+            if unregister_omni_guidance is not None:
+                unregister_omni_guidance()
             install_background_title_coordinator(None)
             session_pull_requests.install_refresher(None)
             # Record the events the trigger worker still holds, briefly; then another app
@@ -4715,6 +4761,17 @@ def create_app(
     session_live_state.configure(
         conversation_store, scheduled_task_store, host_session_recoverer=host_session_recoverer
     )
+    if scheduled_task_store is not None:
+        from omnigent.omni_agents.automations import run_finished_hook
+
+        # An automation run as an agent records what it did, or files its task.
+        session_live_state.add_run_succeeded_hook(
+            run_finished_hook(
+                get_task=scheduled_task_store.get,
+                conversation_store=conversation_store,
+                factory_getter=lambda: getattr(app.state, "factory", None),
+            )
+        )
     # Extend a managed sandbox while its runner tunnel is live (the managed-path
     # caller for SandboxHostLauncher.keep_alive); no-op without a sandbox config.
     managed_host_keepalive.configure(conversation_store, host_store, sandbox_config)
@@ -6352,6 +6409,20 @@ def create_app(
             prefix="/v1",
             tags=["projects"],
         )
+        # Omni Agents live on hidden projects.
+        from omnigent.server.omni_agents import OmniAgentService
+        from omnigent.server.routes.omni_agents import create_omni_agents_router
+
+        app.include_router(
+            create_omni_agents_router(
+                OmniAgentService(project_store),
+                auth_provider=auth_provider,
+                conversation_store=conversation_store,
+                permission_store=permission_store,
+            ),
+            prefix="/v1",
+            tags=["omni-agents"],
+        )
     # Mounted on every server; each Factory route answers 404 while Factory is gated off.
     factory_module.register(
         app,
@@ -6362,9 +6433,29 @@ def create_app(
             announce_projects_changed=announce_projects_changed,
         ),
     )
+    if project_store is not None:
+        from omnigent.factory.agent_worker_harness import create_worker_harness_router
+
+        app.include_router(
+            create_worker_harness_router(
+                FactoryAccess(
+                    auth_provider=auth_provider,
+                    conversation_store=conversation_store,
+                    permission_store=permission_store,
+                    announce_projects_changed=announce_projects_changed,
+                ),
+                project_store,
+            ),
+            prefix="/v1",
+            tags=["factory"],
+        )
     # Each beta route answers 404 while Factory is off for the caller or the project.
     if app.state.factory is not None:
         app.state.factory.mount_beta(app, auth_provider=auth_provider)
+    # Omni Agents' sessions need their project's Factory on before they launch.
+    app.include_router(
+        create_omni_activation_router(auth_provider), prefix="/v1", tags=["omni-agents"]
+    )
     # Beta retention (the purge and the deleted-project sweep) has no caller to scope a
     # flag read to, so it asks this zero-argument gate instead. It defaults to the
     # deployment-wide factory setting; deployments can replace it.

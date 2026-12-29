@@ -3,6 +3,7 @@ import {
   updateNestedSessionDraft,
   removeNestedSessionDraft,
 } from "@/lib/nestedSessionDrafts";
+import { OMNI_AGENT_THREAD_LABEL } from "@/lib/omniAgentsApi";
 import { PROMPT_APPEND_PARAM, SPACE_START_PARAM } from "@/spaces/host/spacePages";
 import { landingDrafts } from "./landingDrafts";
 import { NewSessionFactory, NewSessionGreeting } from "./newSessionHome/NewSessionHome";
@@ -7360,6 +7361,10 @@ function NewChatLandingContent({
         storedProjectConfig?.workspace != null &&
         workspaceTrimmed === storedProjectConfig.workspace;
       const createLabels: Record<string, string> = { ...baseLabels, ...composerContextLabels };
+      // A new chat in an agent's project becomes the viewer's thread with it; the
+      // server keeps the oldest if one already existed. Sibling/nested sessions aren't threads.
+      if (!siblingSource && resolvedProject?.omni_agent_id && createProjectId === resolvedProject.id)
+        createLabels[OMNI_AGENT_THREAD_LABEL] = resolvedProject.omni_agent_id;
 
       if (siblingSource) createLabels[CLIENT_CREATE_TOKEN_LABEL] = nestedProvisional.token;
       const skill = isNativeTerminalAgent

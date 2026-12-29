@@ -106,6 +106,7 @@ from omnigent.native.permission_modes import (
     PERMISSION_LAUNCH_ARGS,
     genie_session_permission_mode,
 )
+from omnigent.omni_agents import automations as omni_agent_automations
 from omnigent.scheduled_context import current_scheduled_run
 from omnigent.server.auth import (
     LEVEL_EDIT,
@@ -1091,6 +1092,24 @@ async def _run_fire_for_task(
             error_code="automations_disabled",
         )
         return
+    brief_token = omni_agent_automations.AGENT_RUN_BRIEF.set([])
+    try:
+        await _run_fire_for_task_body(
+            deps, task, fire_dispatch, recorder, authorized_session_id=authorized_session_id
+        )
+    finally:
+        omni_agent_automations.AGENT_RUN_BRIEF.reset(brief_token)
+
+
+async def _run_fire_for_task_body(
+    deps: FireDeps,
+    task: ScheduledTask,
+    fire_dispatch: _FireDispatch,
+    recorder: _FireRecorder,
+    *,
+    authorized_session_id: str | None = None,
+) -> None:
+    """The routed fire itself, after the owner checks in :func:`_run_fire_for_task`."""
     manager_project, manager_problem = await manager_fire_preflight(
         deps.app_state, deps.scheduled_task_store, task, recorder.check
     )
@@ -2883,6 +2902,19 @@ async def _fire_project(deps: FireDeps, task: ScheduledTask) -> Project | None:
     owner = task.user_id if task.user_id is not None else deps.single_user_owner
     project = await asyncio.to_thread(deps.project_store.get, task.project_id, user_id=owner)
     if project is None:
+        # An agent someone shared belongs to its owner, not to this automation's.
+        factory = getattr(deps.app_state, "factory", None)
+        agent_project = await asyncio.to_thread(
+            omni_agent_automations.read_agent_project,
+            factory,
+            task.project_id,
+            owner=owner,
+        )
+        if agent_project is not None and await asyncio.to_thread(
+            omni_agent_automations.can_manage_agent, factory, agent_project, owner
+        ):
+            return agent_project
+    if project is None:
         _logger.warning(
             "scheduled fire: task %s project %s no longer exists; leaving the session unfiled",
             task.id,
@@ -3030,6 +3062,7 @@ async def _create_session_resources(
     if agent is None:
         agent = await asyncio.to_thread(deps.agent_store.get, task.agent_id)
     project = await _fire_project(deps, task)
+    omni_agent_automations.note_agent_run(project, task)
     source = (
         await asyncio.to_thread(deps.conversation_store.get_conversation, task.source_session_id)
         if task.source_session_id is not None

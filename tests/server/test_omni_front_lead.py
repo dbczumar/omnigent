@@ -1,0 +1,122 @@
+"""An Omni Agent's chat as the front lead: quick read-only jobs here, the rest handed off.
+
+The guidance tests pin the rules the chat launches with. The end-to-end test runs
+both paths through the real server: the session-init text a runner passes to the
+CLI, and the Factory MCP gateway a native harness reaches over its tool bridge.
+"""
+
+from __future__ import annotations
+
+import uuid
+from typing import Any
+
+import pytest
+
+from omnigent.factory.ticket_store import SqlAlchemyProjectTicketStore
+from omnigent.omni_agents.guidance import (
+    HERE_OVERRIDE,
+    OMNI_GUIDANCE,
+    TASK_TOOL_NAME,
+    TRACK_OVERRIDE,
+)
+from omnigent.omni_agents.tools import TASK_LABEL_KEY, hand_off_line
+from omnigent.runner.identity import ORCHESTRATION_SOURCE_HEADER
+from omnigent.server.session_instructions import current_session_instructions
+from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConversationStore
+from tests.server.routes.test_factory_identity_sessions import (
+    HEADERS,
+    _agent_in,
+    client_for,  # noqa: F401
+)
+from tests.server.test_factory_tools import _call
+from tests.server.test_omni_agent_sessions import _agent_project, _register
+
+GUIDANCE = OMNI_GUIDANCE.format(name="Omni")
+
+
+def test_guidance_names_both_modes_and_what_sends_work_to_each() -> None:
+    here, _, rest = GUIDANCE.partition("**Hand off:**")
+    hand_off, _, _ = rest.partition("When unsure")
+    # Quick read-only work stays in the chat, through a helper, with no task.
+    assert "**Here:**" in here
+    for kind in ("read-only", "a question", "a lookup", "a summary", "a draft"):
+        assert kind in here
+    assert "helper" in here and "Don't record a task" in here
+    assert "you did it here" in here
+    # Work that others see, that takes long or that waits is filed first, then one line.
+    for kind in ("pull request", "message", "another board", "few minutes", "wait on someone"):
+        assert kind in hand_off
+    assert f"Record it first with `{TASK_TOOL_NAME}`" in hand_off
+    assert "only once its number is back" in hand_off
+    assert "`reply`" in hand_off and "no progress updates in this chat" in hand_off
+
+
+def test_guidance_lets_the_person_override_the_mode() -> None:
+    assert f'"{HERE_OVERRIDE}" means do it in the chat' in GUIDANCE
+    assert f'"{TRACK_OVERRIDE}" means record a task' in GUIDANCE
+    assert "wins over your own choice" in GUIDANCE
+
+
+def test_guidance_never_blocks_the_chat() -> None:
+    _, _, rules = GUIDANCE.partition("### Never block the chat")
+    rules, _, _ = rules.partition("###")
+    assert "Don't open a blocking question, approval prompt or elicitation" in rules
+    assert "permission prompt" in rules and "handed off" in rules
+    assert "skips approvals" in rules
+
+
+def test_hand_off_line_is_one_line_naming_the_task() -> None:
+    line = hand_off_line("T-7", "Open a PR for the export fix.")
+    assert line == "Tracking T-7: Open a PR for the export fix. Progress is in the Tasks tab."
+    assert "\n" not in line
+
+
+@pytest.mark.asyncio
+async def test_lookup_stays_in_the_chat_and_a_pr_request_is_handed_off(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client = client_for("factory")
+    unregister = _register(client)
+    try:
+        project_id = _agent_project(db_uri)
+        thread = _agent_in(db_uri, project_id)
+        activated = await client.post(f"/v1/omni-agents/{project_id}/activate", headers=HEADERS)
+        assert activated.status_code == 200, activated.text
+        conv = SqlAlchemyConversationStore(db_uri).get_conversation(
+            thread[ORCHESTRATION_SOURCE_HEADER]
+        )
+        assert conv is not None
+        launch = current_session_instructions(conv)
+        assert launch is not None and launch.startswith(GUIDANCE)
+        tickets = SqlAlchemyProjectTicketStore(db_uri)
+
+        def tasks() -> list[Any]:
+            page = tickets.list_tickets(project_id, limit=100)
+            return [t for t in page.items if any(lb["key"] == TASK_LABEL_KEY for lb in t.labels)]
+
+        # A lookup: the chat reads the board and answers. Nothing is recorded.
+        failed, board = await _call(client, thread, "ticket_list")
+        assert not failed, board
+        assert tasks() == []
+
+        # "Open a PR for …": recorded first, and the reply is the one line it returns.
+        failed, receipt = await _call(
+            client,
+            thread,
+            TASK_TOOL_NAME,
+            title="Open a PR for the session export fix",
+            details=f"Asked in the chat {uuid.uuid4().hex[:6]}.",
+        )
+        assert not failed, receipt
+        recorded = tasks()
+        assert [t.id for t in recorded] == [receipt["id"]]
+        assert recorded[0].title == "Open a PR for the session export fix"
+        assert receipt["reply"] == (
+            f"Tracking {receipt['reference']}: Open a PR for the session export fix. "
+            "Progress is in the Tasks tab."
+        )
+        assert "\n" not in receipt["reply"]
+    finally:
+        for stop in unregister:
+            stop()

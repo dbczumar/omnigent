@@ -4883,3 +4883,81 @@ describe("buildBubbles — lastActivityAtS", () => {
     expect(asst.lastActivityAtS).toBeUndefined();
   });
 });
+
+describe("harness switch divider bubbles", () => {
+  it("becomes a standalone harness_switch bubble that ends the turn before it", () => {
+    const blocks: AnyBlock[] = [
+      {
+        type: "user_message",
+        ctx: ctx({ itemId: "u1", responseId: "resp_1" }),
+        content: [{ type: "input_text", text: "First" }],
+      },
+      {
+        type: "text_done",
+        ctx: ctx({ itemId: "a1", responseId: "resp_1" }),
+        fullText: "Reply 1",
+        hasCodeBlocks: false,
+      },
+      {
+        type: "harness_switch",
+        ctx: ctx({ itemId: "hs_1", responseId: "harness_switch_abc" }),
+        from: "Claude Code",
+        to: "Codex",
+        carried: true,
+      },
+      {
+        type: "text_done",
+        ctx: ctx({ itemId: "a2", responseId: "resp_2" }),
+        fullText: "Reply 2",
+        hasCodeBlocks: false,
+      },
+    ];
+
+    const bubbles = buildBubbles(blocks, null);
+
+    expect(bubbles.map((b) => b.kind)).toEqual([
+      "user",
+      "assistant",
+      "harness_switch",
+      "assistant",
+    ]);
+    expect(bubbles[2]).toEqual({
+      kind: "harness_switch",
+      itemId: "hs_1",
+      from: "Claude Code",
+      to: "Codex",
+      carried: true,
+    });
+  });
+
+  it("builds the same bubble from a persisted item as from a live block", () => {
+    const item = {
+      id: "item_switch",
+      type: "resource_event",
+      response_id: "harness_switch_abc",
+      event_type: "session.harness.switched",
+      resource_id: "codex-native",
+      resource_type: "harness",
+      resource: {
+        from_agent_id: "claude-native",
+        from_agent_name: "Claude Code",
+        from_label: "Claude Code",
+        to_agent_id: "codex-native",
+        to_agent_name: "Codex",
+        to_label: "Codex",
+      },
+    } as unknown as ConversationItem;
+
+    const bubbles = buildBubbles(itemsToBlocks([item]), null);
+
+    expect(bubbles).toEqual([
+      {
+        kind: "harness_switch",
+        itemId: "item_switch",
+        from: "Claude Code",
+        to: "Codex",
+        carried: true,
+      },
+    ]);
+  });
+});

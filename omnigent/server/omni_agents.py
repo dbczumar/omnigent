@@ -1,0 +1,393 @@
+"""Omni Agents: long-lived agents you chat with, each backed by a hidden project.
+
+An agent is stored on its own project row, with no table of its own: the project's
+``config`` carries an ``omni_agent`` block (description, instructions, identity and,
+for the built-in one, ``builtin``). The agent's id is its project's id. The project
+is hidden from the Projects list but otherwise ordinary, so its board, sessions and
+memory are the agent's.
+
+Each person has one ongoing thread per agent: a chat on the agent's project carrying
+the label ``omni_agent_thread`` = <agent id>, owned by that person. Nothing in the
+database keeps it to one, so :class:`OmniAgentThreads` keeps the oldest live one and
+archives any other.
+
+Every user has the built-in Omni. It is created on first use with a project id
+derived from the user's id, so two concurrent first visits converge on one agent.
+"""
+
+from __future__ import annotations
+
+import uuid
+from dataclasses import dataclass
+from typing import Any
+
+from omnigent.entities import Conversation, Project
+from omnigent.errors import ErrorCode, OmnigentError
+from omnigent.server.routes._auth_helpers import get_session_owner_id
+from omnigent.stores.conversation_store import ConversationStore
+from omnigent.stores.permission_store import PermissionStore
+from omnigent.stores.project_store import ProjectStore
+
+OMNI_AGENT_CONFIG_KEY = "omni_agent"
+OMNI_AGENT_VERSION = 1
+OMNI_BUILTIN = "omni"
+OMNI_NAME = "Omni"
+OMNI_FALLBACK_NAME = "Omni (agent)"
+OMNI_DESCRIPTION = "your chief of staff"
+OMNI_INSTRUCTIONS = (
+    "You are Omni, the user's chief of staff. When they ask for something, record it as "
+    "a task and reply right away; get the work done in the background and keep the task "
+    "list current. Answer other questions directly."
+)
+THREAD_LABEL_KEY = "omni_agent_thread"
+#: Project members read per page while looking for a thread.
+THREAD_SCAN_PAGE = 256
+NAME_MAX_CHARS = 120
+DESCRIPTION_MAX_CHARS = 500
+INSTRUCTIONS_MAX_CHARS = 16_000
+
+# Fixed namespace for Omni's per-user project id; never change it, or every user's
+# Omni would be created again under a new id.
+_OMNI_PROJECT_NAMESPACE = uuid.UUID("6f6d6e69-6167-4e74-8000-000000000001")
+
+
+def omni_project_id(user_id: str | None) -> str:
+    """The project id of *user_id*'s built-in Omni."""
+    return uuid.uuid5(_OMNI_PROJECT_NAMESPACE, f"omni:{user_id or ''}").hex
+
+
+def agent_block(project: Project) -> dict[str, Any] | None:
+    """The project's ``omni_agent`` block, or ``None`` for an ordinary project."""
+    block = project.config.get(OMNI_AGENT_CONFIG_KEY)
+    return block if isinstance(block, dict) else None
+
+
+def is_agent_project(config: dict[str, Any]) -> bool:
+    return isinstance(config.get(OMNI_AGENT_CONFIG_KEY), dict)
+
+
+@dataclass(frozen=True)
+class OmniAgent:
+    """One agent, read from its project."""
+
+    project: Project
+    description: str
+    instructions: str
+    builtin: str | None
+    identity: str | None
+    worker_harness: str | None = None
+
+    @property
+    def id(self) -> str:
+        return self.project.id
+
+    @classmethod
+    def from_project(cls, project: Project) -> OmniAgent | None:
+        block = agent_block(project)
+        if block is None:
+            return None
+        description = block.get("description")
+        instructions = block.get("instructions")
+        builtin = block.get("builtin")
+        identity = block.get("identity")
+        worker_harness = block.get("worker_harness")
+        return cls(
+            project=project,
+            description=description if isinstance(description, str) else "",
+            instructions=instructions if isinstance(instructions, str) else "",
+            builtin=builtin if isinstance(builtin, str) else None,
+            identity=identity if isinstance(identity, str) else project.user_id,
+            worker_harness=worker_harness if isinstance(worker_harness, str) else None,
+        )
+
+    def to_response(self) -> dict[str, Any]:
+        return {
+            "object": "omni_agent",
+            "id": self.id,
+            "project_id": self.project.id,
+            "name": self.project.name,
+            "description": self.description,
+            "instructions": self.instructions,
+            "builtin": self.builtin,
+            "owner": self.project.user_id,
+            "identity": self.identity,
+            "worker_harness": self.worker_harness,
+            "access": "owner",
+            "icon": "starfish" if self.builtin == OMNI_BUILTIN else None,
+            "created_at": self.project.created_at,
+            "updated_at": self.project.updated_at,
+        }
+
+
+def _clean(value: str | None, *, field: str, max_chars: int, required: bool = False) -> str:
+    text = (value or "").strip()
+    if required and not text:
+        raise OmnigentError(f"An agent needs a {field}", code=ErrorCode.INVALID_INPUT)
+    if len(text) > max_chars:
+        raise OmnigentError(
+            f"The agent's {field} is longer than {max_chars} characters",
+            code=ErrorCode.INVALID_INPUT,
+        )
+    return text
+
+
+def _block(
+    *, description: str, instructions: str, builtin: str | None, identity: str | None
+) -> dict[str, Any]:
+    return {
+        "v": OMNI_AGENT_VERSION,
+        "description": description,
+        "instructions": instructions,
+        "builtin": builtin,
+        "identity": identity,
+    }
+
+
+class OmniAgentService:
+    """Agents on top of the project store.
+
+    :param project_store: Where agents' projects live.
+    """
+
+    def __init__(self, project_store: ProjectStore) -> None:
+        self._projects = project_store
+
+    # ── Agents ────────────────────────────────────────────────────
+
+    def ensure_omni(self, user_id: str | None) -> OmniAgent:
+        """*user_id*'s Omni, created on first use."""
+        project_id = omni_project_id(user_id)
+        existing = self._projects.get(project_id, user_id=user_id)
+        if existing is not None:
+            agent = OmniAgent.from_project(existing)
+            if agent is not None:
+                return agent
+        config = {
+            OMNI_AGENT_CONFIG_KEY: _block(
+                description=OMNI_DESCRIPTION,
+                instructions=OMNI_INSTRUCTIONS,
+                builtin=OMNI_BUILTIN,
+                identity=user_id,
+            )
+        }
+        if existing is not None:
+            # Omni's project lost its marker (e.g. a generic project config write);
+            # restore it rather than colliding on the fixed id.
+            repaired = self._projects.update(
+                project_id, user_id=user_id, config={**(existing.config or {}), **config}
+            )
+            if repaired is not None and (agent := OmniAgent.from_project(repaired)):
+                return agent
+        for name in (OMNI_NAME, OMNI_FALLBACK_NAME):
+            try:
+                project = self._projects.create(project_id, name, user_id, config)
+            except OmnigentError as exc:
+                if exc.code != ErrorCode.ALREADY_EXISTS:
+                    raise
+                # The name is taken by one of the user's projects, or a concurrent
+                # first visit just created Omni; reread before trying the next name.
+                raced = self._projects.get(project_id, user_id=user_id)
+                if raced is not None and (agent := OmniAgent.from_project(raced)):
+                    return agent
+                continue
+            except Exception:
+                # A concurrent create won the primary key.
+                raced = self._projects.get(project_id, user_id=user_id)
+                if raced is not None and (agent := OmniAgent.from_project(raced)):
+                    return agent
+                raise
+            created = OmniAgent.from_project(project)
+            assert created is not None
+            return created
+        raise OmnigentError(
+            "Rename your projects named Omni so Omni can be set up",
+            code=ErrorCode.ALREADY_EXISTS,
+        )
+
+    def create(
+        self,
+        user_id: str | None,
+        *,
+        name: str,
+        description: str | None = None,
+        instructions: str | None = None,
+    ) -> OmniAgent:
+        clean_name = _clean(name, field="name", max_chars=NAME_MAX_CHARS, required=True)
+        config = {
+            OMNI_AGENT_CONFIG_KEY: _block(
+                description=_clean(
+                    description, field="description", max_chars=DESCRIPTION_MAX_CHARS
+                ),
+                instructions=_clean(
+                    instructions, field="instructions", max_chars=INSTRUCTIONS_MAX_CHARS
+                ),
+                builtin=None,
+                identity=user_id,
+            )
+        }
+        project = self._projects.create(uuid.uuid4().hex, clean_name, user_id, config)
+        created = OmniAgent.from_project(project)
+        assert created is not None
+        return created
+
+    def get(self, user_id: str | None, agent_id: str) -> OmniAgent | None:
+        if agent_id == OMNI_BUILTIN:
+            return self.ensure_omni(user_id)
+        project = self._projects.get(agent_id, user_id=user_id)
+        return OmniAgent.from_project(project) if project is not None else None
+
+    def list(self, user_id: str | None) -> list[OmniAgent]:
+        """The caller's agents: Omni first, then the rest by creation."""
+        omni = self.ensure_omni(user_id)
+        agents = [
+            agent
+            for project in self._projects.list(user_id=user_id)
+            if (agent := OmniAgent.from_project(project)) is not None and agent.id != omni.id
+        ]
+        return [omni, *agents]
+
+    def update(
+        self,
+        user_id: str | None,
+        agent_id: str,
+        *,
+        name: str | None = None,
+        description: str | None = None,
+        instructions: str | None = None,
+    ) -> OmniAgent | None:
+        agent = self.get(user_id, agent_id)
+        if agent is None:
+            return None
+        if name is not None and agent.builtin == OMNI_BUILTIN:
+            raise OmnigentError("Omni can't be renamed", code=ErrorCode.INVALID_INPUT)
+        # Keep keys other features store in the block (e.g. the worker harness).
+        block = {
+            **(agent_block(agent.project) or {}),
+            **_block(
+                description=agent.description
+                if description is None
+                else _clean(description, field="description", max_chars=DESCRIPTION_MAX_CHARS),
+                instructions=agent.instructions
+                if instructions is None
+                else _clean(instructions, field="instructions", max_chars=INSTRUCTIONS_MAX_CHARS),
+                builtin=agent.builtin,
+                identity=agent.identity,
+            ),
+        }
+        config = {**agent.project.config, OMNI_AGENT_CONFIG_KEY: block}
+        project = self._projects.update(
+            agent.id,
+            user_id=user_id,
+            name=None
+            if name is None
+            else _clean(name, field="name", max_chars=NAME_MAX_CHARS, required=True),
+            config=config,
+        )
+        return OmniAgent.from_project(project) if project is not None else None
+
+    def reset_omni(self, user_id: str | None, threads: OmniAgentThreads) -> OmniAgent:
+        """Archive *user_id*'s Omni threads and restore Omni's defaults."""
+        omni = self.ensure_omni(user_id)
+        threads.archive_all(user_id, omni)
+        reset = self.update(
+            user_id,
+            omni.id,
+            description=OMNI_DESCRIPTION,
+            instructions=OMNI_INSTRUCTIONS,
+        )
+        assert reset is not None
+        return reset
+
+
+class OmniAgentThreads:
+    """Each person's one ongoing chat with an agent, found by its label.
+
+    :param conversation_store: Where chats and their labels live.
+    :param permission_store: Who owns each chat, or ``None`` when auth is off.
+    """
+
+    def __init__(
+        self, conversation_store: ConversationStore, permission_store: PermissionStore | None
+    ) -> None:
+        self._conversations = conversation_store
+        self._permissions = permission_store
+
+    def _is_owner(self, user_id: str | None, conversation_id: str) -> bool:
+        if self._permissions is None or user_id is None:
+            return True
+        return get_session_owner_id(conversation_id, self._permissions) == user_id
+
+    def problem(self, user_id: str | None, agent: OmniAgent, conversation_id: str) -> str | None:
+        """Why *conversation_id* can't be the caller's thread with *agent*, or ``None``."""
+        conversation = self._conversations.get_conversation(conversation_id, label_keys=())
+        if conversation is None:
+            return "The chat doesn't exist"
+        if conversation.archived:
+            return "The chat is archived"
+        if conversation.project_id != agent.project.id:
+            return "The chat isn't on this agent"
+        if not self._is_owner(user_id, conversation_id):
+            return "The chat isn't yours"
+        return None
+
+    def _live(self, user_id: str | None, agent: OmniAgent) -> list[Conversation]:
+        """The caller's live labeled chats on the agent's project, oldest first."""
+        found: list[Conversation] = []
+        after: str | None = None
+        while True:
+            ids = self._conversations.list_project_conversation_ids_page(
+                agent.project.id, after=after, limit=THREAD_SCAN_PAGE
+            )
+            if not ids:
+                break
+            batch = self._conversations.get_conversations(ids, label_keys=(THREAD_LABEL_KEY,))
+            found.extend(
+                conversation
+                for conversation in batch.values()
+                if conversation.labels.get(THREAD_LABEL_KEY) == agent.id
+                and not conversation.archived
+                and conversation.project_id == agent.project.id
+                and self._is_owner(user_id, conversation.id)
+            )
+            if len(ids) < THREAD_SCAN_PAGE:
+                break
+            after = ids[-1]
+        return sorted(found, key=lambda conversation: (conversation.created_at, conversation.id))
+
+    def _archive(self, agent: OmniAgent, conversation_id: str) -> None:
+        self._conversations.archive_conversation_if_project(
+            conversation_id, expected_project_id=agent.project.id
+        )
+
+    def current(self, user_id: str | None, agent: OmniAgent) -> str | None:
+        """The caller's thread with *agent*: the oldest live labeled chat.
+
+        Read-only, so viewing the thread never archives a chat the person opened.
+        """
+        live = self._live(user_id, agent)
+        return live[0].id if live else None
+
+    def claim(
+        self, user_id: str | None, agent: OmniAgent, conversation_id: str
+    ) -> tuple[str, bool]:
+        """Label *conversation_id* as the caller's thread unless one already exists.
+
+        :returns: ``(thread id, claimed)``; ``claimed`` is false when an existing thread
+            won, in which case *conversation_id* is archived.
+        :raises OmnigentError: ``INVALID_INPUT`` when the chat can't be the thread.
+        """
+        if problem := self.problem(user_id, agent, conversation_id):
+            raise OmnigentError(problem, code=ErrorCode.INVALID_INPUT)
+        # An existing thread always wins, even against a chat created in the same
+        # second; only simultaneous first claims fall back to the (created_at, id) order.
+        existing = self.current(user_id, agent)
+        if existing is not None and existing != conversation_id:
+            self._archive(agent, conversation_id)
+            return existing, False
+        self._conversations.set_labels(conversation_id, {THREAD_LABEL_KEY: agent.id})
+        winner = self.current(user_id, agent)
+        return (winner or conversation_id), winner in (None, conversation_id)
+
+    def archive_all(self, user_id: str | None, agent: OmniAgent) -> None:
+        for conversation in self._live(user_id, agent):
+            self._archive(agent, conversation.id)

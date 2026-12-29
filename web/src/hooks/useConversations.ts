@@ -2839,6 +2839,8 @@ export interface ProjectSummary {
   icon?: string | null;
   /** Whether the viewer muted every session in the project (`config.muted`). */
   muted?: boolean;
+  /** Set when the project belongs to an agent; the sidebar lists it under Agents. */
+  omni_agent_id?: string | null;
 }
 
 /** Fetch the caller's first-class projects, including empty folders. */

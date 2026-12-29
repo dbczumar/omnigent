@@ -6895,6 +6895,8 @@ class SessionProjectSummary(BaseModel):
     :param icon: Chosen emoji icon from ``config``, or ``None`` when unset.
     :param muted: Whether the owner muted the project's notifications.
     :param factory_enabled: Whether the project's config enables Factory.
+    :param omni_agent_id: The Omni Agent the project backs, or ``None`` for a plain
+        project. Agent projects are hidden from the Projects list.
     """
 
     id: str
@@ -6902,6 +6904,7 @@ class SessionProjectSummary(BaseModel):
     icon: str | None = None
     muted: bool = False
     factory_enabled: bool = False
+    omni_agent_id: str | None = None
 
 
 class CreateProjectRequest(BaseModel):

@@ -1066,4 +1066,16 @@ def create_sessions_router(
         agent_cache=agent_cache,
     )
 
+    from omnigent.server.routes.sessions.routes_harness_switch import (
+        register_harness_switch_routes,
+    )
+
+    register_harness_switch_routes(
+        router,
+        conversation_store=conversation_store,
+        agent_store=agent_store,
+        auth_provider=auth_provider,
+        permission_store=permission_store,
+    )
+
     return router

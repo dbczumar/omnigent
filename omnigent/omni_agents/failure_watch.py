@@ -1,0 +1,558 @@
+"""Keep an agent board's workers alive, and never let one fail silently.
+
+Every pass looks at each in-flight ticket on an agent's board: a ticket past its first
+stage, not finished, assigned to a role. It finds the ticket's worker session and sorts
+it into one of four states:
+
+* ok: running or idle, with recent progress on the ticket;
+* prompt: waiting on a permission prompt, which only a person can answer;
+* dead: missing, archived, closed, failed, disconnected or running on a lost runner;
+* stalled: idle with no progress on the ticket for twice the stage's stall threshold,
+  so the board scan's own reminder at one threshold has already gone unanswered.
+
+A prompt gets one activity line, so the person who can answer sees why work paused.
+A dead or stalled worker is restarted, at most :data:`MAX_RESTARTS` times and
+:data:`RESTART_COOLDOWN_S` apart. A worker with no live session is started again through
+the per-ticket worker path. Otherwise the project's coordinator
+(the router, usually the Lead) is asked to restart it with its own authority. When the
+worker is the coordinator itself, the request goes to that session, which resumes it.
+If the worker still isn't healthy after the last try, the ticket gets a ``stuck`` label
+and ``needs-human``, once.
+
+Each restart, recovery or flag is one activity event whose payload carries a marker,
+and the attempt count is read back from those markers. That keeps the state on the
+ticket, where every replica and the person reading the log see the same thing.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import hashlib
+import logging
+import math
+import time
+import uuid
+from collections.abc import Awaitable, Callable, Mapping, Sequence
+from contextlib import AbstractContextManager
+from dataclasses import dataclass
+from typing import Any, Literal
+
+from omnigent.entities import Conversation, Project
+from omnigent.factory.assignees import Roles, project_roles
+from omnigent.factory.background import OwnedProjects, background_scope, project_owner_scope
+from omnigent.factory.identity_store import parse_id
+from omnigent.factory.instructions import WRAPPER_TAGS, defuse_tags, fenced_data
+from omnigent.factory.project_settings import factory_settings
+from omnigent.factory.runtime import FactoryRuntime
+from omnigent.factory.stages import project_stages
+from omnigent.factory.stall import (
+    NEEDS_HUMAN_LABEL,
+    WAITING_LABEL,
+    assignee_role,
+    genuine_activity,
+    stall_rules,
+)
+from omnigent.factory.ticket_card_status import _agent_state
+from omnigent.factory.ticket_store import EventActor, Ticket, TicketChange, TicketEvent
+from omnigent.factory.ticket_workers import open_ticket_worker, ticket_workers_on
+from omnigent.mcp_selection import FACTORY_MCP_SERVICE
+from omnigent.omni_agents import agent_block
+from omnigent.planes.api import TurnDelivery, TurnDeliveryRequest
+from omnigent.stores.conversation_store import PROJECT_IDENTITY_LABEL_KEY, ConversationStore
+from omnigent.stores.conversation_store.activity_error import LATEST_ACTIVITY_ERROR_LABEL_KEY
+from omnigent.util.session_lifecycle import CLOSED_LABEL_KEY, is_session_closed
+
+_logger = logging.getLogger(__name__)
+
+STUCK_LABEL = "stuck"
+MAX_RESTARTS = 3
+RESTART_COOLDOWN_S = 5 * 60
+#: A worker counts as stalled after this many stall thresholds without progress.
+STALL_FACTOR = 2
+_CHECK_SECONDS = 60
+_PROJECTS_PER_PASS = 16
+_TICKET_PAGES_PER_PROJECT = 2
+_EVENTS_READ = 50
+SYSTEM_ACTOR_NAME = "failure-watch"
+FAILURE_WATCH_AGENT_ID = uuid.uuid5(uuid.NAMESPACE_URL, "omnigent:omni-agents:failure-watch").hex
+#: The payload key whose value marks an event as this watcher's.
+MARKER_KEY = "failure_watch"
+_SESSION_LABEL_KEYS = (
+    CLOSED_LABEL_KEY,
+    LATEST_ACTIVITY_ERROR_LABEL_KEY,
+    PROJECT_IDENTITY_LABEL_KEY,
+)
+
+Health = Literal["ok", "prompt", "dead", "stalled"]
+#: Restarts the ticket's worker through the per-ticket worker path: (project id, ticket id).
+Reconcile = Callable[[str, str], Awaitable[Any]]
+
+
+@dataclass(frozen=True)
+class Assessment:
+    health: Health
+    reason: str = ""
+
+
+def assess_worker(
+    session: Conversation | None,
+    *,
+    now: float,
+    last_progress: float,
+    stall_seconds: float,
+) -> Assessment:
+    """Sort a ticket's worker *session* into ok, prompt, dead or stalled."""
+    if session is None:
+        return Assessment("dead", "it has no live session")
+    if is_session_closed(session.labels, session.title, conversation_id=session.id):
+        return Assessment("dead", "its session was closed")
+    state = _agent_state(session, int(now))
+    if state == "waiting for approval":
+        return Assessment("prompt", "it is waiting on a permission prompt")
+    if state == "archived":
+        return Assessment("dead", "its session was archived")
+    if state in ("error", "failed"):
+        return Assessment("dead", "its session failed")
+    if state == "disconnected":
+        return Assessment("dead", "its session disconnected")
+    if state == "unknown" and session.live_status == "running":
+        return Assessment("dead", "its runner stopped answering mid-turn")
+    if state != "running" and now - last_progress >= stall_seconds:
+        minutes = int((now - last_progress) // 60)
+        return Assessment("stalled", f"it has made no progress for {minutes} min")
+    return Assessment("ok")
+
+
+@dataclass(frozen=True)
+class Cycle:
+    """This watcher's history on a ticket since the last recovery or Stuck flag.
+
+    :param key: Identifies the cycle in event ids, so a later cycle writes fresh events.
+    :param tries: Restarts made in this cycle.
+    :param last_try_at: When the latest of them was recorded, in epoch seconds.
+    :param last_try_position: That event's position, which orders it against progress.
+    :param prompt_session: The session the newest prompt line named, if it's still current.
+    """
+
+    key: str
+    tries: int = 0
+    last_try_at: int = 0
+    last_try_position: int = -1
+    prompt_session: str | None = None
+
+
+def read_cycle(events: Sequence[TicketEvent]) -> Cycle:
+    """The current cycle from a ticket's events, newest first or not.
+
+    Every restart line carries its cycle's key. A cycle with no restart yet is keyed by
+    the ticket's next event position, so it never reuses an earlier cycle's event ids
+    even when that cycle's lines have scrolled out of the events read.
+    """
+    ordered = sorted(events, key=lambda event: event.position, reverse=True)
+    tries = 0
+    last_try_at = 0
+    last_try_position = -1
+    key = None
+    prompt_session = None
+    genuine_since = False
+    for event in ordered:
+        marker = event.payload.get(MARKER_KEY) if isinstance(event.payload, dict) else None
+        if not isinstance(marker, dict):
+            if event.actor.session_id is not None or event.actor.agent_id is None:
+                genuine_since = True
+            continue
+        kind = marker.get("kind")
+        if kind in ("recovered", "stuck"):
+            break
+        if kind == "restart":
+            tries += 1
+            last_try_at = max(last_try_at, event.created_at)
+            last_try_position = max(last_try_position, event.position)
+            key = marker.get("cycle") if isinstance(marker.get("cycle"), str) else key
+        elif kind == "prompt" and prompt_session is None and not genuine_since:
+            prompt_session = marker.get("session_id")
+    if key is None:
+        key = f"at{ordered[0].position + 1 if ordered else 0}"
+    return Cycle(key, tries, last_try_at, last_try_position, prompt_session)
+
+
+def has_label(ticket: Ticket, key: str) -> bool:
+    return any(label.get("key") == key for label in ticket.labels)
+
+
+def _event_id(ticket: Ticket, cycle: Cycle, what: str) -> str:
+    return uuid.uuid5(
+        uuid.NAMESPACE_URL, f"omnigent:failure-watch:{ticket.id}:{cycle.key}:{what}"
+    ).hex
+
+
+def _stable_id(ticket: Ticket, cycle: Cycle, attempt: int) -> str:
+    seed = f"failure-watch-v1:{ticket.project_id}:{ticket.id}:{cycle.key}:{attempt}"
+    return hashlib.sha256(seed.encode()).hexdigest()[:32]
+
+
+def _reference(ticket: Ticket) -> str:
+    return f"T-{ticket.number}" if ticket.number else f"ticket {ticket.id}"
+
+
+class FailureWatch:
+    """Restart or surface dead, stalled and prompt-stuck workers on agent boards."""
+
+    def __init__(
+        self,
+        factory: FactoryRuntime,
+        conversations: ConversationStore,
+        delivery: TurnDelivery,
+        *,
+        reconcile: Reconcile | None = None,
+        owner_scope: Callable[[str | None], AbstractContextManager[object]] | None = None,
+        owned_projects: OwnedProjects | None = None,
+        clock: Callable[[], float] = time.time,
+    ) -> None:
+        self._factory = factory
+        self._conversations = conversations
+        self._delivery = delivery
+        self._reconcile = reconcile
+        self._owner_scope = owner_scope
+        self._owned_projects = owned_projects
+        self._clock = clock
+        self._project_after: tuple[int, str] | None = None
+        self._task: asyncio.Task[None] | None = None
+
+    def start(self) -> None:
+        async def run() -> None:
+            while True:
+                await asyncio.sleep(_CHECK_SECONDS)
+                try:
+                    await self.check_once()
+                except Exception:
+                    _logger.exception("Failure watch pass failed")
+
+        self._task = asyncio.create_task(run(), name="omni-failure-watch")
+
+    async def stop(self) -> None:
+        if self._task is not None:
+            self._task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await self._task
+
+    async def check_once(self) -> None:
+        """One bounded pass over the projects after the saved cursor."""
+        if not self._factory.background_enabled():
+            return
+        tickets = self._factory.tickets
+        for _ in range(_PROJECTS_PER_PASS // 4):
+            keys = await asyncio.to_thread(tickets.scan_project_keys, self._project_after)
+            batch = keys[:4]
+            # Only the replica that owns a project can reach its sessions to restart them.
+            owned = (
+                set(await self._owned_projects([project_id for _, project_id in batch]))
+                if self._owned_projects is not None
+                else None
+            )
+            for workspace, project_id in batch:
+                if not self._factory.background_enabled():
+                    return
+                self._project_after = (workspace, project_id)
+                if owned is not None and project_id not in owned:
+                    continue
+                try:
+                    with background_scope(workspace):
+                        await self._project(workspace, project_id)
+                except Exception:
+                    _logger.warning("Failure watch skipped a project", exc_info=True)
+            if len(keys) <= 4:
+                self._project_after = None
+                return
+
+    async def _project(self, workspace: int, project_id: str) -> None:
+        project = await asyncio.to_thread(self._factory.project, project_id, refresh_gate=False)
+        if project is None or not _watched(project):
+            return
+        scope = await project_owner_scope(self._factory, project, self._owner_scope)
+        with scope:
+            if not await asyncio.to_thread(self._factory.project_active, project):
+                return
+            settings = await asyncio.to_thread(factory_settings, project.config)
+            board = project_stages(settings).stages
+            rules = stall_rules(project.config, board)
+            in_flight = [stage.id for stage in board[1:] if not stage.is_complete]
+            if not rules.enabled or not in_flight:
+                return
+            roles = await asyncio.to_thread(project_roles, self._factory.identities, project)
+            after = None
+            for _ in range(_TICKET_PAGES_PER_PROJECT):
+                page = await asyncio.to_thread(
+                    self._factory.tickets.scan_ticket_page, project.id, in_flight, after=after
+                )
+                for ticket in page.items:
+                    role = assignee_role(ticket.labels)
+                    if (
+                        not role
+                        or role in roles.retired
+                        or role not in roles.names
+                        or has_label(ticket, STUCK_LABEL)
+                        or has_label(ticket, NEEDS_HUMAN_LABEL)
+                        or has_label(ticket, WAITING_LABEL)
+                    ):
+                        continue
+                    # A stage that opted out of stall reminders opts out of stall restarts.
+                    stall_seconds = (
+                        rules.minutes_for(ticket.stage_id) * 60 * STALL_FACTOR
+                        if ticket.stage_id in rules.watched
+                        else math.inf
+                    )
+                    try:
+                        await self._ticket(workspace, project, roles, ticket, role, stall_seconds)
+                    except Exception:
+                        _logger.warning("Failure watch skipped a ticket", exc_info=True)
+                after = page.next_cursor
+                if after is None:
+                    break
+
+    async def _worker(self, project: Project, ticket: Ticket, role: str, roles: Roles) -> Any:
+        """The ticket's own worker when the server keeps one, else the role's session."""
+        if ticket_workers_on(project.config):
+            worker = await asyncio.to_thread(
+                open_ticket_worker, self._factory, project, ticket.id, role
+            )
+            return await self._session(worker.id) if worker is not None else None
+        session_id = roles.sessions.get(role)
+        return await self._session(session_id) if session_id else None
+
+    async def _session(self, session_id: str) -> Conversation | None:
+        return await asyncio.to_thread(
+            self._conversations.get_conversation, session_id, label_keys=_SESSION_LABEL_KEYS
+        )
+
+    async def _ticket(
+        self,
+        workspace: int,
+        project: Project,
+        roles: Roles,
+        ticket: Ticket,
+        role: str,
+        stall_seconds: float,
+    ) -> None:
+        events = await asyncio.to_thread(
+            self._factory.tickets.list_events,
+            project.id,
+            ticket.id,
+            newest_first=True,
+            limit=_EVENTS_READ,
+        )
+        events = list(events.items)
+        cycle = read_cycle(events)
+        progress = genuine_activity(events)
+        last_progress = progress.created_at if progress is not None else ticket.created_at
+        worker = await self._worker(project, ticket, role, roles)
+        now = self._clock()
+        found = assess_worker(
+            worker, now=now, last_progress=last_progress, stall_seconds=stall_seconds
+        )
+        actor = EventActor(user_id=project.user_id, agent_id=FAILURE_WATCH_AGENT_ID)
+        if found.health == "ok":
+            # Running again isn't enough: a stalled worker can run and still do nothing.
+            if (
+                cycle.tries
+                and progress is not None
+                and progress.position > cycle.last_try_position
+            ):
+                await self._record(
+                    ticket,
+                    cycle,
+                    "recovered",
+                    f"The worker is back up after {_tries(cycle.tries)}.",
+                    actor,
+                )
+            return
+        if found.health == "prompt":
+            assert worker is not None
+            if cycle.prompt_session != worker.id:
+                await self._record(
+                    ticket,
+                    cycle,
+                    f"prompt:{worker.id}:{last_progress}",
+                    "Paused: the worker is waiting on a permission prompt. "
+                    "Answer it in the worker's session to let it continue.",
+                    actor,
+                    session_id=worker.id,
+                )
+            return
+        if cycle.tries and now - cycle.last_try_at < RESTART_COOLDOWN_S:
+            return
+        if cycle.tries >= MAX_RESTARTS:
+            await self._flag_stuck(project, ticket, cycle, found, actor)
+            return
+        attempt = cycle.tries + 1
+        if not await self._record(
+            ticket,
+            cycle,
+            f"restart:{attempt}",
+            f"Restarting the worker because {found.reason}. Try {attempt} of {MAX_RESTARTS}.",
+            actor,
+            session_id=worker.id if worker is not None else None,
+        ):
+            return
+        await self._restart(workspace, project, roles, ticket, role, worker, found, cycle, attempt)
+
+    async def _restart(
+        self,
+        workspace: int,
+        project: Project,
+        roles: Roles,
+        ticket: Ticket,
+        role: str,
+        worker: Conversation | None,
+        found: Assessment,
+        cycle: Cycle,
+        attempt: int,
+    ) -> None:
+        """Start a missing worker, else have the coordinator restart a wedged one."""
+        if self._reconcile is not None and (worker is None or worker.archived):
+            try:
+                await self._reconcile(project.id, ticket.id)
+                return
+            except Exception:
+                _logger.warning("Failure watch could not start a ticket worker", exc_info=True)
+        coordinator = await self._coordinator(project, roles, worker)
+        reference = _reference(ticket)
+        title = defuse_tags(ticket.title or "Untitled", WRAPPER_TAGS)
+        details = fenced_data("FAILED_WORKER", "Ticket title", title)
+        if worker is not None and role == roles.router:
+            # The coordinator is the worker; a turn to its own session resumes it.
+            target = worker.id
+            text = (
+                f"[Restarted] Your session was restarted because {found.reason}. "
+                f"Pick {reference} back up from its activity log.\n\n{details}"
+            )
+        elif coordinator is not None:
+            target = coordinator
+            how = (
+                f"(identity_id `{role}`, restart true, session_id `{worker.id}`)"
+                if worker is not None
+                else f"(identity_id `{role}`), since it has no live session"
+            )
+            text = (
+                f"[Worker down] The worker on {reference} needs a restart because "
+                f"{found.reason}. Role id: `{role}`.\n\n{details}\n\n"
+                f"Restart it now with {FACTORY_MCP_SERVICE}__identity_session {how}, then "
+                f"tell it to pick {reference} back up. This is try {attempt} of "
+                f"{MAX_RESTARTS}; after that the task is flagged Stuck for a person."
+            )
+        else:
+            _logger.warning("Failure watch found no coordinator for %s", project.id)
+            return
+        try:
+            await self._delivery.deliver(
+                target,
+                TurnDeliveryRequest(
+                    workspace_id=workspace,
+                    project_id=project.id,
+                    user_id=project.user_id,
+                    stable_id=_stable_id(ticket, cycle, attempt),
+                    text=text,
+                    automatic="failure_watch",
+                    label_keys=(PROJECT_IDENTITY_LABEL_KEY, CLOSED_LABEL_KEY),
+                ),
+            )
+        except Exception:
+            # The try still counts: a coordinator that can't take it is part of the failure.
+            _logger.warning("Failure watch could not reach the coordinator", exc_info=True)
+
+    async def _coordinator(
+        self, project: Project, roles: Roles, worker: Conversation | None
+    ) -> str | None:
+        """The router's session, when it's open, in this project and isn't the worker."""
+        session_id = roles.sessions.get(roles.router or "")
+        if session_id is None or (worker is not None and session_id == worker.id):
+            return None
+        session = await self._session(session_id)
+        if (
+            session is None
+            or session.archived
+            or is_session_closed(session.labels, session.title, conversation_id=session.id)
+            or parse_id(session.project_id) != parse_id(project.id)
+        ):
+            return None
+        return session.id
+
+    async def _flag_stuck(
+        self,
+        project: Project,
+        ticket: Ticket,
+        cycle: Cycle,
+        found: Assessment,
+        actor: EventActor,
+    ) -> None:
+        reason = f"{_tries(cycle.tries)} didn't help: {found.reason}"
+        question = (
+            f"The worker on {_reference(ticket)} is still down after {_tries(cycle.tries)}. "
+            "Check its session, then remove the stuck label to let it be retried."
+        )
+        marker = {"kind": "stuck", "cycle": cycle.key, "tries": cycle.tries}
+
+        def edit(_project: Any, locked: Ticket, _latest: Any) -> TicketChange:
+            # Under the ticket's lock, so concurrent passes flag it once.
+            if has_label(locked, STUCK_LABEL) or has_label(locked, NEEDS_HUMAN_LABEL):
+                return TicketChange()
+            labels = [*locked.labels]
+            labels += [
+                {"key": STUCK_LABEL, "value": reason[:200]},
+                {"key": NEEDS_HUMAN_LABEL, "value": question[:200]},
+            ]
+            return TicketChange(
+                labels=labels,
+                payload={
+                    "text": f"Flagged Stuck: {reason}.",
+                    "system_actor": SYSTEM_ACTOR_NAME,
+                    MARKER_KEY: marker,
+                },
+            )
+
+        written = await asyncio.to_thread(
+            self._factory.tickets.edit_ticket, project.id, ticket.id, actor=actor, edit=edit
+        )
+        if written is not None and written[1]:
+            self._factory.ticket_events_written(written[0], written[1])
+
+    async def _record(
+        self,
+        ticket: Ticket,
+        cycle: Cycle,
+        what: str,
+        text: str,
+        actor: EventActor,
+        *,
+        session_id: str | None = None,
+    ) -> bool:
+        """Append one activity line; ``False`` when another pass already wrote it."""
+        kind = what.split(":", 1)[0]
+        marker: dict[str, Any] = {"kind": kind, "cycle": cycle.key}
+        if session_id is not None:
+            marker["session_id"] = session_id
+        event = await asyncio.to_thread(
+            self._factory.tickets.append_event,
+            ticket.project_id,
+            ticket.id,
+            kind="execution",
+            payload={"text": text, "system_actor": SYSTEM_ACTOR_NAME, MARKER_KEY: marker},
+            actor=actor,
+            event_id=_event_id(ticket, cycle, what),
+        )
+        if event is not None:
+            self._factory.ticket_activity_hinted(ticket.project_id, (ticket.id,))
+        return event is not None
+
+
+def _tries(count: int) -> str:
+    return f"{count} restart{'s' if count != 1 else ''}"
+
+
+def _watched(project: Project) -> bool:
+    """Agent boards, and any project that opts in with ``reliability.watch_failures``."""
+    if agent_block(project.config) is not None:
+        return True
+    raw = project.config.get("reliability") if isinstance(project.config, Mapping) else None
+    return isinstance(raw, dict) and raw.get("watch_failures") is True

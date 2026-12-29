@@ -1,0 +1,109 @@
+// The pink tray above the composer while a chat is focused on a task. The title opens the
+// task's detail; × ends the focus. Same thread, same composer.
+import { useEffect, useMemo, useState } from "react";
+import { ListTodoIcon, XIcon } from "lucide-react";
+import { ComposerTray } from "@/components/composer/ComposerTray";
+import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
+import { getTicket } from "@/lib/factoryApi";
+import { useSearchParams } from "@/lib/routing";
+import { clearTaskFocus, openTask, useFocusedTask } from "@/store/taskFocus";
+import { TaskDetail } from "./TaskDetail";
+
+/** Query parameter that focuses the chat it opens on a task: `<project id>:<ticket id>`. */
+export const TASK_FOCUS_PARAM = "task";
+
+export function TaskComposerTray({ conversationId }: { conversationId: string | null }) {
+  const task = useFocusedTask(conversationId);
+  const [detailOpen, setDetailOpen] = useState(false);
+  if (!conversationId || !task) return null;
+  return (
+    <>
+      <ComposerTray
+        data-testid="composer-task-tray"
+        icon={<ListTodoIcon className="size-3.5 shrink-0" aria-hidden="true" />}
+        action={
+          <button
+            type="button"
+            aria-label="Stop chatting about this task"
+            className="-mr-1 shrink-0 rounded p-0.5 hover:bg-brand-accent/15"
+            onClick={() => clearTaskFocus(conversationId)}
+          >
+            <XIcon className="size-3.5" aria-hidden="true" />
+          </button>
+        }
+      >
+        Chatting about task{" "}
+        <button
+          type="button"
+          data-testid="composer-task-tray-open"
+          className="font-semibold hover:underline"
+          onClick={() => setDetailOpen(true)}
+        >
+          {task.title}
+        </button>
+      </ComposerTray>
+      {/* Until the agent Tasks tab hosts it, the detail opens over the chat. */}
+      <Dialog open={detailOpen} onOpenChange={setDetailOpen}>
+        <DialogContent
+          className="max-h-[85dvh] overflow-y-auto p-0 sm:max-w-xl"
+          aria-describedby={undefined}
+        >
+          <DialogTitle className="sr-only">{task.title}</DialogTitle>
+          <TaskDetail
+            projectId={task.projectId}
+            ticketId={task.ticketId}
+            onBack={() => setDetailOpen(false)}
+          />
+        </DialogContent>
+      </Dialog>
+    </>
+  );
+}
+
+function parseTaskParam(value: string | null): { projectId: string; ticketId: string } | null {
+  const match = value ? /^([A-Za-z0-9_-]+):([A-Za-z0-9_-]+)$/.exec(value) : null;
+  return match ? { projectId: match[1]!, ticketId: match[2]! } : null;
+}
+
+/**
+ * Focus *conversationId*'s chat on the task a `?task=` link names, then drop the parameter
+ * so a reload or a later focus change isn't overridden by it.
+ */
+export function useTaskFocusLink(conversationId: string | null): void {
+  const [search, setSearch] = useSearchParams();
+  const raw = search.get(TASK_FOCUS_PARAM);
+  const linked = useMemo(() => parseTaskParam(raw), [raw]);
+  useEffect(() => {
+    if (!conversationId || !linked) return;
+    let cancelled = false;
+    const dropParam = () =>
+      setSearch(
+        (current) => {
+          const next = new URLSearchParams(current);
+          next.delete(TASK_FOCUS_PARAM);
+          return next;
+        },
+        { replace: true },
+      );
+    getTicket(linked.projectId, linked.ticketId).then(
+      (ticket) => {
+        if (cancelled) return;
+        if (ticket.id === linked.ticketId) {
+          openTask(conversationId, {
+            projectId: linked.projectId,
+            ticketId: ticket.id,
+            number: ticket.number ?? null,
+            title: ticket.title,
+          });
+        }
+        dropParam();
+      },
+      () => {
+        if (!cancelled) dropParam();
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [conversationId, linked, setSearch]);
+}

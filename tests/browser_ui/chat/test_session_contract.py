@@ -46,9 +46,9 @@ def test_contract_drives_history_catalog_and_live_status(
     assert [model["id"] for model in session["model_options"]] == ["sonnet", "opus"]
     configure = page.get_by_role("button", name="Configure session")
     configure.click()
-    page.get_by_test_id("composer-agent-edit").click()
-    expect(page.get_by_role("menuitemcheckbox", name="Sonnet")).to_be_visible()
-    expect(page.get_by_role("menuitemcheckbox", name="Opus")).to_be_visible()
+    models = page.get_by_test_id("composer-agent-models")
+    expect(models.locator('[data-model-id="sonnet"]')).to_contain_text("Sonnet")
+    expect(models.locator('[data-model-id="opus"]')).to_contain_text("Opus")
     page.keyboard.press("Escape")
 
     working = page.get_by_test_id("working-indicator")
