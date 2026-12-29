@@ -21,6 +21,7 @@ from pydantic import ValidationError
 from omnigent.errors import ErrorCode, OmnigentError, WrongReplicaError
 from omnigent.factory.session_overlay import SANDBOX_HOST_CHOICE, identity_launch_label_updates
 from omnigent.models.model_override import validate_model_override
+from omnigent.omni_agents.folders import is_agent_folder
 from omnigent.runtime.agent_cache import AgentCache
 from omnigent.server.auth import LEVEL_EDIT, RESERVED_USER_LOCAL, local_single_user_enabled
 from omnigent.server.proactive_agent import reject_proactive_agent_id
@@ -126,6 +127,32 @@ def _activate_own_agent(
         return factory.project(project.id, refresh_gate=True) or project
 
 
+def _with_agent_folder(
+    project_store: ProjectStore, project: Project, user_id: str | None
+) -> Project:
+    """Give a created agent made before agents had folders its own, on its next chat.
+
+    Omni and ordinary projects keep whatever folder their chats pick.
+    """
+    from omnigent.omni_agents.folders import agent_folder
+    from omnigent.server.omni_agents import OMNI_AGENT_CONFIG_KEY
+
+    config = project.config or {}
+    block = config.get(OMNI_AGENT_CONFIG_KEY)
+    if not isinstance(block, dict) or block.get("builtin") or config.get("workspace"):
+        return project
+    try:
+        updated = project_store.update(
+            project.id,
+            user_id=user_id,
+            config={**config, "workspace": agent_folder(project.name, project.id)},
+        )
+    except OmnigentError:
+        _logger.warning("Couldn't save agent %s's folder", project.id, exc_info=True)
+        return project
+    return updated or project
+
+
 async def resolve_project_session_create(
     *,
     body: Any,
@@ -196,6 +223,10 @@ async def resolve_project_session_create(
         and getattr(body, "parent_session_id", None) is None
     )
     repository = saved_managed_repository(config) if managed else None
+    if not shared_agent and not managed:
+        project = await asyncio.to_thread(_with_agent_folder, project_store, project, user_id)
+        if not getattr(body, "sibling_source_id", None):
+            config = project.config
     identity_id = getattr(body, "project_identity_id", None)
     identity_updates: dict[str, Any] = {}
     identity_active: str | None = None
@@ -231,6 +262,9 @@ async def resolve_project_session_create(
     updates: dict[str, Any] = dict(identity_updates)
     for field in ("agent_id", "workspace", "git"):
         if repository is not None and field in ("workspace", "git"):
+            continue
+        if managed and field == "workspace" and is_agent_folder(config.get(field)):
+            # A folder on the person's hosts; a sandbox chat starts in its own.
             continue
         if (
             field not in fields_set
@@ -584,6 +618,9 @@ def _require_absolute_host_workspace(workspace: str | None) -> str:
         )
     from omnigent.server.routes._workspace_validation import _is_windows_absolute_path
 
+    if is_agent_folder(workspace):
+        # Made on the chosen host at launch (_canonical_workspace_or_invalid_input).
+        return workspace
     if not workspace.startswith("/") and not _is_windows_absolute_path(workspace):
         raise OmnigentError(
             "workspace must be an absolute path starting with /",
@@ -705,12 +742,30 @@ async def _canonical_workspace_or_invalid_input(
     spec_cwd: str | None,
     host_name: str | None,
 ) -> str:
-    """Run the seven-step validation, mapping failures to ``INVALID_INPUT``."""
+    """Run the seven-step validation, mapping failures to ``INVALID_INPUT``.
+
+    An agent's home-relative folder is created on the host first, and its absolute
+    path there is what's validated and stored.
+    """
+    from omnigent.omni_agents.folders import materialize_agent_folder
     from omnigent.server.routes._workspace_validation import (
         WorkspaceValidationError,
         validate_workspace,
     )
 
+    if is_agent_folder(workspace):
+        host_conn = host_registry.get(host_id)
+        if host_conn is None:
+            raise OmnigentError(
+                f"host '{host_name or host_id}' is offline; reconnect the host and try again",
+                code=ErrorCode.INVALID_INPUT,
+            )
+        try:
+            workspace = await materialize_agent_folder(
+                host_registry=host_registry, host_conn=host_conn, folder=workspace
+            )
+        except ValueError as exc:
+            raise OmnigentError(str(exc), code=ErrorCode.INVALID_INPUT) from exc
     try:
         return await validate_workspace(
             host_registry=host_registry,
