@@ -936,3 +936,21 @@ it("leaves the above-list shift to the observer during normal paging", () => {
     vi.unstubAllGlobals();
   }
 });
+
+it("leaves a stalled hand-off's status line to the task's stuck line", () => {
+  const note = (header: string, origin?: string): Bubble => ({
+    kind: "user",
+    itemId: header,
+    ...(origin ? { origin } : {}),
+    content: [{ type: "input_text", text: `[System: ${header}]\nDeploys hasn't started T-1.` }],
+  });
+  const handOff = note("Hand-off not started after 7 min", "failure_watch");
+  const ownWork = note("Task not started after 7 min", "failure_watch");
+  const typed = note("Hand-off not started after 7 min");
+
+  expect(visibleTranscriptBubbles([handOff, ownWork, typed, bubble])).toEqual([
+    ownWork,
+    typed,
+    bubble,
+  ]);
+});

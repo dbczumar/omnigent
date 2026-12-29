@@ -37,7 +37,7 @@ import tempfile
 import time
 import uuid
 from collections import deque
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -312,11 +312,13 @@ class LabConfig:
     :param front: How the server looks while it is down; see :data:`LabFront`.
     :param root: Directory for logs, databases and workspaces. Defaults to a new
         short directory under ``/tmp`` (tmux socket paths must stay short).
+    :param server_env: Extra variables for the server, e.g. ``{"OMNIGENT_FEATURES": "factory"}``.
     """
 
     mode: LabMode = "host"
     front: LabFront = "ingress"
     root: Path | None = None
+    server_env: Mapping[str, str] | None = None
 
 
 @dataclass(frozen=True)
@@ -801,12 +803,19 @@ class Lab:
         """Create a claude-native session; see :meth:`create_session`."""
         return self.create_session("claude")
 
-    def create_session(self, harness: Harness, *, launch_args: list[str] | None = None) -> str:
+    def create_session(
+        self,
+        harness: Harness,
+        *,
+        launch_args: list[str] | None = None,
+        project_id: str | None = None,
+    ) -> str:
         """Create a native session the way the web's new-chat flow does.
 
         :param harness: ``"claude"`` or ``"codex"``.
         :param launch_args: Harness CLI args the new-chat dialog would send,
             e.g. ``["--ask-for-approval", "on-request"]``.
+        :param project_id: Project to file the session in, e.g. an Omni Agent's id.
         :returns: The session id, e.g. ``"conv_abc123"``.
         """
         import pytest
@@ -819,6 +828,8 @@ class Lab:
         metadata: dict[str, Any] = {"workspace": str(self.workspace)}
         if launch_args:
             metadata["terminal_launch_args"] = list(launch_args)
+        if project_id is not None:
+            metadata["project_id"] = project_id
         if self.config.mode == "host":
             metadata["host_id"] = self.host_id
         created = create_native_session(
@@ -1073,6 +1084,7 @@ class Lab:
         )
         env = self._base_env()
         env["OMNIGENT_CONFIG_HOME"] = str(config_home)
+        env.update(self.config.server_env or {})
         if self.config.mode == "runner":
             env["OMNIGENT_RUNNER_TUNNEL_TOKEN"] = self._tunnel_token
         if (_WEB_UI_DIST / "index.html").is_file():
