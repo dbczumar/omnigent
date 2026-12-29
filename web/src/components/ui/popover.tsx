@@ -23,10 +23,13 @@ function PopoverContent({
   sideOffset = 4,
   container,
   onWheel,
+  opaque = false,
   ...props
 }: React.ComponentProps<typeof PopoverPrimitive.Content> & {
   /** Where it opens; default the app's portal root. */
   container?: HTMLElement | null;
+  /** Keep the solid surface on a phone too, where a list over a form's text can't be glass. */
+  opaque?: boolean;
 }) {
   return (
     <PopoverPrimitive.Portal container={container ?? getEmbedRoot() ?? undefined}>
@@ -36,13 +39,13 @@ function PopoverContent({
         sideOffset={sideOffset}
         onWheel={keepWheelInsidePortal(onWheel)}
         className={cn(
-          "mobile-menu-glass max-md:relative",
-          "z-50 flex w-72 origin-(--radix-popover-content-transform-origin) flex-col gap-2.5 rounded-lg bg-popover p-2.5 text-ui text-popover-foreground shadow-menu ring-1 ring-foreground/10 outline-hidden duration-150 ease-[cubic-bezier(0.16,1,0.3,1)] data-[side=bottom]:slide-in-from-top-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2 data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95",
+          !opaque && "mobile-menu-glass",
+          "max-md:relative z-50 flex w-72 origin-(--radix-popover-content-transform-origin) flex-col gap-2.5 rounded-lg bg-popover p-2.5 text-ui text-popover-foreground shadow-menu ring-1 ring-foreground/10 outline-hidden duration-150 ease-[cubic-bezier(0.16,1,0.3,1)] data-[side=bottom]:slide-in-from-top-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2 data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95",
           className,
         )}
         {...props}
       >
-        <MobileMenuGlassSurface />
+        {!opaque && <MobileMenuGlassSurface />}
         {children}
       </PopoverPrimitive.Content>
     </PopoverPrimitive.Portal>
