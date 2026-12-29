@@ -48,7 +48,8 @@ from tests.e2e_ui.messages.test_native_codex_render_parity import (
 
 _log = logging.getLogger(__name__)
 
-_CONFIG_ROW = '[data-testid="composer-agent-edit"]'
+# The current model's row; hovering it opens that model's Effort flyout.
+_CURRENT_MODEL_ROW = '[data-testid="composer-agent-models"] [data-active="true"]'
 _CONFIG_SUBMENU = '[data-testid="composer-agent-config-menu"]'
 _EFFORT_SECTION = '[data-testid="composer-agent-efforts"]'
 _CHECKED_EFFORT = '[role="menuitemcheckbox"][data-effort-level][aria-checked="true"]'
@@ -166,8 +167,9 @@ def test_codex_terminal_effort_change_reaches_composer(
     expect(gear).to_be_visible(timeout=_TERMINAL_READY_TIMEOUT_MS)
     gear.click()
     expect(page.locator(_CONFIG_MENU)).to_be_visible(timeout=15_000)
-    page.locator(_CONFIG_ROW).click()
     expect(page.locator(_CONFIG_SUBMENU)).to_be_visible(timeout=15_000)
+    if page.locator(_CURRENT_MODEL_ROW).count():
+        page.locator(_CURRENT_MODEL_ROW).hover()
     # The effort section is catalog-gated: a launch model the codex catalog
     # does not list (this fixture pins a mock-provider model) renders no effort
     # section until the in-TUI ``/model`` lands the session on a catalog model.
@@ -283,7 +285,7 @@ def _wait_for_config_effort(session_id: str, expected: str, *, timeout_s: float 
 
 
 def _open_config_menu(page: Page) -> None:
-    """Open the composer configuration menu and its model/effort submenu.
+    """Open the composer configuration menu and the current model's Effort flyout.
 
     :param page: The Playwright page, on the Chat view.
     """
@@ -291,7 +293,7 @@ def _open_config_menu(page: Page) -> None:
     expect(gear).to_be_visible(timeout=30_000)
     gear.click()
     expect(page.locator(_CONFIG_MENU)).to_be_visible(timeout=15_000)
-    page.locator(_CONFIG_ROW).click()
+    page.locator(_CURRENT_MODEL_ROW).hover()
     expect(page.locator(_EFFORT_SECTION)).to_be_visible(timeout=15_000)
 
 

@@ -2,12 +2,20 @@ import {
   HarnessPicker,
   HarnessPickerConfigRow,
   HarnessPickerConfigPage,
+  HarnessPickerSubContent,
 } from "@/components/composer/HarnessPicker";
+import { PickerSectionHeader } from "@/components/composer/HarnessMenuRow";
 import { memo, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { WandSparklesIcon } from "lucide-react";
+import { ChevronRightIcon, WandSparklesIcon } from "lucide-react";
 import { CompactShortcutKeys } from "@/components/KeyboardShortcut";
 import { ComposerConfigTooltipRows } from "@/components/composer/ComposerControls";
-import { DropdownMenuItem, DropdownMenuSeparator } from "@/components/ui/dropdown-menu";
+import {
+  DropdownMenuCheckboxItem,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuSub,
+  DropdownMenuSubTrigger,
+} from "@/components/ui/dropdown-menu";
 import { SMART_ROUTING_LABEL } from "@/lib/agentLabels";
 import type { NativeModelOption } from "@/lib/types";
 import { useSessionModelLabel } from "@/hooks/useSessionModelLabel";
@@ -15,7 +23,7 @@ import { MODEL_PICKER_KEYS } from "@/hooks/useModelPickerHotkey";
 import { codexEffortLevelsForModel, findNativeModelOption } from "@/lib/codexNativeModels";
 import { modelConfigurationSourceRows } from "@/lib/modelConfigurationSource";
 import { useChatStore } from "@/store/chatStore";
-import { nativeCodingAgentForHarness } from "@/lib/nativeCodingAgents";
+import { nativeCodingAgentForHarness, type NativeCodingAgentSpec } from "@/lib/nativeCodingAgents";
 import { nativeModelLabel } from "@/components/HarnessConfigControls";
 import {
   ComposerConfigSections,
@@ -247,7 +255,7 @@ export const SessionHarnessPicker = memo(function SessionHarnessPicker({
       ...(sessionId === undefined ? {} : { sessionId }),
     });
     // A newer pick replaced this one, so the effort and routing steps below are its call.
-    if (!landed || currentConversationId() !== sourceSessionId) return;
+    if (!landed || currentConversationId() !== sourceSessionId) return false;
     if (
       selectedEffort !== null &&
       (isFusionModelUid(modelId) ||
@@ -261,6 +269,7 @@ export const SessionHarnessPicker = memo(function SessionHarnessPicker({
       await store.setEffort(null, ...target);
     if (costRoutingEligible && routingOn && currentConversationId() === sourceSessionId)
       await store.setCostControlMode("off", ...target);
+    return true;
   };
   const selectModel = (modelId: string | null) => {
     cancelCycle();
@@ -269,6 +278,14 @@ export const SessionHarnessPicker = memo(function SessionHarnessPicker({
   const selectEffort = (effort: string) => {
     cancelCycle();
     void apply(() => useChatStore.getState().setEffort(effort, ...target));
+  };
+  // An effort picked under a model that isn't current switches to that model at that effort.
+  const selectModelWithEffort = (modelId: string | null, effort: string) => {
+    cancelCycle();
+    void apply(async () => {
+      if (!(await changeModel(modelId, effort))) return;
+      await useChatStore.getState().setEffort(effort, ...target);
+    }, modelPickWakesSession);
   };
   // Devin Fusion: the composed `fusion-…` id is the model; the lead effort is
   // baked in, so it carries no separate reasoning effort.
@@ -361,6 +378,47 @@ export const SessionHarnessPicker = memo(function SessionHarnessPicker({
     showEffort && availableEfforts.length > 0
       ? buildEffortSection(availableEfforts, selectedEffort, routingOn, selectEffort)
       : undefined;
+  // Desktop menu: models first, each opening its own Effort flyout to the right.
+  const nestedModelCandidate: ComposerConfigSection | undefined =
+    !isMobile && modelSection && effortSection
+      ? {
+          ...modelSection,
+          header: "Model",
+          choices: modelSection.choices.map((choice) => {
+            if (!choice.onSelect || choice.key === composerFusionOption?.id) return choice;
+            const modelId = modelValueForKey(choice.key);
+            const levels =
+              modelPickerKind === "codex"
+                ? codexEffortLevelsForModel(codexModelOptions, modelId)
+                : availableEfforts;
+            if (levels.length === 0) return choice;
+            const efforts = buildEffortSection(
+              levels,
+              choice.checked ? selectedEffort : null,
+              routingOn,
+              choice.checked ? selectEffort : (effort) => selectModelWithEffort(modelId, effort),
+            );
+            return {
+              ...choice,
+              hint: choice.checked ? (effortLabel ?? undefined) : undefined,
+              submenu: (
+                <HarnessPickerSubContent
+                  className="composer-agent-menu composer-agent-config-menu w-[13.75rem] max-w-[calc(100vw-2rem)] p-2"
+                  sideOffset={-4}
+                  data-testid="composer-agent-effort-menu"
+                >
+                  <ComposerConfigSections efforts={efforts} />
+                </HarnessPickerSubContent>
+              ),
+            };
+          }),
+        }
+      : undefined;
+  // Only when the current model's row carries the flyout; otherwise (no catalog, a
+  // current model outside it, or none known) the Effort section stays top-level.
+  const effortsNested =
+    nestedModelCandidate?.choices.some((choice) => choice.checked && choice.submenu) ?? false;
+  const nestedModelSection = effortsNested ? nestedModelCandidate : modelSection;
   const fusionSections: readonly ComposerConfigSection[] | undefined =
     composerFusion !== undefined && fusionSelected && !routingOn
       ? buildFusionSections({
@@ -511,8 +569,8 @@ export const SessionHarnessPicker = memo(function SessionHarnessPicker({
         </>
       )}
       <ComposerConfigSections
-        models={modelSection}
-        efforts={effortSection}
+        models={effortsNested ? nestedModelSection : modelSection}
+        efforts={effortsNested ? undefined : effortSection}
         extra={fusionSections}
       />
     </>
@@ -579,6 +637,16 @@ export const SessionHarnessPicker = memo(function SessionHarnessPicker({
         >
           {configContent}
         </HarnessPickerConfigPage>
+      ) : !isMobile ? (
+        <>
+          <div data-testid="composer-agent-config-menu">{configContent}</div>
+          <DropdownMenuSeparator />
+          <HarnessSwitchRow
+            current={nativeAgent}
+            currentLabel={nativeAgent?.displayName ?? harnessLabel ?? "Session"}
+            currentIcon={<ComposerAgentIcon agent={iconAgent} />}
+          />
+        </>
       ) : (
         <HarnessPickerConfigRow
           label={nativeAgent?.displayName ?? harnessLabel ?? "Session"}
@@ -623,6 +691,89 @@ export const SessionHarnessPicker = memo(function SessionHarnessPicker({
     </>
   );
 });
+
+/** Harnesses the switch row offers, in the home composer's picker order. */
+const HARNESS_SWITCH_CHOICES = ["claude-native", "codex-native", "pi-native"]
+  .map((harness) => nativeCodingAgentForHarness(harness))
+  .filter((spec): spec is NativeCodingAgentSpec => spec !== undefined);
+
+/**
+ * The menu's one Harness row, showing the session's harness and listing the
+ * others. Picking one doesn't switch yet: the session's harness is fixed when it
+ * starts, so the choices are shown with a note until switching lands.
+ */
+function HarnessSwitchRow({
+  current,
+  currentLabel,
+  currentIcon,
+}: {
+  current: NativeCodingAgentSpec | undefined;
+  currentLabel: string;
+  currentIcon: ReactNode;
+}) {
+  const listed = current !== undefined && HARNESS_SWITCH_CHOICES.some((spec) => spec === current);
+  const keepOpen = (event: Event) => event.preventDefault();
+  return (
+    <DropdownMenuSub>
+      <DropdownMenuSubTrigger
+        className="mobile-touch-target min-h-8 text-13"
+        data-testid="composer-harness-row"
+        aria-label={`Harness: ${currentLabel}`}
+        textValue="Harness"
+      >
+        <span className="flex-1 text-muted-foreground">Harness</span>
+        <span className="flex min-w-0 items-center gap-1.5" data-testid="composer-harness-current">
+          {currentIcon}
+          <span className="truncate">{currentLabel}</span>
+        </span>
+      </DropdownMenuSubTrigger>
+      <HarnessPickerSubContent
+        className="composer-agent-menu w-[15rem] max-w-[calc(100vw-2rem)] p-2"
+        sideOffset={-4}
+        data-testid="composer-harness-menu"
+      >
+        <PickerSectionHeader>Harness</PickerSectionHeader>
+        {!listed && (
+          <DropdownMenuCheckboxItem checked onSelect={keepOpen} className="mobile-touch-target">
+            <span className="flex items-center gap-2">
+              {currentIcon}
+              {currentLabel}
+            </span>
+          </DropdownMenuCheckboxItem>
+        )}
+        {HARNESS_SWITCH_CHOICES.map((spec) => (
+          <DropdownMenuCheckboxItem
+            key={spec.key}
+            checked={spec === current}
+            onSelect={keepOpen}
+            className="mobile-touch-target"
+            data-testid={`composer-harness-${spec.key}`}
+          >
+            <span className="flex items-center gap-2">
+              <ComposerAgentIcon agent={{ name: spec.agentName, harness: spec.harness }} />
+              {spec.displayName}
+            </span>
+          </DropdownMenuCheckboxItem>
+        ))}
+        <DropdownMenuItem
+          onSelect={keepOpen}
+          className="mobile-touch-target"
+          data-testid="composer-harness-other"
+        >
+          <span className="flex-1">Other…</span>
+          <ChevronRightIcon className="size-4" />
+        </DropdownMenuItem>
+        <DropdownMenuSeparator />
+        <div
+          className="px-2 py-1 text-xs whitespace-normal text-muted-foreground"
+          data-testid="composer-harness-note"
+        >
+          Switching harness in a running session is coming soon.
+        </div>
+      </HarnessPickerSubContent>
+    </DropdownMenuSub>
+  );
+}
 
 /**
  * Label/value rows summarizing the session's live run-config, for the gear

@@ -48,6 +48,7 @@ import {
   SHIFT_KEY,
 } from "@/components/KeyboardShortcut";
 import { useLocation, useNavigate, useParams, useRebasePath } from "@/lib/routing";
+import { useFirstVisitRedirect } from "@/shell/agentLanding/firstVisit";
 import { Button } from "@/components/ui/button";
 import {
   ChatComposer,
@@ -578,6 +579,7 @@ export function ChatPage() {
   const sessionConvId = isTempConvId(effectiveConvId) ? undefined : effectiveConvId;
   const navigate = useNavigate();
   const { pathname, search } = useLocation();
+  useFirstVisitRedirect(!effectiveConvId && search === "");
   const {
     data: agents,
     error: agentsError,

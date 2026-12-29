@@ -80,6 +80,8 @@ _host_session_recoverer: HostSessionRecoverer | None = None
 _scheduled_task_store: ScheduledTaskStore | None = None
 # custom-lint: disable-next=workspace-scoped-cache -- process-wide callbacks, not tenant data
 _run_succeeded_hooks: list[Callable[[ScheduledTaskRun], None]] = []
+# custom-lint: disable-next=workspace-scoped-cache -- process-wide callbacks, not tenant data
+_turn_ended_hooks: list[Callable[[str], None]] = []
 # Single worker => writes apply in submission order (see module docstring).
 _executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="session-live-state")
 # Last status seen per session, for dedupe — the value whose write was
@@ -140,6 +142,7 @@ def configure(
     _host_session_recoverer = host_session_recoverer
     _scheduled_task_store = scheduled_task_store
     _run_succeeded_hooks.clear()
+    _turn_ended_hooks.clear()
     _last_status.clear()
     _last_blocked_on.clear()
     _handoffs.clear()
@@ -423,6 +426,13 @@ def persist_scheduled_run_completion(
         if run is None:
             # Not a scheduled fire, or its run is already terminal — nothing to
             # do. This is the common case (interactive sessions).
+            if run_status == "succeeded":
+                # A run that continues a session finished at delivery, before its turn ended.
+                for turn_hook in tuple(_turn_ended_hooks):
+                    try:
+                        turn_hook(conversation_id)
+                    except Exception:
+                        _logger.exception("session %s: a turn-ended hook failed", conversation_id)
             return
         if (
             run_status == "succeeded"
@@ -455,6 +465,14 @@ def add_run_succeeded_hook(hook: Callable[[ScheduledTaskRun], None]) -> None:
     must return quickly and hand slow work to a thread of their own.
     """
     _run_succeeded_hooks.append(hook)
+
+
+def add_turn_ended_hook(hook: Callable[[str], None]) -> None:
+    """Call *hook* with a session's id when its turn ends with no running scheduled run.
+
+    Hooks run on the live-state worker like :func:`add_run_succeeded_hook`'s.
+    """
+    _turn_ended_hooks.append(hook)
 
 
 def _agent_worked_on_run(conversation_id: str, run_id: str) -> bool:

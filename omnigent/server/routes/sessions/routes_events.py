@@ -2117,6 +2117,13 @@ def register_events_routes(
                 manager_alias=manager_alias,
             )
             peer_source = source
+            agents_factory = getattr(request.app.state, "factory", None)
+            if agents_factory is not None:
+                from omnigent.omni_agents.scope import message_refusal
+
+                refused = await asyncio.to_thread(message_refusal, agents_factory, source, conv)
+                if refused is not None:
+                    raise OmnigentError(refused, code=ErrorCode.FORBIDDEN)
             factory_message_actor = getattr(request.state, "factory_message_actor", None)
             if factory_message_actor is not None and not getattr(
                 request.state, "factory_message_project_active", False
