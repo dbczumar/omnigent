@@ -45,7 +45,7 @@ it("points at the viewer's Omni thread once it's known", async () => {
   api.listOmniAgents.mockResolvedValue([omni]);
   api.getOmniAgentThread.mockResolvedValue({ agent_id: omni.id, conversation_id: "conv 1" });
   const { result } = renderLink();
-  await waitFor(() => expect(result.current).toEqual({ to: "/c/conv%201" }));
+  await waitFor(() => expect(result.current?.to).toBe("/c/conv%201"));
   expect(api.getOmniAgentThread).toHaveBeenCalledWith("omni-id");
 });
 
@@ -53,7 +53,7 @@ it("starts a chat in Omni's project before a thread exists", async () => {
   api.listOmniAgents.mockResolvedValue([omni]);
   api.getOmniAgentThread.mockResolvedValue({ agent_id: omni.id, conversation_id: null });
   const { result } = renderLink();
-  await waitFor(() => expect(result.current).toEqual({ to: "/?project=Omni" }));
+  await waitFor(() => expect(result.current?.to).toBe("/?project=Omni"));
 });
 
 it("is null when Omni isn't listed, so the logo keeps its old destination", async () => {
@@ -62,4 +62,22 @@ it("is null when Omni isn't listed, so the logo keeps its old destination", asyn
   await waitFor(() => expect(api.listOmniAgents).toHaveBeenCalled());
   expect(result.current).toBeNull();
   expect(api.getOmniAgentThread).not.toHaveBeenCalled();
+});
+
+it("re-reads the thread on resolve, so a thread made since the href was cached opens", async () => {
+  api.listOmniAgents.mockResolvedValue([omni]);
+  api.getOmniAgentThread.mockResolvedValueOnce({ agent_id: omni.id, conversation_id: null });
+  const { result } = renderLink();
+  await waitFor(() => expect(result.current?.to).toBe("/?project=Omni"));
+  api.getOmniAgentThread.mockResolvedValue({ agent_id: omni.id, conversation_id: "conv_new" });
+  await expect(result.current!.resolve()).resolves.toBe("/c/conv_new");
+  await waitFor(() => expect(result.current?.to).toBe("/c/conv_new"));
+});
+
+it("resolves to a new chat in Omni's project when the thread read fails", async () => {
+  api.listOmniAgents.mockResolvedValue([omni]);
+  api.getOmniAgentThread.mockRejectedValue(new Error("boom"));
+  const { result } = renderLink();
+  await waitFor(() => expect(result.current).not.toBeNull());
+  await expect(result.current!.resolve()).resolves.toBe("/?project=Omni");
 });

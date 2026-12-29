@@ -1302,6 +1302,14 @@ function SidebarImpl({
     if (!isPlainPrimaryClick(e)) return;
     if (isMobileViewport() && !isSideBySideSidebarViewport()) onClose();
   });
+  // Omni's thread may have been made or replaced since the href was cached, so a
+  // plain click re-reads it before opening.
+  const onBrandClick = useStableCallback((e: MouseEvent<HTMLAnchorElement>) => {
+    onNavClick(e);
+    if (!omniLink || !isPlainPrimaryClick(e)) return;
+    e.preventDefault();
+    void omniLink.resolve().then((to) => navigate(to));
+  });
   // onOpen is optional (the sidebar renders standalone in tests), so fall back to
   // a no-op rather than widening the child's contract. Stable so the memoized
   // header actions skip the sidebar's re-renders.
@@ -2002,7 +2010,7 @@ function SidebarImpl({
               <span className="flex min-w-0 items-center gap-2">
                 <Link
                   to={omniLink?.to ?? mainSessionLink?.to ?? "/"}
-                  onClick={onNavClick}
+                  onClick={onBrandClick}
                   data-testid="sidebar-brand"
                   componentId={
                     omniLink
