@@ -650,7 +650,7 @@ def _update_startup_progress(
     startup_progress: RunnerStartupProgress | None,
     message: str,
 ) -> None:
-    """Show one concise Kiro startup milestone when a renderer is active."""
+    """Show one concise Kiro startup step when a renderer is active."""
     if startup_progress is not None:
         startup_progress.update(message)
 

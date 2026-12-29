@@ -8,8 +8,8 @@ from typing import Any
 
 import pytest
 
-from omnigent.factory.milestones import STUCK_LABEL
 from omnigent.factory.stages import CANCELLED
+from omnigent.factory.sub_tasks import STUCK_LABEL
 from omnigent.factory.ticket_store import EventActor, SqlAlchemyProjectTicketStore, TicketChange
 from omnigent.omni_agents import task_outcomes
 from omnigent.omni_agents.hand_offs import HAND_OFF_CHAT_LABEL
@@ -208,7 +208,7 @@ def test_a_sub_task_that_is_done_posts_nothing_but_a_stuck_one_names_its_task(
 
 def test_a_task_closed_by_its_sub_tasks_says_what_they_delivered(db_uri: str) -> None:
     """The close's count-only brief says nothing delivered, and "Done" isn't said twice."""
-    from omnigent.factory.milestones import done_brief
+    from omnigent.factory.sub_tasks import done_brief
     from omnigent.factory.ticket_store import TicketRef
 
     project = _omni_project(db_uri)
@@ -236,7 +236,7 @@ def test_a_part_finished_task_says_only_what_its_finished_sub_tasks_delivered(
     db_uri: str,
 ) -> None:
     """An open sub-task's progress note isn't something the task delivered."""
-    from omnigent.factory.milestones import done_brief
+    from omnigent.factory.sub_tasks import done_brief
     from omnigent.factory.ticket_store import TicketRef
 
     project = _omni_project(db_uri)
@@ -287,7 +287,7 @@ def test_a_cancelled_task_with_no_reason_borrows_none(
 def test_a_task_cancelled_with_its_sub_tasks_posts_one_line_counting_them(
     db_uri: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from omnigent.factory.milestones import CANCELLED_WITH_LABEL
+    from omnigent.factory.sub_tasks import CANCELLED_WITH_LABEL
     from omnigent.factory.ticket_store import TicketRef
 
     stages = {"dropped": SimpleNamespace(is_complete=True, outcome=CANCELLED)}
@@ -333,7 +333,7 @@ def test_a_sub_task_cancelled_alone_after_its_task_reopened_still_tells_its_chat
     db_uri: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A label left from an earlier cancel of the task doesn't silence the sub-task's line."""
-    from omnigent.factory.milestones import CANCELLED_WITH_LABEL
+    from omnigent.factory.sub_tasks import CANCELLED_WITH_LABEL
     from omnigent.factory.ticket_store import TicketRef
 
     stages = {

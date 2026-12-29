@@ -174,7 +174,7 @@ it("puts a hand-off, a cost and no progress count on one gray line", () => {
   expect(row.textContent).not.toMatch(/done/);
 });
 
-it("shows a stuck task's pill in hours once it has sat for hours", () => {
+it("shows an older server's stuck task without a Stuck pill, with its reason as the line", () => {
   render(
     <QueryClientProvider client={new QueryClient()}>
       <MemoryRouter>
@@ -194,5 +194,9 @@ it("shows a stuck task's pill in hours once it has sat for hours", () => {
       </MemoryRouter>
     </QueryClientProvider>,
   );
-  expect(screen.getByTestId("task-row-stuck-t-1")).toHaveTextContent(/^Stuck 3h$/);
+  expect(screen.queryByTestId("task-row-stuck-t-1")).toBeNull();
+  expect(screen.getByTestId("global-task-t-1")).not.toHaveTextContent(/Stuck/);
+  expect(screen.getByTestId("task-row-subtitle-t-1")).toHaveTextContent(
+    "its thread has no machine to run on",
+  );
 });

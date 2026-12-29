@@ -1,9 +1,9 @@
-"""E2E: a project's Lead hands a shared agent work, hears its milestone, and Omni reaches it.
+"""E2E: a project's Lead hands a shared agent work, hears its progress, and Omni reaches it.
 
 Starts a real ``omnigent server`` subprocess with Factory on and header auth, then
 drives it over HTTP through the same MCP gateway a native harness uses. Dave's Deploys
 agent is shared with Alice, whose Release board's Lead files on it and links the ticket
-under its own. Deploys' Lead reports a milestone, which the server saves as a turn on the
+under its own. Deploys' Lead reports progress, which the server saves as a turn on the
 Release Lead's session, and Alice's chat with Omni sends that Lead a message the same way.
 """
 
@@ -120,7 +120,7 @@ async def test_a_project_lead_works_with_a_shared_agent_and_omni_reaches_it(
     )
     assert not failed, sent
     assert sent["status"] == "queued"
-    report = _saved_turn(db_uri, lead_session, "Milestone report")
+    report = _saved_turn(db_uri, lead_session, "Progress report")
     assert parent["id"] in report and filed["id"] in report and "Staging green." in report
     failed, updated = await _call(
         client, release_lead, "ticket_update", ticket_id=parent["id"], stage_id="in_progress"

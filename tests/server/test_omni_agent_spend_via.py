@@ -26,7 +26,7 @@ def _fresh_board_costs(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 async def _hand_to(client: Any, project_id: str, task_id: str, board_id: str, title: str) -> str:
-    """File a task on *board_id* and make it a milestone of *task_id*, as an agent would."""
+    """File a task on *board_id* and make it a sub-task of *task_id*, as an agent would."""
     child = await _file(client, board_id, title, labels=[{"key": TASK_LABEL_KEY}])
     placed = await client.put(
         f"/v1/projects/{project_id}/tickets/{task_id}/children",
@@ -84,12 +84,12 @@ async def test_the_agent_doing_the_work_pays_and_the_requesters_task_shows_it(
     assert doer["tasks"]["via"] == {}
 
 
-async def test_two_milestones_on_one_agent_add_up_under_that_agent(
+async def test_two_sub_tasks_on_one_agent_add_up_under_that_agent(
     client_for: Any,  # noqa: F811
     db_uri: str,
 ) -> None:
     """Guards that a task's work on one other agent is one entry, summed, and that a
-    milestone on the task's own board isn't listed as paid by anyone else."""
+    sub-task on the task's own board isn't listed as paid by anyone else."""
     client = client_for("factory")
     factory = client._transport.app.state.factory
     factory.start_beta_hooks()
@@ -122,7 +122,7 @@ async def test_a_reader_sees_only_the_paying_boards_they_can_read(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Guards that the paying agent's name and cost reach only readers of its board, as the
-    task's milestones there are hidden from anyone else."""
+    task's sub-tasks there are hidden from anyone else."""
     client = client_for("factory")
     factory = client._transport.app.state.factory
     factory.start_beta_hooks()
@@ -151,11 +151,11 @@ async def test_a_reader_sees_only_the_paying_boards_they_can_read(
     assert [paid["agent_name"] for paid in via[task]] == ["Authoring PRs"]
 
 
-async def test_a_milestone_that_isnt_a_task_on_the_paying_board_keeps_its_own_cost(
+async def test_a_sub_task_that_isnt_a_task_on_the_paying_board_keeps_its_own_cost(
     client_for: Any,  # noqa: F811
     db_uri: str,
 ) -> None:
-    """Guards that a milestone filed as a plain ticket, which the paying board counts toward
+    """Guards that a sub-task filed as a plain ticket, which the paying board counts toward
     one of its own tasks, still shows its own sessions' cost on the requesting task."""
     client = client_for("factory")
     factory = client._transport.app.state.factory
