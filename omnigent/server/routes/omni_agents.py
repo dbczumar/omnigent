@@ -155,11 +155,16 @@ def create_omni_agents_router(
 
         def read() -> dict[str, Any]:
             agent = require_agent(user_id, agent_id)
-            view = agent_spend.agent_spend(factory, agent)
+            view = agent_spend.agent_spend(factory, agent, reader=user_id)
             if factory is not None:
+                now = time.time()
                 view["tasks"]["refreshing"] = agent_spend.refresh_if_stale(
-                    factory, agent.id, now=time.time()
+                    factory, agent.id, now=now
                 )
+                # The boards that paid for this agent's tasks rebuild theirs the same way,
+                # where the reader may refresh them.
+                for board_id in agent_spend.refreshable_boards(factory, view, user_id):
+                    agent_spend.refresh_if_stale(factory, board_id, now=now)
             return view
 
         return await asyncio.to_thread(read)
