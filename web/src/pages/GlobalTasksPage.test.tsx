@@ -468,7 +468,7 @@ describe("GlobalTasksPage", () => {
       const pill = screen.getByTestId(`task-row-${flag}-t-stalled`);
       expect(flags).toContainElement(pill);
       // Muted pills: pink is only for what waits on the viewer.
-      expect(pill).toHaveClass("rounded-full", "bg-muted", "text-muted-foreground");
+      expect(pill).toHaveClass("rounded-full", "bg-muted");
     }
     expect(screen.getByTestId("task-row-stuck-t-stuck")).toHaveTextContent(/^Stuck 1m$/);
     // Who it went to is on the gray line, not a flag.

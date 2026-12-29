@@ -220,7 +220,10 @@ function TaskGroup({
 
 /** The automation row's status pill; pink only for what's waiting on the viewer. */
 const PILL_CLASS = "shrink-0 whitespace-nowrap rounded-full px-1.5 py-0.5 text-[10px] font-medium";
-const MUTED_PILL_CLASS = "bg-muted text-muted-foreground";
+// Plain muted text on the muted fill is about 4.2:1 at this size; a 20% step toward black (white
+// in dark) keeps the palette's grey and reaches 4.5:1 in every palette.
+const MUTED_PILL_CLASS =
+  "bg-muted text-[color:color-mix(in_srgb,var(--muted-foreground),black_20%)] dark:text-[color:color-mix(in_srgb,var(--muted-foreground),white_20%)]";
 const NEEDS_YOU_PILL_CLASS = "bg-pink-50 text-pink-700 dark:bg-pink-950/40 dark:text-pink-300";
 
 const DAY_SECONDS = 24 * 60 * 60;

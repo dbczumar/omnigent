@@ -1,17 +1,8 @@
-import { readFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
-
 import { describe, expect, it } from "vitest";
 
-import {
-  composite,
-  contrastRatio,
-  parseColor,
-  type ParsedColor,
-  type Rgb,
-} from "@/lib/colorContrast";
-import { themePalettes, type ThemePalette } from "@/lib/themePalette";
+import { composite, contrastRatio, type ParsedColor, type Rgb } from "@/lib/colorContrast";
+import { themePalettes } from "@/lib/themePalette";
+import { appVariables, declarationsOf, resolveVariable } from "@/test/themeVariables";
 
 import {
   SPACE_DESIGN_KIT_CSS,
@@ -21,63 +12,6 @@ import {
   readSpaceTheme,
   type SpaceThemeSource,
 } from "./spaceDesignKit";
-
-const WEB_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
-const APP_CSS = readFileSync(resolve(WEB_ROOT, "src/index.css"), "utf8");
-const PALETTE_CSS = readFileSync(resolve(WEB_ROOT, "src/themePalettes.generated.css"), "utf8");
-
-type Mode = "light" | "dark";
-
-/** The declarations of every top-level block with this selector, in source order. */
-function declarationsOf(css: string, selector: string): [string, string][] {
-  const escaped = selector.replace(/[.*+?^${}()|[\]\\:]/g, "\\$&");
-  const block = new RegExp(`^${escaped}\\s*\\{([^}]*)\\}`, "gm");
-  const declarations: [string, string][] = [];
-  const withoutComments = css.replace(/\/\*[\s\S]*?\*\//g, "");
-  for (const match of withoutComments.matchAll(block)) {
-    for (const part of match[1].split(";")) {
-      const separator = part.indexOf(":");
-      if (separator === -1) continue;
-      const name = part.slice(0, separator).trim();
-      if (name.startsWith("--")) declarations.push([name, part.slice(separator + 1).trim()]);
-    }
-  }
-  return declarations;
-}
-
-/** The selector the generated palette CSS uses for one palette and scheme. */
-function paletteSelector(palette: ThemePalette, mode: Mode): string {
-  if (palette === "omni") {
-    return mode === "light" ? ":root:not(.dark):not([data-theme])" : ".dark:not([data-theme])";
-  }
-  return mode === "light"
-    ? `:root:not(.dark)[data-theme="${palette}"]`
-    : `.dark[data-theme="${palette}"]`;
-}
-
-/**
- * The app's variables for one palette and scheme, in cascade order: index.css `:root`, index.css
- * `.dark` (dark only), then the palette rules that override them.
- */
-function appVariables(palette: ThemePalette, mode: Mode): Map<string, string> {
-  const layers: [string, string][] = [[APP_CSS, ":root"]];
-  if (mode === "dark") layers.push([APP_CSS, ".dark"]);
-  layers.push([PALETTE_CSS, paletteSelector(palette, mode)]);
-  const variables = new Map<string, string>();
-  for (const [css, selector] of layers) {
-    for (const [name, value] of declarationsOf(css, selector)) variables.set(name, value);
-  }
-  return variables;
-}
-
-/** A variable's colour, following `var()` references within the same scheme. */
-function resolveVariable(variables: Map<string, string>, name: string, depth = 0): ParsedColor {
-  const value = variables.get(name);
-  if (value === undefined) throw new Error(`${name} is not defined for this palette and scheme`);
-  const reference = /^var\((--[\w-]+)\)$/.exec(value);
-  if (reference && depth < 8) return resolveVariable(variables, reference[1], depth + 1);
-  return parseColor(value);
-}
 
 /** The colour a text token paints on its background: its alpha composited over the opaque background. */
 function paintedOn(foreground: ParsedColor, background: Rgb): Rgb {
