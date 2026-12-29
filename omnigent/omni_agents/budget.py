@@ -51,12 +51,11 @@ from omnigent.factory.agent_spend import month_spend, month_window, unflushed_sp
 from omnigent.factory.asks import ASK_RESPONDERS_MAX
 from omnigent.factory.background import background_scope
 from omnigent.factory.priority import priority_rank
-from omnigent.factory.project_settings import factory_settings
 from omnigent.factory.signoffs import NEEDS_HUMAN_LABEL, label_values
 from omnigent.factory.stages import CANCELLED, project_stages
-from omnigent.factory.ticket_store import EventActor, Ticket, TicketChange
 from omnigent.omni_agents import agent_block
 from omnigent.omni_agents.scope import TASK_LABEL_KEY, is_team_session
+from omnigent.planes.project_records import EventActor, Ticket, TicketChange, factory_settings
 from omnigent.stores.conversation_store import PROJECT_IDENTITY_LABEL_KEY
 
 if TYPE_CHECKING:

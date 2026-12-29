@@ -32,13 +32,12 @@ from omnigent.entities import Conversation, Project
 from omnigent.errors import ErrorCode, OmnigentError
 from omnigent.factory.asks import needs_human
 from omnigent.factory.identities import router_identity
-from omnigent.factory.identity_store import LEAD_IDENTITY_UUID
 from omnigent.factory.instructions import WRAPPER_TAGS, defuse_tags, fenced_data
-from omnigent.factory.project_settings import factory_settings
 from omnigent.factory.stages import project_stages
 from omnigent.inner._subprocess_lifecycle import to_thread_joined
 from omnigent.omni_agents import agent_block
 from omnigent.omni_agents.scope import front_lead_scope
+from omnigent.planes.project_records import LEAD_IDENTITY_UUID, factory_settings
 from omnigent.server.auth import LEVEL_EDIT
 from omnigent.stores.conversation_store import PROJECT_IDENTITY_LABEL_KEY
 from omnigent.util.session_lifecycle import CLOSED_LABEL_KEY

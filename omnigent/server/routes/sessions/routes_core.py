@@ -441,6 +441,8 @@ ClearSessionIntoFreshSession = Callable[
 # level_cap=None, role_session=None)``.
 PersonSessionCreate = Callable[..., Awaitable[SessionResponse]]
 PersonSessionArchive = Callable[..., Awaitable[bool]]
+# ``(request, session_id)``: undo an archive through the session lifecycle.
+SessionUnarchive = Callable[[Request, str], Awaitable[None]]
 RoleSessionReplace = Callable[
     [
         Request,
@@ -1151,6 +1153,7 @@ def register_core_routes(
     pull_request_refresher: server_prs.PullRequestRefresher | None = None,
     register_session_create: Callable[[PersonSessionCreate], None] | None = None,
     register_session_archive: Callable[[PersonSessionArchive], None] | None = None,
+    register_session_unarchive: Callable[[SessionUnarchive], None] | None = None,
     register_role_session_replace: Callable[[RoleSessionReplace], None] | None = None,
 ) -> ClearSessionIntoFreshSession:
     """Register the core session routes on router.
@@ -1159,6 +1162,8 @@ def register_core_routes(
         start a session for the person making their request.
     :param register_session_archive: Receives the owner archive operation used by
         internal session-plane callers.
+    :param register_session_unarchive: Receives the unarchive operation for internal
+        callers that already decided the session comes back, such as a reopened ticket.
     :param register_role_session_replace: Receives the in-process role replacement
         operation. Split planes deliberately leave it unavailable.
     :returns: The claude-sdk ``/clear`` rotation the events route calls.
@@ -5488,6 +5493,14 @@ def register_core_routes(
 
     if register_session_archive is not None:
         register_session_archive(archive_session_for_person)
+
+    async def unarchive_session(request: Request, session_id: str) -> None:
+        """Unarchive a session and cancel its pending teardown, as Undo does."""
+        await _set_session_archived(request, session_id, False)
+        session_triggers.notify("session.unarchived", session_id)
+
+    if register_session_unarchive is not None:
+        register_session_unarchive(unarchive_session)
 
     async def _update_session(
         request: Request,

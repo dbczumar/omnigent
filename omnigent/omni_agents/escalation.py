@@ -28,8 +28,8 @@ from omnigent.factory.assignees import (
     assigned_person,
     identity_assignee,
 )
-from omnigent.factory.identity_store import LEAD_IDENTITY_UUID
 from omnigent.omni_agents import is_agent_config
+from omnigent.planes.project_records import LEAD_IDENTITY_UUID
 from omnigent.server.auth import LEVEL_MANAGE, LEVEL_READ
 
 if TYPE_CHECKING:

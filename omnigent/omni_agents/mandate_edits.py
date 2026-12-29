@@ -20,7 +20,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from omnigent.errors import ErrorCode, OmnigentError
-from omnigent.factory.project_settings import PROJECT_MANDATE_MAX_BYTES, validate_mandate
+from omnigent.planes.project_records import PROJECT_MANDATE_MAX_BYTES, validate_mandate
 
 #: The mandate's soft size target, in estimated tokens.
 MANDATE_TARGET_TOKENS = 1_500

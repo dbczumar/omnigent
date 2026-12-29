@@ -30,11 +30,16 @@ from omnigent.factory.milestones import (
     done_stage,
     task_progress,
 )
-from omnigent.factory.project_settings import factory_settings
 from omnigent.factory.stages import DONE, Stages, project_stages
 from omnigent.factory.system_actors import TASK_PROGRESS_AGENT_ID
-from omnigent.factory.ticket_store import EventActor, Ticket, TicketChange, TicketRef
 from omnigent.omni_agents import agent_block
+from omnigent.planes.project_records import (
+    EventActor,
+    Ticket,
+    TicketChange,
+    TicketRef,
+    factory_settings,
+)
 
 if TYPE_CHECKING:
     from omnigent.entities import Project

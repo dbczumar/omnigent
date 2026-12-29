@@ -17,12 +17,12 @@ import logging
 from typing import TYPE_CHECKING
 
 from omnigent.errors import ErrorCode, OmnigentError
-from omnigent.factory.identity_store import (
+from omnigent.planes.project_records import (
     BACK_OFFICE_IDENTITY_UUID,
     BACK_OFFICE_NAME,
+    factory_settings,
     retired_identities,
 )
-from omnigent.factory.project_settings import factory_settings
 
 if TYPE_CHECKING:
     from omnigent.entities import Project

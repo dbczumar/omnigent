@@ -836,6 +836,7 @@ def create_sessions_router(
     register_initial_file_upload: Callable[..., None] | None = None,
     register_session_create: Callable[..., None] | None = None,
     register_session_archive: Callable[..., None] | None = None,
+    register_session_unarchive: Callable[..., None] | None = None,
     register_role_session_replace: Callable[..., None] | None = None,
     register_role_session_stop: Callable[..., None] | None = None,
     register_session_interrupt: Callable[..., None] | None = None,
@@ -913,6 +914,8 @@ def create_sessions_router(
         start a session for the person making their request.
     :param register_session_archive: Receives the owner archive operation used by
         internal session-plane callers.
+    :param register_session_unarchive: Receives the unarchive operation used by
+        internal callers.
     :returns: A configured :class:`APIRouter` exposing the
         ``/sessions`` endpoints.
     """
@@ -952,6 +955,7 @@ def create_sessions_router(
         pull_request_refresher=pull_request_refresher,
         register_session_create=register_session_create,
         register_session_archive=register_session_archive,
+        register_session_unarchive=register_session_unarchive,
         register_role_session_replace=register_role_session_replace,
     )
 
