@@ -13438,10 +13438,15 @@ describe("NewChatLandingScreen Smart Routing harness row", () => {
     expect(screen.queryByTestId("new-chat-landing-permission-option-bypassPermissions")).toBeNull();
   });
 
-  it("ignores a non-default mode remembered for the wrapper it binds", () => {
+  it("ignores a non-default mode remembered for the wrapper it binds", async () => {
     // The placeholder rides claude-native, whose remembered "plan" is live in
     // state when the row is picked. It must not surface on the locked row, and
-    // must not survive the pick — the create sends no override either way.
+    // must not survive the pick: back on Claude Code, nothing is picked, so the
+    // chip shows the Auto the create sends.
+    authenticatedFetchMock.mockResolvedValue({
+      ok: true,
+      json: async () => ({ id: "conv_claude" }),
+    } as unknown as Response);
     localStorage.setItem(
       HARNESS_OPTIONS_KEY,
       JSON.stringify({ "claude-native": { mode: "plan" } }),
@@ -13457,8 +13462,11 @@ describe("NewChatLandingScreen Smart Routing harness row", () => {
     );
     selectAgent("a1");
     expect(screen.getByTestId("new-chat-landing-permission-chip")).toHaveAccessibleName(
-      "Permission mode: Manual",
+      "Permission mode: Auto",
     );
+    const { body } = await submitAndReadBody();
+    expect(body.agent_id).toBe("a1");
+    expect(body.terminal_launch_args).toEqual(["--permission-mode", "auto"]);
   });
 
   it("leaves Smart Routing by re-picking a harness row", () => {

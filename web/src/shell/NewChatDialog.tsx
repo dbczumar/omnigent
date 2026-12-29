@@ -5947,7 +5947,7 @@ function NewChatLandingContent({
   // resetting would clobber the mode of whatever native harness comes next.
   useEffect(() => {
     if (pickedHarness !== AUTO_NATIVE_HARNESS_ID) return;
-    setPermissionMode(CLAUDE_NATIVE_DEFAULT_PERMISSION_MODE);
+    setPermissionMode(CLAUDE_NATIVE_UNCHOSEN_PERMISSION_MODE);
     setPermissionModeChosen(false);
   }, [pickedHarness]);
   // Native harnesses receive skill invocations as plain text for their CLI to interpret.
