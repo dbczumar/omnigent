@@ -70,7 +70,7 @@ import {
   type ProjectIdentity,
 } from "@/lib/factoryApi";
 import { isSupersededWrite } from "@/lib/supersededWrite";
-import { activeStages, endStages, isEndStage } from "@/lib/factoryStages";
+import { activeStages, endStages, isEndStage, stageOutcome } from "@/lib/factoryStages";
 import { isLastingRefusal } from "@/lib/queryRetry";
 import { ApiError } from "@/lib/sessionsApi";
 import { factoryUpdatesSocket } from "@/lib/sessionUpdatesSocket";
@@ -101,7 +101,7 @@ import { useLoadedTicketEvents } from "./useFactoryTicketActivity";
 import { TaskSubtasks } from "@/shell/agentTasks/TaskSubtasks";
 import { AgentMark } from "@/pages/globalTasks/AgentMark";
 import type { OmniAgent } from "@/lib/omniAgentsApi";
-import type { Milestone, TaskHandOff } from "@/lib/globalTasksApi";
+import { globalTaskKeys, type Milestone, type TaskHandOff } from "@/lib/globalTasksApi";
 import type { FocusedTaskRef } from "@/lib/taskFocusHint";
 import { factoryTicketPath } from "@/lib/factoryTicketReferences";
 import { FactoryTicketSignOffs } from "./FactoryTicketSignOffs";
@@ -453,6 +453,21 @@ function FactoryTicketPanelBody({
     canEdit && viewerId !== null && ticket.requested_by === viewerId && !isEndStage(stages, stage)
       ? endStages(stages).find((candidate) => candidate.outcome === "cancelled")
       : undefined;
+  const finishStages = endStages(stages);
+  const doneStage = finishStages.find((candidate) => stageOutcome(stages, candidate) === "done");
+  const cancelledStage = finishStages.find(
+    (candidate) => stageOutcome(stages, candidate) === "cancelled",
+  );
+  const shownState =
+    listedState ??
+    taskState(
+      ticket,
+      stage,
+      viewerId,
+      undefined,
+      undefined,
+      ticket.labels.some((label) => label.key === STUCK_LABEL),
+    );
   const { title, description } = editor.fields(ticket);
   const titleError = editor.error("title");
   const descriptionError = editor.error("description");
@@ -512,16 +527,40 @@ function FactoryTicketPanelBody({
           {agent ? (
             <div className="flex min-w-0 items-center gap-2 group-data-[columns=2]/ticket:contents">
               <dt className="text-muted-foreground">State</dt>
-              <dd data-testid="factory-ticket-task-state">
-                {listedState ??
-                  taskState(
-                    ticket,
-                    stage,
-                    viewerId,
-                    undefined,
-                    undefined,
-                    ticket.labels.some((label) => label.key === STUCK_LABEL),
-                  )}
+              <dd data-testid="factory-ticket-task-state" className="flex min-w-0 items-center">
+                {canEdit && (doneStage || cancelledStage) ? (
+                  // The person's only moves are to finish it or reopen it; the board's stages
+                  // are the agent's own workflow, so they never list here.
+                  <Select
+                    value={ticket.stage_id}
+                    disabled={writePending}
+                    onValueChange={(value) => changeStage.mutate(value)}
+                  >
+                    <SelectTrigger aria-label="State" size="sm" className="min-w-0 flex-1">
+                      <SelectValue>
+                        <span className="truncate">{shownState}</span>
+                      </SelectValue>
+                    </SelectTrigger>
+                    <SelectContent position="popper" side="bottom" align="start">
+                      <SelectGroup>
+                        <SelectLabel>Finish as</SelectLabel>
+                        {doneStage && doneStage.id !== ticket.stage_id && (
+                          <SelectItem value={doneStage.id}>Done</SelectItem>
+                        )}
+                        {cancelledStage && cancelledStage.id !== ticket.stage_id && (
+                          <SelectItem value={cancelledStage.id}>Canceled</SelectItem>
+                        )}
+                      </SelectGroup>
+                      {reopenTo !== undefined && isEndStage(stages, stage) && (
+                        <SelectGroup>
+                          <SelectItem value={reopenTo.id}>Reopen</SelectItem>
+                        </SelectGroup>
+                      )}
+                    </SelectContent>
+                  </Select>
+                ) : (
+                  shownState
+                )}
               </dd>
             </div>
           ) : (
@@ -1079,6 +1118,8 @@ function useTicketWrite<TVariables>(
     onSuccess: (_result, variables) => {
       void queryClient.invalidateQueries({ queryKey: factoryKeys.ticket(projectId, ticketId) });
       void queryClient.invalidateQueries({ queryKey: factoryKeys.board(projectId) });
+      // A task's detail reads its state from the Tasks list, so that refreshes too.
+      void queryClient.invalidateQueries({ queryKey: globalTaskKeys.all });
       onDone?.(variables);
     },
   });
