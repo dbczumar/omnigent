@@ -2075,9 +2075,6 @@ function AssistantBubble({
     containsMermaidDiagram(items);
   // An error banner's dashed rule spans the full chat column.
   const hasError = items.some((it) => it.kind === "error");
-  // A bubble carrying an error but no prose stands alone as a thread-level
-  // element — the hover footer belongs to assistant text, not to the error.
-  const errorOnly = hasError && !markdownText;
   // Without prose the row is a menu and a time with nothing to act on. Its liveness can't
   // decide it: a page on another instance may never hear that the turn is running.
   const withoutProse = !markdownText;
@@ -2249,6 +2246,8 @@ function AssistantBubble({
             <SideChatAnchorLink links={sideChatLinks} />
           </>
         )}
+        {/* Side chats already started from a prose-less response keep their way in. */}
+        {!foldOnly && withoutProse && <SideChatAnchorLink links={sideChatLinks} />}
         {/* Fold-only, error-only and prose-less bubbles have no action row; their
             model and effort still need a home once the receipts leave the body. */}
         {(foldOnly || withoutProse) && turnSettings && (

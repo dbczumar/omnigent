@@ -128,6 +128,35 @@ describe("side chat from a response", () => {
     expect(await screen.findByTestId("side-chat-link")).toHaveTextContent("1 side chat");
   });
 
+  it("keeps the link of a side chat started from a response with no prose", async () => {
+    const toolsOnly = {
+      ...assistant("resp_tools"),
+      items: [
+        {
+          kind: "tool",
+          itemId: "fc_tools",
+          execution: {
+            name: "tool_1",
+            arguments: {},
+            argsSummary: "",
+            callId: "c_tools",
+            agentName: "omni",
+            executedBy: "server",
+            output: "ok",
+          },
+          output: "ok",
+          state: "output-available",
+          startedAt: null,
+          duration: undefined,
+        },
+      ],
+    } satisfies Extract<Bubble, { kind: "assistant" }>;
+    listSideChats([{ id: "conv_side", title: "Side chat", source_response_id: "resp_tools" }]);
+    renderTranscript({ responses: [toolsOnly] });
+
+    expect(await screen.findByTestId("side-chat-link")).toHaveTextContent("1 side chat");
+  });
+
   it("reports a failed fork and lets the user retry", async () => {
     const error = vi.spyOn(toast, "error").mockImplementation(() => "");
     vi.mocked(createSideChat)
