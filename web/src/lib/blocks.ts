@@ -752,6 +752,11 @@ export interface ElicitationBlock {
   /** Claude-native file-edit prompts only: the full tool call, so the card can show a diff. */
   fileEdit?: FileEditRequest | null;
   /**
+   * Claude-native prompts no structured extra describes: the whole gated
+   * tool input, which ``contentPreview`` cuts at 1024 characters.
+   */
+  gatedToolInput?: Record<string, unknown> | null;
+  /**
    * Structured Codex command-approval payload. Present for
    * codex-native command approvals so the card can show command,
    * working directory, and reason without exposing transport ids.
