@@ -528,6 +528,10 @@ import {
   peekNewSessionHandoff,
 } from "@/lib/newSessionHandoff";
 
+/** How long a new chat keeps refetching hosts for one on the server's build. */
+const SERVER_BUILD_HOST_WAIT_MS = 2 * 60_000;
+const SERVER_BUILD_HOST_REFETCH_MS = 5_000;
+
 // The panel's task detail reaches back into this module, so it loads on demand.
 const AgentTasksPanel = lazy(() =>
   import("./agentTasks/AgentTasksPanel").then((m) => ({ default: m.AgentTasksPanel })),
@@ -3315,6 +3319,8 @@ function NewChatLandingContent({
   const onboardingHostSettled = useRef(false);
   // The host the default picked on its own, until the user picks one.
   const autoPickedHostRef = useRef<string | null>(null);
+  // When the automatic pick first started waiting for a host on the server's build.
+  const buildWaitStartedAtRef = useRef<number | null>(null);
   const [connectingThisMachine, setConnectingThisMachine] = useState(false);
   const [hostMenuOpen, setHostMenuOpen] = useState(false);
   // Error surfaced when "Run on this machine" fails (sign-in needed, enrollment
@@ -3999,6 +4005,30 @@ function NewChatLandingContent({
     workspaceFromConfigRef.current = false;
     seededHostRef.current = null;
   }, [hosts, selectedHostId, sandboxSelected, floating]);
+
+  // A host's reconnect is pushed only to update streams on the replica that
+  // holds its tunnel, so this page may never hear of it before the slow
+  // fallback poll. While the automatic pick waits for a host on the server's
+  // build, refetch the host list on a short timer for a bounded time.
+  useEffect(() => {
+    const autoPicked = autoPickedHostRef.current;
+    if (autoPicked === null || selectedHostId !== autoPicked || sandboxSelected || floating) return;
+    if ((hosts ?? []).some((h) => h.status === "online" && h.on_server_build === true)) return;
+    buildWaitStartedAtRef.current ??= Date.now();
+    const startedAt = buildWaitStartedAtRef.current;
+    const timer = window.setInterval(() => {
+      if (
+        autoPickedHostRef.current === null ||
+        workspaceFromConfigRef.current ||
+        Date.now() - startedAt > SERVER_BUILD_HOST_WAIT_MS
+      ) {
+        window.clearInterval(timer);
+        return;
+      }
+      void queryClient.invalidateQueries({ queryKey: ["hosts"] });
+    }, SERVER_BUILD_HOST_REFETCH_MS);
+    return () => window.clearInterval(timer);
+  }, [hosts, selectedHostId, sandboxSelected, floating, queryClient]);
 
   // Fall back to the host's home directory when it has no recorded recents, so
   // the working-directory field is pre-filled and the user can send in one
