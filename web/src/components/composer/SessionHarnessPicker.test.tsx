@@ -22,6 +22,7 @@ import { switchSessionHarness } from "@/lib/harnessSwitch";
 import type * as AvailableAgentsModule from "@/hooks/useAvailableAgents";
 import type * as HarnessSwitchModule from "@/lib/harnessSwitch";
 import type { Host } from "@/hooks/useHosts";
+import type { NativeModelOption } from "@/lib/types";
 import { listOmniAgents, type OmniAgent } from "@/lib/omniAgentsApi";
 import type * as OmniAgentsApiModule from "@/lib/omniAgentsApi";
 
@@ -60,7 +61,7 @@ vi.mock("./composerSectionSettings", async (importOriginal) => {
   };
 });
 
-const OPTIONS = [
+const OPTIONS: NativeModelOption[] = [
   { id: "opus", displayName: "Opus" },
   { id: "sonnet", displayName: "Sonnet" },
 ];
@@ -259,7 +260,7 @@ function renderDesktopPicker({
   hosts?: Host[];
   harnessLabel?: string;
   modelPickerKind?: "claude" | "codex" | "cursor" | null;
-  options?: typeof OPTIONS;
+  options?: NativeModelOption[];
   /** Makes the active chat a thread of a shared agent the viewer holds this access to. */
   agentAccess?: OmniAgent["access"];
 } = {}) {
@@ -862,6 +863,47 @@ it.each([
     expect(menu).not.toHaveTextContent(/Loading model|Model name unavailable/);
   },
 );
+
+it.each([
+  ["desktop", false],
+  ["phone", true],
+])(
+  "right after a switch to Codex with no effort chosen, names the default model's effort on %s",
+  (_, mobile) => {
+    viewport.mobile = mobile;
+    useChatStore.setState({
+      conversationId: "active",
+      sessionHarness: "codex-native",
+      llmModel: null,
+      sessionReasoningEffort: null,
+    });
+    renderDesktopPicker({
+      harnessLabel: "Codex",
+      modelPickerKind: "codex",
+      options: [
+        { id: "gpt-5.5-mini", displayName: "GPT-5.5 Mini", defaultReasoningEffort: "low" },
+        {
+          id: "gpt-5.5",
+          displayName: "GPT-5.5",
+          isDefault: true,
+          defaultReasoningEffort: "medium",
+        },
+      ],
+    });
+    expect(screen.getByTestId("composer-config-gear")).toHaveTextContent("Default·Medium");
+  },
+);
+
+it("names no effort for the default model when the catalog gives none", () => {
+  useChatStore.setState({
+    conversationId: "active",
+    sessionHarness: "codex-native",
+    llmModel: null,
+    sessionReasoningEffort: null,
+  });
+  renderDesktopPicker({ harnessLabel: "Codex", modelPickerKind: "codex", options: [] });
+  expect(screen.getByTestId("composer-config-gear")).toHaveTextContent(/^Default$/);
+});
 
 it("doesn't call a kept model request the default after a switch", () => {
   useChatStore.setState({
