@@ -4,6 +4,7 @@ import { useRef, useState, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowLeftIcon } from "lucide-react";
 import { PageScroll } from "@/components/PageScroll";
+import { useViewerId } from "@/hooks/useViewerId";
 import { AgentAutomations } from "@/pages/AgentAutomations";
 import { SettingsGroup } from "@/components/SettingsGroup";
 import { Button } from "@/components/ui/button";
@@ -27,6 +28,7 @@ import {
 } from "@/lib/omniAgentsApi";
 import { FactoryMandateDialog } from "@/projectHome/FactoryMandateDialog";
 import { FactoryShareDialog } from "@/projectHome/FactoryShareDialog";
+import { personName } from "@/projectHome/factoryTicketLabels";
 import { projectHomePath } from "@/projectHome/projectHomeNavigation";
 import { readFactorySettings } from "@/projectHome/useFactoryProject";
 import { agentDestination } from "@/shell/AgentsSection";
@@ -96,12 +98,23 @@ function Row({ label, children }: { label: string; children: ReactNode }) {
   );
 }
 
+/** A person on the agent as people read them: "You" for the viewer, else their name. */
+function AgentPerson({ userId, isViewer }: { userId: string | null; isViewer: boolean }) {
+  if (userId === null || isViewer) return <>You</>;
+  return <span title={userId}>{personName(userId)}</span>;
+}
+
 function AgentSettings({ agent }: { agent: OmniAgent }) {
   const queryClient = useQueryClient();
   const navigate = useNavigate();
   const canEdit = canEditOmniAgent(agent);
   const isOwner = agent.access === undefined || agent.access === "owner";
   const isOmni = agent.builtin === "omni";
+  const viewerId = useViewerId();
+  // The owner's own page knows who they are before the viewer's id resolves.
+  const isViewer = (userId: string | null) =>
+    userId !== null && (userId === viewerId || (isOwner && userId === agent.owner));
+  const runsAs = agent.identity ?? agent.owner;
   const [name, setName] = useServerField(agent.name);
   const [description, setDescription] = useServerField(agent.description);
   const [instructions, setInstructions] = useServerField(agent.instructions);
@@ -265,9 +278,11 @@ function AgentSettings({ agent }: { agent: OmniAgent }) {
       </SettingsGroup>
 
       <SettingsGroup title="People" testId="agent-settings-people">
-        <Row label="Owner">{agent.owner ?? "You"}</Row>
+        <Row label="Owner">
+          <AgentPerson userId={agent.owner} isViewer={isViewer(agent.owner)} />
+        </Row>
         <Row label="Runs as">
-          {agent.identity ?? agent.owner ?? "You"}
+          <AgentPerson userId={runsAs} isViewer={isViewer(runsAs)} />
           <span className="block text-sm text-muted-foreground">
             Whose credentials its work uses. Only the owner sets this.
           </span>
