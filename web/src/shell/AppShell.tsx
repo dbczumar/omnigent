@@ -1,5 +1,4 @@
 import { onEmbeddedFallback, routedByRelay } from "@/lib/macChrome";
-import { OMNI_AGENT_THREAD_LABEL, omniAgentSettingsPath } from "@/lib/omniAgentsApi";
 import { useRevealChromeBrowserOnMacChrome } from "./useRevealChromeBrowserOnMacChrome";
 import { withBasePath } from "@/lib/basePath";
 import { handOffClaudeDraft } from "@/lib/claudeTerminalDraft";
@@ -128,7 +127,7 @@ import {
   readInitialWorkspaceTab,
   readPinnedWorkspaceTabs,
 } from "@/lib/workspaceTabPreferences";
-import { OMNI_AGENT_THREAD_LABEL } from "@/lib/omniAgentsApi";
+import { OMNI_AGENT_THREAD_LABEL, omniAgentSettingsPath } from "@/lib/omniAgentsApi";
 import {
   Dialog,
   DialogContent,
