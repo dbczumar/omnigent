@@ -337,7 +337,7 @@ def _capture_bottom_chrome(page: Page, evidence_dir: Path, label: str) -> dict[s
         "status_texts": [
             text.strip()
             for text in page.get_by_role("status").all_text_contents()
-            if "background task" in text
+            if "background command" in text
         ],
         "composer_value": composer.input_value(),
         "composer_placeholder": composer.get_attribute("placeholder"),

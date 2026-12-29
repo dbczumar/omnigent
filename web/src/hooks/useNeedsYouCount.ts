@@ -51,7 +51,7 @@ export function useUrgentNotices(enabled: boolean): void {
     for (const task of takeNewUrgentAsks(tasks)) {
       showUrgentNotice(task, (opened) => {
         navigate(
-          opened.number != null ? `/projects/${opened.project_id}/T-${opened.number}` : "/tasks",
+          opened.number != null ? `/projects/${opened.project_id}/T-${opened.number}` : "/inbox",
         );
       });
     }

@@ -235,7 +235,7 @@ function renderSidebarRouted(path: string) {
             <Routes>
               <Route path="/" element={tree} />
               <Route path="/c/:conversationId" element={tree} />
-              <Route path="/tasks/*" element={tree} />
+              <Route path="/automations/*" element={tree} />
             </Routes>
           </MemoryRouter>
         </TooltipProvider>
@@ -413,7 +413,7 @@ describe("deleting a session an automation runs from", () => {
       }),
     );
     mockConversations([AUTOMATION_SOURCE, CONV_OTHER]);
-    const view = renderSidebarRouted("/tasks/st_1");
+    const view = renderSidebarRouted("/automations/st_1");
     view.queryClient.setQueryData(SCHEDULED_TASKS_KEY, [{ id: "st_1" }]);
     const row = screen.getByRole("link", { name: /My Session/ }).closest("li") as HTMLElement;
     fireEvent.pointerDown(within(row).getByTestId("conversation-actions"), { button: 0 });
@@ -433,7 +433,7 @@ describe("deleting a session an automation runs from", () => {
 
     expect(mocks.del.mutate).toHaveBeenCalledWith({ id: "conv_1", deleteBranch: false });
     expect(view.queryClient.getQueryData(SCHEDULED_TASKS_KEY)).toEqual([]);
-    expect(screen.getByTestId("loc")).toHaveTextContent("/tasks/st_1");
+    expect(screen.getByTestId("loc")).toHaveTextContent("/automations/st_1");
   });
 
   it("deletes the session alone when automations are off for the caller", () => {

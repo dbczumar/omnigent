@@ -5,6 +5,7 @@ import { ContentSearchPanel } from "./ContentSearchPanel";
 import { ExecutionLogsPanel } from "./ExecutionLogsPanel";
 import type { OpenFileOptions } from "./FileViewerContext";
 import { FilesPanelDrawer } from "./FilesPanelDrawer";
+import { PLAN_TAB_LABEL } from "./railTabs";
 import type { ChangedSort } from "./FlatFileList";
 import { InlineTerminalsSection } from "./InlineTerminalsSection";
 import { MobilePanelDrawer } from "./MobilePanelDrawer";
@@ -179,7 +180,7 @@ export const AppShellWorkspacePanels = memo(function AppShellWorkspacePanels({
       {conversationId && mobileViewport && railTabsAvailable.tasks && (
         <MobilePanelDrawer
           open={tasksPanelOpen}
-          title="Tasks"
+          title={PLAN_TAB_LABEL}
           onClose={() => setTasksPanelOpen(false)}
           testId="tasks-panel-drawer"
         >

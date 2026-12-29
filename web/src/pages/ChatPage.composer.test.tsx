@@ -5563,14 +5563,14 @@ describe("Composer background tasks", () => {
         mobile ? "mobile-header-controls-slot" : "composer-workspace-controls",
       );
       const trigger = within(controls).getByRole("button", {
-        name: "1 background task still running",
+        name: "1 background command still running",
       });
       expect(screen.getAllByTestId("background-task-pill")).toHaveLength(1);
       if (mobile) expect(screen.queryByTestId("composer-workspace-controls")).toBeNull();
       expect(trigger).toHaveTextContent("1");
       expect(screen.queryByTestId("subagent-task-pill")).toBeNull();
       fireEvent.click(trigger);
-      const dialog = screen.getByRole("dialog", { name: "1 background task" });
+      const dialog = screen.getByRole("dialog", { name: "1 background command" });
       expect(dialog).toHaveTextContent("Watch PR checks");
       expect(dialog).toHaveTextContent("gh pr checks 123 --watch");
     },
@@ -5582,7 +5582,7 @@ describe("Composer background tasks", () => {
 
     act(() => useChatStore.setState({ backgroundTaskCount: 2 }));
     expect(
-      screen.getByRole("button", { name: "2 background tasks still running" }),
+      screen.getByRole("button", { name: "2 background commands still running" }),
     ).toHaveTextContent("2");
 
     act(() => useChatStore.setState({ backgroundTaskCount: 0 }));
@@ -5595,10 +5595,10 @@ describe("Composer background tasks", () => {
     useChatStore.setState({ backgroundTaskCount: 1 });
     renderWithTooltips(<Composer {...props} />);
 
-    await user.click(screen.getByRole("button", { name: "1 background task still running" }));
-    expect(screen.getByRole("dialog", { name: "1 background task" })).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "1 background command still running" }));
+    expect(screen.getByRole("dialog", { name: "1 background command" })).toBeVisible();
     await user.click(textarea());
-    expect(screen.queryByRole("dialog", { name: "1 background task" })).toBeNull();
+    expect(screen.queryByRole("dialog", { name: "1 background command" })).toBeNull();
     expect(textarea()).toHaveFocus();
     await user.keyboard("Keep monitoring");
     expect(textarea()).toHaveValue("Keep monitoring");

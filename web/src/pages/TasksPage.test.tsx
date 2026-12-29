@@ -1,4 +1,4 @@
-// Tests for /tasks: lists, filters, gallery tabs, and row actions.
+// Tests for /automations: lists, filters, gallery tabs, and row actions.
 // Scheduled-task hooks are mocked; the creation dialog exposes its seed props and close action.
 
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
@@ -218,7 +218,7 @@ const TRIGGER_INFO = {
 };
 
 function renderPage(
-  path = "/tasks",
+  path = "/automations",
   basename = "",
   info: typeof SERVER_INFO_OFFLINE_FALLBACK = TRIGGER_INFO,
 ) {
@@ -228,13 +228,13 @@ function renderPage(
         <MemoryRouter initialEntries={[`${basename}${path}`]}>
           <RoutingProvider value={basenamedRouting(basename)}>
             <Routes>
-              <Route path={`${basename}/tasks`} element={<TasksPage />} />
+              <Route path={`${basename}/automations`} element={<TasksPage />} />
               <Route
-                path={`${basename}/tasks/templates`}
+                path={`${basename}/automations/templates`}
                 element={<TasksPage key="templates" templatesOnly />}
               />
               <Route
-                path={`${basename}/tasks/:taskId`}
+                path={`${basename}/automations/:taskId`}
                 element={<div data-testid="task-detail-route" />}
               />
             </Routes>
@@ -607,7 +607,7 @@ describe("New automation entry", () => {
 
   it.each(["", "/mount"])("redirects old template links to the gallery under '%s'", (basename) => {
     setTasks([task()]);
-    renderPage("/tasks/templates", basename);
+    renderPage("/automations/templates", basename);
     expect(screen.getByRole("heading", { name: "Automations" })).toBeInTheDocument();
     expect(screen.queryByTestId("tasks-list")).not.toBeInTheDocument();
     expect(screen.getByRole("region", { name: "Automation templates" })).toBeInTheDocument();
@@ -676,7 +676,7 @@ describe("automation view navigation", () => {
 
   it("opens both creation paths from a directly linked Templates tab even when tasks fail to load", () => {
     setTasks(undefined, { isError: true });
-    renderPage("/tasks?view=templates");
+    renderPage("/automations?view=templates");
     expect(hooks.useScheduledTasks).toHaveBeenLastCalledWith({
       active: false,
       loadIfMissing: false,
@@ -697,7 +697,7 @@ describe("after creating an automation", () => {
   beforeEach(() => setTasks([task()]));
 
   it("leaves the template gallery for the list of automations", () => {
-    renderPage("/tasks?view=templates");
+    renderPage("/automations?view=templates");
     expect(screen.getByRole("region", { name: "Automation templates" })).toBeInTheDocument();
 
     fireEvent.click(screen.getByTestId("suggestion-trigger-jira"));
@@ -717,7 +717,7 @@ describe("after creating an automation", () => {
   });
 
   it("stays on the list when created from the list", () => {
-    renderPage("/tasks");
+    renderPage("/automations");
     fireEvent.click(screen.getAllByRole("button", { name: "New" })[0]);
     fireEvent.click(screen.getByRole("button", { name: "Create setup" }));
     expect(screen.getByRole("tab", { name: "Your automations" })).toHaveAttribute(
@@ -728,7 +728,7 @@ describe("after creating an automation", () => {
   });
 
   it("clears a filter and search that would hide the new automation", () => {
-    renderPage("/tasks");
+    renderPage("/automations");
     fireEvent.click(screen.getByTestId("tasks-filter-paused"));
     fireEvent.change(screen.getByPlaceholderText(/search/i), { target: { value: "zzz" } });
     selectView("Templates");
@@ -875,7 +875,7 @@ describe("cloning from the row menu", () => {
 
   it("opens the copy and says what's left once the clone is created", () => {
     setTasks([task({ id: "st_1", state: "active" })]);
-    renderPage("/tasks", "", CLONE_INFO);
+    renderPage("/automations", "", CLONE_INFO);
     fireEvent.pointerDown(screen.getByTestId("task-row-menu"), { button: 0 });
     fireEvent.click(screen.getByRole("menuitem", { name: "Clone" }));
 
@@ -898,7 +898,7 @@ describe("cloning from the row menu", () => {
 
   it("stays on the list when the server has no automation pages", () => {
     setTasks([task({ id: "st_1" })]);
-    renderPage("/tasks", "", { ...TRIGGER_INFO, scheduled_task_clone: true });
+    renderPage("/automations", "", { ...TRIGGER_INFO, scheduled_task_clone: true });
     fireEvent.pointerDown(screen.getByTestId("task-row-menu"), { button: 0 });
     fireEvent.click(screen.getByRole("menuitem", { name: "Clone" }));
 
@@ -910,7 +910,7 @@ describe("cloning from the row menu", () => {
 
   it("stays on the list and shows the server's reason when the clone is refused", () => {
     setTasks([task()]);
-    renderPage("/tasks", "", CLONE_INFO);
+    renderPage("/automations", "", CLONE_INFO);
     fireEvent.pointerDown(screen.getByTestId("task-row-menu"), { button: 0 });
     fireEvent.click(screen.getByRole("menuitem", { name: "Clone" }));
 
@@ -934,7 +934,7 @@ describe("sharing from the row menu", () => {
   ) {
     vi.mocked(useViewerId).mockReturnValue(viewerId);
     setTasks([task({ id: "st_share", ownerUserId: "alice@example.com", ...overrides })]);
-    renderPage("/tasks", "", info);
+    renderPage("/automations", "", info);
     // A known viewer gets the first-visit guide; dismiss it.
     fireEvent.click(screen.getByRole("button", { name: "Maybe later" }));
     fireEvent.pointerDown(screen.getByTestId("task-row-menu"), { button: 0 });
@@ -1003,7 +1003,7 @@ describe("automations shared with the viewer", () => {
   function openSharedTab(info: typeof SERVER_INFO_OFFLINE_FALLBACK = SHARING_INFO) {
     vi.mocked(useViewerId).mockReturnValue("bob@example.com");
     setTasks([task({ id: "st_mine", name: "Mine", ownerUserId: "bob@example.com" })]);
-    renderPage("/tasks?view=shared", "", info);
+    renderPage("/automations?view=shared", "", info);
     // Without the tab the page falls back to the viewer's list, whose guide shows once.
     const dismissGuide = screen.queryByRole("button", { name: "Maybe later" });
     if (dismissGuide) fireEvent.click(dismissGuide);
@@ -1146,7 +1146,7 @@ describe("trigger templates", () => {
     (source) => {
       vi.mocked(useViewerId).mockReturnValue("alice");
       setTasks([]);
-      renderPage("/tasks?view=templates");
+      renderPage("/automations?view=templates");
       expect(
         screen.queryByRole("dialog", { name: "Introducing Automations" }),
       ).not.toBeInTheDocument();
@@ -1174,7 +1174,7 @@ describe("trigger templates", () => {
     ["doesn't report session orchestration", { features: {} }],
   ])("hides the templates when the server %s", (_name, overrides) => {
     setTasks([]);
-    renderPage("/tasks?view=templates", "", { ...TRIGGER_INFO, ...overrides });
+    renderPage("/automations?view=templates", "", { ...TRIGGER_INFO, ...overrides });
     expect(screen.getByText(/Automation templates are not available on this server/)).toBeVisible();
     expect(screen.queryByTestId("tasks-suggestions")).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "New" }));
@@ -1193,7 +1193,7 @@ describe("a link that opens New automation", () => {
   it("opens it filled in once, and New afterwards starts empty", async () => {
     setTasks([]);
     renderPage(
-      `/tasks?new=1&name=${encodeURIComponent("Weekly digest")}&prompt=${encodeURIComponent(
+      `/automations?new=1&name=${encodeURIComponent("Weekly digest")}&prompt=${encodeURIComponent(
         "Summarize the board",
       )}&schedule=${encodeURIComponent("FREQ=WEEKLY;BYDAY=MO")}`,
     );
@@ -1225,21 +1225,21 @@ describe("the list's actions in ⌘K", () => {
 
   it("mounts nothing with quick_pick_palette off, and the page renders the same", () => {
     setTasks([task()]);
-    const { container, unmount } = renderPage("/tasks", "", withQuickPick(false));
+    const { container, unmount } = renderPage("/automations", "", withQuickPick(false));
     const withoutCommands = markup(container);
     expect(listPaletteCommands.renders).toBe(0);
     expect(registeredPaletteCommands()).toEqual([]);
     unmount();
 
     // The commands render nothing themselves, so turning the flag on changes no markup.
-    const { container: withFlag } = renderPage("/tasks", "", withQuickPick(true));
+    const { container: withFlag } = renderPage("/automations", "", withQuickPick(true));
     expect(listPaletteCommands.renders).toBeGreaterThan(0);
     expect(markup(withFlag)).toBe(withoutCommands);
   });
 
   it("runs the row menu's Pause and the New button's editor from ⌘K", () => {
     setTasks([task()]);
-    renderPage("/tasks", "", withQuickPick(true));
+    renderPage("/automations", "", withQuickPick(true));
     act(() => command("Pause “Nightly triage”")!.run());
     expect(mutate).toHaveBeenCalledWith(
       { id: "st_1", input: { state: "paused" } },

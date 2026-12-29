@@ -1,7 +1,7 @@
-"""UI journey: the Scheduled Task DETAIL page (``/tasks/:taskId``).
+"""UI journey: the Scheduled Task DETAIL page (``/automations/:taskId``).
 
 Covers the browser path the component tests can't: clicking the task card on
-``/tasks`` opens ``/tasks/:taskId`` with the real task, and **Run now** from the
+``/automations`` opens ``/automations/:taskId`` with the real task, and **Run now** from the
 detail header fires ``POST /v1/scheduled-tasks/{id}/run``, records a run in the
 background, and the run-history section renders it.
 
@@ -86,7 +86,7 @@ def test_scheduled_task_detail_page_run_now_records_run_row(
     row = _row_by_name(page, task_name)
     expect(row).to_be_visible(timeout=30_000)
     row.get_by_test_id("task-row-open").click()
-    page.wait_for_url(f"**/tasks/{task_id}", timeout=15_000)
+    page.wait_for_url(f"**/automations/{task_id}", timeout=15_000)
 
     # The detail page loads the real task; component tests cover each field.
     expect(page.get_by_test_id("task-detail-title")).to_have_text(task_name, timeout=30_000)
@@ -120,7 +120,7 @@ def test_scheduled_task_detail_page_run_now_records_run_row(
     )
 
     # The card warns even while paused; the sessionless failure also reaches Inbox.
-    page.goto(f"{base_url}/tasks")
+    page.goto(f"{base_url}/automations")
     row = _row_by_name(page, task_name)
     expect(row.get_by_role("img", name="Last run failed")).to_be_visible()
     row.get_by_test_id("task-row-menu").click()
@@ -143,10 +143,10 @@ def test_scheduled_task_detail_page_run_now_records_run_row(
     ).click()
     expect(entry).to_contain_text("Host · None of your hosts was online.")
     expect(entry.get_by_role("link", name="Open automation")).to_have_attribute(
-        "href", f"/tasks/{task_id}"
+        "href", f"/automations/{task_id}"
     )
     entry.get_by_role("link", name="Open automation").click()
-    page.wait_for_url(f"**/tasks/{task_id}")
+    page.wait_for_url(f"**/automations/{task_id}")
     page.goto(f"{base_url}/inbox")
     entry.get_by_role(
         "button", name=re.compile(f"Automation failed.*{re.escape(task_name)}")
@@ -158,7 +158,7 @@ def test_scheduled_task_detail_page_run_now_records_run_row(
     expect(entry).to_have_count(0)
     page.keyboard.press("ControlOrMeta+k")
     page.get_by_role("dialog").get_by_text("Go to Automations", exact=True).click()
-    expect(page).to_have_url(f"{base_url}/tasks")
+    expect(page).to_have_url(f"{base_url}/automations")
     expect(
         _row_by_name(page, task_name).get_by_role("img", name="Last run failed")
     ).to_be_visible()
@@ -255,7 +255,7 @@ def test_scheduled_task_detail_page_lists_runs_under_their_shared_session(
     ]
 
     page.set_viewport_size({"width": 1280, "height": 900})
-    page.goto(f"{base_url}/tasks/{task_id}")
+    page.goto(f"{base_url}/automations/{task_id}")
     run_list = page.get_by_test_id("task-detail-runs")
     group = run_list.get_by_test_id("run-session-group")
     expect(group).to_have_count(1, timeout=30_000)

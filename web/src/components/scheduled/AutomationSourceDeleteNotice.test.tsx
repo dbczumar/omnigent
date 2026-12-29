@@ -53,7 +53,7 @@ describe("AutomationSourcesDeleteNotice", () => {
     renderNotice(["st_1", "st_2"], onNavigate);
 
     const link = await screen.findByRole("link", { name: "Nightly triage" });
-    expect(link).toHaveAttribute("href", "/tasks/st_2");
+    expect(link).toHaveAttribute("href", "/automations/st_2");
     fireEvent.click(link);
     expect(onNavigate).toHaveBeenCalledTimes(1);
   });

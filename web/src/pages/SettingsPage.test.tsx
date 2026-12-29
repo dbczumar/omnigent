@@ -1247,7 +1247,7 @@ describe("SettingsPage", () => {
     const group = screen.getByRole("radiogroup", { name: "Default Workspace tab" });
     const options = within(group).getAllByRole("radio");
     expect(options).toHaveLength(5);
-    ["Files", "Changes", "Pull Requests", "Agents", "Tasks"].forEach((label, index) => {
+    ["Files", "Changes", "Pull Requests", "Agents", "Plan"].forEach((label, index) => {
       expect(options[index]).toHaveAccessibleName(label);
     });
     expect(screen.getByTestId("workspace-tab-default-files")).toHaveAttribute(
@@ -1263,7 +1263,7 @@ describe("SettingsPage", () => {
     );
     expect(
       screen.getByRole("img", {
-        name: "Sidebar preview: Agents, Files, Changes, Pull Requests, Tasks pinned.",
+        name: "Sidebar preview: Agents, Files, Changes, Pull Requests, Plan pinned.",
       }),
     ).toBeInTheDocument();
     expect(localStorage.getItem("omnigent:default-workspace-tab")).toBe("subagents");
@@ -1279,7 +1279,7 @@ describe("SettingsPage", () => {
     );
     expect(
       screen.getByRole("img", {
-        name: "Sidebar preview: Changes, Files, Pull Requests, Agents, Tasks pinned.",
+        name: "Sidebar preview: Changes, Files, Pull Requests, Agents, Plan pinned.",
       }),
     ).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Pin Changes" }));
@@ -1299,7 +1299,7 @@ describe("SettingsPage", () => {
     mocks.workspaceSidebarV2 = true;
     writeSessionWorkspaceState("opened", { rightRailTab: "changes", openPanels: ["changes"] });
     renderPage("/settings/appearance");
-    for (const label of ["Files", "Changes", "Pull Requests", "Tasks", "Agents"]) {
+    for (const label of ["Files", "Changes", "Pull Requests", "Plan", "Agents"]) {
       expect(screen.getByRole("button", { name: `Pin ${label}` })).toHaveAttribute(
         "aria-pressed",
         "false",
@@ -1331,7 +1331,7 @@ describe("SettingsPage", () => {
     for (const [label, pressed] of [
       ["Files", "false"],
       ["Changes", "true"],
-      ["Tasks", "true"],
+      ["Plan", "true"],
     ] as const) {
       expect(screen.getByRole("button", { name: `Pin ${label}` })).toHaveAttribute(
         "aria-pressed",
@@ -1343,7 +1343,7 @@ describe("SettingsPage", () => {
       within(picker)
         .getAllByRole("radio")
         .map((radio) => radio.textContent),
-    ).toEqual(["Changes", "Tasks"]);
+    ).toEqual(["Changes", "Plan"]);
     expect(within(picker).getByRole("radio", { name: "Changes" })).toHaveAttribute(
       "aria-checked",
       "true",
@@ -1373,7 +1373,7 @@ describe("SettingsPage", () => {
       selectedBrowserId: "one",
     });
     const page = renderPage("/settings/appearance");
-    for (const label of ["Files", "Changes", "Pull Requests", "Tasks", "Agents"]) {
+    for (const label of ["Files", "Changes", "Pull Requests", "Plan", "Agents"]) {
       const toggle = screen.getByRole("button", { name: `Pin ${label}` });
       expect(toggle).toHaveAttribute("aria-pressed", "true");
       fireEvent.click(toggle);

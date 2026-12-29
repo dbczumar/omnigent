@@ -849,7 +849,7 @@ export function InboxPage() {
           <InboxActions>
             <Button asChild size="xs" className={PRIMARY_ACTION}>
               <Link
-                to={taskDetailsEnabled ? `/tasks/${item.taskId}` : "/tasks"}
+                to={taskDetailsEnabled ? `/automations/${item.taskId}` : "/automations"}
                 componentId="inbox.automation.open"
               >
                 Open automation <ArrowRightIcon className="size-3.5" />

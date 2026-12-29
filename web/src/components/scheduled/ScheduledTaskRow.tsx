@@ -146,7 +146,7 @@ function ScheduledTaskRowContent({
   // come for free; the ⋯ trigger is a sibling, not a descendant, so there's no
   // nested-interactive-element (button-in-button) violation.
   function handleNavigate() {
-    navigate(`/tasks/${task.id}`);
+    navigate(`/automations/${task.id}`);
   }
 
   const body = (
@@ -196,7 +196,7 @@ function ScheduledTaskRowContent({
   const menuItemProps = {
     task,
     busy,
-    onOpenWatcher: () => navigate(`/tasks/${encodeURIComponent(task.id)}`),
+    onOpenWatcher: () => navigate(`/automations/${encodeURIComponent(task.id)}`),
     onEdit,
     onPauseToggle,
     onRunNow,

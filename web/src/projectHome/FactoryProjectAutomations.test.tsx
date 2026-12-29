@@ -240,14 +240,14 @@ describe("FactoryProjectAutomations", () => {
     openActions(await screen.findByTestId("factory-automation-row"));
     expect(screen.queryByRole("menuitem", { name: "Delete" })).not.toBeInTheDocument();
     fireEvent.click(await screen.findByRole("menuitem", { name: "Edit" }));
-    expect(screen.getByTestId("location")).toHaveTextContent(/^\/tasks\/st_own$/);
+    expect(screen.getByTestId("location")).toHaveTextContent(/^\/automations\/st_own$/);
   });
 
   it("opens a row's automation when its card is chosen, shared rows included", async () => {
     serve({ shared: [sharedTask("st_shared", "Theirs")] });
     renderPanel();
     fireEvent.click(await screen.findByRole("button", { name: "Open Theirs" }));
-    expect(screen.getByTestId("location")).toHaveTextContent(/^\/tasks\/st_shared$/);
+    expect(screen.getByTestId("location")).toHaveTextContent(/^\/automations\/st_shared$/);
   });
 
   it("resumes a paused automation, the only one with a Paused pill, and says when that fails", async () => {

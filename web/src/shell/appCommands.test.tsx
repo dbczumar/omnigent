@@ -64,7 +64,7 @@ describe("useAppCommands", () => {
     byId.get("go-inbox")!.run();
     byId.get("go-tasks")!.run();
     expect(onDismissTransientSidebar).toHaveBeenCalledTimes(2);
-    expect(navigate.mock.calls.slice(-2)).toEqual([["/inbox"], ["/tasks"]]);
+    expect(navigate.mock.calls.slice(-2)).toEqual([["/inbox"], ["/automations"]]);
   });
 
   it("drops the workspace sidebar's chord where the route owns it", () => {

@@ -5,6 +5,7 @@ import {
   WORKSPACE_PANEL_TABS,
   type WorkspacePanelTab,
   type WorkspacePanelTabContext,
+  workspacePanelTabLabel,
   workspacePanelTabPresentation,
 } from "./workspacePanelTabs";
 
@@ -75,10 +76,24 @@ describe("workspacePanelTabPresentation", () => {
       "subagents",
     ]);
     expect(workspacePanelTabPresentation(WORKSPACE_PANEL_TABS.tasks, READY)).toMatchObject({
-      label: "Tasks",
-      ariaLabel: "Tasks",
+      label: "Plan",
+      ariaLabel: "Plan",
       badge: null,
     });
+  });
+
+  it("names a session's workflow tab Plan, and keeps Tasks for an agent chat's task list", () => {
+    const session = workspacePanelTabPresentation(WORKSPACE_PANEL_TABS.tasks, READY);
+    expect(session).toMatchObject({ label: "Plan", ariaLabel: "Plan" });
+    const agentChat = workspacePanelTabPresentation(WORKSPACE_PANEL_TABS.tasks, {
+      ...READY,
+      agentChat: true,
+    });
+    expect(agentChat).toMatchObject({ label: "Tasks", ariaLabel: "Tasks" });
+    // The rail's panel picker names it the same way as the tab strip.
+    expect(workspacePanelTabLabel(WORKSPACE_PANEL_TABS.tasks, {})).toBe("Plan");
+    expect(workspacePanelTabLabel(WORKSPACE_PANEL_TABS.tasks, { agentChat: true })).toBe("Tasks");
+    expect(workspacePanelTabLabel(WORKSPACE_PANEL_TABS.files, { agentChat: true })).toBe("Files");
   });
 
   it("defaults the aria-label to the label and the shortcuts to the tab's digit", () => {
@@ -169,6 +184,7 @@ describe("the Tasks tab's waiting count", () => {
   it("names and badges the questions waiting on you", () => {
     const tab = workspacePanelTabPresentation(WORKSPACE_PANEL_TABS.tasks, {
       ...READY,
+      agentChat: true,
       tasksWaiting: 3,
     });
     expect(tab?.ariaLabel).toBe("Tasks 3 waiting on you");
@@ -177,7 +193,10 @@ describe("the Tasks tab's waiting count", () => {
   });
 
   it("shows no badge when nothing waits", () => {
-    const tab = workspacePanelTabPresentation(WORKSPACE_PANEL_TABS.tasks, READY);
+    const tab = workspacePanelTabPresentation(WORKSPACE_PANEL_TABS.tasks, {
+      ...READY,
+      agentChat: true,
+    });
     expect(tab?.ariaLabel).toBe("Tasks");
     expect(tab?.badge).toBeNull();
   });

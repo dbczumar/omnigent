@@ -340,7 +340,7 @@ function EnabledSlackLinksSettings({
               )}
               {canManage && current.manager_task_id && (
                 <Link
-                  to={`/tasks/${encodeURIComponent(current.manager_task_id)}`}
+                  to={`/automations/${encodeURIComponent(current.manager_task_id)}`}
                   className="underline"
                 >
                   Open watcher

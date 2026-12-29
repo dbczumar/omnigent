@@ -127,12 +127,12 @@ describe("WorkflowAutomations", () => {
       expect(eventSchedule).toHaveTextContent(`Runs on Turn failed · Last run ${lastRun}`);
       expect(eventSchedule).not.toHaveTextContent("Next run");
     }
-    expect(within(daily!).getByRole("link")).toHaveAttribute("href", "/tasks/daily");
+    expect(within(daily!).getByRole("link")).toHaveAttribute("href", "/automations/daily");
     expect(within(daily!).getByTestId("workflow-automation-schedule")).toHaveTextContent(
       `Every day at 9:00 AM · Next run in 15 hours · Last run ${lastRun}`,
     );
     expect(within(daily!).queryByText("Paused")).toBeNull();
-    expect(within(trigger!).getByRole("link")).toHaveAttribute("href", "/tasks/issues");
+    expect(within(trigger!).getByRole("link")).toHaveAttribute("href", "/automations/issues");
     expect(within(trigger!).getByText("Paused")).toBeInTheDocument();
     const triggerSchedule = within(trigger!).getByTestId("workflow-automation-schedule");
     expect(triggerSchedule).toHaveTextContent(

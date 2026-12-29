@@ -45,6 +45,7 @@ import {
   useSyncExternalStore,
 } from "react";
 import { pullRequestOpenDestinationSetting } from "@/shell/settingsCommands";
+import { PLAN_TAB_LABEL } from "@/shell/railTabs";
 import { useTabsSidebar } from "@/shell/useTabsSidebar";
 import { useViewerId } from "@/hooks/useViewerId";
 import { useDebouncedValue } from "@/hooks/useDebouncedValue";
@@ -721,7 +722,7 @@ const workspaceTabCards: {
   { value: "changes", label: "Changes", icon: FileDiffIcon },
   { value: "github", label: "Pull Requests", icon: GitPullRequestIcon },
   { value: "subagents", label: "Agents", icon: BotIcon },
-  { value: "tasks", label: "Tasks", icon: ListChecksIcon },
+  { value: "tasks", label: PLAN_TAB_LABEL, icon: ListChecksIcon },
 ];
 
 /** Each tab's pin control, named on the Sidebar tabs row. */

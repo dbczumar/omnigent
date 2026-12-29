@@ -146,6 +146,7 @@ import type { RightRailTab } from "./railTabs";
 import {
   WORKSPACE_PANEL_TABS,
   type WorkspacePanelTab,
+  workspacePanelTabLabel,
   workspacePanelTabPresentation,
 } from "./workspacePanelTabs";
 import { Button } from "../components/ui/button";
@@ -2280,7 +2281,7 @@ function WorkspacePanelImpl({
   const panelOptions = [
     ...[...visiblePermanentTabs, ...visibleOpenPanels].map((tab) => ({
       key: tab,
-      label: WORKSPACE_PANEL_TABS[tab].label,
+      label: workspacePanelTabLabel(WORKSPACE_PANEL_TABS[tab], { agentChat }),
       active:
         selectedFilePath === null &&
         selectedTerminalKey === null &&
@@ -2345,6 +2346,7 @@ function WorkspacePanelImpl({
       showFilesPanel: agentChat ? agentFilesOpen && showFilesPanel : showFilesPanel,
       showGithubTab,
       showTasksTab: agentChat || showTasksTab,
+      agentChat,
       tasksWaiting: agentTasksWaiting,
       showContentSearch,
       changedCount,

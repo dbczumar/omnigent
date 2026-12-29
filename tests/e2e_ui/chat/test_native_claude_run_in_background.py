@@ -119,7 +119,9 @@ def test_running_command_moves_to_background_from_chat(
     )
     expect(interrupt).to_have_count(0, timeout=30_000)
     pill = page.get_by_test_id("background-task-pill")
-    expect(pill).to_have_attribute("aria-label", "1 background task still running", timeout=30_000)
+    expect(pill).to_have_attribute(
+        "aria-label", "1 background command still running", timeout=30_000
+    )
     pill.click()
     expect(page.get_by_test_id("background-task-command").first).to_contain_text("sleep 120")
     hold_for_recording(page, 3_000)
