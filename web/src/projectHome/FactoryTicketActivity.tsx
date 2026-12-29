@@ -47,6 +47,7 @@ import {
   eventTag,
   groupTicketEvents,
   isAgentNote,
+  isTaskProgressPost,
   labelsBeforeChanges,
   namedChildTicket,
   ticketEventFoldKeys,
@@ -191,6 +192,8 @@ export function FactoryTicketActivity({
     const folded = new Set<string>();
     const at = new Map<number, number>();
     for (const entry of entries) {
+      // A task's progress already shows as its latest update and its sub-task count.
+      if (isTaskProgressPost(entry)) folded.add(entry.id);
       const ask = askFor.get(entry.id);
       if (ask === undefined) continue;
       folded.add(ask.id);

@@ -94,7 +94,7 @@ async def test_placing_open_milestones_under_a_task_its_done_first_one_closed_re
     assert await _stage(client, board, task) == "in_progress"
     row = await _task_row(client, board, task)
     assert row["progress"] == {"done": 1, "total": 4, "state": "in_progress"}
-    assert row["latest_update"] == "1 of 4 milestones done. Next: “Fix merged”."
+    assert row["latest_update"] == "1 of 4 sub-tasks done. Next: “Fix merged”."
 
 
 async def test_a_task_someone_closed_by_hand_reopens_only_when_a_milestone_is_added(
@@ -208,7 +208,7 @@ async def test_a_done_task_with_milestones_open_says_so_and_keeps_counting(
     await _place(client, board, task, await _ticket(client, board, "Spec", stage_id="done"))
     await briefs.heard(board, task)
     assert await _stage(client, board, task) == "done"
-    assert (await _task_row(client, board, task))["latest_update"] == "Done: 1 milestone finished."
+    assert (await _task_row(client, board, task))["latest_update"] == "Done: 1 sub-task finished."
 
     opened = [await _ticket(client, board, title) for title in ("Fix merged", "Released", "Docs")]
     for child in opened:
@@ -219,7 +219,7 @@ async def test_a_done_task_with_milestones_open_says_so_and_keeps_counting(
         await briefs.heard(board, child)
     assert await _stage(client, board, task) == "done"
     assert (await _task_row(client, board, task))["latest_update"] == (
-        "Done: all 4 milestones finished."
+        "Done: all 4 sub-tasks finished."
     )
 
     # A milestone it closed over opening again leaves the close standing, not its claim.
@@ -228,7 +228,7 @@ async def test_a_done_task_with_milestones_open_says_so_and_keeps_counting(
     assert await _stage(client, board, task) == "done"
     row = await _task_row(client, board, task)
     assert row["progress"] == {"done": 3, "total": 4, "state": "done"}
-    assert row["latest_update"] == "Done with 3 of 4 milestones finished."
+    assert row["latest_update"] == "Done with 3 of 4 sub-tasks finished."
     # Nothing changed since, so another pass writes nothing.
     assert await briefs.reconcile(board, task) is None
 
@@ -247,7 +247,7 @@ async def test_a_done_task_with_milestones_open_says_so_and_keeps_counting(
     )
     assert final.status_code == 200, final.text
     written = (await _task_row(client, board, task))["latest_update"]
-    assert written != "Done with 3 of 4 milestones finished."
+    assert written != "Done with 3 of 4 sub-tasks finished."
     await _move(client, board, opened[1], "in_progress")
     await briefs.heard(board, opened[1])
     row = await _task_row(client, board, task)

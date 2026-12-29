@@ -79,7 +79,7 @@ async def test_a_task_scales_up_into_a_project_and_never_back(
     assert listed.status_code == 200, listed.text
     assert project_id in {row["id"] for row in listed.json()["data"]}
 
-    # The task keeps its milestones and links to the project in Omni's Tasks tab.
+    # The task keeps its sub-tasks and links to the project in Omni's Tasks tab.
     store = SqlAlchemyProjectTicketStore(db_uri)
     family = store.get_family(omni_id, task_id)
     assert family is not None
