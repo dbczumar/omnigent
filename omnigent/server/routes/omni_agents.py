@@ -198,6 +198,7 @@ def create_omni_agents_router(
         user_id = require_user(request, auth_provider)
         previous: list[int | None] = []
         on_board: list[bool] = []
+        to_mandate: list[bool] = []
 
         def write() -> OmniAgent | None:
             # A Manager changes a shared agent the way its owner would.
@@ -205,7 +206,12 @@ def create_omni_agents_router(
             owner = current.project.user_id
             board = body.instructions is not None and board_is_on(request, current)
             on_board.append(board)
-            if board and (text := (body.instructions or "").strip()):
+            # Turning the board back on keeps the stored mandate, so it takes the edit too.
+            dormant = (
+                body.instructions is not None and not board and has_dormant_board(request, current)
+            )
+            to_mandate.append(dormant)
+            if (board or dormant) and (text := (body.instructions or "").strip()):
                 # Checked before anything is saved, since the mandate is written last.
                 validate_mandate(text)
             if "monthly_limit_micros" in body.model_fields_set:
@@ -228,6 +234,8 @@ def create_omni_agents_router(
             agent = await asyncio.to_thread(
                 require_agent, request, user_id, agent_id, min_level=LEVEL_MANAGE
             )
+        elif agent is not None and to_mandate and to_mandate[0]:
+            await write_mandate(request, user_id, agent, body.instructions or "")
         if agent is None:
             raise _not_found()
         watch = omni_budget.current()
@@ -464,6 +472,9 @@ def create_omni_agents_router(
         agent = await asyncio.to_thread(service.reset_omni, user_id, threads)
         if await write_board_instructions(request, user_id, agent, OMNI_INSTRUCTIONS):
             agent = await asyncio.to_thread(require_agent, request, user_id, agent.id)
+        elif await asyncio.to_thread(has_dormant_board, request, agent):
+            # Otherwise turning the board back on would bring back the old mandate.
+            await write_mandate(request, user_id, agent, OMNI_INSTRUCTIONS)
         return agent.to_response()
 
     def board_is_on(request: Request, agent: OmniAgent) -> bool:
@@ -479,6 +490,11 @@ def create_omni_agents_router(
             )
         return True
 
+    def has_dormant_board(request: Request, agent: OmniAgent) -> bool:
+        """Whether the agent's board is off but was on before, so it keeps a mandate."""
+        factory = getattr(request.app.state, "factory", None)
+        return factory is not None and factory.settings.lead_exists(agent.project.id)
+
     async def write_board_instructions(
         request: Request, user_id: str | None, agent: OmniAgent, instructions: str
     ) -> bool:
@@ -490,6 +506,12 @@ def create_omni_agents_router(
         """
         if not board_is_on(request, agent):
             return False
+        await write_mandate(request, user_id, agent, instructions)
+        return True
+
+    async def write_mandate(
+        request: Request, user_id: str | None, agent: OmniAgent, instructions: str
+    ) -> None:
         factory = request.app.state.factory
         level = await asyncio.to_thread(agent_level, factory, agent.project, user_id)
         project = await replace_mandate(
@@ -497,7 +519,6 @@ def create_omni_agents_router(
         )
         if project is None:
             raise _not_found()
-        return True
 
     def activate(request: Request, user_id: str | None, agent: OmniAgent) -> None:
         """Turn the agent's board on before its owner's thread chat is filed into it.
