@@ -70,6 +70,55 @@ ELICITATION_RESOLVE_LEVEL: int = LEVEL_EDIT
 CHILD_QUESTION_ANSWER_MAX_BYTES = 32 * 1024
 
 
+async def answer_elicitation(
+    session_id: str,
+    elicitation_id: str,
+    body: ElicitationResult,
+    conv: Any,
+    *,
+    user_id: str | None,
+    runner_router: RunnerRouter | None,
+    conversation_store: ConversationStore,
+    agent_store: AgentStore,
+    permission_store: PermissionStore | None,
+) -> dict[str, bool]:
+    """Deliver *user_id*'s verdict on a session's prompt, as its approval card does.
+
+    The caller has already checked who may answer; this only delivers the answer.
+
+    :returns: ``{"queued": False}``, with ``already_answered`` when another answer
+        to the same prompt is in flight.
+    """
+    resolve_data = {"elicitation_id": elicitation_id, **body.model_dump(exclude_none=True)}
+    card = pending_elicitations.identity_for(session_id, elicitation_id)
+    resolution = await _resolve_elicitation(
+        session_id,
+        resolve_data,
+        runner_router,
+        conversation_store,
+        resolved_by=_attribution_user(user_id),
+    )
+    if resolution == "in_flight":
+        return {"queued": False, "already_answered": True}
+    if resolution in ("stale", "expired"):
+        return {"queued": False}
+    await _persist_approval_card_permission_mode(
+        session_id,
+        card,
+        resolve_data,
+        user_id=user_id,
+        permission_store=permission_store,
+        conversation_store=conversation_store,
+    )
+    await settle_pending_count_writes()
+    # Apply any policy writes deferred by the relay tool-call ASK gate
+    # (e.g. a cost-budget checkpoint) now that the verdict is in.
+    await _apply_pending_policy_ask_writes(
+        session_id, conv, conversation_store, agent_store, resolve_data
+    )
+    return {"queued": False}
+
+
 def register_elicitations_routes(
     router: APIRouter,
     *,
@@ -141,34 +190,17 @@ def register_elicitations_routes(
             conv = await asyncio.to_thread(conversation_store.get_conversation, session_id)
             if conv is None:
                 raise _session_not_found()
-        _resolve_data = {"elicitation_id": elicitation_id, **body.model_dump(exclude_none=True)}
-        card = pending_elicitations.identity_for(session_id, elicitation_id)
-        resolution = await _resolve_elicitation(
+        return await answer_elicitation(
             session_id,
-            _resolve_data,
-            runner_router,
-            conversation_store,
-            resolved_by=_attribution_user(user_id),
-        )
-        if resolution == "in_flight":
-            return {"queued": False, "already_answered": True}
-        if resolution in ("stale", "expired"):
-            return {"queued": False}
-        await _persist_approval_card_permission_mode(
-            session_id,
-            card,
-            _resolve_data,
+            elicitation_id,
+            body,
+            conv,
             user_id=user_id,
-            permission_store=permission_store,
+            runner_router=runner_router,
             conversation_store=conversation_store,
+            agent_store=agent_store,
+            permission_store=permission_store,
         )
-        await settle_pending_count_writes()
-        # Apply any policy writes deferred by the relay tool-call ASK gate
-        # (e.g. a cost-budget checkpoint) now that the verdict is in.
-        await _apply_pending_policy_ask_writes(
-            session_id, conv, conversation_store, agent_store, _resolve_data
-        )
-        return {"queued": False}
 
     @router.post("/sessions/{session_id}/child-question-answer", include_in_schema=False)
     async def answer_child_question_route(request: Request, session_id: str) -> dict[str, Any]:

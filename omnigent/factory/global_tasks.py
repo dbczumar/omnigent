@@ -61,6 +61,24 @@ STUCK_AFTER_SECONDS = 2 * 24 * 3600
 DAY_SECONDS = 24 * 3600
 
 
+def prompts_go_to(project: Project, level: int, ticket: Ticket, user_id: str | None) -> bool:
+    """Whether a worker's permission prompt on *ticket* is *user_id*'s to answer.
+
+    On an agent's board it goes to the task's requester, if they can still chat with the
+    agent, and to its Managers; elsewhere only to the board's Managers.
+
+    :param level: *user_id*'s level on *project*.
+    """
+    if level >= LEVEL_MANAGE:
+        return True
+    return (
+        agent_block(project.config) is not None
+        and level >= LEVEL_EDIT
+        and user_id is not None
+        and ticket.requested_by == user_id
+    )
+
+
 def _label(ticket: Ticket, key: str) -> str | None:
     return next(
         (label.get("value") or None for label in ticket.labels if label.get("key") == key), None
@@ -465,16 +483,23 @@ def list_tasks(
     sessions = factory.conversation_store
     from omnigent.factory.task_approvals import pending_approvals
 
-    # Permission prompts go to the board's Managers, so only their boards are read.
+    prompted = [
+        ticket
+        for ticket in tickets
+        if prompts_go_to(
+            projects[ticket.project_id][0], projects[ticket.project_id][1], ticket, user_id
+        )
+        and not _stage_view(stages[ticket.project_id], ticket.stage_id)["is_complete"]
+    ]
     approvals = pending_approvals(
         factory,
         user_id,
-        [
-            ticket
-            for ticket in tickets
-            if projects[ticket.project_id][1] >= LEVEL_MANAGE
-            and not _stage_view(stages[ticket.project_id], ticket.stage_id)["is_complete"]
-        ],
+        prompted,
+        theirs={
+            (ticket.project_id, ticket.id)
+            for ticket in prompted
+            if agent_block(projects[ticket.project_id][0].config) is not None
+        },
     )
     for ticket in tickets:
         project, level = projects[ticket.project_id]
