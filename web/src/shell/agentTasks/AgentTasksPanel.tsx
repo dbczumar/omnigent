@@ -21,7 +21,7 @@ import { cn } from "@/lib/utils";
 import { useViewerId } from "@/hooks/useViewerId";
 import { openAgentTaskChat, openGlobalTask } from "@/pages/globalTasks/openGlobalTask";
 import { TaskList, useTaskList } from "@/pages/globalTasks/TaskList";
-import { groupTasks } from "@/pages/globalTasks/taskGrouping";
+import { groupTasks, needsYouItemCount } from "@/pages/globalTasks/taskGrouping";
 import { personName } from "@/projectHome/factoryTicketLabels";
 import {
   hideTaskDetail,
@@ -80,10 +80,8 @@ export function agentTaskFilters(agent: OmniAgent | null): AgentTaskFilter[] {
 export function useAgentTasksWaitingCount(projectId: string | null): number {
   const { data } = useAgentTasks(projectId);
   const approvals = useAgentSessionApprovals(projectId, data?.data);
-  const questions = useMemo(
-    () => (data?.data ?? []).filter((task) => task.needs_you).length,
-    [data],
-  );
+  // Stalled tasks are Needs you rows too, as the panel lists them.
+  const questions = useMemo(() => needsYouItemCount(data?.data ?? [], data?.recovery_asks), [data]);
   return questions + approvals.count;
 }
 
@@ -160,7 +158,10 @@ function AgentTaskList({
     return task.requested_by === viewerId ? "you" : personName(task.requested_by);
   };
   const rows = useMemo(() => data?.data ?? [], [data]);
-  const groups = useMemo(() => groupTasks(rows, "state"), [rows]);
+  const groups = useMemo(
+    () => groupTasks(rows, "state", data?.recovery_asks),
+    [rows, data?.recovery_asks],
+  );
   // A tool approval in the agent's own sessions waits on the viewer just like a question.
   const approvals = useAgentSessionApprovals(projectId, rows);
   // Only the agent's own tasks have a cost here; a task from another agent's board is its own,

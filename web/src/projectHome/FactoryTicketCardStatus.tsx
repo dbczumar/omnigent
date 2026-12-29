@@ -312,6 +312,8 @@ function StalledNote({
         // The router's name stands alone on its line, so the mention can't run into prose.
         `@${name}\nWake from the board: this ticket has had no one on it for ${idleFor}. ` +
           "Please find out why and get it moving.",
+        // The wake is for the router, not a person, so it stays out of the people's activity.
+        { audience: "agents" },
       ),
     onSuccess: () => void queryClient.invalidateQueries({ queryKey: factoryKeys.board(projectId) }),
     onError: () => {

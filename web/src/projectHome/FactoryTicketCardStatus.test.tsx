@@ -73,7 +73,7 @@ function stubNetwork({
   identitiesThenFail = false,
   others = [],
 }: NetworkOptions = {}) {
-  const comments: { url: string; text: string }[] = [];
+  const comments: { url: string; text: string; audience?: unknown }[] = [];
   let identityReads = identityFailures;
   let commentPosts = commentFailures;
   vi.stubGlobal(
@@ -89,8 +89,8 @@ function stubNetwork({
         });
       }
       if (url.includes("/comments") && init?.method === "POST") {
-        const text = JSON.parse(String(init.body)).text;
-        comments.push({ url, text });
+        const { text, audience } = JSON.parse(String(init.body));
+        comments.push({ url, text, audience });
         if (commentPosts-- > 0)
           return Response.json({ error: { message: "try again" } }, { status: 500 });
         return Response.json({ ticket: {}, comment: {} });
@@ -877,6 +877,8 @@ describe("ticket card stall note", () => {
     expect(comments[0]).toEqual({
       url: expect.stringContaining("/tickets/ticket-stuck/comments"),
       text: `@Lead\n${WAKE_TEXT}`,
+      // The router is woken, but the comment is for agents, so people's views leave it out.
+      audience: "agents",
     });
   });
 

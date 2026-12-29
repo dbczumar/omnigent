@@ -1219,6 +1219,10 @@ class _ForwardDedupeState:
     # the prompt whose model was already checked, with the hook time it checked at.
     hook_activity_at: float | None = None
     prompt_settled_cursor: int | None = None
+    # When the latest parent turn ended (Stop, StopFailure or an interrupt), by the host
+    # clock Claude also stamps its transcript with; until one is seen, when this state
+    # began, since earlier turn ends are unknown. A prompt written before it is late.
+    turn_ended_at: float = field(default_factory=time.time)
     model_check_key: tuple[int, float] | None = None
     model_check_task: asyncio.Task[UnservedModel | None] | None = None
     unserved_model_pending: tuple[int, UnservedModel] | None = None
@@ -2540,6 +2544,19 @@ def _read_subagent_meta(meta_path: Path) -> _SubagentMeta | None:
     return meta
 
 
+def _prompt_turn_open(item: ClaudeTranscriptItem, dedupe: _ForwardDedupeState) -> bool:
+    """
+    Whether a parent prompt's turn is still open as the forwarder posts it.
+
+    The mirror and the turn's hooks reach the server separately, so only here is
+    their order known: a prompt Claude wrote after the latest turn end starts a turn
+    that is open or about to be, and one written before it belongs to an ended turn,
+    or to one this forwarder can't place. An unstamped prompt can't be placed either.
+    A prompt that can't be placed counts as outside a turn.
+    """
+    return item.recorded_at is not None and item.recorded_at > dedupe.turn_ended_at
+
+
 def _external_conversation_item_event(item: ClaudeTranscriptItem) -> dict[str, object]:
     """Convert one parsed transcript item to the existing event shape."""
     return {
@@ -2555,6 +2572,7 @@ def _external_conversation_item_event(item: ClaudeTranscriptItem) -> dict[str, o
                 else {}
             ),
             **({"agent_message_candidate": True} if item.agent_message_candidate else {}),
+            **({"turn_open": item.turn_open} if item.turn_open is not None else {}),
         },
     }
 
@@ -5899,6 +5917,9 @@ async def _forward_available_status_events(
             record, parent_claude_session_ids=parent_claude_session_ids
         ):
             dedupe.prompt_settled_cursor = dedupe.prompt_submit_cursor
+            dedupe.turn_ended_at = (
+                record.recorded_at if record.recorded_at is not None else time.time()
+            )
         next_durable = HookForwardState(
             event_cursor=record.event_cursor,
             byte_offset=record.byte_offset,
@@ -7126,6 +7147,11 @@ async def _forward_available_items(
         if _is_user_interrupt_item(item):
             # Claude fires no Stop on an interrupt, so the prompt ends here.
             dedupe.prompt_settled_cursor = dedupe.prompt_submit_cursor
+            dedupe.turn_ended_at = (
+                item.recorded_at if item.recorded_at is not None else time.time()
+            )
+        elif item.item_type == "message" and item.data.get("role") == "user":
+            item = replace(item, turn_open=_prompt_turn_open(item, dedupe))
         if skip_user_messages and item.item_type == "message" and item.data.get("role") == "user":
             seen_source_ids.append(item.source_id)
             seen.add(item.source_id)
@@ -7194,6 +7220,8 @@ async def _forward_available_items(
                         "item_type": item.item_type,
                         "item_data": item.data,
                         "response_id": item.response_id,
+                        # Replayed late, a prompt's turn is over.
+                        **({"turn_open": False} if item.turn_open is not None else {}),
                     },
                     reason=(
                         "permanent HTTP failure after retries"
@@ -7756,6 +7784,7 @@ async def _post_external_conversation_item(
                         else {}
                     ),
                     **({"agent_message_candidate": True} if item.agent_message_candidate else {}),
+                    **({"turn_open": item.turn_open} if item.turn_open is not None else {}),
                 },
             },
         )
@@ -8233,6 +8262,12 @@ async def _stop_turn_on_unserved_model(
         if dedupe.model_check_key is not None and dedupe.model_check_key[0] == cursor:
             return
         dedupe.model_check_key = (cursor, dedupe.hook_activity_at)
+        _logger.info(
+            "Claude silent turn: checking its model; session=%s observed_model=%s",
+            session_id,
+            dedupe.observed_model,
+            extra={"session_id": session_id},
+        )
         task = asyncio.create_task(
             unserved_model_check(dedupe.observed_model),
             name=f"claude-model-check-{session_id}",
@@ -8257,12 +8292,19 @@ async def _stop_turn_on_unserved_model(
         )
         return
     checked = dedupe.model_check_key
-    if (
-        unserved is None
-        or checked is None
+    stale = (
+        checked is None
         or checked != (cursor, dedupe.hook_activity_at)
         or not _turn_is_silent(dedupe, cursor)
-    ):
+    )
+    _logger.info(
+        "Claude silent-turn model check: session=%s unserved=%s stale=%s",
+        session_id,
+        unserved.model_id if unserved is not None else None,
+        stale,
+        extra={"session_id": session_id},
+    )
+    if unserved is None or stale or checked is None:
         return
     dedupe.unserved_model_pending = (checked[0], unserved)
     await _fail_turn_on_unserved_model(

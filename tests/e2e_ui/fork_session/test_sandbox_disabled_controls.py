@@ -16,6 +16,9 @@ from playwright.sync_api import Locator, Page, Route, expect
 
 from tests.e2e_ui.conftest import fetch_with_retry
 
+# A phone shows the short "Reply…" hint.
+_COMPOSER_PLACEHOLDER = re.compile(r"^(Send a message…|Reply…)$")
+
 _SWITCH_REASON = "Switching hosts is not supported for this sandbox session yet."
 _ASSISTANT = '[data-testid="message-bubble"][data-role="assistant"]'
 
@@ -126,7 +129,7 @@ def test_sandbox_fork_enabled_and_switch_host_disabled(
     base_url, session_id = seeded_session
     page.set_viewport_size({"width": viewport_width, "height": 844})
     page.goto(f"{base_url}/c/{session_id}")
-    composer = page.get_by_placeholder("Send a message…")
+    composer = page.get_by_placeholder(_COMPOSER_PLACEHOLDER)
     composer.fill("Reply with just OK.")
     page.get_by_role("button", name="Send", exact=True).click()
     assistant = page.locator(_ASSISTANT)
@@ -201,7 +204,7 @@ def test_arclet_session_forks_onto_connected_hosts_and_a_new_arclet(
     del mock_llm_server_url
     base_url, session_id = seeded_session
     page.goto(f"{base_url}/c/{session_id}")
-    page.get_by_placeholder("Send a message…").fill("Reply with just OK.")
+    page.get_by_placeholder(_COMPOSER_PLACEHOLDER).fill("Reply with just OK.")
     page.get_by_role("button", name="Send", exact=True).click()
     assistant = page.locator(_ASSISTANT)
     expect(assistant).to_have_count(1, timeout=60_000)

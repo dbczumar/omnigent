@@ -1,7 +1,7 @@
 """A task on an agent's board that grows becomes a project, one way only.
 
-A task is an outcome. Most are realized compactly, through a few milestones; one that
-grows (many milestones, other people or agents, a long horizon) is realized through a
+A task is an outcome. Most are realized compactly, through a few sub-tasks; one that
+grows (many sub-tasks, other people or agents, a long horizon) is realized through a
 project instead: its own page, board and lead. :func:`scale_up` makes that project for
 the agent's owner and links the two ways:
 
@@ -10,7 +10,7 @@ the agent's owner and links the two ways:
 - the project's config names the task under :data:`TASK_PROJECT_CONFIG_KEY`, so the
   label can't be pointed at any other project.
 
-The task stays on the agent's board, and its milestones stay its ordered children.
+The task stays on the agent's board, and its sub-tasks stay its ordered children.
 Children may sit on any board, so the project's lead files new ones on its own.
 
 Scaling back down isn't offered: :func:`check_label_edit` refuses removing or changing
@@ -244,7 +244,7 @@ def scale_up(factory: FactoryRuntime, caller: FactoryCaller, task_id: str) -> tu
     lead, and starts with the task's outcome as its mandate.
 
     :returns: The project and whether this call made it.
-    :raises OmnigentError: ``INVALID_INPUT`` outside an agent's board, for a milestone
+    :raises OmnigentError: ``INVALID_INPUT`` outside an agent's board, for a sub-task
         or for a finished task; ``NOT_FOUND`` for an unknown task; ``FORBIDDEN`` below
         Manager or while the agent is at its monthly spend limit.
     """

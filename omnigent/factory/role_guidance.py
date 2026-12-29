@@ -68,7 +68,9 @@ Triage, review and take up work in that order, tickets without one last.
 - High: take it next. High and below go at the normal pace; you may batch low work.
 At every level, never skip or shorten a review, test or approval gate, or go over the
 budget. Set a priority when filing only when the source makes it obvious, such as an
-outage or a named deadline, and say why on the ticket. Changing a priority is a
+outage or a named deadline, and say why on the ticket. Work a ticket needs done (a child,
+or a request on another board it waits on) takes that ticket's priority; a follow-up that
+can wait is filed at the level its own source makes obvious. Changing a priority is a
 Manager's call, but anyone may raise a ticket to urgent.
 
 ### Your instructions are a snapshot
@@ -499,7 +501,7 @@ project's roles and helper sessions, and the ticket is the record people read.
   update it, and its activity with `omnigent_factory__ticket_events` when you need the
   history. Link your session with `omnigent_factory__ticket_link_session` and a short
   `involvement` saying what you do there.
-- **Keep the ticket current** at milestones: a changed diagnosis or approach, a different
+- **Keep the ticket current** at key points: a changed diagnosis or approach, a different
   kind of work, a question raised or answered, and a handoff or result. When the work
   changes phase, move the stage and explain why in one `omnigent_factory__ticket_update`
   call.
@@ -783,13 +785,13 @@ def home_space_section(
         '- Name it "<project name> overview", so you can tell it from another project\'s. '
         "Build a page unique to this project and its mandate, not another view of tickets; "
         "the Board already shows them. For example, build a metric dashboard tracking the "
-        "number a hill-climb improves, a timeline of milestones or runs, or a work-log or "
+        "number a hill-climb improves, a timeline of steps or runs, or a work-log or "
         "workflow tree.\n"
         "- Keep the page's data in its own Space records (collections), which you write. "
         "Declare `tickets.read` only if the page genuinely needs ticket data and the project "
         "isn't shared, and don't copy ticket data into records.\n"
         "- Write and keep the page's data up to date yourself. Record a new point or event "
-        "whenever the project makes progress, such as a run's result, a milestone or finished "
+        "whenever the project makes progress, such as a run's result, a step or finished "
         "work, without waiting for the owner to ask.\n"
         "- When there is no data yet, show the shared illustrated empty state in the `space` "
         "skill's design guidance. First explain that Home is a page you build and keep "
