@@ -21,7 +21,6 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { copyText } from "@/lib/clipboard";
 import {
   Dialog,
   DialogContent,
@@ -31,6 +30,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { RadioGroupSegment, RadioGroupSegmented } from "@/components/ui/radio-group";
 import { Textarea } from "@/components/ui/textarea";
 import { useLocation, useNavigate, useParams, useRebasePath } from "@/lib/routing";
 import { useOmniAgentThreadId } from "@/hooks/useIsOmniAgentThread";
@@ -49,6 +49,7 @@ import {
   type OmniAgent,
 } from "@/lib/omniAgentsApi";
 import starfishIcon from "@/assets/omnigent-starfish-icon.png";
+import { copyLinkWithToast } from "./copyLinkWithToast";
 import { DeleteAgentDialog } from "./DeleteAgentDialog";
 import { SIDEBAR_ACTIVE_HIGHLIGHT, SIDEBAR_HOVER_HIGHLIGHT, SIDEBAR_ROW } from "./sidebarStyles";
 
@@ -382,7 +383,10 @@ function AgentRowMenu({
           <SlidersHorizontalIcon />
           Agent settings
         </DropdownMenuItem>
-        <DropdownMenuItem onSelect={() => void copyText(link())}>
+        <DropdownMenuItem
+          data-testid={`${testId}-copy-link`}
+          onSelect={() => copyLinkWithToast(link())}
+        >
           <LinkIcon />
           Copy link
         </DropdownMenuItem>
@@ -525,6 +529,27 @@ function NewAgentDialog({
             onChange={(event) => setName(event.target.value)}
             autoFocus
           />
+          <div className="flex flex-col gap-1.5">
+            <span id="new-agent-owner" className="text-sm font-medium">
+              Owner
+            </span>
+            {/* Service principal owners need their credentials connected first. */}
+            <RadioGroupSegmented aria-labelledby="new-agent-owner" value="me">
+              <RadioGroupSegment value="me" data-testid="new-agent-owner-me">
+                You
+              </RadioGroupSegment>
+              <RadioGroupSegment
+                value="service_principal"
+                disabled
+                data-testid="new-agent-owner-service-principal"
+              >
+                A service principal
+              </RadioGroupSegment>
+            </RadioGroupSegmented>
+            <span className="text-sm text-muted-foreground">
+              It works with your credentials. Service principal owners are coming.
+            </span>
+          </div>
           <Input
             aria-label="Description"
             placeholder="What it's for (optional)"

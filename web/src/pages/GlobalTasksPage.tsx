@@ -15,6 +15,7 @@ import {
 import { type ReactNode, useMemo, useState } from "react";
 
 import { PageScroll } from "@/components/PageScroll";
+import { UrgentMark } from "@/components/TicketPriority";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -34,6 +35,7 @@ import {
   type GlobalTask,
   globalTaskKeys,
   listGlobalTasks,
+  PAUSED_BUDGET_LABEL,
   type TaskShow,
 } from "@/lib/globalTasksApi";
 import { useNavigate } from "@/lib/routing";
@@ -409,6 +411,7 @@ function TaskRow({ task, onOpen }: { task: GlobalTask; onOpen: (task: GlobalTask
       <div className="min-w-0 flex-1">
         <div className="flex items-center gap-2">
           <span className="truncate text-sm">{task.title}</span>
+          <UrgentMark priority={task.priority} />
           {task.state === "done" && task.canceled && (
             <span className="text-xs text-muted-foreground">Canceled</span>
           )}
@@ -428,6 +431,14 @@ function TaskRow({ task, onOpen }: { task: GlobalTask; onOpen: (task: GlobalTask
         )}
       </div>
       {task.needs_you && <AnswerInPlace task={task} inline />}
+      {task.paused === "budget" && (
+        <span
+          className="rounded bg-sky-50 px-1.5 py-0.5 text-xs font-semibold text-sky-800 dark:bg-sky-950/40 dark:text-sky-300"
+          data-testid={`global-task-paused-${task.id}`}
+        >
+          {PAUSED_BUDGET_LABEL}
+        </span>
+      )}
       {task.stuck && (
         <span className="rounded bg-red-50 px-1.5 py-0.5 text-xs font-semibold text-red-700 dark:bg-red-950/40 dark:text-red-300">
           Stuck

@@ -35,6 +35,7 @@ from omnigent.db.db_models import current_workspace_id
 from omnigent.factory.assignees import ASSIGNEE_LABEL, assigned_identity
 from omnigent.factory.background import background_scope
 from omnigent.factory.identity_store import (
+    BACK_OFFICE_IDENTITY_UUID,
     LEAD_IDENTITY_UUID,
     identity_key,
     parse_id,
@@ -239,6 +240,17 @@ def kickoff_text(
             "Commit and push only there."
         )
     return text
+
+
+def back_office_kickoff_text(number: int, title: str, priority: int = PRIORITY_NONE) -> str:
+    """The first turn the back office gets for a ticket: route it, don't work it."""
+    return (
+        f"You're this agent's back office for T-{number}: {title}\n"
+        f"{_priority_note(priority)}"
+        f"Decide who does T-{number} and file its work, as your back-office guidance says; "
+        "never do the work yourself. Comments and answers on it come to this session. It "
+        "ends when the ticket reaches an end stage."
+    )
 
 
 def review_kickoff_text(number: int, title: str, priority: int = PRIORITY_NONE) -> str:
@@ -560,6 +572,8 @@ class TicketWorkers:
 
         request = _background_request(self._app)
         caller = FactoryCaller(project.user_id, project, LEVEL_MANAGE)
+        # The back office files work and writes no code, so it gets no branch of its own.
+        office = not review and identity_key(role_id) == BACK_OFFICE_IDENTITY_UUID
         started = await start_identity_session(
             request,
             self._factory,
@@ -571,7 +585,7 @@ class TicketWorkers:
                 f"{'Review of ' if review else ''}T-{ticket.number}: {ticket.title}",
                 review=review,
                 # A reviewer reads the worker's branch; only a worker writes, on its own.
-                branch_name=None if review else ticket_branch_name(ticket.number),
+                branch_name=None if review or office else ticket_branch_name(ticket.number),
             ),
         )
         session_id = started["session_id"]
@@ -580,6 +594,8 @@ class TicketWorkers:
         # one a timed-out attempt left unlinked: the stable id keeps it to one kickoff.
         if review:
             kickoff = review_kickoff_text(ticket.number, ticket.title, ticket.priority)
+        elif office:
+            kickoff = back_office_kickoff_text(ticket.number, ticket.title, ticket.priority)
         else:
             started_session = (
                 await asyncio.to_thread(self._factory._sessions.get_conversation, session_id)
@@ -596,7 +612,16 @@ class TicketWorkers:
             session_id,
             involvement=_REVIEWING if review else _WORKING,
         )
+        self._refresh_agent_sessions(project)
         return session_id
+
+    def _refresh_agent_sessions(self, project: Project) -> None:
+        """Bring a just-linked agent worker its task's person's preferences."""
+        from omnigent.omni_agents import agent_block
+        from omnigent.server.project_text_refresh import refresh_after_project_text_edit
+
+        if agent_block(project.config) is not None:
+            refresh_after_project_text_edit(self._app, project)
 
     async def _deliver(self, project: Project, session_id: str, text: str, key: str) -> None:
         from omnigent.planes.api import TurnDeliveryRequest
@@ -649,6 +674,7 @@ class TicketWorkers:
             worker.id,
             involvement=_REVIEWING if involvement == _REVIEW_ENDED else _WORKING,
         )
+        self._refresh_agent_sessions(project)
 
 
 def _background_request(app: FastAPI) -> Any:

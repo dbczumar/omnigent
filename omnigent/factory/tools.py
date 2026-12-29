@@ -76,6 +76,7 @@ from omnigent.factory.ticket_routes import (
 from omnigent.factory.ticket_store import EVENT_PAGE_MAX, TICKET_PAGE_MAX
 from omnigent.factory.work_rules import project_work_rules
 from omnigent.inner._subprocess_lifecycle import to_thread_joined
+from omnigent.omni_agents import agent_block
 from omnigent.omni_agents.scope import filter_result as filter_scoped_result
 from omnigent.omni_agents.scope import (
     front_lead_scope,
@@ -554,7 +555,7 @@ async def _set_stages(call: _Call, arguments: BaseModel) -> dict[str, Any]:
 async def _link(call: _Call, arguments: BaseModel) -> Any:
     assert isinstance(arguments, _SessionLink)
     session_id = arguments.session_id or call.conversation.id
-    return await to_thread_joined(
+    linked = await to_thread_joined(
         tickets.link_session,
         call.factory,
         call.caller,
@@ -562,6 +563,10 @@ async def _link(call: _Call, arguments: BaseModel) -> Any:
         session_id,
         involvement=arguments.involvement,
     )
+    if call.request is not None and agent_block(call.caller.project.config) is not None:
+        # A worker is linked after it starts; this brings it its task's person's preferences.
+        refresh_after_project_text_edit(call.request.app, call.caller.project)
+    return linked
 
 
 async def _unlink(call: _Call, arguments: BaseModel) -> dict[str, Any]:
@@ -573,6 +578,9 @@ async def _unlink(call: _Call, arguments: BaseModel) -> dict[str, Any]:
         arguments.ticket_id,
         arguments.session_id,
     )
+    if call.request is not None and agent_block(call.caller.project.config) is not None:
+        # Its preferences go once no task of that person's is left.
+        refresh_after_project_text_edit(call.request.app, call.caller.project)
     return {"removed": removed}
 
 
@@ -1046,7 +1054,9 @@ TOOLS: tuple[_Tool, ...] = (
         "child can be on another project (pass child_project_id); placing one there takes "
         "what filing there takes: your project's live Lead, listed among its board "
         "readers. position counts from 0; left out, the child goes last. A ticket has at most "
-        "one parent. Returns the parent and children in order." + _SCOPE,
+        "one parent. A task's children are its milestones: never re-add one a person "
+        "dropped (labeled dropped-by) without asking them. Returns the parent and "
+        "children in order." + _SCOPE,
         _ChildPlace,
         _in_thread(tickets.place_child, "ticket_id", "child_ticket_id"),
     ),

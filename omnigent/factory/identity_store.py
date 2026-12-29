@@ -73,6 +73,10 @@ LEAD_IDENTITY_UUID = "00000000000000000000000000000001"
 #: The Lead's id in the API, kept from earlier releases so stored links stay valid.
 LEAD_IDENTITY_ID = "orchestrator"
 LEAD_NAME = "Lead"
+#: An Omni Agent's back office: the role that decides who does each new task. Like the
+#: Lead's, its id has version digit 0, so no generated id equals it.
+BACK_OFFICE_IDENTITY_UUID = "00000000000000000000000000000002"
+BACK_OFFICE_NAME = "Back office"
 #: Factory settings naming identities: the one that receives routed events, the ones
 #: that review the project's work, and the retired ones
 #: (``{identity_id: {"retired_at": ..., "reason": ...}}``).

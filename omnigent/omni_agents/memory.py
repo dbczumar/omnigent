@@ -22,3 +22,10 @@ def personal_root(agent_id: str) -> str:
 def preferences_path(agent_id: str) -> str:
     """The one entry a person's preferences for *agent_id* live in."""
     return f"{personal_root(agent_id)}/{PREFERENCES_LEAF}"
+
+
+#: About how long a person's preferences for one agent should stay. The agent keeps
+#: them tidy against it, as it does the mandate; a longer entry still saves.
+PREFERENCES_TARGET_TOKENS = 500
+#: The agent setting that records the owner reviewed the mandate once it was shared.
+SHARE_REVIEWED_FLAG = "share_reviewed"

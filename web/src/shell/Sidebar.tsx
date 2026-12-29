@@ -264,7 +264,7 @@ import { getProject, projectByIdKey, projectAfterCreateConflict } from "@/lib/pr
 import { useHosts, type Host } from "@/hooks/useHosts";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useServerInfo } from "@/lib/CapabilitiesContext";
-import { useNeedsYouCount } from "@/hooks/useNeedsYouCount";
+import { useNeedsYouCount, useUrgentNotices } from "@/hooks/useNeedsYouCount";
 import { isFeatureEnabled, isSingleUserMode, SHARING_OFF_REASON } from "@/lib/capabilities";
 import { useProjectKanbanEnabled } from "@/lib/projectKanbanPreferences";
 import { useBranding } from "@/lib/branding";
@@ -1172,6 +1172,7 @@ function SidebarImpl({
   // With the Factory on, Tasks opens the Tasks page, so its badge counts that page's Needs you.
   const tasksPageShown = serverInfo !== "loading" && serverInfo.factory_available === true;
   const needsYouCount = useNeedsYouCount(tasksPageShown);
+  useUrgentNotices(tasksPageShown);
   const inboxCount = tasksPageShown ? needsYouCount : sidebarData.inboxCount;
   const inboxCountIncomplete = !tasksPageShown && sidebarData.inboxCountIncomplete;
   const inboxCountCapped = !tasksPageShown && sidebarData.inboxCountCapped;

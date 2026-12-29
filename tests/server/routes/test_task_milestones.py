@@ -1,0 +1,383 @@
+"""A task on an agent's board is a ticket whose ordered children are its milestones."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import httpx
+import pytest
+
+from omnigent.omni_agents import OMNI_AGENT_CONFIG_KEY
+from omnigent.omni_agents.task_briefs import TaskBriefs
+from omnigent.server.auth import LEVEL_EDIT, LEVEL_READ
+from omnigent.stores.project_store.sqlalchemy_store import SqlAlchemyProjectStore
+from tests.server.routes.test_factory_routes import (  # noqa: F401 -- shared fixture
+    AS_ALICE,
+    AS_BOB,
+    _from_agent,
+    _project,
+    _share,
+    server,
+)
+from tests.server.test_project_access_provider import ALICE
+
+pytestmark = pytest.mark.asyncio
+
+
+def _agent_board(db_uri: str, project_id: str, *, created_by: str | None = None) -> None:
+    store = SqlAlchemyProjectStore(db_uri)
+    project = store.get(project_id, user_id=ALICE)
+    assert project is not None
+    block: dict[str, Any] = {"v": 1, "instructions": "", "builtin": None}
+    if created_by is not None:
+        block["created_by"] = created_by
+    assert (
+        store.update(
+            project_id, user_id=ALICE, config={**project.config, OMNI_AGENT_CONFIG_KEY: block}
+        )
+        is not None
+    )
+
+
+async def _ticket(client: httpx.AsyncClient, project_id: str, title: str) -> str:
+    created = await client.post(
+        f"/v1/projects/{project_id}/tickets", headers=AS_ALICE, json={"title": title}
+    )
+    assert created.status_code == 200, created.text
+    return created.json()["id"]
+
+
+async def _patch(
+    client: httpx.AsyncClient,
+    project_id: str,
+    ticket_id: str,
+    body: dict[str, Any],
+    headers: dict[str, str] = AS_ALICE,
+) -> None:
+    written = await client.patch(
+        f"/v1/projects/{project_id}/tickets/{ticket_id}", headers=headers, json=body
+    )
+    assert written.status_code == 200, written.text
+
+
+async def _row(client: httpx.AsyncClient, board: str, task: str) -> dict[str, Any]:
+    listed = await client.get(
+        "/v1/factory/tasks", params={"show": "all", "project": board}, headers=AS_ALICE
+    )
+    assert listed.status_code == 200, listed.text
+    rows = {row["id"]: row for row in listed.json()["data"]}
+    return rows[task] | {"listed": set(rows)}
+
+
+async def _ticket_view(client: httpx.AsyncClient, project_id: str, ticket_id: str) -> Any:
+    return (
+        await client.get(f"/v1/projects/{project_id}/tickets/{ticket_id}", headers=AS_ALICE)
+    ).json()
+
+
+async def _briefs(client: httpx.AsyncClient, project_id: str, ticket_id: str) -> list[str]:
+    events = (
+        await client.get(f"/v1/projects/{project_id}/tickets/{ticket_id}/events", headers=AS_ALICE)
+    ).json()["data"]
+    return [
+        event["payload"]["text"]
+        for event in events
+        if event["kind"] == "execution" and "task_progress" in event["payload"]
+    ]
+
+
+async def test_a_task_with_three_milestones_on_two_boards_tracks_and_closes(
+    server: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    """Guards that a task reads 1/3, then waiting on you when a milestone asks, and closes
+    when its last milestone is done, with one brief per change and none for quiet writes."""
+    client, _provider, app = await server("factory")
+    admin = await _project(client, db_uri)
+    internal = await _project(client, db_uri)
+    _agent_board(db_uri, admin)
+    _agent_board(db_uri, internal, created_by=admin)
+    _share(db_uri, internal, LEVEL_EDIT)
+    briefs = TaskBriefs(app.state.factory)
+    task = await _ticket(client, admin, "Launch the export")
+    first = await _ticket(client, admin, "Fix merged")
+    second = await _ticket(client, internal, "Released")
+    last = await _ticket(client, admin, "Outcome confirmed")
+    for project_id, child in ((admin, first), (internal, second), (admin, last)):
+        placed = await client.put(
+            f"/v1/projects/{admin}/tickets/{task}/children",
+            headers=AS_ALICE,
+            json={"child_ticket_id": child, "child_project_id": project_id},
+        )
+        assert placed.status_code == 200, placed.text
+
+    await _patch(client, admin, first, {"stage_id": "done"})
+    assert await briefs.reconcile(admin, task) == "brief"
+    row = await _row(client, admin, task)
+    assert row["progress"] == {"done": 1, "total": 3, "state": "in_progress"}
+    # Milestones show in their task, not as tasks of their own.
+    assert row["listed"] == {task}
+    assert row["latest_update"] == "1 of 3 milestones done. Next: “Released”."
+    # Nothing changed, so a second pass writes nothing.
+    assert await briefs.reconcile(admin, task) is None
+
+    await _patch(
+        client,
+        internal,
+        second,
+        {"add_labels": [{"key": "needs-human", "value": "Ship on Friday?"}]},
+        headers=AS_BOB,
+    )
+    await briefs.heard(internal, second)
+    row = await _row(client, admin, task)
+    assert row["progress"] == {"done": 1, "total": 3, "state": "waiting"}
+    assert row["needs_you"] is True
+    assert row["waiting_on"]["ticket_id"] == second
+    assert row["waiting_on"]["ask"]["question"] == "Ship on Friday?"
+    assert row["latest_update"] == "Question on “Released”: Ship on Friday?"
+    read = await client.get(f"/v1/projects/{admin}/tickets/{task}/milestones", headers=AS_ALICE)
+    assert read.status_code == 200, read.text
+    milestones = read.json()["data"]
+    assert [entry["status"] for entry in milestones] == ["done", "waiting", "not_started"]
+    assert milestones[1]["needs_you"] is True and milestones[1]["editable"] is True
+
+    await _patch(client, internal, second, {"remove_labels": ["needs-human"], "stage_id": "done"})
+    await briefs.heard(internal, second)
+    assert (await _row(client, admin, task))["progress"]["done"] == 2
+    await _patch(client, admin, last, {"stage_id": "done"})
+    await briefs.heard(admin, last)
+    closed = await _ticket_view(client, admin, task)
+    assert closed["stage_id"] == "done"
+    assert closed["latest_update"] == "Done: all 3 milestones finished."
+    # The close is a write too; hearing it adds nothing to a closed task.
+    await briefs.heard(admin, task)
+    assert await _briefs(client, admin, task) == [
+        "1 of 3 milestones done. Next: “Released”.",
+        "Question on “Released”: Ship on Friday?",
+        "2 of 3 milestones done. Next: “Outcome confirmed”.",
+    ]
+
+
+async def test_people_edit_milestones_from_the_task_without_board_access(
+    server: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    """Guards that an Editor of the task adds, renames, reorders and drops milestones,
+    including one on the agent's internal board they can't open, and that each change
+    leaves one line on the task."""
+    client, _provider, _app = await server("factory")
+    admin = await _project(client, db_uri)
+    internal = await _project(client, db_uri)
+    elsewhere = await _project(client, db_uri)
+    _agent_board(db_uri, admin)
+    _agent_board(db_uri, internal, created_by=admin)
+    task = await _ticket(client, admin, "Move the docs")
+    working = await _ticket(client, internal, "Port the pages")
+    foreign = await _ticket(client, elsewhere, "Someone else's step")
+    for project_id, child in ((internal, working), (elsewhere, foreign)):
+        placed = await client.put(
+            f"/v1/projects/{admin}/tickets/{task}/children",
+            headers=AS_ALICE,
+            json={"child_ticket_id": child, "child_project_id": project_id},
+        )
+        assert placed.status_code == 200, placed.text
+    await _patch(client, internal, working, {"stage_id": "in_progress"})
+    path = f"/v1/projects/{admin}/tickets/{task}/milestones"
+
+    _share(db_uri, admin, LEVEL_READ)
+    refused = await client.post(path, headers=AS_BOB, json={"title": "Nope"})
+    assert refused.status_code == 403, refused.text
+    _share(db_uri, admin, LEVEL_EDIT)
+
+    added = await client.post(
+        path,
+        headers=AS_BOB,
+        json={"title": "Outcome confirmed", "target_date": "2027-02-01"},
+    )
+    assert added.status_code == 200, added.text
+    rows = added.json()["data"]
+    # Another agent's board Bob can't read shows only its status.
+    assert [row["title"] for row in rows] == ["Port the pages", None, "Outcome confirmed"]
+    assert [row["hidden"] for row in rows] == [False, True, False]
+    assert rows[1]["status"] == "not_started" and rows[1]["question"] is None
+    assert rows[2]["target_date"] == "2027-02-01" and rows[2]["project_id"] == admin
+    new = rows[2]["ticket_id"]
+    assert task in (await _ticket_view(client, admin, new))["related_ids"]
+
+    # Bob can't open the internal board, but renames its milestone through the task, and
+    # the in-progress milestone hears about it.
+    assert (
+        await client.get(f"/v1/projects/{internal}/tickets/{working}", headers=AS_BOB)
+    ).status_code == 404
+    renamed = await client.patch(
+        path,
+        headers=AS_BOB,
+        json={
+            "child_ticket_id": working,
+            "child_project_id": internal,
+            "title": "Port every page",
+        },
+    )
+    assert renamed.status_code == 200, renamed.text
+    assert renamed.json()["data"][0]["title"] == "Port every page"
+    events = (
+        await client.get(f"/v1/projects/{internal}/tickets/{working}/events", headers=AS_ALICE)
+    ).json()["data"]
+    assert any(
+        event["kind"] == "comment" and "renamed this milestone" in event["payload"]["text"]
+        for event in events
+    )
+    # A milestone on a board that isn't the agent's own is changed by asking the agent.
+    refused = await client.patch(
+        path,
+        headers=AS_BOB,
+        json={"child_ticket_id": foreign, "child_project_id": elsewhere, "title": "Mine now"},
+    )
+    assert refused.status_code == 403, refused.text
+
+    moved = await client.post(
+        path + "/move",
+        headers=AS_BOB,
+        json={"child_ticket_id": new, "position": 0},
+    )
+    assert moved.status_code == 200, moved.text
+    assert moved.json()["data"][0]["ticket_id"] == new
+
+    missing_reason = await client.post(
+        path + "/drop", headers=AS_BOB, json={"child_ticket_id": working, "reason": ""}
+    )
+    assert missing_reason.status_code == 422, missing_reason.text
+    dropped = await client.post(
+        path + "/drop",
+        headers=AS_BOB,
+        json={
+            "child_ticket_id": working,
+            "child_project_id": internal,
+            "reason": "The old pages are going away.",
+        },
+    )
+    assert dropped.status_code == 200, dropped.text
+    body = dropped.json()
+    status = {row["ticket_id"]: row for row in body["data"]}
+    assert status[working]["status"] == "dropped"
+    assert status[working]["dropped_by"] is not None
+    # Dropped work is kept but no longer counts.
+    assert body["progress"]["total"] == 2
+    # The agent's board has no Dropped stage, and its tickets always keep an agent assignee.
+    kept = await _ticket_view(client, internal, working)
+    assignees = [label["value"] for label in kept["labels"] if label["key"] == "assignee"]
+    assert assignees == ["Lead"]
+
+    timeline = (
+        await client.get(f"/v1/projects/{admin}/tickets/{task}/events", headers=AS_ALICE)
+    ).json()["data"]
+    milestone_lines = [
+        event["payload"]["changes"].get("milestone", {}).get("action")
+        or event["payload"]["changes"].get("children", {}).get("action")
+        for event in timeline
+        if event["kind"] == "updated" and isinstance(event["payload"].get("changes"), dict)
+    ]
+    assert [line for line in milestone_lines if line] == [
+        "added",
+        "added",
+        "added",
+        "renamed",
+        "moved",
+        "dropped",
+    ]
+
+    # An agent session can't use the person-only edits.
+    as_agent = await client.post(path, headers=_from_agent(db_uri, ALICE), json={"title": "x"})
+    assert as_agent.status_code == 403, as_agent.text
+
+
+async def test_a_task_closes_only_when_every_milestone_is_done_and_stays_reopened(
+    server: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    """Guards that moving a done milestone last doesn't close its task, that renaming a
+    milestone with an open question doesn't answer it, that a milestone someone filed
+    keeps its task in their own list, and that a task a person reopens stays open."""
+    client, _provider, app = await server("factory")
+    admin = await _project(client, db_uri)
+    _agent_board(db_uri, admin)
+    _share(db_uri, admin, LEVEL_EDIT)
+    briefs = TaskBriefs(app.state.factory)
+    task = await _ticket(client, admin, "Launch the export")
+    first = await _ticket(client, admin, "Fix merged")
+    filed = await client.post(
+        f"/v1/projects/{admin}/tickets", headers=AS_BOB, json={"title": "Outcome confirmed"}
+    )
+    assert filed.status_code == 200, filed.text
+    last = filed.json()["id"]
+    for child in (first, last):
+        placed = await client.put(
+            f"/v1/projects/{admin}/tickets/{task}/children",
+            headers=AS_ALICE,
+            json={"child_ticket_id": child},
+        )
+        assert placed.status_code == 200, placed.text
+    path = f"/v1/projects/{admin}/tickets/{task}/milestones"
+
+    # Bob filed a milestone, not the task, and still sees the task in his own list.
+    mine = await client.get(
+        "/v1/factory/tasks", params={"show": "mine", "project": admin}, headers=AS_BOB
+    )
+    assert [row["id"] for row in mine.json()["data"]] == [task]
+
+    await _patch(client, admin, first, {"stage_id": "done"})
+    moved = await client.post(
+        f"{path}/move", headers=AS_ALICE, json={"child_ticket_id": first, "position": 1}
+    )
+    assert moved.status_code == 200, moved.text
+    assert moved.json()["progress"] == {"done": 1, "total": 2, "state": "in_progress"}
+    await briefs.heard(admin, task)
+    assert (await _ticket_view(client, admin, task))["stage_id"] != "done"
+
+    await _patch(
+        client,
+        admin,
+        last,
+        {"add_labels": [{"key": "needs-human", "value": "Ship on Friday?"}]},
+        headers=AS_BOB,
+    )
+    renamed = await client.patch(
+        path, headers=AS_ALICE, json={"child_ticket_id": last, "title": "Outcome checked"}
+    )
+    assert renamed.status_code == 200, renamed.text
+    assert [row["status"] for row in renamed.json()["data"]] == ["waiting", "done"]
+
+    await _patch(client, admin, last, {"remove_labels": ["needs-human"], "stage_id": "done"})
+    await briefs.heard(admin, last)
+    assert (await _ticket_view(client, admin, task))["stage_id"] == "done"
+    await _patch(client, admin, task, {"stage_id": "in_progress"})
+    await briefs.heard(admin, task)
+    assert (await _ticket_view(client, admin, task))["stage_id"] == "in_progress"
+
+
+async def test_dropping_a_milestone_on_an_ordinary_board_unassigns_it(
+    server: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    """Guards that a board outside the agent rules still unassigns a dropped milestone
+    when it has no Dropped stage, so no worker carries on."""
+    client, _provider, _app = await server("factory")
+    board = await _project(client, db_uri)
+    task = await _ticket(client, board, "Tidy the wiki")
+    step = await _ticket(client, board, "Archive old pages")
+    await _patch(client, board, step, {"add_labels": [{"key": "assignee", "value": ALICE}]})
+    placed = await client.put(
+        f"/v1/projects/{board}/tickets/{task}/children",
+        headers=AS_ALICE,
+        json={"child_ticket_id": step, "child_project_id": board},
+    )
+    assert placed.status_code == 200, placed.text
+    dropped = await client.post(
+        f"/v1/projects/{board}/tickets/{task}/milestones/drop",
+        headers=AS_ALICE,
+        json={"child_ticket_id": step, "reason": "Nobody reads them."},
+    )
+    assert dropped.status_code == 200, dropped.text
+    kept = await _ticket_view(client, board, step)
+    assert not any(label["key"] == "assignee" for label in kept["labels"])
+    assert any(label["key"] == "dropped-by" for label in kept["labels"])

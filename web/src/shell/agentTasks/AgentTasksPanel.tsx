@@ -2,9 +2,18 @@ import { useQuery } from "@tanstack/react-query";
 import { ListChecksIcon } from "lucide-react";
 import { useMemo } from "react";
 
-import { agentTaskKeys, type GlobalTask, listAgentTasks } from "@/lib/globalTasksApi";
+import { UrgentMark } from "@/components/TicketPriority";
+import {
+  agentTaskKeys,
+  type GlobalTask,
+  listAgentTasks,
+  PAUSED_BUDGET_LABEL,
+  waitingMilestoneTask,
+} from "@/lib/globalTasksApi";
 import {
   formatUsd,
+  type PaidByAgent,
+  paidByLine,
   getOmniAgentSpend,
   listOmniAgents,
   OMNI_AGENTS_QUERY_KEY,
@@ -73,7 +82,7 @@ export function useAgentTasksWaitingCount(projectId: string | null): number {
   return useMemo(() => (data ?? []).filter((task) => task.needs_you).length, [data]);
 }
 
-/** Splits a board into Waiting on you and the rest, each in blocking, then date, then age order. */
+/** Splits a board into Waiting on you and the rest, each in blocking, priority, date, then age order. */
 export function splitAgentTasks(tasks: GlobalTask[]): {
   waiting: GlobalTask[];
   open: GlobalTask[];
@@ -145,10 +154,13 @@ function AgentTaskList({
   const { waiting, open, done } = useMemo(() => splitAgentTasks(data ?? []), [data]);
   // Only the agent's own tasks have a cost here; a task from another agent's board is its own,
   // and a ticket working on a task has its cost counted in that task's.
-  const costOf = (task: GlobalTask): number | null =>
-    spend?.tasks.status === "ready" && task.project_id === projectId
-      ? (spend.tasks.by_task[task.id] ?? null)
-      : null;
+  // Work it handed to other agents is charged to them, so it's listed by who paid.
+  const costOf = (task: GlobalTask): TaskCost | null => {
+    if (!spend || task.project_id !== projectId) return null;
+    const own = spend.tasks.status === "ready" ? (spend.tasks.by_task[task.id] ?? null) : null;
+    const paidBy = spend.tasks.via?.[task.id] ?? [];
+    return own == null && paidBy.length === 0 ? null : { own, paidBy };
+  };
   const openTask = (task: GlobalTask) => {
     if (conversationId) {
       focusTask(conversationId, {
@@ -243,6 +255,9 @@ function SectionHeading({ title, count }: { title: string; count: string }) {
 
 function WaitingCard({ task, onOpen }: { task: GlobalTask; onOpen: (task: GlobalTask) => void }) {
   const target = formatTarget(task.target_date);
+  // A question on one of the task's milestones is answered on that milestone.
+  const milestone = task.ask == null ? (task.waiting_on ?? null) : null;
+  const asked = milestone ? waitingMilestoneTask(task) : task;
   return (
     <div
       role="button"
@@ -254,17 +269,31 @@ function WaitingCard({ task, onOpen }: { task: GlobalTask; onOpen: (task: Global
         if (event.key === "Enter") onOpen(task);
       }}
     >
-      <div className="text-sm font-semibold">
-        {task.ask?.question ?? task.needs_human ?? task.title}
+      <div className="flex items-start gap-2 text-sm font-semibold">
+        <span className="min-w-0 flex-1">
+          {asked.ask?.question ?? asked.needs_human ?? task.title}
+        </span>
+        <UrgentMark priority={task.priority} />
       </div>
       <div className="mt-0.5 truncate text-xs text-muted-foreground">
-        {[task.title, task.via ? `via ${task.via}` : null, target ? `due ${target}` : null]
+        {[
+          task.title,
+          milestone ? `on “${milestone.title}”` : null,
+          task.via ? `via ${task.via}` : null,
+          target ? `due ${target}` : null,
+        ]
           .filter(Boolean)
           .join(" · ")}
       </div>
-      <AnswerInPlace task={task} />
+      <AnswerInPlace task={asked} />
     </div>
   );
+}
+
+/** A task's own cost on this agent, and what other agents paid for its milestones. */
+interface TaskCost {
+  own: number | null;
+  paidBy: PaidByAgent[];
 }
 
 function TaskItem({
@@ -273,7 +302,7 @@ function TaskItem({
   onOpen,
 }: {
   task: GlobalTask;
-  cost: number | null;
+  cost: TaskCost | null;
   onOpen: (task: GlobalTask) => void;
 }) {
   const target = formatTarget(task.target_date);
@@ -288,20 +317,31 @@ function TaskItem({
         if (event.key === "Enter") onOpen(task);
       }}
     >
-      <div className="truncate text-sm font-semibold">{task.title}</div>
+      <div className="flex items-center gap-2">
+        <span className="min-w-0 flex-1 truncate text-sm font-semibold">{task.title}</span>
+        <UrgentMark priority={task.priority} />
+      </div>
       {task.latest_update && (
         <div className="truncate text-xs text-muted-foreground">{task.latest_update}</div>
       )}
       <div className="mt-1 flex items-center gap-2 text-xs">
         <StateChip task={task} />
+        {task.progress && (
+          <span data-testid={`agent-task-progress-${task.id}`} className="text-muted-foreground">
+            {task.progress.done}/{task.progress.total} done
+          </span>
+        )}
         {task.via && <span className="text-muted-foreground">via {task.via}</span>}
         {target && <span className="text-muted-foreground">{target}</span>}
         {cost != null && (
           <span
-            className="ml-auto text-muted-foreground"
+            className="ml-auto truncate text-muted-foreground"
             data-testid={`agent-task-cost-${task.id}`}
           >
-            {formatUsd(cost)}
+            {[
+              ...(cost.own != null ? [formatUsd(cost.own)] : []),
+              ...cost.paidBy.map(paidByLine),
+            ].join(" · ")}
           </span>
         )}
       </div>
@@ -312,13 +352,17 @@ function TaskItem({
 /** The task's state in the requester's words, as its detail shows it; Stuck is a flag beside it. */
 function StateChip({ task }: { task: GlobalTask }) {
   // The board already answered "is the viewer asked?", so only the stage is left to read.
-  const state: TaskState = task.needs_you
+  const state: TaskState | typeof PAUSED_BUDGET_LABEL = task.needs_you
     ? "Waiting on you"
-    : taskState({ ask: null, completed_at: null }, task.stage, null);
+    : task.state !== "done" && task.paused === "budget"
+      ? PAUSED_BUDGET_LABEL
+      : taskState({ ask: null, completed_at: null }, task.stage, null);
   const tone =
     state === "Waiting on you"
       ? "bg-amber-100 text-amber-800 dark:bg-amber-950/40 dark:text-amber-300"
-      : "bg-muted text-muted-foreground";
+      : state === PAUSED_BUDGET_LABEL
+        ? "bg-sky-50 text-sky-800 dark:bg-sky-950/40 dark:text-sky-300"
+        : "bg-muted text-muted-foreground";
   return (
     <>
       <span className={cn("rounded px-1.5 py-0.5 font-medium", tone)}>{state}</span>

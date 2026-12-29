@@ -17,8 +17,9 @@ from fastapi import APIRouter, Request
 from pydantic import BaseModel, Field
 
 from omnigent.errors import ErrorCode, OmnigentError
+from omnigent.factory import agent_spend
 from omnigent.factory.access import LEVEL_MANAGE
-from omnigent.omni_agents import spend as agent_spend
+from omnigent.omni_agents import budget as omni_budget
 from omnigent.omni_agents.activation import ensure_agent_active
 from omnigent.omni_agents.automations import agent_level
 from omnigent.omni_agents.deletion import AgentDeletion
@@ -125,8 +126,12 @@ def create_omni_agents_router(
         request: Request, agent_id: str, body: UpdateOmniAgentRequest
     ) -> dict[str, Any]:
         user_id = require_user(request, auth_provider)
+        previous: list[int | None] = []
 
         def write() -> OmniAgent | None:
+            if "monthly_limit_micros" in body.model_fields_set:
+                before = service.get(user_id, agent_id)
+                previous.append(before.monthly_limit_micros if before is not None else None)
             agent = service.update(
                 user_id,
                 agent_id,
@@ -141,6 +146,9 @@ def create_omni_agents_router(
         agent = await asyncio.to_thread(write)
         if agent is None:
             raise _not_found()
+        watch = omni_budget.current()
+        if previous and watch is not None:
+            watch.schedule_limit_changed(agent.project, previous[0])
         announce_projects_changed(user_id)
         return agent.to_response()
 
@@ -155,11 +163,16 @@ def create_omni_agents_router(
 
         def read() -> dict[str, Any]:
             agent = require_agent(user_id, agent_id)
-            view = agent_spend.agent_spend(factory, agent)
+            view = agent_spend.agent_spend(factory, agent, reader=user_id)
             if factory is not None:
+                now = time.time()
                 view["tasks"]["refreshing"] = agent_spend.refresh_if_stale(
-                    factory, agent.id, now=time.time()
+                    factory, agent.id, now=now
                 )
+                # The boards that paid for this agent's tasks rebuild theirs the same way,
+                # where the reader may refresh them.
+                for board_id in agent_spend.refreshable_boards(factory, view, user_id):
+                    agent_spend.refresh_if_stale(factory, board_id, now=now)
             return view
 
         return await asyncio.to_thread(read)

@@ -98,6 +98,7 @@ from omnigent.inner._subprocess_lifecycle import to_thread_joined
 from omnigent.omni_agents import automations as omni_agent_automations
 from omnigent.omni_agents.guidance import OmniGuidanceProvider
 from omnigent.omni_agents.preferences import OmniPreferencesInstructionsProvider
+from omnigent.omni_agents.project_leads import ProjectLeadTools
 from omnigent.omni_agents.routes import create_omni_activation_router
 from omnigent.omni_agents.skill_delivery import AgentSkillsProvider, push_agent_skill_changes
 from omnigent.omni_agents.skill_routes import create_omni_skill_router
@@ -3904,6 +3905,11 @@ def create_app(
             if app.state.factory is not None
             else None
         )
+        unregister_project_lead_tools = (
+            app.state.factory.register_tool_provider(ProjectLeadTools(app.state.factory))
+            if app.state.factory is not None
+            else None
+        )
         unregister_omni_skill_tools = (
             app.state.factory.register_tool_provider(OmniSkillTools(app.state.factory))
             if app.state.factory is not None
@@ -3919,6 +3925,12 @@ def create_app(
         if ticket_workers is not None:
             ticket_workers.start()
         app.state.ticket_workers = ticket_workers
+        from omnigent.omni_agents.task_briefs import TaskBriefs
+
+        task_briefs = TaskBriefs(app.state.factory) if app.state.factory is not None else None
+        if task_briefs is not None:
+            task_briefs.start()
+        app.state.task_briefs = task_briefs
         from omnigent.factory.stuck_tool_calls import StuckToolCallCheck
         from omnigent.server.routes._sessions.common import running_session_ids
 
@@ -3940,14 +3952,24 @@ def create_app(
         if stuck_tool_calls is not None and conversation_store is not None:
             conversation_store.stuck_tool_call_cleanup_enabled = factory_background_open
             stuck_tool_calls.start()
+        from omnigent.omni_agents import budget as omni_budget
         from omnigent.omni_agents.failure_watch import FailureWatch
 
+        budget_watch = (
+            omni_budget.BudgetWatch(app, app.state.factory)
+            if app.state.factory is not None and app.state.factory.may_be_enabled()
+            else None
+        )
+        if budget_watch is not None:
+            budget_watch.start()
+        omni_budget.install(budget_watch)
         failure_watch = (
             FailureWatch(
                 app.state.factory,
                 conversation_store,
                 app.state.turn_delivery,
                 reconcile=ticket_workers.reconcile if ticket_workers is not None else None,
+                budget=budget_watch,
                 owner_scope=resolved_factory_owner_scope,
                 owned_projects=factory_owned_projects,
             )
@@ -3974,6 +3996,11 @@ def create_app(
                 gc.unfreeze()
             if failure_watch is not None:
                 await failure_watch.stop()
+            if task_briefs is not None:
+                await task_briefs.stop()
+            if budget_watch is not None:
+                omni_budget.install(None)
+                await budget_watch.stop()
             if stuck_tool_calls is not None:
                 if conversation_store is not None:
                     conversation_store.stuck_tool_call_cleanup_enabled = None
@@ -3984,6 +4011,8 @@ def create_app(
                 await factory_notifications.stop()
             if unregister_factory_instructions is not None:
                 unregister_factory_instructions()
+            if unregister_omni_preferences is not None:
+                unregister_omni_preferences()
             unregister_fork_environment_instructions()
             if unregister_factory_tools is not None:
                 unregister_factory_tools()
@@ -3991,6 +4020,8 @@ def create_app(
                 unregister_omni_skill_tools()
             if unregister_omni_tools is not None:
                 unregister_omni_tools()
+            if unregister_project_lead_tools is not None:
+                unregister_project_lead_tools()
             if unregister_omni_preferences is not None:
                 unregister_omni_preferences()
             if unregister_omni_skills_instructions is not None:
@@ -4133,8 +4164,12 @@ def create_app(
 
     app.state.session_inputs = factory_inputs
     # Deployments can replace this session-side boundary before workers start.
-    app.state.turn_delivery = (
-        turn_delivery if turn_delivery is not None else InProcessTurnDelivery(app, factory_inputs)
+    from omnigent.omni_agents.budget import BudgetGatedDelivery
+
+    # An agent at its monthly limit gets no Factory turns for its team.
+    app.state.turn_delivery = BudgetGatedDelivery(
+        turn_delivery if turn_delivery is not None else InProcessTurnDelivery(app, factory_inputs),
+        lambda: getattr(app.state, "factory", None),
     )
 
     async def deliver_factory_turn(

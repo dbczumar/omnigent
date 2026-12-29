@@ -205,8 +205,23 @@ export interface OmniAgentSpend {
     days: number;
     as_of: number | null;
     by_task: Record<string, number>;
+    /** By task: what other agents paid for its milestones on their boards. */
+    via?: Record<string, PaidByAgent[]>;
     refreshing?: boolean;
   };
+}
+
+/** Work another agent did for a task, charged to that agent's own spend. */
+export interface PaidByAgent {
+  agent_id: string;
+  agent_name: string;
+  /** `null` until that agent's task costs are calculated. */
+  micros: number | null;
+}
+
+/** "$2.50 by Authoring PRs", or "cost pending by Authoring PRs" before it's calculated. */
+export function paidByLine(paid: PaidByAgent): string {
+  return `${paid.micros == null ? "cost pending" : formatUsd(paid.micros)} by ${paid.agent_name}`;
 }
 
 export function omniAgentSpendQueryKey(agentId: string) {

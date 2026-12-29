@@ -4,6 +4,7 @@ import { useRef, useState, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowLeftIcon } from "lucide-react";
 import { PageScroll } from "@/components/PageScroll";
+import { AgentAutomations } from "@/pages/AgentAutomations";
 import { SettingsGroup } from "@/components/SettingsGroup";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -346,6 +347,8 @@ function AgentSettings({ agent }: { agent: OmniAgent }) {
           You can also change these in the chat; both edit the same instructions.
         </p>
       </SettingsGroup>
+
+      <AgentAutomations agent={agent} canCreate={canEdit} />
 
       <SettingsGroup title="Workers" testId="agent-settings-workers">
         <Row label="Harness">{agent.worker_harness ?? "Default"}</Row>
