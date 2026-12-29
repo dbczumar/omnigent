@@ -59,8 +59,9 @@ function renderDialog(value: OmniAgent, onClose = vi.fn()) {
   return onClose;
 }
 
-function sharePerson(userId: string) {
+async function sharePerson(userId: string) {
   fireEvent.change(screen.getByLabelText("Person"), { target: { value: userId } });
+  await waitFor(() => expect(screen.getByTestId("agent-share-submit")).toBeEnabled());
   fireEvent.click(screen.getByTestId("agent-share-submit"));
 }
 
@@ -83,12 +84,13 @@ describe("AgentShareDialog", () => {
     expect(screen.getByText("They get Editor access.")).toBeInTheDocument();
   });
 
-  it("warns that people can act as you while you stay the owner, without blocking", () => {
+  it("warns that people can act as you while you stay the owner, without blocking", async () => {
     renderDialog(agent());
 
     expect(screen.getByTestId("agent-share-acts-as-you")).toHaveTextContent(ACTS_AS_YOU_WARNING);
+    expect(screen.getByTestId("agent-share-acts-as-you")).toHaveAttribute("role", "note");
     fireEvent.change(screen.getByLabelText("Person"), { target: { value: "sam@example.com" } });
-    expect(screen.getByTestId("agent-share-submit")).toBeEnabled();
+    await waitFor(() => expect(screen.getByTestId("agent-share-submit")).toBeEnabled());
   });
 
   it("names the owner instead when a Manager shares someone else's agent", () => {
@@ -104,13 +106,13 @@ describe("AgentShareDialog", () => {
     );
     renderDialog(agent());
 
-    sharePerson("sam@example.com");
+    await sharePerson("sam@example.com");
     await waitFor(() =>
       expect(screen.getByTestId("agent-share-done")).toHaveTextContent(
         "Shared with sam@example.com as Editor.",
       ),
     );
-    sharePerson("kim@example.com");
+    await sharePerson("kim@example.com");
     await waitFor(() =>
       expect(screen.getByTestId("agent-share-done")).toHaveTextContent(
         "Shared with sam@example.com, kim@example.com as Editor.",
@@ -127,7 +129,7 @@ describe("AgentShareDialog", () => {
     api.shareFactoryProject.mockRejectedValue(new ApiError("Only a Manager can share", 403, null));
     renderDialog(agent());
 
-    sharePerson("sam@example.com");
+    await sharePerson("sam@example.com");
     expect(await screen.findByTestId("agent-share-error")).toHaveTextContent(
       "Only a Manager can share",
     );
@@ -144,6 +146,42 @@ describe("AgentShareDialog", () => {
     fireEvent.change(screen.getByLabelText("Person"), { target: { value: "sam@example.com" } });
     expect(screen.getByTestId("agent-share-submit")).toBeDisabled();
     expect(api.shareFactoryProject).not.toHaveBeenCalled();
+  });
+
+  it("treats a board that isn't on yet as not started", async () => {
+    api.readFactorySettings.mockRejectedValue(new ApiError("Project not found", 404, "not_found"));
+    renderDialog(agent({ access: "manager", owner: "lee@example.com" }));
+
+    expect(await screen.findByTestId("agent-share-not-started")).toHaveTextContent(
+      "Its owner needs to open a chat with Release helper",
+    );
+  });
+
+  it("shows why, not 'not found', when the board goes off before sharing", async () => {
+    api.shareFactoryProject.mockRejectedValue(new ApiError("Project not found", 404, "not_found"));
+    renderDialog(agent());
+    await waitFor(() => expect(api.readFactorySettings).toHaveBeenCalledTimes(1));
+    api.readFactorySettings.mockResolvedValue({ enabled: false });
+
+    await waitFor(() => expect(screen.getByTestId("agent-share-submit")).toBeDefined());
+    fireEvent.change(screen.getByLabelText("Person"), { target: { value: "sam@example.com" } });
+    await waitFor(() => expect(screen.getByTestId("agent-share-submit")).toBeEnabled());
+    fireEvent.click(screen.getByTestId("agent-share-submit"));
+
+    expect(await screen.findByTestId("agent-share-not-started")).toBeInTheDocument();
+    expect(screen.queryByTestId("agent-share-error")).not.toBeInTheDocument();
+  });
+
+  it("explains a server that can't share agents yet", async () => {
+    api.shareFactoryProject.mockRejectedValue(new ApiError("Not Found", 404, null));
+    renderDialog(agent());
+    fireEvent.change(screen.getByLabelText("Person"), { target: { value: "sam@example.com" } });
+    await waitFor(() => expect(screen.getByTestId("agent-share-submit")).toBeEnabled());
+    fireEvent.click(screen.getByTestId("agent-share-submit"));
+
+    expect(await screen.findByTestId("agent-share-error")).toHaveTextContent(
+      "This server can't share agents yet.",
+    );
   });
 
   it("closes from Done", () => {

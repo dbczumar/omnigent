@@ -62,12 +62,19 @@ export function AgentShareDialog({ agent, onClose }: { agent: OmniAgent; onClose
       setPerson("");
       setError(null);
     },
-    onError: (cause) =>
+    onError: (cause) => {
+      if (cause instanceof ApiError && cause.status === 404 && !sharingUnsupported(cause)) {
+        // Its board went off since the dialog read it: show why instead of "not found".
+        void queryClient.invalidateQueries({ queryKey: factoryKeys.settings(agent.project_id) });
+        setError(null);
+        return;
+      }
       setError(
         sharingUnsupported(cause)
           ? "This server can't share agents yet. Update Omnigent to share it."
           : writeErrorMessage(cause),
-      ),
+      );
+    },
     onSettled: () => {
       void queryClient.invalidateQueries({ queryKey: factorySharesKey(agent.project_id) });
       void queryClient.invalidateQueries({ queryKey: OMNI_AGENTS_QUERY_KEY });
@@ -129,7 +136,7 @@ export function AgentShareDialog({ agent, onClose }: { agent: OmniAgent; onClose
                 type="submit"
                 size="sm"
                 loading={share.isPending}
-                disabled={share.isPending || notStarted || person.trim() === ""}
+                disabled={share.isPending || board.isPending || notStarted || person.trim() === ""}
                 data-testid="agent-share-submit"
               >
                 Share
@@ -137,7 +144,9 @@ export function AgentShareDialog({ agent, onClose }: { agent: OmniAgent; onClose
             </div>
             {notStarted ? (
               <span className="text-sm text-muted-foreground" data-testid="agent-share-not-started">
-                Open a chat with {agent.name} first. You can share it once it has started.
+                {ownedByViewer
+                  ? `Open a chat with ${agent.name} first. You can share it once it has started.`
+                  : `Its owner needs to open a chat with ${agent.name} before it can be shared.`}
               </span>
             ) : (
               <span className="text-sm text-muted-foreground">They get Editor access.</span>
@@ -155,7 +164,8 @@ export function AgentShareDialog({ agent, onClose }: { agent: OmniAgent; onClose
                     You
                   </RadioGroupSegment>
                 </RadioGroupSegmented>
-                <Alert data-testid="agent-share-acts-as-you">
+                {/* Informs without blocking, so it isn't announced as an alert. */}
+                <Alert role="note" data-testid="agent-share-acts-as-you">
                   <AlertDescription>
                     {ACTS_AS_YOU_WARNING} Its work runs with your access.
                   </AlertDescription>

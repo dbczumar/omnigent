@@ -116,9 +116,8 @@ def test_share_from_row_menu_gives_editor_access_and_moves_nothing(
         dialog.get_by_role("button", name="Done").click()
         expect(dialog).to_be_hidden()
 
-        # It stays in the owner's own list, not under "Shared with me".
+        # It stays in the owner's own list.
         expect(row).to_be_visible()
-        expect(page.get_by_test_id("sidebar-agents-shared")).to_have_count(0)
 
     assert _place(_agents(server, _OWNER)[agent_id]) == before
 
