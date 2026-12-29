@@ -392,3 +392,38 @@ def test_a_real_name_that_reads_like_all_is_still_watched(
     source: str, event: str, scope: str, operator: str | None
 ) -> None:
     assert _scope_error(source, event, scope, operator) is None
+
+
+def test_an_agents_watch_posts_nothing_unless_asked() -> None:
+    """The form starts PagerDuty notes checked; an agent's template that leaves link_back out
+    must not post on incidents as the person."""
+    from omnigent.server.scheduled.trigger_templates import trigger_template_config
+
+    template = {
+        "source": "pagerduty",
+        "event": "triggered",
+        "scope": "Omnigent",
+        "scope_operator": "contains",
+        "instructions": "Investigate the incident.",
+    }
+    assert trigger_template_config(template)["linkBack"] is False
+    assert trigger_template_config({**template, "link_back": True})["linkBack"] is True
+
+
+@pytest.mark.parametrize("link_back", ["true", 1])
+def test_an_agents_watch_with_a_non_boolean_link_back_is_refused(link_back: object) -> None:
+    """Read as off, it would pass the card as posting nothing, then post once parsed."""
+    from omnigent.server.scheduled.trigger_templates import (
+        trigger_template_config,
+        trigger_template_error,
+    )
+
+    template = {
+        "source": "pagerduty",
+        "event": "triggered",
+        "scope": "Omnigent",
+        "scope_operator": "contains",
+        "instructions": "Investigate the incident.",
+        "link_back": link_back,
+    }
+    assert "linkBack" in (trigger_template_error(trigger_template_config(template)) or "")

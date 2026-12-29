@@ -1384,7 +1384,8 @@ def test_a_create_that_watches_a_service_asks_with_what_it_watches() -> None:
     )
     assert "trigger_template=" not in reason
     assert "Each run continues one session, started by the first run" in reason
-    assert "Link back: posts each session's link on its item in PagerDuty, as you" in reason
+    # Left out, an agent's watch posts nothing on incidents as the person.
+    assert "Link back: posts nothing in PagerDuty" in reason
 
 
 def test_a_watch_that_posts_nothing_back_says_so() -> None:
