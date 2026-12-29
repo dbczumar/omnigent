@@ -55,6 +55,7 @@ from omnigent.factory.stall import (
 )
 from omnigent.factory.ticket_card_status import _agent_state
 from omnigent.factory.ticket_workers import (
+    STRANDED_AFTER_SECONDS,
     open_ticket_worker,
     ticket_worker_id,
     ticket_workers_on,
@@ -66,6 +67,7 @@ from omnigent.omni_agents.hand_offs import (
     HAND_OFF_CHAT_LABEL,
     HAND_OFF_STALL_SECONDS,
     HAND_OFF_THREAD_LABEL,
+    OWN_WORK_NO_HOST_REASON,
     OWN_WORK_QUIET_SECONDS,
     OWN_WORK_RETRY_SECONDS,
     hand_off_progress,
@@ -535,7 +537,9 @@ class FailureWatch:
         unstarted_prefix = own_work_stall_reason(0).rsplit(" after ", 1)[0]
         quiet_prefix = own_work_quiet_reason(0).rsplit(" ", 3)[0]
         stuck = label_value(ticket, STUCK_LABEL)
-        ours = stuck is not None and stuck.startswith((unstarted_prefix, quiet_prefix))
+        ours = stuck is not None and stuck.startswith(
+            (unstarted_prefix, quiet_prefix, OWN_WORK_NO_HOST_REASON)
+        )
         if stuck is not None and not ours:
             return
         if budget is not None and omni_budget.paused_reason(
@@ -553,6 +557,8 @@ class FailureWatch:
             return
         # Seconds since a worker that started last wrote, while the task hasn't moved.
         quiet: float | None = None
+        # A worker that never got a host can't run, so the wait for it to start is over.
+        hostless = False
         if ticket.stage_id != initial:
             # The back office moved it on: it's under way.
             started: bool | None = True
@@ -593,12 +599,24 @@ class FailureWatch:
                         _logger.warning(
                             "Failure watch could not start a task's worker", exc_info=True
                         )
-        if started is None or (not started and waited < HAND_OFF_STALL_SECONDS):
+                # Read after the reconcile: a stranded worker it replaced starts afresh.
+                current = await asyncio.to_thread(
+                    open_ticket_worker, self._factory, project, ticket.id, role
+                )
+                hostless = (
+                    current is not None
+                    and current.host_id is None
+                    and current.runner_id is None
+                    and self._clock() - current.created_at >= STRANDED_AFTER_SECONDS
+                )
+        if started is None or (not started and not hostless and waited < HAND_OFF_STALL_SECONDS):
             return
         moving = started and quiet is None
         if moving != ours:
             return
-        unstarted_flag = stuck is not None and stuck.startswith(unstarted_prefix)
+        unstarted_flag = stuck is not None and stuck.startswith(
+            (unstarted_prefix, OWN_WORK_NO_HOST_REASON)
+        )
         reference = _reference(ticket)
         if quiet is not None:
             header = watch_notice_header("Task stopped")
@@ -606,6 +624,10 @@ class FailureWatch:
             what = (
                 f"Work on {reference} stopped {_minutes(quiet)} min ago and the task hasn't moved"
             )
+        elif hostless:
+            header = watch_notice_header("Task not started", waited)
+            reason = OWN_WORK_NO_HOST_REASON
+            what = f"Work on {reference} can't start: no host is available to run it"
         else:
             header = watch_notice_header("Task not started", waited)
             reason = own_work_stall_reason(waited)
@@ -618,7 +640,13 @@ class FailureWatch:
             project,
             ticket,
             started=moving,
-            flag_prefix=unstarted_prefix if unstarted_flag else quiet_prefix,
+            flag_prefix=(
+                OWN_WORK_NO_HOST_REASON
+                if stuck is not None and stuck.startswith(OWN_WORK_NO_HOST_REASON)
+                else unstarted_prefix
+                if unstarted_flag
+                else quiet_prefix
+            ),
             reason=reason,
             applies=lambda locked: locked.stage_id in open_stages and _own_work(locked),
             started_text="Work on it has started."
