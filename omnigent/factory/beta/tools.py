@@ -209,17 +209,15 @@ TOOLS: dict[str, BetaTool] = {
     ),
     "mandate_propose": BetaTool(
         "Propose a replacement project mandate for a person to review and accept. "
-        "It replaces this session's earlier proposals that still wait. In an Omni Agent's "
-        "own project, it instead writes the agent's mandate at once, kept in a history "
-        "Managers can undo. Needs Editor access.",
+        "It replaces this session's earlier proposals that still wait. Needs Editor access.",
         {
             "type": "object",
             "properties": {
                 "text": {"type": "string"},
                 "expected_mandate": {
                     "type": "string",
-                    "description": "The mandate the text was written from. In an Omni "
-                    "Agent's project, nothing is written if the mandate changed since.",
+                    "description": "The mandate the text was written from. Nothing is "
+                    "saved if the mandate changed since.",
                 },
             },
             "required": ["text"],
