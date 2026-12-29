@@ -9254,6 +9254,27 @@ class SqlAlchemyConversationStore(ConversationStore):
             ).all()
         return [row.id for row in rows]
 
+    def list_running_session_ids(self, project_ids: Sequence[str], limit: int = 200) -> list[str]:
+        """
+        Return sessions of the projects whose stored turn status is running.
+
+        See the abstract method. Served by the project index.
+        """
+        wanted = sorted({project_id for project_id in project_ids if project_id})
+        if not wanted or limit <= 0:
+            return []
+        with self._session("list_running_session_ids") as session:
+            rows = session.execute(
+                select(SqlConversationMetadata.id)
+                .where(
+                    SqlConversationMetadata.workspace_id == current_workspace_id(),
+                    SqlConversationMetadata.project_id.in_(wanted),
+                    SqlConversationMetadata.live_status == encode_session_live_status("running"),
+                )
+                .limit(limit)
+            ).all()
+        return [row.id for row in rows]
+
     def set_background_work_running(
         self,
         conversation_id: str,

@@ -2923,6 +2923,20 @@ class ConversationStore(ABC):
         del project_id, limit
         return []
 
+    def list_running_session_ids(self, project_ids: Sequence[str], limit: int = 200) -> list[str]:
+        """
+        Return sessions of the projects whose stored turn status is running.
+
+        The status is stored by whichever replica runs the turn, so any replica can
+        say which of a person's agents are working. A store without it has none.
+
+        :param project_ids: The projects' ids, e.g. ``["proj_abc123"]``.
+        :param limit: Most ids to return.
+        :returns: Session ids, e.g. ``["conv_abc"]``, in no particular order.
+        """
+        del project_ids, limit
+        return []
+
     @abstractmethod
     def set_background_work_running(
         self,

@@ -9,9 +9,11 @@ import {
   CircleXIcon,
   FolderIcon,
 } from "lucide-react";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useMemo, useState } from "react";
 
+import { RunningDot } from "@/components/RunningDot";
 import { UrgentMark } from "@/components/TicketPriority";
+import { useWorkingTasks } from "@/hooks/useOmniAgentsWorking";
 import {
   approvalWait,
   type GlobalTask,
@@ -83,6 +85,8 @@ export interface TaskRowContext {
   requesterOf?: (task: GlobalTask) => string | null;
   /** Extra text at the end of the row's details, such as an agent's task cost. */
   extraOf?: (task: GlobalTask) => ReactNode;
+  /** Whether a worker on the task has a turn running; the list reads it for its rows. */
+  workingOf?: (task: GlobalTask) => boolean;
 }
 
 const NO_ROW_CONTEXT: TaskRowContext = {};
@@ -99,7 +103,7 @@ export function TaskList({
   lit = null,
   needsYouLead = null,
   onOpen,
-  context = NO_ROW_CONTEXT,
+  context: hostContext = NO_ROW_CONTEXT,
   doneFold,
 }: {
   groups: TaskGroups;
@@ -114,6 +118,14 @@ export function TaskList({
   /** Whether Done is unfolded, for a host that needs to know; the list keeps it otherwise. */
   doneFold?: { open: boolean; onOpenChange: (open: boolean) => void };
 }) {
+  const taskWorking = useWorkingTasks();
+  const context = useMemo(
+    () => ({
+      ...hostContext,
+      workingOf: (task: GlobalTask) => taskWorking(task.project_id, task.id),
+    }),
+    [hostContext, taskWorking],
+  );
   const [ownDoneOpen, setOwnDoneOpen] = useState(false);
   const { open: doneOpen, onOpenChange: setDoneOpen } = doneFold ?? {
     open: ownDoneOpen,
@@ -238,7 +250,7 @@ function TaskGroup({
   );
 }
 
-function StateIcon({ task }: { task: GlobalTask }) {
+function StateIcon({ task, working }: { task: GlobalTask; working: boolean }) {
   if (task.needs_you)
     return <CircleAlertIcon className="size-4 text-pink-600" aria-label="Needs you" />;
   if (task.state === "done") {
@@ -246,6 +258,14 @@ function StateIcon({ task }: { task: GlobalTask }) {
       <CircleXIcon className="size-4 text-muted-foreground" aria-label="Canceled" />
     ) : (
       <CircleCheckIcon className="size-4 text-violet-600" aria-label="Done" />
+    );
+  }
+  // Checked after Done: a done task's leftover turn isn't work anyone waits on.
+  if (working) {
+    return (
+      <span role="img" aria-label="Working" data-testid={`task-row-working-${task.id}`}>
+        <RunningDot className="size-4" />
+      </span>
     );
   }
   if (task.stuck) return <CircleAlertIcon className="size-4 text-red-600" aria-label="Stuck" />;
@@ -295,7 +315,7 @@ export function TaskRow({
   onOpen: (task: GlobalTask) => void;
   context?: TaskRowContext;
 }) {
-  const { viewerId = null, requesterOf, extraOf } = context;
+  const { viewerId = null, requesterOf, extraOf, workingOf } = context;
   // A question on one of the task's milestones is answered on that milestone.
   const milestone = task.ask == null ? (task.waiting_on ?? null) : null;
   const asked = milestone ? waitingMilestoneTask(task) : task;
@@ -353,7 +373,7 @@ export function TaskRow({
       }}
     >
       <span className="flex h-5 shrink-0 items-center @2xl:h-auto">
-        <StateIcon task={task} />
+        <StateIcon task={task} working={workingOf?.(task) ?? false} />
       </span>
       {/* Beside answer buttons the text keeps a readable width; past it they wrap below. */}
       <div className={cn("flex-1", task.needs_you ? "min-w-56 @5xl:min-w-96" : "min-w-0")}>
