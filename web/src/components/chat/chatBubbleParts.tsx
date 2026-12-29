@@ -1576,7 +1576,7 @@ function UserBubble({
   // the content is a pure system marker, swap in a muted centered indicator.
   // Another session's message is never one: it keeps its sender attribution.
   if (!origin && images.length === 0 && fileChips.length === 0) {
-    const parsed = parseSystemMessage(text);
+    const parsed = parseSystemMessage(text, { origin: bubble.origin });
     if (parsed) return <SystemMessageView message={parsed} />;
   }
   if (ticketUpdate) {

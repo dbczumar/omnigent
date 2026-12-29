@@ -65,6 +65,7 @@ from omnigent.entities.conversation import (
     TerminalCommandSubmission,
     external_item_id,
     parse_item_data,
+    without_failure_watch_origin,
     without_runtime_origin,
 )
 from omnigent.entities.permission import SessionPermission
@@ -17801,6 +17802,14 @@ async def _create_session_from_existing_agent(
 
     async def deliver_initial_items(target: Conversation, items: list[Any]) -> None:
         """Send *items* to *target*'s runner, or seed its history when it has none."""
+        # Only the server's own deliveries carry the failure watch's origin.
+        items = [
+            item.model_copy(update={"data": without_failure_watch_origin(item.data)})
+            if getattr(item, "type", None) == "message"
+            and without_failure_watch_origin(item.data) is not item.data
+            else item
+            for item in items
+        ]
         # Seeded items come from the client, which can't claim runner provenance
         # where sender context is on.
         if any(

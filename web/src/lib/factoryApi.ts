@@ -457,6 +457,23 @@ export type TicketPullRequestRead =
       reason: "unsupported_host" | "inaccessible" | "rate_limited" | "timeout" | "provider_error";
     };
 
+/** One file a linked pull request changes, as GitHub lists it. */
+export interface TicketPullRequestFile {
+  path: string;
+  status: "added" | "removed" | "renamed" | "modified";
+  additions: number | null;
+  deletions: number | null;
+  previous_path: string | null;
+}
+
+export type TicketPullRequestFiles =
+  | { url: string; files: TicketPullRequestFile[]; truncated: boolean; availability?: undefined }
+  | {
+      url: string;
+      availability: "unavailable";
+      reason: "unsupported_host" | "inaccessible" | "rate_limited" | "timeout" | "provider_error";
+    };
+
 /** Read markers retained independently of disposable ticket pages, indexed by source cursor. */
 export type TicketReadPages = Record<string, TicketReadState[]>;
 
@@ -639,6 +656,9 @@ export const factoryKeys = {
   /** Every page's pull request statuses, outside the `ticket` key so its writes don't read GitHub. */
   ticketPullRequestStatuses: (projectId: string, ticketId: string) =>
     ["factory", projectId, "pull-request-status", ticketId] as const,
+  /** A linked pull request's changed files, outside the `ticket` key like its status. */
+  ticketPullRequestFiles: (projectId: string, ticketId: string, url: string) =>
+    ["factory", projectId, "pull-request-files", ticketId, url] as const,
   /** Every ticket's query, as a prefix of each `ticket` key. */
   tickets: (projectId: string) => ["factory", projectId, "ticket"] as const,
   files: (projectId: string) => ["factory", projectId, "files"] as const,
@@ -1495,6 +1515,16 @@ export function getTicketPullRequestStatuses(
   after: string | null = null,
 ): Promise<{ data: TicketPullRequestRead[] }> {
   return request(ticketPath(projectId, ticketId, `/pull-requests/status${query({ after })}`));
+}
+
+/** The files a pull request linked on the listing page at *after* changes. */
+export function getTicketPullRequestFiles(
+  projectId: string,
+  ticketId: string,
+  url: string,
+  after: string | null = null,
+): Promise<TicketPullRequestFiles> {
+  return request(ticketPath(projectId, ticketId, `/pull-requests/files${query({ url, after })}`));
 }
 
 /** File a ticket in the project's first stage. */

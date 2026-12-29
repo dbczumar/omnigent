@@ -116,10 +116,10 @@ import {
   ESCALATES_TO_LABEL,
   TARGET_DATE_LABEL,
   assigneeIsRole,
+  briefForViewer,
   labelWithKindName,
   personLabel,
   personName,
-  questionForViewer,
   ticketAssignee,
 } from "./factoryTicketLabels";
 import { FactoryTicketLayout } from "./FactoryTicketLayout";
@@ -480,6 +480,7 @@ function FactoryTicketPanelBody({
       ticketId={ticketId}
       canEdit={canEdit}
       level={permissionLevel}
+      {...(agent && { title: "Files it made", emptyText: "No files yet." })}
     />
   );
   const properties = (twoColumns: boolean) => (
@@ -736,7 +737,10 @@ function FactoryTicketPanelBody({
           }
         />
       </div>
-      {twoColumns && <div ref={placeAttachments} className="w-full has-[>div:empty]:hidden" />}
+      {/* A task's files sit with its pull requests, as what its agent made. */}
+      {(twoColumns || agent) && (
+        <div ref={placeAttachments} className="w-full has-[>div:empty]:hidden" />
+      )}
       <div className="w-full empty:hidden">
         <FactoryRelatedTickets
           projectId={projectId}
@@ -819,7 +823,7 @@ function FactoryTicketPanelBody({
           />
           {agent && ticket.latest_update && (
             <p data-testid="factory-ticket-latest-update" className="text-sm text-muted-foreground">
-              {questionForViewer(currentBriefWording(ticket.latest_update), viewerId, {
+              {briefForViewer(currentBriefWording(ticket.latest_update), viewerId, {
                 address: ticket.ask != null,
               })}
             </p>
@@ -935,7 +939,9 @@ function FactoryTicketPanelBody({
           {changeStage.isError && !isSupersededWrite(changeStage.error) && (
             <WriteError error={changeStage.error} />
           )}
-          {!twoColumns && <div ref={placeAttachments} className="w-full has-[>div:empty]:hidden" />}
+          {!twoColumns && !agent && (
+            <div ref={placeAttachments} className="w-full has-[>div:empty]:hidden" />
+          )}
           <ActivityAgentActorContext.Provider value={agentActor}>
             <TicketActivity
               projectId={projectId}

@@ -146,7 +146,7 @@ export function GlobalTasksPage() {
   };
 
   return (
-    <PageScroll maxWidthClassName="max-w-5xl" contentClassName="px-4 md:px-8">
+    <PageScroll maxWidthClassName="max-w-6xl" contentClassName="px-4 md:px-8">
       <div className="mb-6 flex items-start justify-between gap-4">
         <h1 className="text-2xl font-medium">Tasks</h1>
         <Button

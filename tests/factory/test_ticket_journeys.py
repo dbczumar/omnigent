@@ -1008,6 +1008,38 @@ async def test_outputs_are_distinct_and_activity_cursors_resume_in_both_directio
     assert (await call("GET", ticket + "/related"))["data"] == []
 
 
+async def test_pr_files_read_only_a_linked_pr_as_the_viewer(
+    board: Any, db_uri: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A ticket's file list reads only its own linked PRs, for a person, with their credentials."""
+    call = board.request
+    ticket = "/" + (await call("POST", title="List the files"))["id"]
+    pr = "https://github.com/example/repo/pull/1"
+    lab = "https://gitlab.com/example/repo/-/merge_requests/2"
+    outputs = [{"type": "pull_request", "url": url} for url in (pr, lab)]
+    await call("POST", ticket + "/comments", text="Opened the fix", outputs=outputs)
+    reads: list[tuple[str, str, str | None]] = []
+
+    async def credential(_state: Any, user_id: str | None) -> tuple[str, str]:
+        return f"user:{user_id}", f"token:{user_id}"
+
+    async def files(url: str, *, scope: str, token: str | None) -> dict[str, Any]:
+        reads.append((url, scope, token))
+        return {"url": url, "files": [{"path": "README.md"}], "truncated": False}
+
+    monkeypatch.setattr(github_pr_status, "viewer_credential", credential)
+    monkeypatch.setattr(github_pr_status, "pull_request_files", files)
+    path = ticket + "/pull-requests/files?url="
+    assert (await call("GET", path + pr))["files"] == [{"path": "README.md"}]
+    assert reads == [(pr, f"user:{ALICE}", f"token:{ALICE}")]
+    # Not linked here, from an agent, or on a board the viewer can't read: nothing is read.
+    await call("GET", path + "https://github.com/example/repo/pull/9", status=404)
+    await call("GET", path + pr, user=_from_agent(db_uri, ALICE), status=403)
+    await call("GET", path + pr, user=AS_BOB, status=404)
+    assert (await call("GET", path + lab))["reason"] == "unsupported_host"
+    assert len(reads) == 1
+
+
 async def test_activity_position_window_pages_backwards(board: Any, db_uri: str) -> None:
     # Guards exclusive position bounds and reverse cursors with one bounded listing query.
     call = board.request

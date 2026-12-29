@@ -11,6 +11,7 @@ import pytest
 from playwright.sync_api import Page, Route, expect
 
 from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConversationStore
+from tests.e2e_ui._agent_info import open_debug_details
 from tests.e2e_ui.chat.test_session_usage_loading import _session_read_matcher
 from tests.e2e_ui.conftest import _server_state
 
@@ -264,6 +265,7 @@ def test_usage_report_link_and_chat_reload_keep_complete_subtree_usage(
             expect(panel.get_by_test_id("agent-info-session-cost")).to_have_text(
                 f"${1.0 + child_cost:.2f}"
             )
+            open_debug_details(panel)
             breakdown = panel.get_by_test_id("agent-info-usage-by-model")
             breakdown.locator("summary").press("Enter")
             expect(breakdown.get_by_test_id("agent-info-model-parent-model")).to_contain_text(

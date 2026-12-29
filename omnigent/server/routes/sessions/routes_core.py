@@ -64,7 +64,11 @@ from omnigent.entities import (
     StoredFile,
     synthesize_conversation_title,
 )
-from omnigent.entities.conversation import RUNTIME_MESSAGE_ORIGIN, MessageData
+from omnigent.entities.conversation import (
+    FAILURE_WATCH_ORIGIN,
+    RUNTIME_MESSAGE_ORIGIN,
+    MessageData,
+)
 from omnigent.entities.pagination import PagedList
 from omnigent.entities.permission import SessionPermission
 from omnigent.errors import (
@@ -1208,6 +1212,11 @@ def register_core_routes(
         """Save a checked first input; a create runs this under its undo guard."""
         if event is None:
             return
+        if event.data.get("origin") == FAILURE_WATCH_ORIGIN:
+            raise OmnigentError(
+                f"origin {FAILURE_WATCH_ORIGIN!r} is reserved for the server's notes",
+                code=ErrorCode.FORBIDDEN,
+            )
         factory = getattr(request.app.state, "factory", None)
         if (
             event.data.get("origin") == RUNTIME_MESSAGE_ORIGIN

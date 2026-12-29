@@ -75,6 +75,15 @@ _settled: WorkspaceScopedCache[str, bool] = WorkspaceScopedCache(
 # The allowance is the server's own, whichever workspace spent it.
 _public_paused_until = 0.0
 
+#: Most changed files a PR's file list shows; GitHub lists them 100 to a page.
+PR_FILES_MAX = 300
+_FILES_PAGE = 100
+# GitHub's other file statuses (copied, changed, unchanged) read as modified.
+_FILE_STATUSES = {"added": "added", "removed": "removed", "renamed": "renamed"}
+_files_cache: WorkspaceScopedCache[tuple[str, str], tuple[float, dict[str, Any]]] = (
+    WorkspaceScopedCache(lambda: LRUCache(maxsize=512))
+)
+
 #: Reads one GitHub REST path, raising :class:`ProviderReadError` when it can't.
 Fetch = Callable[[str], Awaitable[Any]]
 
@@ -402,10 +411,92 @@ async def pull_request_statuses(
     return [status for status in statuses if status is not None]
 
 
+async def _read_files(url: str, fetch: Fetch) -> tuple[dict[str, Any], bool]:
+    """The PR's files, and whether the answer may be cached."""
+    match = _PR_URL.match(url)
+    if match is None:
+        return {"url": url, "availability": "unavailable", "reason": "unsupported_host"}, False
+    path = f"repos/{match['owner']}/{match['repo']}/pulls/{match['number']}/files"
+    files: list[dict[str, Any]] = []
+    for page in range(1, PR_FILES_MAX // _FILES_PAGE + 1):
+        try:
+            entries = await fetch(f"{path}?per_page={_FILES_PAGE}&page={page}")
+        except ProviderReadError as exc:
+            if page > 1:
+                # Keep what was read; a later try can read the rest.
+                return {"url": url, "files": files, "truncated": True}, False
+            failed = {"url": url, "availability": "unavailable", "reason": exc.reason}
+            return failed, exc.reason == "inaccessible"
+        if not isinstance(entries, list):
+            failed = {"url": url, "availability": "unavailable", "reason": "provider_error"}
+            return failed, False
+        for entry in entries:
+            name = entry.get("filename") if isinstance(entry, dict) else None
+            if not isinstance(name, str) or not name:
+                continue
+            previous = entry.get("previous_filename")
+            files.append(
+                {
+                    "path": name,
+                    "status": _FILE_STATUSES.get(str(entry.get("status")), "modified"),
+                    "additions": _count(entry.get("additions")),
+                    "deletions": _count(entry.get("deletions")),
+                    "previous_path": previous if isinstance(previous, str) else None,
+                }
+            )
+        if len(entries) < _FILES_PAGE:
+            return {"url": url, "files": files, "truncated": False}, True
+    # Every page the cap allows was full, so GitHub may list more.
+    return {"url": url, "files": files, "truncated": True}, True
+
+
+def _count(value: Any) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
+
+
+async def pull_request_files(
+    url: str,
+    *,
+    scope: str,
+    token: str | None = None,
+    fetch: Fetch | None = None,
+    transport: httpx.AsyncBaseTransport | None = None,
+    now: Callable[[], float] = time.monotonic,
+    deadline_s: float = READ_DEADLINE_S,
+) -> dict[str, Any]:
+    """The files the GitHub PR at *url* changes, at most :data:`PR_FILES_MAX`, or why not.
+
+    Reads go as *token*'s account, then without credentials, like statuses, and are
+    cached under *scope* for as long. ``truncated`` says GitHub may list more files.
+    """
+    cached = _files_cache.get((scope, url))
+    if cached is not None and cached[0] > now():
+        return cached[1]
+    if fetch is None:
+        async with provider_reads.client(API_BASE, transport=transport) as client:
+            return await pull_request_files(
+                url,
+                scope=scope,
+                fetch=_client_fetch(client, token, scope=scope, now=now),
+                now=now,
+                deadline_s=deadline_s,
+            )
+    try:
+        async with asyncio.timeout(deadline_s):
+            files, cacheable = await _read_files(url, fetch)
+    except TimeoutError:
+        return {"url": url, "availability": "unavailable", "reason": "timeout"}
+    if cacheable:
+        ttl = PUBLIC_CACHE_TTL_S if scope == PUBLIC_SCOPE else CACHE_TTL_S
+        _files_cache[(scope, url)] = (now() + ttl, files)
+    return files
+
+
 def clear_cache() -> None:
     """Forget cached statuses and any rate-limit pause (tests)."""
     global _public_paused_until
     _cache.clear()
+    _files_cache.clear()
     _status_locks.clear()
     _account_paused_until.clear()
     provider_reads.clear_pauses()

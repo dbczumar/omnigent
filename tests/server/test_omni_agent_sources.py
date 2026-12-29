@@ -2,14 +2,20 @@
 
 from __future__ import annotations
 
+import asyncio
+import time
 from types import SimpleNamespace
 from typing import Any
 
 import httpx
 
+from omnigent.omni_agents import board_sources as omni_board_sources
 from omnigent.omni_agents import sources as omni_sources
+from omnigent.omni_agents.board_sources import BoardSourcesHook
 from omnigent.omni_agents.guidance import OMNI_GUIDANCE, SOURCES_TOOL_NAME
+from omnigent.omni_agents.tools import OmniTaskTools
 from omnigent.omni_agents.unprompted import FRONT_LEAD_UNPROMPTED_CLAUDE_TOOLS
+from omnigent.runner.identity import ORCHESTRATION_SOURCE_HEADER
 from omnigent.server import provider_reads
 from omnigent.server.mcp_registry import McpRegistry, McpRegistryConfig, McpService
 from tests.server.routes.test_factory_identity_sessions import (
@@ -227,3 +233,145 @@ def test_a_catch_up_starts_with_the_sources_and_tidies_the_board_without_asking(
     assert "Leave anything another person asked for" in plate
     board = OMNI_GUIDANCE.split("### Working from the board", 1)[1].split("\n### ", 1)[0]
     assert board.lstrip().startswith("- Catching your owner up")
+
+
+def _register_board_sources(client: Any, *, timeout_s: float = 8.0) -> list[Any]:
+    """Register the providers and the board-read hook as server startup does."""
+    factory = client._transport.app.state.factory
+    omni_board_sources.reset_for_tests()
+    return [
+        *_register(client),
+        factory.register_tool_result_hook(
+            BoardSourcesHook(factory, OmniTaskTools(factory), timeout_s=timeout_s)
+        ),
+        omni_board_sources.reset_for_tests,
+    ]
+
+
+def _turn_ends(headers: dict[str, str]) -> None:
+    conversation = SimpleNamespace(id=headers[ORCHESTRATION_SOURCE_HEADER])
+    omni_board_sources.turn_ended(SimpleNamespace(conversation=conversation))
+
+
+async def test_the_first_board_read_of_a_turn_carries_the_owners_sources(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    """Guards that a catch-up sees the sources even when the agent reads only its board:
+    once per turn, in the owner's own chat."""
+    client = client_for("factory")
+    unregister = _register_board_sources(client)
+    try:
+        omni_id = await _omni_with_team(client, db_uri)
+        owner = _session(db_uri, omni_id, ALICE)
+        failed, board = await _call(client, owner, "ticket_list")
+        assert not failed, board
+        sources = board.pop(omni_board_sources.SOURCES_RESULT_KEY)
+        assert sources["checked_first"] is True
+        assert sources["summary"] == "Not connected: GitHub, Slack, Calendar."
+        assert {source["id"] for source in sources["sources"]} == {"github", "slack", "calendar"}
+        assert board, "the board read keeps its own result"
+
+        failed, again = await _call(client, owner, "ticket_list")
+        assert not failed and omni_board_sources.SOURCES_RESULT_KEY not in again
+
+        _turn_ends(owner)
+        failed, next_turn = await _call(client, owner, "ticket_list")
+        assert not failed and omni_board_sources.SOURCES_RESULT_KEY in next_turn
+
+        # A turn that checked its sources itself doesn't get them twice.
+        _turn_ends(owner)
+        failed, _ = await _call(client, owner, SOURCES_TOOL_NAME)
+        assert not failed
+        failed, after_check = await _call(client, owner, "ticket_list")
+        assert not failed and omni_board_sources.SOURCES_RESULT_KEY not in after_check
+    finally:
+        for undo in unregister:
+            undo()
+
+
+async def test_other_chats_on_the_agent_get_the_board_alone(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    """Guards that the owner's accounts stay theirs and team sessions stay quiet: a
+    Manager's chat, a helper and a role session read the board without the sources."""
+    client = client_for("factory")
+    unregister = _register_board_sources(client)
+    try:
+        omni_id = await _omni_with_team(client, db_uri)
+        owner = _session(db_uri, omni_id, ALICE)
+        others = [
+            _session(db_uri, omni_id, BOB),
+            _session(db_uri, omni_id, ALICE, parent=owner[ORCHESTRATION_SOURCE_HEADER]),
+            _session(db_uri, omni_id, ALICE, role=True),
+        ]
+        for headers in others:
+            failed, board = await _call(client, headers, "ticket_list")
+            assert not failed, board
+            assert omni_board_sources.SOURCES_RESULT_KEY not in board
+    finally:
+        for undo in unregister:
+            undo()
+
+
+async def test_a_slow_or_failing_check_never_holds_up_the_board(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    monkeypatch: Any,
+) -> None:
+    """Guards the board read itself: a check that hangs or raises comes back marked
+    unavailable, and the board's own result is there either way."""
+    client = client_for("factory")
+    unregister = _register_board_sources(client, timeout_s=0.2)
+    try:
+        omni_id = await _omni_with_team(client, db_uri)
+        owner = _session(db_uri, omni_id, ALICE)
+
+        async def hang(*_args: Any, **_kwargs: Any) -> list[dict[str, Any]]:
+            await asyncio.sleep(30)
+            return []
+
+        monkeypatch.setattr(omni_sources, "owner_sources", hang)
+        started = time.monotonic()
+        failed, board = await _call(client, owner, "ticket_list")
+        assert time.monotonic() - started < 10
+        assert not failed, board
+        sources = board.pop(omni_board_sources.SOURCES_RESULT_KEY)
+        assert sources["status"] == "unavailable"
+        assert SOURCES_TOOL_NAME in sources["summary"]
+        assert board
+
+        async def broken(*_args: Any, **_kwargs: Any) -> list[dict[str, Any]]:
+            raise RuntimeError("connection store down")
+
+        monkeypatch.setattr(omni_sources, "owner_sources", broken)
+        _turn_ends(owner)
+        failed, board = await _call(client, owner, "ticket_list")
+        assert not failed, board
+        assert board.pop(omni_board_sources.SOURCES_RESULT_KEY)["status"] == "unavailable"
+        assert board
+    finally:
+        for undo in unregister:
+            undo()
+
+
+async def test_a_failing_result_hook_leaves_the_tool_result(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    """Guards every Factory tool call against an addition that breaks."""
+    client = client_for("factory")
+    unregister = _register(client)
+
+    async def broken(*_args: Any) -> dict[str, Any]:
+        raise RuntimeError("hook bug")
+
+    unregister.append(client._transport.app.state.factory.register_tool_result_hook(broken))
+    try:
+        omni_id = await _omni_with_team(client, db_uri)
+        failed, board = await _call(client, _session(db_uri, omni_id, ALICE), "ticket_list")
+        assert not failed, board
+    finally:
+        for undo in unregister:
+            undo()

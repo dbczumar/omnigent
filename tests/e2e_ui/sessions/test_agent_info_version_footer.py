@@ -1,6 +1,7 @@
 """Browser e2e for the agent-info version footer.
 
-The top-right agent-info popover ends with a small version footer:
+The top-right agent-info popover's "Debug details" row ends with a small
+version footer:
 ``server <version>``, plus ``· host <version>`` when the session is bound to
 a connected host. This e2e proves the footer renders in the real UI and
 surfaces the omnigent server version (from the boot capabilities probe).
@@ -15,6 +16,8 @@ from __future__ import annotations
 
 import pytest
 from playwright.sync_api import Page, expect
+
+from tests.e2e_ui._agent_info import open_debug_details
 
 
 @pytest.mark.compat_smoke
@@ -41,6 +44,7 @@ def test_agent_info_version_footer_shows_server_version(
     page.goto(f"{base_url}/c/{session_id}")
 
     page.get_by_test_id("agent-info-trigger").click()
+    open_debug_details(page)
 
     footer = page.get_by_test_id("agent-info-versions")
     expect(footer).to_be_visible()

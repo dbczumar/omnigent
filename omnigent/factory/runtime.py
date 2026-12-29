@@ -375,6 +375,21 @@ class FactoryToolProvider(Protocol):
         ...
 
 
+class FactoryToolResultHook(Protocol):
+    """Adds to a Factory tool's result before the session sees it."""
+
+    async def __call__(
+        self,
+        conversation: Conversation,
+        name: str,
+        actor: dict[str, str] | None,
+        request: Request | None,
+        result: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Return *result*, or a copy with more in it; it must not fail the call."""
+        ...
+
+
 class _ProjectReader:
     """Reads a project by id in the current workspace, whoever owns it."""
 
@@ -598,6 +613,7 @@ class FactoryRuntime:
         self._lock = threading.Lock()
         self._stores: dict[str, Any] = {}
         self._tool_providers: list[FactoryToolProvider] = []
+        self._tool_result_hooks: list[FactoryToolResultHook] = []
         #: People's own long-term memory, while the server serves it; the app sets it.
         #: Called with a person; ``None`` when memory is off for them.
         self.personal_memory: Callable[[str], MemoryStore | None] = lambda _person: None
@@ -1085,6 +1101,16 @@ class FactoryRuntime:
 
         return unregister
 
+    def register_tool_result_hook(self, hook: FactoryToolResultHook) -> Callable[[], None]:
+        """Run *hook* on each Factory tool's result; returns a function that stops it."""
+        self._tool_result_hooks.append(hook)
+
+        def unregister() -> None:
+            if hook in self._tool_result_hooks:
+                self._tool_result_hooks.remove(hook)
+
+        return unregister
+
     def has_tool_providers(self) -> bool:
         """Whether any tools are registered; when not, sessions are offered none. No query."""
         return bool(self._tool_providers)
@@ -1103,7 +1129,13 @@ class FactoryRuntime:
     ) -> dict[str, Any]:
         for provider in tuple(self._tool_providers):
             if any(tool.get("name") == name for tool in provider.tools()):
-                return await provider.call(conversation, name, arguments, actor, request=request)
+                result = await provider.call(conversation, name, arguments, actor, request=request)
+                for hook in tuple(self._tool_result_hooks):
+                    try:
+                        result = await hook(conversation, name, actor, request, result)
+                    except Exception:  # An addition never costs the call its result.
+                        _logger.exception("Factory tool result hook failed for %s", name)
+                return result
         return {"result": {"output": f"Unknown Factory tool {name!r}"}, "isError": True}
 
     async def preflight_tool_request(
