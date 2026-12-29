@@ -1040,9 +1040,11 @@ class OmniAgentThreads:
         agent: OmniAgent,
         key: str = THREAD_LABEL_KEY,
         value: str | None = None,
+        *,
+        any_value: bool = False,
     ) -> list[Conversation]:
         """The caller's live chats on the agent's project whose *key* label is *value*
-        (the agent's id by default), oldest first."""
+        (the agent's id by default), or set at all with *any_value*, oldest first."""
         wanted = agent.id if value is None else value
         found: list[Conversation] = []
         after: str | None = None
@@ -1056,7 +1058,11 @@ class OmniAgentThreads:
             found.extend(
                 conversation
                 for conversation in batch.values()
-                if conversation.labels.get(key) == wanted
+                if (
+                    bool(conversation.labels.get(key))
+                    if any_value
+                    else conversation.labels.get(key) == wanted
+                )
                 and not conversation.archived
                 and conversation.project_id == agent.project.id
                 and self._is_owner(user_id, conversation.id)
@@ -1139,5 +1145,8 @@ class OmniAgentThreads:
         return (winner or conversation_id), winner in (None, conversation_id)
 
     def archive_all(self, user_id: str | None, agent: OmniAgent) -> None:
+        """Archive the caller's thread and their chats about tasks, for a fresh start."""
         for conversation in self._live(user_id, agent):
+            self._archive(agent, conversation.id)
+        for conversation in self._live(user_id, agent, TASK_CHAT_LABEL_KEY, any_value=True):
             self._archive(agent, conversation.id)

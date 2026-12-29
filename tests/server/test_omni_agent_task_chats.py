@@ -153,3 +153,27 @@ async def test_clients_cannot_label_a_chat_as_a_tasks(
     assert patched.status_code == 400, patched.text
     labels = SqlAlchemyConversationStore(db_uri).get_labels(chat, (TASK_CHAT_LABEL_KEY,))
     assert labels == {}
+
+
+async def test_resetting_omni_archives_its_task_chats_too(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client = client_for("factory")
+    omni = await _omni(client, ALICE)
+    task = _task(client, omni, ALICE)
+    url = f"/v1/omni-agents/{omni}/tasks/{task}/chat"
+    chat = _chat(db_uri, ALICE, omni)
+    claimed = await client.put(url, json={"conversation_id": chat}, headers=_as(ALICE))
+    assert claimed.status_code == 200, claimed.text
+
+    reset = await client.post("/v1/omni-agents/omni/reset", headers=_as(ALICE))
+    assert reset.status_code == 200, reset.text
+    assert SqlAlchemyConversationStore(db_uri).get_conversation(chat).archived
+    assert (await client.get(url, headers=_as(ALICE))).json()["conversation_id"] is None
+
+
+def test_a_scheduled_copy_of_a_task_chat_is_never_the_tasks_chat() -> None:
+    from omnigent.server.scheduled.source_session import _NEVER_COPIED_LABEL_KEYS
+
+    assert TASK_CHAT_LABEL_KEY in _NEVER_COPIED_LABEL_KEYS
