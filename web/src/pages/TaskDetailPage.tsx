@@ -1389,18 +1389,14 @@ function RunAgentOutcome({ run }: { run: ScheduledTaskRun }) {
   const outcome = run.agentOutcome?.trim() || null;
   const ticket = run.agentTicket ?? null;
   if (!outcome && !ticket) return null;
-  const label = run.status === "failed" || run.status === "incomplete" ? "Failed: " : "Done: ";
   return (
     <p
       className="-mt-1.5 min-w-0 truncate pr-3 pb-2 pl-10 text-xs text-muted-foreground"
       data-testid="run-agent-outcome"
       title={outcome ?? undefined}
     >
-      <span className="font-medium">{label}</span>
-      {outcome}
-      {ticket && (
+      {ticket ? (
         <>
-          {outcome && " "}
           Made a task:{" "}
           <Link
             to={factoryTicketPath(ticket.projectId, `T-${ticket.number}`)}
@@ -1410,6 +1406,8 @@ function RunAgentOutcome({ run }: { run: ScheduledTaskRun }) {
             {ticket.title}
           </Link>
         </>
+      ) : (
+        outcome
       )}
     </p>
   );

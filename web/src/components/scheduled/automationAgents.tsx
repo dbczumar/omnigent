@@ -3,8 +3,8 @@
 // a shared agent's automations.
 
 import { useQuery } from "@tanstack/react-query";
-import { OttoIcon } from "@/components/icons/OttoIcon";
-import { authenticatedFetch } from "@/lib/identity";
+import starfishIcon from "@/assets/omnigent-starfish-icon.png";
+import { listOmniAgents, OMNI_AGENTS_QUERY_KEY } from "@/lib/omniAgentsApi";
 import type { ScheduledTask } from "@/lib/scheduledTasksApi";
 import { cn } from "@/lib/utils";
 
@@ -14,29 +14,18 @@ export interface AutomationAgent {
   builtin: string | null;
 }
 
-export const AUTOMATION_AGENTS_QUERY_KEY = ["omni-agents", "list"] as const;
-
-/** Mine and shared with me, Omni first; `[]` on a server without agents. */
-export async function listAutomationAgents(): Promise<AutomationAgent[]> {
-  const res = await authenticatedFetch("/v1/omni-agents");
-  if (res.status === 404) return [];
-  if (!res.ok) throw new Error(`Couldn't load agents (${res.status}).`);
-  const body = (await res.json()) as {
-    data?: { id: string; name: string; builtin?: string | null }[];
-  };
-  return (body.data ?? []).map((agent) => ({
-    id: agent.id,
-    name: agent.name,
-    builtin: agent.builtin ?? null,
-  }));
-}
-
+/**
+ * Omni first, then the viewer's agents. A server without agents fails the read (no
+ * retry), which leaves `data` undefined and the modal on today's pickers.
+ */
 export function useAutomationAgents(enabled: boolean) {
   return useQuery({
-    queryKey: AUTOMATION_AGENTS_QUERY_KEY,
-    queryFn: listAutomationAgents,
+    queryKey: OMNI_AGENTS_QUERY_KEY,
+    queryFn: ({ signal }) => listOmniAgents(signal),
+    select: (agents): AutomationAgent[] =>
+      agents.map((agent) => ({ id: agent.id, name: agent.name, builtin: agent.builtin })),
     enabled,
-    staleTime: 60_000,
+    staleTime: 30_000,
     retry: false,
   });
 }
@@ -50,7 +39,7 @@ export function AutomationAgentIcon({
   className?: string;
 }) {
   if (agent.builtin === "omni") {
-    return <OttoIcon className={cn("size-3.5 shrink-0", className)} />;
+    return <img src={starfishIcon} alt="" className={cn("size-3.5 shrink-0", className)} />;
   }
   return (
     <span

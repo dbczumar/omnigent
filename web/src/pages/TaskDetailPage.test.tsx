@@ -2645,10 +2645,10 @@ describe("aimed at an agent", () => {
   it("names the agent in the header and says what each run did", () => {
     setTask(task({ omniAgentId: omni.id, omniAgent: omni }));
     setRuns([
-      run({ id: "run_quick", agentOutcome: "Answered “How do I reset?” in the thread. No task." }),
+      run({ id: "run_quick", agentOutcome: "Answered “How do I reset?” in the thread. No task" }),
       run({
         id: "run_tracked",
-        agentOutcome: "Bug report “Export crashes”.",
+        agentOutcome: "Made a task: Fix the export crash",
         agentTicket: {
           id: "tk_1",
           number: 7,
@@ -2661,10 +2661,8 @@ describe("aimed at an agent", () => {
 
     expect(screen.getByTestId("task-detail-schedule")).toHaveTextContent("· Omni");
     const [quick, tracked] = screen.getAllByTestId("run-agent-outcome");
-    expect(quick).toHaveTextContent("Done: Answered “How do I reset?” in the thread. No task.");
-    expect(tracked).toHaveTextContent(
-      "Done: Bug report “Export crashes”. Made a task: Fix the export crash",
-    );
+    expect(quick).toHaveTextContent("Answered “How do I reset?” in the thread. No task");
+    expect(tracked).toHaveTextContent(/^Made a task: Fix the export crash$/);
     expect(within(tracked).getByTestId("run-agent-ticket")).toHaveAttribute(
       "href",
       "/projects/proj_omni/T-7",
