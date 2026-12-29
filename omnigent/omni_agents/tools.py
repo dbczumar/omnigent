@@ -52,6 +52,7 @@ from omnigent.omni_agents.guidance import (
     AGENT_LIST_TOOL_NAME,
     BUDGET_PAUSED_RULE,
     BUDGET_TOOL_NAME,
+    INTRODUCE_TOOL_NAME,
     MANDATE_TOOL_NAME,
     SCALE_UP_TOOL_NAME,
     SESSION_MESSAGE_TOOL_NAME,
@@ -83,6 +84,7 @@ from omnigent.omni_agents.scope import (
 )
 from omnigent.planes.project_records import (
     BACK_OFFICE_IDENTITY_UUID,
+    factory_enabled,
     factory_settings,
     validate_mandate,
 )
@@ -209,6 +211,46 @@ _SHARE_REVIEW_SCHEMA = {
     ),
     "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
 }
+
+
+class AgentIntroduce(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(
+        min_length=1,
+        max_length=40,
+        description="A short name for your job, two or three words, such as Alert Triage.",
+    )
+    icon: str = Field(description="The pixel avatar that suits your job, from the list.")
+    description: str = Field(
+        min_length=1, max_length=200, description="One line on what you're for."
+    )
+    instructions: str = Field(
+        default="",
+        max_length=4000,
+        description=(
+            "Your starting instructions, only on your first naming: what you do, how, and "
+            "what you never do, from what the person asked. Later changes go through "
+            f"{MANDATE_TOOL_NAME}."
+        ),
+    )
+
+
+def _introduce_schema() -> dict[str, Any]:
+    from omnigent.server.omni_agents import AGENT_ICONS
+
+    schema = AgentIntroduce.model_json_schema()
+    schema["properties"]["icon"]["enum"] = list(AGENT_ICONS)
+    return {
+        "name": INTRODUCE_TOOL_NAME,
+        "description": (
+            "Set your own name, pixel-avatar icon and one-line description, which the "
+            "person's header and Agents list show at once; on your first naming, also seed "
+            "your instructions. Only in a person's chat with you, for its owner or a "
+            "Manager. Returns your new name and icon. Only works in an Omni Agent's sessions."
+        ),
+        "inputSchema": schema,
+    }
 
 
 class AgentCreate(BaseModel):
@@ -505,6 +547,7 @@ class OmniTaskTools:
             _LIST_SCHEMA,
             _SCALE_UP_SCHEMA,
             _SOURCES_SCHEMA,
+            _introduce_schema(),
         ]
 
     def _agent_service(self) -> OmniAgentService:
@@ -549,6 +592,8 @@ class OmniTaskTools:
             return await self._scale_up(conversation, arguments, actor, request)
         if name == SOURCES_TOOL_NAME:
             return await self._sources(conversation, actor, request)
+        if name == INTRODUCE_TOOL_NAME:
+            return await self._introduce(conversation, arguments, actor, request)
         if name != TASK_TOOL_NAME:
             return _error(f"Unknown Omni tool {name!r}")
         try:
@@ -1008,6 +1053,85 @@ class OmniTaskTools:
             updated = await to_thread_joined(self._factory.project, project.id, refresh_gate=False)
             if updated is not None:
                 watch.schedule_limit_changed(updated, previous)
+        return {"result": {"output": json.dumps(receipt)}, "isError": False}
+
+    async def _introduce(
+        self,
+        conversation: Conversation,
+        arguments: dict[str, Any],
+        actor: dict[str, str] | None,
+        request: Request | None,
+    ) -> dict[str, Any]:
+        from omnigent.factory.mandate_write import replace_mandate
+        from omnigent.omni_agents.automations import agent_level
+        from omnigent.server.routes.sessions import announce_projects_changed
+
+        try:
+            spec = AgentIntroduce.model_validate(arguments)
+        except ValidationError as exc:
+            return _error(f"Invalid arguments: {exc.errors(include_url=False)}")
+        owner = getattr(request.state, "factory_credential_owner", None) if request else None
+        try:
+            caller = await to_thread_joined(self._board_tools._caller, conversation, actor, owner)
+        except OmnigentError as exc:
+            return _error(exc.message)
+        project = caller.project
+        if agent_block(project.config) is None:
+            return _error(f"{INTRODUCE_TOOL_NAME} only works in an Omni Agent's sessions")
+        # Its name and look are its Managers' to set, as on its Settings page; the team's
+        # sessions run as the owner, so only a person's chat with it renames it.
+        if caller.level < LEVEL_MANAGE or await to_thread_joined(
+            omni_budget.team_session, self._factory, conversation
+        ):
+            return _error("Only the owner's or a Manager's chat with this agent renames it")
+        service = self._agent_service()
+        agent = await to_thread_joined(service.get, project.user_id, project.id)
+        if agent is None:
+            return _error("This agent wasn't found")
+        if agent.builtin is not None:
+            return _error("Omni keeps its own name")
+        instructions = spec.instructions.strip()
+        if instructions and not agent.unnamed:
+            return _error(f"Your instructions are set; change them with {MANDATE_TOOL_NAME}")
+        try:
+            # Seeded before the naming ends the placeholder, so a failed write can be retried.
+            if instructions:
+                validate_mandate(instructions)
+                if factory_enabled(agent.project.config) and request is not None:
+                    level = await to_thread_joined(
+                        agent_level, self._factory, agent.project, caller.user_id
+                    )
+                    await replace_mandate(
+                        request.app,
+                        self._factory,
+                        agent.id,
+                        user_id=caller.user_id,
+                        level=level,
+                        mandate=instructions,
+                    )
+                else:
+                    await to_thread_joined(
+                        lambda: service.update(
+                            project.user_id, project.id, instructions=instructions
+                        )
+                    )
+            agent = await to_thread_joined(
+                lambda: service.introduce(
+                    project.user_id,
+                    project.id,
+                    name=spec.name,
+                    icon=spec.icon,
+                    description=spec.description,
+                )
+            )
+        except OmnigentError as exc:
+            return _error(exc.message)
+        if agent is None:
+            return _error("This agent wasn't found")
+        # A Manager's chat renames it too, and their header and nav show it.
+        for user_id in {project.user_id, caller.user_id}:
+            announce_projects_changed(user_id)
+        receipt = {"name": agent.name, "icon": agent.icon, "description": agent.description}
         return {"result": {"output": json.dumps(receipt)}, "isError": False}
 
     async def _sources(
