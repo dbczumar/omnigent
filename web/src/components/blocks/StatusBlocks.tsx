@@ -571,7 +571,8 @@ export function ErrorBanner({
           border: `1px solid color-mix(in srgb, ${tone} 32%, transparent)`,
         }}
       >
-        {/* On a phone the message gets the row beside Dismiss and the action wraps below it. */}
+        {/* On a phone the message gets the row beside Dismiss (44px wide there, plus the 4px gap)
+            and the action wraps below it. */}
         <div className="flex w-full min-w-0 items-start gap-[4px] max-md:flex-wrap">
           <button
             type="button"
@@ -582,7 +583,7 @@ export function ErrorBanner({
               if (expandable) setExpanded((value) => !value);
             }}
             className={cn(
-              "flex min-w-0 flex-1 items-start rounded-lg bg-transparent text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 max-md:basis-[calc(100%-28px)]",
+              "flex min-w-0 flex-1 items-start rounded-lg bg-transparent text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 max-md:basis-[calc(100%-48px)]",
               expandable ? "cursor-pointer" : "cursor-default",
             )}
           >
@@ -625,7 +626,7 @@ export function ErrorBanner({
                 void retry();
               }}
               style={{ fontSize: "var(--text-13, 13px)" }}
-              className="h-6 shrink-0 gap-1 rounded-[var(--control-radius,var(--radius-lg))] px-2 leading-5 text-muted-foreground hover:bg-muted hover:text-foreground max-md:order-2 max-md:ml-[14px]"
+              className="mobile-touch-target h-6 shrink-0 gap-1 rounded-[var(--control-radius,var(--radius-lg))] px-2 leading-5 text-muted-foreground hover:bg-muted hover:text-foreground max-md:order-2 max-md:ml-[14px]"
             >
               <RotateCwIcon className="size-3.5" aria-hidden="true" />
               {retryLabel}
@@ -641,7 +642,7 @@ export function ErrorBanner({
               event.stopPropagation();
               setDismissed(true);
             }}
-            className="size-6 shrink-0 rounded-[var(--control-radius,var(--radius-lg))] text-muted-foreground hover:bg-muted hover:text-foreground max-md:order-1"
+            className="mobile-touch-target size-6 shrink-0 rounded-[var(--control-radius,var(--radius-lg))] text-muted-foreground hover:bg-muted hover:text-foreground max-md:order-1"
           >
             <XIcon className="size-4" aria-hidden="true" />
           </Button>

@@ -157,7 +157,11 @@ describe("ErrorBanner", () => {
         onRetry={vi.fn()}
       />,
     );
-    expect(screen.getByRole("button", { name: "Resume session" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Resume session" })).toHaveClass(
+      "h-6",
+      // 44px tall on a phone; desktop keeps h-6.
+      "mobile-touch-target",
+    );
   });
 
   it("offers Retry on a turn whose model ran out of budget", () => {
@@ -299,6 +303,9 @@ describe("ErrorBanner", () => {
     );
     expect(screen.getByRole("button", { name: "Dismiss error message" })).toHaveClass(
       "hover:text-foreground",
+      "size-6",
+      // 44px on a phone; desktop keeps size-6.
+      "mobile-touch-target",
     );
 
     fireEvent.click(toggle);
