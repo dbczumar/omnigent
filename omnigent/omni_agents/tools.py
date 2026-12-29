@@ -676,12 +676,19 @@ class OmniTaskTools:
         if delivered is True:
             return None
         conversations = self._factory.conversation_store
-        # Saved for a host that's asleep: it runs when the host wakes.
+        # Saved for a host that's away or a runner that exited: send it on now if the host is
+        # here, starting the runner; else the failure watch tries again within a minute or two.
         if (
             delivered is None
             and conversations is not None
             and await to_thread_joined(conversations.get_item, thread.id, stable_id) is not None
         ):
+            inputs = getattr(state, "session_inputs", None)
+            if inputs is not None:
+                try:
+                    await inputs.deliver_pending(request.app, thread.id)
+                except Exception:
+                    _logger.warning("Couldn't resume hand-off thread %s", thread.id, exc_info=True)
             return None
         if thread.host_id is None:
             return "its thread has no machine to run on"

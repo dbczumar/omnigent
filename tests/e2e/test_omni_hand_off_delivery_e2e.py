@@ -25,6 +25,7 @@ from omnigent.runner.identity import (
 from omnigent.server.auth import LEVEL_OWNER
 from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConversationStore
 from omnigent.stores.permission_store.sqlalchemy_store import SqlAlchemyPermissionStore
+from tests._helpers.live_server import terminate_process
 from tests._helpers.polling import poll_until
 from tests._helpers.server_runner import server_runner
 from tests._helpers.session import bundle_files, post_session_bundle
@@ -195,3 +196,144 @@ async def test_a_hand_off_to_a_new_agent_starts_a_turn_in_its_thread(
             assert row["hand_off"]["agent"] == "Builder", row
             assert row["hand_off"]["session_id"] == thread, row
             assert row["hand_off"]["started"] is True and row["stuck"] is False, row
+
+
+_SECOND_TITLE = "Tidy the usage chart legend"
+_SECOND_ACK = "Filed it as T-2 on my board."
+
+
+@pytest.mark.timeout(540)
+@pytest.mark.parametrize("host_restarts", [False, True], ids=["host-up", "host-restarts"])
+async def test_a_hand_off_after_the_threads_runner_stopped_still_starts_a_turn(
+    tmp_path: Path, isolated_mock_llm_server_url: str, host_restarts: bool
+) -> None:
+    """A thread whose runner exited while its host stayed up still takes the next hand-off.
+
+    That's the usual state of an agent's thread an hour after its last turn, or after its
+    host restarted: the request was saved but no runner was started to run it.
+    """
+    mock = isolated_mock_llm_server_url
+    config = tmp_path / "config"
+    config.mkdir()
+    # The runner exits soon after its turn, as an idle one does after an hour.
+    config.joinpath("config.yaml").write_text(json.dumps({"runner": {"idle_timeout_s": 3}}))
+    env = {
+        "OMNIGENT_FEATURES": "factory,memory",
+        "OPENAI_API_KEY": "mock-key",
+        "OPENAI_BASE_URL": f"{mock}/v1",
+        "OMNIGENT_SKIP_ONBOARD": "1",
+        "OMNIGENT_NO_UPDATE_CHECK": "1",
+        "OMNIGENT_DISABLE_CATALOG_LOOKUP": "1",
+    }
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    with server_runner(tmp_path / "stack", workspace=workspace, server_env=env) as stack:
+        stack.start_host(env={**env, "OMNIGENT_CONFIG_HOME": str(config)}, cwd=workspace)
+        with httpx.Client(base_url=stack.base_url, timeout=60, trust_env=False) as owner:
+            poll_until(
+                lambda: any(
+                    host.get("status") == "online"
+                    for host in owner.get("/v1/hosts").json().get("hosts", [])
+                ),
+                timeout_s=45,
+            )
+            created = post_session_bundle(
+                owner.post,
+                "/v1/sessions",
+                bundle_files({"agent.yaml": yaml.safe_dump(_spec(mock)).encode()}),
+                metadata={"host_id": stack.host_id, "workspace": str(workspace)},
+            )
+            assert created.status_code in (200, 201), created.text
+            agent_id = owner.get(f"/v1/sessions/{created.json()['session_id']}").json()["agent_id"]
+            omni = owner.get("/v1/omni-agents").json()["data"][0]
+            person = omni["owner"]
+            activated = owner.post(f"/v1/omni-agents/{omni['id']}/activate")
+            assert activated.status_code == 200, activated.text
+
+        chat = _omni_chat(stack.database_uri, omni["id"], person, agent_id)
+        configure_mock_llm(mock, [{"text": _ACK}], match=_TITLE)
+        configure_mock_llm(mock, [{"text": _SECOND_ACK}], match=_SECOND_TITLE)
+        async with httpx.AsyncClient(
+            base_url=stack.base_url, timeout=60, trust_env=False
+        ) as client:
+            failed, made = await _call(
+                client, chat, "omni_agent_create", name="Builder", description="Builds things"
+            )
+            assert not failed, made
+            agent = (await client.get(f"/v1/projects/{made['id']}")).json()
+            placed = await client.patch(
+                f"/v1/projects/{made['id']}",
+                json={
+                    "config": {
+                        **agent["config"],
+                        "host_id": stack.host_id,
+                        "workspace": str(workspace),
+                        "agent_id": agent_id,
+                    }
+                },
+            )
+            assert placed.status_code == 200, placed.text
+            failed, first = await _call(
+                client, chat, "omni_task_record", title=_TITLE, handed_to=made["id"], why="x"
+            )
+            assert not failed, first
+        thread = first["handed_to"]["session_id"]
+
+        with httpx.Client(base_url=stack.base_url, timeout=60, trust_env=False) as owner:
+
+            def items() -> str:
+                page = owner.get(f"/v1/sessions/{thread}/items", params={"limit": 100})
+                page.raise_for_status()
+                return json.dumps(page.json()["data"])
+
+            def runner_online() -> bool:
+                health = owner.get("/health", params={"session_id": thread})
+                health.raise_for_status()
+                return bool(health.json()["session"]["runner_online"])
+
+            poll_until(lambda: _ACK in items(), timeout_s=120)
+            # The thread's runner exits; its host stays connected.
+            poll_until(lambda: not runner_online(), timeout_s=120)
+            hosts = owner.get("/v1/hosts").json().get("hosts", [])
+            assert any(host.get("status") == "online" for host in hosts), hosts
+        if host_restarts:
+            # As during a deploy: the hand-off arrives while the thread's host is away.
+            terminate_process(stack.host)
+            stack.host = None
+            with httpx.Client(base_url=stack.base_url, timeout=60, trust_env=False) as owner:
+                poll_until(
+                    lambda: all(
+                        host.get("status") != "online"
+                        for host in owner.get("/v1/hosts").json().get("hosts", [])
+                    ),
+                    timeout_s=60,
+                )
+
+        async with httpx.AsyncClient(
+            base_url=stack.base_url, timeout=60, trust_env=False
+        ) as client:
+            failed, second = await _call(
+                client,
+                chat,
+                "omni_task_record",
+                title=_SECOND_TITLE,
+                handed_to=made["id"],
+                why="x",
+            )
+            assert not failed, second
+            assert second["handed_to"]["session_id"] == thread, second
+            assert second["delivered"] is True, second
+        if host_restarts:
+            stack.start_host(env={**env, "OMNIGENT_CONFIG_HOME": str(config)}, cwd=workspace)
+
+        with httpx.Client(base_url=stack.base_url, timeout=60, trust_env=False) as owner:
+
+            def thread_items() -> str:
+                page = owner.get(f"/v1/sessions/{thread}/items", params={"limit": 100})
+                page.raise_for_status()
+                return json.dumps(page.json()["data"])
+
+            # The request reaches the thread and a turn runs on it: at once while the host is
+            # up, else on the failure watch's retry a minute or two after the hand-off.
+            poll_until(lambda: _SECOND_TITLE in thread_items(), timeout_s=240)
+            poll_until(lambda: _SECOND_ACK in thread_items(), timeout_s=120)
