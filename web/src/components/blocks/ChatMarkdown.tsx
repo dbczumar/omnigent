@@ -407,8 +407,12 @@ function PullRequestLinkLabel({ children }: { children: React.ReactNode }) {
  * The in-app chat path for an `omnigent://<host>/c/<id>` link to the server this
  * page is on, or null. Links to other servers keep their deep-link href.
  */
+// A chat on this server written as a path, e.g. a hand-over's `/c/<id>?task=T-4`.
+const RELATIVE_CHAT_PATH = /^\/c\/[A-Za-z0-9_-]{1,64}(?:\?[^#\s]*)?$/;
+
 function currentServerSessionPath(href: unknown): string | null {
   if (typeof href !== "string" || typeof window === "undefined") return null;
+  if (RELATIVE_CHAT_PATH.test(href)) return href;
   return sameServerSessionPath(href, window.location);
 }
 

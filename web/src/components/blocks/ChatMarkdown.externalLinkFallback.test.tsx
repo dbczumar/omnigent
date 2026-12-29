@@ -89,7 +89,11 @@ function renderMarkdown(text: string, routedFrom?: string, basename?: string): v
 function LocationProbe() {
   const location = useLocation();
   return (
-    <span data-testid="location" data-state={JSON.stringify(location.state)}>
+    <span
+      data-testid="location"
+      data-state={JSON.stringify(location.state)}
+      data-search={location.search}
+    >
       {location.pathname}
     </span>
   );
@@ -213,6 +217,19 @@ describe("external chat link clicks", () => {
 
     expect(event.defaultPrevented).toBe(true);
     await waitFor(() => expect(screen.getByTestId("location")).toHaveTextContent("/c/worker_1"));
+    expect(openSpy).not.toHaveBeenCalled();
+  });
+
+  it("opens a chat path an agent wrote in the app, keeping its query", async () => {
+    const openSpy = vi.spyOn(window, "open").mockReturnValue(null);
+    const link = renderExternalLink("/c/worker_1?task=T-4", "/c/coordinator");
+    expect(link).toHaveAttribute("href", "/c/worker_1?task=T-4");
+    expect(link).not.toHaveAttribute("target");
+    const event = click(link);
+
+    expect(event.defaultPrevented).toBe(true);
+    await waitFor(() => expect(screen.getByTestId("location")).toHaveTextContent("/c/worker_1"));
+    expect(screen.getByTestId("location")).toHaveAttribute("data-search", "?task=T-4");
     expect(openSpy).not.toHaveBeenCalled();
   });
 
