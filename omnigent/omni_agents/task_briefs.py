@@ -92,7 +92,11 @@ def _said(payload: dict[str, Any], marker: dict[str, Any]) -> frozenset[str]:
     done, total = marker.get("done"), marker.get("total")
     if marker.get("closed") and isinstance(done, int) and isinstance(total, int):
         # A close keeps only its counts; closes before the counts read right said "all".
-        said = {done_brief(done, total), f"Done: all {total} sub-tasks finished."}
+        said = {
+            done_brief(done, total),
+            f"Done: all {total} sub-tasks finished.",
+            f"Done: all {total} milestones finished.",
+        }
         return frozenset(said) | legacy_done_briefs(done, total) | legacy_done_briefs(total, total)
     return frozenset()
 
