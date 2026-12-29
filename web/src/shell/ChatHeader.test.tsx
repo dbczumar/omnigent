@@ -1676,8 +1676,31 @@ describe("ChatHeader — an agent chat's menu and Share", () => {
       expect(items).not.toContain(name);
     }
     expect(items.some((item) => item.startsWith("Agents"))).toBe(false);
-    expect(items).toContain("Rename");
+    // The chat is named after its agent, so it has no title of its own to rename.
+    expect(items).not.toContain("Rename");
     expect(items.slice(-2)).toEqual(["Archive", "Delete"]);
+  });
+
+  it("heads an agent chat's phone menu with the agent, not the session's title", () => {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    queryClient.setQueryData(OMNI_AGENTS_QUERY_KEY, [omniAgent({ id: "omni-id", name: "Omni" })]);
+    isMobileMock.mockReturnValue(true);
+    const generated = { ...thread, title: "UX Test Capital Query" };
+    renderHeader({
+      queryClient,
+      sidebarOpen: false,
+      conversationId: generated.id,
+      conversationTitle: generated.title,
+      actionConversation: generated,
+      agentThreadId: "omni-id",
+      mobileMenu: phoneMenu,
+    });
+    fireEvent.pointerDown(screen.getByRole("button", { name: "Conversation actions" }), {
+      button: 0,
+    });
+    const menu = screen.getByRole("menu");
+    expect(menu).toHaveTextContent("Omni");
+    expect(menu).not.toHaveTextContent("UX Test Capital Query");
   });
 
   it("keeps a plain session's phone menu", () => {

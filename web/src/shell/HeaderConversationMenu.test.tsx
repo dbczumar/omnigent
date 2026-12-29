@@ -1064,11 +1064,51 @@ describe("HeaderConversationMenu in an agent chat", () => {
 
     expect(screen.getAllByRole("menuitem").map((item) => item.textContent?.trim())).toEqual([
       ...(mobile ? [] : ["Open in new window"]),
-      "Rename",
       ...(mobile ? ["Logs"] : []),
       "Archive",
       "Delete",
     ]);
+  });
+});
+
+describe("HeaderConversationMenu header in an agent chat", () => {
+  it("names the agent on a phone, not the session's generated title", () => {
+    mocks.isMobile = true;
+    renderMenu({
+      agentChat: true,
+      agentName: "Omni",
+      canShare: false,
+      conversation: { ...CONVERSATION, title: "UX Test Capital Query" },
+    });
+    openMenu();
+
+    const menu = screen.getByRole("menu");
+    expect(menu).toHaveTextContent("Omni");
+    expect(menu).not.toHaveTextContent("UX Test Capital Query");
+  });
+
+  it("names the chat, not the agent, in the Delete dialog", () => {
+    mocks.isMobile = true;
+    renderMenu({
+      agentChat: true,
+      agentName: "Omni",
+      canShare: false,
+      conversation: { ...CONVERSATION, title: "UX Test Capital Query" },
+    });
+    openMenu();
+    fireEvent.click(screen.getByRole("menuitem", { name: "Delete" }));
+
+    const dialog = screen.getByRole("dialog", { name: "Delete session?" });
+    expect(dialog).toHaveTextContent("UX Test Capital Query");
+    expect(dialog).not.toHaveTextContent("Omni");
+  });
+
+  it("keeps the session's title in an ordinary chat", () => {
+    mocks.isMobile = true;
+    renderMenu({ conversation: { ...CONVERSATION, title: "UX Test Capital Query" } });
+    openMenu();
+
+    expect(screen.getByRole("menu")).toHaveTextContent("UX Test Capital Query");
   });
 });
 
