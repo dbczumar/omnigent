@@ -125,3 +125,19 @@ export function personName(userId: string): string {
 export function personLabel(userId: string, viewerId: string | null): string {
   return viewerId !== null && userId === viewerId ? "you" : personName(userId);
 }
+
+/**
+ * An ask's question as the viewer reads it: a leading @mention addressing them is dropped and
+ * any other mention of them reads "you", so "@ada@example.com Which color?" is "Which color?".
+ */
+export function questionForViewer(question: string, viewerId: string | null): string {
+  if (!viewerId) return question;
+  const escaped = viewerId.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  // The address ends where the email does; a sentence's closing period isn't part of it.
+  const mention = `@${escaped}(?![\\w-]|\\.\\w)`;
+  const leading = new RegExp(`^\\s*${mention}[,:]?\\s*`, "i");
+  const addressed = leading.test(question);
+  let text = question.replace(leading, "").replace(new RegExp(mention, "gi"), "you");
+  if (addressed) text = text.charAt(0).toUpperCase() + text.slice(1);
+  return text || question;
+}

@@ -6,6 +6,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowDownIcon, ArrowUpIcon, GripVerticalIcon, XIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { useViewerId } from "@/hooks/useViewerId";
 import { factoryKeys } from "@/lib/factoryApi";
 import {
   addMilestone,
@@ -21,6 +22,7 @@ import {
   taskMilestoneKeys,
 } from "@/lib/globalTasksApi";
 import { cn } from "@/lib/utils";
+import { questionForViewer } from "@/projectHome/factoryTicketLabels";
 import { formatTargetDate } from "./taskDates";
 
 const TITLE_MAX_CHARS = 200;
@@ -153,6 +155,13 @@ export function TaskMilestones({
         />
       )}
     </section>
+  );
+}
+
+function MilestoneQuestion({ question }: { question: string }) {
+  const viewerId = useViewerId();
+  return (
+    <p className="pl-6 text-xs text-muted-foreground">{questionForViewer(question, viewerId)}</p>
   );
 }
 
@@ -318,7 +327,7 @@ function MilestoneRow({
         )}
       </div>
       {milestone.needs_you && milestone.question && (
-        <p className="pl-6 text-xs text-muted-foreground">{milestone.question}</p>
+        <MilestoneQuestion question={milestone.question} />
       )}
       {reason !== null && (
         <form onSubmit={drop} className="flex items-center gap-1.5 pl-6">
