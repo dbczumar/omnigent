@@ -877,9 +877,12 @@ function HarnessSwitchChoices({
   const hostPending = hostId !== null && hosts.isPending;
   const listed = current !== undefined && HARNESS_SWITCH_CHOICES.includes(current);
   const choices = HARNESS_SWITCH_CHOICES.filter((spec) => spec === current || setUp(spec));
-  const others = HARNESS_OTHER_CHOICES.filter(
-    (spec) => spec !== current && builtinIds.has(spec.agentName) && setUp(spec),
-  );
+  // Held back until the host reports, so Other… never shows only to vanish.
+  const others = hostPending
+    ? []
+    : HARNESS_OTHER_CHOICES.filter(
+        (spec) => spec !== current && builtinIds.has(spec.agentName) && setUp(spec),
+      );
   const keepOpen = (event: Event) => event.preventDefault();
   const pick = (spec: NativeCodingAgentSpec) => (event: Event) => {
     event.preventDefault();
