@@ -1134,6 +1134,21 @@ describe("UserBubble messages from another session", () => {
     expect(screen.getByTestId("message-origin").textContent).toBe("From@Builder E");
   });
 
+  it("keeps a subagent's own title inside an agent's project", () => {
+    const client = new QueryClient();
+    client.setQueryData(["session", "s_worker"], {
+      title: "Lint pass",
+      parentSessionId: "s_parent",
+      projectId: "p_b",
+    });
+    client.setQueryData(
+      ["omni-agents"],
+      [{ id: "ag_builder", name: "Builder E", project_id: "p_b" }],
+    );
+    renderOriginBubble(client, "[Message from session s_worker]\nDone");
+    expect(screen.getByTestId("message-origin").textContent).toBe("From@Lint pass");
+  });
+
   it("keeps the chat title when the sender's agent isn't in the agents list", () => {
     const client = new QueryClient();
     client.setQueryData(["session", "s_agent"], {

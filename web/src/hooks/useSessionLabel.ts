@@ -61,12 +61,14 @@ export function useSessionLabel(
     // The Agents nav loads the same list, so this is usually a cache read.
     enabled: agentId !== null || projectId !== null,
   });
+  // The thread's own label decides first; a subagent inside an agent's project keeps its title.
+  const topLevel = row ? !row.parent_session_id : !session?.parentSessionId;
   const agentName =
-    agentId === null && projectId === null
-      ? null
-      : agents.data?.find(
-          (agent) => agent.id === agentId || (projectId !== null && agent.project_id === projectId),
-        )?.name || null;
+    (agentId !== null ? agents.data?.find((agent) => agent.id === agentId) : undefined)?.name ||
+    (projectId !== null && topLevel
+      ? agents.data?.find((agent) => agent.project_id === projectId)?.name
+      : undefined) ||
+    null;
   if (row)
     return {
       title: agentName ?? (row.title || "Untitled session"),
