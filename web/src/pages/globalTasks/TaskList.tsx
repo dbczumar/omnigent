@@ -149,21 +149,24 @@ export function TaskList({
       ))}
       {groups.done.length > 0 && (
         <section data-testid="global-tasks-done">
-          <button
-            type="button"
-            className="mb-3 flex items-center gap-2 text-base font-semibold hover:text-foreground/80"
-            aria-expanded={doneOpen}
-            aria-label={`${doneHeading(doneDays)}, ${doneCount}`}
-            onClick={() => setDoneOpen(!doneOpen)}
-          >
-            {doneHeading(doneDays)}
-            <span className="font-normal text-muted-foreground">{doneCount}</span>
-            {doneOpen ? (
-              <ChevronDownIcon className="size-4 text-muted-foreground" />
-            ) : (
-              <ChevronRightIcon className="size-4 text-muted-foreground" />
-            )}
-          </button>
+          {/* A heading like the other groups', so moving by heading reaches Done. */}
+          <h2 className="mb-3">
+            <button
+              type="button"
+              className="flex items-center gap-2 text-base font-semibold hover:text-foreground/80"
+              aria-expanded={doneOpen}
+              aria-label={`${doneHeading(doneDays)}, ${doneCount}`}
+              onClick={() => setDoneOpen(!doneOpen)}
+            >
+              {doneHeading(doneDays)}
+              <span className="font-normal text-muted-foreground">{doneCount}</span>
+              {doneOpen ? (
+                <ChevronDownIcon className="size-4 text-muted-foreground" />
+              ) : (
+                <ChevronRightIcon className="size-4 text-muted-foreground" />
+              )}
+            </button>
+          </h2>
           {doneOpen && (
             <div className="flex flex-col gap-2">
               {groups.done.map((task) => (
