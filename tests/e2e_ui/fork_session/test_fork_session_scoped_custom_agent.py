@@ -68,7 +68,8 @@ def test_fork_switches_onto_session_scoped_custom_agent(
     expect(assistant).to_be_visible(timeout=60_000)
 
     assistant.hover()
-    page.get_by_test_id("fork-from-response").first.click()
+    page.get_by_test_id("reply-actions-menu").first.click()
+    page.get_by_test_id("fork-from-response").click()
     dialog = page.get_by_test_id("fork-session-dialog")
     expect(dialog).to_be_visible()
 

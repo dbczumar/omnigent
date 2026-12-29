@@ -872,6 +872,8 @@ def register_agent_routes(
                 rpc_id,
                 session_id,
                 runner_router,
+                conversation_store=conversation_store,
+                request=request,
             )
             registry = getattr(request.app.state, "mcp_registry", None)
             if registry is not None and not params.get("_omnigent_skip_registry"):

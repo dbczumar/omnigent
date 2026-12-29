@@ -874,6 +874,40 @@ describe("Expanded Factory ticket", () => {
     expect(screen.getByTestId("factory-ticket-board")).toBeVisible();
   });
 
+  it("rests a phone's comment box as one line until it's tapped", async () => {
+    vi.mocked(useProjectFolderMenu).mockReturnValue({
+      actions: {},
+      dialogs: null,
+    } as unknown as ReturnType<typeof useProjectFolderMenu>);
+    viewport.phone = true;
+    serve({ owned: true, level: LEVEL_EDIT });
+    renderHome(true, `/projects/Payments?ticket=${TICKET_ID}`);
+    const panel = await screen.findByTestId("factory-ticket-panel");
+    const comment = await within(panel).findByRole("textbox", { name: "Comment" });
+    const form = comment.closest("form")!;
+    const toolbar = within(form).getByRole("button", { name: /Attach media/ }).parentElement!;
+    expect(form).toHaveAttribute("data-resting");
+    expect(comment).toHaveAttribute("rows", "1");
+    expect(comment).toHaveClass("min-h-9");
+    expect(toolbar).toHaveClass("hidden");
+    // Tapped, it opens with its actions, and stays open so a tap on one isn't lost.
+    fireEvent.focus(comment);
+    expect(form).not.toHaveAttribute("data-resting");
+    expect(comment).toHaveAttribute("rows", "3");
+    expect(toolbar).not.toHaveClass("hidden");
+    fireEvent.blur(comment);
+    expect(form).not.toHaveAttribute("data-resting");
+  });
+
+  it("keeps a desktop comment box open", async () => {
+    serve({ owned: true, level: LEVEL_EDIT });
+    renderHome(true);
+    const panel = await openTicketCard();
+    const comment = await within(panel).findByRole("textbox", { name: "Comment" });
+    expect(comment.closest("form")).not.toHaveAttribute("data-resting");
+    expect(comment).toHaveAttribute("rows", "3");
+  });
+
   it("defers a covered ticket's saved scroll until its side chat closes", async () => {
     serve({ owned: true, level: LEVEL_READ });
     saveScrollTop(JSON.stringify(["factory-ticket", PROJECT_ID, TICKET_ID]), 180);
@@ -1609,6 +1643,32 @@ describe("Factory project home gate", () => {
     expect(await screen.findByRole("region", { name: "Done" })).toHaveTextContent(
       "Nothing in Done right now.",
     );
+  });
+
+  it("folds an agent's lone Done lane into Finished, so its active lanes get the width", async () => {
+    serve({
+      owned: true,
+      level: LEVEL_MANAGE,
+      override: (method, path) =>
+        method === "GET" && path === "/v1/omni-agents"
+          ? [
+              200,
+              {
+                object: "list",
+                data: [
+                  { object: "omni_agent", id: "agent-1", project_id: PROJECT_ID, name: "Omni" },
+                ],
+              },
+            ]
+          : undefined,
+    });
+    renderHome(true);
+    expect(await screen.findByTestId("factory-lane-finished")).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Done" })).toBeNull();
+    expect(screen.getByRole("region", { name: "Open" })).toBeInTheDocument();
+    // Opening Finished shows Done as its lane.
+    fireEvent.click(screen.getByRole("button", { name: /^Finished: / }));
+    expect(await screen.findByRole("region", { name: "Done" })).toBeInTheDocument();
   });
 
   it("offers filing with the first stage's clear empty state", async () => {

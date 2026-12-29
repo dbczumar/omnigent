@@ -16,6 +16,7 @@ import { serveFactoryHttp } from "@/test/factoryHttp";
 import { FactoryTicketBoard } from "./FactoryTicketBoard";
 import { CardStatusProvider } from "./FactoryTicketCardStatus";
 import { APP_QUERY_DEFAULTS } from "@/lib/queryRetry";
+import { OMNI_AGENTS_QUERY_KEY } from "@/lib/omniAgentsApi";
 import { readSavedTicketFilters, ticketFilterStorageKey } from "./factoryTicketFilters";
 
 const PROJECT = "0123456789abcdef0123456789abcdef";
@@ -217,6 +218,9 @@ function mount(
       queries: options.appDefaults ? { ...APP_QUERY_DEFAULTS, retryDelay: 1 } : { retry: false },
     },
   });
+  // The app's nav has already loaded the agents list, so the board's own requests are all these tests see.
+  client.setQueryDefaults(OMNI_AGENTS_QUERY_KEY, { staleTime: Infinity });
+  client.setQueryData(OMNI_AGENTS_QUERY_KEY, []);
   const view = (currentGroups: TicketGroup[]) => (
     <QueryClientProvider client={client}>
       <TooltipProvider>

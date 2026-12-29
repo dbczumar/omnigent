@@ -2353,20 +2353,11 @@ describe("NewChatLandingScreen initial picker loading", () => {
       expect(screen.getByTestId("new-chat-landing-host-chip")).toHaveAccessibleName(
         expect.stringContaining("No host selected"),
       );
-      expect(screen.getByTestId("new-chat-landing-workspace-chip")).toHaveAccessibleName(
-        "Working directory: No host selected",
-      );
-      expect(screen.getByTestId("new-chat-landing-workspace-chip")).toBeDisabled();
-      expect(screen.getByTestId("new-chat-landing-workspace-chip")).not.toHaveTextContent(
-        "No host selected",
-      );
-      expect(screen.getByTestId("new-chat-landing-branch-chip")).toHaveAccessibleName(
-        "No host selected",
-      );
-      expect(screen.getByTestId("new-chat-landing-branch-chip")).toBeDisabled();
-      expect(screen.getByTestId("new-chat-landing-branch-chip")).not.toHaveTextContent(
-        "No host selected",
-      );
+      // With no host there is nothing to pick, so the folder and branch chips are hidden
+      // instead of showing as unlabeled icons.
+      expect(screen.queryByTestId("new-chat-landing-workspace-controls")).toBeNull();
+      expect(screen.queryByTestId("new-chat-landing-workspace-chip")).toBeNull();
+      expect(screen.queryByTestId("new-chat-landing-branch-chip")).toBeNull();
       expect(screen.getByTestId("new-chat-landing-agent-select")).toHaveAccessibleName(
         "No host selected",
       );

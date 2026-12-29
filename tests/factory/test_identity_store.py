@@ -331,6 +331,37 @@ def test_only_tuning_overrides_are_open_to_managers() -> None:
     assert set(PLACEMENT_AND_TOOL_OVERRIDES) == OWNER_ONLY_OVERRIDE_KEYS
 
 
+def test_a_manager_changes_only_the_keys_the_caller_opens_and_never_as_an_agent(
+    store: SqlAlchemyProjectIdentityStore, managed_project: str
+) -> None:
+    project = managed_project
+    role = store.create_identity(project, actor_user_id=OWNER, name="Runner")
+    opened = frozenset({"harness"})
+    changed = store.update_identity(
+        project,
+        role.id,
+        actor_user_id=MANAGER,
+        session_overrides={"harness": "codex-native"},
+        manager_override_keys=opened,
+    )
+    assert changed is not None and changed.session_overrides == {"harness": "codex-native"}
+    for overrides, by_agent in (
+        ({"harness": "codex-native", "permission_mode": "plan"}, False),
+        ({"harness": "claude-native"}, True),
+    ):
+        _refused(
+            ErrorCode.FORBIDDEN,
+            store.update_identity,
+            project,
+            role.id,
+            actor_user_id=MANAGER,
+            by_agent=by_agent,
+            session_overrides=overrides,
+            manager_override_keys=opened,
+        )
+    assert store.get_identity(project, role.id) == changed
+
+
 @pytest.mark.parametrize(("key", "value"), sorted(PLACEMENT_AND_TOOL_OVERRIDES.items()))
 def test_a_manager_cant_set_placement_or_tool_overrides(
     store: SqlAlchemyProjectIdentityStore, managed_project: str, key: str, value: Any

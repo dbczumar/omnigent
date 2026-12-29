@@ -761,7 +761,7 @@ describe("Mermaid diagram width", () => {
   });
 });
 
-describe("AssistantBubble fork source", () => {
+describe("AssistantBubble actions menu", () => {
   const bubble: Extract<Bubble, { kind: "assistant" }> = {
     kind: "assistant",
     responseId: "resp_side_reply",
@@ -769,61 +769,132 @@ describe("AssistantBubble fork source", () => {
     lifecycle: "completed",
     error: null,
     items: [{ kind: "text", itemId: "side_text", text: "Side reply", final: true }],
+    createdAtS: 1_700_000_000,
   };
 
-  it("disables the message fork without hiding its explanation", () => {
+  function renderReply({
+    fork = { canFork: true },
+    scope = null,
+    lifecycle = "completed",
+  }: {
+    fork?: { canFork: boolean; disabledReason?: string };
+    scope?: string | null;
+    lifecycle?: typeof bubble.lifecycle;
+  } = {}) {
     const openForkDialog = vi.fn();
     render(
       <QueryClientProvider client={new QueryClient()}>
-        <ForkDialogContextProvider
-          value={{
-            canFork: true,
-            disabledReason: "Forking this sandbox session is not supported yet.",
-            openForkDialog,
-          }}
-        >
-          <BubbleView bubble={bubble} isLastAssistant={false} />
-        </ForkDialogContextProvider>
-      </QueryClientProvider>,
-    );
-    const fork = screen.getByTestId("fork-from-response");
-    expect(fork).toBeDisabled();
-    expect(fork.parentElement).toHaveAttribute("tabindex", "0");
-    fireEvent.click(fork);
-    fireEvent.keyDown(fork.parentElement!, { key: "Enter" });
-    expect(openForkDialog).not.toHaveBeenCalled();
-  });
-
-  it.each([
-    {
-      name: "side chat",
-      scope: "conv_side_child",
-      expected: {
-        sourceSessionId: "conv_side_child",
-        upToResponseId: "resp_side_reply",
-      },
-    },
-    {
-      name: "main chat",
-      scope: null,
-      expected: { sourceSessionId: undefined, upToResponseId: "resp_side_reply" },
-    },
-  ])("opens from the $name session", ({ scope, expected }) => {
-    const openForkDialog = vi.fn();
-    render(
-      <QueryClientProvider client={new QueryClient()}>
-        <ForkDialogContextProvider value={{ canFork: true, openForkDialog }}>
+        <ForkDialogContextProvider value={{ ...fork, openForkDialog }}>
           <ConversationScopeContext.Provider value={scope}>
-            <BubbleView bubble={bubble} isLastAssistant={false} />
+            <BubbleView bubble={{ ...bubble, lifecycle }} isLastAssistant={false} />
           </ConversationScopeContext.Provider>
         </ForkDialogContextProvider>
       </QueryClientProvider>,
     );
+    return { openForkDialog };
+  }
 
-    fireEvent.click(screen.getByTestId("fork-from-response"));
+  const openMenu = () => userEvent.click(screen.getByRole("button", { name: "More actions" }));
 
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it("keeps Copy and the time on the row, and Fork and Copy link in the menu", async () => {
+    renderReply();
+    const row = screen.getByTestId("message-timestamp").parentElement!;
+    expect(
+      within(row)
+        .getAllByRole("button")
+        .map((button) => button.textContent),
+    ).toEqual(["Copy", ""]);
+    expect(screen.queryByTestId("fork-from-response")).toBeNull();
+    expect(screen.queryByTestId("copy-message-link")).toBeNull();
+
+    await openMenu();
+    expect(screen.getAllByRole("menuitem").map((item) => item.textContent)).toEqual([
+      "Fork from here",
+      "Copy link",
+    ]);
+  });
+
+  it("lists a disabled fork with its reason and never opens it", async () => {
+    const disabledReason = "Forking this sandbox session is not supported yet.";
+    const { openForkDialog } = renderReply({ fork: { canFork: true, disabledReason } });
+    await openMenu();
+    const fork = screen.getByRole("menuitem", { name: "Fork from here" });
+    expect(fork).toHaveAttribute("aria-disabled", "true");
+    expect(fork).toHaveAccessibleDescription(disabledReason);
+    fireEvent.click(fork);
+    fireEvent.keyDown(fork, { key: "Enter" });
+    expect(openForkDialog).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { name: "the session can't be forked", fork: { canFork: false } },
+    { name: "the reply is still streaming", lifecycle: "streaming" as const },
+  ])("leaves Fork out while $name", async ({ name: _name, ...options }) => {
+    renderReply(options);
+    await openMenu();
+    expect(screen.getByRole("menuitem", { name: "Copy link" })).toBeInTheDocument();
+    expect(screen.queryByRole("menuitem", { name: "Fork from here" })).toBeNull();
+  });
+
+  it.each([
+    { name: "side chat", scope: "conv_side_child", sourceSessionId: "conv_side_child" },
+    { name: "main chat", scope: null, sourceSessionId: undefined },
+  ])("forks from the $name session", async ({ scope, sourceSessionId }) => {
+    const { openForkDialog } = renderReply({ scope });
+    await openMenu();
+    fireEvent.click(screen.getByRole("menuitem", { name: "Fork from here" }));
+    expect(openForkDialog).toHaveBeenCalledExactlyOnceWith({
+      sourceSessionId,
+      upToResponseId: "resp_side_reply",
+    });
+  });
+
+  it.each([
+    { result: "Link copied", copies: true },
+    { result: "Couldn't copy the link", copies: false },
+  ])("says '$result' after Copy link", async ({ result, copies }) => {
+    const writeText = copies
+      ? vi.fn().mockResolvedValue(undefined)
+      : vi.fn().mockRejectedValue(new Error("denied"));
+    vi.stubGlobal("navigator", { clipboard: { writeText } });
+    vi.stubGlobal("location", { href: "https://app.example/c/conv_1" });
+    if (!copies) vi.spyOn(console, "warn").mockImplementation(() => {});
+    const toasts: ReactNode[] = [];
+    const onToast = (event: Event) => toasts.push((event as CustomEvent).detail.content);
+    window.addEventListener("omnigent:toast", onToast);
+    try {
+      renderReply();
+      await openMenu();
+      fireEvent.click(screen.getByRole("menuitem", { name: "Copy link" }));
+      await waitFor(() => expect(toasts).toHaveLength(1));
+      expect(writeText).toHaveBeenCalledWith(
+        "https://app.example/c/conv_1?message=resp_side_reply",
+      );
+      render(<div>{toasts[0]}</div>);
+      expect(screen.getByText(result)).toBeInTheDocument();
+    } finally {
+      window.removeEventListener("omnigent:toast", onToast);
+    }
+  });
+
+  it("keeps a phone's action row shown after a menu choice", async () => {
+    vi.stubGlobal("matchMedia", (query: string) => ({
+      matches: true,
+      media: query,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    }));
+    const { openForkDialog } = renderReply();
+    fireEvent.click(screen.getByRole("button", { name: "Show message actions" }));
+    await openMenu();
+    fireEvent.click(screen.getByRole("menuitem", { name: "Fork from here" }));
     expect(openForkDialog).toHaveBeenCalledOnce();
-    expect(openForkDialog).toHaveBeenCalledWith(expected);
+    expect(screen.getByText("Hide message actions")).toBeInTheDocument();
   });
 });
 

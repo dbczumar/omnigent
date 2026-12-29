@@ -751,7 +751,8 @@ export function ConnectHostInstructions({
   const quotedServerUrl = quoteShellArgument(serverUrl);
   const sshConnectAvailable = useSshConnectAvailable();
   return (
-    <div className="flex flex-col gap-4 rounded-lg border border-dashed border-border p-4">
+    // No frame of its own: the command pill is the one box a newcomer needs to find.
+    <div className="flex flex-col gap-4">
       {label && <p className="text-sm text-muted-foreground">{label}</p>}
       {databricksFeatures ? (
         <Tabs defaultValue="local" componentId="new_chat.host_tabs">
@@ -767,6 +768,7 @@ export function ConnectHostInstructions({
             <CliCommandBlock
               command={`omni host --server ${quotedServerUrl}`}
               testIdPrefix="connect-host"
+              singleLine
             />
           </TabsContent>
           <TabsContent value="lakebox" className="flex flex-col gap-1.5">
@@ -777,6 +779,7 @@ export function ConnectHostInstructions({
             <CliCommandBlock
               command={`omni sandbox connect --provider lakebox --sandbox-id <id> --server ${quotedServerUrl}`}
               testIdPrefix="connect-lakebox-connect"
+              singleLine
             />
           </TabsContent>
         </Tabs>
@@ -784,6 +787,7 @@ export function ConnectHostInstructions({
         <CliCommandBlock
           command={`omni host --server ${quotedServerUrl}`}
           testIdPrefix="connect-host"
+          singleLine
         />
       )}
       {sshConnectAvailable && <SshConnectForm onConnected={onSshConnected} />}
@@ -8164,7 +8168,16 @@ function NewChatLandingContent({
   const homeProjectClose = (
     <HomeProjectCloseButton disabled={creating || homeProjectSaved} onClick={leaveHomeProject} />
   );
-  const workspaceControls = (
+  // With no host there is no folder or branch to pick, so the bar is hidden rather
+  // than showing unlabeled, disabled chips, unless it still carries other controls.
+  const showHostWorkspaceBar =
+    !sandboxSelected &&
+    homeProjectDraft === null &&
+    (!noExecutionTargetSelected || mcpRegistryPicker !== null || onClose !== undefined);
+  // Null when no bar shows, so a phone doesn't render an empty glass tray.
+  const workspaceControls = (sandboxSelected ||
+    homeProjectDraft !== null ||
+    showHostWorkspaceBar) && (
     <NewChatWorkspaceControls>
       {/* Keep the tray mounted while the execution target changes. */}
       {sandboxSelected && (
@@ -8318,7 +8331,7 @@ function NewChatLandingContent({
           />
         </ComposerWorkspaceBar>
       )}
-      {!sandboxSelected && homeProjectDraft === null && (
+      {showHostWorkspaceBar && (
         <ComposerWorkspaceBar
           key="workspace-controls"
           className="px-2 py-0.5 md:h-[37px] md:px-3 md:py-1.5"
@@ -8333,7 +8346,7 @@ function NewChatLandingContent({
             />
           )}
           <Popover open={workspacePopoverOpen} onOpenChange={setWorkspacePopoverOpen}>
-            {(!workspaceLoading || cachedWorkspace !== null) && (
+            {!noExecutionTargetSelected && (!workspaceLoading || cachedWorkspace !== null) && (
               <PopoverTrigger asChild>{workspaceChip}</PopoverTrigger>
             )}
             <PopoverContent
@@ -8406,7 +8419,8 @@ function NewChatLandingContent({
           )}
           {/* Worktree selection stays a separate real action from the directory picker. */}
           {(!workspaceLoading || cachedWorkspace !== null) &&
-            (noExecutionTargetSelected || workspaceIsGit) && (
+            !noExecutionTargetSelected &&
+            workspaceIsGit && (
               <Popover open={worktreePopoverOpen} onOpenChange={setWorktreePopoverOpen}>
                 <PopoverTrigger asChild>
                   <ComposerWorkspaceTrigger

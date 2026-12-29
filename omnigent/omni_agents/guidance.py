@@ -113,6 +113,17 @@ say what you ran and what you saw, so anyone can run it again.
 name what you tried and what you'd need, and leave the work open. Don't close it as not \
 needed unless the person who asked tells you to."""
 
+#: Shell habits that keep a session in Auto: the harness's own safety check stops
+#: deletes outside the working folder and long compound scripts, so plain steps avoid it.
+SCRATCH_FILES_GUIDANCE = """### Scratch files and screenshots
+- Keep scratch files, such as screenshots and logs, in a folder under your working \
+folder, for example `./.scratch/`, not elsewhere on the machine.
+- Overwrite a scratch file instead of deleting it first. When you do need to remove \
+files, name each one; don't delete with a glob or a path held in a variable.
+- Run one plain command per step, such as one screenshot per command, rather than one \
+long script that chains deletes, functions and background jobs. A command the safety \
+check stops is a refusal: don't retry it or work around it."""
+
 #: When another agent's own chat serves the person better, and remarks about its craft.
 SPECIALIST_CHAT_GUIDANCE = f"""### Another agent's own chat
 - You're the usual way in. Another agent's own chat is the better place to teach that \
@@ -209,6 +220,8 @@ task, the question goes on its ticket.
 {KEEP_GOING_GUIDANCE}
 
 {CHECK_BEFORE_CLOSING_GUIDANCE}
+
+{SCRATCH_FILES_GUIDANCE}
 
 ### Working from the board
 - Catching your owner up, or saying what's on their plate, starts with their sources, \
@@ -395,6 +408,8 @@ tasks people give it. What it's for, as its description puts it: "{{purpose}}".
 {KEEP_GOING_GUIDANCE}
 
 {CHECK_BEFORE_CLOSING_GUIDANCE}
+
+{SCRATCH_FILES_GUIDANCE}
 
 A ticket labeled `omni-budget` is a question for the agent's owner and Managers about its \
 monthly spend limit. Leave it alone: don't assign, work or close it. Only people change \

@@ -31,6 +31,7 @@ import {
   type NativeCodingAgentSpec,
 } from "@/lib/nativeCodingAgents";
 import { usePendingHarnessSwitch, useSwitchSessionHarness } from "@/hooks/useSwitchSessionHarness";
+import { useHarnessSwitchLockedReason } from "@/hooks/useHarnessSwitchLock";
 import { AGENT_CATALOG_QUERY_KEY, fetchAgentCatalog } from "@/hooks/useAvailableAgents";
 import { useHosts } from "@/hooks/useHosts";
 import { harnessReadinessOnHost } from "@/lib/harnessSetup";
@@ -170,6 +171,7 @@ export const SessionHarnessPicker = memo(function SessionHarnessPicker({
   );
   const appliedOpenNonce = useRef(0);
   const conversationId = useTargetConversationId(sessionId);
+  const harnessLockedReason = useHarnessSwitchLockedReason(conversationId ?? null);
   // The live target: a fixed session, or the conversation active at the time of the call.
   const currentConversationId = () => sessionId ?? useChatStore.getState().conversationId;
   // Store calls for the active conversation keep their exact arguments; a fixed session adds its id.
@@ -673,7 +675,7 @@ export const SessionHarnessPicker = memo(function SessionHarnessPicker({
         >
           {configContent}
         </HarnessPickerConfigPage>
-      ) : isMobile && harnessOpen ? (
+      ) : isMobile && harnessOpen && harnessLockedReason === null ? (
         <HarnessPickerConfigPage
           backTestId="composer-harness-back"
           testId="composer-harness-menu"
@@ -693,14 +695,22 @@ export const SessionHarnessPicker = memo(function SessionHarnessPicker({
         <>
           <div data-testid="composer-agent-config-menu">{configContent}</div>
           <DropdownMenuSeparator />
-          <HarnessSwitchRow
-            sessionId={conversationId ?? null}
-            hostId={modelLabelHostId ?? null}
-            onSwitched={closeMenu}
-            current={nativeAgent}
-            currentLabel={harnessRowLabel}
-            currentIcon={<ComposerAgentIcon agent={iconAgent} />}
-          />
+          {harnessLockedReason !== null ? (
+            <LockedHarnessRow
+              currentLabel={harnessRowLabel}
+              currentIcon={<ComposerAgentIcon agent={iconAgent} />}
+              reason={harnessLockedReason}
+            />
+          ) : (
+            <HarnessSwitchRow
+              sessionId={conversationId ?? null}
+              hostId={modelLabelHostId ?? null}
+              onSwitched={closeMenu}
+              current={nativeAgent}
+              currentLabel={harnessRowLabel}
+              currentIcon={<ComposerAgentIcon agent={iconAgent} />}
+            />
+          )}
         </>
       ) : (
         <>
@@ -718,19 +728,27 @@ export const SessionHarnessPicker = memo(function SessionHarnessPicker({
             {configContent}
           </HarnessPickerConfigRow>
           <DropdownMenuSeparator />
-          <HarnessPickerConfigRow
-            label="Harness"
-            value={harnessRowLabel}
-            open={harnessOpen}
-            onOpenChange={setHarnessOpen}
-            isMobile
-            disabled={busy}
-            testId="composer-harness-row"
-            valueTestId="composer-harness-current"
-            configTestId="composer-harness-menu"
-          >
-            {null}
-          </HarnessPickerConfigRow>
+          {harnessLockedReason !== null ? (
+            <LockedHarnessRow
+              currentLabel={harnessRowLabel}
+              currentIcon={<ComposerAgentIcon agent={iconAgent} />}
+              reason={harnessLockedReason}
+            />
+          ) : (
+            <HarnessPickerConfigRow
+              label="Harness"
+              value={harnessRowLabel}
+              open={harnessOpen}
+              onOpenChange={setHarnessOpen}
+              isMobile
+              disabled={busy}
+              testId="composer-harness-row"
+              valueTestId="composer-harness-current"
+              configTestId="composer-harness-menu"
+            >
+              {null}
+            </HarnessPickerConfigRow>
+          )}
         </>
       )}
     </HarnessPicker>
@@ -775,6 +793,38 @@ function claudeFamilyOr(label: string): string {
 const HARNESS_OTHER_CHOICES = NATIVE_CODING_AGENTS.filter(
   (spec) => !HARNESS_SWITCH_CHOICES.includes(spec),
 );
+
+/** The Harness row for someone who can't switch it: the current harness and why it's locked. */
+function LockedHarnessRow({
+  currentLabel,
+  currentIcon,
+  reason,
+}: {
+  currentLabel: string;
+  currentIcon: ReactNode;
+  reason: string;
+}) {
+  return (
+    <DropdownMenuItem
+      disabled
+      className="mobile-touch-target min-h-8 flex-col items-stretch gap-0.5 text-13 data-disabled:opacity-100"
+      data-testid="composer-harness-row"
+      aria-label={`Harness: ${currentLabel}. ${reason}`}
+      textValue="Harness"
+    >
+      <span className="flex items-center gap-2 opacity-60">
+        <span className="flex-1 text-muted-foreground">Harness</span>
+        <span className="flex min-w-0 items-center gap-1.5" data-testid="composer-harness-current">
+          {currentIcon}
+          <span className="truncate">{currentLabel}</span>
+        </span>
+      </span>
+      <span className="text-xs text-muted-foreground" data-testid="composer-harness-locked-reason">
+        {reason}
+      </span>
+    </DropdownMenuItem>
+  );
+}
 
 /**
  * The menu's one Harness row, showing the session's harness and listing the
@@ -877,9 +927,12 @@ function HarnessSwitchChoices({
   const hostPending = hostId !== null && hosts.isPending;
   const listed = current !== undefined && HARNESS_SWITCH_CHOICES.includes(current);
   const choices = HARNESS_SWITCH_CHOICES.filter((spec) => spec === current || setUp(spec));
-  const others = HARNESS_OTHER_CHOICES.filter(
-    (spec) => spec !== current && builtinIds.has(spec.agentName) && setUp(spec),
-  );
+  // Held back until the host reports, so Other… never shows only to vanish.
+  const others = hostPending
+    ? []
+    : HARNESS_OTHER_CHOICES.filter(
+        (spec) => spec !== current && builtinIds.has(spec.agentName) && setUp(spec),
+      );
   const keepOpen = (event: Event) => event.preventDefault();
   const pick = (spec: NativeCodingAgentSpec) => (event: Event) => {
     event.preventDefault();
@@ -931,17 +984,15 @@ function HarnessSwitchChoices({
         </DropdownMenuCheckboxItem>
       )}
       {choices.map(choice)}
-      {inline ? (
-        others.length > 0 && (
-          <>
-            <PickerSectionHeader>Other</PickerSectionHeader>
-            {others.map(choice)}
-          </>
-        )
+      {/* With nothing beyond the listed harnesses, the list ends at its last real choice. */}
+      {others.length === 0 ? null : inline ? (
+        <>
+          <PickerSectionHeader>Other</PickerSectionHeader>
+          {others.map(choice)}
+        </>
       ) : (
         <DropdownMenuSub>
           <DropdownMenuSubTrigger
-            disabled={others.length === 0}
             className="mobile-touch-target"
             data-testid="composer-harness-other"
           >
