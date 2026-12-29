@@ -37,6 +37,8 @@ from omnigent.factory import agent_spend
 from omnigent.factory.assignees import ASSIGNEE_LABEL, identity_assignee
 from omnigent.factory.identity_store import BACK_OFFICE_IDENTITY_UUID
 from omnigent.factory.project_settings import factory_settings, validate_mandate
+from omnigent.factory.role_guidance import HANDED_OFF_LABEL_KEY
+from omnigent.factory.stall import WAITING_LABEL
 from omnigent.factory.tools import FactoryTools
 from omnigent.inner._subprocess_lifecycle import to_thread_joined
 from omnigent.omni_agents import OMNI_AGENT_CONFIG_KEY, agent_block
@@ -81,6 +83,9 @@ _DESCRIPTION_MAX_CHARS = 2800
 
 _logger = logging.getLogger(__name__)
 
+#: Names the agent doing an Omni task when it isn't the agent that recorded it.
+VIA_LABEL_KEY = HANDED_OFF_LABEL_KEY
+
 
 class TaskRecord(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -95,6 +100,23 @@ class TaskRecord(BaseModel):
         max_length=_DESCRIPTION_MAX_CHARS,
         description="Anything more they said: context, constraints, answers to questions.",
     )
+    handed_to: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=64,
+        description=(
+            f"The id of the agent from {AGENT_LIST_TOOL_NAME} that does this task, when it "
+            "isn't you. Left out, your own workers do it."
+        ),
+    )
+    why: str = Field(
+        default="",
+        max_length=200,
+        description=(
+            "In a few words, why that agent or your own workers: the person named it, its "
+            "description fits, or none fits."
+        ),
+    )
 
 
 _SCHEMA = {
@@ -103,7 +125,9 @@ _SCHEMA = {
         "Record a task someone gave this Omni Agent, as one ticket on the agent's board. "
         "Returns the ticket's id, number and title, and `reply`: the one hand-off line to "
         "send back. On the person's first task, `notice` is the privacy note the chat "
-        "already shows them. Only works in an Omni Agent's sessions."
+        "already shows them. With `handed_to`, the task is labeled for that agent and "
+        "`handed_to` returns its session_id, the thread to send the request into. "
+        "Only works in an Omni Agent's sessions."
     ),
     "inputSchema": TaskRecord.model_json_schema(),
 }
@@ -233,9 +257,20 @@ _MANAGER_PAGES = 10
 _SHARE_PAGE = 100
 
 
-def hand_off_line(reference: str, title: str) -> str:
-    """The chat's whole reply once a task is recorded: its number, its title, where it goes on."""
-    return f"Tracking {reference}: {title.rstrip('.')}. Progress is in the Tasks tab."
+def hand_off_line(reference: str, title: str, *, via: str | None = None, why: str = "") -> str:
+    """The chat's whole reply once a task is recorded: its number, its title, where it goes on.
+
+    *via* names the agent doing it, when it isn't this one; *why* is the reason for the choice.
+    """
+    why = " ".join(why.split()).rstrip(".").strip()
+    reason = f" ({why})" if why else ""
+    if via is None:
+        doer = f" My own workers have it{reason}." if reason else ""
+        return f"Tracking {reference}: {title.rstrip('.')}.{doer} Progress is in the Tasks tab."
+    return (
+        f"Tracking {reference}: {title.rstrip('.')}. Handing it to {via}{reason}; "
+        "I'll pass on what it says here."
+    )
 
 
 _MANDATE_WRITE_ATTEMPTS = 3
@@ -387,8 +422,27 @@ class OmniTaskTools:
         if project is None or agent_block(project.config) is None:
             return _error(f"{TASK_TOOL_NAME} only works in an Omni Agent's sessions")
         labels = [{"key": TASK_LABEL_KEY, "value": ""}]
-        # The back office decides who does the task; without one it waits for the coordinator.
-        back_office = await to_thread_joined(ensure_back_office, self._factory, project)
+        handed: dict[str, Any] | None = None
+        if record.handed_to is not None:
+            # Resolved before filing, so a task is never labeled for an agent it can't reach.
+            listing = await self._list_agents(
+                conversation, {"agent_id": record.handed_to}, request
+            )
+            if listing.get("isError"):
+                return listing
+            row = json.loads(listing["result"]["output"])["data"][0]
+            if row["session_id"] is None:
+                return _error(f"This chat can't reach {row['name']}'s thread")
+            handed = {"id": row["id"], "name": row["name"], "session_id": row["session_id"]}
+            labels.append({"key": VIA_LABEL_KEY, "value": row["name"]})
+            # The wait, with the coordinator's guidance for omni-via tickets, keeps this agent's
+            # own roles off it, so the work isn't done twice.
+            labels.append({"key": WAITING_LABEL, "value": f"on {row['name']}, which does it"})
+        # The back office decides who does the task, unless the chat already handed it off;
+        # without one it waits for the coordinator.
+        back_office = handed is None and await to_thread_joined(
+            ensure_back_office, self._factory, project
+        )
         if back_office:
             labels.append(
                 {"key": ASSIGNEE_LABEL, "value": identity_assignee(BACK_OFFICE_IDENTITY_UUID)}
@@ -409,7 +463,7 @@ class OmniTaskTools:
             ticket = None
         if not isinstance(ticket, dict) or "number" not in ticket:
             return created
-        if not back_office and isinstance(ticket.get("id"), str):
+        if handed is None and not back_office and isinstance(ticket.get("id"), str):
             await self._board_tools.call(
                 conversation,
                 "ticket_comment",
@@ -424,8 +478,15 @@ class OmniTaskTools:
             "number": ticket["number"],
             "title": recorded_title,
             "reference": reference,
-            "reply": hand_off_line(reference, recorded_title),
+            "reply": hand_off_line(
+                reference,
+                recorded_title,
+                via=handed["name"] if handed else None,
+                why=record.why,
+            ),
         }
+        if handed is not None:
+            receipt["handed_to"] = handed
         # The first task a person records tells them the agent's Managers can see it.
         notice = await to_thread_joined(
             record_first_task_notice, self._factory, conversation, receipt["id"]

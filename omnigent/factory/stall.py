@@ -16,6 +16,8 @@ from omnigent.factory.assignees import assigned_identity, assigned_person
 
 DEFAULT_STALL_MINUTES = 30
 WAITING_LABEL = "waiting"
+#: A task an agent's chat handed to another of the person's agents; that chat follows it up.
+HANDED_OFF_LABEL = "omni-via"
 NEEDS_HUMAN_LABEL = "needs-human"
 #: An untimed wait stays quiet until this long after its ticket's last genuine activity.
 UNTIMED_WAIT_QUIET_SECONDS = 24 * 3600
@@ -133,7 +135,9 @@ def stall_watched(
     :param linked: Whether the ticket has at least one linked session.
     :param prose_wait_ok: Allow a role's initial-stage wait with no parsed timestamp.
     """
-    if stage_id not in watched or any(label.get("key") == NEEDS_HUMAN_LABEL for label in labels):
+    if stage_id not in watched or any(
+        label.get("key") in (NEEDS_HUMAN_LABEL, HANDED_OFF_LABEL) for label in labels
+    ):
         return False
     if any(label.get("key") == WAITING_LABEL for label in labels):
         return prose_wait_ok and assignee_role(labels) in roles
