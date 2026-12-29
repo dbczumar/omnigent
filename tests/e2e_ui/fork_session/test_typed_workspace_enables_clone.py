@@ -178,7 +178,8 @@ def test_typed_tilde_workspace_enables_clone(
     # ── Open the clone/fork dialog ─────────────────────────────────────
 
     assistant.hover()
-    page.get_by_test_id("fork-from-response").first.click()
+    page.get_by_test_id("reply-actions-menu").first.click()
+    page.get_by_test_id("fork-from-response").click()
     dialog = page.get_by_test_id("fork-session-dialog")
     expect(dialog).to_be_visible()
 

@@ -117,7 +117,7 @@ describe("reply model and effort", () => {
     renderReply({ ...reply([command("model", LONG_MODEL), error]), lifecycle: "failed" });
 
     expect(screen.queryByTestId("slash-command-card")).toBeNull();
-    expect(screen.queryByTestId("copy-message-link")).toBeNull();
+    expect(screen.queryByTestId("reply-actions-menu")).toBeNull();
     expect(screen.getByTestId("message-info-row")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Message info" }));
     expect((await screen.findByTestId("message-info-model")).textContent).toBe(LONG_MODEL);
