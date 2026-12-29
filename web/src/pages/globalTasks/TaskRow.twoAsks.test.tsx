@@ -155,3 +155,63 @@ it("keeps a task with one question on its row's gray line", () => {
   expect(screen.getByTestId("task-row-subtitle-t-1")).toHaveTextContent(/^Which code colours\?$/);
   expect(screen.queryByTestId("task-ask-question-p-agent:t-colours")).toBeNull();
 });
+
+it("leaves out the task's own question when it's someone else's to answer", () => {
+  render(
+    wrap(
+      <TaskRow
+        task={{
+          ...TASK,
+          ask: {
+            reason: "question",
+            question: "Which repo, Bob?",
+            responders: ["bob@example.com"],
+          },
+          ask_needs_you: false,
+          waiting_on_all: [COLOURS],
+        }}
+        onOpen={() => undefined}
+        context={{ viewerId: ME }}
+      />,
+    ),
+  );
+  expect(screen.getByTestId("task-row-subtitle-t-1")).toHaveTextContent(/^Which code colours\?$/);
+  expect(screen.queryByTestId("answer-t-1")).toBeNull();
+  expect(screen.getByTestId("answer-t-colours")).toBeInTheDocument();
+});
+
+it("holds an open reply's question when the other question leaves", () => {
+  const view = render(
+    wrap(<TaskRow task={TASK} onOpen={() => undefined} context={{ viewerId: ME }} />),
+  );
+  const signOff = screen.getByTestId("answer-t-sign-off");
+  fireEvent.click(within(signOff).getByRole("button", { name: "Reply" }));
+  fireEvent.change(within(signOff).getByRole("textbox"), { target: { value: "Yes" } });
+  const reworded = {
+    ...SIGN_OFF,
+    ask: { ...SIGN_OFF.ask!, question: "Could you approve it now?" },
+  };
+  // The colours question is answered elsewhere: one question is left, on the gray line.
+  view.rerender(
+    wrap(
+      <TaskRow
+        task={{ ...TASK, waiting_on: SIGN_OFF, waiting_on_all: [SIGN_OFF] }}
+        onOpen={() => undefined}
+        context={{ viewerId: ME }}
+      />,
+    ),
+  );
+  expect(screen.getByTestId("task-row-subtitle-t-1")).toHaveTextContent(/^Approve the project\?$/);
+  // A refresh rewords it while the reply is still open.
+  view.rerender(
+    wrap(
+      <TaskRow
+        task={{ ...TASK, waiting_on: reworded, waiting_on_all: [reworded] }}
+        onOpen={() => undefined}
+        context={{ viewerId: ME }}
+      />,
+    ),
+  );
+  expect(screen.getByTestId("task-row-subtitle-t-1")).toHaveTextContent(/^Approve the project\?$/);
+  expect(within(screen.getByTestId("answer-t-sign-off")).getByRole("textbox")).toHaveValue("Yes");
+});
