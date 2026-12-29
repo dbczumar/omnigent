@@ -255,6 +255,7 @@ function renderDesktopPicker({
   modelPickerKind = "claude",
   options = OPTIONS,
   agentAccess,
+  costRoutingEligible = false,
 }: {
   hostId?: string | null;
   hosts?: Host[];
@@ -263,6 +264,7 @@ function renderDesktopPicker({
   options?: NativeModelOption[];
   /** Makes the active chat a thread of a shared agent the viewer holds this access to. */
   agentAccess?: OmniAgent["access"];
+  costRoutingEligible?: boolean;
 } = {}) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   vi.mocked(listOmniAgents).mockResolvedValue(
@@ -291,7 +293,7 @@ function renderDesktopPicker({
           codexModelOptions={options}
           modelLabelOptions={options}
           modelLabelHostId={hostId}
-          costRoutingEligible={false}
+          costRoutingEligible={costRoutingEligible}
           modelPickWakesSession={false}
           disabled={false}
         />
@@ -677,6 +679,60 @@ it("keeps the Effort section in the menu when the current model has no row of it
   expect(screen.getByTestId("composer-agent-config-menu")).toContainElement(efforts);
   fireEvent.click(screen.getByTestId("composer-agent-effort-low"));
   await waitFor(() => expect(setEffort).toHaveBeenCalledWith("low"));
+});
+
+it("gives a 1M session its plain row and Effort flyout when the catalog has no 1M rows", async () => {
+  useChatStore.setState({
+    conversationId: "active",
+    sessionHarness: "claude-native",
+    llmModel: "sonnet[1m]",
+    sessionReasoningEffort: "high",
+  });
+  renderDesktopPicker();
+  fireEvent.keyDown(screen.getByTestId("composer-config-gear"), { key: "ArrowDown" });
+
+  const row = await screen.findByTestId("composer-agent-model-sonnet");
+  expect(row).toHaveAttribute("data-active", "true");
+  expect(row).toHaveAttribute("aria-checked", "true");
+  expect(screen.queryByText(/\(current\)/)).toBeNull();
+  // Effort is in the row's flyout, not a top-level section.
+  expect(screen.queryByTestId("composer-agent-efforts")).toBeNull();
+});
+
+it("keeps a 1M session on 1M when its stand-in row is picked", async () => {
+  useChatStore.setState({
+    conversationId: "active",
+    sessionHarness: "claude-native",
+    llmModel: "sonnet[1m]",
+    sessionReasoningEffort: "high",
+  });
+  const setModel = vi.spyOn(useChatStore.getState(), "setModel").mockResolvedValue(true);
+  renderDesktopPicker();
+  fireEvent.keyDown(screen.getByTestId("composer-config-gear"), { key: "ArrowDown" });
+
+  fireEvent.keyDown(await screen.findByTestId("composer-agent-model-sonnet"), { key: "Enter" });
+  await waitFor(() =>
+    expect(setModel).toHaveBeenCalledWith("sonnet[1m]", { expectConfirmation: true }),
+  );
+  expect(setModel).not.toHaveBeenCalledWith("sonnet", expect.anything());
+});
+
+it("keeps 1M when routing is on and the stand-in row is picked", async () => {
+  useChatStore.setState({
+    conversationId: "active",
+    sessionHarness: "claude-native",
+    llmModel: "sonnet[1m]",
+    costControlModeOverride: "on",
+  });
+  const store = useChatStore.getState();
+  const setModel = vi.spyOn(store, "setModel").mockResolvedValue(true);
+  const setCostControlMode = vi.spyOn(store, "setCostControlMode").mockResolvedValue();
+  renderDesktopPicker({ costRoutingEligible: true });
+  fireEvent.keyDown(screen.getByTestId("composer-config-gear"), { key: "ArrowDown" });
+
+  fireEvent.click(await screen.findByTestId("composer-agent-model-sonnet"));
+  await waitFor(() => expect(setCostControlMode).toHaveBeenCalledWith("off"));
+  expect(setModel).toHaveBeenCalledWith("sonnet[1m]", { expectConfirmation: true });
 });
 
 it("picks a model with Enter on its row, as the plain rows do", async () => {

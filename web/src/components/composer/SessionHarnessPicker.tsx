@@ -56,6 +56,7 @@ import {
 import { ComposerAgentIcon } from "@/components/ComposerAgentIcon";
 import {
   effortAfterModelChange,
+  extendedContextBaseRow,
   selectedModelForPicker,
   type NativeModelPickerKind,
 } from "@/lib/composerCapabilities";
@@ -194,6 +195,7 @@ export const SessionHarnessPicker = memo(function SessionHarnessPicker({
     modelLabelUnavailable,
     modelOptions,
     pickerSelectedModel,
+    modelRowStandIn,
     runsHarnessDefaultModel,
   } = useResolvedComposerModel(
     sessionId,
@@ -332,6 +334,7 @@ export const SessionHarnessPicker = memo(function SessionHarnessPicker({
   const composerFusion = composerFusionOption?.fusion;
   const fusionSelected = composerFusion !== undefined && isFusionModelUid(pickerSelectedModel);
   const modelValueForKey = (key: string): string | null => {
+    if (key === modelRowStandIn?.row) return modelRowStandIn.model;
     const option = modelOptions.find((model) => model.id === key);
     if (composerFusion !== undefined && key === composerFusionOption?.id)
       return composerFusion.default;
@@ -1137,12 +1140,20 @@ function useResolvedComposerModel(
   // request (`sessionModelOverride`) is input, never display state — rendering
   // a request as if it were truth is exactly how a record/pane divergence hides.
   const isReportedModelPicker = modelPickerKind === "claude" || modelPickerKind === "codex";
-  const pickerSelectedModel = selectedModelForPicker(
+  const reportedPickerModel = selectedModelForPicker(
     modelPickerKind,
     codexModelOptions,
     sessionModelOverride,
     llmModel,
   );
+  // A 1M session keeps its plain row (and that row's Effort flyout) in a catalog
+  // with no 1M rows. Picks on that row send the 1M model, so they keep its context.
+  const standInRow = isReportedModelPicker
+    ? extendedContextBaseRow(codexModelOptions, reportedPickerModel)
+    : null;
+  const modelRowStandIn =
+    standInRow && reportedPickerModel ? { row: standInRow, model: reportedPickerModel } : null;
+  const pickerSelectedModel = standInRow ?? reportedPickerModel;
   const effectiveModel = sessionModelSeeded
     ? (sessionModelOverride ?? llmModel)
     : nativeVendorOwnsModel
@@ -1174,6 +1185,7 @@ function useResolvedComposerModel(
     modelOptions,
     isNativeModelPicker,
     pickerSelectedModel,
+    modelRowStandIn,
     effectiveModel,
     modelLabel,
     modelLabelLoading,
