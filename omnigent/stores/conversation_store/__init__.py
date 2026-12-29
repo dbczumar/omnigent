@@ -2898,11 +2898,12 @@ class ConversationStore(ABC):
 
     def list_stored_waiting_session_ids(self, project_id: str, limit: int = 500) -> list[str]:
         """
-        Return runner-bound sessions of a project whose stored pending count is above zero.
+        Return runner-bound sessions of a project with a stored prompt or terminal block.
 
         The stored count mirrors prompts parked on whichever replica holds the
-        runner's tunnel, so another replica can find them. A store without that
-        mirror has none to report.
+        runner's tunnel, so another replica can find them. A stored ``blocked_on``
+        marks an agent parked on a prompt only its terminal can answer. A store
+        without those mirrors has none to report.
 
         :param project_id: The project's id, e.g. ``"proj_abc123"``.
         :param limit: Most ids to return.

@@ -418,6 +418,19 @@ def test_query_replies_stop_queueing_at_the_limit_and_resume(tmp_path: Path) -> 
         ),
         ("PostToolUse hook failed: exit 127", "input needed"),
         ("permission prompt", "permission prompt"),
+        (
+            "approve Bash: curl -s https://example.com/api/v1/items > /tmp/out/items.json",
+            "approve Bash: curl -s https://example.com/api/v1/items > items.json",
+        ),
+        (
+            "approve WebFetch: https://docs.example.com/guide/start",
+            "approve WebFetch: https://docs.example.com/guide/start",
+        ),
+        ("approve Read: file:///home/user/secret/a.py", "approve Read: file://a.py"),
+        (
+            'approve Bash: fetch https://x.example/a,/home/user/k.py "https://y.example/b"/home/user/z',
+            'approve Bash: fetch https://x.example/a,k.py "https://y.example/b"z',
+        ),
     ],
     ids=[
         "failed-hook-and-path",
@@ -425,6 +438,10 @@ def test_query_replies_stop_queueing_at_the_limit_and_resume(tmp_path: Path) -> 
         "home-and-relative",
         "only-a-failed-hook",
         "plain",
+        "url-kept-path-trimmed",
+        "url-only",
+        "file-url-is-a-host-path",
+        "path-glued-after-a-url",
     ],
 )
 def test_a_blocked_reason_names_the_prompt_without_host_paths(raw: str, shown: str) -> None:
