@@ -28,11 +28,14 @@ from typing import TYPE_CHECKING, Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from omnigent.errors import ErrorCode, OmnigentError
+from omnigent.factory.assignees import ASSIGNEE_LABEL, identity_assignee
+from omnigent.factory.identity_store import BACK_OFFICE_IDENTITY_UUID
 from omnigent.factory.project_settings import factory_settings, validate_mandate
 from omnigent.factory.tools import FactoryTools
 from omnigent.inner._subprocess_lifecycle import to_thread_joined
 from omnigent.omni_agents import agent_block
 from omnigent.omni_agents import spend as agent_spend
+from omnigent.omni_agents.back_office import BACK_OFFICE_SETUP_FAILED, ensure_back_office
 from omnigent.omni_agents.guidance import (
     AGENT_CREATE_TOOL_NAME,
     BUDGET_TOOL_NAME,
@@ -298,14 +301,17 @@ class OmniTaskTools:
         )
         if project is None or agent_block(project.config) is None:
             return _error(f"{TASK_TOOL_NAME} only works in an Omni Agent's sessions")
+        labels = [{"key": TASK_LABEL_KEY, "value": ""}]
+        # The back office decides who does the task; without one it waits for the coordinator.
+        back_office = await to_thread_joined(ensure_back_office, self._factory, project)
+        if back_office:
+            labels.append(
+                {"key": ASSIGNEE_LABEL, "value": identity_assignee(BACK_OFFICE_IDENTITY_UUID)}
+            )
         created = await self._board_tools.call(
             conversation,
             "ticket_create",
-            {
-                "title": title,
-                "description": record.details.strip(),
-                "labels": [{"key": TASK_LABEL_KEY, "value": ""}],
-            },
+            {"title": title, "description": record.details.strip(), "labels": labels},
             actor,
             request=request,
         )
@@ -318,6 +324,14 @@ class OmniTaskTools:
             ticket = None
         if not isinstance(ticket, dict) or "number" not in ticket:
             return created
+        if not back_office and isinstance(ticket.get("id"), str):
+            await self._board_tools.call(
+                conversation,
+                "ticket_comment",
+                {"ticket_id": ticket["id"], "text": BACK_OFFICE_SETUP_FAILED},
+                actor,
+                request=request,
+            )
         reference = f"T-{ticket['number']}"
         recorded_title = ticket.get("title", title)
         receipt = {

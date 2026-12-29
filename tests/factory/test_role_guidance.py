@@ -24,6 +24,7 @@ from omnigent.factory.instructions import (
 from omnigent.factory.role_guidance import (
     COORDINATION_SECTION,
     COORDINATOR_CONFLICTS_SECTION,
+    COORDINATOR_SECTION,
     LEAD_SKILL,
     PROMPT_ANSWER_POLICY,
     ROUTER_GUIDANCE,
@@ -663,6 +664,35 @@ def test_the_router_gets_no_home_space_guidance() -> None:
     router = SimpleNamespace(id="router-id", is_lead=False)
     text = for_session(router, router_id="router-id", spaces_on=True)
     assert HOME_SPACE_HEADING not in text
+
+
+def test_the_back_office_decides_and_files_and_the_coordinator_bounces_misfiled_work() -> None:
+    """On an agent's board the back office files work and keeps no branch; elsewhere a role
+    with its id is an ordinary role."""
+    from omnigent.factory.identity_store import BACK_OFFICE_IDENTITY_UUID
+    from omnigent.omni_agents.back_office import BACK_OFFICE_SECTION
+
+    back_office = SimpleNamespace(id=BACK_OFFICE_IDENTITY_UUID, is_lead=False)
+    text = for_session(back_office, router_id=LEAD_IDENTITY_UUID, agent_board=True)
+    assert BACK_OFFICE_SECTION in text
+    assert WORKER_CONFLICTS_SECTION not in text
+    assert COORDINATOR_SECTION not in text
+    flat = _flat(text)
+    for step in ("identity_create", "ticket_child_place", "project_ticket_file", "needs-human"):
+        assert step in flat
+    assert "Never do the work yourself" in flat
+    plain = for_session(back_office, router_id=LEAD_IDENTITY_UUID)
+    assert BACK_OFFICE_SECTION not in plain
+
+    # The coordinator leaves tasks to the back office and bounces misfiled work with a reason.
+    lead = SimpleNamespace(id=LEAD_IDENTITY_UUID, is_lead=True)
+    coordinator = _flat(
+        for_session(lead, router_id=LEAD_IDENTITY_UUID, agent_board=True, coordinator=True)
+    )
+    assert "New tasks (labeled `omni-task`) go to the back office" in coordinator
+    assert "reassign it to the Back office role to route again" in coordinator
+    assert "comment one line on it saying why it doesn't fit here" in coordinator
+    assert "don't leave it sitting" in coordinator
 
 
 def test_an_agent_boards_coordinator_is_kept_light(db_uri: str, runtime: FactoryRuntime) -> None:

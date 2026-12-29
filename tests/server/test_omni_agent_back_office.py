@@ -1,0 +1,306 @@
+"""An Omni Agent's back office, through the real server app.
+
+Activation adds the back office once. A task the front lead records is assigned to it,
+which starts a back-office session for that task with its guidance. That session adds
+the role the work needs and files a child ticket for it, and a worker starts on the
+child. A coordinator hands a misfiled ticket back to the back office with a reason,
+which starts a back-office session for it. When the back office can't be added, the
+task says so.
+"""
+
+from __future__ import annotations
+
+import uuid
+from typing import Any
+
+import pytest
+
+from omnigent.factory import tickets
+from omnigent.factory.access import FactoryCaller
+from omnigent.factory.identity_store import (
+    BACK_OFFICE_IDENTITY_UUID,
+    BACK_OFFICE_NAME,
+    LEAD_IDENTITY_UUID,
+    SqlAlchemyProjectIdentityStore,
+)
+from omnigent.factory.instructions import FactoryInstructionsProvider
+from omnigent.factory.role_guidance import COORDINATOR_SECTION, WORKER_CONFLICTS_SECTION
+from omnigent.factory.ticket_store import SqlAlchemyProjectTicketStore
+from omnigent.factory.ticket_workers import TicketWorkers, open_ticket_worker
+from omnigent.factory.tools import FactoryTools
+from omnigent.omni_agents.back_office import BACK_OFFICE_SECTION, BACK_OFFICE_SETUP_FAILED
+from omnigent.omni_agents.tools import TASK_LABEL_KEY, OmniTaskTools
+from omnigent.runner.identity import ORCHESTRATION_SOURCE_HEADER, token_bound_runner_id
+from omnigent.server.auth import LEVEL_MANAGE
+from omnigent.server.session_instructions import (
+    current_session_instructions,
+    register_session_instructions_provider,
+)
+from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConversationStore
+from omnigent.stores.project_store.sqlalchemy_store import SqlAlchemyProjectStore
+from tests.server.routes.test_factory_identity_sessions import (
+    ALICE,
+    HEADERS,
+    PROJECT_AGENT_ID,
+    _agent_in,
+    client_for,  # noqa: F401
+)
+from tests.server.test_factory_ticket_workers import _settled, _Turns
+from tests.server.test_factory_tools import RUNNER_TUNNEL_TOKEN_HEADER, _call
+
+pytestmark = pytest.mark.asyncio
+
+
+def _agent_project(db_uri: str) -> str:
+    project = SqlAlchemyProjectStore(db_uri).create(
+        uuid.uuid4().hex,
+        name="Omni",
+        user_id=ALICE,
+        # A workspace on this server, so its roles' sessions can start.
+        config={
+            "omni_agent": {"v": 1, "instructions": "Help Alice ship code.", "builtin": "omni"},
+            "agent_id": PROJECT_AGENT_ID,
+            "workspace": "/work/omni",
+        },
+    )
+    return project.id
+
+
+async def _activated(client: Any, db_uri: str) -> tuple[str, TicketWorkers, _Turns, list[Any]]:
+    """An activated agent with its ticket workers listening, as server startup sets up."""
+    app = client._transport.app
+    factory = app.state.factory
+    stops = [
+        register_session_instructions_provider(FactoryInstructionsProvider(factory)),
+        factory.register_tool_provider(FactoryTools(factory)),
+        factory.register_tool_provider(OmniTaskTools(factory)),
+    ]
+    project_id = _agent_project(db_uri)
+    activated = await client.post(f"/v1/omni-agents/{project_id}/activate", headers=HEADERS)
+    assert activated.status_code == 200, activated.text
+    turns = _Turns()
+    app.state.turn_delivery = turns
+    workers = TicketWorkers(app, factory)
+    workers.start()
+    stops.append(workers.stop)
+    return project_id, workers, turns, stops
+
+
+async def _stop(stops: list[Any]) -> None:
+    for stop in reversed(stops):
+        result = stop()
+        if result is not None:
+            await result
+
+
+def _as_session(db_uri: str, session_id: str) -> dict[str, str]:
+    """The headers a running session's tool bridge sends."""
+    token = f"runner-{uuid.uuid4().hex}"
+    SqlAlchemyConversationStore(db_uri).set_runner_id(session_id, token_bound_runner_id(token))
+    return {**HEADERS, ORCHESTRATION_SOURCE_HEADER: session_id, RUNNER_TUNNEL_TOKEN_HEADER: token}
+
+
+def _assignee(db_uri: str, project_id: str, ticket_id: str) -> str | None:
+    ticket = SqlAlchemyProjectTicketStore(db_uri).get_ticket(project_id, ticket_id)
+    assert ticket is not None
+    return next((label["value"] for label in ticket.labels if label["key"] == "assignee"), None)
+
+
+async def test_activation_adds_the_back_office_once(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client = client_for("factory")
+    project_id = _agent_project(db_uri)
+    for _ in range(2):
+        activated = await client.post(f"/v1/omni-agents/{project_id}/activate", headers=HEADERS)
+        assert activated.status_code == 200, activated.text
+    identities = SqlAlchemyProjectIdentityStore(db_uri)
+    listed = identities.list_identities(project_id, limit=50).items
+    assert sorted(identity.name for identity in listed) == [BACK_OFFICE_NAME, "Lead"]
+    back_office = identities.get_identity(project_id, BACK_OFFICE_IDENTITY_UUID)
+    assert back_office is not None and back_office.name == BACK_OFFICE_NAME
+
+    # An agent activated before there was a back office gets one on its next visit.
+    assert identities.delete_identity(project_id, BACK_OFFICE_IDENTITY_UUID, actor_user_id=ALICE)
+    again = await client.post(f"/v1/omni-agents/{project_id}/activate", headers=HEADERS)
+    assert again.status_code == 200, again.text
+    assert identities.identity_exists(project_id, BACK_OFFICE_IDENTITY_UUID)
+
+
+async def test_a_task_goes_to_the_back_office_which_files_the_work_for_a_new_role(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client = client_for("factory")
+    project_id, workers, turns, stops = await _activated(client, db_uri)
+    factory = client._transport.app.state.factory
+    try:
+        # The person asks for a code change; the front lead records it as a task.
+        front = _agent_in(db_uri, project_id)
+        failed, receipt = await _call(
+            client, front, "omni_task_record", title="Add a --dry-run flag to the deploy script"
+        )
+        assert not failed, receipt
+        task_id = receipt["id"]
+        assert _assignee(db_uri, project_id, task_id) == f"identity:{BACK_OFFICE_IDENTITY_UUID}"
+        await _settled(workers)
+
+        # The back office picks it up in a session of its own, with its guidance.
+        project = factory.project(project_id)
+        back_office = open_ticket_worker(factory, project, task_id, BACK_OFFICE_IDENTITY_UUID)
+        assert back_office is not None
+        assert any(
+            session_id == back_office.id and f"T-{receipt['number']}" in text
+            for session_id, text in turns.sent
+        )
+        # It routes the task and writes no code, so it gets no branch of its own.
+        assert not back_office.git_branch
+        text = current_session_instructions(back_office)
+        assert text is not None
+        assert BACK_OFFICE_SECTION in text
+        assert WORKER_CONFLICTS_SECTION not in text
+
+        # It adds the role the work needs and files the work as the task's child.
+        office = _as_session(db_uri, back_office.id)
+        failed, role = await _call(
+            client,
+            office,
+            "identity_create",
+            name="Engineer",
+            instructions="Make code changes in the agent's repository.",
+        )
+        assert not failed, role
+        failed, child = await _call(
+            client,
+            office,
+            "ticket_create",
+            title="Add --dry-run to deploy.sh",
+            labels=[{"key": "assignee", "value": "Engineer"}],
+        )
+        assert not failed, child
+        failed, placed = await _call(
+            client, office, "ticket_child_place", ticket_id=task_id, child_ticket_id=child["id"]
+        )
+        assert not failed, placed
+        failed, family = await _call(client, office, "ticket_children", ticket_id=task_id)
+        assert not failed, family
+        assert [item["ticket_id"] for item in family["children"]] == [child["id"]]
+        await _settled(workers)
+
+        # A worker from the new role starts on the child.
+        project = factory.project(project_id)
+        worker = open_ticket_worker(factory, project, child["id"], role["id"])
+        assert worker is not None
+        assert any(
+            session_id == worker.id and f"T-{child['number']}" in text
+            for session_id, text in turns.sent
+        )
+    finally:
+        await _stop(stops)
+
+
+async def test_a_coordinator_bounces_misfiled_work_to_the_back_office_with_a_reason(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client = client_for("factory")
+    project_id, workers, _turns, stops = await _activated(client, db_uri)
+    app = client._transport.app
+    factory = app.state.factory
+    try:
+        # The coordinator's guidance carries the rule.
+        assert "misfiled" in COORDINATOR_SECTION and "back office" in COORDINATOR_SECTION
+        writer = factory.identities.create_identity(
+            project_id, actor_user_id=ALICE, name="Engineer", instructions="Change code."
+        )
+        caller = FactoryCaller(ALICE, factory.project(project_id), LEVEL_MANAGE)
+        misfiled = tickets.create_ticket(
+            factory,
+            caller,
+            title="Plan the team offsite",
+            labels=[{"key": "assignee", "value": writer.id}],
+        )
+        await _settled(workers)
+        assert open_ticket_worker(factory, factory.project(project_id), misfiled["id"], writer.id)
+
+        # The coordinator (the Lead) hands it back to the back office, with a reason.
+        lead = factory.identities.get_identity(project_id, LEAD_IDENTITY_UUID)
+        assert lead is not None and lead.active_session_id is not None
+        coordinator = _as_session(db_uri, lead.active_session_id)
+        failed, said = await _call(
+            client,
+            coordinator,
+            "ticket_update",
+            ticket_id=misfiled["id"],
+            add_labels=[{"key": "assignee", "value": f"identity:{BACK_OFFICE_IDENTITY_UUID}"}],
+        )
+        assert not failed, said
+        reason = "Not code work: an offsite isn't this agent's kind; back office, please re-route."
+        failed, said = await _call(
+            client, coordinator, "ticket_comment", ticket_id=misfiled["id"], text=reason
+        )
+        assert not failed, said
+        await _settled(workers)
+
+        project = factory.project(project_id)
+        assert open_ticket_worker(factory, project, misfiled["id"], writer.id) is None
+        assert open_ticket_worker(factory, project, misfiled["id"], BACK_OFFICE_IDENTITY_UUID)
+        events = SqlAlchemyProjectTicketStore(db_uri).list_events(
+            project_id, misfiled["id"], limit=50
+        )
+        assert any(reason in str(event) for event in events.items)
+    finally:
+        await _stop(stops)
+
+
+async def test_a_task_says_so_when_the_back_office_cant_be_added(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client = client_for("factory")
+    project_id, _workers, _turns, stops = await _activated(client, db_uri)
+    factory = client._transport.app.state.factory
+    try:
+        # Another role took the name, so the back office can't come back.
+        identities = factory.identities
+        assert identities.delete_identity(
+            project_id, BACK_OFFICE_IDENTITY_UUID, actor_user_id=ALICE
+        )
+        identities.create_identity(project_id, actor_user_id=ALICE, name=BACK_OFFICE_NAME)
+
+        front = _agent_in(db_uri, project_id)
+        failed, receipt = await _call(client, front, "omni_task_record", title="Rotate the keys")
+        assert not failed, receipt
+        assert _assignee(db_uri, project_id, receipt["id"]) is None
+        ticket = SqlAlchemyProjectTicketStore(db_uri).get_ticket(project_id, receipt["id"])
+        assert ticket is not None and {label["key"] for label in ticket.labels} == {TASK_LABEL_KEY}
+        events = SqlAlchemyProjectTicketStore(db_uri).list_events(
+            project_id, receipt["id"], limit=50
+        )
+        assert any(BACK_OFFICE_SETUP_FAILED in str(event) for event in events.items)
+    finally:
+        await _stop(stops)
+
+
+async def test_a_retired_back_office_leaves_tasks_to_the_coordinator(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client = client_for("factory")
+    project_id, _workers, _turns, stops = await _activated(client, db_uri)
+    factory = client._transport.app.state.factory
+    try:
+        # A Manager retires the back office; the person's task is still recorded.
+        factory.settings.set_retired(
+            project_id,
+            BACK_OFFICE_IDENTITY_UUID,
+            actor_user_id=ALICE,
+            retirement={"retired_at": 1, "reason": "Routing by hand for now"},
+        )
+        front = _agent_in(db_uri, project_id)
+        failed, receipt = await _call(client, front, "omni_task_record", title="Rotate the keys")
+        assert not failed, receipt
+        assert _assignee(db_uri, project_id, receipt["id"]) is None
+    finally:
+        await _stop(stops)

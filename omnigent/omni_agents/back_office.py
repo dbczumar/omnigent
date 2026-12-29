@@ -1,0 +1,110 @@
+"""An Omni Agent's back office: the team member that decides who does each new task.
+
+An agent has three layers. Its front lead talks with a person and files their task.
+The back office picks the task up in a session of its own, one per task, and decides
+who does the work: this agent (adding the roles it needs), another agent, or a new
+agent. It files the work as ordered children of the task and keeps the task's state
+current. The coordinator triages, assigns and unblocks, and workers each do one ticket.
+
+The back office is a role with a fixed id on the agent's project, so a task can be
+assigned to it the moment it's filed, and its sessions are ticket workers like any
+other role's. People never see it unless a Manager opens the agent's internals.
+"""
+
+from __future__ import annotations
+
+import logging
+from typing import TYPE_CHECKING
+
+from omnigent.errors import ErrorCode, OmnigentError
+from omnigent.factory.identity_store import (
+    BACK_OFFICE_IDENTITY_UUID,
+    BACK_OFFICE_NAME,
+    retired_identities,
+)
+from omnigent.factory.project_settings import factory_settings
+
+if TYPE_CHECKING:
+    from omnigent.entities import Project
+    from omnigent.factory.runtime import FactoryRuntime
+
+_logger = logging.getLogger(__name__)
+
+#: The back office's own instructions. Its full method is :data:`BACK_OFFICE_SECTION`,
+#: which every one of its sessions gets, so a stored edit can't drop it.
+BACK_OFFICE_INSTRUCTIONS = (
+    "Decide who does each new task this agent gets, file the work, and keep the task's "
+    "state current. Never do the work yourself."
+)
+
+#: What a task says when its agent has no back office to pick it up.
+BACK_OFFICE_SETUP_FAILED = (
+    "Setup: this agent's back office couldn't be added, so its coordinator will route "
+    "this task instead."
+)
+
+#: The guidance a back-office session gets on an agent's board.
+BACK_OFFICE_SECTION = """\
+## Back office
+You are this agent's back office. People never talk to you: the front lead filed this
+task for the person who asked, and you decide who does it. Never do the work yourself.
+1. Read the task with `omnigent_factory__ticket_get`, and the agent's mandate and roles
+   with `omnigent_factory__project_get` and `omnigent_factory__identity_list`.
+2. Decide who does it:
+   - **This agent**, when the work fits its mandate. Use a role that fits, or add one
+     with `omnigent_factory__identity_create` (a short name and instructions for that
+     kind of work). Don't add a role when one already fits.
+   - **Another agent**, when the work is that agent's kind: file it there with
+     `omnigent_factory__project_ticket_file`, naming this task in the request.
+   - **A new agent**, when no agent fits and the work will recur: create one with
+     `omni_agent_create`, then file the work there.
+3. File each piece of work as its own ticket with `omnigent_factory__ticket_create`,
+   assigned to the role that does it (`assignee` label), then place it under this task
+   in the order it should happen with `omnigent_factory__ticket_child_place`. A ticket
+   filed on another agent's board is a request: note its reference on this task.
+4. Move this task to the stage that fits and post one short line on it saying who is
+   doing what. Keep it current as the children move; when they're all done, move the
+   task to done.
+- If you can't set the work up (a role or agent you can't create, a refused filing),
+  say so on this task in one line and raise `needs-human` on it. Don't leave it silent.
+- A ticket handed back to you as misfiled: read the reason on it, then route it again
+  as above. Don't send it back to the agent that bounced it."""
+
+
+def ensure_back_office(factory: FactoryRuntime, project: Project) -> bool:
+    """Create *project*'s back office unless it has one; ``True`` when it exists.
+
+    Created as the project's owner, so a project someone owns needs no session for it.
+    ``False`` when it's retired, or couldn't be added: the failure is logged and the
+    agent works without one, its tasks waiting for the coordinator as they did before.
+    """
+    # A back office a Manager retired takes no tasks until it's restored.
+    if BACK_OFFICE_IDENTITY_UUID in retired_identities(factory_settings(project.config)):
+        return False
+    if factory.identities.identity_exists(project.id, BACK_OFFICE_IDENTITY_UUID):
+        return True
+    try:
+        factory.identities.create_identity(
+            project.id,
+            actor_user_id=project.user_id,
+            name=BACK_OFFICE_NAME,
+            instructions=BACK_OFFICE_INSTRUCTIONS,
+            identity_id=BACK_OFFICE_IDENTITY_UUID,
+        )
+    except OmnigentError as exc:
+        # Two first visits race to create it; the other one won.
+        if exc.code == ErrorCode.ALREADY_EXISTS and factory.identities.identity_exists(
+            project.id, BACK_OFFICE_IDENTITY_UUID
+        ):
+            return True
+        _logger.warning(
+            "Couldn't add the back office to Omni Agent project %s: %s", project.id, exc
+        )
+        return False
+    except Exception:
+        # Optional setup: activation and task recording go on without it.
+        _logger.warning(
+            "Couldn't add the back office to Omni Agent project %s", project.id, exc_info=True
+        )
+        return False
+    return True
