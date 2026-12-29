@@ -250,7 +250,7 @@ function renderDesktopPicker({
   hostId?: string | null;
   hosts?: Host[];
   harnessLabel?: string;
-  modelPickerKind?: "claude" | "codex" | null;
+  modelPickerKind?: "claude" | "codex" | "cursor" | null;
   options?: typeof OPTIONS;
 } = {}) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -721,6 +721,30 @@ it.each([
     expect(menu).not.toHaveTextContent(/Loading model|Model name unavailable/);
   },
 );
+
+it("doesn't call a kept model request the default after a switch", () => {
+  useChatStore.setState({
+    conversationId: "active",
+    sessionHarness: "codex-native",
+    llmModel: null,
+    sessionModelOverride: "gpt-5.5",
+    sessionReasoningEffort: "high",
+  });
+  renderDesktopPicker({ harnessLabel: "Codex", modelPickerKind: "codex", options: [] });
+  expect(screen.getByTestId("composer-config-gear")).not.toHaveTextContent("Default");
+});
+
+it("doesn't call a vendor-owned model the default before it is reported", () => {
+  useChatStore.setState({
+    conversationId: "active",
+    sessionHarness: "cursor-native",
+    llmModel: null,
+    nativeVendorOwnsModel: true,
+    sessionReasoningEffort: "high",
+  });
+  renderDesktopPicker({ harnessLabel: "Cursor", modelPickerKind: "cursor", options: [] });
+  expect(screen.getByTestId("composer-config-gear")).not.toHaveTextContent("Default");
+});
 
 it("names a Claude model id by its family next to the effort", () => {
   useChatStore.setState({
