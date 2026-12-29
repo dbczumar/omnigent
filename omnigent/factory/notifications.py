@@ -2852,8 +2852,13 @@ class FactoryNotifications:
         # Raised to Urgent on an agent's board, the coordinator hears of it now too.
         if is_agent_board(project) and changes.get("priority") == priority_name(PRIORITY_URGENT):
             router = self._router(project, load_roles)
-            if router is not None and router.id != event.actor.session_id:
-                deliveries.append(_Delivery(router, urgent_router_turn(ticket), worker=False))
+            if (
+                router is not None
+                and router.id != event.actor.session_id
+                and (worker is None or router.id != worker.id)
+            ):
+                turn = urgent_router_turn(ticket, worker_told=worker is not None)
+                deliveries.append(_Delivery(router, turn, worker=False))
         return _Plan([deliveries]) if deliveries else None
 
     def _agent_comment_to_worker(
