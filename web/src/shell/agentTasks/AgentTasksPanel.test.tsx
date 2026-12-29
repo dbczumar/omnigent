@@ -521,10 +521,27 @@ describe("AgentTasksPanel", () => {
     expect(screen.queryByTestId("agent-task-filter-all")).not.toBeInTheDocument();
   });
 
-  it("shows Omni's tasks with no filter control", async () => {
-    renderPanel(board, "conv_1", undefined, { access: "owner", builtin: "omni" });
-    expect(await screen.findByTestId("agent-tasks-waiting")).toBeInTheDocument();
+  it("shows all of Omni's tasks, with no filter control or who asked", async () => {
+    const handed = task({ id: "t-handed", via: "Deploys", requested_by: "sam@example.com" });
+    renderPanel((filter) => (filter === "all" ? [...board, handed] : board), "conv_1", undefined, {
+      access: "owner",
+      builtin: "omni",
+    });
+    expect(await screen.findByTestId("agent-task-t-handed")).toBeInTheDocument();
     expect(screen.queryByTestId("agent-task-filters")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("agent-task-requester-t-handed")).not.toBeInTheDocument();
+  });
+
+  it("keeps the picked filter after opening a task and coming back", async () => {
+    renderPanel(board, "conv_1", undefined, { access: "manager" });
+    const user = userEvent.setup();
+    await user.click(await screen.findByTestId("agent-task-filter-all"));
+    await user.click(await screen.findByTestId("agent-task-t-work"));
+    await user.click(await screen.findByRole("button", { name: "Tasks" }));
+    expect(await screen.findByTestId("agent-task-filter-all")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
   });
 
   it("shows the month's results beside its spend for the owner and Managers", async () => {

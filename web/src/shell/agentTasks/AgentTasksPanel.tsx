@@ -144,6 +144,8 @@ export function AgentTasksPanel({
 }) {
   const focused = useFocusedTask(conversationId);
   const detailShown = useTaskDetailShown(conversationId);
+  // Kept here, above the list, so the filter survives opening a task and coming back.
+  const [picked, setPicked] = useState<AgentTaskFilter>("mine");
   if (conversationId && focused && detailShown) {
     return (
       <div
@@ -159,28 +161,40 @@ export function AgentTasksPanel({
       </div>
     );
   }
-  return <AgentTaskList projectId={projectId} conversationId={conversationId} />;
+  return (
+    <AgentTaskList
+      projectId={projectId}
+      conversationId={conversationId}
+      picked={picked}
+      onPick={setPicked}
+    />
+  );
 }
 
 function AgentTaskList({
   projectId,
   conversationId,
+  picked,
+  onPick,
 }: {
   projectId: string;
   conversationId: string | null;
+  picked: AgentTaskFilter;
+  onPick: (filter: AgentTaskFilter) => void;
 }) {
   const navigate = useNavigate();
   const agent = useAgent(projectId);
   const filters = agentTaskFilters(agent);
-  const [picked, setPicked] = useState<AgentTaskFilter>("mine");
-  // A filter the viewer lost, such as All after being moved down to Editor, falls back to Mine.
-  const filter = filters.includes(picked) ? picked : "mine";
+  // Omni's board and the agents it made are its owner's alone, so it lists all of them. A
+  // filter the viewer lost, such as All after being moved down to Editor, falls back to Mine.
+  const filter: AgentTaskFilter =
+    agent?.builtin === "omni" ? "all" : filters.includes(picked) ? picked : "mine";
   const { data, error, isLoading } = useAgentTasks(projectId, filter);
   const spend = useAgentSpend(projectId).data;
   const agentName = agent?.name ?? null;
   const viewerId = useViewerId();
   const requesterOf = (task: GlobalTask): string | null => {
-    if (filter !== "all" || !task.requested_by) return null;
+    if (filter !== "all" || filters.length === 0 || !task.requested_by) return null;
     return task.requested_by === viewerId ? "you" : personName(task.requested_by);
   };
   const { waiting, open, done } = useMemo(() => splitAgentTasks(data ?? []), [data]);
@@ -230,7 +244,7 @@ function AgentTaskList({
                 ? "bg-muted text-foreground"
                 : "text-muted-foreground hover:bg-muted/60",
             )}
-            onClick={() => setPicked(option)}
+            onClick={() => onPick(option)}
           >
             {FILTER_LABELS[option]}
           </button>

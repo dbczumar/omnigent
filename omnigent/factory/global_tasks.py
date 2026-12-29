@@ -414,7 +414,7 @@ def list_tasks(
         if row["needs_you"]:
             return True
         if agent_filter == "mine":
-            return user_id is not None and ticket.requested_by == user_id
+            return user_id is not None and user_id in (ticket.requested_by, ticket.owner_id)
         if agent_filter == "projects":
             return from_my_projects(ticket)
         return True
