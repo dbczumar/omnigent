@@ -146,3 +146,23 @@ def test_only_this_projects_top_level_unarchived_waiting_sessions_are_listed(
 
     assert [row["id"] for row in _waiting(client, ALICE)] == [waiting]
     assert _waiting(client, ALICE, "f" * 32) == []
+
+
+def test_a_prompt_parked_on_another_replica_is_listed_from_the_stored_count(
+    db_uri: str,
+) -> None:
+    seed = _Seed(db_uri)
+    elsewhere = seed.session()
+    seed.conversations.set_runner_id(elsewhere, "runner_on_another_replica")
+    seed.conversations.set_pending_elicitation_count(elsewhere, 1)
+    # Without a runner, only this replica's index counts: a stored count can lag a resolve.
+    unbound = seed.session()
+    seed.conversations.set_pending_elicitation_count(unbound, 1)
+    other_project = seed.session(project_id=OTHER_PROJECT_ID)
+    seed.conversations.set_runner_id(other_project, "runner_on_another_replica")
+    seed.conversations.set_pending_elicitation_count(other_project, 1)
+    client = _client(db_uri)
+
+    rows = _waiting(client, ALICE)
+    assert [row["id"] for row in rows] == [elsewhere]
+    assert rows[0]["pending_elicitations_count"] == 1

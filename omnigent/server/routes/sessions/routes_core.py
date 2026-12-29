@@ -4829,11 +4829,15 @@ def register_core_routes(
             caller can read, with the same fields as the session-updates stream.
         """
         user_id = _require_user(request, auth_provider)
-        pending_ids = pending_elicitations.pending_session_ids()
-        if not pending_ids:
-            return {"data": []}
+        local_ids = pending_elicitations.pending_session_ids()
 
         def _waiting_ids() -> list[str]:
+            # A prompt parked on another replica shows only in the stored count,
+            # which the row builder also reads for runner-bound sessions.
+            stored_ids = conversation_store.list_stored_waiting_session_ids(project_id)
+            pending_ids = list(dict.fromkeys([*local_ids, *stored_ids]))
+            if not pending_ids:
+                return []
             by_id = conversation_store.get_conversations(pending_ids)
             return [
                 conv.id
