@@ -171,6 +171,52 @@ class TestBudgetExhaustedSkip:
         assert await default_model("claude-native", rows, host_id="host-a") == DEFAULT_OPUS
 
 
+class TestUnresponsiveSkip:
+    @pytest.fixture(autouse=True)
+    def _forget(self) -> Any:
+        launch_defaults._unresponsive.clear()
+        yield
+        launch_defaults._unresponsive.clear()
+
+    async def test_default_model_skips_a_model_that_never_answered_on_that_host(self) -> None:
+        async def rows(_harness: str) -> list[dict[str, Any]]:
+            return MANAGED_ROWS
+
+        launch_defaults.note_model_unresponsive("host-a", "claude-native", DEFAULT_OPUS.upper())
+        assert await default_model("claude-native", rows, host_id="host-a") == NEWER_OPUS
+        # Another host has its own record of the model.
+        assert await default_model("claude-native", rows, host_id="host-b") == DEFAULT_OPUS
+
+    async def test_the_skip_expires_after_thirty_minutes(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        now = [1000.0]
+        monkeypatch.setattr(launch_defaults.time, "monotonic", lambda: now[0])
+
+        async def rows(_harness: str) -> list[dict[str, Any]]:
+            return MANAGED_ROWS
+
+        assert launch_defaults.UNRESPONSIVE_SKIP_S == 30 * 60
+        launch_defaults.note_model_unresponsive("host-a", "claude-native", DEFAULT_OPUS)
+        now[0] += launch_defaults.UNRESPONSIVE_SKIP_S - 1
+        assert await default_model("claude-native", rows, host_id="host-a") == NEWER_OPUS
+        now[0] += 2
+        assert await default_model("claude-native", rows, host_id="host-a") == DEFAULT_OPUS
+
+    async def test_an_unresponsive_model_is_skipped_by_the_pick_it_runs_as(self) -> None:
+        async def rows(_harness: str) -> list[dict[str, Any]]:
+            return CLAUDE_ROWS
+
+        launch_defaults.note_model_unresponsive("host-a", "claude-native", "claude-opus-5-5")
+        assert await default_model("claude-native", rows, host_id="host-a") == "sonnet"
+
+    def test_nothing_is_recorded_without_a_host_harness_or_model(self) -> None:
+        launch_defaults.note_model_unresponsive(None, "claude-native", DEFAULT_OPUS)
+        launch_defaults.note_model_unresponsive("host-a", None, DEFAULT_OPUS)
+        launch_defaults.note_model_unresponsive("host-a", "claude-native", None)
+        assert launch_defaults._unresponsive == {}
+
+
 class TestStrongestModel:
     def test_the_strongest_family_beats_the_harness_default(self) -> None:
         assert strongest_model(CLAUDE_ROWS) == "opus"

@@ -4391,6 +4391,7 @@ def _publish_external_output_text_delta(session_id: str, body: SessionEventInput
         index=index,
         final=final,
     )
+    session_live_state.note_scheduled_run_output(session_id)
     session_stream.publish(session_id, event.model_dump(exclude_none=True))
 
 
@@ -4419,6 +4420,7 @@ def _publish_external_tool_output_delta(session_id: str, body: SessionEventInput
         call_id=call_id,
         delta=delta,
     )
+    session_live_state.note_scheduled_run_output(session_id)
     session_stream.publish(session_id, event.model_dump(exclude_none=True))
 
 
@@ -4461,6 +4463,7 @@ def _publish_external_output_reasoning_delta(session_id: str, body: SessionEvent
             ReasoningStartedEvent(type="response.reasoning.started").model_dump(exclude_none=True),
         )
     event = ReasoningTextDeltaEvent(type="response.reasoning_text.delta", delta=delta)
+    session_live_state.note_scheduled_run_output(session_id)
     session_stream.publish(session_id, event.model_dump(exclude_none=True))
 
 
