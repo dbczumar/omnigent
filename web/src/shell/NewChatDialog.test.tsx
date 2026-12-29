@@ -16761,7 +16761,7 @@ describe("NewChatLandingScreen agent landing", () => {
       // The greeting area grows and scrolls on its own, so the composer sits at the bottom.
       expect(screen.getByTestId("agent-landing-area")).toHaveClass(
         "max-md:flex-1",
-        "max-md:overflow-y-auto",
+        "overflow-y-auto",
       );
       expect(screen.getByTestId("new-chat-landing-input")).toHaveAttribute(
         "placeholder",

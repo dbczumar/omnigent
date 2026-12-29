@@ -52,7 +52,12 @@ def _screenshot(page: Page, name: str) -> None:
     folder = os.environ.get("OMNIGENT_E2E_SCREENSHOT_DIR")
     if folder:
         # A popover still fading in would read as half-drawn.
-        page.evaluate("Promise.all(document.getAnimations().map((a) => a.finished))")
+        # A spinner never finishes, and a cancelled fade rejects, so neither holds the shot.
+        page.evaluate(
+            "Promise.allSettled(document.getAnimations()"
+            ".filter((a) => a.effect?.getComputedTiming().iterations !== Infinity)"
+            ".map((a) => a.finished))"
+        )
         page.screenshot(path=str(Path(folder) / f"{name}.png"))
 
 
@@ -78,10 +83,14 @@ def test_a_picked_name_and_icon_make_the_agent_and_its_icon_changes_later(
     page.goto(f"{live_server}/inbox")
     page.get_by_test_id("sidebar-agents-new").click()
     expect(page.get_by_test_id("agent-landing")).to_be_visible()
+    # Its header reads as its chat's will, before the chat exists.
+    title = page.get_by_test_id("header-title-slot").get_by_test_id("agent-chat-title")
+    expect(title).to_have_text("New agent· private to you")
     _screenshot(page, "new-agent-unpicked-desktop")
     _pick_name_and_icon(page, "Pager Pal", "ducky", "new-agent-palette-desktop")
     # Picking saves nothing until the first message.
     assert _agents(live_server).keys() == before.keys()
+    expect(title).to_have_text("Pager Pal· private to you")
     page.get_by_test_id("new-chat-landing-input").fill(_MESSAGE)
     _screenshot(page, "new-agent-picked-desktop")
 
@@ -94,6 +103,8 @@ def test_a_picked_name_and_icon_make_the_agent_and_its_icon_changes_later(
     assert (agent["name"], agent["icon"]) == ("Pager Pal", "ducky")
     row = page.get_by_test_id("sidebar-agents").get_by_test_id(f"sidebar-agent-{agent_id}")
     expect(row).to_contain_text("Pager Pal", timeout=30_000)
+    expect(page.get_by_test_id("agent-chat-title")).to_contain_text("Pager Pal")
+    expect(page.get_by_test_id("agent-chat-title")).to_contain_text("private to you")
 
     # From the nav's menu.
     row.hover()
@@ -146,10 +157,27 @@ def test_phone_picks_a_name_and_icon_before_the_first_message(
     page.goto(f"{live_server}/?new-agent=1")
     expect(page.get_by_test_id("new-chat-landing-input")).to_be_visible(timeout=30_000)
     _screenshot(page, "new-agent-unpicked-phone")
+    title = page.get_by_test_id("header-title-slot").get_by_test_id("agent-chat-title")
+    expect(title).to_have_text("New agent")
     _pick_name_and_icon(page, "Phone Pal", "boo", "new-agent-palette-phone")
+    expect(title).to_have_text("Phone Pal")
     page.get_by_test_id("new-chat-landing-input").fill(_MESSAGE)
     _screenshot(page, "new-agent-picked-phone")
     page.get_by_test_id("new-chat-landing-submit").click()
     expect(page).to_have_url(re.compile(r"/c/[^/?]+$"), timeout=60_000)
     created = [agent for key, agent in _agents(live_server).items() if key not in before]
     assert [(agent["name"], agent["icon"]) for agent in created] == [("Phone Pal", "boo")]
+
+
+@pytest.mark.sidebar_product_default
+def test_an_agents_landing_before_its_first_chat_has_its_header(
+    page: Page, live_server: str, online_host: str
+) -> None:
+    page.set_viewport_size(_DESKTOP)
+    page.goto(f"{live_server}/inbox")
+    page.get_by_test_id("sidebar-agents").get_by_test_id("sidebar-agent-omni").click()
+    expect(page).to_have_url(re.compile(r"/\?project=Omni"))
+    title = page.get_by_test_id("header-title-slot").get_by_test_id("agent-chat-title")
+    expect(title).to_contain_text("Omni", timeout=30_000)
+    expect(title).to_contain_text("private to you")
+    _screenshot(page, "omni-landing-header-desktop")
