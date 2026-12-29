@@ -1293,6 +1293,9 @@ _LAUNCH_CONFIG_RETRYABLE_STATUS = frozenset({500, 502, 503, 504})
 # this long in all, across the timeout/5xx retries. The server gives the runner 10 s
 # to answer a terminal ensure, and the launch after the read takes a few more seconds.
 _LAUNCH_CONFIG_RATE_LIMIT_BUDGET_S = 5.0
+# The standing-approvals read waits less: it follows the metadata read, which may have
+# used that whole budget, and a launch without the rules only prompts as usual.
+_STANDING_APPROVALS_RATE_LIMIT_BUDGET_S = 2.0
 # The read's clock for that budget; tests replace it to step time.
 _launch_config_clock = time.monotonic
 
@@ -10428,7 +10431,7 @@ async def _standing_approvals_for_launch(
                 f"/v1/sessions/{urllib.parse.quote(session_id, safe='')}/standing-approvals",
                 timeout=_LAUNCH_CONFIG_FETCH_TIMEOUT_S,
             ),
-            budget_s=_LAUNCH_CONFIG_RATE_LIMIT_BUDGET_S,
+            budget_s=_STANDING_APPROVALS_RATE_LIMIT_BUDGET_S,
         )
         data = response.json().get("data") if response.status_code == 200 else None
     except (httpx.HTTPError, ValueError, AttributeError):

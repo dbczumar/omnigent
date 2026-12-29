@@ -617,7 +617,9 @@ export async function updateOmniAgentSkill(
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(change),
         retryRateLimited: true,
-        replaces: `omni-agent:${agentId}:skill:${name}`,
+        replaces: Object.keys(change).map(
+          (field) => `omni-agent:${agentId}:skill:${name}:${field}`,
+        ),
       },
     ),
   );
