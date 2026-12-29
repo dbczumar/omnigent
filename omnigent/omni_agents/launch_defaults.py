@@ -387,11 +387,16 @@ async def _move_legacy_pick(
         moved = (
             target if target is not None and fresh.model_override == conv.model_override else None
         )
-        conversation_store.update_conversation_with_changes(
-            conv.id,
-            **({"model_override": moved} if moved is not None else {}),
-            label_updates={DEFAULTS_APPLIED_LABEL_KEY: DEFAULTS_APPLIED},
-        )
+        if moved is None:
+            conversation_store.update_conversation_with_changes(
+                conv.id, label_updates={DEFAULTS_APPLIED_LABEL_KEY: DEFAULTS_APPLIED}
+            )
+        else:
+            conversation_store.update_conversation_with_changes(
+                conv.id,
+                model_override=moved,
+                label_updates={DEFAULTS_APPLIED_LABEL_KEY: DEFAULTS_APPLIED},
+            )
         return moved
 
     moved = await asyncio.to_thread(write)
@@ -410,6 +415,69 @@ The next message hands it to the pane in-band, then clears it.
 """
 BUDGET_MOVED_FROM_LABEL_KEY = "omni_agent.budget_moved_from"
 """The model, out of budget, that a session was moved off. Kept as a record."""
+
+
+async def repin_retired_pick(
+    conv: Conversation,
+    conversation_store: ConversationStore,
+    harness: str | None,
+    model_options: Callable[[str], Any],
+    retired: str,
+) -> str | None:
+    """Move an agent's session whose pick its host stopped serving onto the strongest one left.
+
+    The pane already relaunched on its provider's default, which can be a much
+    weaker model; the next message hands it the new pick (see
+    :data:`BUDGET_MOVED_MODEL_LABEL_KEY`). A pick made since the retirement
+    wins. Never raises.
+
+    :param conv: The session whose pick was just retired, e.g. after a relaunch.
+    :param harness: The harness it runs, e.g. ``"claude-native"``.
+    :param model_options: Awaitable factory returning the host's rows for a harness.
+    :param retired: The pick the launch couldn't serve, so it isn't chosen again.
+    :returns: The model the session moved to, or ``None`` when it didn't move.
+    """
+    try:
+        return await _repin_retired(conv, conversation_store, harness, model_options, retired)
+    except Exception:
+        _logger.warning("Couldn't move an agent session off a retired model", exc_info=True)
+        return None
+
+
+async def _repin_retired(
+    conv: Conversation,
+    conversation_store: ConversationStore,
+    harness: str | None,
+    model_options: Callable[[str], Any],
+    retired: str,
+) -> str | None:
+    import asyncio
+
+    if harness is None or not await asyncio.to_thread(_is_agent_session, conv):
+        return None
+    skip = budget_exhausted_models(conv.host_id, harness) | {retired.lower()}
+    target = pick_default_model(harness, await _usable_rows(harness, model_options), skip=skip)
+    if target is None:
+        return None
+
+    def write() -> bool:
+        fresh = conversation_store.get_conversation(conv.id)
+        if fresh is None or fresh.model_override is not None:
+            return False
+        conversation_store.update_conversation_with_changes(
+            conv.id,
+            model_override=target,
+            label_updates={BUDGET_MOVED_MODEL_LABEL_KEY: target},
+        )
+        return True
+
+    if not await asyncio.to_thread(write):
+        return None
+    _logger.info(
+        "Agent session moved off a model its host no longer serves",
+        extra={"session_id": conv.id, "from_model": retired, "model_override": target},
+    )
+    return target
 
 
 def _move_off(

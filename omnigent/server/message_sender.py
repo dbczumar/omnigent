@@ -115,7 +115,7 @@ def sender_today(factory: Any, conversation: Any) -> str | None:
     # The date is context; a failed read leaves it out rather than failing the send.
     try:
         return agent_chat_today(factory, conversation)
-    except Exception:  # noqa: BLE001 - the date is optional context
+    except Exception:  # the date is optional context
         logger.warning("Couldn't read today's date for an agent chat", exc_info=True)
         return None
 

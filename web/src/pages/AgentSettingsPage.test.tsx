@@ -7,6 +7,8 @@ import type * as FactoryApi from "@/lib/factoryApi";
 import type * as OmniAgentsApi from "@/lib/omniAgentsApi";
 import type {
   OmniAgent,
+  OmniAgentSkill,
+  OmniAgentSkillDetail,
   OmniAgentSlackApp,
   OmniAgentSpend,
   WorkerHarnessSetting,
@@ -28,6 +30,10 @@ const api = vi.hoisted(() => ({
   getOmniAgentSlackApp: vi.fn(),
   addOmniAgentToSlack: vi.fn(),
   removeOmniAgentFromSlack: vi.fn(),
+  listOmniAgentSkills: vi.fn(),
+  getOmniAgentSkill: vi.fn(),
+  updateOmniAgentSkill: vi.fn(),
+  deleteOmniAgentSkill: vi.fn(),
   viewerId: vi.fn<() => string | null>(),
 }));
 
@@ -46,6 +52,10 @@ vi.mock("@/lib/omniAgentsApi", async (importOriginal) => ({
   getOmniAgentSlackApp: api.getOmniAgentSlackApp,
   addOmniAgentToSlack: api.addOmniAgentToSlack,
   removeOmniAgentFromSlack: api.removeOmniAgentFromSlack,
+  listOmniAgentSkills: api.listOmniAgentSkills,
+  getOmniAgentSkill: api.getOmniAgentSkill,
+  updateOmniAgentSkill: api.updateOmniAgentSkill,
+  deleteOmniAgentSkill: api.deleteOmniAgentSkill,
 }));
 vi.mock("@/lib/factoryApi", async (importOriginal) => ({
   ...(await importOriginal<typeof FactoryApi>()),
@@ -90,7 +100,7 @@ function agent(overrides: Partial<OmniAgent> = {}): OmniAgent {
     owner: "me@example.com",
     identity: "me@example.com",
     access: "owner",
-    icon: null,
+    icon: "",
     worker_harness: null,
     created_at: 0,
     updated_at: 0,
@@ -170,6 +180,7 @@ beforeEach(() => {
   api.getWorkerHarness.mockResolvedValue(workerHarness());
   api.getOmniAgentSources.mockResolvedValue([]);
   api.getOmniAgentSlackApp.mockResolvedValue(slackApp({ can_add: false }));
+  api.listOmniAgentSkills.mockResolvedValue([]);
 });
 
 describe("AgentSettingsPage", () => {
@@ -815,5 +826,136 @@ describe("AgentSettingsPage", () => {
       fireEvent.click(within(group).getByRole("button", { name: "Add to Slack" }));
       expect(await within(group).findByRole("alert")).toHaveTextContent("invalid_auth");
     });
+  });
+});
+
+function skill(overrides: Partial<OmniAgentSkill> = {}): OmniAgentSkill {
+  return {
+    name: "review-migrations",
+    description: "Checks schema migrations before they ship.",
+    updated_at: 1_767_000_000,
+    ...overrides,
+  };
+}
+
+function skillDetail(overrides: Partial<OmniAgentSkillDetail> = {}): OmniAgentSkillDetail {
+  return {
+    ...skill(),
+    instructions: "Read the migration. Check the lock time.",
+    files: { "checklist.md": "- lock time" },
+    ...overrides,
+  };
+}
+
+describe("AgentSettingsPage skills", () => {
+  it("lists each skill by name and description", async () => {
+    api.getOmniAgent.mockResolvedValue(agent());
+    api.listOmniAgentSkills.mockResolvedValue([
+      skill(),
+      skill({ name: "triage-alerts", description: "Sorts pages by owner." }),
+    ]);
+    renderPage();
+
+    const list = await screen.findByTestId("agent-settings-skills-list");
+    expect(within(list).getByText("review-migrations")).toBeInTheDocument();
+    expect(
+      within(list).getByText("Checks schema migrations before they ship."),
+    ).toBeInTheDocument();
+    expect(within(list).getByText("triage-alerts")).toBeInTheDocument();
+    expect(api.listOmniAgentSkills).toHaveBeenCalledWith("a1", expect.anything());
+  });
+
+  it("says no skills yet, with what the agent does about them", async () => {
+    api.getOmniAgent.mockResolvedValue(agent());
+    renderPage();
+
+    expect(await screen.findByTestId("agent-settings-skills-empty")).toHaveTextContent(
+      "No skills yet. The agent saves skills as it learns procedures.",
+    );
+  });
+
+  it("lets an owner edit a skill's description and instructions, and leaves its files alone", async () => {
+    api.getOmniAgent.mockResolvedValue(agent());
+    api.listOmniAgentSkills.mockResolvedValue([skill()]);
+    api.getOmniAgentSkill.mockResolvedValue(skillDetail());
+    api.updateOmniAgentSkill.mockResolvedValue(skill({ description: "Checks lock times." }));
+    renderPage();
+
+    const row = await screen.findByTestId("agent-settings-skill-review-migrations");
+    fireEvent.click(within(row).getByRole("button", { name: "Edit" }));
+    const description = await screen.findByLabelText("Description of review-migrations");
+    expect(description).toHaveValue("Checks schema migrations before they ship.");
+    fireEvent.change(description, { target: { value: "  Checks lock times.  " } });
+    fireEvent.click(screen.getByRole("button", { name: "Save skill" }));
+
+    await waitFor(() =>
+      expect(api.updateOmniAgentSkill).toHaveBeenCalledWith("a1", "review-migrations", {
+        description: "Checks lock times.",
+      }),
+    );
+    // Only the changed field goes out, so newer instructions and the files stay as saved.
+    expect(api.updateOmniAgentSkill.mock.calls[0][2]).not.toHaveProperty("files");
+    await waitFor(() => expect(api.listOmniAgentSkills).toHaveBeenCalledTimes(2));
+  });
+
+  it("says so when a skill deleted during the edit was saved again", async () => {
+    api.getOmniAgent.mockResolvedValue(agent());
+    api.listOmniAgentSkills.mockResolvedValue([skill()]);
+    api.getOmniAgentSkill.mockResolvedValue(skillDetail());
+    api.updateOmniAgentSkill.mockResolvedValue({ ...skill(), status: "created" });
+    renderPage();
+
+    const row = await screen.findByTestId("agent-settings-skill-review-migrations");
+    fireEvent.click(within(row).getByRole("button", { name: "Edit" }));
+    fireEvent.change(await screen.findByLabelText("Description of review-migrations"), {
+      target: { value: "Checks lock times." },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save skill" }));
+
+    expect(await within(row).findByRole("alert")).toHaveTextContent(
+      "had been deleted while you edited it",
+    );
+  });
+
+  it("lets a person leave the edit form when the skill can't be loaded", async () => {
+    api.getOmniAgent.mockResolvedValue(agent());
+    api.listOmniAgentSkills.mockResolvedValue([skill()]);
+    api.getOmniAgentSkill.mockRejectedValue(new Error("Skill not found"));
+    renderPage();
+
+    const row = await screen.findByTestId("agent-settings-skill-review-migrations");
+    fireEvent.click(within(row).getByRole("button", { name: "Edit" }));
+    expect(await within(row).findByText("Couldn't load this skill.", {}, { timeout: 10_000 }));
+    fireEvent.click(within(row).getByRole("button", { name: "Cancel" }));
+    expect(within(row).getByRole("button", { name: "Edit" })).toBeVisible();
+  }, 20_000);
+
+  it("deletes a skill after confirming, then shows the empty state", async () => {
+    api.getOmniAgent.mockResolvedValue(agent());
+    api.listOmniAgentSkills.mockResolvedValueOnce([skill()]).mockResolvedValue([]);
+    api.deleteOmniAgentSkill.mockResolvedValue(undefined);
+    renderPage();
+
+    const row = await screen.findByTestId("agent-settings-skill-review-migrations");
+    fireEvent.click(within(row).getByRole("button", { name: "Delete" }));
+    expect(within(row).getByText(/Delete the skill review-migrations/)).toBeInTheDocument();
+    // Nothing is deleted until the confirmation.
+    expect(api.deleteOmniAgentSkill).not.toHaveBeenCalled();
+    fireEvent.click(within(row).getByRole("button", { name: "Delete skill" }));
+
+    await waitFor(() =>
+      expect(api.deleteOmniAgentSkill).toHaveBeenCalledWith("a1", "review-migrations"),
+    );
+    expect(await screen.findByTestId("agent-settings-skills-empty")).toBeInTheDocument();
+  });
+
+  it.each(["editor", "viewer"] as const)("shows a %s the skills read-only", async (access) => {
+    api.getOmniAgent.mockResolvedValue(agent({ owner: "ann.lee@example.com", access }));
+    api.listOmniAgentSkills.mockResolvedValue([skill()]);
+    renderPage();
+
+    const row = await screen.findByTestId("agent-settings-skill-review-migrations");
+    expect(within(row).getByText("Checks schema migrations before they ship.")).toBeVisible();
+    expect(within(row).queryByRole("button")).not.toBeInTheDocument();
   });
 });

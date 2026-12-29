@@ -100,6 +100,8 @@ export async function answerTaskPrompt(
     )}/prompt`,
     {
       method: "POST",
+      retryRateLimited: true,
+      replaces: `task-prompt:${approval.elicitation_id}:answer`,
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         elicitation_id: approval.elicitation_id,

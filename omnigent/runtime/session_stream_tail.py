@@ -13,6 +13,12 @@ tail skips it; should that request publish only after the tail did, its copy is 
 request that publishes after slower work names its items as soon as they are stored
 (:func:`expect_local_publish`).
 
+Status edges travel the same way: a forwarder's status post reaches one instance, which
+publishes it there and stores it on the session's row. With a :class:`StatusSync`, the tail
+reads that row too and applies a stored status that differs from this instance's own, once
+this instance has published none of its own for a moment (its own write may still be
+landing).
+
 Items stored in place of earlier ones keep their position, so the tail doesn't deliver
 them, nor items another instance stores while it re-places a cursor a rewind removed; the
 page shows both on its next reconcile.
@@ -25,6 +31,7 @@ import contextlib
 import contextvars
 import logging
 import threading
+import time
 from collections import OrderedDict
 from collections.abc import AsyncIterator, Callable, Iterable, Mapping
 from dataclasses import dataclass, field
@@ -45,6 +52,20 @@ TAIL_INTERVAL_S = 1.0
 _PAGE_LIMIT = 200
 #: Item ids remembered per session, both those published here and those the tail sent.
 _PUBLISHED_IDS_LIMIT = 1024
+#: Store reads a status published here waits out before the stored one may replace it.
+_LOCAL_STATUS_QUIET_READS = 2
+
+
+@dataclass(frozen=True)
+class StatusSync:
+    """How the tail keeps this instance's session status in step with the stored one."""
+
+    #: The status stored for the session, e.g. ``"running"``; ``None`` when none is.
+    read_stored: Callable[[str], str | None]
+    #: This instance's status for the session; ``None`` when it has seen none.
+    read_local: Callable[[str], str | None]
+    #: Applies a status another instance stored to this instance and its streams.
+    apply: Callable[[str, str], None]
 
 
 def _remember(ids: OrderedDict[str, None], item_id: str) -> None:
@@ -62,6 +83,9 @@ class _Tail:
     # Published by the tail.
     sent: OrderedDict[str, None] = field(default_factory=OrderedDict)
     task: asyncio.Task[None] | None = None
+    # When this instance last published a status of its own (``time.monotonic``).
+    local_status_at: float = float("-inf")
+    failed_status: str | None = None
 
     def seen(self, item_id: str) -> bool:
         return item_id in self.published or item_id in self.sent
@@ -72,6 +96,10 @@ _tails: WorkspaceScopedCache[str, _Tail] = WorkspaceScopedCache()
 # The item the tail is publishing in this context, so its own publish isn't dropped.
 _tail_publishing: contextvars.ContextVar[str | None] = contextvars.ContextVar(
     "session_stream_tail_publishing", default=None
+)
+# Set while the tail applies a stored status, so that publish doesn't count as local.
+_tail_applying_status: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "session_stream_tail_applying_status", default=False
 )
 
 
@@ -96,6 +124,13 @@ def observe_published(conversation_id: str, event: Mapping[str, Any]) -> bool:
     :param event: The stream event being published.
     :returns: Whether the tail already published the item, so this copy should be dropped.
     """
+    if event.get("type") == "session.status":
+        if not _tail_applying_status.get():
+            with _lock:
+                tail = _tails.get(conversation_id)
+                if tail is not None:
+                    tail.local_status_at = time.monotonic()
+        return False
     item_id = _published_item_id(event)
     if item_id is None or _tail_publishing.get() == item_id:
         return False
@@ -133,12 +168,43 @@ async def _newest_item_id(store: ConversationStore, conversation_id: str) -> str
     return page.data[0].id if page.data else None
 
 
+async def _sync_status(
+    conversation_id: str, tail: _Tail, status_sync: StatusSync, interval_s: float
+) -> None:
+    stored = await asyncio.to_thread(status_sync.read_stored, conversation_id)
+    if stored is None or stored == (status_sync.read_local(conversation_id) or "idle"):
+        return
+    with _lock:
+        local_at = tail.local_status_at
+    if time.monotonic() - local_at < _LOCAL_STATUS_QUIET_READS * interval_s:
+        return
+    if tail.failed_status == stored:
+        return
+    token = _tail_applying_status.set(True)
+    try:
+        status_sync.apply(conversation_id, stored)
+    except Exception:
+        # Remembered so a status that can't be applied is logged once, not every read.
+        tail.failed_status = stored
+        _logger.warning(
+            "session stream tail could not apply status %r to %s",
+            stored,
+            conversation_id,
+            exc_info=True,
+        )
+    else:
+        tail.failed_status = None
+    finally:
+        _tail_applying_status.reset(token)
+
+
 async def _run_tail(
     conversation_id: str,
     tail: _Tail,
     store: ConversationStore,
     publish_item: Callable[[str, ConversationItem], None],
     interval_s: float,
+    status_sync: StatusSync | None = None,
 ) -> None:
     cursor: str | None = None
     placed = False
@@ -176,6 +242,8 @@ async def _run_tail(
                     held.extend(item for item in page.data if not tail.seen(item.id))
                 if not page.has_more:
                     break
+            if status_sync is not None:
+                await _sync_status(conversation_id, tail, status_sync, interval_s)
         except StaleCursorError:
             # A rewind removed the cursor item; resume after the newest item.
             placed = False
@@ -194,6 +262,7 @@ async def tailing(
     publish_item: Callable[[str, ConversationItem], None],
     *,
     interval_s: float = TAIL_INTERVAL_S,
+    status_sync: StatusSync | None = None,
 ) -> AsyncIterator[None]:
     """
     Keep the session's store tail running while the caller holds a live stream.
@@ -202,13 +271,14 @@ async def tailing(
     :param store: The conversation store every instance shares.
     :param publish_item: Publishes one stored item to this instance's streams.
     :param interval_s: Seconds between store reads.
+    :param status_sync: Also keeps the session's status in step with the stored one.
     """
     with _lock:
         tail = _tails.setdefault(conversation_id, _Tail())
         tail.viewers += 1
         if tail.task is None:
             tail.task = asyncio.create_task(
-                _run_tail(conversation_id, tail, store, publish_item, interval_s),
+                _run_tail(conversation_id, tail, store, publish_item, interval_s, status_sync),
                 name=f"session-stream-tail:{conversation_id}",
             )
     try:

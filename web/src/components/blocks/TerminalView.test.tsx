@@ -2225,6 +2225,9 @@ describe("automatic reconnect", () => {
       await elapse(60_000);
       expect(terminalSessionMock.instances).toHaveLength(dials);
 
+      // A phone gets a full-size tap target (44px), not the desktop's 24px button.
+      expect(screen.getByRole("button", { name: "Try again" })).toHaveClass("max-md:h-11");
+
       // Trying again dials straight away with a fresh budget.
       fireEvent.click(screen.getByRole("button", { name: "Try again" }));
       await act(async () => {});

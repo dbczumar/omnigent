@@ -456,10 +456,14 @@ class TestMoveSessionsOffBudgetExhaustedModels:
 
 @contextlib.asynccontextmanager
 async def _claude_host(
-    app: Any, db_uri: str, owner: str = ALICE, rows: list[dict[str, Any]] | None = None
+    app: Any,
+    db_uri: str,
+    owner: str = ALICE,
+    rows: list[dict[str, Any]] | None = None,
+    host_id: str | None = None,
 ) -> AsyncIterator[tuple[str, list[str]]]:
     """A connected host of *owner*'s that lists Claude Code's models and launches runners."""
-    host_id = uuid.uuid4().hex
+    host_id = host_id or uuid.uuid4().hex
     app.state.host_store = HostStore(db_uri)
     HostStore(db_uri).upsert_on_connect(host_id, f"{owner}-host", owner)
     hello = HostHelloFrame(
@@ -590,6 +594,61 @@ async def test_an_agents_task_worker_and_chat_start_on_the_strongest_model_at_me
         )
         untouched = await _launch(app, db_uri, plain.id, host_id)
         assert (untouched.model_override, untouched.reasoning_effort) == (None, None)
+
+
+async def test_an_agents_chat_stays_on_a_strong_model_when_a_restart_retires_its_pick(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    tmp_path: Path,
+) -> None:
+    from omnigent.server.auth import LEVEL_OWNER
+    from omnigent.stores.permission_store.sqlalchemy_store import SqlAlchemyPermissionStore
+
+    app, project_id, _role_id, _turns = await _board(client_for("factory"), db_uri, agent=True)
+    workspace = tmp_path / "work"
+    workspace.mkdir()
+    store = SqlAlchemyConversationStore(db_uri)
+    async with _claude_host(app, db_uri) as (host_id, _launched):
+        chat, plain = (
+            store.create_conversation(
+                title=title,
+                agent_id=NATIVE_AGENT_ID,
+                host_id=host_id,
+                workspace=str(workspace),
+                project_id=project,
+            )
+            for title, project in (("Chat", project_id), ("Plain", None))
+        )
+        for session in (chat, plain):
+            SqlAlchemyPermissionStore(db_uri).grant(ALICE, session.id, LEVEL_OWNER)
+        started = await _launch(app, db_uri, chat.id, host_id)
+        assert (started.model_override, started.reasoning_effort) == ("opus", "medium")
+        store.update_conversation(plain.id, model_override="opus")
+
+    # After the server restarts, the host comes back listing a lighter model as
+    # its own default and no longer serving the pick. The relaunched pane falls
+    # back to that default and retires the pick it couldn't launch.
+    restarted = client_for("factory")
+    without_opus = [row for row in CLAUDE_ROWS if row["id"] != "opus"]
+    async with _claude_host(restarted._transport.app, db_uri, rows=without_opus, host_id=host_id):
+        for session_id in (chat.id, plain.id):
+            reset = await restarted.post(
+                f"/v1/sessions/{session_id}/model-override/reset",
+                json={"expected_model_override": "opus"},
+            )
+            assert reset.status_code == 200, reset.text
+            assert reset.json() == {"reset": True}
+
+    moved = store.get_conversation(chat.id)
+    assert moved is not None
+    # The strongest model left, not the host's Haiku default; the next message
+    # hands it to the pane that relaunched on Haiku.
+    assert (moved.model_override, moved.reasoning_effort) == ("sonnet", "medium")
+    assert moved.labels[BUDGET_MOVED_MODEL_LABEL_KEY] == "sonnet"
+    # A session outside any agent takes its harness's own default.
+    reset_plain = store.get_conversation(plain.id)
+    assert reset_plain is not None
+    assert reset_plain.model_override is None
 
 
 async def test_the_composer_reads_the_model_and_effort_the_first_launch_pins(

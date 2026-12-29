@@ -47,6 +47,7 @@ export function ProjectLinkCreate({
   onCreateFolder,
   triggerRef,
   compact = false,
+  variant = compact ? "ghost" : "outline",
   disabled = false,
 }: {
   projectId: string;
@@ -56,6 +57,8 @@ export function ProjectLinkCreate({
   onCreateFolder?: () => void;
   triggerRef?: Ref<HTMLButtonElement>;
   compact?: boolean;
+  /** Ghost when it sits in a section's header with that section's other actions. */
+  variant?: "outline" | "ghost";
   disabled?: boolean;
 }) {
   const [dialogInstance, setDialogInstance] = useState<object | null>(null);
@@ -96,7 +99,7 @@ export function ProjectLinkCreate({
         <Button
           type="button"
           size="sm"
-          variant={compact ? "ghost" : "outline"}
+          variant={variant}
           className="mobile-touch-target"
           disabled={disabled || !available}
           onClick={() => setDialogInstance({})}
