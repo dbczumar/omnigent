@@ -5,7 +5,7 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { XIcon } from "lucide-react";
 import { ScheduledTaskRow } from "@/components/scheduled/ScheduledTaskRow";
-import { isSharedWithViewer } from "@/components/scheduled/ownerOnlyActions";
+import { isSharedWithViewer, managerActsOn } from "@/components/scheduled/ownerOnlyActions";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { showToast } from "@/components/ui/toast";
@@ -210,7 +210,7 @@ function AutomationRow({ task }: { task: ScheduledTask }) {
         task={task}
         now={now}
         busy={update.isPending || runNow.isPending}
-        hideActions={isSharedWithViewer(task)}
+        hideActions={isSharedWithViewer(task) && !managerActsOn(task)}
         onEdit={openAutomation}
         onPauseToggle={(target) =>
           update.mutate(

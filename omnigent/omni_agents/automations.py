@@ -402,6 +402,7 @@ def _file_task(
     from omnigent.factory.project_settings import factory_settings
     from omnigent.factory.stages import project_stages
     from omnigent.factory.ticket_store import EventActor
+    from omnigent.omni_agents.escalation import labels_for_new_ticket
 
     assert outcome.task_title is not None
     stage_id = project_stages(factory_settings(project.config)).initial.id
@@ -411,7 +412,9 @@ def _file_task(
         description=outcome.task_description,
         actor=EventActor(session_id=conversation_id),
         stage_id=stage_id,
-        labels=[{"key": SOURCE_TICKET_LABEL_KEY, "value": source_label(task)}],
+        labels=labels_for_new_ticket(
+            project, [{"key": SOURCE_TICKET_LABEL_KEY, "value": source_label(task)}]
+        ),
         requested_by=task.user_id,
         priority=outcome.task_priority,
         payload={"priority": priority_name(outcome.task_priority)}

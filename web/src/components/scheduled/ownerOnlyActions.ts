@@ -19,6 +19,14 @@ export function isSharedWithViewer(task: Pick<ScheduledTask, "viewerRole">): boo
   return task.viewerRole === "viewer";
 }
 
+/**
+ * Whether the viewer, though it isn't theirs, may run, pause, resume and delete it: they
+ * manage the agent it's aimed at. Editing and sharing stay with its owner.
+ */
+export function managerActsOn(task: Pick<ScheduledTask, "viewerRole" | "omniAgent">): boolean {
+  return isSharedWithViewer(task) && task.omniAgent?.canManage === true;
+}
+
 /** The owner's name as the server gives it to a viewer, else their ID. */
 export function automationOwnerName(
   task: Pick<ScheduledTask, "ownerDisplayName" | "ownerUserId">,
