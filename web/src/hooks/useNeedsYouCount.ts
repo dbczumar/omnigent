@@ -7,20 +7,25 @@ import { isUrgent } from "@/lib/ticketPriority";
 import { showUrgentNotice, takeNewUrgentAsks } from "@/lib/urgentNotices";
 
 const NEEDS_YOU_REFETCH_MS = 30_000;
-/** While Urgent work is open, its question should reach the person in seconds. */
+/** While Urgent work is moving, its question should reach the person in seconds. */
 export const URGENT_REFETCH_MS = 5_000;
+/** Urgent work idle this long has gone quiet, so the list goes back to its usual pace. */
+const URGENT_ACTIVE_SECONDS = 30 * 60;
 
-function hasOpenUrgent(tasks: readonly GlobalTask[] | undefined): boolean {
-  return (tasks ?? []).some((task) => task.state !== "done" && isUrgent(task.priority));
+function hasActiveUrgent(tasks: readonly GlobalTask[] | undefined): boolean {
+  const since = Date.now() / 1000 - URGENT_ACTIVE_SECONDS;
+  return (tasks ?? []).some(
+    (task) => task.state !== "done" && isUrgent(task.priority) && task.updated_at >= since,
+  );
 }
 
-/** The viewer's default Tasks list, read faster while any of it is open and Urgent. */
+/** The viewer's default Tasks list, read faster while any of its Urgent work is moving. */
 function useMyTasks(enabled: boolean): GlobalTask[] | undefined {
   const query = useQuery({
     queryKey: globalTaskKeys.list("mine", 7),
     queryFn: ({ signal }) => listGlobalTasks("mine", 7, signal),
     refetchInterval: (current) =>
-      hasOpenUrgent(current.state.data?.data) ? URGENT_REFETCH_MS : NEEDS_YOU_REFETCH_MS,
+      hasActiveUrgent(current.state.data?.data) ? URGENT_REFETCH_MS : NEEDS_YOU_REFETCH_MS,
     enabled,
   });
   return enabled ? query.data?.data : undefined;

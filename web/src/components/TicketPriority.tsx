@@ -8,7 +8,13 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { canEditBoard, factoryKeys, type Ticket, updateTicket } from "@/lib/factoryApi";
+import {
+  canEditBoard,
+  canManageShares,
+  factoryKeys,
+  type Ticket,
+  updateTicket,
+} from "@/lib/factoryApi";
 import { globalTaskKeys } from "@/lib/globalTasksApi";
 import {
   isUrgent,
@@ -46,6 +52,8 @@ export interface PrioritySelectProps {
   value: TicketPriority;
   onChange: (priority: TicketPriority) => void;
   disabled?: boolean;
+  /** Levels the viewer may pick; others show but can't be chosen. All by default. */
+  canPick?: (priority: TicketPriority) => boolean;
   size?: "sm" | "default";
   className?: string;
   "data-testid"?: string;
@@ -56,6 +64,7 @@ export function PrioritySelect({
   value,
   onChange,
   disabled,
+  canPick,
   size,
   className,
   "data-testid": testId = "priority-select",
@@ -75,6 +84,7 @@ export function PrioritySelect({
           <SelectItem
             key={option.value}
             value={option.value}
+            disabled={canPick ? option.value !== value && !canPick(option.value) : false}
             data-testid={`${testId}-${option.value}`}
             className={isUrgent(option.value) ? "text-red-700 dark:text-red-300" : undefined}
           >
@@ -95,8 +105,8 @@ export interface TicketPriorityFieldProps {
 }
 
 /**
- * A task's priority on its detail, saved as it's picked. The server lets an Editor raise a
- * task to Urgent and leaves every other change to Managers, so a refusal shows here.
+ * A task's priority on its detail, saved as it's picked. An Editor may only raise a task to
+ * Urgent, as the server allows; other changes are a Manager's. A refusal still shows here.
  */
 export function TicketPriorityField({
   projectId,
@@ -106,6 +116,7 @@ export function TicketPriorityField({
 }: TicketPriorityFieldProps) {
   const queryClient = useQueryClient();
   const current = ticket.priority ?? "none";
+  const manager = canManageShares(level);
   const save = useMutation({
     mutationFn: (priority: TicketPriority) => updateTicket(projectId, ticket.id, { priority }),
     onSuccess: async () => {
@@ -130,6 +141,7 @@ export function TicketPriorityField({
         value={save.isPending && save.variables ? save.variables : current}
         size={size}
         disabled={save.isPending}
+        canPick={(next) => manager || next === "urgent"}
         data-testid="ticket-priority"
         onChange={(next) => {
           if (next === current) return;

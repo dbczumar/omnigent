@@ -139,3 +139,8 @@ def test_an_urgent_task_sorts_first_is_marked_and_its_question_notifies_once(
     assert _notices(page) == [
         {"title": "Urgent: Checkout is down", "body": "Roll back or patch forward?"}
     ]
+    # A reload remembers the question was noticed.
+    page.reload()
+    expect(needs_you.get_by_text("Roll back or patch forward?")).to_be_visible(timeout=30_000)
+    page.wait_for_timeout(12_000)
+    assert _notices(page) == []

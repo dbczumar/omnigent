@@ -422,11 +422,12 @@ it("sets the priority from the detail, and an Editor may only raise it to Urgent
   server.ticket = { ...server.ticket, priority: "none" };
   cleanupAndRemount();
   await userEvent.click(await screen.findByLabelText("Priority"));
-  await userEvent.click(await screen.findByRole("option", { name: "Low" }));
-  expect(await screen.findByRole("alert")).toHaveTextContent("Only a Manager");
-  expect(server.ticket.priority).toBe("none");
-  await userEvent.click(screen.getByLabelText("Priority"));
-  await userEvent.click(await screen.findByRole("option", { name: "Urgent" }));
+  // Only raising it to Urgent is an Editor's to do, so the other levels can't be picked.
+  expect(await screen.findByRole("option", { name: "Low" })).toHaveAttribute(
+    "aria-disabled",
+    "true",
+  );
+  await userEvent.click(screen.getByRole("option", { name: "Urgent" }));
   await waitFor(() => expect(server.ticket.priority).toBe("urgent"));
 });
 

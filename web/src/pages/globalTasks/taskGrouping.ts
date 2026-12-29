@@ -80,8 +80,8 @@ export function applyTaskFilters(tasks: GlobalTask[], filters: TaskFilters): Glo
 }
 
 /**
- * Within a group: what blocks first, then Urgent, High, Medium, Low and none, then the
- * nearest target date, then the oldest.
+ * Within a group: what waits on you first, then Urgent, High, Medium, Low and none (a
+ * stuck task sorts within its level), then the nearest target date, then the oldest.
  */
 export function compareTasks(a: GlobalTask, b: GlobalTask): number {
   if (a.needs_you !== b.needs_you) return a.needs_you ? -1 : 1;

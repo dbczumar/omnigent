@@ -68,6 +68,7 @@ describe("useUrgentNotices", () => {
     title: "Checkout is down",
     state: "in_progress",
     priority: "urgent",
+    updated_at: Math.floor(Date.now() / 1000),
     ask: { reason: "question", question: "Roll back?", position: 4 },
   } as GlobalTask;
 
@@ -89,14 +90,17 @@ describe("useUrgentNotices", () => {
     expect(showUrgentNotice).toHaveBeenCalledTimes(1);
   });
 
-  it("reads faster while Urgent work is open", async () => {
-    vi.mocked(listGlobalTasks).mockResolvedValue(list(urgentAsk));
+  it.each([
+    ["moving", 0, URGENT_REFETCH_MS],
+    ["quiet for an hour", 3600, 30_000],
+  ])("reads Urgent work that's %s at its pace", async (_name, idleSeconds, expected) => {
+    const updated = urgentAsk.updated_at - idleSeconds;
+    vi.mocked(listGlobalTasks).mockResolvedValue(list({ ...urgentAsk, updated_at: updated }));
     renderHook(() => useNeedsYouCount(true), { wrapper });
     await waitFor(() => expect(listGlobalTasks).toHaveBeenCalledTimes(1));
-    const observer = client.getQueryCache().find({ queryKey: globalTaskKeys.list("mine", 7) });
-    const interval = observer?.observers[0]?.options.refetchInterval;
-    expect(typeof interval === "function" ? interval(observer as never) : interval).toBe(
-      URGENT_REFETCH_MS,
-    );
+    const query = client.getQueryCache().find({ queryKey: globalTaskKeys.list("mine", 7) });
+    await waitFor(() => expect(query?.state.data).toBeTruthy());
+    const interval = query?.observers[0]?.options.refetchInterval;
+    expect(typeof interval === "function" ? interval(query as never) : interval).toBe(expected);
   });
 });
