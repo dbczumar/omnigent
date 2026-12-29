@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING, Any
 
 from omnigent.entities.conversation import NON_CONTENT_ITEM_TYPES
 from omnigent.errors import StaleCursorError
-from omnigent.factory.stall import HANDED_OFF_LABEL, NEEDS_HUMAN_LABEL
+from omnigent.factory.stall import HANDED_OFF_LABEL
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -343,25 +343,26 @@ def hand_off_progress(store: ConversationStore, ticket: Ticket) -> tuple[bool | 
 
 
 def hand_off_view(
-    ticket: Ticket, store: ConversationStore | None, now: int, receiver: Ticket | None = None
+    ticket: Ticket,
+    store: ConversationStore | None,
+    now: int,
+    receiver: Ticket | None = None,
+    asking: dict[str, str] | None = None,
 ) -> dict[str, Any] | None:
     """Who a handed-off task went to and whether they've started; ``None`` for other tasks.
 
     *receiver* is the agent's own ticket the task is linked to, when there is one: its
     number is the agent's task, and a linked task has been acknowledged, so it has started.
-    ``asking`` points at that ticket while it waits on a person, so the row can fold its ask in
+    *asking* refers to that ticket while it waits on a person, so the row folds its ask in
     rather than repeat the question.
     """
     agent = _label(ticket, HANDED_OFF_LABEL)
     if agent is None:
         return None
     started, acknowledged = hand_off_progress(store, ticket) if store is not None else (None, None)
-    asking = None
     if receiver is not None:
         started = True
         acknowledged = f"T-{receiver.number}" if receiver.number else acknowledged
-        if any(label.get("key") == NEEDS_HUMAN_LABEL for label in receiver.labels):
-            asking = {"project_id": receiver.project_id, "ticket_id": receiver.id}
     return {
         "agent": agent,
         "session_id": _label(ticket, HAND_OFF_THREAD_LABEL),
@@ -370,13 +371,13 @@ def hand_off_view(
         "acknowledged": acknowledged is not None,
         # The receiving agent's own task number, from its acknowledgement or its link.
         "their_task": acknowledged or None,
-        "asking": asking,
+        "asking": asking if receiver is not None else None,
         "since": ticket.created_at,
         "stalled": started is False and now - ticket.created_at >= HAND_OFF_STALL_SECONDS,
     }
 
 
-def _hand_off_delivered(factory: Any, ticket_id: str, thread_id: str) -> bool:
+def hand_off_delivered(factory: Any, ticket_id: str, thread_id: str) -> bool:
     store = factory.conversation_store
     item_id = hand_off_item_id(ticket_id, thread_id)
     return store is not None and (
@@ -438,7 +439,7 @@ def _hand_offs(
                 threads[thread_id] = thread is not None and thread.project_id == agent_project_id
             # Labels are writable from the board; the request the server put in the agent's
             # thread is what proves this chat handed the task to that agent.
-            if threads[thread_id] and _hand_off_delivered(factory, ticket.id, thread_id):
+            if threads[thread_id] and hand_off_delivered(factory, ticket.id, thread_id):
                 yield ticket
         after = page.next_cursor
         if after is None:

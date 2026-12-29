@@ -659,9 +659,12 @@ class FailureWatch:
         )
         # The receiving agent's ticket, once linked, is what this ticket follows: its stage,
         # asks and completion are copied over, and the link is made from the acknowledgement.
-        receiver = await asyncio.to_thread(
+        receiver, closed = await asyncio.to_thread(
             sync_hand_off, self._factory, project, ticket, acknowledged
         )
+        if closed:
+            # The receiver finished it, so there's nothing left for this pass to flag.
+            return
         via = label_value(ticket, STUCK_VIA_LABEL)
         if via is not None:
             # Flagged for the agent's own task being stuck: clear it once that one isn't.

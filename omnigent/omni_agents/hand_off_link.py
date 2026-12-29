@@ -1,14 +1,18 @@
 """Keep an Omni chat's hand-off ticket in step with the ticket its receiving agent filed.
 
 The receiving agent files its own ticket on its board, labeled with the chat that asked
-(ASKED_BY_LABEL), and replies with its number. Once that reply names the number, the chat's
-ticket records the receiver's ticket as ``project:ticket`` under HAND_OFF_TASK_LABEL. That
-survives the cross-project related_ids drop. From then on the receiver's stage, ask and
-completion are copied onto the chat's ticket: on the receiver's own event path, and on each
-failure-watch pass as a fallback, which also links and heals tickets recorded before this.
+(ASKED_BY_LABEL), and replies with its number. Once the chat's ticket is linked to that
+receiver it records it as ``project:ticket`` under HAND_OFF_TASK_LABEL, which survives the
+cross-project related_ids drop. From then on the chat's ticket closes when the receiver
+finishes or is cancelled, and a Stuck flag saying it hasn't started is cleared. Its stage
+otherwise stays where the chat left it, and the Tasks row reads the link for the agent's start
+and for any question the agent asks.
 
-Only a ticket on the agent's own board, filed from or for the chat's hand-off, is ever
-linked or read, since the labels are writable from the board.
+Linking happens on the failure watch's pass, which also heals tickets recorded before the link
+existed. The receiver's own event path only copies the state onto tickets already linked.
+
+Only a ticket on the agent's own board, filed from or for a hand-off the server delivered, is
+ever linked or read, since the labels are writable from the board.
 """
 
 from __future__ import annotations
@@ -17,16 +21,17 @@ import logging
 from typing import TYPE_CHECKING, Any
 
 from omnigent.factory.milestones import STUCK_LABEL
-from omnigent.factory.stages import CANCELLED, DONE, project_stages, review_stage
-from omnigent.factory.stall import HANDED_OFF_LABEL, WAITING_LABEL, system_event
+from omnigent.factory.stages import CANCELLED, DONE, project_stages
+from omnigent.factory.stall import HANDED_OFF_LABEL, NEEDS_HUMAN_LABEL, system_event
 from omnigent.omni_agents.hand_offs import (
     ASKED_BY_LABEL,
     HAND_OFF_CHAT_LABEL,
     HAND_OFF_THREAD_LABEL,
+    hand_off_delivered,
     hand_off_failure_reason,
-    hand_off_progress,
     hand_off_stall_reason,
     open_hand_offs,
+    sent_hand_offs,
 )
 from omnigent.planes.project_records import EventActor, TicketChange, factory_settings
 
@@ -39,8 +44,8 @@ _logger = logging.getLogger(__name__)
 
 #: On a chat's ticket: the receiving agent's ticket for it, as ``project:ticket``.
 HAND_OFF_TASK_LABEL = "omni-via-task"
-#: The stage id a board's in-progress stage has by default, read when the name doesn't say.
-_IN_PROGRESS_STAGE_ID = "in_progress"
+#: The ``kind`` of the marker a sync writes, so its own close doesn't also post a chat line.
+_SYNCED_KIND = "hand_off_synced"
 #: Recent events read to tell a ticket has genuine activity on it.
 _ACTIVITY_READ = 20
 #: Children of a receiver read to tell whether any has started.
@@ -84,7 +89,11 @@ def _is_receiver(receiver: Ticket, chat_id: str, thread_id: str, board_id: str) 
 
 
 def _hand_off_of(factory: FactoryRuntime, sender: Ticket) -> tuple[str, str, str] | None:
-    """The (chat, thread, agent board) a chat's hand-off ticket was sent with, if it was."""
+    """The (chat, thread, agent board) a chat's hand-off was sent with, if the server sent it.
+
+    The labels are writable from the board, so the request the server put in the thread is
+    the proof, as it is for the open hand-offs.
+    """
     chat_id = _value(sender, HAND_OFF_CHAT_LABEL)
     thread_id = _value(sender, HAND_OFF_THREAD_LABEL)
     store = factory.conversation_store
@@ -92,6 +101,8 @@ def _hand_off_of(factory: FactoryRuntime, sender: Ticket) -> tuple[str, str, str
         return None
     thread = store.get_conversation(thread_id)
     if thread is None or not thread.project_id:
+        return None
+    if not hand_off_delivered(factory, sender.id, thread_id):
         return None
     return chat_id, thread_id, thread.project_id
 
@@ -131,25 +142,52 @@ def _board_candidates(
     return sorted(found, key=lambda ticket: ticket.created_at)
 
 
+def _named_number(acknowledged: str) -> int | None:
+    """The task number an acknowledgement names, such as 3 for ``"T-3"``; ``None`` otherwise."""
+    if acknowledged.startswith("T-") and acknowledged[2:].isdigit():
+        return int(acknowledged[2:])
+    return None
+
+
+def _taken_by_others(
+    factory: FactoryRuntime, sender: Ticket, chat_id: str, board_id: str
+) -> set[tuple[str, str]]:
+    """The receivers the chat's other hand-offs are linked to, open or closed."""
+    store = factory.conversation_store
+    chat = store.get_conversation(chat_id) if store is not None else None
+    if chat is None:
+        return set()
+    taken: set[tuple[str, str]] = set()
+    for other in sent_hand_offs(factory, chat, board_id):
+        ref = link_of(other) if other.id != sender.id else None
+        if ref is not None:
+            taken.add(ref)
+    return taken
+
+
 def _receiver_for(
     factory: FactoryRuntime, sender: Ticket, acknowledged: str | None
 ) -> Ticket | None:
     """The agent's ticket a chat's hand-off was filed as, once the agent has acknowledged it.
 
     Boards count their own numbers, so the number can't be the key: the receiver is the
-    board's ticket filed from the chat, or for its thread, after the hand-off. The
-    acknowledgement's number only chooses between several such tickets.
+    board's ticket filed from the chat, or for its thread, after the hand-off. When the
+    acknowledgement names a number, only that candidate counts. Without one, a candidate is
+    taken only when it is the one receiver no other hand-off of the chat is linked to.
     """
     hand_off = _hand_off_of(factory, sender)
     if hand_off is None or acknowledged is None:
         return None
-    candidates = _board_candidates(factory, hand_off[2], *hand_off[:2], sender.created_at)
+    chat_id, thread_id, board_id = hand_off
+    candidates = _board_candidates(factory, board_id, chat_id, thread_id, sender.created_at)
     if not candidates:
         return None
-    named = (
-        int(acknowledged[2:]) if acknowledged[:2] == "T-" and acknowledged[2:].isdigit() else None
-    )
-    return next((t for t in candidates if t.number == named), candidates[0])
+    named = _named_number(acknowledged)
+    if named is not None:
+        return next((ticket for ticket in candidates if ticket.number == named), None)
+    taken = _taken_by_others(factory, sender, chat_id, board_id)
+    free = [ticket for ticket in candidates if (ticket.project_id, ticket.id) not in taken]
+    return free[0] if len(free) == 1 else None
 
 
 def _actor(project: Project) -> EventActor:
@@ -163,6 +201,14 @@ def _marker(kind: str) -> dict[str, Any]:
     from omnigent.omni_agents.failure_watch import MARKER_KEY, SYSTEM_ACTOR_NAME
 
     return {"system_actor": SYSTEM_ACTOR_NAME, MARKER_KEY: {"kind": kind}}
+
+
+def is_sync_close(event: TicketEvent) -> bool:
+    """Whether *event* is a sync closing a chat's ticket, which the receiver's line answers."""
+    from omnigent.omni_agents.failure_watch import MARKER_KEY
+
+    marker = event.payload.get(MARKER_KEY) if isinstance(event.payload, dict) else None
+    return isinstance(marker, dict) and marker.get("kind") == _SYNCED_KIND
 
 
 def _link(factory: FactoryRuntime, project: Project, sender: Ticket, receiver: Ticket) -> None:
@@ -232,36 +278,33 @@ def linked_receiver(factory: FactoryRuntime, sender: Ticket) -> Ticket | None:
     return _linked(factory, sender)
 
 
-def _target_stage(sender_project: Project, receiver_board: Project, stage_id: str) -> str | None:
-    """The sender's stage that mirrors the receiver's *stage_id*, or ``None`` to leave it be.
+def asking_of(factory: FactoryRuntime, receiver: Ticket) -> dict[str, str] | None:
+    """A reference to *receiver* while it waits on a person in an open stage, else ``None``.
 
-    An end stage maps to the sender's end stage with the same outcome; the review stage to
-    the sender's review stage; any other stage after the first to its in-progress stage.
+    The chat's row points at the asking ticket instead of repeating its question.
     """
-    sender_settings = factory_settings(sender_project.config)
-    sender_stages = project_stages(sender_settings)
-    receiver_settings = factory_settings(receiver_board.config)
-    receiver_stages = project_stages(receiver_settings)
-    stage = receiver_stages.get(stage_id)
-    if stage is None:
+    if not _has(receiver, NEEDS_HUMAN_LABEL):
         return None
-    if stage.is_complete:
-        wanted = CANCELLED if stage.outcome == CANCELLED else DONE
-        return next(
-            (s.id for s in sender_stages.stages if s.is_complete and s.outcome == wanted), None
-        )
-    if stage.id == receiver_stages.initial.id:
+    board = factory.project(receiver.project_id, refresh_gate=False)
+    if board is None:
         return None
-    review = review_stage(receiver_settings, receiver_stages)
-    if review is not None and stage.id == review.id:
-        mirrored = review_stage(sender_settings, sender_stages)
-        return mirrored.id if mirrored is not None else None
+    stage = project_stages(factory_settings(board.config)).get(receiver.stage_id)
+    if stage is None or stage.is_complete:
+        return None
+    return {"project_id": receiver.project_id, "ticket_id": receiver.id}
+
+
+def _closing_stage(sender_project: Project, receiver_board: Project, stage_id: str) -> str | None:
+    """The sender's end stage the receiver's end *stage_id* closes it to, or ``None`` if open."""
+    receiver_stage = project_stages(factory_settings(receiver_board.config)).get(stage_id)
+    if receiver_stage is None or not receiver_stage.is_complete:
+        return None
+    wanted = CANCELLED if receiver_stage.outcome == CANCELLED else DONE
     return next(
         (
-            s.id
-            for s in sender_stages.stages
-            if not s.is_complete
-            and (s.id == _IN_PROGRESS_STAGE_ID or s.name.casefold() == "in progress")
+            stage.id
+            for stage in project_stages(factory_settings(sender_project.config)).stages
+            if stage.is_complete and stage.outcome == wanted
         ),
         None,
     )
@@ -269,22 +312,23 @@ def _target_stage(sender_project: Project, receiver_board: Project, stage_id: st
 
 def _sync(
     factory: FactoryRuntime, sender_project: Project, sender: Ticket, receiver: Ticket
-) -> None:
-    """Copy *receiver*'s stage, start and completion onto the open *sender*.
+) -> bool:
+    """Copy *receiver*'s start, and its completion, onto the open *sender*.
 
-    A receiver's ask is not copied: the Tasks row points at the asking ticket instead, so
-    the sender never carries a duplicate of a person's question. Writes one ticket change,
-    with at most one plain activity line: finished or started, whichever this change makes
-    true. Nothing is written when the sender already shows the receiver's state.
+    The sender keeps its stage and its waiting label until the receiver finishes or is
+    cancelled, when it closes with the same outcome. It doesn't mirror the receiver's stages,
+    which are on another board, and it doesn't copy the receiver's ask: see asking_of.
+
+    :returns: Whether this change closed the sender.
     """
     receiver_board = factory.project(receiver.project_id, refresh_gate=False)
     if receiver_board is None:
-        return
-    receiver_stages = project_stages(factory_settings(receiver_board.config))
-    receiver_stage = receiver_stages.get(receiver.stage_id)
+        return False
+    receiver_stage = project_stages(factory_settings(receiver_board.config)).get(receiver.stage_id)
     finished = receiver_stage is not None and receiver_stage.is_complete
-    started = receiver_started(factory, receiver)
-    target = _target_stage(sender_project, receiver_board, receiver.stage_id)
+    cancelled = finished and receiver_stage is not None and receiver_stage.outcome == CANCELLED
+    started = finished or receiver_started(factory, receiver)
+    close = _closing_stage(sender_project, receiver_board, receiver.stage_id)
     agent = _value(sender, HANDED_OFF_LABEL) or "The agent"
     reference = f"T-{receiver.number}" if receiver.number else "its ticket"
     flag_prefixes = (
@@ -297,40 +341,31 @@ def _sync(
         current = sender_stages.get(locked.stage_id)
         if current is None or current.is_complete:
             return TicketChange()
-        move = target if target is not None and target != locked.stage_id else None
         stuck = _value(locked, STUCK_LABEL)
         clear_stuck = started and stuck is not None and stuck.startswith(flag_prefixes)
-        drop: set[str] = set()
-        if started and _has(locked, WAITING_LABEL):
-            drop.add(WAITING_LABEL)
-        if clear_stuck:
-            drop.add(STUCK_LABEL)
-        labels = _without(locked, *drop)
-        if move is None and labels == locked.labels:
+        if close is None and not clear_stuck:
             return TicketChange()
         text = None
-        if finished:
-            text = f"{agent} finished it."
-        elif started and (
-            _has(locked, WAITING_LABEL)
-            or clear_stuck
-            or (move is not None and locked.stage_id == sender_stages.initial.id)
-        ):
+        if close is not None:
+            text = f"{agent} cancelled it." if cancelled else f"{agent} finished it."
+        elif clear_stuck:
             text = f"{agent} started it as its {reference}."
-        payload = _marker("hand_off_synced")
+        payload = _marker(_SYNCED_KIND)
         if text is not None:
             payload["text"] = text
         return TicketChange(
-            stage_id=move,
-            labels=labels if labels != locked.labels else None,
+            stage_id=close,
+            labels=_without(locked, STUCK_LABEL) if clear_stuck else None,
             payload=payload,
         )
 
     written = factory.tickets.edit_ticket(
         sender.project_id, sender.id, actor=_actor(sender_project), edit=edit
     )
-    if written is not None and written[1]:
-        factory.ticket_events_written(written[0], written[1])
+    if written is None or not written[1]:
+        return False
+    factory.ticket_events_written(written[0], written[1])
+    return close is not None and written[0].stage_id == close
 
 
 def sync_hand_off(
@@ -338,28 +373,29 @@ def sync_hand_off(
     project: Project,
     sender: Ticket,
     acknowledged: str | None,
-) -> Ticket | None:
+) -> tuple[Ticket | None, bool]:
     """Link a chat's hand-off ticket to its receiver if the acknowledgement names it, then sync.
 
     This is the fallback on each failure-watch pass. It also links and heals a ticket recorded
-    before the link existed, since its acknowledgement and the receiver still name each other.
+    before the link existed.
 
-    :returns: The linked receiver, or ``None`` when there is none.
+    :returns: The linked receiver, or ``None`` when there is none, and whether this sync closed
+        the chat's ticket.
     """
     receiver = _linked(factory, sender)
     if receiver is None:
         receiver = _receiver_for(factory, sender, acknowledged)
         if receiver is None:
-            return None
+            return None, False
         _link(factory, project, sender, receiver)
-    _sync(factory, project, sender, receiver)
-    return receiver
+    return receiver, _sync(factory, project, sender, receiver)
 
 
 def sync_from_event(factory: FactoryRuntime, board: Project, event: TicketEvent) -> None:
-    """Copy a receiving agent's ticket state onto the chats' tickets it answers, on its event.
+    """Copy a receiving agent's completion onto the chat's ticket it is linked to, on its event.
 
-    Runs for each event on an agent board, and does nothing for tickets no chat asked for.
+    Runs for each event on an agent board, and does nothing for tickets no chat asked for or
+    for hand-offs not yet linked, which the failure watch's pass links.
     A failure is logged and not retried: the failure watch's pass copies the same state.
     """
     if event.kind == "created":
@@ -383,14 +419,7 @@ def _sync_from_event(factory: FactoryRuntime, board: Project, event: TicketEvent
     if sender_board is None:
         return
     for sender in open_hand_offs(factory, chat, board.id):
-        ref = link_of(sender)
-        if ref is not None and ref != (receiver.project_id, receiver.id):
+        linked = _linked(factory, sender)
+        if linked is None or linked.id != receiver.id:
             continue
-        if ref is None:
-            # Linked only once the chat's reply names this ticket's number.
-            _, acknowledged = hand_off_progress(store, sender)
-            named = _receiver_for(factory, sender, acknowledged)
-            if named is None or named.id != receiver.id:
-                continue
-            _link(factory, sender_board, sender, named)
         _sync(factory, sender_board, sender, receiver)

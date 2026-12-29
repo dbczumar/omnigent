@@ -23,6 +23,7 @@ from omnigent.entities.conversation import NewConversationItem, parse_item_data
 from omnigent.factory.instructions import WRAPPER_TAGS, defuse_tags
 from omnigent.factory.milestones import CANCELLED_WITH_LABEL, STUCK_LABEL
 from omnigent.factory.stages import CANCELLED, project_stages
+from omnigent.omni_agents.hand_off_link import is_sync_close
 from omnigent.omni_agents.hand_offs import (
     ASKED_BY_LABEL,
     HAND_OFF_CHAT_LABEL,
@@ -263,6 +264,9 @@ def _post_outcome(factory: FactoryRuntime, project: Project, event: TicketEvent)
     stages = project_stages(factory_settings(project.config))
     stage = stages.get(stage_id) if isinstance(stage_id, str) else None
     if stage is not None and stage.is_complete:
+        if is_sync_close(event):
+            # The chat's ticket closed with its receiver: the receiver's own line says how.
+            return
         outcome: Outcome = "cancelled" if stage.outcome == CANCELLED else "done"
         if outcome == "cancelled" and _cancelled_with_its_task(factory, project, ticket):
             # Its task's own line counts it.

@@ -478,7 +478,7 @@ def list_tasks(
         if key in listed_boards and limit_of(project) is not None
     }
     done_since = now - max(done_days, 0) * DAY_SECONDS
-    from omnigent.omni_agents.hand_off_link import linked_receiver
+    from omnigent.omni_agents.hand_off_link import asking_of, linked_receiver
     from omnigent.omni_agents.hand_offs import hand_off_stall_reason, hand_off_view
 
     sessions = factory.conversation_store
@@ -519,10 +519,11 @@ def list_tasks(
         )
         row["via"] = via.get(ticket.project_id)
         receiver = None if row["state"] == "done" else linked_receiver(factory, ticket)
+        asking = asking_of(factory, receiver) if receiver is not None else None
         hand_off = (
             None
             if row["state"] == "done"
-            else hand_off_view(ticket, sessions, now, receiver=receiver)
+            else hand_off_view(ticket, sessions, now, receiver=receiver, asking=asking)
         )
         if receiver is not None:
             # Re-sent or re-recorded hand-offs of one request link to one receiving ticket.
@@ -614,6 +615,18 @@ def list_tasks(
     }
     rows = []
     claimed: set[tuple[str, str]] = set()
+
+    def own_state(row: dict[str, Any]) -> bool:
+        return bool(
+            row["ask"] is not None
+            or row["approval"] is not None
+            or row["needs_you"]
+            or row["stuck"]
+        )
+
+    own_targets = {
+        target for key, target in receiver_of.items() if key in emitted and own_state(built[key])
+    }
     for ticket in tickets:
         key = (ticket.project_id, ticket.id)
         if key in children:
@@ -626,8 +639,10 @@ def list_tasks(
             continue
         # One row per request: hand-offs whose receiving ticket another row shows are one task.
         target = receiver_of.get(key)
-        if target is not None:
-            if target in claimed:
+        if target is not None and not own_state(built[key]):
+            # A row with its own ask, approval or stuck flag is never dropped; a plain one is,
+            # when another row of the same request is kept.
+            if target in own_targets or target in claimed:
                 continue
             claimed.add(target)
         rows.append(built[key])

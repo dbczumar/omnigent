@@ -16,6 +16,7 @@ from typing import Any
 import httpx
 
 from omnigent.entities.conversation import MessageData, NewConversationItem
+from omnigent.factory.ticket_store import EventActor, SqlAlchemyProjectTicketStore
 from omnigent.omni_agents.failure_watch import STUCK_LABEL
 from omnigent.runner.identity import (
     ORCHESTRATION_SOURCE_HEADER,
@@ -29,6 +30,7 @@ from tests.server.routes.test_factory_identity_sessions import ALICE, HEADERS
 from tests.server.test_factory_tools import _call
 from tests.server.test_omni_agent_scope import _session
 from tests.server.test_omni_agent_sessions import _agent_project
+from tests.server.test_omni_failure_watch import _first_stage
 
 
 async def _row(client: httpx.AsyncClient, omni_id: str, ticket_id: str) -> dict[str, Any]:
@@ -43,7 +45,7 @@ async def _row(client: httpx.AsyncClient, omni_id: str, ticket_id: str) -> dict[
 
 async def _until(read: Any, done: Any) -> Any:
     """Poll *read* until *done* holds of its value, or the deadline passes."""
-    deadline = asyncio.get_running_loop().time() + 30
+    deadline = asyncio.get_running_loop().time() + 120
     value = await read()
     while not done(value) and asyncio.get_running_loop().time() < deadline:
         await asyncio.sleep(0.2)
@@ -82,6 +84,15 @@ async def test_a_chats_hand_off_row_follows_the_agents_task_to_done(
         ORCHESTRATION_SOURCE_HEADER: thread_id,
         RUNNER_TUNNEL_TOKEN_HEADER: token,
     }
+    # Another ticket on the agent's board first, so its number differs from the chat's.
+    SqlAlchemyProjectTicketStore(db_uri).create_ticket(
+        deploys,
+        title="Earlier work",
+        description="",
+        actor=EventActor(user_id=ALICE),
+        stage_id=_first_stage(db_uri, deploys),
+        labels=[],
+    )
     failed, filed = await _call(
         client,
         thread,
@@ -114,6 +125,14 @@ async def test_a_chats_hand_off_row_follows_the_agents_task_to_done(
         ],
     )
 
+    # The link is recorded on the failure watch's pass, so the row reads the agent's number
+    # only once that has run.
+    row = await _until(
+        lambda: _row(client, omni_id, sender["id"]),
+        lambda row: row["hand_off"]["their_task"] is not None,
+    )
+    assert row["hand_off"]["their_task"] == f"T-{receiver['number']}", row["hand_off"]
+
     office = _session(db_uri, deploys, ALICE, role=True)
     failed, started = await _call(
         client, office, "ticket_update", ticket_id=receiver["id"], stage_id="in_progress"
@@ -121,10 +140,9 @@ async def test_a_chats_hand_off_row_follows_the_agents_task_to_done(
     assert not failed, started
     row = await _until(
         lambda: _row(client, omni_id, sender["id"]),
-        lambda row: row["started"] is True,
+        lambda row: row["started"] is True and row["hand_off"]["started"] is True,
     )
     assert row["started"] is True and row["hand_off"]["started"] is True, row
-    assert row["hand_off"]["their_task"] == f"T-{receiver['number']}", row["hand_off"]
     assert row["hand_off"]["asking"] is None, row["hand_off"]
 
     failed, asked = await _call(
@@ -153,7 +171,13 @@ async def test_a_chats_hand_off_row_follows_the_agents_task_to_done(
     row = await _row(client, omni_id, sender["id"])
     assert row["state"] == "done", row
 
-    # Through the whole run the chat is never told the task is stuck.
-    assert all("stuck" not in text.lower() for text in await _outcome_lines(client, omni_chat_id))
+    # The chat's ticket closes through the sync, which posts no line of its own, so the one
+    # done line is the receiver's, and the chat is never told the task is stuck.
+    lines = await _until(
+        lambda: _outcome_lines(client, omni_chat_id),
+        lambda lines: any("is done" in text for text in lines),
+    )
+    assert sum("is done" in text for text in lines) == 1, lines
+    assert all("stuck" not in text.lower() for text in lines), lines
     assert STUCK_LABEL not in {label["key"] for label in done["labels"]}
     assert not row["stuck"], row
