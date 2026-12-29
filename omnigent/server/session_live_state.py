@@ -333,6 +333,37 @@ def persist_live_status(session_id: str, status: str) -> None:
     submit("live_status", _store.set_session_live_status, session_id, status, on_failure=_evict)
 
 
+def clear_turn_source(session_id: str, ended_at: float) -> None:
+    """
+    Clear a turn-source mark written before a turn ended at *ended_at*.
+
+    A mark written after the end belongs to the next turn and stays. See
+    :mod:`omnigent.turn_source`.
+
+    :param session_id: Session/conversation identifier.
+    :param ended_at: ``time.time()`` when the turn-end edge was published.
+    """
+    from omnigent.turn_source import (
+        TURN_PERSON_STARTED_LABEL_KEY,
+        TURN_SOURCE_OTHER,
+        marked_at,
+    )
+
+    store = _store
+    if store is None:
+        return
+
+    def _clear() -> None:
+        current = store.get_labels(session_id, (TURN_PERSON_STARTED_LABEL_KEY,)).get(
+            TURN_PERSON_STARTED_LABEL_KEY
+        )
+        stamp = marked_at(current)
+        if stamp is not None and stamp <= ended_at:
+            store.set_labels(session_id, {TURN_PERSON_STARTED_LABEL_KEY: TURN_SOURCE_OTHER})
+
+    submit("turn_source", _clear)
+
+
 def note_live_status_stored_elsewhere(session_id: str, status: str) -> None:
     """
     Record a status another instance stored, so this one's next different edge is written.
