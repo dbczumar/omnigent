@@ -387,6 +387,16 @@ class ScheduledTaskStore(ABC):
         del agent_id, after, limit
         return [], None
 
+    def list_for_project(
+        self, project_id: str, *, after: str | None = None, limit: int = 100
+    ) -> tuple[builtins.list[ScheduledTask], str | None]:
+        """Page the non-deleted tasks filed into *project_id*, across owners, by id.
+
+        Same paging contract as :meth:`list_for_agent`. Stores without it return empty.
+        """
+        del project_id, after, limit
+        return [], None
+
     @abstractmethod
     def list_active_all_workspaces(self) -> builtins.list[ScheduledTask]:
         """
