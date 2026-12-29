@@ -164,3 +164,21 @@ describe("workspacePanelTabPresentation", () => {
     ).toMatchObject({ tooltipShortcut: undefined, ariaKeyShortcuts: "Control+2" });
   });
 });
+
+describe("the Tasks tab's waiting count", () => {
+  it("names and badges the questions waiting on you", () => {
+    const tab = workspacePanelTabPresentation(WORKSPACE_PANEL_TABS.tasks, {
+      ...READY,
+      tasksWaiting: 3,
+    });
+    expect(tab?.ariaLabel).toBe("Tasks 3 waiting on you");
+    expect(tab?.badge?.text).toBe(3);
+    expect(tab?.badge?.className).toContain(TAB_BADGE_BASE);
+  });
+
+  it("shows no badge when nothing waits", () => {
+    const tab = workspacePanelTabPresentation(WORKSPACE_PANEL_TABS.tasks, READY);
+    expect(tab?.ariaLabel).toBe("Tasks");
+    expect(tab?.badge).toBeNull();
+  });
+});

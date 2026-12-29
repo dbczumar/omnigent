@@ -263,6 +263,8 @@ interface ChatHeaderProps {
   hasRailContent: boolean;
   /** Whether the right workspace panel is currently open. */
   rightPanelOpen: boolean;
+  /** Questions waiting on the viewer in an agent chat's Tasks tab, shown while the panel is closed. */
+  rightPanelWaiting?: number;
   /** Toggle the right workspace panel. */
   onToggleRightPanel: () => void;
   /** Show dependency-free disabled chrome while the server session is pending. */
@@ -419,6 +421,7 @@ export function ChatHeader({
   showFilesPanel,
   hasRailContent,
   rightPanelOpen,
+  rightPanelWaiting = 0,
   onToggleRightPanel,
   pending = false,
   viewToggleHidden = false,
@@ -1001,16 +1004,30 @@ export function ChatHeader({
                 type="button"
                 variant="ghost"
                 size="icon-xs"
-                aria-label={rightPanelOpen ? "Collapse right panel" : "Expand right panel"}
+                aria-label={
+                  rightPanelOpen
+                    ? "Collapse right panel"
+                    : rightPanelWaiting > 0
+                      ? `Expand right panel, ${rightPanelWaiting} waiting on you`
+                      : "Expand right panel"
+                }
                 aria-keyshortcuts={rightSidebarToggleAriaShortcut()}
                 onClick={onToggleRightPanel}
                 componentId="chat.header.toggle_right_panel"
-                className="hidden md:inline-flex text-muted-foreground hover:text-foreground border-none"
+                className="relative hidden md:inline-flex text-muted-foreground hover:text-foreground border-none"
               >
                 {rightPanelOpen ? (
                   <PanelRightCloseIcon className="size-4" />
                 ) : (
                   <PanelRightIcon className="size-4" />
+                )}
+                {!rightPanelOpen && rightPanelWaiting > 0 && (
+                  <span
+                    data-testid="right-panel-waiting"
+                    className="absolute -right-1.5 -top-1 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-pink-600 px-1 text-[9px] font-semibold leading-none text-white tabular-nums"
+                  >
+                    {rightPanelWaiting}
+                  </span>
                 )}
               </Button>
             </TooltipTrigger>
