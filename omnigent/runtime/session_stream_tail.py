@@ -9,7 +9,9 @@ restart) the item is stored but the page's stream never shows it until a reload.
 While a session has a live stream here, one tail per session reads the items stored after
 the stream opened and publishes those this instance didn't. An item is held for one read
 before it is published, so an item stored here is published by its own request first and the
-tail skips it; should that request publish only after the tail did, its copy is dropped.
+tail skips it; should that request publish only after the tail did, its copy is dropped. A
+request that publishes after slower work names its items as soon as they are stored
+(:func:`expect_local_publish`).
 
 Items stored in place of earlier ones keep their position, so the tail doesn't deliver
 them, nor items another instance stores while it re-places a cursor a rewind removed; the
@@ -24,7 +26,7 @@ import contextvars
 import logging
 import threading
 from collections import OrderedDict
-from collections.abc import AsyncIterator, Callable, Mapping
+from collections.abc import AsyncIterator, Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
@@ -79,7 +81,8 @@ def _published_item_id(event: Mapping[str, Any]) -> str | None:
         item = event.get("item")
         item_id = item.get("id") if isinstance(item, Mapping) else None
     elif event_type == "session.input.consumed":
-        item_id = event.get("item_id")
+        data = event.get("data")
+        item_id = data.get("item_id") if isinstance(data, Mapping) else None
     else:
         return None
     return item_id if isinstance(item_id, str) else None
@@ -104,6 +107,25 @@ def observe_published(conversation_id: str, event: Mapping[str, Any]) -> bool:
             return True
         _remember(tail.published, item_id)
         return False
+
+
+def expect_local_publish(conversation_id: str, item_ids: Iterable[str]) -> None:
+    """
+    Keep the tail from publishing items this instance just stored and will publish itself.
+
+    For a request that publishes only after other awaits, which may outlast the tail's
+    one-read hold. A user message mirror needs it: its own receipt names the queued entry it
+    settles, which only this instance's queue knows.
+
+    :param conversation_id: The conversation being stored to, e.g. ``"conv_abc123"``.
+    :param item_ids: Ids of the newly stored items, named before the request's next await.
+    """
+    with _lock:
+        tail = _tails.get(conversation_id)
+        if tail is None:
+            return
+        for item_id in item_ids:
+            _remember(tail.published, item_id)
 
 
 async def _newest_item_id(store: ConversationStore, conversation_id: str) -> str | None:
@@ -136,6 +158,11 @@ async def _run_tail(
                 token = _tail_publishing.set(item.id)
                 try:
                     publish_item(conversation_id, item)
+                except Exception:
+                    # Marked sent above: let one bad item cost only itself.
+                    _logger.warning(
+                        "session stream tail could not publish %s", item.id, exc_info=True
+                    )
                 finally:
                     _tail_publishing.reset(token)
             held = []

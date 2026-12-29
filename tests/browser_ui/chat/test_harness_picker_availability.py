@@ -1,8 +1,8 @@
 """Harness picker grouping and availability require only a browser.
 
 The new-session landing picker leads with the fully supported harnesses and
-keeps the rest under Other until one is selected, disables a harness the host
-reports missing while its tooltip names the repair, and must offer the catalog
+keeps the rest under Other until one is selected, leaves out a harness the host
+can't run (and Other with it when nothing is left there), and must offer the catalog
 rows before the sessions discovery scan resolves. Every input is the
 ``/v1/agents`` catalog, the ``/v1/hosts`` readiness map, ``/v1/info`` and
 ``/v1/harnesses``, so the strict browser contract drives the built SPA directly.
@@ -230,14 +230,14 @@ def test_roster_without_primary_harnesses_keeps_one_inline(
     expect(page.get_by_test_id("new-chat-landing-harness-more")).to_have_count(0)
 
 
-def test_missing_harness_is_disabled_with_repair_tooltip(
+def test_missing_harness_is_not_offered(
     page: Page, chat_session_contract: ChatSessionContract
 ) -> None:
-    """A missing harness stays unselectable and explains how to repair it."""
+    """A harness the host reports missing isn't offered, and Other goes with it."""
     chat = chat_session_contract
     contract = chat.contract
-    # Claude is ready and stays the inline default, so Codex exercises the More
-    # submenu; the host reports Codex missing.
+    # Claude is ready and stays the inline default; the host reports Codex missing,
+    # even though the server could install it.
     _stub_picker(
         page,
         chat,
@@ -309,14 +309,9 @@ def test_missing_harness_is_disabled_with_repair_tooltip(
     picker = page.get_by_test_id("new-chat-landing-agent-select")
     expect(picker).to_have_attribute("aria-label", re.compile(r"^Claude Code,"))
     picker.click()
-    page.get_by_test_id("new-chat-landing-harness-more").click()
-    codex_option = _agent_row(page, _CODEX_AGENT_ID)
-    expect(codex_option).to_be_visible(timeout=60_000)
-    expect(codex_option).to_have_attribute("aria-disabled", "true")
-    codex_option.get_by_text("Codex", exact=True).hover()
-    expect(
-        page.get_by_test_id(f"new-chat-landing-agent-tooltip-{_CODEX_AGENT_ID}")
-    ).to_contain_text(f"Codex isn't configured on {_HOST_NAME} — run omni setup on that machine.")
+    expect(_agent_row(page, _CLAUDE_AGENT_ID)).to_be_visible(timeout=60_000)
+    expect(_agent_row(page, _CODEX_AGENT_ID)).to_have_count(0)
+    expect(page.get_by_test_id("new-chat-landing-harness-more")).to_have_count(0)
     expect(picker).to_have_attribute("aria-label", re.compile(r"^Claude Code,"))
     assert install_requests == []
 

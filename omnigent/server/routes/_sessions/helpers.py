@@ -4251,19 +4251,61 @@ def _publish_external_conversation_item(
     session_stream.publish(session_id, payload)
 
 
+def _settle_input_stored_elsewhere(session_id: str, item: ConversationItem) -> str | None:
+    """
+    Drop this instance's queued entry for an input another instance stored, if it has one.
+
+    A web send queues its pending entry on the instance that took it, while the transcript
+    mirror may be stored by another one, which finds nothing to drain. Only the mirror's
+    text can name the entry here: a positional guess could settle a message still in flight,
+    so a miss settles nothing and leaves the entry to a later mirror or the queue's TTL.
+
+    :param session_id: Session/conversation identifier.
+    :param item: The stored user message or slash command.
+    :returns: The settled entry's pending id, e.g. ``"pending_a1b2c3"``, or ``None``.
+    """
+    if isinstance(item.data, MessageData):
+        if item.data.is_meta or _is_native_interrupt_record(item.data):
+            return None
+        texts = [_message_text(item.data.content) or ""]
+    elif isinstance(item.data, SlashCommandData):
+        # A plugin skill typed as ``/simplify`` is recorded as ``/<plugin>:simplify``.
+        spellings = dict.fromkeys((item.data.name, item.data.name.rpartition(":")[2]))
+        texts = [f"/{spelling} {item.data.arguments}".strip() for spelling in spellings]
+    else:
+        return None
+    for text in texts:
+        matched = pending_inputs.resolve_matching_text(session_id, text, hold=True)
+        # Older entries the match jumped over may still be on their way.
+        for older in reversed([*matched.skipped, *matched.uncertain]):
+            pending_inputs.restore(session_id, older)
+        if matched.matched is not None:
+            pending_inputs.release(session_id, matched.matched)
+            return matched.matched.pending_id
+    return None
+
+
 def _publish_item_stored_elsewhere(session_id: str, item: ConversationItem) -> None:
     """
     Broadcast an item another server instance stored, as that instance broadcast it.
 
-    User messages stay out: a queued send's pending entry lives on the instance that took
-    it, so only that instance can settle its bubble.
+    A user message or slash command also settles the queued send it mirrors when this
+    instance took that send, so the sender's bubble is replaced rather than repeated.
 
     :param session_id: Session/conversation identifier.
     :param item: The stored conversation item.
     """
-    if item.type == "message" and isinstance(item.data, MessageData) and item.data.role == "user":
-        return
-    _publish_external_conversation_item(session_id, item)
+    cleared_pending_id = (
+        _settle_input_stored_elsewhere(session_id, item)
+        if (
+            item.type == "message"
+            and isinstance(item.data, MessageData)
+            and item.data.role == "user"
+        )
+        or item.type == _SLASH_COMMAND_TYPE
+        else None
+    )
+    _publish_external_conversation_item(session_id, item, cleared_pending_id=cleared_pending_id)
 
 
 def _publish_external_output_text_delta(session_id: str, body: SessionEventInput) -> None:

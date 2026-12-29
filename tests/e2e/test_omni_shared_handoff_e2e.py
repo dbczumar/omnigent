@@ -12,16 +12,19 @@ from typing import Any
 
 import httpx
 
+from omnigent.cli_auth import OMNIGENT_SLICE_KEY_HEADER
 from omnigent.runner.identity import (
     ORCHESTRATION_SOURCE_HEADER,
     RUNNER_TUNNEL_TOKEN_HEADER,
     token_bound_runner_id,
 )
 from omnigent.server.auth import LEVEL_OWNER
+from omnigent.session_host import is_wrong_replica
 from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConversationStore
+from omnigent.stores.host_store import HostStore
 from omnigent.stores.permission_store.sqlalchemy_store import SqlAlchemyPermissionStore
 from omnigent.stores.project_store.sqlalchemy_store import SqlAlchemyProjectStore
-from tests.e2e.test_omni_agent_list_e2e import _accepted, _send
+from tests.e2e.test_omni_agent_list_e2e import _send
 from tests.e2e.test_omni_agent_person_scope_e2e import factory_server  # noqa: F401
 from tests.server.routes.test_factory_identity_sessions import ALICE
 from tests.server.routes.test_factory_routes import BOB
@@ -30,18 +33,25 @@ from tests.server.test_omni_agent_scope import _session
 from tests.server.test_omni_agent_sessions import _agent_project
 
 
+def _queued(response: httpx.Response) -> bool:
+    """Held for the chat's host, which isn't connected in this test, to take on connect."""
+    return response.status_code == 202 and response.json().get("queued") is True
+
+
 def _as(user: str) -> dict[str, str]:
     return {"X-Forwarded-Email": user}
 
 
-def _bobs(db_uri: str, session_id: str) -> dict[str, str]:
-    """Headers of Bob's existing session once a runner is bound to it."""
+def _bobs(db_uri: str, session_id: str, host_id: str) -> dict[str, str]:
+    """Headers of Bob's existing session once a runner on *host_id* is bound to it."""
     token = f"runner-{uuid.uuid4().hex}"
     SqlAlchemyConversationStore(db_uri).set_runner_id(session_id, token_bound_runner_id(token))
     return {
         "X-Forwarded-Email": BOB,
         ORCHESTRATION_SOURCE_HEADER: session_id,
         RUNNER_TUNNEL_TOKEN_HEADER: token,
+        # A runner keys its calls to its host, as a session's host routing does.
+        OMNIGENT_SLICE_KEY_HEADER: host_id,
     }
 
 
@@ -97,6 +107,11 @@ async def test_bobs_omni_hands_a_task_to_an_agent_shared_with_him(
         config={**(saved.config or {}), **alices_launch, "agent_id": "alices-harness"},
     )
     omni_id, omni_chat = await _bobs_omni(client, db_uri)
+    # Bob's Omni chat runs on his own machine, so the thread he gets can run there too.
+    bobs_host = HostStore(db_uri).upsert_on_connect(uuid.uuid4().hex, "bobs-laptop", BOB)
+    SqlAlchemyConversationStore(db_uri).set_host_id(
+        omni_chat[ORCHESTRATION_SOURCE_HEADER], bobs_host.host_id, "/home/bob"
+    )
 
     # Editor and Manager shares are listed with Bob's access; a Viewer-only one isn't.
     failed, listed = await _call(client, omni_chat, "agent_list")
@@ -117,7 +132,9 @@ async def test_bobs_omni_hands_a_task_to_an_agent_shared_with_him(
     )
     assert not failed, task
     assert task["handed_to"]["name"] == "Deploys"
-    assert "Handing it to Deploys (you asked for Deploys)" in task["reply"]
+    assert task["reply"] == (
+        f"I've handed {task['reference']} (Ship 2.1) to Deploys. I'll pass on what it says here."
+    )
     thread_id = task["handed_to"]["session_id"]
     mine = await client.get(f"/v1/omni-agents/{deploys['id']}/thread", headers=_as(BOB))
     assert mine.status_code == 200 and mine.json()["conversation_id"] == thread_id
@@ -127,7 +144,7 @@ async def test_bobs_omni_hands_a_task_to_an_agent_shared_with_him(
     assert permissions.get(ALICE, thread_id) is None
     placed = SqlAlchemyConversationStore(db_uri).get_conversation(thread_id)
     assert placed is not None
-    assert placed.host_id != "alices-host"
+    assert placed.host_id == bobs_host.host_id
     assert placed.workspace != "/srv/alice/deploys"
     assert placed.agent_id != "alices-harness"
     [ticket] = [row for row in await _tickets(client, omni_id, BOB) if row["id"] == task["id"]]
@@ -137,16 +154,20 @@ async def test_bobs_omni_hands_a_task_to_an_agent_shared_with_him(
 
     # The request goes into Bob's thread, which files it on Deploys and answers back.
     asked = await _send(client, omni_chat, thread_id, f"File and do for {task['reference']}.")
-    assert _accepted(asked), asked.text
-    thread = _bobs(db_uri, thread_id)
+    assert _queued(asked), asked.text
+    thread = _bobs(db_uri, thread_id, bobs_host.host_id)
     failed, theirs = await _call(client, thread, "omni_task_record", title="Ship 2.1")
     assert not failed, theirs
     on_deploys = await _tickets(client, deploys["project_id"], ALICE)
     assert theirs["id"] in {row["id"] for row in on_deploys}
+    # Omni's chat runs on Bob's machine, which isn't connected to this server, so the
+    # word back is pointed at that machine rather than dropped.
+    unkeyed = {key: value for key, value in thread.items() if key != OMNIGENT_SLICE_KEY_HEADER}
     ack = await _send(
-        client, thread, omni_chat[ORCHESTRATION_SOURCE_HEADER], f"Filed as {theirs['reference']}."
+        client, unkeyed, omni_chat[ORCHESTRATION_SOURCE_HEADER], f"Filed as {theirs['reference']}."
     )
-    assert _accepted(ack), ack.text
+    assert is_wrong_replica(ack), ack.text
+    assert ack.json()["error"]["slice_key"] == bobs_host.host_id
 
 
 async def test_an_agent_shared_as_viewer_only_is_never_handed_a_task(

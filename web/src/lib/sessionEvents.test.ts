@@ -894,6 +894,28 @@ describe("response.elicitation_request (FLAT envelope)", () => {
     expect((out[0] as ElicitationRequest).fileEdit).toEqual(expected);
   });
 
+  it.each([
+    { label: "an object", raw: { command: "ls" }, expected: { command: "ls" } },
+    { label: "a list", raw: ["ls"], expected: null },
+    { label: "nothing", raw: undefined, expected: null },
+  ])("keeps the whole gated tool input when it is $label", ({ raw, expected }) => {
+    const out = parse("response.elicitation_request", {
+      type: "response.elicitation_request",
+      elicitation_id: "elicit_tool_input",
+      params: {
+        mode: "form",
+        message: "Claude Code wants to call **Bash**",
+        phase: "pre_tool_use",
+        policy_name: "claude_native_permission",
+        content_preview: 'Bash({"command": "ls"})',
+        requestedSchema: {},
+        tool_input: raw,
+      },
+    });
+
+    expect((out[0] as ElicitationRequest).gatedToolInput).toEqual(expected);
+  });
+
   it("lifts the remember_scope hint with a host for WebFetch prompts", () => {
     // The server stamps ``remember_scope`` on non-edit tool
     // PermissionRequests so the card can offer "Approve & don't ask

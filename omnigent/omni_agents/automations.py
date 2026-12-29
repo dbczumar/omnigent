@@ -40,7 +40,7 @@ if TYPE_CHECKING:
     from omnigent.entities import ScheduledTask, ScheduledTaskRun
     from omnigent.entities.project import Project
     from omnigent.factory.runtime import FactoryRuntime
-    from omnigent.factory.ticket_store import Ticket
+    from omnigent.planes.project_records import Ticket
     from omnigent.stores.conversation_store import ConversationStore
     from omnigent.stores.scheduled_task_store import ScheduledTaskStore
 
@@ -441,8 +441,7 @@ def open_thread_ticket(
     left out, so a repeat after it closes makes a new one.
     """
     from omnigent.factory.stages import project_stages
-    from omnigent.factory.ticket_store import FILTER_NULL
-    from omnigent.planes.project_records import factory_settings
+    from omnigent.planes.project_records import FILTER_NULL, factory_settings
 
     # A server without sign-in files tasks without a requester.
     owner = task.user_id if task.user_id is not None else FILTER_NULL
