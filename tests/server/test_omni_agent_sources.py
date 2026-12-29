@@ -194,6 +194,21 @@ async def test_a_github_refusal_is_reported_not_raised(monkeypatch: Any) -> None
     assert github["error"] == "GitHub refused the read (401)"
 
 
+async def test_a_broken_connection_store_leaves_the_other_sources() -> None:
+    """Guards the check going on when a stored connection can't be read."""
+
+    class _BrokenStore:
+        def get(self, user_id: str, *, with_tokens: bool = False) -> Any:
+            raise RuntimeError("decrypt failed")
+
+    state = SimpleNamespace(github_store=_BrokenStore(), mcp_registry=_registry())
+    github, slack, calendar = await omni_sources.owner_sources(state, ALICE, read_items=True)
+    assert not github["connected"]
+    assert github["error"] == "Couldn't check the GitHub connection on this server"
+    assert slack["connected"] and slack["via"] == "the Slack MCP service (slack)"
+    assert calendar["id"] == "calendar"
+
+
 def test_the_chat_checks_sources_without_a_prompt_and_is_told_to() -> None:
     """Guards "anything on my plate?" reaching the sources and never stopping on a prompt."""
     tool = f"mcp__omnigent___omnigent_factory__{SOURCES_TOOL_NAME}"

@@ -111,8 +111,10 @@ async def _review_requests(
     try:
         async with asyncio.timeout(provider_reads.READ_DEADLINE_S):
             async with provider_reads.client(API_BASE, transport=transport) as http:
+                # Search has its own, smaller rate limit; a pause on it mustn't stop
+                # the account's other GitHub reads.
                 answer = await provider_reads.send(
-                    http, f"search/issues?{query}", headers=headers, scope=scope
+                    http, f"search/issues?{query}", headers=headers, scope=f"{scope}:search"
                 )
     except (provider_reads.ProviderReadError, TimeoutError) as exc:
         reason = getattr(exc, "reason", "timeout")
@@ -191,11 +193,30 @@ async def owner_sources(
     :param transport: For tests, the transport GitHub reads go through.
     """
     user = owner if owner is not None else RESERVED_USER_LOCAL
-    github = await _github(app_state, user, read_items=read_items, transport=transport)
+    try:
+        github = await _github(app_state, user, read_items=read_items, transport=transport)
+    except Exception:  # A store or decrypt failure leaves the other sources.
+        _logger.exception("Omni couldn't check the GitHub source")
+        github = _unreadable(_GITHUB_ID, _GITHUB_NAME, _GITHUB_LOOKS_FOR)
     others = await asyncio.to_thread(
-        lambda: [_mcp(app_state, user, source) for source in _MCP_SOURCES]
+        lambda: [_mcp_or_unreadable(app_state, user, source) for source in _MCP_SOURCES]
     )
     return [github, *others]
+
+
+def _mcp_or_unreadable(app_state: Any, owner: str, source: _ChatSource) -> dict[str, Any]:
+    try:
+        return _mcp(app_state, owner, source)
+    except Exception:  # A store failure leaves the other sources.
+        _logger.exception("Omni couldn't check the %s source", source.name)
+        return _unreadable(source.id, source.name, source.looks_for)
+
+
+def _unreadable(source_id: str, name: str, looks_for: str) -> dict[str, Any]:
+    """A source whose connection couldn't be read; one source failing leaves the rest."""
+    unreadable = _source(source_id, name, looks_for, connected=False, how_to_connect=None)
+    unreadable["error"] = f"Couldn't check the {name} connection on this server"
+    return unreadable
 
 
 def sources_summary(sources: list[dict[str, Any]]) -> str:
