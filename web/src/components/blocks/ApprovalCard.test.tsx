@@ -926,6 +926,35 @@ describe("ApprovalCard — approve & don't ask again (persistent allow rule)", (
 
     expect(screen.getByText(/won't ask again for github\.com/i)).toBeDefined();
   });
+
+  // An MCP tool name has no spaces, so the button and the verdict must wrap inside it.
+  it("wraps a long MCP tool name inside the card", () => {
+    const tool = "mcp__omnigent__ticket_update";
+    const props = {
+      message: `Claude wants to call **${tool}**`,
+      phase: "pre_tool_use",
+      policyName: "claude_native_permission",
+      contentPreview: `${tool}({})`,
+      requestedSchema: {},
+      rememberScope: { tool },
+    } as const;
+    const { unmount } = render(
+      <ApprovalCard elicitationId="elic_mcp" status="pending" response={null} {...props} />,
+    );
+    const remember = screen.getByTestId("approval-card-remember");
+    expect(remember).toHaveClass("whitespace-normal", "wrap-anywhere");
+    unmount();
+
+    render(
+      <ApprovalCard
+        elicitationId="elic_mcp_done"
+        status="responded"
+        response={{ action: "accept", content: { remember: true } }}
+        {...props}
+      />,
+    );
+    expect(screen.getByText(`Approved · won't ask again for ${tool}`)).toHaveClass("wrap-anywhere");
+  });
 });
 
 describe("ApprovalCard — Codex MCP persistence choices", () => {

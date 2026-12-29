@@ -41,4 +41,13 @@ describe("ElicitationMessage", () => {
   ])("leaves any other message verbatim: %s", (message) => {
     expect(renderMessage(message)).toEqual({ text: message, bold: null });
   });
+
+  // A tool name has no spaces, so the line must be allowed to break inside it.
+  it.each(["Claude wants to call **mcp__omnigent__ticket_update**", "Approve mcp__a__b?"])(
+    "lets a long name wrap rather than run past the card: %s",
+    (message) => {
+      const { container } = render(<ElicitationMessage message={message} />);
+      expect(container.firstElementChild).toHaveClass("wrap-anywhere");
+    },
+  );
 });
