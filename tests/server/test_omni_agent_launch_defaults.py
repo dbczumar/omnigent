@@ -42,6 +42,7 @@ from omnigent.stores.host_store import HostStore
 from tests.server.routes.test_factory_identity_routes import _NoSocket
 from tests.server.routes.test_factory_identity_sessions import (  # noqa: F401
     ALICE,
+    NATIVE_AGENT_ID,
     client_for,
 )
 from tests.server.test_factory_ticket_workers import _board, _caller, _settled
@@ -362,3 +363,38 @@ async def test_an_agents_task_worker_and_chat_start_on_the_strongest_model_at_me
         )
         untouched = await _launch(app, db_uri, plain.id, host_id)
         assert (untouched.model_override, untouched.reasoning_effort) == (None, None)
+
+
+async def test_the_composer_reads_the_model_and_effort_the_first_launch_pins(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    tmp_path: Path,
+) -> None:
+    client = client_for("factory")
+    app, project_id, _role_id, _turns = await _board(client, db_uri, agent=True)
+    workspace = tmp_path / "work"
+    workspace.mkdir()
+    store = SqlAlchemyConversationStore(db_uri)
+    async with _claude_host(app, db_uri) as (host_id, _launched):
+        url = f"/v1/hosts/{host_id}/harnesses/claude-native/agent-defaults"
+        alice = {"X-Forwarded-Email": ALICE}
+        shown = (await client.get(url, params={"project_id": project_id}, headers=alice)).json()
+        assert shown == {"model": "opus", "effort": "medium"}
+
+        chat = store.create_conversation(
+            title="Chat",
+            agent_id=NATIVE_AGENT_ID,
+            host_id=host_id,
+            workspace=str(workspace),
+            project_id=project_id,
+        )
+        started = await _launch(app, db_uri, chat.id, host_id)
+        assert (started.model_override, started.reasoning_effort) == (
+            shown["model"],
+            shown["effort"],
+        )
+
+        plain = (
+            await client.get(url, params={"project_id": "not-an-agent"}, headers=alice)
+        ).json()
+        assert plain == {"model": None, "effort": None}
