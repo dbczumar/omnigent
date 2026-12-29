@@ -48,10 +48,21 @@ PROJECT_MANDATE_HEADING = "## Project mandate\n"
 # The rules that bind most go first, so even a saved-output preview carries them.
 _BINDING_HEADINGS = (AGENT_MANDATE_HEADING, PROJECT_MANDATE_HEADING)
 _SECTION_BREAK = re.compile(r"\n\n(?=## )")
+# Wrapped project text, such as a mandate, whose own headings don't start a section. Its
+# tags and markers are defused inside, so the text can't close the block early.
+_WRAPPED_BLOCK = re.compile(r"<([a-z_]+)>\n.*?\n</\1>|<<<([A-Z_]+)\n.*?\n\2>>>", re.DOTALL)
 
 
 def _sections(text: str) -> list[str]:
-    starts = [0, *(match.end() for match in _SECTION_BREAK.finditer(text))]
+    wrapped = [match.span() for match in _WRAPPED_BLOCK.finditer(text)]
+    starts = [
+        0,
+        *(
+            match.end()
+            for match in _SECTION_BREAK.finditer(text)
+            if not any(a < match.start() < b for a, b in wrapped)
+        ),
+    ]
     pieces = (text[a:b] for a, b in zip(starts, [*starts[1:], len(text)], strict=True))
     return [piece.strip("\n") for piece in pieces if piece.strip()]
 
@@ -67,7 +78,8 @@ def _binding_first(sections: list[str]) -> list[str]:
 
 def _changed_sections(text: str, earlier: Sequence[str | None]) -> str | None:
     """The sections of *text* that some *earlier* text lacks, or ``None`` when they can't be
-    matched by heading: text before the first heading, or a heading used twice."""
+    matched by heading: text before the first heading, a heading used twice, or a change
+    that no section shows."""
     current = _sections(text)
     headings = [_heading(section) for section in current]
     if None in headings or len(set(headings)) != len(headings):
@@ -83,6 +95,9 @@ def _changed_sections(text: str, earlier: Sequence[str | None]) -> str | None:
             return None
         changed += [s for s in current if s not in before and s not in changed]
         removed += [h for h in before_headings if h and h not in headings and h not in removed]
+    if not changed and not removed:
+        # Only the order or spacing changed, which no section can say.
+        return None
     body = "\n\n".join(_binding_first([s for s in current if s in changed]))
     if removed:
         gone = ", ".join(f'"{heading}"' for heading in removed)

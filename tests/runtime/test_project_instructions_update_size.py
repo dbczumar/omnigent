@@ -76,3 +76,24 @@ def test_text_before_any_heading_gets_the_whole_text() -> None:
     update = compose_project_instructions_update(new, earlier=(old,))
 
     assert update.startswith(PROJECT_INSTRUCTIONS_UPDATED_NOTICE) and "Be brief." in update
+
+
+def test_headings_inside_the_mandate_stay_in_its_section() -> None:
+    old = _guidance("Rules.\n\n## Style\nSign as Ada.")
+    new = _guidance("Rules.\n\n## Style\nSign as Grace.")
+
+    update = compose_project_instructions_update(new, earlier=(old,))
+
+    body = update.removeprefix(PROJECT_INSTRUCTIONS_CHANGED_SECTIONS_NOTICE)
+    assert body.startswith(AGENT_MANDATE_HEADING)
+    assert body.endswith("Sign as Grace.\n</project_mandate>")
+
+
+def test_a_reordering_alone_gets_the_whole_text() -> None:
+    old = _guidance("Sign as Ada.")
+    guidance, notice, mandate, skills = old.split("\n\n## ")
+    swapped = "\n\n## ".join((guidance, mandate, notice, skills))
+
+    update = compose_project_instructions_update(swapped, earlier=(old,))
+
+    assert update.startswith(PROJECT_INSTRUCTIONS_UPDATED_NOTICE) and "Be brief." in update
