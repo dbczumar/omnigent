@@ -264,6 +264,7 @@ import { getProject, projectByIdKey, projectAfterCreateConflict } from "@/lib/pr
 import { useHosts, type Host } from "@/hooks/useHosts";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useServerInfo } from "@/lib/CapabilitiesContext";
+import { useNeedsYouCount } from "@/hooks/useNeedsYouCount";
 import { isFeatureEnabled, isSingleUserMode, SHARING_OFF_REASON } from "@/lib/capabilities";
 import { useProjectKanbanEnabled } from "@/lib/projectKanbanPreferences";
 import { useBranding } from "@/lib/branding";
@@ -1173,9 +1174,12 @@ function SidebarImpl({
         : availableTab === "shared"
           ? sidebarData.shared
           : sidebarData.sessionList.all;
-  const inboxCount = sidebarData.inboxCount;
-  const inboxCountIncomplete = sidebarData.inboxCountIncomplete;
-  const inboxCountCapped = sidebarData.inboxCountCapped;
+  // With the Factory on, Tasks opens the Tasks page, so its badge counts that page's Needs you.
+  const tasksPageShown = serverInfo !== "loading" && serverInfo.factory_available === true;
+  const needsYouCount = useNeedsYouCount(tasksPageShown);
+  const inboxCount = tasksPageShown ? needsYouCount : sidebarData.inboxCount;
+  const inboxCountIncomplete = !tasksPageShown && sidebarData.inboxCountIncomplete;
+  const inboxCountCapped = !tasksPageShown && sidebarData.inboxCountCapped;
 
   // The scrollable list container — used as the IntersectionObserver root for
   // infinite scroll (auto-loading the next page as the sentinel nears view).

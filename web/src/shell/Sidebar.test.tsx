@@ -839,6 +839,9 @@ describe("Sidebar session list", () => {
       .mockImplementation(async (path, init) => {
         if (path === "/v1/projects/order" || path === "/v1/omni-agents")
           return original(path, init);
+        // The Tasks badge's own read, not a roster check.
+        if (String(path).startsWith("/v1/factory/tasks"))
+          return Response.json({ data: [], projects: [], truncated: false });
         reads.push(String(path));
         if (String(path).includes("/refused/")) return new Response(null, { status: 403 });
         return Response.json({
@@ -1673,6 +1676,30 @@ describe("Sidebar session list", () => {
       "text-[var(--sidebar-active-foreground)]",
     );
     expect(badge.className).not.toContain("brand-accent");
+  });
+
+  it("counts what needs the viewer on the Tasks page when the Factory is on", async () => {
+    // An approval the old Inbox would count; the Tasks page doesn't list it.
+    mockConversations([conv("conv_awaiting", "Claude Code", { pending_elicitations_count: 2 })]);
+    const original = identity.authenticatedFetch;
+    const fetch = vi.spyOn(identity, "authenticatedFetch").mockImplementation(async (path, init) =>
+      String(path).startsWith("/v1/factory/tasks")
+        ? Response.json({
+            data: [
+              { id: "asked", needs_you: true },
+              { id: "running", needs_you: false },
+            ],
+            projects: [],
+            truncated: false,
+          })
+        : original(path, init),
+    );
+    onTestFinished(() => fetch.mockRestore());
+    renderSidebar(true, "/", undefined, { ...FALLBACK_SERVER_INFO, factory_available: true });
+
+    const tasks = screen.getByTestId("inbox-button");
+    const badge = await within(tasks).findByLabelText("1 thing needs you");
+    expect(badge).toHaveTextContent(/^1$/);
   });
 
   it.each([
