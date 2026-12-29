@@ -478,6 +478,7 @@ def list_tasks(
         if key in listed_boards and limit_of(project) is not None
     }
     done_since = now - max(done_days, 0) * DAY_SECONDS
+    from omnigent.omni_agents.hand_off_link import linked_receiver
     from omnigent.omni_agents.hand_offs import hand_off_stall_reason, hand_off_view
 
     sessions = factory.conversation_store
@@ -516,7 +517,11 @@ def list_tasks(
             (ticket.project_id, ticket.id) in staffed,
         )
         row["via"] = via.get(ticket.project_id)
-        hand_off = None if row["state"] == "done" else hand_off_view(ticket, sessions, now)
+        hand_off = (
+            None
+            if row["state"] == "done"
+            else hand_off_view(ticket, sessions, now, receiver=linked_receiver(factory, ticket))
+        )
         row["hand_off"] = hand_off
         if hand_off is not None and hand_off["started"]:
             # The agent it was handed to is working it, so the row mustn't say otherwise.

@@ -31,6 +31,7 @@ from omnigent.omni_agents.hand_offs import (
     URGENT_ASK_LABEL,
     hand_off_acknowledgement,
     open_hand_offs,
+    sent_hand_offs,
 )
 from omnigent.omni_agents.wakes import is_agent_board
 from omnigent.planes.project_records import factory_settings
@@ -372,20 +373,21 @@ def _handed_over(
     thread_id: str,
     ticket: Ticket,
 ) -> Ticket | None:
-    """The asking chat's open task that *ticket*, recorded in *thread_id*, answers.
+    """The asking chat's task that *ticket*, recorded in *thread_id*, answers.
 
     Every hand-off from that chat to the agent shares the one thread, so it's the one
-    whose acknowledgement named *ticket*, else the only one sent before *ticket* was filed.
+    whose acknowledgement named *ticket*, open or closed (a task closed by the link's sync
+    still answers). Failing that, the only open one sent before *ticket* was filed.
     """
-    candidates = [
+    sent = [
         handed
-        for handed in open_hand_offs(factory, asker, agent_project_id)
+        for handed in sent_hand_offs(factory, asker, agent_project_id)
         if handed.number is not None
         and _label(handed, HAND_OFF_THREAD_LABEL) == thread_id
         and handed.created_at <= ticket.created_at
     ]
     reference = f"T-{ticket.number}"
-    for handed in candidates:
+    for handed in sent:
         named = hand_off_acknowledgement(
             store,
             asker.id,
@@ -396,6 +398,8 @@ def _handed_over(
         )
         if named == reference:
             return handed
+    open_ids = {handed.id for handed in open_hand_offs(factory, asker, agent_project_id)}
+    candidates = [handed for handed in sent if handed.id in open_ids]
     return candidates[0] if len(candidates) == 1 else None
 
 

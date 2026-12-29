@@ -343,20 +343,27 @@ def hand_off_progress(store: ConversationStore, ticket: Ticket) -> tuple[bool | 
 
 
 def hand_off_view(
-    ticket: Ticket, store: ConversationStore | None, now: int
+    ticket: Ticket, store: ConversationStore | None, now: int, receiver: Ticket | None = None
 ) -> dict[str, Any] | None:
-    """Who a handed-off task went to and whether they've started; ``None`` for other tasks."""
+    """Who a handed-off task went to and whether they've started; ``None`` for other tasks.
+
+    *receiver* is the agent's own ticket the task is linked to, when there is one: its
+    number is the agent's task, and a linked task has been acknowledged, so it has started.
+    """
     agent = _label(ticket, HANDED_OFF_LABEL)
     if agent is None:
         return None
     started, acknowledged = hand_off_progress(store, ticket) if store is not None else (None, None)
+    if receiver is not None:
+        started = True
+        acknowledged = f"T-{receiver.number}" if receiver.number else acknowledged
     return {
         "agent": agent,
         "session_id": _label(ticket, HAND_OFF_THREAD_LABEL),
         # None when the thread can't be read, which never reads as stalled.
         "started": started,
         "acknowledged": acknowledged is not None,
-        # The receiving agent's own task number, from its acknowledgement.
+        # The receiving agent's own task number, from its acknowledgement or its link.
         "their_task": acknowledged or None,
         "since": ticket.created_at,
         "stalled": started is False and now - ticket.created_at >= HAND_OFF_STALL_SECONDS,
@@ -388,6 +395,17 @@ def open_hand_off(factory: Any, chat: Any, agent_project_id: str) -> Ticket | No
 
 def open_hand_offs(factory: Any, chat: Any, agent_project_id: str) -> Iterator[Ticket]:
     """Each open task *chat* handed to the agent whose board is *agent_project_id*."""
+    return _hand_offs(factory, chat, agent_project_id, open_only=True)
+
+
+def sent_hand_offs(factory: Any, chat: Any, agent_project_id: str) -> Iterator[Ticket]:
+    """Each task *chat* handed to the agent whose board is *agent_project_id*, open or closed."""
+    return _hand_offs(factory, chat, agent_project_id, open_only=False)
+
+
+def _hand_offs(
+    factory: Any, chat: Any, agent_project_id: str, *, open_only: bool
+) -> Iterator[Ticket]:
     from omnigent.factory.stages import project_stages
     from omnigent.planes.project_records import factory_settings
 
@@ -396,17 +414,15 @@ def open_hand_offs(factory: Any, chat: Any, agent_project_id: str) -> Iterator[T
     project = factory.project(chat.project_id, refresh_gate=False)
     if project is None:
         return
-    open_stages = [
-        stage.id
-        for stage in project_stages(factory_settings(project.config)).stages
-        if not stage.is_complete
-    ]
-    if not open_stages:
+    stages = project_stages(factory_settings(project.config)).stages
+    open_stages = [stage.id for stage in stages if not stage.is_complete]
+    scanned = open_stages if open_only else [stage.id for stage in stages]
+    if not scanned:
         return
     threads: dict[str, bool] = {}
     after: str | None = None
     for _ in range(_HAND_OFF_PAGES):
-        page = factory.tickets.scan_ticket_page(project.id, open_stages, after=after)
+        page = factory.tickets.scan_ticket_page(project.id, scanned, after=after)
         for ticket in page.items:
             thread_id = _label(ticket, HAND_OFF_THREAD_LABEL)
             if thread_id is None or _label(ticket, HAND_OFF_CHAT_LABEL) != chat.id:

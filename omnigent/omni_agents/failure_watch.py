@@ -65,6 +65,7 @@ from omnigent.omni_agents import agent_block
 from omnigent.omni_agents import budget as omni_budget
 from omnigent.omni_agents.guidance import BUDGET_PAUSED_RULE
 from omnigent.omni_agents.hand_off_delivery import delivery_state, note_delivery
+from omnigent.omni_agents.hand_off_link import sync_hand_off
 from omnigent.omni_agents.hand_offs import (
     HAND_OFF_CHAT_LABEL,
     HAND_OFF_STALL_SECONDS,
@@ -598,6 +599,14 @@ class FailureWatch:
         if waited < HAND_OFF_RETRY_SECONDS:
             self.note_hand_off(workspace, project.id)
             return
+        started, acknowledged = await asyncio.to_thread(
+            hand_off_progress, self._conversations, ticket
+        )
+        # The receiving agent's ticket, once linked, is what this ticket follows: its stage,
+        # asks and completion are copied over, and the link is made from the acknowledgement.
+        receiver = await asyncio.to_thread(
+            sync_hand_off, self._factory, project, ticket, acknowledged
+        )
         via = label_value(ticket, STUCK_VIA_LABEL)
         if via is not None:
             # Flagged for the agent's own task being stuck: clear it once that one isn't.
@@ -618,14 +627,7 @@ class FailureWatch:
         ours = stuck is not None and stuck.startswith((flag_prefix, failed_prefix))
         if stuck is not None and not ours:
             return
-        started, acknowledged = await asyncio.to_thread(
-            hand_off_progress, self._conversations, ticket
-        )
-        theirs = (
-            await asyncio.to_thread(self._their_task, agent, thread_id, acknowledged)
-            if started is True and acknowledged and not ours
-            else None
-        )
+        theirs = receiver if started is True and not ours else None
         their_stuck = (
             await asyncio.to_thread(self._open_stuck, theirs) if theirs is not None else None
         )
@@ -773,21 +775,6 @@ class FailureWatch:
     def _ticket_at(self, via: str) -> Ticket | None:
         project_id, _, ticket_id = via.partition(":")
         return self._factory.tickets.get_ticket(project_id, ticket_id) if ticket_id else None
-
-    def _their_task(self, agent_name: str, thread_id: str, acknowledged: str) -> Ticket | None:
-        """The task the agent filed for a hand-off, by the number its acknowledgement names."""
-        thread = self._conversations.get_conversation(thread_id)
-        if thread is None or not thread.project_id:
-            return None
-        agent = self._factory.project(thread.project_id, refresh_gate=False)
-        # The labels are board-writable: only the agent the hand-off names counts.
-        if agent is None or agent.name != agent_name:
-            return None
-        found = self._factory.tickets.get_ticket_by_number(agent.id, int(acknowledged[2:]))
-        # Only one its thread filed: an acknowledgement can name any number.
-        if found is None or label_value(found, HAND_OFF_CHAT_LABEL) != thread_id:
-            return None
-        return found
 
     async def _roll_up(self, project: Project, ticket: Ticket, via: str | None, text: str) -> None:
         """Flag *ticket* Stuck for the stuck work at *via*, or with ``None`` clear that flag.
