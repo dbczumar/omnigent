@@ -18,7 +18,6 @@ import {
 } from "react";
 import {
   ArrowUpIcon,
-  BotIcon,
   CheckIcon,
   ChevronRightIcon,
   ChevronUpIcon,
@@ -86,6 +85,7 @@ import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { splitTurnSettings, type TurnSettings } from "./turnSettings";
 import { BrandLogo } from "@/components/BrandLogo";
+import { AgentAvatar } from "@/components/omniAgents/AgentAvatar";
 import { RunningDot } from "@/components/RunningDot";
 import { formatDuration, formatMessageTimestamp } from "@/lib/relativeTime";
 import { cn } from "@/lib/utils";
@@ -1104,13 +1104,14 @@ export function WorkingIndicator() {
           <div className="flex items-center gap-1.5 py-0.5">
             {threadAgent && threadAgent.icon !== "starfish" ? (
               // A created agent's chat shows that agent working, not Omni.
-              <BotIcon
-                data-testid="working-indicator-agent-icon"
-                className={cn(
-                  "size-4 shrink-0 text-muted-foreground",
-                  !blockedOn && "otto-working",
-                )}
-              />
+              <span data-testid="working-indicator-agent-icon" className="contents">
+                <AgentAvatar
+                  icon={threadAgent.icon}
+                  size={16}
+                  className="size-4"
+                  animated={!blockedOn}
+                />
+              </span>
             ) : (
               <BrandLogo
                 variant="icon"
