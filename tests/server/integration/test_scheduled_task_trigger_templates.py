@@ -75,11 +75,12 @@ async def test_a_trigger_template_saves_what_its_form_would(
         "scopeOperator": "contains",
         "conditions": [{"field": "urgency", "operator": "is", "value": "high"}],
         "instructions": "Investigate the incident and post what you find.",
-        "linkBack": True,
+        "linkBack": False,
         "worker": {"placement": "same_host", "agentId": None, "model": "", "effort": ""},
     }
     assert "Investigate the incident and post what you find." in body
-    assert "/c/CONVERSATION_ID" in body
+    # No link_back named, so no session link is posted on the incident.
+    assert "/c/CONVERSATION_ID" not in body
 
 
 async def test_a_gmail_trigger_template_watches_the_inbox_without_reading_bodies(

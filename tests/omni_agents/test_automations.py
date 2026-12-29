@@ -798,7 +798,7 @@ def test_a_run_reads_only_and_checks_for_late_mcp_tools_before_giving_up() -> No
     # A server still connecting must not read as a missing tool.
     assert "search for them with tool search if your harness has it." in brief
     assert (
-        "If its MCP server is still connecting, wait and check again, for about 30 seconds"
+        "If its MCP server is still connecting, wait and check again, for up to two minutes"
         in brief
     )
     assert brief.index("Investigating is read-only") < brief.index("Finish your final reply")

@@ -341,10 +341,10 @@ def agent_run_brief(task: ScheduledTask, *, match: str | None = None) -> str:
         "reply, message, issue or pull request) only if the person asked for that post. "
         "Otherwise leave it out, and if a post would help, ask the owner one plain question in "
         "your reply.\n"
-        # MCP servers can still be connecting a few seconds into a run.
+        # MCP servers can still be connecting a minute or more into a run.
         "Before you conclude that a service has no tools here, search for them with tool search "
         "if your harness has it. If its MCP server is still connecting, wait and check again, for "
-        "about 30 seconds in all; only then say the service is unreachable.\n"
+        "up to two minutes in all; only then say the service is unreachable.\n"
         + scope
         + "Finish your final reply with exactly one of these:\n"
         "- If it was quick and nothing needs tracking (a question answered, an alert "
