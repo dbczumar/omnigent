@@ -8,6 +8,10 @@ session is archived when the ticket reaches an end stage, and reopening the tick
 brings the same session back. Nothing queues: every assigned ticket gets its own
 session at once. Memory and the role's instructions carry what lasts between tickets.
 
+The board's coordinator (its router) stays one long-lived session that never works a
+ticket itself. After any ticket write, a coordinator with no live session (never
+started, or archived, closed or deleted) is started and told to rebuild from the board.
+
 Reviewers work the same way. A ticket's first move into review starts a session from
 each of the project's reviewer roles for that ticket. Every later review of it, after
 it's sent back, goes to the same session, so earlier findings stay in context. It
@@ -242,6 +246,20 @@ def reopen_text(number: int) -> str:
     return f"T-{number} was reopened. Read its latest comments with ticket_get and continue."
 
 
+#: The first turn a coordinator started with no live session gets: the board, not an
+#: old context, says where things stand.
+COORDINATOR_RESTART_TEXT = (
+    "You're this agent's coordinator, started because it had no running session. "
+    "Nothing is lost: the board is the record. Rebuild from it before you act: "
+    "list the open tickets with ticket_list, read the ones waiting on you, and carry on "
+    "from what they say. Don't redo what the board shows is done."
+)
+
+
+#: How long a board waits to start its coordinator again after a start failed.
+COORDINATOR_RETRY_SECONDS = 300.0
+
+
 class TicketWorkers:
     """Start, end and bring back each assigned ticket's own session on agents' boards."""
 
@@ -251,6 +269,10 @@ class TicketWorkers:
         self._loop: asyncio.AbstractEventLoop | None = None
         self._tasks: set[asyncio.Task[None]] = set()
         self._locks: dict[tuple[str, str], asyncio.Lock] = {}
+        self._coordinator_locks: dict[tuple[int, str], asyncio.Lock] = {}
+        #: Projects whose coordinator check is in flight, and when a failed start may retry.
+        self._coordinator_checks: set[tuple[int, str]] = set()
+        self._coordinator_retry_at: dict[tuple[int, str], float] = {}
         self._remove: Callable[[], None] | None = None
         self._stopped = False
 
@@ -325,6 +347,8 @@ class TicketWorkers:
             or not await asyncio.to_thread(factory.project_active, project)
         ):
             return None
+        # On its own task, so the ticket's worker never waits on the coordinator's start.
+        self._schedule_coordinator(project)
         ticket = await asyncio.to_thread(factory.tickets.get_ticket, project.id, ticket_id)
         if ticket is None:
             return None
@@ -424,6 +448,93 @@ class TicketWorkers:
             if start
             else None
         )
+
+    def _schedule_coordinator(self, project: Project) -> None:
+        """Check the board's coordinator on a task of its own: one per project at a time,
+        and none while a failed start is backing off."""
+        key = (current_workspace_id(), project.id)
+        loop = asyncio.get_running_loop()
+        if (
+            self._stopped
+            or key in self._coordinator_checks
+            or loop.time() < self._coordinator_retry_at.get(key, 0.0)
+        ):
+            return
+        self._coordinator_checks.add(key)
+        workspace = key[0]
+
+        async def check() -> None:
+            try:
+                with background_scope(workspace):
+                    await self.keep_coordinator(project)
+                self._coordinator_retry_at.pop(key, None)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                self._coordinator_retry_at[key] = loop.time() + COORDINATOR_RETRY_SECONDS
+                _logger.warning("Coordinator for %s failed to start", project.id, exc_info=True)
+            finally:
+                self._coordinator_checks.discard(key)
+
+        task = loop.create_task(check(), context=contextvars.Context())
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+
+    async def keep_coordinator(self, project: Project) -> str | None:
+        """Start the board's coordinator when it has no live session.
+
+        Returns the started session's id, or ``None`` when the coordinator is live or the
+        board has none. One start per project at a time, so a burst of writes starts one.
+        """
+        from omnigent.factory.access import FactoryCaller
+        from omnigent.factory.identity_sessions import start_identity_session
+        from omnigent.factory.identity_store import IDENTITY_PAGE_MAX, effective_router
+        from omnigent.server.auth import LEVEL_MANAGE
+
+        factory = self._factory
+        key = (current_workspace_id(), project.id)
+        lock = self._coordinator_locks.setdefault(key, asyncio.Lock())
+        try:
+            async with lock:
+                roles = (
+                    await asyncio.to_thread(
+                        factory.identities.list_identities, project.id, limit=IDENTITY_PAGE_MAX
+                    )
+                ).items
+                router_id = effective_router(
+                    factory_settings(project.config), [role.id for role in roles]
+                )
+                role = next((role for role in roles if role.id == router_id), None)
+                if role is None:
+                    return None
+                session = await asyncio.to_thread(
+                    factory.project_session,
+                    project,
+                    role.active_session_id,
+                    label_keys=(PROJECT_IDENTITY_LABEL_KEY,),
+                )
+                if (
+                    session is not None
+                    and session.labels.get(PROJECT_IDENTITY_LABEL_KEY) == role.id
+                ):
+                    return None
+                started = await start_identity_session(
+                    _background_request(self._app),
+                    factory,
+                    FactoryCaller(project.user_id, project, LEVEL_MANAGE),
+                    role.id,
+                    trigger="coordinator_restart",
+                )
+                session_id = started["session_id"]
+                if started.get("created") is False:
+                    # It joined a start already under way, such as a person's: not ours to brief.
+                    return None
+                await self._deliver(project, session_id, COORDINATOR_RESTART_TEXT, "coordinator")
+                _logger.info("Started coordinator %s for %s", session_id, project.id)
+                return session_id
+        finally:
+            if not lock.locked() and self._coordinator_locks.get(key) is lock:
+                del self._coordinator_locks[key]
 
     async def _start(
         self, project: Project, ticket: Ticket, role_id: str, *, review: bool = False

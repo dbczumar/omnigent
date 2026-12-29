@@ -234,16 +234,22 @@ def identity_block(name: str, instructions: str) -> str:
 
 
 def _launch_window(
-    conversation: Conversation, project: Project, overrides: Mapping[str, Any]
+    conversation: Conversation,
+    project: Project,
+    overrides: Mapping[str, Any],
+    *,
+    coordinator: bool = False,
 ) -> int | None:
     """The identity session's window from the already-read project and overrides.
 
     A saved value the rules refuse falls back to the default, so it never fails the init.
     """
     try:
-        return identity_session_launch_window(conversation.labels, project.config, overrides)
+        return identity_session_launch_window(
+            conversation.labels, project.config, overrides, coordinator=coordinator
+        )
     except OmnigentError:
-        return identity_session_launch_window(conversation.labels, {}, {})
+        return identity_session_launch_window(conversation.labels, {}, {}, coordinator=coordinator)
 
 
 @dataclass
@@ -456,8 +462,24 @@ class FactoryInstructionsProvider:
                 # Instruction-provider failures are normally optional; permission refusals are not.
                 launch.permission_error = exc
                 raise
+        from omnigent.factory.identities import router_identity
+        from omnigent.factory.ticket_workers import TICKET_WORKER_LABEL_KEY
+        from omnigent.omni_agents.wakes import is_agent_board
+
+        # An agent board's coordinator is long-lived but light: it compacts sooner and its
+        # guidance keeps it to triage, assignment and follow-up. A session the role started
+        # for one ticket is that ticket's worker, even when the role is the router.
+        coordinator = (
+            identity is not None
+            and TICKET_WORKER_LABEL_KEY not in (conversation.labels or {})
+            and is_agent_board(project)
+            and identity.id == router_identity(self._runtime, project)
+        )
         window = _launch_window(
-            conversation, project, identity.session_overrides if identity is not None else {}
+            conversation,
+            project,
+            identity.session_overrides if identity is not None else {},
+            coordinator=coordinator,
         )
         if identity is not None:
             blocks.append(identity_block(identity.name, identity.instructions))
@@ -481,7 +503,6 @@ class FactoryInstructionsProvider:
         # Connection deliveries go to the router, which is the Lead unless another is chosen.
         connections_on = identity is not None and self._runtime.beta_open(project.id)
         # Sessions with Factory tools also receive guidance when they have no role.
-        from omnigent.factory.identities import router_identity
         from omnigent.omni_agents import agent_block
 
         router_id = (
@@ -507,6 +528,7 @@ class FactoryInstructionsProvider:
                 spaces_on=spaces_on,
                 connections_on=connections_on,
                 agent_board=agent_block(project.config) is not None,
+                coordinator=coordinator,
             )
         )
         return "\n\n".join((UNTRUSTED_INPUT_NOTICE, *blocks)), window, False
