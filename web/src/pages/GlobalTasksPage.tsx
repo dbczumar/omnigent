@@ -4,6 +4,7 @@ import {
   FilterIcon,
   FolderIcon,
   PlusIcon,
+  SearchIcon,
   SlidersHorizontalIcon,
   XIcon,
 } from "lucide-react";
@@ -25,6 +26,7 @@ import {
   DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { Input } from "@/components/ui/input";
 import { useDocumentTitle } from "@/lib/documentTitle";
 import type { GlobalTask, TaskShow } from "@/lib/globalTasksApi";
 import { useIsMobileViewport } from "@/hooks/useIsMobileViewport";
@@ -73,6 +75,7 @@ export function GlobalTasksPage() {
   const [doneOpen, setDoneOpen] = useState(false);
   const [groupBy, setGroupBy] = useState<GroupBy>("state");
   const [filters, setFilters] = useState<TaskFilters>(EMPTY_TASK_FILTERS);
+  const [search, setSearch] = useState("");
   const [newOpen, setNewOpen] = useState(false);
   // The task just filed here: it leads its group, and is scrolled to and lit up once listed.
   const [fresh, setFresh] = useState<CreatedTask | null>(null);
@@ -84,7 +87,11 @@ export function GlobalTasksPage() {
   const tasks = useTaskList({ show, doneDays });
   const rows = useMemo(() => tasks.data?.data ?? [], [tasks.data]);
   const options = useMemo(() => filterOptions(rows, { doneOpen }), [rows, doneOpen]);
-  const filtered = useMemo(() => applyTaskFilters(rows, filters), [rows, filters]);
+  const filtered = useMemo(() => {
+    const query = search.trim().toLowerCase();
+    const matching = applyTaskFilters(rows, filters);
+    return query ? matching.filter((task) => task.title.toLowerCase().includes(query)) : matching;
+  }, [rows, filters, search]);
   // Agent tasks belong to agents, not projects, so a list of only those has nothing to
   // group by project.
   const hasProjects = useMemo(() => rows.some(hasProject), [rows]);
@@ -149,9 +156,18 @@ export function GlobalTasksPage() {
   };
 
   return (
-    <PageScroll maxWidthClassName="max-w-6xl" contentClassName="px-4 md:px-8">
+    <PageScroll
+      maxWidthClassName="max-w-4xl"
+      className="[scrollbar-gutter:stable]"
+      contentClassName="px-4 md:px-8"
+    >
       <div className="mb-6 flex items-start justify-between gap-4">
-        <h1 className="text-2xl font-medium">Tasks</h1>
+        <div className="flex flex-col gap-1">
+          <h1 className="text-2xl font-medium">Tasks</h1>
+          <p className="text-ui text-muted-foreground">
+            Work you've handed to agents, and what they need from you.
+          </p>
+        </div>
         <Button
           className={cn("shrink-0", PHONE_TAP_HEIGHT)}
           componentId="global-tasks.new"
@@ -163,7 +179,20 @@ export function GlobalTasksPage() {
         </Button>
       </div>
 
-      <div className="mb-3 flex flex-wrap items-center gap-2">
+      <div className="relative mb-4">
+        <SearchIcon className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
+        <Input
+          value={search}
+          onChange={(event) => setSearch(event.target.value)}
+          placeholder="Search tasks…"
+          aria-label="Search tasks"
+          componentId="global-tasks.search"
+          data-testid="global-tasks-search"
+          className="pl-9"
+        />
+      </div>
+
+      <div className="mb-6 flex flex-wrap items-center gap-2">
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
             <Button
@@ -228,14 +257,11 @@ export function GlobalTasksPage() {
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
             <Button
-              variant="ghost"
+              variant="outline"
               size="sm"
               componentId="global-tasks.filter"
               data-testid="global-tasks-filter"
-              className={cn(
-                "border border-dashed border-border text-muted-foreground",
-                PHONE_TAP_HEIGHT,
-              )}
+              className={PHONE_TAP_HEIGHT}
             >
               <FilterIcon className="size-3.5" />
               Filter
@@ -357,7 +383,9 @@ export function GlobalTasksPage() {
       )}
       {tasks.isSuccess && filtered.length === 0 && (
         <p className="py-6 text-sm text-muted-foreground" data-testid="global-tasks-empty">
-          No tasks here yet. Use New task to hand one off.
+          {search.trim() && rows.length > 0
+            ? "No tasks match your search."
+            : "No tasks here yet. Use New task to hand one off."}
         </p>
       )}
       {tasks.data?.truncated && (
