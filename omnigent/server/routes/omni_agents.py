@@ -2,8 +2,11 @@
 
 ``/v1/agents`` is the harness-bundle catalog, so agents people chat with live here.
 See :mod:`omnigent.server.omni_agents` for how an agent and its threads are stored.
-Every handler scopes to the caller: this first version lists only the caller's own
-agents, and every agent is private to its owner.
+Every handler scopes to the caller: their own agents, and the agents others shared
+with them through the agent's project shares. Reading an agent needs a Viewer's
+level, chatting with it an Editor's, and changing it (name, description and
+instructions) a Manager's, who acts as its owner. Each person, owner or not, has
+their own thread with it, which only they and the agent's Managers can open.
 """
 
 from __future__ import annotations
@@ -11,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from dataclasses import replace
 from typing import Any
 
 from fastapi import APIRouter, Request
@@ -19,17 +23,21 @@ from pydantic import BaseModel, Field
 from omnigent.errors import ErrorCode, OmnigentError
 from omnigent.factory import agent_spend
 from omnigent.factory.access import LEVEL_MANAGE
+from omnigent.omni_agents import budget as omni_budget
 from omnigent.omni_agents.activation import ensure_agent_active
 from omnigent.omni_agents.automations import agent_level
 from omnigent.omni_agents.deletion import AgentDeletion
-from omnigent.server.auth import AuthProvider
+from omnigent.server.auth import LEVEL_EDIT, LEVEL_READ, AuthProvider
 from omnigent.server.omni_agents import (
     MONTHLY_LIMIT_MAX_MICROS,
     OMNI_BUILTIN,
+    SHARED_ACCESS,
     OmniAgent,
     OmniAgentService,
     OmniAgentThreads,
     creation_announcement,
+    shared_agent,
+    shared_agent_projects,
 )
 from omnigent.server.routes._auth_helpers import get_session_owner_id, require_user
 from omnigent.server.routes.sessions import announce_projects_changed
@@ -63,6 +71,10 @@ def _not_found() -> OmnigentError:
     return OmnigentError("Agent not found", code=ErrorCode.NOT_FOUND)
 
 
+#: What each level lets someone do with an agent shared with them, for refusals.
+_NEEDS = {LEVEL_EDIT: "an Editor can chat with it", LEVEL_MANAGE: "a Manager can change it"}
+
+
 def create_omni_agents_router(
     service: OmniAgentService,
     *,
@@ -74,17 +86,50 @@ def create_omni_agents_router(
     router = APIRouter(include_in_schema=False)
     threads = OmniAgentThreads(conversation_store, permission_store)
 
-    def require_agent(user_id: str | None, agent_id: str) -> OmniAgent:
+    def require_owned(user_id: str | None, agent_id: str) -> OmniAgent:
         agent = service.get(user_id, agent_id)
         if agent is None:
             raise _not_found()
         return agent
 
+    def require_agent(
+        request: Request, user_id: str | None, agent_id: str, *, min_level: int = LEVEL_READ
+    ) -> OmniAgent:
+        """The caller's own agent, or one shared with them at *min_level* or above."""
+        agent = service.get(user_id, agent_id)
+        if agent is not None:
+            return agent
+        factory = getattr(request.app.state, "factory", None)
+        for project, level in shared_agent_projects(factory, user_id, [agent_id]):
+            if (found := shared_agent(project, level)) is None:
+                continue
+            if level < min_level:
+                raise OmnigentError(
+                    f"Only {_NEEDS.get(min_level, 'its owner')}", code=ErrorCode.FORBIDDEN
+                )
+            return found
+        raise _not_found()
+
+    def list_agents(request: Request, user_id: str | None) -> list[OmniAgent]:
+        own = service.list(user_id)
+        listed = {agent.id for agent in own}
+        factory = getattr(request.app.state, "factory", None)
+        shared = [
+            agent
+            for project, level in shared_agent_projects(factory, user_id)
+            if (agent := shared_agent(project, level)) is not None and agent.id not in listed
+        ]
+        shared.sort(key=lambda agent: (agent.project.name.casefold(), agent.id))
+        return [*own, *shared]
+
     @router.get("/omni-agents")
     async def list_omni_agents(request: Request) -> dict[str, Any]:
-        """The caller's agents, Omni first; creates Omni on first use."""
+        """The caller's agents, Omni first; then those shared with them, by name.
+
+        Creates Omni on first use.
+        """
         user_id = require_user(request, auth_provider)
-        agents = await asyncio.to_thread(service.list, user_id)
+        agents = await asyncio.to_thread(list_agents, request, user_id)
         return {"object": "list", "data": [agent.to_response() for agent in agents]}
 
     @router.get("/omni-agents/deleted")
@@ -110,14 +155,14 @@ def create_omni_agents_router(
         announce_projects_changed(user_id)
         response = agent.to_response()
         if agent.created_by is not None:
-            creator = await asyncio.to_thread(require_agent, user_id, agent.created_by)
+            creator = await asyncio.to_thread(require_owned, user_id, agent.created_by)
             response["announcement"] = creation_announcement(agent, creator)
         return response
 
     @router.get("/omni-agents/{agent_id}")
     async def get_omni_agent(request: Request, agent_id: str) -> dict[str, Any]:
         user_id = require_user(request, auth_provider)
-        agent = await asyncio.to_thread(require_agent, user_id, agent_id)
+        agent = await asyncio.to_thread(require_agent, request, user_id, agent_id)
         return agent.to_response()
 
     @router.patch("/omni-agents/{agent_id}")
@@ -125,23 +170,34 @@ def create_omni_agents_router(
         request: Request, agent_id: str, body: UpdateOmniAgentRequest
     ) -> dict[str, Any]:
         user_id = require_user(request, auth_provider)
+        previous: list[int | None] = []
 
         def write() -> OmniAgent | None:
+            # A Manager changes a shared agent the way its owner would.
+            current = require_agent(request, user_id, agent_id, min_level=LEVEL_MANAGE)
+            owner = current.project.user_id
+            if "monthly_limit_micros" in body.model_fields_set:
+                previous.append(current.monthly_limit_micros)
             agent = service.update(
-                user_id,
-                agent_id,
+                owner,
+                current.id,
                 name=body.name,
                 description=body.description,
                 instructions=body.instructions,
             )
             if agent is not None and "monthly_limit_micros" in body.model_fields_set:
-                agent = service.set_monthly_limit(user_id, agent_id, body.monthly_limit_micros)
-            return agent
+                agent = service.set_monthly_limit(owner, current.id, body.monthly_limit_micros)
+            return replace(agent, access=current.access) if agent is not None else None
 
         agent = await asyncio.to_thread(write)
         if agent is None:
             raise _not_found()
+        watch = omni_budget.current()
+        if previous and watch is not None:
+            watch.schedule_limit_changed(agent.project, previous[0])
         announce_projects_changed(user_id)
+        if agent.project.user_id != user_id:
+            announce_projects_changed(agent.project.user_id)
         return agent.to_response()
 
     @router.get("/omni-agents/{agent_id}/spend")
@@ -154,7 +210,8 @@ def create_omni_agents_router(
         factory = getattr(request.app.state, "factory", None)
 
         def read() -> dict[str, Any]:
-            agent = require_agent(user_id, agent_id)
+            # Spend is the owner's to manage, so its Managers see it too.
+            agent = require_agent(request, user_id, agent_id, min_level=LEVEL_MANAGE)
             view = agent_spend.agent_spend(factory, agent, reader=user_id)
             if factory is not None:
                 now = time.time()
@@ -235,7 +292,7 @@ def create_omni_agents_router(
                 "Only the agent's owner and Managers can delete or restore it",
                 code=ErrorCode.FORBIDDEN,
             )
-        return agent
+        return replace(agent, access=SHARED_ACCESS[LEVEL_MANAGE])
 
     @router.get("/omni-agents/{agent_id}/deletion")
     async def preview_deletion(request: Request, agent_id: str) -> dict[str, Any]:
@@ -313,7 +370,7 @@ def create_omni_agents_router(
         user_id = require_user(request, auth_provider)
 
         def read() -> dict[str, Any]:
-            agent = require_agent(user_id, agent_id)
+            agent = require_agent(request, user_id, agent_id)
             activate(request, user_id, agent)
             service.mark_opened(user_id, agent)
             return {
@@ -337,7 +394,7 @@ def create_omni_agents_router(
         user_id = require_user(request, auth_provider)
 
         def claim() -> dict[str, Any]:
-            agent = require_agent(user_id, agent_id)
+            agent = require_agent(request, user_id, agent_id, min_level=LEVEL_EDIT)
             activate(request, user_id, agent)
             winner, claimed = threads.claim(user_id, agent, body.conversation_id)
             return {

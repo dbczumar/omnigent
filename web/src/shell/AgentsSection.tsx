@@ -38,6 +38,7 @@ import { cn } from "@/lib/utils";
 import {
   DELETED_OMNI_AGENTS_QUERY_KEY,
   OMNI_AGENTS_QUERY_KEY,
+  canChatWithOmniAgent,
   canEditOmniAgent,
   createOmniAgent,
   getOmniAgentThread,
@@ -55,9 +56,10 @@ import { SIDEBAR_ACTIVE_HIGHLIGHT, SIDEBAR_HOVER_HIGHLIGHT, SIDEBAR_ROW } from "
 
 /** Where a click on an agent goes: its thread, or a new chat in its project. */
 export function agentDestination(agent: OmniAgent, conversationId: string | null): string {
-  return conversationId
-    ? `/c/${encodeURIComponent(conversationId)}`
-    : `/?project=${encodeURIComponent(agent.name)}`;
+  if (conversationId) return `/c/${encodeURIComponent(conversationId)}`;
+  const project = `/?project=${encodeURIComponent(agent.name)}`;
+  // Someone else's agent isn't among the viewer's projects, so name it by id.
+  return agent.shared ? `${project}&agent=${encodeURIComponent(agent.id)}` : project;
 }
 
 function AgentIcon({ agent }: { agent: OmniAgent }) {
@@ -94,7 +96,10 @@ export function nestAgents(agents: OmniAgent[]): { agent: OmniAgent; children: O
   return roots.map((agent) => ({ agent, children: children.get(agent.id) ?? [] }));
 }
 
-/** Omni first, then the viewer's agents; a click opens the viewer's one thread. */
+/**
+ * Omni first, then the viewer's agents, then those shared with them; a click opens
+ * the viewer's own thread with the agent.
+ */
 export function AgentsSection() {
   const navigate = useNavigate();
   const [collapsed, setCollapsed] = useState(false);
@@ -120,6 +125,11 @@ export function AgentsSection() {
       // No thread to show; a new chat in the agent's project starts one.
     }
     if (agent.is_new) void queryClient.invalidateQueries({ queryKey: OMNI_AGENTS_QUERY_KEY });
+    // A Viewer can't start a chat with it, so without a thread they get its page.
+    if (conversationId === null && !canChatWithOmniAgent(agent)) {
+      navigate(omniAgentSettingsPath(agent.id));
+      return;
+    }
     navigate(agentDestination(agent, conversationId));
   };
 
@@ -142,7 +152,8 @@ export function AgentsSection() {
     ]);
   };
 
-  const tree = nestAgents(agents);
+  const tree = nestAgents(agents.filter((agent) => !agent.shared));
+  const shared = agents.filter((agent) => agent.shared);
 
   return (
     <section data-testid="sidebar-agents">
@@ -216,6 +227,25 @@ export function AgentsSection() {
               </li>
             );
           })}
+          {shared.length > 0 && (
+            <li data-testid="sidebar-agents-shared">
+              <div className="px-2 pt-2 pb-1 text-xs text-muted-foreground max-md:px-4">
+                Shared with me
+              </div>
+              <ul className="flex flex-col">
+                {shared.map((agent) => (
+                  <li key={agent.id}>
+                    <AgentRow
+                      agent={agent}
+                      active={agent.id === activeAgentId}
+                      onOpen={() => void open(agent)}
+                      onDelete={canEditOmniAgent(agent) ? () => setDeleting(agent) : undefined}
+                    />
+                  </li>
+                ))}
+              </ul>
+            </li>
+          )}
         </ul>
       )}
       {!collapsed && <RecentlyDeletedAgents onRestore={(agent) => void restore(agent)} />}
@@ -360,8 +390,12 @@ function AgentRowMenu({
             Promote
           </DropdownMenuItem>
         )}
-        {/* Sharing lands separately. */}
-        <DropdownMenuItem disabled>
+        {/* Its settings page's Access row holds the share list. */}
+        <DropdownMenuItem
+          data-testid={`${testId}-share`}
+          disabled={!canEditOmniAgent(agent)}
+          onSelect={() => navigate(omniAgentSettingsPath(agent.id))}
+        >
           <UserPlusIcon />
           Share…
         </DropdownMenuItem>

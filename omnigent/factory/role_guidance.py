@@ -26,6 +26,7 @@ from omnigent.factory.project_settings import (
     HOME_SPACE_SUGGESTION_SETTING,
     home_space_id_or_none,
 )
+from omnigent.factory.stall import HANDED_OFF_LABEL as HANDED_OFF_LABEL_KEY
 from omnigent.factory.work_rules import project_work_rules
 
 if TYPE_CHECKING:
@@ -626,6 +627,14 @@ split tickets to keep workers off the same files, and don't add "waiting on" lin
 between tickets because they touch the same files. Link tickets as waiting on each other
 only when one really needs the other's result."""
 
+#: An agent board's Lead and router: a task another agent does isn't theirs to dispatch.
+HANDED_OFF_SECTION = f"""\
+## Tasks another agent does
+A ticket labeled `{HANDED_OFF_LABEL_KEY}` was handed to the agent that label names, and its
+`waiting` label says so. The chat that recorded it sends the request there and copies what
+comes back onto the ticket. It skips the back office: don't route it, start a worker on it
+or do the work here; leave it for that chat to close."""
+
 #: An agent board's coordinator (its router): one long-lived session, kept light.
 COORDINATOR_SECTION = """\
 ## Coordinator
@@ -643,8 +652,10 @@ You are this agent's coordinator: the one long-lived session for its board. Keep
   on from what they say. Don't redo what the board shows is done.
 - New tasks (labeled `omni-task`) go to the back office, which decides who does each one
   and files its work as children. Leave a task the back office holds to it; act on its
-  children as on any ticket.
-- A ticket outside this agent's kind of work is misfiled. Don't do it and don't leave it
+  children as on any ticket. A task also labeled `omni-via` is another agent's, handed
+  there by the chat that recorded it: it isn't misfiled or unrouted, so don't reassign,
+  refile or close it.
+- Any other ticket outside this agent's kind of work is misfiled. Don't do it and don't leave it
   sitting: file it with the agent whose kind it is (`omnigent_factory__project_ticket_file`)
   and close this one, or, when you don't know which agent, reassign it to the Back office
   role to route again (with no such role, raise `needs-human` on it instead). Either way,
@@ -846,7 +857,7 @@ def for_session(
         text = _kind_policy_applied(TICKET_WORK_INSTRUCTIONS, settings)
     if agent_board:
         if identity.is_lead or identity.id == router_id:
-            text = f"{text}\n\n{COORDINATOR_CONFLICTS_SECTION}"
+            text = f"{text}\n\n{COORDINATOR_CONFLICTS_SECTION}\n\n{HANDED_OFF_SECTION}"
         # The back office files work and changes no code, so it has no branch to keep.
         if not identity.is_lead and (
             identity.id != BACK_OFFICE_IDENTITY_UUID or identity.id == router_id

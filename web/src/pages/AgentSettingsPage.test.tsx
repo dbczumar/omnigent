@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type * as FactoryApi from "@/lib/factoryApi";
@@ -16,6 +16,7 @@ const api = vi.hoisted(() => ({
   updateMandate: vi.fn(),
   getOmniAgentDeletion: vi.fn(),
   deleteOmniAgent: vi.fn(),
+  viewerId: vi.fn<() => string | null>(),
 }));
 
 vi.mock("@/lib/omniAgentsApi", async (importOriginal) => ({
@@ -32,6 +33,8 @@ vi.mock("@/lib/factoryApi", async (importOriginal) => ({
   ...(await importOriginal<typeof FactoryApi>()),
   updateMandate: api.updateMandate,
 }));
+// The signed-in person, which the real hook reads from the server.
+vi.mock("@/hooks/useViewerId", () => ({ useViewerId: () => api.viewerId() }));
 vi.mock("@/projectHome/useFactoryProject", () => ({
   readFactorySettings: api.readFactorySettings,
 }));
@@ -105,6 +108,7 @@ function renderPage(id = "a1") {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  api.viewerId.mockReturnValue("me@example.com");
   // Where Factory is off, the board's settings route answers 404.
   api.readFactorySettings.mockRejectedValue(Object.assign(new Error("Not found"), { status: 404 }));
   api.getOmniAgentSpend.mockResolvedValue(spend());
@@ -141,8 +145,10 @@ describe("AgentSettingsPage", () => {
     api.readFactorySettings.mockResolvedValue({ enabled: true, mandate: "Ship weekly." });
     renderPage();
 
-    expect(await screen.findByText("team-bot")).toBeInTheDocument();
-    expect(screen.getByText("me@example.com")).toBeInTheDocument();
+    expect(await screen.findByText("Team Bot")).toBeInTheDocument();
+    expect(
+      within(screen.getByTestId("agent-settings-people")).getByText("You"),
+    ).toBeInTheDocument();
     expect(await screen.findByTestId("agent-settings-mandate")).toHaveTextContent("Ship weekly.");
     // Instructions are the board's mandate, edited through the mandate editor.
     expect(screen.queryByLabelText("Instructions")).not.toBeInTheDocument();
@@ -154,6 +160,29 @@ describe("AgentSettingsPage", () => {
       "href",
       "/projects/Release%20helper?projectId=a1",
     );
+  });
+
+  it("shows the owner as You, even before the signed-in id resolves", async () => {
+    api.viewerId.mockReturnValue(null);
+    api.getOmniAgent.mockResolvedValue(agent({ owner: "local", identity: "local" }));
+    renderPage();
+
+    const people = await screen.findByTestId("agent-settings-people");
+    expect(within(people).getAllByText("You")).toHaveLength(2);
+    expect(people).not.toHaveTextContent("local");
+  });
+
+  it("shows another person by name to a Manager, and the signed-in one as You", async () => {
+    api.getOmniAgent.mockResolvedValue(
+      agent({ owner: "ann.lee@example.com", identity: "me@example.com", access: "manager" }),
+    );
+    renderPage();
+
+    const people = await screen.findByTestId("agent-settings-people");
+    const owner = within(people).getByText("Ann Lee");
+    expect(owner).toHaveAttribute("title", "ann.lee@example.com");
+    expect(people).not.toHaveTextContent("ann.lee@example.com");
+    expect(within(people).getByText("You")).toBeInTheDocument();
   });
 
   it("edits instructions directly before the board is on", async () => {

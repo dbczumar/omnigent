@@ -32,7 +32,7 @@ from omnigent.runner.identity import (
     RUNNER_TUNNEL_TOKEN_HEADER,
     token_bound_runner_id,
 )
-from omnigent.server.auth import LEVEL_EDIT, LEVEL_OWNER
+from omnigent.server.auth import LEVEL_EDIT, LEVEL_MANAGE, LEVEL_OWNER
 from omnigent.stores.conversation_store import PROJECT_IDENTITY_LABEL_KEY
 from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConversationStore
 from omnigent.stores.permission_store.sqlalchemy_store import SqlAlchemyPermissionStore
@@ -86,6 +86,13 @@ def _session(
 def _share(db_uri: str, who: str, session: dict[str, str]) -> None:
     """Give *who* edit access to *session*, so only the scope rule can refuse a message."""
     SqlAlchemyPermissionStore(db_uri).grant(who, session[ORCHESTRATION_SOURCE_HEADER], LEVEL_EDIT)
+
+
+def _make_manager(db_uri: str, who: str, project_id: str) -> None:
+    """Make *who* a Manager of Alice's agent: an Editor reaches only their own threads."""
+    project = SqlAlchemyProjectStore(db_uri).get(project_id, user_id=ALICE)
+    assert project is not None
+    SqlProjectShareProvider(db_uri).grant(project, who, LEVEL_MANAGE, actor=ALICE)
 
 
 async def _shared_agent(client: Any, db_uri: str) -> str:
@@ -269,8 +276,11 @@ async def test_threads_are_messaged_only_by_their_person_and_their_workers(
         bob_other = _session(db_uri, project_id, BOB)
         alice_task = await _task(client, alice, "Renew the staging certificate")
 
-        # Even with access to Alice's thread, Bob's chat can't message it.
+        # As an Editor, Bob can't even reach Alice's thread.
         _share(db_uri, BOB, alice)
+        assert (await _message(client, bob, alice)).status_code == 404
+        # Even as a Manager, who can open it, Bob's chat can't message it.
+        _make_manager(db_uri, BOB, project_id)
         assert _refused_with(await _message(client, bob, alice), NOT_YOUR_THREAD)
         assert _authorized(await _message(client, bob, bob_other))
 

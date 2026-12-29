@@ -25,6 +25,7 @@ from omnigent.factory.role_guidance import (
     COORDINATION_SECTION,
     COORDINATOR_CONFLICTS_SECTION,
     COORDINATOR_SECTION,
+    HANDED_OFF_SECTION,
     LEAD_SKILL,
     PROMPT_ANSWER_POLICY,
     ROUTER_GUIDANCE,
@@ -416,6 +417,9 @@ def test_on_an_agent_board_workers_resolve_conflicts_and_coordinators_dont_plan_
     assert (COORDINATOR_CONFLICTS_SECTION in lead) is agent_board
     assert (COORDINATOR_CONFLICTS_SECTION in router) is agent_board
     assert COORDINATOR_CONFLICTS_SECTION not in worker
+    assert (HANDED_OFF_SECTION in lead) is agent_board
+    assert (HANDED_OFF_SECTION in router) is agent_board
+    assert HANDED_OFF_SECTION not in worker
     assert WORKER_CONFLICTS_SECTION not in lead
     assert (WORKER_CONFLICTS_SECTION in router) is agent_board
     assert (WORKER_CONFLICTS_SECTION in worker) is agent_board

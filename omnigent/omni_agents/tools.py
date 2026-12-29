@@ -37,9 +37,12 @@ from omnigent.factory import agent_spend
 from omnigent.factory.assignees import ASSIGNEE_LABEL, identity_assignee
 from omnigent.factory.identity_store import BACK_OFFICE_IDENTITY_UUID
 from omnigent.factory.project_settings import factory_settings, validate_mandate
+from omnigent.factory.role_guidance import HANDED_OFF_LABEL_KEY
+from omnigent.factory.stall import WAITING_LABEL
 from omnigent.factory.tools import FactoryTools
 from omnigent.inner._subprocess_lifecycle import to_thread_joined
 from omnigent.omni_agents import OMNI_AGENT_CONFIG_KEY, agent_block
+from omnigent.omni_agents import budget as omni_budget
 from omnigent.omni_agents.back_office import BACK_OFFICE_SETUP_FAILED, ensure_back_office
 from omnigent.omni_agents.guidance import (
     AGENT_CREATE_TOOL_NAME,
@@ -80,6 +83,9 @@ _DESCRIPTION_MAX_CHARS = 2800
 
 _logger = logging.getLogger(__name__)
 
+#: Names the agent doing an Omni task when it isn't the agent that recorded it.
+VIA_LABEL_KEY = HANDED_OFF_LABEL_KEY
+
 
 class TaskRecord(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -94,6 +100,23 @@ class TaskRecord(BaseModel):
         max_length=_DESCRIPTION_MAX_CHARS,
         description="Anything more they said: context, constraints, answers to questions.",
     )
+    handed_to: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=64,
+        description=(
+            f"The id of the agent from {AGENT_LIST_TOOL_NAME} that does this task, when it "
+            "isn't you. Left out, your own workers do it."
+        ),
+    )
+    why: str = Field(
+        default="",
+        max_length=200,
+        description=(
+            "In a few words, why that agent or your own workers: the person named it, its "
+            "description fits, or none fits."
+        ),
+    )
 
 
 _SCHEMA = {
@@ -102,7 +125,9 @@ _SCHEMA = {
         "Record a task someone gave this Omni Agent, as one ticket on the agent's board. "
         "Returns the ticket's id, number and title, and `reply`: the one hand-off line to "
         "send back. On the person's first task, `notice` is the privacy note the chat "
-        "already shows them. Only works in an Omni Agent's sessions."
+        "already shows them. With `handed_to`, the task is labeled for that agent and "
+        "`handed_to` returns its session_id, the thread to send the request into. "
+        "Only works in an Omni Agent's sessions."
     ),
     "inputSchema": TaskRecord.model_json_schema(),
 }
@@ -232,9 +257,20 @@ _MANAGER_PAGES = 10
 _SHARE_PAGE = 100
 
 
-def hand_off_line(reference: str, title: str) -> str:
-    """The chat's whole reply once a task is recorded: its number, its title, where it goes on."""
-    return f"Tracking {reference}: {title.rstrip('.')}. Progress is in the Tasks tab."
+def hand_off_line(reference: str, title: str, *, via: str | None = None, why: str = "") -> str:
+    """The chat's whole reply once a task is recorded: its number, its title, where it goes on.
+
+    *via* names the agent doing it, when it isn't this one; *why* is the reason for the choice.
+    """
+    why = " ".join(why.split()).rstrip(".").strip()
+    reason = f" ({why})" if why else ""
+    if via is None:
+        doer = f" My own workers have it{reason}." if reason else ""
+        return f"Tracking {reference}: {title.rstrip('.')}.{doer} Progress is in the Tasks tab."
+    return (
+        f"Tracking {reference}: {title.rstrip('.')}. Handing it to {via}{reason}; "
+        "I'll pass on what it says here."
+    )
 
 
 _MANDATE_WRITE_ATTEMPTS = 3
@@ -269,6 +305,14 @@ def _managers(factory: FactoryRuntime, project: Project) -> list[str]:
             return managers
         after = page.next_cursor
     raise OmnigentError("This agent has too many Managers to copy", code=ErrorCode.INVALID_INPUT)
+
+
+#: Why the agent's own coordinators and workers can't change its limit.
+TEAM_CANT_CHANGE_LIMIT = (
+    "Refused: only a person can change this agent's monthly limit. The agent's own "
+    "coordinators and workers can't, even when they run as its owner. A Manager sets it "
+    "in their chat with the agent or on its Settings page."
+)
 
 
 #: Why an Editor's chat can't change the agent's rules, and what the agent does instead.
@@ -378,8 +422,27 @@ class OmniTaskTools:
         if project is None or agent_block(project.config) is None:
             return _error(f"{TASK_TOOL_NAME} only works in an Omni Agent's sessions")
         labels = [{"key": TASK_LABEL_KEY, "value": ""}]
-        # The back office decides who does the task; without one it waits for the coordinator.
-        back_office = await to_thread_joined(ensure_back_office, self._factory, project)
+        handed: dict[str, Any] | None = None
+        if record.handed_to is not None:
+            # Resolved before filing, so a task is never labeled for an agent it can't reach.
+            listing = await self._list_agents(
+                conversation, {"agent_id": record.handed_to}, request
+            )
+            if listing.get("isError"):
+                return listing
+            row = json.loads(listing["result"]["output"])["data"][0]
+            if row["session_id"] is None:
+                return _error(f"This chat can't reach {row['name']}'s thread")
+            handed = {"id": row["id"], "name": row["name"], "session_id": row["session_id"]}
+            labels.append({"key": VIA_LABEL_KEY, "value": row["name"]})
+            # The wait, with the coordinator's guidance for omni-via tickets, keeps this agent's
+            # own roles off it, so the work isn't done twice.
+            labels.append({"key": WAITING_LABEL, "value": f"on {row['name']}, which does it"})
+        # The back office decides who does the task, unless the chat already handed it off;
+        # without one it waits for the coordinator.
+        back_office = handed is None and await to_thread_joined(
+            ensure_back_office, self._factory, project
+        )
         if back_office:
             labels.append(
                 {"key": ASSIGNEE_LABEL, "value": identity_assignee(BACK_OFFICE_IDENTITY_UUID)}
@@ -400,7 +463,7 @@ class OmniTaskTools:
             ticket = None
         if not isinstance(ticket, dict) or "number" not in ticket:
             return created
-        if not back_office and isinstance(ticket.get("id"), str):
+        if handed is None and not back_office and isinstance(ticket.get("id"), str):
             await self._board_tools.call(
                 conversation,
                 "ticket_comment",
@@ -415,8 +478,15 @@ class OmniTaskTools:
             "number": ticket["number"],
             "title": recorded_title,
             "reference": reference,
-            "reply": hand_off_line(reference, recorded_title),
+            "reply": hand_off_line(
+                reference,
+                recorded_title,
+                via=handed["name"] if handed else None,
+                why=record.why,
+            ),
         }
+        if handed is not None:
+            receipt["handed_to"] = handed
         # The first task a person records tells them the agent's Managers can see it.
         notice = await to_thread_joined(
             record_first_task_notice, self._factory, conversation, receipt["id"]
@@ -481,17 +551,31 @@ class OmniTaskTools:
         # Spend and the limit are for the agent's owner and Managers, as on its Settings page.
         if caller.level < LEVEL_MANAGE:
             return _error("The agent's budget needs Manager access to this agent")
+        # The team's sessions run as the owner, so they'd pass the Manager check; only a
+        # person, through their chat with the agent, changes the limit.
+        if spec.action != "show" and await to_thread_joined(
+            omni_budget.team_session, self._factory, conversation
+        ):
+            return _error(TEAM_CANT_CHANGE_LIMIT)
         try:
-            receipt = await to_thread_joined(self._budget_blocking, project, spec)
+            receipt, previous = await to_thread_joined(self._budget_blocking, project, spec)
         except OmnigentError as exc:
             return _error(exc.message)
+        watch = omni_budget.current()
+        if spec.action != "show" and watch is not None:
+            updated = await to_thread_joined(self._factory.project, project.id, refresh_gate=False)
+            if updated is not None:
+                watch.schedule_limit_changed(updated, previous)
         return {"result": {"output": json.dumps(receipt)}, "isError": False}
 
-    def _budget_blocking(self, project: Project, spec: BudgetRequest) -> dict[str, Any]:
+    def _budget_blocking(
+        self, project: Project, spec: BudgetRequest
+    ) -> tuple[dict[str, Any], int | None]:
         service = self._agent_service()
         agent = service.get(project.user_id, project.id)
         if agent is None:
             raise OmnigentError("This agent wasn't found", code=ErrorCode.NOT_FOUND)
+        previous = agent.monthly_limit_micros
         if spec.action != "show":
             limit = (
                 None if spec.action == "remove" else round((spec.limit_usd or 0) * 100) * 10_000
@@ -508,7 +592,7 @@ class OmniTaskTools:
             "limit_micros": view["limit_micros"],
             "remaining_micros": view["remaining_micros"],
             "over_limit": view["over_limit"],
-        }
+        }, previous
 
     def _create_blocking(self, creator: Project, spec: AgentCreate) -> dict[str, Any]:
         """Make the agent as the creator's owner, copy its Managers and turn it on."""

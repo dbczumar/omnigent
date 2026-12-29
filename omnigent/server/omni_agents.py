@@ -13,21 +13,30 @@ archives any other.
 
 Every user has the built-in Omni. It is created on first use with a project id
 derived from the user's id, so two concurrent first visits converge on one agent.
+
+An agent is shared through its project's shares, so it reaches only people its
+owner granted a level on its active board. A grantee gets their own thread with it
+like the owner does; Omni is never shared.
 """
 
 from __future__ import annotations
 
 import builtins
 import uuid
+from collections.abc import Sequence
 from dataclasses import dataclass, replace
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from omnigent.entities import Conversation, Project
 from omnigent.errors import ErrorCode, OmnigentError
+from omnigent.server.auth import LEVEL_EDIT, LEVEL_MANAGE, LEVEL_READ
 from omnigent.server.routes._auth_helpers import get_session_owner_id
 from omnigent.stores.conversation_store import ConversationStore
 from omnigent.stores.permission_store import PermissionStore
 from omnigent.stores.project_store import ProjectStore
+
+if TYPE_CHECKING:
+    from omnigent.factory.runtime import FactoryRuntime
 
 OMNI_AGENT_CONFIG_KEY = "omni_agent"
 OMNI_AGENT_VERSION = 1
@@ -46,6 +55,10 @@ THREAD_SCAN_PAGE = 256
 NAME_MAX_CHARS = 120
 DESCRIPTION_MAX_CHARS = 500
 INSTRUCTIONS_MAX_CHARS = 16_000
+#: Pages of shared projects read while listing the agents shared with someone.
+SHARED_AGENT_PAGES = 5
+#: The caller's access to an agent shared with them, by their level on its project.
+SHARED_ACCESS = {LEVEL_MANAGE: "manager", LEVEL_EDIT: "editor", LEVEL_READ: "viewer"}
 #: Highest monthly spend limit, in micro-dollars ($1,000,000).
 MONTHLY_LIMIT_MAX_MICROS = 1_000_000 * 1_000_000
 #: How long a deleted agent can be restored.
@@ -87,10 +100,16 @@ class OmniAgent:
     promoted: bool = False
     #: Its owner has opened it, so it's no longer marked new.
     opened: bool = False
+    #: The caller's access: ``"owner"``, or what the agent's shares give them.
+    access: str = "owner"
     #: The optional monthly spend limit, in micro-dollars; ``None`` means no limit.
     monthly_limit_micros: int | None = None
     #: What deleting it archived, while it's deleted; see :mod:`omnigent.omni_agents.deletion`.
     deleted: dict[str, Any] | None = None
+
+    @property
+    def shared(self) -> bool:
+        return self.access != "owner"
 
     @property
     def deleted_at(self) -> int | None:
@@ -163,10 +182,11 @@ class OmniAgent:
             "promoted": self.promoted,
             "parent_id": self.parent_id,
             "is_new": self.is_new,
+            "access": self.access,
+            "shared": self.shared,
             "monthly_limit_micros": self.monthly_limit_micros,
             "deleted_at": self.deleted_at,
             "restore_until": self.restore_until,
-            "access": "owner",
             "icon": "starfish" if self.builtin == OMNI_BUILTIN else None,
             "created_at": self.project.created_at,
             "updated_at": self.project.updated_at,
@@ -179,6 +199,51 @@ def creation_announcement(agent: OmniAgent, creator: OmniAgent) -> str:
         f"I made a new agent, {agent.project.name}, to handle this kind of work. "
         f"You'll find it under {creator.project.name} in your Agents list."
     )
+
+
+def shared_agent_projects(
+    factory: FactoryRuntime | None,
+    user_id: str | None,
+    project_ids: Sequence[str] | None = None,
+) -> list[tuple[Project, int]]:
+    """Agents' projects others shared with *user_id*, with *user_id*'s level on each.
+
+    Looks among *project_ids*, or else through every page of the projects shared
+    with them, up to :data:`SHARED_AGENT_PAGES`. Only active boards are shared
+    (see :meth:`~omnigent.factory.runtime.FactoryRuntime.shared_projects`), and
+    Omni never is.
+    """
+    if factory is None or not factory.may_be_enabled():
+        return []
+    if project_ids is not None:
+        shared = factory.shared_projects(user_id, project_ids)
+    else:
+        shared = []
+        cursor: str | None = None
+        for _ in range(SHARED_AGENT_PAGES):
+            page, cursor = factory.shared_projects_page(user_id, after=cursor)
+            shared.extend(page)
+            if cursor is None:
+                break
+    return [
+        (project, level)
+        for project, level in shared
+        if (block := agent_block(project)) is not None
+        and block.get("builtin") is None
+        and project.id != omni_project_id(project.user_id)
+    ]
+
+
+def shared_agent(project: Project, level: int) -> OmniAgent | None:
+    """The agent on a project shared with the caller at *level*, as the caller sees it.
+
+    It sits at the top level of their nav: who made it is its owner's nav, not theirs.
+    """
+    agent = OmniAgent.from_project(project)
+    access = SHARED_ACCESS.get(level)
+    if agent is None or access is None or agent.deleted is not None:
+        return None
+    return replace(agent, access=access, created_by=None, promoted=False)
 
 
 def _clean(value: str | None, *, field: str, max_chars: int, required: bool = False) -> str:

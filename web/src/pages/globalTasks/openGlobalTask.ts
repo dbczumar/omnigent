@@ -31,7 +31,10 @@ export async function openGlobalTask(
     return;
   }
   if (!conversationId) {
-    navigate(`/?project=${encodeURIComponent(task.project_name)}`);
+    // Named by id too, so an agent shared with the viewer isn't a same-named one of theirs.
+    navigate(
+      `/?project=${encodeURIComponent(task.project_name)}&agent=${encodeURIComponent(task.agent_id)}`,
+    );
     return;
   }
   focusTask(conversationId, {

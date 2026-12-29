@@ -119,10 +119,13 @@ function DetailShown({ conversationId }: { conversationId: string }) {
   return <output data-testid="detail-shown">{String(useTaskDetailShown(conversationId))}</output>;
 }
 
-function renderPage(omniThread: string | null | "forbidden" = "c-omni") {
+function renderPage({
+  list = listing,
+  omniThread = "c-omni",
+}: { list?: GlobalTaskList; omniThread?: string | null | "forbidden" } = {}) {
   fetchMock.mockImplementation(async (path, init) => {
     const url = String(path);
-    if (url.startsWith("/v1/factory/tasks")) return respond(listing);
+    if (url.startsWith("/v1/factory/tasks")) return respond(list);
     if (url === "/v1/omni-agents/p-omni/thread") {
       if (omniThread === "forbidden") {
         return new Response(JSON.stringify({ error: { code: "not_found" } }), { status: 404 });
@@ -221,14 +224,16 @@ describe("GlobalTasksPage", () => {
   });
 
   it("starts a chat with the agent when you have no thread with it yet", async () => {
-    renderPage(null);
+    renderPage({ omniThread: null });
     fireEvent.click(await screen.findByTestId("global-task-t-omni"));
-    await waitFor(() => expect(screen.getByTestId("location").textContent).toBe("/?project=Omni"));
+    await waitFor(() =>
+      expect(screen.getByTestId("location").textContent).toBe("/?project=Omni&agent=p-omni"),
+    );
     expect(getFocusedTask("c-omni")).toBeNull();
   });
 
   it("keeps an agent's task on its board when you can't chat with the agent", async () => {
-    renderPage("forbidden");
+    renderPage({ omniThread: "forbidden" });
     fireEvent.click(await screen.findByTestId("global-task-t-omni"));
     await waitFor(() =>
       expect(screen.getByTestId("location").textContent).toBe("/projects/p-omni/T-5"),
@@ -243,6 +248,23 @@ describe("GlobalTasksPage", () => {
       expect(screen.getByTestId("location").textContent).toBe("/projects/p-launch/T-1"),
     );
     expect(fetchMock.mock.calls.some(([path]) => String(path).includes("/thread"))).toBe(false);
+  });
+
+  it("flags a task held back by its agent's monthly limit", async () => {
+    renderPage({
+      list: {
+        ...listing,
+        data: [
+          task({ id: "t-paused", title: "Rebuild the docs index", paused: "budget" }),
+          task({ id: "t-going", title: "Write the changelog" }),
+        ],
+      },
+    });
+    const paused = await screen.findByTestId("global-task-t-paused");
+    expect(within(paused).getByText("Paused · budget")).toBeTruthy();
+    expect(
+      within(screen.getByTestId("global-task-t-going")).queryByText("Paused · budget"),
+    ).toBeNull();
   });
 
   it("puts the answer beside the question rather than under it", async () => {

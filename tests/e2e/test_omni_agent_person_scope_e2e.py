@@ -46,6 +46,7 @@ from tests.server.test_factory_tools import _call
 from tests.server.test_omni_agent_scope import (
     _authorized,
     _ids,
+    _make_manager,
     _message,
     _refused_with,
     _session,
@@ -146,8 +147,11 @@ async def test_two_people_on_one_agent_see_and_message_only_their_own(
     failed, got = await _call(client, alice, "ticket_get", ticket_id=alice_task)
     assert not failed and got["id"] == alice_task
 
-    # Bob can't message Alice's thread, even once she has shared it with him.
+    # Bob can't message Alice's thread, even once she has shared it with him: as an
+    # Editor he can't reach it, and as a Manager, who can, his chat is refused.
     _share(db_uri, BOB, alice)
+    assert (await _message(client, bob, alice)).status_code == 404
+    _make_manager(db_uri, BOB, project_id)
     assert _refused_with(await _message(client, bob, alice), NOT_YOUR_THREAD)
 
     # A worker on Alice's task reports to Alice, never to Bob.

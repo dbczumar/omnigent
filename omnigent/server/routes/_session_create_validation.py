@@ -79,6 +79,22 @@ def server_sandbox_providers(request: Any) -> tuple[str, ...]:
     return sandbox_config.launchable_providers() if sandbox_config is not None else ()
 
 
+def _shared_agent_project(
+    factory: FactoryRuntime | None, project_id: str, user_id: str | None
+) -> Project | None:
+    """An agent's project shared with *user_id* at a level that lets them chat with it.
+
+    Only agents' projects: someone an ordinary project is shared with still can't
+    file new sessions into it.
+    """
+    from omnigent.server.omni_agents import shared_agent_projects
+
+    for project, level in shared_agent_projects(factory, user_id, [project_id]):
+        if level >= LEVEL_EDIT:
+            return project
+    return None
+
+
 async def resolve_project_session_create(
     *,
     body: Any,
@@ -116,8 +132,16 @@ async def resolve_project_session_create(
             code=ErrorCode.NOT_FOUND,
         )
     project = await asyncio.to_thread(project_store.get, project_id, user_id=user_id)
+    shared_agent = False
+    if project is None:
+        project = await asyncio.to_thread(_shared_agent_project, factory, project_id, user_id)
+        shared_agent = project is not None
     if project is None:
         raise OmnigentError("Project not found", code=ErrorCode.NOT_FOUND)
+    if shared_agent and getattr(body, "project_identity_id", None) is not None:
+        raise OmnigentError(
+            "Only the agent's owner can start its team's sessions", code=ErrorCode.FORBIDDEN
+        )
 
     if "project_id" not in fields_set:
         # Scope-derived filing must not opt into saved launch defaults.
@@ -126,7 +150,9 @@ async def resolve_project_session_create(
         return ProjectCreateResolution(body=body, project_id=project_id, project=project)
 
     # Nested agents inherit filing, while the composer or MCP chooses their placement.
-    config = {} if getattr(body, "sibling_source_id", None) else project.config
+    # The owner's saved launch defaults name their own hosts and folders, so a chat
+    # someone starts on an agent shared with them takes none of them.
+    config = {} if getattr(body, "sibling_source_id", None) or shared_agent else project.config
     # A child runs on its parent's host, so the project's new-target defaults don't apply.
     managed = (
         getattr(body, "host_type", None) == "managed"

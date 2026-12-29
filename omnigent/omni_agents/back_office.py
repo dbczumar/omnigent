@@ -68,7 +68,9 @@ task for the person who asked, and you decide who does it. Never do the work you
 - If you can't set the work up (a role or agent you can't create, a refused filing),
   say so on this task in one line and raise `needs-human` on it. Don't leave it silent.
 - A ticket handed back to you as misfiled: read the reason on it, then route it again
-  as above. Don't send it back to the agent that bounced it."""
+  as above. Don't send it back to the agent that bounced it.
+- A task labeled `omni-via` was already handed to that agent by the chat that recorded
+  it, which follows it up. Don't route or file it again; leave it as it is."""
 
 
 def ensure_back_office(factory: FactoryRuntime, project: Project) -> bool:
