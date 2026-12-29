@@ -225,7 +225,7 @@ export const ChatComposer = forwardRef<HTMLDivElement, ChatComposerProps>(functi
   const leadingRef = useRef<HTMLDivElement>(null);
   const trailingRef = useRef<HTMLDivElement>(null);
   useCollapsedComposerLabels(actionRowRef, actionWidthRef, leadingRef, trailingRef, isMobile);
-  usePermissionCompactStart(rootRef, leadingRef, isMobile);
+  usePermissionCompactStart(rootRef, leadingRef, trailingRef, isMobile);
   // Kept so a click on the body's empty space can focus whichever engine is rendered.
   const inputHandle = useRef<ComposerTextTarget | null>(null);
   const bindInput = useMemo(() => composeRefs(inputHandle, input.ref), [input.ref]);
@@ -415,20 +415,25 @@ function useCollapsedComposerLabels(
 
 /** Space between the last leading control and a collapsed phone input's text. */
 const COMPACT_INPUT_GAP_PX = 4;
+const COMPACT_INPUT_MIN_WIDTH_PX = 64;
 
 /**
  * Keep a collapsed phone composer's input clear of the permission chip, which stays
  * visible there so the mode reads at a glance. Its label changes width with the mode, so
  * the input's start is measured onto the card as `--composer-permission-compact-start`.
+ * When the chip and the trailing controls leave the input too little room on a narrow
+ * phone, the card is marked `data-composer-cramped` and keeps the stacked layout instead.
  */
 function usePermissionCompactStart(
   cardRef: RefObject<HTMLDivElement | null>,
   leadingRef: RefObject<HTMLDivElement | null>,
+  trailingRef: RefObject<HTMLDivElement | null>,
   isMobile: boolean,
 ) {
   useLayoutEffect(() => {
     const card = cardRef.current;
     const leading = leadingRef.current;
+    const trailing = trailingRef.current;
     if (!card || !leading || !isMobile) return;
     let observed: Element | null = null;
     const resizeObserver =
@@ -444,23 +449,35 @@ function usePermissionCompactStart(
       // Not laid out yet (hidden, or jsdom): fall back to the stylesheet's start.
       if (!chip || !(chipRight > 0)) {
         card.style.removeProperty("--composer-permission-compact-start");
+        delete card.dataset.composerCramped;
         return;
       }
-      const start = chipRight - card.getBoundingClientRect().left + COMPACT_INPUT_GAP_PX;
-      card.style.setProperty("--composer-permission-compact-start", `${Math.ceil(start)}px`);
+      const cardBox = card.getBoundingClientRect();
+      const start = Math.ceil(chipRight - cardBox.left + COMPACT_INPUT_GAP_PX);
+      card.style.setProperty("--composer-permission-compact-start", `${start}px`);
+      const end = parseFloat(getComputedStyle(card).getPropertyValue("--composer-compact-end")) || 0;
+      if (cardBox.width - start - end < COMPACT_INPUT_MIN_WIDTH_PX) {
+        card.dataset.composerCramped = "";
+      } else {
+        delete card.dataset.composerCramped;
+      }
     };
+    resizeObserver?.observe(card);
     measure();
     // Portaled controls mount into the group after the composer does.
     const mutationObserver = new MutationObserver(measure);
     mutationObserver.observe(leading, { childList: true, subtree: true });
+    // Send turning into Stop, or the microphone appearing, changes the input's end.
+    if (trailing) mutationObserver.observe(trailing, { childList: true, subtree: true });
     // Collapsing can hide controls before the chip, which moves it without a resize.
     mutationObserver.observe(card, { attributes: true, attributeFilter: ["data-mobile-composer"] });
     return () => {
       resizeObserver?.disconnect();
       mutationObserver.disconnect();
       card.style.removeProperty("--composer-permission-compact-start");
+      delete card.dataset.composerCramped;
     };
-  }, [cardRef, leadingRef, isMobile]);
+  }, [cardRef, leadingRef, trailingRef, isMobile]);
 }
 
 /**
