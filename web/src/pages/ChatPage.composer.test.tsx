@@ -343,7 +343,12 @@ vi.mock("@/lib/goalApi", async (importOriginal) => ({
 import type { ElicitationBlock, ErrorBlock, UserMessageBlock } from "@/lib/blocks";
 import { getGoal } from "@/lib/goalApi";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import { Composer, computeIsWorking, takeSpaceComposerQuote } from "./ChatPage";
+import {
+  Composer,
+  computeIsWorking,
+  PENDING_REQUEST_SEND_REASON,
+  takeSpaceComposerQuote,
+} from "./ChatPage";
 import {
   queueSpaceComposerQuote,
   resetSpaceComposerQuotes,
@@ -7801,8 +7806,12 @@ describe("Composer pending elicitation", () => {
 
     // But Enter must not send — the submit() guard parks the draft until
     // the prompt is answered (a message sent now would sit queued unread).
+    const info = vi.spyOn(toast, "info");
     fireEvent.keyDown(ta, { key: "Enter" });
     expect(onSend).not.toHaveBeenCalled();
+    expect(ta.value).toBe("typed while pending");
+    // Enter says why, rather than silently doing nothing.
+    expect(info).toHaveBeenCalledWith(PENDING_REQUEST_SEND_REASON);
 
     // Send button stays off despite the draft — without the elicitation
     // gate, a non-empty draft would enable it.
