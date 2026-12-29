@@ -80,6 +80,7 @@ import { cn } from "@/lib/utils";
 import { formatTargetDate } from "@/shell/agentTasks/taskDates";
 import { type TaskState, taskState } from "@/shell/agentTasks/taskState";
 import { SessionUpdatedLabel } from "@/shell/sessionRowMeta";
+import { cancelTicketMutationKey, FactoryTicketCancel } from "./FactoryTicketCancel";
 import { CopyTicketLinkButton, FactoryRelatedTickets } from "./FactoryRelatedTickets";
 import { RoleMentionTextarea } from "./FactoryRoleMentions";
 import { StageIcon } from "./FactoryStageAppearance";
@@ -349,7 +350,11 @@ function FactoryTicketPanelBody({
   // succeeds; a refusal or deletion unbinds them, a transient failure doesn't.
   const leadId = identities.data?.data.find((role) => role.is_lead)?.active_session_id ?? null;
   const leadSessionId = useSessionReadable(leadId) ? leadId : null;
-  const { setEditing, setTitle, setDescription, changeStage, writePending } = editor;
+  const { setEditing, setTitle, setDescription, changeStage } = editor;
+  // A cancel in flight is a stage move too, so the other ways to move the ticket wait for it.
+  const canceling =
+    useIsMutating({ mutationKey: cancelTicketMutationKey(projectId, ticketId) }) > 0;
+  const writePending = editor.writePending || canceling;
   const removalRevision = useRef(0);
   const ticketKey = `${projectId}:${ticketId}`;
   const [removedKey, setRemovedKey] = useState<string | null>(null);
@@ -435,6 +440,11 @@ function FactoryTicketPanelBody({
   const stage = stages.find((candidate) => candidate.id === ticket.stage_id);
   // Reopen moves a finished ticket to the first active stage, where tickets start.
   const reopenTo = activeStages(stages)[0];
+  // A task's requester can end a task they filed; the board's cancelled stage is where it goes.
+  const cancelStage =
+    canEdit && viewerId !== null && ticket.requested_by === viewerId && !isEndStage(stages, stage)
+      ? endStages(stages).find((candidate) => candidate.outcome === "cancelled")
+      : undefined;
   const { title, description } = editor.fields(ticket);
   const titleError = editor.error("title");
   const descriptionError = editor.error("description");
@@ -835,7 +845,17 @@ function FactoryTicketPanelBody({
       }
       restoreScroll={parseEventPosition(search.get("event")) === null}
       actions={
-        <CopyTicketLinkButton ticketId={ticketId} projectId={projectId} number={ticket.number} />
+        <>
+          {cancelStage && (
+            <FactoryTicketCancel
+              projectId={projectId}
+              ticketId={ticketId}
+              cancelStage={cancelStage}
+              disabled={writePending}
+            />
+          )}
+          <CopyTicketLinkButton ticketId={ticketId} projectId={projectId} number={ticket.number} />
+        </>
       }
       footer={
         canEdit && (
