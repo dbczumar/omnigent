@@ -45,5 +45,21 @@ def test_every_session_takes_the_clear_next_step_instead_of_offering_it(guidance
     # A refusal is a decision, not a failure to retry or route around.
     assert "a declined approval, a denied permission or a blocked call" in text
     assert "Don't retry it, and don't get the same result another way." in text
+    # Consistent with the front desk's "try another way" for its own board's edits.
+    assert "A comment on the ticket in place of a refused board edit is fine" in text
     assert "Ask only when the answer would change the result" in text
     assert "the question goes on its ticket as its ask" in text
+
+
+def test_guidance_answers_and_edits_from_the_board() -> None:
+    _, _, board = OMNI_GUIDANCE.partition("### Working from the board")
+    board = " ".join(board.partition("###")[0].split())
+    assert "Look it up" in board and "never say you can't see it without trying" in board
+    assert "Never point the person to the Tasks tab" in board
+    assert "never name tools, ids, labels" in board
+    assert "you make yourself on its ticket" in board
+    _, _, never_block = OMNI_GUIDANCE.partition("### Never block the chat")
+    never_block = " ".join(never_block.partition("###")[0].split())
+    assert "Lookups and edits on your own board" in never_block
+    assert "try another way" in never_block
+    assert "Never hand the edit back to the person" in never_block

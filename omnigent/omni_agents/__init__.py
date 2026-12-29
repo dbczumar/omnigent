@@ -29,6 +29,14 @@ def agent_block(config: Any) -> dict[str, Any] | None:
     return block if isinstance(block, dict) else None
 
 
+def agent_name(name: str, config: Any) -> str:
+    """An agent's name. Deleting one renames its project to free the name and keeps the
+    name in the delete record, so read it from there while the agent is deleted."""
+    deleted = (agent_block(config) or {}).get("deleted")
+    kept = deleted.get("name") if isinstance(deleted, dict) else None
+    return kept if isinstance(kept, str) and kept else name
+
+
 #: Shown when someone is made a Manager of an agent that runs as its owner in person.
 MANAGER_ACTS_AS_OWNER_WARNING = "They'll be able to act as you."
 
