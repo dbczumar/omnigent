@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
+import type { AnyBlock } from "./blocks";
 import type { RenderItem } from "./renderItems";
 import {
   TURN_STOP_REASONS,
   turnEndedWithoutReply,
+  turnEndedWithReply,
   turnStopCause,
   turnStoppedHeadline,
 } from "./turnStopReason";
@@ -76,5 +78,47 @@ describe("wording", () => {
 
   it("ends every reason with a period", () => {
     for (const { reason } of Object.values(TURN_STOP_REASONS)) expect(reason).toMatch(/\.$/);
+  });
+});
+
+describe("turnEndedWithReply", () => {
+  const ctx = {} as never;
+  const reply = (fields: Record<string, unknown> = {}) =>
+    ({ type: "text_done", ctx, fullText: "Done.", hasCodeBlocks: false, ...fields }) as AnyBlock;
+  const end = (status: string) =>
+    ({ type: "response_end", ctx, status, response: null }) as AnyBlock;
+  const reasoning = { type: "reasoning_block", ctx } as unknown as AnyBlock;
+  const toolCall = { type: "tool_group", ctx } as unknown as AnyBlock;
+
+  it("is true when the turn finished on the agent's reply", () => {
+    expect(turnEndedWithReply([toolCall, reply(), reasoning, end("completed")])).toBe(true);
+    expect(turnEndedWithReply([reply({ phase: "final_answer" })])).toBe(true);
+  });
+
+  it("is false for a stopped, failed or unfinished turn", () => {
+    expect(turnEndedWithReply([])).toBe(false);
+    expect(turnEndedWithReply([reply(), end("cancelled")])).toBe(false);
+    expect(turnEndedWithReply([reply(), end("failed")])).toBe(false);
+    expect(turnEndedWithReply([reply({ interrupted: true }), end("completed")])).toBe(false);
+    expect(turnEndedWithReply([reply({ phase: "commentary" }), end("completed")])).toBe(false);
+    expect(turnEndedWithReply([reply(), toolCall, end("completed")])).toBe(false);
+  });
+
+  it("is false while a native harness's reply is still a live preview", () => {
+    expect(turnEndedWithReply([reply({ ctx: { itemId: "live:m1" } })])).toBe(false);
+    expect(turnEndedWithReply([reply({ previewInterrupted: true })])).toBe(false);
+  });
+
+  it.each([
+    "task_notice",
+    "file",
+    "compaction",
+    "routing_decision",
+    "harness_switch",
+    "slash_command",
+    "terminal_command",
+  ])("looks past a %s after the reply", (type) => {
+    const after = { type, ctx } as unknown as AnyBlock;
+    expect(turnEndedWithReply([reply(), after, end("completed")])).toBe(true);
   });
 });

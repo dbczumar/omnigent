@@ -9,6 +9,7 @@ import {
   WAITING_FOR_YOU,
 } from "@/lib/sessionJournal";
 import { cn } from "@/lib/utils";
+import { PLAN_TAB_LABEL } from "@/shell/railTabs";
 import { openPlanTab } from "@/store/sessionTasksActions";
 
 /** Whether the chat shows its task preview: the session has tasks to show. */
@@ -18,9 +19,9 @@ export function hasTaskPreview(tasks: SessionTasksView): boolean {
 
 /**
  * A one-line preview of the session's tasks, pinned to the top of the chat
- * thread: "Tasks 3/7 · Profiling the request". It counts finished tasks, failed
+ * thread: "Plan 3/7 · Profiling the request". It counts finished tasks, failed
  * ones included, and names a task waiting for the user ("Waiting for you" in
- * pink), else the task in progress, or the next one; a click opens the Tasks
+ * pink), else the task in progress, or the next one; a click opens the Plan
  * tab, which shows the full list. Hovering it names the plan.
  *
  * A flex sibling of the conversation viewport (not an overlay), so it shrinks
@@ -49,7 +50,7 @@ export function ChatTasksPreview({
       type="button"
       data-testid="tasks-preview"
       onClick={() => openPlanTab(conversationId)}
-      aria-label={`Tasks${name ? ` for ${name}` : ""}, ${finished} of ${progress.length} finished${text ? `: ${text}` : ""}. Open the Tasks tab`}
+      aria-label={`${PLAN_TAB_LABEL}${name ? ` for ${name}` : ""}, ${finished} of ${progress.length} finished${text ? `: ${text}` : ""}. Open the ${PLAN_TAB_LABEL} tab`}
       data-in-toolbar={inToolbar ? "" : undefined}
       className={cn(
         "group flex cursor-pointer items-center overflow-hidden text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
@@ -61,7 +62,7 @@ export function ChatTasksPreview({
       <ListTodoIcon aria-hidden className={cn("shrink-0", inToolbar ? "size-3.5" : "size-4")} />
       {/* In a tight toolbar it keeps the icon and count; its label still says it all. */}
       <span className={cn("shrink-0 font-medium", inToolbar && "@max-[6rem]/tasks:hidden")}>
-        Tasks
+        {PLAN_TAB_LABEL}
       </span>
       <span className="shrink-0 tabular-nums opacity-70">
         {finished}/{progress.length}

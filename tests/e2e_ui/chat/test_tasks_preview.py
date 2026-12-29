@@ -110,7 +110,7 @@ def test_tasks_preview_opens_tasks_tab_tracks_updates_and_clears(
     _publish_todos(base_url, session_id, _PLAN)
     page.goto(f"{base_url}/c/{session_id}")
     expect(preview).to_be_visible(timeout=15_000)
-    expect(preview).to_contain_text("Tasks")
+    expect(preview).to_contain_text("Plan")
     expect(preview).to_contain_text("1/3")
     expect(preview).to_contain_text("Stopped: Write the tracker")
 
@@ -296,3 +296,59 @@ def test_a_turn_that_moves_a_task_folds_its_work_around_the_markers(
     # Reloaded history folds the same way.
     page.reload()
     expect_folded_turn()
+
+
+def test_the_preview_waits_on_you_after_the_agent_answers_mid_plan(
+    page: Page,
+    seeded_session: tuple[str, str],
+    mock_llm_server_url: str,
+) -> None:
+    """A turn that finishes a step and then answers leaves the next move to the
+    user, so the preview counts the step and says it waits on them, not Stopped.
+
+    :param page: Playwright page fixture.
+    :param seeded_session: ``(base_url, session_id)`` from the local server.
+    :param mock_llm_server_url: Mock LLM server that scripts the turn.
+    :returns: None.
+    """
+    base_url, session_id = seeded_session
+    prompt_marker = "plan-waits-on-you-run"
+    answer = "plan-waits-on-you-done"
+    steps = [
+        {"id": "tests", "name": "Write the tests", "depends_on": []},
+        {"id": "ttl", "name": "Add the TTL branch", "depends_on": ["tests"]},
+    ]
+    configure_mock_llm(
+        mock_llm_server_url,
+        [
+            _one_call("call_wy_plan", "sys_journal_write_plan", name="Cache CLI", steps=steps),
+            _one_call("call_wy_start", "sys_journal_write_status", step="tests", status="started"),
+            _one_call(
+                "call_wy_done",
+                "sys_journal_write_status",
+                step="tests",
+                status="done",
+                text="Green",
+            ),
+            {"text": answer},
+        ],
+        key="plan_waits_on_you",
+        match=prompt_marker,
+    )
+
+    page.goto(f"{base_url}/c/{session_id}")
+    composer = page.get_by_placeholder("Send a message…")
+    expect(composer).to_be_visible()
+    composer.fill(f"Build the cache CLI in two steps. ({prompt_marker})")
+    page.get_by_role("button", name="Send", exact=True).click()
+
+    expect(page.get_by_text(answer, exact=True)).to_be_visible(timeout=60_000)
+    preview = page.locator(_PREVIEW)
+    expect(preview).to_have_text(
+        re.compile(r"^Plan1/2·Waiting on you · Next: Add the TTL branch$"), timeout=15_000
+    )
+    # The snapshot path agrees after a reload.
+    page.reload()
+    expect(preview).to_have_text(
+        re.compile(r"^Plan1/2·Waiting on you · Next: Add the TTL branch$"), timeout=15_000
+    )

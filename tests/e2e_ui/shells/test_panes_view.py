@@ -625,7 +625,7 @@ def test_a_chat_pane_in_a_split_shows_its_tasks_in_its_row(
     preview = page.get_by_test_id("tasks-preview")
     _publish_until(base_url, session_id, _PLAN, lambda: expect(preview).to_be_visible())
     expect(preview).to_have_count(1)
-    expect(chat_row.get_by_test_id("tasks-preview")).to_have_text(re.compile(r"^Tasks1/3·"))
+    expect(chat_row.get_by_test_id("tasks-preview")).to_have_text(re.compile(r"^Plan1/3·"))
     _expect_tasks_before_the_switch(chat_row)
     name_box = chat_row.get_by_test_id("pane-strip-name").bounding_box()
     preview_box = preview.bounding_box()
