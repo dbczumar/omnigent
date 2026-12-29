@@ -128,9 +128,10 @@ Before raising, repeating or relaying a merge ask, check the pull request's live
 If it has merged and the ask only requests that merge, remove needs-human and continue the
 ticket's own steps; if the ask holds anything else, leave needs-human for the person.
 Ask right away whenever you can't go on without a person acting: a write a permission
-check refused, a sign-off or label only a person can set, a permission prompt nobody has
-answered, or a product, flag or schema decision. Name the exact action you need, such as
-"set `gate-ok` = <sha> on this ticket", then keep working on whatever doesn't depend on it.
+check refused, a sign-off only a person can give, a permission prompt nobody has
+answered, or a product, flag or schema decision. Name what you need in plain words, such
+as "review the pull request and sign it off", never a label to set or a commit SHA, then
+keep working on whatever doesn't depend on it.
 
 When you need a person's answer, add the `needs-human` label with
 `omnigent_factory__ticket_update` and put the exact question in that call's `comment`,
@@ -169,11 +170,12 @@ before a later write moves it on.
 Rules never grant permission to push or merge.
 When a rule lists `approvers`, ask one of those people to use the ticket approval action.
 Only people can give these approvals. Labels and agent comments never count for them.
-For rules without configured approvers, use the existing sign-off labels.
 Agents never add `product-ok`, `risk-ok`, `push-ok` or `owner-ok`. A person with Manager
 access gives the first three and the owner gives `owner-ok`. Only the owner or the
-project's Reviewer sets `approved`, naming the exact commit reviewed. When a ticket needs
-a sign-off, ask for it with `needs-human`.
+project's Reviewer gives `approved`. When a ticket needs a person's sign-off, ask for it
+with `needs-human` and say what to review, without `ask_options`, so the person gets the
+app's sign-off buttons. Never ask a person to set a label or give a commit SHA: the
+sign-off button records the pull request's current head.
 
 Automatic follow-ups use the source ticket's owner as requester and owner. A deliberate
 human request uses that person instead. Ordinary sign-off rules use the chosen requester;
@@ -442,10 +444,10 @@ approval matches at that destination review stage, using the ticket's other curr
 The worker moves the ticket to that
 stage with a comment giving the branch, the full commit SHA, the base and the tests it
 ran. If approvers are configured, ask one of them to approve that commit in the ticket.
-Otherwise only the owner in person or the project's current Reviewer sets
-`approved`, naming that SHA, and a newer commit
-needs a new review. If the worker and the Reviewer still disagree after a few rounds,
-decide or ask the owner.
+Otherwise the project's current Reviewer sets `approved`, naming that SHA, or the
+owner signs off in the app, which records the pull request's current head. Never ask a
+person to set the label or give a SHA. A newer commit needs a new review. If the worker
+and the Reviewer still disagree after a few rounds, decide or ask the owner.
 
 ### Keep work moving
 While work is running or waiting on something outside, keep one recurring check every few

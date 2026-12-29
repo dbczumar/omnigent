@@ -20,7 +20,11 @@ import { writeProjectFolderCollapse } from "@/lib/projectFolderPaginationPrefere
 import { sidebarConfig } from "@/lib/sidebarConfig";
 import { DEFAULT_SIDEBAR_VIEW, writeSidebarViewPreferences } from "@/lib/sidebarViewPreferences";
 import { projectByIdKey } from "@/lib/projectsApi";
-import { readSidebarOwnerFilter, writeSidebarOwnerFilter } from "@/lib/sessionFilterPreferences";
+import {
+  readSidebarOwnerFilter,
+  writeSidebarOwnerFilter,
+  writeSidebarAgentSessions,
+} from "@/lib/sessionFilterPreferences";
 import { ProjectHomeTitle, ProjectNewSessionButton } from "@/projectHome/ProjectHomeHeader";
 import { ProjectHomePage } from "@/pages/ProjectHomePage";
 import { resetLandingDraft } from "./NewChatDialog";
@@ -122,9 +126,11 @@ function renderSharedProjects(
   stream = false,
   teamScope?: "owned" | "shared",
   showHarness = false,
+  showAgentSessions = false,
 ) {
   localStorage.clear();
   showWholeSidebarForTests();
+  writeSidebarAgentSessions(showAgentSessions);
   writeSidebarViewPreferences({ ...DEFAULT_SIDEBAR_VIEW, show: showHarness ? ["harness"] : [] });
   if (ownerFilter) writeSidebarOwnerFilter(ownerFilter);
   const sharing = {
@@ -854,6 +860,8 @@ it.each(
       false,
       undefined,
       showHarness,
+      // Role sessions only list with the menu's switch on.
+      true,
     );
     const projectId = folder ? namesake.id : "f".repeat(32);
     sharing.ownedRoleProjectId = projectId;

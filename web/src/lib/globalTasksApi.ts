@@ -59,6 +59,11 @@ export interface GlobalTask {
   task_project?: { id: string; name: string } | null;
   /** Its milestones' count and the state they give it; null for a task without any. */
   progress?: TaskProgress | null;
+  /**
+   * Its sub-tasks as rows, in the task's order: only those the viewer can read, so
+   * `progress` may count more. Older servers omit it.
+   */
+  sub_tasks?: GlobalTask[];
   /** The milestone whose question is waiting on the viewer, when one is. */
   waiting_on?: WaitingMilestone | null;
   /** A permission prompt a session working it is stopped on; older servers omit it. */
@@ -352,9 +357,9 @@ export async function approveTask(task: GlobalTask): Promise<unknown> {
   if (!reason || reason === "question") throw new Error("Nothing here to approve.");
   const signOffs = await getTicketSignOffs(task.project_id, task.id);
   const pending = signOffs.pending.find(
-    (item) =>
-      item.id === reason && item.eligible && item.action === "approve" && item.scope === "ticket",
+    (item) => item.id === reason && item.eligible && item.action === "approve",
   );
+  // A commit sign-off sends no SHA: the server records the pull request's current head.
   if (!pending) throw new Error("Open the task to give this sign-off.");
   return approveTicketSignOff(task.project_id, task.id, {
     id: pending.id,

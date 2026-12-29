@@ -300,6 +300,7 @@ async def _read_status(url: str, fetch: Fetch, *, checks: bool = True) -> dict[s
         base = pr.get("base")
         repo = base.get("repo") if isinstance(base, dict) else None
         status["public"] = isinstance(repo, dict) and repo.get("private") is False
+        status["head_sha"] = sha if isinstance(sha, str) and _SHA.match(sha) else None
     return status
 
 
