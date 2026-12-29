@@ -93,6 +93,9 @@ def test_tasks_page_lists_both_boards_and_answers_an_ask_in_place(
     expect(needs_you.get_by_text(question)).to_be_visible()
     in_progress = page.get_by_test_id("global-tasks-group-in-progress")
     expect(in_progress.get_by_text("Draft the launch post")).to_be_visible()
+    # The nav's Tasks row counts what needs you, not the old Inbox's sources.
+    tasks_badge = page.get_by_test_id("inbox-button").get_by_label("1 thing needs you")
+    expect(tasks_badge).to_have_text("1")
     if shots := os.environ.get("GLOBAL_TASKS_SCREENSHOT_DIR"):
         page.screenshot(path=str(Path(shots) / "tasks-page.png"), full_page=True)
 
@@ -101,6 +104,7 @@ def test_tasks_page_lists_both_boards_and_answers_an_ask_in_place(
     page.get_by_role("button", name="Send", exact=True).click()
 
     expect(needs_you).to_be_hidden(timeout=30_000)
+    expect(tasks_badge).to_be_hidden()
     expect(page.get_by_text("Pick the export format")).to_be_visible()
     events = httpx.get(
         f"{base_url}/v1/projects/{exports}/tickets/{asked['id']}/events", timeout=20.0
