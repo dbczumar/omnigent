@@ -2814,8 +2814,11 @@ describe("AssistantBubble actions row mid-turn", () => {
     duration: undefined,
   };
 
-  function renderLiveBubble(items: Extract<Bubble, { kind: "assistant" }>["items"]) {
-    useChatStore.setState({ sessionStatus: "running" });
+  function renderLiveBubble(
+    items: Extract<Bubble, { kind: "assistant" }>["items"],
+    { lifecycle = "streaming", sessionStatus = "running", showsWorking = false } = {},
+  ) {
+    useChatStore.setState({ sessionStatus });
     render(
       <QueryClientProvider client={new QueryClient()}>
         <BubbleView
@@ -2823,12 +2826,13 @@ describe("AssistantBubble actions row mid-turn", () => {
             kind: "assistant",
             responseId: "resp_live",
             stableId: "live",
-            lifecycle: "streaming",
+            lifecycle,
             error: null,
             items,
             createdAtS: 1_700_000_000,
           }}
           isLastAssistant
+          showsWorking={showsWorking}
         />
       </QueryClientProvider>,
     );
@@ -2845,6 +2849,15 @@ describe("AssistantBubble actions row mid-turn", () => {
       toolItem,
       { kind: "text", itemId: "t_live", text: "Found it.", final: false },
     ]);
+    expect(screen.getByTestId("message-timestamp")).toBeInTheDocument();
+  });
+
+  it("shows the row on a finished turn whose background work is still running", () => {
+    renderLiveBubble([toolItem], {
+      lifecycle: "completed",
+      sessionStatus: "idle",
+      showsWorking: true,
+    });
     expect(screen.getByTestId("message-timestamp")).toBeInTheDocument();
   });
 });
