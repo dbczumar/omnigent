@@ -143,6 +143,8 @@ export const SessionHarnessPicker = memo(function SessionHarnessPicker({
   const isMobile = useIsMobileViewport();
   const [menuOpen, setMenuOpen] = useState(false);
   const [configOpen, setConfigOpen] = useState(false);
+  // On a phone, rows open pages in the same menu: the config page or the harness page.
+  const [harnessOpen, setHarnessOpen] = useState(false);
   const [startingSession, setStartingSession] = useState(false);
   const [cycleDraft, setCycleDraft] = useState<{
     sessionId: string | null;
@@ -591,6 +593,7 @@ export const SessionHarnessPicker = memo(function SessionHarnessPicker({
       />
     </>
   );
+  const harnessRowLabel = nativeAgent?.displayName ?? harnessLabel ?? "Session";
   const picker = (
     <HarnessPicker
       contentSide={appearance === "header" ? "bottom" : "top"}
@@ -608,7 +611,10 @@ export const SessionHarnessPicker = memo(function SessionHarnessPicker({
       open={menuOpen}
       onOpenChange={(next) => {
         if (!next || (!disabled && !busy && configurable)) setMenuOpen(next);
-        if (!next) setConfigOpen(false);
+        if (!next) {
+          setConfigOpen(false);
+          setHarnessOpen(false);
+        }
       }}
       trigger={{
         appearance,
@@ -654,6 +660,22 @@ export const SessionHarnessPicker = memo(function SessionHarnessPicker({
         >
           {configContent}
         </HarnessPickerConfigPage>
+      ) : isMobile && harnessOpen ? (
+        <HarnessPickerConfigPage
+          backTestId="composer-harness-back"
+          testId="composer-harness-menu"
+          onBack={() => setHarnessOpen(false)}
+        >
+          <HarnessSwitchChoices
+            sessionId={conversationId ?? null}
+            hostId={modelLabelHostId ?? null}
+            onSwitched={() => setMenuOpen(false)}
+            current={nativeAgent}
+            currentLabel={harnessRowLabel}
+            currentIcon={<ComposerAgentIcon agent={iconAgent} />}
+            inline
+          />
+        </HarnessPickerConfigPage>
       ) : !isMobile ? (
         <>
           <div data-testid="composer-agent-config-menu">{configContent}</div>
@@ -663,24 +685,40 @@ export const SessionHarnessPicker = memo(function SessionHarnessPicker({
             hostId={modelLabelHostId ?? null}
             onSwitched={() => setMenuOpen(false)}
             current={nativeAgent}
-            currentLabel={nativeAgent?.displayName ?? harnessLabel ?? "Session"}
+            currentLabel={harnessRowLabel}
             currentIcon={<ComposerAgentIcon agent={iconAgent} />}
           />
         </>
       ) : (
-        <HarnessPickerConfigRow
-          label={nativeAgent?.displayName ?? harnessLabel ?? "Session"}
-          value={routingOn ? SMART_ROUTING_LABEL : (modelSummary ?? "Default")}
-          open={configOpen}
-          onOpenChange={setConfigOpen}
-          isMobile={isMobile}
-          disabled={busy || pendingModelChange !== null}
-          valueTestId="composer-agent-model-summary"
-          testId="composer-agent-edit"
-          configTestId="composer-agent-config-menu"
-        >
-          {configContent}
-        </HarnessPickerConfigRow>
+        <>
+          <HarnessPickerConfigRow
+            label={nativeAgent?.displayName ?? harnessLabel ?? "Session"}
+            value={routingOn ? SMART_ROUTING_LABEL : (modelSummary ?? "Default")}
+            open={configOpen}
+            onOpenChange={setConfigOpen}
+            isMobile={isMobile}
+            disabled={busy || pendingModelChange !== null}
+            valueTestId="composer-agent-model-summary"
+            testId="composer-agent-edit"
+            configTestId="composer-agent-config-menu"
+          >
+            {configContent}
+          </HarnessPickerConfigRow>
+          <DropdownMenuSeparator />
+          <HarnessPickerConfigRow
+            label="Harness"
+            value={harnessRowLabel}
+            open={harnessOpen}
+            onOpenChange={setHarnessOpen}
+            isMobile
+            disabled={busy}
+            testId="composer-harness-row"
+            valueTestId="composer-harness-current"
+            configTestId="composer-harness-menu"
+          >
+            {null}
+          </HarnessPickerConfigRow>
+        </>
       )}
     </HarnessPicker>
   );
@@ -784,6 +822,7 @@ function HarnessSwitchChoices({
   currentLabel,
   currentIcon,
   onSwitched,
+  inline = false,
 }: {
   sessionId: string | null;
   hostId: string | null;
@@ -791,6 +830,8 @@ function HarnessSwitchChoices({
   currentLabel: string;
   currentIcon: ReactNode;
   onSwitched: () => void;
+  /** On a phone's page, the other harnesses list in place; a nested flyout doesn't fit. */
+  inline?: boolean;
 }) {
   const switchHarness = useSwitchSessionHarness(sessionId ?? "");
   // From the mutation cache, so a switch begun before the menu closed still counts.
@@ -877,22 +918,31 @@ function HarnessSwitchChoices({
         </DropdownMenuCheckboxItem>
       )}
       {choices.map(choice)}
-      <DropdownMenuSub>
-        <DropdownMenuSubTrigger
-          disabled={others.length === 0}
-          className="mobile-touch-target"
-          data-testid="composer-harness-other"
-        >
-          Other…
-        </DropdownMenuSubTrigger>
-        <HarnessPickerSubContent
-          className="composer-agent-menu w-[15rem] max-w-[calc(100vw-2rem)] p-2"
-          sideOffset={-4}
-          data-testid="composer-harness-other-menu"
-        >
-          {others.map(choice)}
-        </HarnessPickerSubContent>
-      </DropdownMenuSub>
+      {inline ? (
+        others.length > 0 && (
+          <>
+            <PickerSectionHeader>Other</PickerSectionHeader>
+            {others.map(choice)}
+          </>
+        )
+      ) : (
+        <DropdownMenuSub>
+          <DropdownMenuSubTrigger
+            disabled={others.length === 0}
+            className="mobile-touch-target"
+            data-testid="composer-harness-other"
+          >
+            Other…
+          </DropdownMenuSubTrigger>
+          <HarnessPickerSubContent
+            className="composer-agent-menu w-[15rem] max-w-[calc(100vw-2rem)] p-2"
+            sideOffset={-4}
+            data-testid="composer-harness-other-menu"
+          >
+            {others.map(choice)}
+          </HarnessPickerSubContent>
+        </DropdownMenuSub>
+      )}
     </>
   );
 }
