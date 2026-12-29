@@ -13,7 +13,7 @@ import {
   PROJECT_PANEL_SESSION_PARAM,
   PROJECT_PANEL_TICKET_PARAM,
 } from "./projectHomeNavigation";
-import { useFactoryLead, useFactoryLeadStart } from "./useFactoryLead";
+import { useFactoryLead, useFactoryLeadStart, useStartFactoryLead } from "./useFactoryLead";
 
 /** Whether the URL names a current team session as the project's open side panel. */
 export function isProjectSessionPanelOpen(search: URLSearchParams, sessionId: string): boolean {
@@ -30,9 +30,14 @@ export function isProjectSessionPanelOpen(search: URLSearchParams, sessionId: st
  */
 export function useProjectLeadToggle(
   projectId: string,
-  { enabled = true, onOpen }: { enabled?: boolean; onOpen?: () => void } = {},
+  {
+    enabled = true,
+    canStart = false,
+    onOpen,
+  }: { enabled?: boolean; canStart?: boolean; onOpen?: () => void } = {},
 ) {
   const navigate = useNavigate();
+  const startLead = useStartFactoryLead();
   const [search] = useSearchParams();
   const identities = useFactoryLead(projectId, enabled);
   const { lead } = identities;
@@ -81,16 +86,31 @@ export function useProjectLeadToggle(
         toast.error(`Couldn’t open ${name} chat. Try again.`);
         return;
       }
-      const nextSessionId = result.data?.data.find(
-        (identity) => identity.is_lead,
-      )?.active_session_id;
+      let nextSessionId = result.data?.data.find((identity) => identity.is_lead)?.active_session_id;
+      // A Lead nobody has talked to yet starts on the first Chat.
+      if (!nextSessionId && canStart) {
+        try {
+          nextSessionId = await startLead.mutateAsync(projectId);
+        } catch {
+          toast.error(`Couldn’t start ${name} chat. Try again.`);
+          return;
+        }
+        const latest = surface.current;
+        if (
+          opening.current?.request !== request ||
+          !mounted.current ||
+          latest.projectId !== projectId ||
+          sessionPanelSurfaceChanged(initialSearch, latest.search)
+        )
+          return;
+      }
       if (!nextSessionId) {
         toast.info(`${name} has no session`);
         return;
       }
       onOpen?.();
       void navigate({
-        search: `?${projectBoardSessionPanelSearch(current.search, nextSessionId)}`,
+        search: `?${projectBoardSessionPanelSearch(surface.current.search, nextSessionId)}`,
       });
     } finally {
       if (opening.current?.request === request) opening.current = null;

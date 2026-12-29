@@ -288,6 +288,17 @@ function serveProject({
               max_concurrent_helpers: 10,
             })
           : Response.json({}, { status: 404 });
+      if (
+        url.pathname === "/v1/projects/project-1/identities/orchestrator/session" &&
+        init?.method === "POST"
+      ) {
+        state.leadSession = "session-started";
+        return Response.json({
+          identity_id: "orchestrator",
+          session_id: "session-started",
+          created: true,
+        });
+      }
       if (url.pathname === "/v1/projects/project-1/identities")
         return Response.json({
           data: [
@@ -1420,7 +1431,7 @@ describe("ProjectHomeTitle", () => {
       renderTitle({ factoryAvailable: true, showActions: true });
       const newTicket = await screen.findByRole("button", { name: "New ticket" });
       if (width >= 1181) await screen.findByRole("button", { name: "Chat with Coordinator" });
-      expect(newTicket).toHaveAttribute("data-variant", width < 1181 ? "default" : "outline");
+      expect(newTicket).toHaveAttribute("data-variant", "default");
       expect(screen.getByRole("button", { name: "Connections" })).toBeInTheDocument();
       expect(screen.getByRole("button", { name: "Project settings" })).toBeInTheDocument();
       fireEvent.pointerDown(screen.getByRole("button", { name: "Project actions for Payments" }), {
@@ -1467,7 +1478,7 @@ describe("ProjectHomeTitle", () => {
     },
   );
 
-  it("prioritizes the desktop Lead action only while the settled roster has a session", async () => {
+  it("offers the desktop Chat beside the primary New ticket, with or without a Lead session", async () => {
     const state = serveProject({ leadSession: "session-lead" });
     mocks.factoryFeature = true;
     mocks.realFactoryProject = true;
@@ -1477,8 +1488,8 @@ describe("ProjectHomeTitle", () => {
     expect(
       screen.getAllByRole("button", { name: /^(Chat with Coordinator|New ticket)$/ }),
     ).toHaveLength(2);
-    expect(chat).toHaveAttribute("data-variant", "default");
-    expect(newTicket).toHaveAttribute("data-variant", "outline");
+    expect(chat).toHaveAttribute("data-variant", "outline");
+    expect(newTicket).toHaveAttribute("data-variant", "default");
     // Below xl both are icon-only, so their names come from aria-label.
     expect(chat).toHaveAttribute("aria-label", "Chat with Coordinator");
     expect(newTicket).toHaveAttribute("aria-label", "New ticket");
@@ -1502,12 +1513,32 @@ describe("ProjectHomeTitle", () => {
     await act(async () => {
       await client.invalidateQueries({ queryKey: factoryKeys.identities("project-1") });
     });
-    await waitFor(() =>
-      expect(screen.getByRole("button", { name: "New ticket" })).toHaveAttribute(
-        "data-variant",
-        "default",
-      ),
+    expect(screen.getByRole("button", { name: "Chat with Coordinator" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "New ticket" })).toHaveAttribute(
+      "data-variant",
+      "default",
     );
+  });
+
+  it("starts the Lead's thread on the first Chat of a project whose Lead has no session", async () => {
+    const state = serveProject({ leadSession: null });
+    mocks.factoryFeature = true;
+    mocks.realFactoryProject = true;
+    renderTitle({ factoryAvailable: true, showActions: true });
+    fireEvent.click(await screen.findByRole("button", { name: "Chat with Coordinator" }));
+    await waitFor(() =>
+      expect(screen.getByTestId("location")).toHaveTextContent("session=session-started"),
+    );
+    expect(state.writes).toContain("POST /v1/projects/project-1/identities/orchestrator/session");
+  });
+
+  it("leaves Chat out for an Editor who can't start the Lead until it has a session", async () => {
+    serveProject({ leadSession: null, level: 2 });
+    mocks.factoryFeature = true;
+    mocks.realFactoryProject = true;
+    mocks.owner = false;
+    renderTitle({ factoryAvailable: true, showActions: true });
+    await screen.findByRole("button", { name: "New ticket" });
     expect(screen.queryByRole("button", { name: /^Chat with / })).toBeNull();
   });
 

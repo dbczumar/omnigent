@@ -88,19 +88,17 @@ export function FactoryNewTicketTrigger({
 export function FactoryProjectActions({
   onNewTicket,
   compact = false,
-  secondary = false,
 }: {
   projectId: string;
   onNewTicket?: () => void;
   compact?: boolean;
-  secondary?: boolean;
 }) {
   return (
     <FactoryNewTicketTrigger
       onOpen={onNewTicket}
       compact={compact}
       collapseBelowXl={!compact}
-      appearance={secondary ? "secondary" : "primary"}
+      appearance="primary"
     />
   );
 }

@@ -80,6 +80,8 @@ export interface ProjectConfig {
   effort?: string;
   /** Optional day the project aims to finish by, as `YYYY-MM-DD`; unset = no target. */
   target_date?: string;
+  /** The person accountable for the project, by user id; unset = its owner. */
+  lead?: string;
 }
 
 /** A first-class project. Mirrors the `ProjectObject` response shape. */
