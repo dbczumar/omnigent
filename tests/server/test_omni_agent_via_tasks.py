@@ -6,6 +6,7 @@ from typing import Any
 
 import pytest
 
+from omnigent.factory import global_tasks
 from omnigent.factory.share_provider import SqlProjectShareProvider
 from omnigent.omni_agents import OMNI_AGENT_CONFIG_KEY
 from omnigent.omni_agents.guidance import AGENT_CREATE_TOOL_NAME
@@ -162,3 +163,23 @@ async def test_global_tasks_name_the_agent_or_role_doing_each_task(
     assert (role_row["agent"], role_row["agent_id"]) == ("Reviewer", None)
     assert [(entry["id"], entry["builtin"]) for entry in body["agents"]] == [(omni_id, "omni")]
     assert {entry["id"] for entry in body["projects"]} >= {omni_id, board}
+
+
+async def test_omnis_panel_flags_truncation_when_its_owners_other_boards_fill_the_read(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Guards that asks waiting on other boards can fall out of the read only visibly."""
+    client = client_for("factory")
+    omni_id = _agent_project(db_uri)
+    activated = await client.post(f"/v1/omni-agents/{omni_id}/activate", headers=HEADERS)
+    assert activated.status_code == 200, activated.text
+    board = _plain_board(db_uri)
+    await _file(client, board, "Release notes")
+    await _file(client, board, "Changelog")
+    monkeypatch.setattr(global_tasks, "TASKS_READ_MAX", 2)
+
+    assert (await _tasks(client, omni_id, HEADERS))["truncated"] is True
+    monkeypatch.setattr(global_tasks, "TASKS_READ_MAX", 3)
+    assert (await _tasks(client, omni_id, HEADERS))["truncated"] is False

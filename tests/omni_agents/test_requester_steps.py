@@ -103,6 +103,8 @@ def test_workers_hand_requester_only_steps_back_and_never_borrow_identity() -> N
     assert "assigned to the Lead, with `escalates-to` set to the requester" in (
         REQUESTER_STEPS_GUIDANCE
     )
+    # Only the Lead may set escalates-to, so other workers ask the Lead to file it.
+    assert "otherwise ask the Lead to" in REQUESTER_STEPS_GUIDANCE
     # The agent's own access falling short goes to its Managers instead.
     assert "ask the agent's Managers" in REQUESTER_STEPS_GUIDANCE
 

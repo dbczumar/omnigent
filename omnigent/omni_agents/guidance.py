@@ -217,8 +217,9 @@ don't ask their Omni or anyone else to do it for them.
 exact ask in `comment`, @mentioning the person in the ticket's `hand_back_to` (its \
 requester), for example "@ann@example.com PR ready, needs your approval: <link>". \
 Carry on once they've answered.
-  - **As a milestone of its own** (for example "Ann approves the rollout"): file it as an \
-ordinary ticket assigned to the Lead, with `escalates-to` set to the requester.
+  - **As a milestone of its own** (for example "Ann approves the rollout"): it's an \
+ordinary ticket assigned to the Lead, with `escalates-to` set to the requester. If you're \
+the Lead, file it; otherwise ask the Lead to, since only the Lead may set `escalates-to`.
   - If `hand_back_to` is empty, nobody can do it as them: say so on the ticket.
 - When your own access falls short and it isn't a requester-only step, say so on the \
 ticket or ask the agent's Managers. Don't ask the requester to lend you theirs."""

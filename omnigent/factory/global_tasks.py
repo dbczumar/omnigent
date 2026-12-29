@@ -293,11 +293,15 @@ def list_tasks(
     )
     truncated = len(recent) >= TASKS_READ_MAX
     if waiting_boards:
+        # Labels are sealed, so asks can't be filtered in the query: like the Tasks page,
+        # this reads the latest tickets and flags the list as truncated when it fills.
+        waiting = factory.tickets.list_recent_families_across(
+            sorted(waiting_boards), limit=TASKS_READ_MAX
+        )
+        truncated = truncated or len(waiting) >= TASKS_READ_MAX
         asking = [
             (ticket, family)
-            for ticket, family in factory.tickets.list_recent_families_across(
-                sorted(waiting_boards), limit=TASKS_READ_MAX
-            )
+            for ticket, family in waiting
             if needs_human(ticket.labels) is not None
         ]
         recent = sorted([*recent, *asking], key=lambda entry: -entry[0].updated_at)
