@@ -11,6 +11,7 @@ import {
   useEffect,
   useId,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type MouseEvent as ReactMouseEvent,
@@ -23,6 +24,7 @@ import {
   CopyIcon,
   CornerDownRightIcon,
   FileTextIcon,
+  InfoIcon,
   Link2Icon,
   Loader2Icon,
   MessageSquarePlusIcon,
@@ -77,6 +79,8 @@ import {
   stripAutomationContext,
 } from "@/lib/systemMessage";
 import { Button } from "@/components/ui/button";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { splitTurnSettings, type TurnSettings } from "./turnSettings";
 import { BrandLogo } from "@/components/BrandLogo";
 import { RunningDot } from "@/components/RunningDot";
 import { formatDuration, formatMessageTimestamp } from "@/lib/relativeTime";
@@ -1792,6 +1796,57 @@ function UserBubble({
   );
 }
 
+/**
+ * The reply's info: the model and effort its turn switched to. Shown in a
+ * popover so a long model id wraps in full instead of truncating in the body.
+ */
+function TurnSettingsInfo({ settings }: { settings: TurnSettings }) {
+  return (
+    <Popover>
+      <PopoverTrigger asChild>
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-xxs"
+          aria-label="Message info"
+          title="Message info"
+          data-testid="message-info"
+          className="mobile-touch-target mobile-app:min-w-8! mobile-app:[&_svg]:size-4! text-muted-foreground hover:text-foreground"
+        >
+          <InfoIcon size={14} />
+        </Button>
+      </PopoverTrigger>
+      <PopoverContent
+        align="start"
+        className="w-auto max-w-[min(22rem,calc(100vw-2rem))] p-3 text-sm"
+        data-testid="message-info-content"
+        // The popover is portaled but React still bubbles its clicks to the
+        // message, whose tap toggles the action row on phones.
+        onClick={(event) => event.stopPropagation()}
+      >
+        <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1">
+          {settings.model && (
+            <>
+              <dt className="text-muted-foreground">Model</dt>
+              <dd className="break-all font-mono text-xs leading-5" data-testid="message-info-model">
+                {settings.model}
+              </dd>
+            </>
+          )}
+          {settings.effort && (
+            <>
+              <dt className="text-muted-foreground">Effort</dt>
+              <dd className="break-all" data-testid="message-info-effort">
+                {settings.effort}
+              </dd>
+            </>
+          )}
+        </dl>
+      </PopoverContent>
+    </Popover>
+  );
+}
+
 function AssistantBubble({
   bubble,
   isLastAssistant = false,
@@ -1807,6 +1862,11 @@ function AssistantBubble({
 }) {
   const { toggleActions, visibilityClassName, visibilityToggle, actionsId } =
     useMessageActionVisibility(isLastAssistant, actionsPersistent);
+  // `/model` and `/effort` receipts leave the reply body; the info popover shows them.
+  const { items, settings: turnSettings } = useMemo(
+    () => splitTurnSettings(bubble.items),
+    [bubble.items],
+  );
   // The walker only emits an assistant bubble when at least one assistant-side
   // block exists. The "Working…" shimmer for the empty-items / streaming gap
   // is rendered at the page level, not inside this component.
@@ -1829,7 +1889,7 @@ function AssistantBubble({
     : rootHasPendingElicitation;
   // Getter computes the markdown lazily at click time.
   const { isCopied, handleCopy } = useCopyMessage(
-    () => collectBubbleMarkdown(bubble.items),
+    () => collectBubbleMarkdown(items),
     copyMarkdown,
   );
   const { isLinkCopied, handleCopyLink } = useCopyMessageLink(bubble.responseId);
@@ -1899,15 +1959,15 @@ function AssistantBubble({
     [conversationId, scopedConversationId, isLastAssistant, queryClient],
   );
 
-  if (bubble.items.length === 0) return null;
+  if (items.length === 0 && !turnSettings) return null;
 
-  const markdownText = collectBubbleMarkdown(bubble.items);
+  const markdownText = collectBubbleMarkdown(items);
   const ts = formatBubbleTimestamp(bubble.createdAtS);
 
   // The bubble collapses to nothing but the "Worked for" row — its text all
   // sits inside the fold, and its answer lands in a later bubble.
   const foldOnly = rendersOnlyWorkedFold({
-    items: bubble.items,
+    items: items,
     sessionStatus,
     turnLifecycle: bubble.lifecycle,
     continued: bubble.continued,
@@ -1921,40 +1981,40 @@ function AssistantBubble({
   });
 
   // Elicitation cards want full chat-column width to match the composer.
-  const hasElicitation = bubble.items.some((it) => it.kind === "elicitation");
+  const hasElicitation = items.some((it) => it.kind === "elicitation");
   const isWide =
     hasElicitation ||
-    containsMarkdownTable(bubble.items) ||
-    containsDisplayMath(bubble.items) ||
-    containsMermaidDiagram(bubble.items);
+    containsMarkdownTable(items) ||
+    containsDisplayMath(items) ||
+    containsMermaidDiagram(items);
   // An error banner's dashed rule spans the full chat column.
-  const hasError = bubble.items.some((it) => it.kind === "error");
+  const hasError = items.some((it) => it.kind === "error");
   // A bubble carrying an error but no prose stands alone as a thread-level
   // element — the hover footer belongs to assistant text, not to the error.
   const errorOnly = hasError && !markdownText;
   // A bubble whose items are all errors (e.g. an undelivered-message notice) is a
   // thread-level card, not an assistant reply, so it takes the "error" role; a
   // failed turn that still produced tool or reasoning output keeps the assistant role.
-  const errorNotice = hasError && bubble.items.every((it) => it.kind === "error");
+  const errorNotice = hasError && items.every((it) => it.kind === "error");
   const spansFullColumn = isWide || hasError;
-  const hasSubagentNotice = bubble.items.some((it) => it.kind === "subagent_activity");
+  const hasSubagentNotice = items.some((it) => it.kind === "subagent_activity");
   // Shrink-wrapped to a short reply, tool rows would cut their titles off mid-column.
-  const hasToolRows = bubble.items.some((it) => it.kind === "tool" || it.kind === "native_tool");
+  const hasToolRows = items.some((it) => it.kind === "tool" || it.kind === "native_tool");
   // Keep a simple trailing notice after the footer so it ends the visible row.
   const detachTrailingNotices =
     !foldOnly &&
     bubble.lifecycle !== "cancelled" &&
     !!markdownText &&
-    bubble.items.at(-1)?.kind === "subagent_activity" &&
-    bubble.items.every((item) => item.kind === "text" || item.kind === "subagent_activity");
+    items.at(-1)?.kind === "subagent_activity" &&
+    items.every((item) => item.kind === "text" || item.kind === "subagent_activity");
   const trailingNoticeStart = detachTrailingNotices
-    ? bubble.items.findLastIndex((item) => item.kind === "text") + 1
-    : bubble.items.length;
+    ? items.findLastIndex((item) => item.kind === "text") + 1
+    : items.length;
   const mainItems =
-    trailingNoticeStart === bubble.items.length
-      ? bubble.items
-      : bubble.items.slice(0, trailingNoticeStart);
-  const trailingNotices = bubble.items.slice(trailingNoticeStart);
+    trailingNoticeStart === items.length
+      ? items
+      : items.slice(0, trailingNoticeStart);
+  const trailingNotices = items.slice(trailingNoticeStart);
 
   return (
     <>
@@ -1979,6 +2039,7 @@ function AssistantBubble({
             flashing && "animate-message-highlight rounded-lg",
           )}
         >
+          {mainItems.length > 0 && (
           <BlockRenderer
             items={mainItems}
             sessionStatus={sessionStatus}
@@ -1994,6 +2055,7 @@ function AssistantBubble({
             conversationOnly={conversationOnly}
             onRetryError={recoveryDisabled ? undefined : handleRetryError}
           />
+          )}
         </MessageContent>
         {bubble.lifecycle === "cancelled" && (
           <p
@@ -2072,6 +2134,7 @@ function AssistantBubble({
                 >
                   {isLinkCopied ? <CheckIcon size={14} /> : <Link2Icon size={14} />}
                 </MessageAction>
+                {turnSettings && <TurnSettingsInfo settings={turnSettings} />}
               </MessageActions>
               {ts && (
                 <span
