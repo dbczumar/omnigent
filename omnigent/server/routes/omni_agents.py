@@ -26,6 +26,7 @@ from omnigent.errors import ErrorCode, OmnigentError
 from omnigent.factory import agent_spend
 from omnigent.factory.access import LEVEL_MANAGE
 from omnigent.omni_agents import budget as omni_budget
+from omnigent.omni_agents import check_in as omni_check_in
 from omnigent.omni_agents import sources as omni_sources
 from omnigent.omni_agents.activation import ensure_agent_active
 from omnigent.omni_agents.automations import agent_level
@@ -43,6 +44,7 @@ from omnigent.server.omni_agents import (
     shared_agent,
     shared_agent_projects,
 )
+from omnigent.server.proactive_agent import TIMEZONE_HEADER, request_timezone
 from omnigent.server.routes._auth_helpers import get_session_owner_id, require_user
 from omnigent.server.routes.scheduled_task_permissions import request_from_agent
 from omnigent.server.routes.sessions import announce_projects_changed
@@ -474,6 +476,18 @@ def create_omni_agents_router(
             host_store=getattr(request.app.state, "host_store", None),
         )
 
+    def check_in(request: Request, user_id: str | None, agent: OmniAgent, thread_id: str) -> None:
+        """Keep Omni's daily check-in in the owner's thread; never fails the request."""
+        if agent.builtin != OMNI_BUILTIN or agent.project.user_id != user_id:
+            return
+        timezone = request_timezone(request.headers.get(TIMEZONE_HEADER))
+        try:
+            omni_check_in.ensure_check_in(
+                request.app.state, conversation_store, user_id, thread_id, timezone
+            )
+        except Exception:
+            _logger.exception("Could not set up Omni's daily check-in for %s", agent.id)
+
     @router.get("/omni-agents/{agent_id}/thread")
     async def get_thread(request: Request, agent_id: str) -> dict[str, Any]:
         """The caller's thread with the agent, or ``null`` when they have none yet."""
@@ -483,10 +497,13 @@ def create_omni_agents_router(
             agent = require_agent(request, user_id, agent_id)
             activate(request, user_id, agent)
             service.mark_opened(user_id, agent)
+            current = threads.current(user_id, agent)
+            if current is not None:
+                check_in(request, user_id, agent, current)
             return {
                 "object": "omni_agent.thread",
                 "agent_id": agent.id,
-                "conversation_id": threads.current(user_id, agent),
+                "conversation_id": current,
             }
 
         return await asyncio.to_thread(read)
@@ -507,6 +524,7 @@ def create_omni_agents_router(
             agent = require_agent(request, user_id, agent_id, min_level=LEVEL_EDIT)
             activate(request, user_id, agent)
             winner, claimed = threads.claim(user_id, agent, body.conversation_id)
+            check_in(request, user_id, agent, winner)
             return {
                 "object": "omni_agent.thread",
                 "agent_id": agent.id,
