@@ -3170,6 +3170,7 @@ def register_core_routes(
             project_store=project_store,
             launchable_sandbox_providers=server_sandbox_providers(request),
             shared_agents=getattr(request.app.state, "factory", None),
+            host_store=getattr(request.app.state, "host_store", None),
         )
         parsed_metadata = project_resolution.body
         await _check_initial_input(request, parsed_metadata.initial_input)
