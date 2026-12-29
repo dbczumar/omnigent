@@ -1,0 +1,86 @@
+// One quiet line under an agent chat's last reply when the turn would otherwise
+// look stuck or finished for no reason: it ended without a reply, or it is still
+// running with nothing new on screen.
+import { useEffect, useRef, useState } from "react";
+import { formatDuration } from "@/lib/relativeTime";
+import type { RenderItem } from "@/lib/renderItems";
+import { humanizeToolName } from "@/lib/toolTitle";
+import type { ActiveResponse } from "@/store/types";
+
+/** A live turn with nothing new for this long gets a line saying so. */
+export const TURN_QUIET_AFTER_S = 30;
+const TICK_MS = 5_000;
+
+/** What the line says, or null for none. `quietForS` is how long nothing has changed. */
+export function turnQuietNoticeText({
+  items,
+  live,
+  lifecycle,
+  quietForS,
+}: {
+  items: RenderItem[];
+  live: boolean;
+  lifecycle: ActiveResponse["state"] | undefined;
+  quietForS: number;
+}): string | null {
+  if (live) {
+    if (quietForS < TURN_QUIET_AFTER_S) return null;
+    const last = items.at(-1);
+    const elapsed = formatDuration(quietForS);
+    if (last?.kind === "tool" && last.state === "input-available") {
+      return `Still waiting on ${humanizeToolName(last.execution.name)} · ${elapsed}`;
+    }
+    return `Still running, nothing new for ${elapsed}`;
+  }
+  if (lifecycle !== "completed") return null;
+  // A last tool call that never got a result gets the "stopped before finishing" line instead.
+  const lastWork = items.findLast(
+    (item) => item.kind !== "reasoning" && item.kind !== "subagent_activity",
+  );
+  if (lastWork?.kind === "tool" && lastWork.state === "no-output") return null;
+  // A failure, a question or any text already explains how the turn ended.
+  const explained = items.some(
+    (item) =>
+      (item.kind === "text" && item.text.trim() !== "") ||
+      item.kind === "error" ||
+      item.kind === "policy_denied" ||
+      item.kind === "elicitation",
+  );
+  return explained ? null : "This turn ended without a reply.";
+}
+
+/** Seconds since `items` last changed, re-read every few seconds while `live`. */
+function useQuietForS(items: RenderItem[], live: boolean): number {
+  const last = items.at(-1);
+  const signature = `${items.length}:${last?.itemId ?? ""}:${last?.kind === "tool" ? last.state : ""}`;
+  const changedAtRef = useRef({ signature, at: Date.now() });
+  if (changedAtRef.current.signature !== signature) {
+    changedAtRef.current = { signature, at: Date.now() };
+  }
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!live) return undefined;
+    const timer = setInterval(() => setNow(Date.now()), TICK_MS);
+    return () => clearInterval(timer);
+  }, [live]);
+  return Math.max(0, Math.floor((now - changedAtRef.current.at) / 1000));
+}
+
+export function TurnQuietNotice({
+  items,
+  live,
+  lifecycle,
+}: {
+  items: RenderItem[];
+  live: boolean;
+  lifecycle: ActiveResponse["state"] | undefined;
+}) {
+  const quietForS = useQuietForS(items, live);
+  const text = turnQuietNoticeText({ items, live, lifecycle, quietForS });
+  if (text === null) return null;
+  return (
+    <p className="mt-1 text-sm text-muted-foreground" data-testid="turn-quiet-notice" role="status">
+      {text}
+    </p>
+  );
+}

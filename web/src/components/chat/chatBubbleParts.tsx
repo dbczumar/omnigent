@@ -57,8 +57,10 @@ import { SessionMessageLabel } from "@/components/blocks/SessionMessageCard";
 import {
   BlockRenderer,
   FilePathAwareMessageResponse,
+  isTurnPossiblyLive,
   rendersOnlyWorkedFold,
 } from "@/components/blocks/BlockRenderer";
+import { TurnQuietNotice } from "./TurnQuietNotice";
 import {
   CompactionMarker,
   CONTINUE_TURN_ERROR_CODES,
@@ -1995,6 +1997,19 @@ function AssistantBubble({
             onRetryError={recoveryDisabled ? undefined : handleRetryError}
           />
         </MessageContent>
+        {conversationOnly && isLastAssistant && !bubble.continued && (
+          <TurnQuietNotice
+            items={mainItems}
+            lifecycle={bubble.lifecycle}
+            live={isTurnPossiblyLive({
+              sessionStatus,
+              turnLifecycle: bubble.lifecycle,
+              isLastAssistant,
+              hasPendingElicitation,
+              showsWorking,
+            })}
+          />
+        )}
         {bubble.lifecycle === "cancelled" && (
           <p
             className="mt-1 flex items-center gap-1 text-sm text-muted-foreground"
