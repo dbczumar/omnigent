@@ -173,6 +173,9 @@ TICKET_EVENT_CAP = 2000
 STAGE_MOVE_RESERVE = 100
 #: Most related ticket ids one ticket records.
 RELATED_IDS_MAX = 32
+
+#: Most tickets one bulk read takes: every ticket a full page relates to.
+TICKET_READ_MAX = TICKET_PAGE_MAX * RELATED_IDS_MAX
 #: Rows each delete transaction removes.
 DELETE_BATCH = 200
 #: The fields tickets filter on, each with its own index.
@@ -1128,6 +1131,24 @@ class SqlAlchemyProjectTicketStore:
                 include_number=numbers_ready,
             )
             return _ticket(row) if row is not None else None
+
+    def get_tickets(self, project_id: str, ticket_ids: Sequence[str]) -> dict[str, Ticket]:
+        """The project's tickets among *ticket_ids*, by id, in one read; unknown ids are
+        left out. At most :data:`TICKET_READ_MAX` ids."""
+        if len(ticket_ids) > TICKET_READ_MAX:
+            raise TicketStoreError(f"read at most {TICKET_READ_MAX} tickets at once")
+        project = parse_id(project_id)
+        ids = sorted({parsed for value in ticket_ids if (parsed := parse_id(value)) is not None})
+        if project is None or not ids:
+            return {}
+        statement = _ticket_select(include_number=self._ticket_numbers_ready()).where(
+            SqlProjectTicket.workspace_id == current_workspace_id(),
+            SqlProjectTicket.project_id == project,
+            SqlProjectTicket.id.in_(ids),
+        )
+        with self._session("select_tickets") as session:
+            rows = select_envelope_rows(session, statement, SqlProjectTicket)
+            return {ticket.id: ticket for ticket in map(_ticket, rows)}
 
     def get_ticket_by_number(self, project_id: str, number: int) -> Ticket | None:
         """A project's ticket by its alternate number, or ``None``."""
@@ -3522,6 +3543,56 @@ class SqlAlchemyProjectTicketStore:
                     ),
                 )
             )
+
+    def tickets_linked_to_sessions(
+        self,
+        project_id: str,
+        session_ids: Sequence[str],
+        *,
+        after: str | None = None,
+        limit: int = SESSION_PAGE_MAX,
+    ) -> list[str]:
+        """A page of the project's ticket ids linked to any of *session_ids*, in id order.
+
+        There's no session-first index, so this walks the project's primary-key prefix
+        under the session-lookup time limit; it serves bounded, per-message checks, not
+        listings. Pass the last id as *after* for the next page.
+        """
+        project = parse_id(project_id)
+        stored = [
+            normalized
+            for value in session_ids
+            if (normalized := self._session_ids.to_stored(value)) is not None
+        ]
+        if project is None or not stored or limit <= 0:
+            return []
+        link = SqlProjectTicketSession
+        stmt = (
+            select(link.ticket_id)
+            .prefix_with(
+                f"/*+ MAX_EXECUTION_TIME({SESSION_LOOKUP_MAX_EXECUTION_MS}) */", dialect="mysql"
+            )
+            .prefix_with(
+                "/* queryName=omnigent.factory.ticket_store.select_tickets_linked_to_sessions */",
+                dialect="mysql",
+            )
+            .with_hint(link, "FORCE INDEX (PRIMARY)", dialect_name="mysql")
+            .where(
+                link.workspace_id == current_workspace_id(),
+                link.project_id == project,
+                link.session_id.in_(stored),
+            )
+            .distinct()
+            .order_by(link.ticket_id)
+            .limit(limit)
+        )
+        if after is not None:
+            start = parse_id(after)
+            if start is None:
+                return []
+            stmt = stmt.where(link.ticket_id > start)
+        with self._session("select_tickets_linked_to_sessions") as session:
+            return [str(found) for found in session.scalars(stmt)]
 
     def scan_linked_tickets(self, project_id: str, ticket_ids: Sequence[str]) -> set[str]:
         """Return which of up to a hundred tickets have at least one linked session."""
