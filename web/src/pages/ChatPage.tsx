@@ -3247,6 +3247,8 @@ function ComposerImpl(
   // Keep desktop's fast-type affordance, but let mobile users explicitly tap
   // the composer when switching back from Terminal or changing sessions.
   const isMobile = useIsMobileViewport();
+  // Beside a phone's mode chip only a short hint fits; a reconnect hint still shows in full.
+  const showPhoneReplyHint = isMobile && readyPlaceholder === "Send a message…";
   const preventsKeyboardSubmit = isMobile;
   const isMobileRef = useRef(isMobile);
   isMobileRef.current = isMobile;
@@ -5650,9 +5652,8 @@ function ComposerImpl(
                     ? "Respond to the pending request above to continue"
                     : disabled && sendDisabledReason === null
                       ? "Waiting for agents…"
-                      : isMobile && !sendReconnectsArca
-                        ? // Beside a phone's mode chip only a short hint fits.
-                          "Reply…"
+                      : showPhoneReplyHint
+                        ? "Reply…"
                         : isStreaming
                           ? "Send a follow-up (queued) — Esc to stop"
                           : readyPlaceholder,
