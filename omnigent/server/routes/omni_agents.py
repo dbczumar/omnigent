@@ -842,7 +842,7 @@ def create_omni_agents_router(
         user_id = require_user(request, auth_provider)
         factory = require_factory(request)
 
-        def check() -> tuple[str, Any]:
+        def check() -> tuple[str, Any, dict[str, Any]]:
             agent = require_agent(request, user_id, agent_id, min_level=LEVEL_EDIT)
             level = agent_level(factory, agent.project, user_id) or 0
             ticket = factory.tickets.get_ticket(agent.project.id, ticket_id)

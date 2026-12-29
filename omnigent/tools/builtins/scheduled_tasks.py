@@ -219,8 +219,8 @@ _TRIGGER_TEMPLATE_PROPERTY: dict[str, Any] = {
         "link_back": {
             "type": "boolean",
             "description": (
-                "Optional. Post each session's link on its item. Left out, the event's "
-                "default applies."
+                "Optional. Post each session's link on its item, as the person. Only set "
+                "it true when they asked for that post; left out, nothing is posted."
             ),
         },
     },

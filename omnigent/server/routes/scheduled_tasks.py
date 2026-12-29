@@ -343,7 +343,7 @@ class TriggerTemplateInput(BaseModel):
     # The event's inline value, e.g. the reviewer of a GitHub review request.
     target: str | None = Field(default=None, max_length=200)
     instructions: str
-    # Left out, the event's own default applies.
+    # Left out, nothing is posted on the item.
     link_back: bool | None = None
 
 
@@ -2692,15 +2692,27 @@ def create_scheduled_tasks_router(
         project = project_store.get(project_id, user_id=_project_owner(owner))
         return project is not None and project.name == DEFAULT_AUTOMATION_PROJECT_NAME
 
+    def _chat_host(request: Request, host_id: str | None) -> str | None:
+        """The asking chat's host, when its owner's automations may run there."""
+        host_store = getattr(request.app.state, "host_store", None)
+        if host_id is None or host_store is None:
+            return None
+        host = host_store.get_host(host_id)
+        user_id = require_user(request, auth_provider)
+        if host is None or host.sandbox_provider is not None:
+            return None
+        return host_id if user_id is None or host.user_id == user_id else None
+
     def _target_calling_agent(
         request: Request, body: CreateScheduledTaskRequest, source_id: str | None
     ) -> CreateScheduledTaskRequest:
-        """Aim a create that names no agent at the agent of the session asking for it.
+        """Aim a create that names no agent, or the asking session's own, at that agent.
 
         An agent asked in chat for an automation means one that runs as itself. A run
         that continues a session runs as that session's agent. From a person's chat
         with an Omni Agent, the task targets that Omni Agent, in place of the default
-        project a runner adds, but not of a project the call names.
+        project a runner adds, but not of a project the call names, and runs on the
+        chat's host unless it names one. A create naming another agent is left as is.
 
         :raises OmnigentError: 400 when no verified source session names an agent.
         """
@@ -2709,6 +2721,14 @@ def create_scheduled_tasks_router(
             # Without auth the runner's source header is the only record of the caller.
             source_id = (request.headers.get(ORCHESTRATION_SOURCE_HEADER) or "").strip() or None
         source = conversation_store.get_conversation(source_id) if source_id else None
+        if body.agent_id is not None and (
+            body.session_id is not None
+            or source is None
+            or source.agent_id != body.agent_id
+            or (body.project_id is not None and body.project_id == source.project_id)
+        ):
+            # Only the default project a runner adds needs swapping for the agent's own.
+            return body
         if body.session_id is not None:
             # Scope and ownership checks on the continued session follow in the create.
             continued = conversation_store.get_conversation(body.session_id)
@@ -2734,6 +2754,9 @@ def create_scheduled_tasks_router(
             if agent_project is not None:
                 # model_copy skips the validator that mirrors omni_agent_id into project_id.
                 update["omni_agent_id"] = update["project_id"] = agent_project.id
+                if body.host_id is None and body.execution_target == "connected_host":
+                    # Its runs need what the chat's host has, such as its MCP servers.
+                    update["host_id"] = _chat_host(request, source.host_id)
         return body.model_copy(update=update)
 
     async def _create_task(
@@ -2762,8 +2785,7 @@ def create_scheduled_tasks_router(
             permission_store=permission_store,
             required=guarded,
         )
-        if body.agent_id is None:
-            body = await asyncio.to_thread(_target_calling_agent, request, body, agent_source_id)
+        body = await asyncio.to_thread(_target_calling_agent, request, body, agent_source_id)
         scope = request.app.state.agent_session_scope
         origin = await asyncio.to_thread(scope.automation_origin, request)
         factory = getattr(request.app.state, "factory", None)

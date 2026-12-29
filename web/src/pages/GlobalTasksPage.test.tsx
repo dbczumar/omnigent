@@ -608,6 +608,33 @@ describe("GlobalTasksPage", () => {
     await waitFor(() => expect(screen.queryByTestId("global-task-t-gated")).toBeNull());
   });
 
+  it("words a tool approval as the chat does, wraps it, and sizes its buttons for touch", async () => {
+    renderPage({
+      list: {
+        ...listing,
+        data: [
+          gatedTask({
+            approval: {
+              session_id: "c-worker",
+              action: "approve mcp__omnigent_factory__ticket_update",
+              tool_name: "mcp__omnigent_factory__ticket_update",
+              elicitation_id: "elicit_1",
+              through_agent: true,
+              yes_no: true,
+            },
+          }),
+        ],
+      },
+    });
+    const row = await screen.findByTestId("global-task-t-gated");
+    const wait = within(row).getByText("Waiting on you · approve update ticket");
+    expect(wait.className).not.toContain("truncate");
+    expect(row).not.toHaveTextContent("mcp__");
+    for (const name of ["Approve", "Deny"]) {
+      expect(within(row).getByRole("button", { name })).toHaveClass("mobile-touch-target");
+    }
+  });
+
   it("denies a native harness's prompt with the delivery attempt its card would send", async () => {
     vi.mocked(sessionsApi.getSession).mockResolvedValue(
       snapshot([gitCheckoutPrompt({ native_delivery: { state: "ready", attempt: "att-1" } })]),

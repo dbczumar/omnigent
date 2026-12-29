@@ -9,7 +9,7 @@ runs a turn keeps, so any replica answers the same.
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
 from omnigent.factory.ticket_card_status import _agent_state
@@ -87,7 +87,7 @@ def _watches_all(agent: OmniAgent) -> bool:
 
 def _running_tasks(
     factory: FactoryRuntime | None,
-    workers: dict[str, Sequence[str]],
+    workers: Mapping[str, Sequence[str]],
     by_project: dict[str, OmniAgent],
     user_id: str | None,
 ) -> tuple[list[dict[str, str]], set[str]]:

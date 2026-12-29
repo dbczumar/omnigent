@@ -72,6 +72,7 @@ import {
   SESSION_LINK_ID_PLACEHOLDER,
   splitTriggerPrompt,
   stripTriggerHeader,
+  triggerWatchSummary,
 } from "@/components/scheduled/triggerTemplates";
 import {
   RunGraphButton,
@@ -471,7 +472,6 @@ function TaskDetailContent({
   const actions = automationDetailActions({
     readOnly,
     busy,
-    triggerMode,
     runStarting: awaitingRunRow,
     paused,
     canShare,
@@ -774,7 +774,9 @@ function TaskDetailContent({
           {paused ? "Paused" : "Active"}
         </span>
         <span className="text-muted-foreground" data-testid="task-detail-schedule">
-          {triggerMode && !task.triggerConfig ? "Runs when new items match" : scheduleSummary}
+          {triggerMode && !task.triggerConfig
+            ? (triggerWatchSummary(task.prompt) ?? "Runs when new items match")
+            : scheduleSummary}
           {!triggerMode && !task.triggerConfig && nextRun && ` · Next run ${nextRun}`}
           <AutomationAgentSuffix task={task} />
         </span>

@@ -135,13 +135,44 @@ CLAUDE_FRAMEWORK_CONTEXT_FILE = "pending_framework_context.txt"
 CLAUDE_FRAMEWORK_CONTEXT_PROMPT_FILE = "pending_framework_context.prompt"
 CLAUDE_STARTUP_CONTEXT_FILE = "startup_context.txt"
 CLAUDE_STARTUP_PROMPT_FILE = "startup_prompt.txt"
+# The binding and rest parts of one update, as one JSON file so no prompt reads parts from
+# two writes. Each part is delivered once per generation; see ``read_instructions_update``.
 CLAUDE_INSTRUCTIONS_UPDATE_FILE = "instructions_update.txt"
+_INSTRUCTIONS_UPDATE_DELIVERED_PREFIX = "instructions_update_delivered."
 CLAUDE_STARTUP_INSTRUCTIONS_UPDATE_FILE = "startup_instructions_update.txt"
 
 
-def write_instructions_update(bridge_dir: Path, text: str) -> None:
-    """Transport composed project guidance to the next prompt hook."""
-    _write_private_file(bridge_dir / CLAUDE_INSTRUCTIONS_UPDATE_FILE, text)
+def write_instructions_update(bridge_dir: Path, binding: str, rest: str = "") -> None:
+    """Publish one update's binding and rest parts together, in one atomic file."""
+    payload = {"generation": secrets.token_hex(16), "binding": binding, "rest": rest}
+    _write_private_file(bridge_dir / CLAUDE_INSTRUCTIONS_UPDATE_FILE, json.dumps(payload))
+
+
+def read_instructions_update(bridge_dir: Path, part: str | None) -> str:
+    """Return the update's *part* ("binding", "rest", or ``None`` for both) once per generation.
+
+    The hooks for the two parts run in parallel and read the same file, so neither can take it
+    away from the other. Each part's marker records the generation it delivered.
+    """
+    try:
+        payload = json.loads((bridge_dir / CLAUDE_INSTRUCTIONS_UPDATE_FILE).read_text("utf-8"))
+        generation = str(payload["generation"])
+        parts = {"binding": str(payload["binding"]), "rest": str(payload["rest"])}
+    except (OSError, ValueError, KeyError, TypeError):
+        return ""
+    kind = part or "all"
+    if kind == "all":
+        text = "\n\n".join(value for value in parts.values() if value)
+    else:
+        text = parts.get(kind, "")
+    marker = bridge_dir / f"{_INSTRUCTIONS_UPDATE_DELIVERED_PREFIX}{kind}"
+    with contextlib.suppress(OSError):
+        if marker.read_text("utf-8") == generation:
+            return ""
+    if not text:
+        return ""
+    _write_private_file(marker, generation)
+    return text
 
 
 def write_startup_instructions_update(bridge_dir: Path, text: str) -> None:
@@ -2979,10 +3010,34 @@ def build_hook_settings(
     # curl hook can beat it, and a native sub-agent's parent gets no output.
     turn_end_hook = {"type": "command", "command": python_command}
     context_hooks = {}
-    for subcommand, filename in (
-        ("framework-context", CLAUDE_FRAMEWORK_CONTEXT_FILE),
-        ("startup-context", CLAUDE_STARTUP_CONTEXT_FILE),
-        ("instructions-update", CLAUDE_INSTRUCTIONS_UPDATE_FILE),
+    # Claude Code saves a hook's context over its cap and shows a preview, so the session
+    # start context is two hooks: the binding guidance first, then the rest.
+    for key, subcommand, filename, extra_args in (
+        ("framework-context", "framework-context", CLAUDE_FRAMEWORK_CONTEXT_FILE, ()),
+        (
+            "startup-context-binding",
+            "startup-context",
+            CLAUDE_STARTUP_CONTEXT_FILE,
+            ("--part", "binding"),
+        ),
+        (
+            "startup-context-rest",
+            "startup-context",
+            CLAUDE_STARTUP_CONTEXT_FILE,
+            ("--part", "rest"),
+        ),
+        (
+            "instructions-update",
+            "instructions-update",
+            CLAUDE_INSTRUCTIONS_UPDATE_FILE,
+            ("--part", "binding"),
+        ),
+        (
+            "instructions-update-rest",
+            "instructions-update",
+            CLAUDE_INSTRUCTIONS_UPDATE_FILE,
+            ("--part", "rest"),
+        ),
     ):
         context_parts = [
             python,
@@ -2992,6 +3047,7 @@ def build_hook_settings(
             subcommand,
             "--bridge-dir",
             str(bridge_dir),
+            *extra_args,
         ]
         # Read context inside the terminal sandbox; absent files need no Python.
         context_file = shlex.quote(str(bridge_dir / filename))
@@ -3007,7 +3063,7 @@ def build_hook_settings(
             # Advisory: an older hook installed under a live Claude rejects this subcommand,
             # and exit 2 would block the prompt, so a failure here never does.
             command_text += " || :"
-        context_hooks[subcommand] = {"type": "command", "command": command_text}
+        context_hooks[key] = {"type": "command", "command": command_text}
     session_start_hook = {
         "type": "command",
         "command": command,
@@ -3027,7 +3083,15 @@ def build_hook_settings(
         ),
     }
     hooks: dict[str, list[_JsonObject]] = {
-        "SessionStart": [{"hooks": [session_start_hook, context_hooks["startup-context"]]}],
+        "SessionStart": [
+            {
+                "hooks": [
+                    session_start_hook,
+                    context_hooks["startup-context-binding"],
+                    context_hooks["startup-context-rest"],
+                ]
+            }
+        ],
         "SessionEnd": [{"hooks": [hook]}],
         "Stop": [{"hooks": [turn_end_hook]}],
         "StopFailure": [{"hooks": [turn_end_hook]}],
@@ -3042,6 +3106,7 @@ def build_hook_settings(
                     hook,
                     context_hooks["framework-context"],
                     context_hooks["instructions-update"],
+                    context_hooks["instructions-update-rest"],
                 ]
             }
         ],

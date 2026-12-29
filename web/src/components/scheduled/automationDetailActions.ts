@@ -25,8 +25,6 @@ export interface AutomationDetailFacts {
   managerActs?: boolean;
   /** One of its writes is in flight; the actions wait for it. */
   busy: boolean;
-  /** It runs when its trigger fires, so there's no Run now. */
-  triggerMode: boolean;
   /** A run just started and its row hasn't appeared yet. */
   runStarting: boolean;
   paused: boolean;
@@ -70,9 +68,11 @@ export function automationDetailActions(facts: AutomationDetailFacts): Automatio
     {
       id: "run-now",
       label: "Run automation now",
-      availability: listedIf(
-        !facts.triggerMode || facts.watcherLock != null,
-        managerAction(OWNER_ONLY_REASONS.runNow, facts.runStarting ? RUN_IN_PROGRESS : null, true),
+      // On an event automation, a run is one check for new items.
+      availability: managerAction(
+        OWNER_ONLY_REASONS.runNow,
+        facts.runStarting ? RUN_IN_PROGRESS : null,
+        true,
       ),
       destructive: false,
     },
