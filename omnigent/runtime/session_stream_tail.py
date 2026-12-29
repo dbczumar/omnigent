@@ -9,13 +9,18 @@ restart) the item is stored but the page's stream never shows it until a reload.
 While a session has a live stream here, one tail per session reads the items stored after
 the stream opened and publishes those this instance didn't. An item is held for one read
 before it is published, so an item stored here is published by its own request first and the
-tail skips it.
+tail skips it; should that request publish only after the tail did, its copy is dropped.
+
+Items stored in place of earlier ones keep their position, so the tail doesn't deliver
+them, nor items another instance stores while it re-places a cursor a rewind removed; the
+page shows both on its next reconcile.
 """
 
 from __future__ import annotations
 
 import asyncio
 import contextlib
+import contextvars
 import logging
 import threading
 from collections import OrderedDict
@@ -36,25 +41,36 @@ _logger = logging.getLogger(__name__)
 TAIL_INTERVAL_S = 1.0
 #: Items read per store page.
 _PAGE_LIMIT = 200
-#: Item ids remembered per session as already published here.
+#: Item ids remembered per session, both those published here and those the tail sent.
 _PUBLISHED_IDS_LIMIT = 1024
+
+
+def _remember(ids: OrderedDict[str, None], item_id: str) -> None:
+    ids[item_id] = None
+    ids.move_to_end(item_id)
+    while len(ids) > _PUBLISHED_IDS_LIMIT:
+        ids.popitem(last=False)
 
 
 @dataclass
 class _Tail:
     viewers: int = 0
+    # Published here by the request that stored the item.
     published: OrderedDict[str, None] = field(default_factory=OrderedDict)
+    # Published by the tail.
+    sent: OrderedDict[str, None] = field(default_factory=OrderedDict)
     task: asyncio.Task[None] | None = None
 
-    def remember(self, item_id: str) -> None:
-        self.published[item_id] = None
-        self.published.move_to_end(item_id)
-        while len(self.published) > _PUBLISHED_IDS_LIMIT:
-            self.published.popitem(last=False)
+    def seen(self, item_id: str) -> bool:
+        return item_id in self.published or item_id in self.sent
 
 
 _lock = threading.Lock()
 _tails: WorkspaceScopedCache[str, _Tail] = WorkspaceScopedCache()
+# The item the tail is publishing in this context, so its own publish isn't dropped.
+_tail_publishing: contextvars.ContextVar[str | None] = contextvars.ContextVar(
+    "session_stream_tail_publishing", default=None
+)
 
 
 def _published_item_id(event: Mapping[str, Any]) -> str | None:
@@ -69,20 +85,25 @@ def _published_item_id(event: Mapping[str, Any]) -> str | None:
     return item_id if isinstance(item_id, str) else None
 
 
-def observe_published(conversation_id: str, event: Mapping[str, Any]) -> None:
+def observe_published(conversation_id: str, event: Mapping[str, Any]) -> bool:
     """
-    Record an item this instance published, so its tail won't publish it again.
+    Record an item this instance publishes, so its tail won't publish it again.
 
-    :param conversation_id: The conversation the event was published to.
-    :param event: The published stream event.
+    :param conversation_id: The conversation the event is published to.
+    :param event: The stream event being published.
+    :returns: Whether the tail already published the item, so this copy should be dropped.
     """
     item_id = _published_item_id(event)
-    if item_id is None:
-        return
+    if item_id is None or _tail_publishing.get() == item_id:
+        return False
     with _lock:
         tail = _tails.get(conversation_id)
-        if tail is not None:
-            tail.remember(item_id)
+        if tail is None:
+            return False
+        if item_id in tail.sent:
+            return True
+        _remember(tail.published, item_id)
+        return False
 
 
 async def _newest_item_id(store: ConversationStore, conversation_id: str) -> str | None:
@@ -108,11 +129,15 @@ async def _run_tail(
                 placed = True
             await asyncio.sleep(interval_s)
             with _lock:
-                due = [item for item in held if item.id not in tail.published]
+                due = [item for item in held if not tail.seen(item.id)]
                 for item in due:
-                    tail.remember(item.id)
+                    _remember(tail.sent, item.id)
             for item in due:
-                publish_item(conversation_id, item)
+                token = _tail_publishing.set(item.id)
+                try:
+                    publish_item(conversation_id, item)
+                finally:
+                    _tail_publishing.reset(token)
             held = []
             while True:
                 page = await asyncio.to_thread(
@@ -121,11 +146,11 @@ async def _run_tail(
                 if page.data:
                     cursor = page.data[-1].id
                 with _lock:
-                    held.extend(item for item in page.data if item.id not in tail.published)
+                    held.extend(item for item in page.data if not tail.seen(item.id))
                 if not page.has_more:
                     break
         except StaleCursorError:
-            # The cursor item was removed (e.g. a rewind); resume after the newest item.
+            # A rewind removed the cursor item; resume after the newest item.
             placed = False
         except Exception:
             _logger.warning(

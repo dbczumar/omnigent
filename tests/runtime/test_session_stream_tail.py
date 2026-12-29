@@ -95,3 +95,27 @@ async def test_viewers_share_one_tail_that_stops_with_the_last(
     store.append(conv.id, [_call("call_3")])
     await _settle()
     assert [item.data.call_id for item in published.items] == ["call_1", "call_2"]
+
+
+async def test_a_late_local_publish_of_an_item_the_tail_sent_is_dropped(
+    store: SqlAlchemyConversationStore,
+) -> None:
+    conv = store.create_conversation(kind="default", title="t")
+    published = _Published()
+    drops: list[bool] = []
+
+    def publish_through_stream(conversation_id: str, item: ConversationItem) -> None:
+        # The tail's own publish passes the same check a local publish does.
+        event = {"type": "response.output_item.done", "item": {"id": item.id}}
+        drops.append(session_stream_tail.observe_published(conversation_id, event))
+        published(conversation_id, item)
+
+    async with session_stream_tail.tailing(
+        conv.id, store, publish_through_stream, interval_s=_INTERVAL_S
+    ):
+        await _settle()
+        (stored,) = store.append(conv.id, [_call("call_1")])
+        await published.wait_for(1)
+        late = {"type": "response.output_item.done", "item": {"id": stored.id}}
+        assert session_stream_tail.observe_published(conv.id, late) is True
+    assert drops == [False]
