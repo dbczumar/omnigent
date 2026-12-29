@@ -96,6 +96,7 @@ export function TaskList({
   needsYouLead = null,
   onOpen,
   context = NO_ROW_CONTEXT,
+  doneFold,
 }: {
   groups: TaskGroups;
   grouping: GroupBy;
@@ -106,8 +107,14 @@ export function TaskList({
   lit?: string | null;
   onOpen: (task: GlobalTask) => void;
   context?: TaskRowContext;
+  /** Whether Done is unfolded, for a host that needs to know; the list keeps it otherwise. */
+  doneFold?: { open: boolean; onOpenChange: (open: boolean) => void };
 }) {
-  const [doneOpen, setDoneOpen] = useState(false);
+  const [ownDoneOpen, setOwnDoneOpen] = useState(false);
+  const { open: doneOpen, onOpenChange: setDoneOpen } = doneFold ?? {
+    open: ownDoneOpen,
+    onOpenChange: setOwnDoneOpen,
+  };
   // Canceled tasks fold in with Done but weren't done, so the count leaves them out.
   const doneCount = groups.done.filter((task) => !task.canceled).length;
   return (
@@ -155,7 +162,7 @@ export function TaskList({
             className="flex items-center gap-2 px-3 py-2 text-sm text-muted-foreground hover:text-foreground"
             aria-expanded={doneOpen}
             aria-label={`${doneHeading(doneDays)}, ${doneCount}`}
-            onClick={() => setDoneOpen((value) => !value)}
+            onClick={() => setDoneOpen(!doneOpen)}
           >
             <CircleCheckIcon className="size-4 text-violet-600" />
             {doneHeading(doneDays)}
