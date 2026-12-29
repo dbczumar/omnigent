@@ -2638,3 +2638,58 @@ describe("run history chart", () => {
     expect(hooks.useScheduledTaskRunStats).toHaveBeenLastCalledWith("st_1", 28, [], false);
   });
 });
+
+describe("aimed at an agent", () => {
+  const omni = { id: "proj_omni", name: "Omni", builtin: "omni", canManage: true };
+
+  it("names the agent in the header and says what each run did", () => {
+    setTask(task({ omniAgentId: omni.id, omniAgent: omni }));
+    setRuns([
+      run({ id: "run_quick", agentOutcome: "Answered “How do I reset?” in the thread. No task" }),
+      run({
+        id: "run_tracked",
+        agentOutcome: "Made a task: Fix the export crash",
+        agentTicket: {
+          id: "tk_1",
+          number: 7,
+          title: "Fix the export crash",
+          projectId: "proj_omni",
+        },
+      }),
+    ]);
+    renderPage();
+
+    expect(screen.getByTestId("task-detail-schedule")).toHaveTextContent("· Omni");
+    const [quick, tracked] = screen.getAllByTestId("run-agent-outcome");
+    expect(quick).toHaveTextContent("Answered “How do I reset?” in the thread. No task");
+    expect(tracked).toHaveTextContent(/^Made a task: Fix the export crash$/);
+    expect(within(tracked).getByTestId("run-agent-ticket")).toHaveAttribute(
+      "href",
+      "/projects/proj_omni/T-7",
+    );
+  });
+
+  it("disables the controls that change it for a viewer who doesn't manage the agent", () => {
+    setTask(
+      task({
+        omniAgentId: "proj_shared",
+        omniAgent: { id: "proj_shared", name: "Incidents", builtin: null, canManage: false },
+      }),
+    );
+    setRuns([]);
+    renderPage();
+
+    expect(screen.getByTestId("task-detail-edit")).toBeDisabled();
+    expect(screen.getByTestId("task-detail-delete")).toBeDisabled();
+    expect(screen.getByTestId("task-detail-pause-toggle")).toBeDisabled();
+    expect(screen.getByTestId("task-detail-run-now")).toBeDisabled();
+  });
+
+  it("shows no agent or run line on an automation without one", () => {
+    setTask(task());
+    setRuns([run()]);
+    renderPage();
+    expect(screen.queryByTestId("task-agent")).toBeNull();
+    expect(screen.queryByTestId("run-agent-outcome")).toBeNull();
+  });
+});

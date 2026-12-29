@@ -210,6 +210,7 @@ import { codexApprovalModeFromSession } from "@/lib/codexApprovalMode";
 import type { AutomationSourceSession } from "@/lib/automationFromSession";
 import { DEFAULT_AUTOMATION_PROJECT } from "@/lib/automationSessions";
 import type { Session } from "@/lib/types";
+import { AutomationAgentIcon, type AutomationAgent, useAutomationAgents } from "./automationAgents";
 
 const PROVIDER_DEFAULT = "provider-default";
 const PERMISSION_SELECT_DEFAULT = "__agent_default__";
@@ -434,6 +435,33 @@ function ScheduledTaskDialogContent({
   // saved session copy on edit. They use a schedule and start each run in a new
   // session.
   const fromSession = isEdit ? null : sourceSession;
+  // A new automation is aimed at an agent (Omni by default), which runs where it runs, so it
+  // takes no host, harness, permission mode, workspace or project. Flows that need a host or
+  // a project (from a session, a saved workflow, a Factory preset, a project's setup) and
+  // edits of other automations keep today's pickers.
+  const offersAgents =
+    !isEdit &&
+    fromSession === null &&
+    lockedWorkflow === null &&
+    !factoryIntakePreset &&
+    initialProject === undefined;
+  const automationAgentsQuery = useAutomationAgents(open && offersAgents);
+  const automationAgents = offersAgents ? (automationAgentsQuery.data ?? []) : [];
+  const automationAgentsLoading = offersAgents && automationAgentsQuery.isPending;
+  const [pickedOmniAgentId, setPickedOmniAgentId] = useState<string | null>(null);
+  const omniAgent =
+    automationAgents.find((agent) => agent.id === pickedOmniAgentId) ?? automationAgents[0] ?? null;
+  // The agent this automation is aimed at: the one picked for a new automation, or the
+  // saved one on an edit, which keeps it.
+  const agentTarget: AutomationAgent | null =
+    omniAgent ??
+    (editingTask?.omniAgent
+      ? {
+          id: editingTask.omniAgent.id,
+          name: editingTask.omniAgent.name,
+          builtin: editingTask.omniAgent.builtin,
+        }
+      : null);
   const startsFromSessionId = fromSession?.id ?? editingTask?.sourceSessionId ?? null;
   const startsFromSession = startsFromSessionId !== null;
   const [sourceSnapshot, setSourceSnapshot] = useState<Session | null>(null);
@@ -667,6 +695,10 @@ function ScheduledTaskDialogContent({
   // "managed_sandbox") instead of a connected host. Catalog-backed providers
   // offer repository selection instead of browsing a connected host.
   const [sandboxMode, setSandboxMode] = useState(false);
+  // An agent runs where it runs: never on a sandbox the hidden host picker can't undo.
+  useEffect(() => {
+    if (omniAgent !== null && sandboxMode) setSandboxMode(false);
+  }, [omniAgent, sandboxMode]);
   const sandboxWorkspace = sandboxMode ? workspace : "";
   let savedWorkspace = editingTask?.workspace ?? "";
   if (
@@ -1031,7 +1063,8 @@ function ScheduledTaskDialogContent({
   // or once the project is deleted. Only a loaded list proves it is deleted,
   // and a deleted one reads as "No project": runs already file nothing there.
   const savedProjectUnresolved = projectChoice === null && savedProjectName === undefined;
-  const savedProjectDeleted = savedProjectUnresolved && projectsLoaded;
+  // An agent's automation files on the agent's own (hidden) project, never listed here.
+  const savedProjectDeleted = savedProjectUnresolved && projectsLoaded && agentTarget === null;
   const unresolvedProjectLabel = unresolvedProjectText(
     savedProjectUnresolved,
     savedProjectDeleted,
@@ -1865,8 +1898,10 @@ function ScheduledTaskDialogContent({
       "The template's system prompt can't be empty.",
     workflowKeepsTaskSession && "Remove the workflow to save.",
     usesTriggerSchedule && scheduleReason,
+    automationAgentsLoading && "Loading agents…",
     !isEdit &&
       !sandboxMode &&
+      agentTarget === null &&
       hostId === "" &&
       (hostsPending ? "Loading hosts…" : "Pick a host to run on."),
     !isEdit &&
@@ -2041,6 +2076,7 @@ function ScheduledTaskDialogContent({
     setMcpServices([]);
     setError(null);
     setScheduleUnsupported(false);
+    setPickedOmniAgentId(null);
   }
 
   function handleOpenChange(next: boolean) {
@@ -2095,54 +2131,66 @@ function ScheduledTaskDialogContent({
           : {}),
         // Only send changed policies; disabled servers accept clears only.
         ...(sendsPolicies ? { policies: policiesToSave } : {}),
-        ...(executionTargetChanged ? { executionTarget } : {}),
-        ...(worktreesSupported && baseBranch !== (editingTask?.baseBranch ?? null)
+        ...(executionTargetChanged && agentTarget === null ? { executionTarget } : {}),
+        ...(worktreesSupported &&
+        agentTarget === null &&
+        baseBranch !== (editingTask?.baseBranch ?? null)
           ? { baseBranch }
           : {}),
         ...(notificationsSupported && notifications !== (editingTask?.notifications ?? true)
           ? { notifications }
           : {}),
-        ...(!sandboxMode && hostId !== "" ? { hostId } : {}),
-        ...workspacePatch,
+        ...(!sandboxMode && hostId !== "" && agentTarget === null ? { hostId } : {}),
+        ...(agentTarget === null ? workspacePatch : {}),
         ...((editingTask?.sessionMode ?? "new") !== sessionMode ? { sessionMode } : {}),
         ...scheduledWorkflowInput(),
       };
-      const projectInput = await projectChangeInput(
-        // Saving over a deleted project clears it, matching the "No project" shown.
-        effectiveProjectChoice ?? (savedProjectDeleted ? "" : null),
-        pickedProjectId,
-        savedProjectId,
-        async (requestedName) => {
-          const existing =
-            projects.find((project) => project.name === requestedName) ??
-            (await apiListProjects()).find((project) => project.name === requestedName);
-          if (existing) return existing.id;
-          const created = await apiCreateProject(requestedName).catch((creationError: unknown) =>
-            projectAfterCreateConflict(requestedName, creationError),
-          );
-          setPickedProjectId(created.id);
-          void queryClient.invalidateQueries({ queryKey: ["projects"] });
-          return created.id;
-        },
-      );
+      // An agent's automation keeps the agent's project: sending one would retarget it.
+      const projectInput =
+        agentTarget !== null
+          ? {}
+          : await projectChangeInput(
+              // Saving over a deleted project clears it, matching the "No project" shown.
+              effectiveProjectChoice ?? (savedProjectDeleted ? "" : null),
+              pickedProjectId,
+              savedProjectId,
+              async (requestedName) => {
+                const existing =
+                  projects.find((project) => project.name === requestedName) ??
+                  (await apiListProjects()).find((project) => project.name === requestedName);
+                if (existing) return existing.id;
+                const created = await apiCreateProject(requestedName).catch(
+                  (creationError: unknown) =>
+                    projectAfterCreateConflict(requestedName, creationError),
+                );
+                setPickedProjectId(created.id);
+                void queryClient.invalidateQueries({ queryKey: ["projects"] });
+                return created.id;
+              },
+            );
       if (editingTask) {
         // Continued-session edits omit launch settings, except to clear a stored mode
         // the server refuses; new targets clear stale overrides.
-        const overrides = reusesExistingSession
-          ? editablePermissionMode(editingTask.permissionMode) !==
-            (editingTask.permissionMode ?? "")
-            ? { permissionMode: null }
-            : {}
-          : {
-              ...(supportsModel || !originalTargetSelected
-                ? {
-                    modelOverride: pickedModel || null,
-                    reasoningEffort: pickedEffort || null,
-                  }
-                : {}),
-              ...(supportsPermission ? { permissionMode: effectivePermission || null } : {}),
-              ...(mcpPickerShown && mcpServicesChanged ? { mcpServices: offeredMcpServices } : {}),
-            };
+        const overrides =
+          agentTarget !== null
+            ? {}
+            : reusesExistingSession
+              ? editablePermissionMode(editingTask.permissionMode) !==
+                (editingTask.permissionMode ?? "")
+                ? { permissionMode: null }
+                : {}
+              : {
+                  ...(supportsModel || !originalTargetSelected
+                    ? {
+                        modelOverride: pickedModel || null,
+                        reasoningEffort: pickedEffort || null,
+                      }
+                    : {}),
+                  ...(supportsPermission ? { permissionMode: effectivePermission || null } : {}),
+                  ...(mcpPickerShown && mcpServicesChanged
+                    ? { mcpServices: offeredMcpServices }
+                    : {}),
+                };
         const updateInput = {
           ...input,
           // Keep the trigger's withheld rule.
@@ -2190,14 +2238,18 @@ function ScheduledTaskDialogContent({
           ...projectInput,
           ...(fromSession ? { sourceSessionId: fromSession.id } : {}),
           agentId: effectiveAgentId,
-          // Include an override only when the agent supports model/effort AND the
-          // user picked a non-default value; an unselected control is omitted so
-          // the create uses the agent's configured defaults.
-          ...(supportsModel && pickedModel !== "" ? { modelOverride: pickedModel } : {}),
-          ...(supportsModel && pickedEffort !== "" ? { reasoningEffort: pickedEffort } : {}),
-          ...(supportsPermission && effectivePermission !== ""
-            ? { permissionMode: effectivePermission }
-            : {}),
+          ...(omniAgent !== null
+            ? { omniAgentId: omniAgent.id }
+            : {
+                // Include an override only when the agent supports model/effort AND the
+                // user picked a non-default value; an unselected control is omitted so
+                // the create uses the agent's configured defaults.
+                ...(supportsModel && pickedModel !== "" ? { modelOverride: pickedModel } : {}),
+                ...(supportsModel && pickedEffort !== "" ? { reasoningEffort: pickedEffort } : {}),
+                ...(supportsPermission && effectivePermission !== ""
+                  ? { permissionMode: effectivePermission }
+                  : {}),
+              }),
           ...(mcpPickerShown && mcpServicesChanged ? { mcpServices: offeredMcpServices } : {}),
         });
         onCreated?.(created);
@@ -2300,7 +2352,9 @@ function ScheduledTaskDialogContent({
           />
           <DialogDescription className="sr-only">
             {triggerMode
-              ? "Starts an agent session for each matching item."
+              ? agentTarget
+                ? "Gives an agent each matching item."
+                : "Starts an agent session for each matching item."
               : isEdit
                 ? "Update this recurring agent session."
                 : "Runs an agent session on a recurring schedule."}
@@ -2591,129 +2645,182 @@ function ScheduledTaskDialogContent({
                     </div>
                   )}
                   <div className="grid min-w-0 grid-cols-1 gap-3 sm:col-span-6 sm:grid-cols-6">
-                    <Select
-                      value={sandboxMode ? SANDBOX_HOST : hostId}
-                      componentId="tasks.scheduled.host"
-                      onValueChange={handleTargetChange}
-                      onOpenChange={handleSelectOpenChange}
-                    >
-                      <Tooltip>
-                        <TooltipTrigger asChild>
-                          <span className="inline-flex w-full sm:col-span-2">
+                    {agentTarget !== null ? (
+                      <div className="flex flex-col gap-2 sm:col-span-6">
+                        <Select
+                          value={agentTarget.id}
+                          componentId="tasks.scheduled.omni_agent"
+                          onValueChange={setPickedOmniAgentId}
+                          onOpenChange={handleSelectOpenChange}
+                          disabled={isEdit || curationPending || mutationPending}
+                        >
+                          <span className="inline-flex w-full sm:w-1/2">
                             <SelectTrigger asChild hideIcon>
                               <ComposerHarnessTrigger
-                                label="Run on"
-                                model={runTargetLabel}
+                                label="Agent"
+                                model={agentTarget.name}
                                 icon={
-                                  sandboxMode ? (
-                                    <BoxIcon className="size-4 shrink-0" />
-                                  ) : (
-                                    <MonitorIcon className="size-4 shrink-0" />
-                                  )
+                                  <AutomationAgentIcon agent={agentTarget} className="size-4" />
                                 }
                                 className={`${AUTOMATION_CONTROL_TRIGGER_CLASS_NAME} w-full`}
-                                data-testid="task-host-trigger"
+                                data-testid="task-omni-agent-trigger"
                               />
                             </SelectTrigger>
                           </span>
-                        </TooltipTrigger>
-                        <TooltipContent>Run on</TooltipContent>
-                      </Tooltip>
-                      <SelectContent position="popper" align="end">
-                        <PickerSectionHeader>Run on</PickerSectionHeader>
-                        {(managedSandboxesEnabled || sandboxMode) && (
-                          <SelectItem value={SANDBOX_HOST} data-testid="task-host-sandbox-option">
-                            {sandboxLabel}
-                          </SelectItem>
-                        )}
-                        {hostOptions.map((host) => (
-                          <SelectItem key={host.host_id} value={host.host_id}>
-                            {host.name} {host.status === "offline" ? "(offline)" : ""}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-
-                    {!editingWorkerSettings && (
-                      <div className="sm:col-span-2" data-testid="task-agent-picker">
-                        <AgentHarnessPicker
-                          agentEntries={agentEntries}
-                          harnessEntries={harnessEntries}
-                          effectiveAgentId={effectiveAgentId}
-                          agentLabel={agentLabel}
-                          hasAgents={selectedAgent !== undefined || agentList.length > 0}
-                          loading={curationPending}
-                          curatedEntries={
-                            curation.restrictToAgentNames.size > 0 ? agentList : undefined
-                          }
-                          host={sandboxMode ? undefined : badgeHost}
-                          onSelectAgent={handleSelectAgent}
-                          pendingAgent={null}
-                          pendingAgentId="__unused_pending_agent__"
-                          onSelectPending={() => {}}
-                          onCreateCustomAgent={() => {}}
-                          sandboxSelected={sandboxMode}
-                          allowCreateCustomAgent={false}
-                          open={agentMenuOpen}
-                          onOpenChange={changeAgentMenuOpen}
-                          dropdownModal={false}
-                          contentClassName="w-80"
-                          contentAlign="end"
-                          triggerDetails={automationPickerDetails}
-                          triggerIcon={
-                            selectedAgent ? (
-                              <span className="flex size-4 shrink-0 items-center justify-center">
-                                <ComposerAgentIcon agent={selectedAgent} />
-                              </span>
-                            ) : null
-                          }
-                          selectedConfigContent={automationPickerConfig}
-                          isEntryConfigurable={(agent) =>
-                            !reusesExistingSession &&
-                            (nativeAgentHasModelSettings(agent) ||
-                              (agent.id === effectiveAgentId && supportsModel))
-                          }
-                          triggerClassName={`${AUTOMATION_CONTROL_TRIGGER_CLASS_NAME} w-full`}
-                          triggerTooltip="Agent, model, and effort"
-                        />
+                          <SelectContent position="popper" align="start">
+                            <PickerSectionHeader>Agent</PickerSectionHeader>
+                            {automationAgents.map((agent) => (
+                              <SelectItem
+                                key={agent.id}
+                                value={agent.id}
+                                data-testid={`task-omni-agent-option-${agent.id}`}
+                              >
+                                <span className="inline-flex items-center gap-2">
+                                  <AutomationAgentIcon agent={agent} className="size-4" />
+                                  {agent.name}
+                                </span>
+                              </SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
+                        <p
+                          className="text-sm text-muted-foreground"
+                          data-testid="task-omni-agent-note"
+                        >
+                          {agentTarget.name} gets each {triggerMode || eventsMode ? "match" : "run"}{" "}
+                          as itself, on its own host. Anything worth tracking becomes a task.
+                        </p>
                       </div>
-                    )}
+                    ) : (
+                      <>
+                        <Select
+                          value={sandboxMode ? SANDBOX_HOST : hostId}
+                          componentId="tasks.scheduled.host"
+                          onValueChange={handleTargetChange}
+                          onOpenChange={handleSelectOpenChange}
+                        >
+                          <Tooltip>
+                            <TooltipTrigger asChild>
+                              <span className="inline-flex w-full sm:col-span-2">
+                                <SelectTrigger asChild hideIcon>
+                                  <ComposerHarnessTrigger
+                                    label="Run on"
+                                    model={runTargetLabel}
+                                    icon={
+                                      sandboxMode ? (
+                                        <BoxIcon className="size-4 shrink-0" />
+                                      ) : (
+                                        <MonitorIcon className="size-4 shrink-0" />
+                                      )
+                                    }
+                                    className={`${AUTOMATION_CONTROL_TRIGGER_CLASS_NAME} w-full`}
+                                    data-testid="task-host-trigger"
+                                  />
+                                </SelectTrigger>
+                              </span>
+                            </TooltipTrigger>
+                            <TooltipContent>Run on</TooltipContent>
+                          </Tooltip>
+                          <SelectContent position="popper" align="end">
+                            <PickerSectionHeader>Run on</PickerSectionHeader>
+                            {(managedSandboxesEnabled || sandboxMode) && (
+                              <SelectItem
+                                value={SANDBOX_HOST}
+                                data-testid="task-host-sandbox-option"
+                              >
+                                {sandboxLabel}
+                              </SelectItem>
+                            )}
+                            {hostOptions.map((host) => (
+                              <SelectItem key={host.host_id} value={host.host_id}>
+                                {host.name} {host.status === "offline" ? "(offline)" : ""}
+                              </SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
 
-                    {!editingWorkerSettings && permissionOptions.length > 0 && (
-                      <Select
-                        disabled={curationPending || reusesExistingSession}
-                        value={permissionSelectValue}
-                        componentId="tasks.scheduled.permission_mode"
-                        valueHasNoPii
-                        onValueChange={handlePermissionChange}
-                        onOpenChange={handleSelectOpenChange}
-                      >
-                        <Tooltip>
-                          <TooltipTrigger asChild>
-                            <span className="inline-flex w-full sm:col-span-2">
-                              <SelectTrigger asChild hideIcon>
-                                <ComposerHarnessTrigger
-                                  label="Permissions"
-                                  model={permissionLabel}
-                                  icon={<ShieldCheckIcon className="size-4 shrink-0" />}
-                                  className={`${AUTOMATION_CONTROL_TRIGGER_CLASS_NAME} w-full`}
-                                  data-testid="task-permission-trigger"
-                                />
-                              </SelectTrigger>
-                            </span>
-                          </TooltipTrigger>
-                          <TooltipContent>Permissions</TooltipContent>
-                        </Tooltip>
-                        <SelectContent position="popper" align="end">
-                          <PickerSectionHeader>Permissions</PickerSectionHeader>
-                          <SelectItem value={PERMISSION_SELECT_DEFAULT}>Default</SelectItem>
-                          {permissionOptions.map((option) => (
-                            <SelectItem key={option.value} value={option.value}>
-                              {option.label}
-                            </SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
+                        {!editingWorkerSettings && (
+                          <div className="sm:col-span-2" data-testid="task-agent-picker">
+                            <AgentHarnessPicker
+                              agentEntries={agentEntries}
+                              harnessEntries={harnessEntries}
+                              effectiveAgentId={effectiveAgentId}
+                              agentLabel={agentLabel}
+                              hasAgents={selectedAgent !== undefined || agentList.length > 0}
+                              loading={curationPending}
+                              curatedEntries={
+                                curation.restrictToAgentNames.size > 0 ? agentList : undefined
+                              }
+                              host={sandboxMode ? undefined : badgeHost}
+                              onSelectAgent={handleSelectAgent}
+                              pendingAgent={null}
+                              pendingAgentId="__unused_pending_agent__"
+                              onSelectPending={() => {}}
+                              onCreateCustomAgent={() => {}}
+                              sandboxSelected={sandboxMode}
+                              allowCreateCustomAgent={false}
+                              open={agentMenuOpen}
+                              onOpenChange={changeAgentMenuOpen}
+                              dropdownModal={false}
+                              contentClassName="w-80"
+                              contentAlign="end"
+                              triggerDetails={automationPickerDetails}
+                              triggerIcon={
+                                selectedAgent ? (
+                                  <span className="flex size-4 shrink-0 items-center justify-center">
+                                    <ComposerAgentIcon agent={selectedAgent} />
+                                  </span>
+                                ) : null
+                              }
+                              selectedConfigContent={automationPickerConfig}
+                              isEntryConfigurable={(agent) =>
+                                !reusesExistingSession &&
+                                (nativeAgentHasModelSettings(agent) ||
+                                  (agent.id === effectiveAgentId && supportsModel))
+                              }
+                              triggerClassName={`${AUTOMATION_CONTROL_TRIGGER_CLASS_NAME} w-full`}
+                              triggerTooltip="Agent, model, and effort"
+                            />
+                          </div>
+                        )}
+
+                        {!editingWorkerSettings && permissionOptions.length > 0 && (
+                          <Select
+                            disabled={curationPending || reusesExistingSession}
+                            value={permissionSelectValue}
+                            componentId="tasks.scheduled.permission_mode"
+                            valueHasNoPii
+                            onValueChange={handlePermissionChange}
+                            onOpenChange={handleSelectOpenChange}
+                          >
+                            <Tooltip>
+                              <TooltipTrigger asChild>
+                                <span className="inline-flex w-full sm:col-span-2">
+                                  <SelectTrigger asChild hideIcon>
+                                    <ComposerHarnessTrigger
+                                      label="Permissions"
+                                      model={permissionLabel}
+                                      icon={<ShieldCheckIcon className="size-4 shrink-0" />}
+                                      className={`${AUTOMATION_CONTROL_TRIGGER_CLASS_NAME} w-full`}
+                                      data-testid="task-permission-trigger"
+                                    />
+                                  </SelectTrigger>
+                                </span>
+                              </TooltipTrigger>
+                              <TooltipContent>Permissions</TooltipContent>
+                            </Tooltip>
+                            <SelectContent position="popper" align="end">
+                              <PickerSectionHeader>Permissions</PickerSectionHeader>
+                              <SelectItem value={PERMISSION_SELECT_DEFAULT}>Default</SelectItem>
+                              {permissionOptions.map((option) => (
+                                <SelectItem key={option.value} value={option.value}>
+                                  {option.label}
+                                </SelectItem>
+                              ))}
+                            </SelectContent>
+                          </Select>
+                        )}
+                      </>
                     )}
 
                     {/* Outside Advanced settings: a new automation starts with policies to review. */}
@@ -3058,73 +3165,75 @@ function ScheduledTaskDialogContent({
                             />
                           )}
 
-                          {(!sandboxMode || sandboxRepoCatalog.length > 0) && (
-                            <div className="flex min-h-9 items-center justify-between gap-4 py-px">
-                              <span className="text-ui text-muted-foreground">
-                                {sandboxMode ? "Repository" : "Workspace"}
-                              </span>
-                              <span className="flex min-w-0 items-center gap-1">
-                                {sandboxMode ? (
-                                  <Select
-                                    value={sandboxWorkspace || PROVIDER_DEFAULT}
-                                    onValueChange={(value) =>
-                                      setWorkspace(value === PROVIDER_DEFAULT ? "" : value)
-                                    }
-                                    onOpenChange={handleSelectOpenChange}
-                                    componentId="tasks.scheduled.sandbox_repository"
-                                  >
-                                    <SelectTrigger asChild hideIcon>
-                                      <ComposerHarnessTrigger
-                                        label="Repository"
-                                        model={workspaceSummary}
-                                        icon={<FolderOpenIcon className="size-4 shrink-0" />}
-                                        className={AUTOMATION_ADVANCED_CONTROL_TRIGGER_CLASS_NAME}
-                                        data-testid="task-sandbox-repository"
-                                      />
-                                    </SelectTrigger>
-                                    <SelectContent position="popper" align="end">
-                                      <SelectItem value={PROVIDER_DEFAULT}>
-                                        Provider default
-                                      </SelectItem>
-                                      {savedSandboxWorkspace &&
-                                        !sandboxRepoCatalog.some(
-                                          (repo) => repo.url === savedSandboxWorkspace,
-                                        ) && (
-                                          <SelectItem value={savedSandboxWorkspace}>
-                                            {savedSandboxWorkspace}
-                                          </SelectItem>
-                                        )}
-                                      {sandboxRepoCatalog.map((repo) => (
-                                        <SelectItem key={repo.url} value={repo.url}>
-                                          {repo.name}
+                          {agentTarget === null &&
+                            (!sandboxMode || sandboxRepoCatalog.length > 0) && (
+                              <div className="flex min-h-9 items-center justify-between gap-4 py-px">
+                                <span className="text-ui text-muted-foreground">
+                                  {sandboxMode ? "Repository" : "Workspace"}
+                                </span>
+                                <span className="flex min-w-0 items-center gap-1">
+                                  {sandboxMode ? (
+                                    <Select
+                                      value={sandboxWorkspace || PROVIDER_DEFAULT}
+                                      onValueChange={(value) =>
+                                        setWorkspace(value === PROVIDER_DEFAULT ? "" : value)
+                                      }
+                                      onOpenChange={handleSelectOpenChange}
+                                      componentId="tasks.scheduled.sandbox_repository"
+                                    >
+                                      <SelectTrigger asChild hideIcon>
+                                        <ComposerHarnessTrigger
+                                          label="Repository"
+                                          model={workspaceSummary}
+                                          icon={<FolderOpenIcon className="size-4 shrink-0" />}
+                                          className={AUTOMATION_ADVANCED_CONTROL_TRIGGER_CLASS_NAME}
+                                          data-testid="task-sandbox-repository"
+                                        />
+                                      </SelectTrigger>
+                                      <SelectContent position="popper" align="end">
+                                        <SelectItem value={PROVIDER_DEFAULT}>
+                                          Provider default
                                         </SelectItem>
-                                      ))}
-                                    </SelectContent>
-                                  </Select>
-                                ) : (
-                                  <ComposerHarnessTrigger
-                                    label="Workspace"
-                                    model={workspaceSummary}
-                                    icon={<FolderOpenIcon className="size-4 shrink-0" />}
-                                    disabled={hostId === "" || workspaceHostOffline}
-                                    className={AUTOMATION_ADVANCED_CONTROL_TRIGGER_CLASS_NAME}
-                                    data-testid="task-workspace-trigger"
-                                    onClick={() => setWorkspaceBrowserOpen(true)}
-                                  />
-                                )}
-                                {workspaceTrustDisclosure && workspaceTrustAgentName && (
-                                  <WorkspaceTrustNotice
-                                    disclosure={workspaceTrustDisclosure}
-                                    displayName={workspaceTrustAgentName}
-                                    testId="task-workspace-trust-field"
-                                    folderKey={workspaceTrustFolder}
-                                  />
-                                )}
-                              </span>
-                            </div>
-                          )}
+                                        {savedSandboxWorkspace &&
+                                          !sandboxRepoCatalog.some(
+                                            (repo) => repo.url === savedSandboxWorkspace,
+                                          ) && (
+                                            <SelectItem value={savedSandboxWorkspace}>
+                                              {savedSandboxWorkspace}
+                                            </SelectItem>
+                                          )}
+                                        {sandboxRepoCatalog.map((repo) => (
+                                          <SelectItem key={repo.url} value={repo.url}>
+                                            {repo.name}
+                                          </SelectItem>
+                                        ))}
+                                      </SelectContent>
+                                    </Select>
+                                  ) : (
+                                    <ComposerHarnessTrigger
+                                      label="Workspace"
+                                      model={workspaceSummary}
+                                      icon={<FolderOpenIcon className="size-4 shrink-0" />}
+                                      disabled={hostId === "" || workspaceHostOffline}
+                                      className={AUTOMATION_ADVANCED_CONTROL_TRIGGER_CLASS_NAME}
+                                      data-testid="task-workspace-trigger"
+                                      onClick={() => setWorkspaceBrowserOpen(true)}
+                                    />
+                                  )}
+                                  {workspaceTrustDisclosure && workspaceTrustAgentName && (
+                                    <WorkspaceTrustNotice
+                                      disclosure={workspaceTrustDisclosure}
+                                      displayName={workspaceTrustAgentName}
+                                      testId="task-workspace-trust-field"
+                                      folderKey={workspaceTrustFolder}
+                                    />
+                                  )}
+                                </span>
+                              </div>
+                            )}
 
                           {!sandboxMode &&
+                            agentTarget === null &&
                             workspace &&
                             worktreesSupported &&
                             (!isGitWorkspace && baseBranch !== null ? (
@@ -3168,7 +3277,7 @@ function ScheduledTaskDialogContent({
                               )
                             ))}
 
-                          {projectsSupported && (
+                          {projectsSupported && agentTarget === null && (
                             <div
                               className="flex min-h-9 items-center justify-between gap-4 py-px"
                               data-testid="task-project-field"
