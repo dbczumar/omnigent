@@ -272,6 +272,6 @@ def test_a_new_chat_keeps_the_persons_time_zone_for_its_first_message(env: _Env)
         )
 
     assert start({_THREAD_LABEL: agent["id"]}, "Pacific/Kiritimati") == "Pacific/Kiritimati"
-    # A zone the server doesn't know is never kept, and a chat that isn't an agent's thread keeps none.
+    # An unknown zone is never kept, and a chat that is not an agent's thread keeps none.
     assert start({_THREAD_LABEL: agent["id"]}, "Not/AZone") == "None"
     assert start({}, "Pacific/Kiritimati") == "None"
