@@ -48,6 +48,7 @@ from omnigent.factory.runtime import FactoryRuntime
 from omnigent.factory.stages import CANCELLED, Stages, project_stages
 from omnigent.factory.ticket_store import TICKET_PAGE_MAX, Ticket, TicketFamily
 from omnigent.omni_agents import agent_block
+from omnigent.omni_agents.categories import CATEGORY_LABEL, CATEGORY_MAX_CHARS
 from omnigent.server.auth import LEVEL_EDIT, LEVEL_MANAGE
 from omnigent.server.routes._auth_helpers import require_user
 
@@ -161,6 +162,8 @@ def _task_row(
         "agent_icon": _icon(project, block),
         "target_date": _label(ticket, TARGET_DATE_LABEL),
         "priority": priority_name(ticket.priority),
+        "category": _label(ticket, CATEGORY_LABEL),
+        "labels": [dict(label) for label in ticket.labels],
         "created_at": ticket.created_at,
         "updated_at": ticket.updated_at,
         "ask": ask.view(owner=project.user_id) if ask is not None else None,
@@ -438,6 +441,7 @@ def list_tasks(
     done_days: int = 7,
     project_id: str | None = None,
     agent_filter: AgentTaskFilter | None = None,
+    category: str | None = None,
 ) -> dict[str, Any]:
     """The caller's Tasks list: one ticket read across all their projects.
 
@@ -454,6 +458,8 @@ def list_tasks(
     *agent_filter* is the agent chat's filter over *project_id*, in place of *show*:
     ``mine`` is the tasks the caller requested; ``projects`` is milestones whose task
     is on another board the caller can see; ``all`` is every task, for Managers only.
+
+    *category* keeps only the tasks in that category, matched ignoring case.
 
     :raises OmnigentError: ``INVALID_INPUT`` for *agent_filter* without *project_id*,
         ``FORBIDDEN`` for ``all`` below Manager.
@@ -686,6 +692,9 @@ def list_tasks(
         elif key not in emitted:
             continue
         rows.append(built[key])
+    if category is not None:
+        wanted = category.casefold()
+        rows = [row for row in rows if (row["category"] or "").casefold() == wanted]
     # After every row is final, so a sub-task reads as it would listed on its own.
     for row in rows:
         row["sub_tasks"] = _sub_task_rows(
@@ -736,6 +745,7 @@ def create_global_tasks_router(access: FactoryAccess) -> APIRouter:
         done_days: int = Query(default=7, ge=0, le=365),
         project: str | None = Query(default=None, min_length=1, max_length=64),
         task_filter: Annotated[AgentTaskFilter | None, Query(alias="filter")] = None,
+        category: str | None = Query(default=None, min_length=1, max_length=CATEGORY_MAX_CHARS),
     ) -> dict[str, Any]:
         """Tickets across every Factory project the caller can see, for the Tasks page."""
         user_id = require_user(request, access.auth_provider)
@@ -748,6 +758,7 @@ def create_global_tasks_router(access: FactoryAccess) -> APIRouter:
             done_days=done_days,
             project_id=project,
             agent_filter=task_filter,
+            category=category,
         )
 
     return router
