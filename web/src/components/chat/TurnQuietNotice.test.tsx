@@ -199,4 +199,24 @@ describe("TurnQuietNotice", () => {
     act(() => vi.advanceTimersByTime(LATE_REPLY_GRACE_MS));
     expect(screen.queryByTestId("turn-quiet-notice")).toBeNull();
   });
+
+  it("still shows the empty-turn line when the grace timer fires a little early", () => {
+    const endedAt = Date.now();
+    render(
+      <TurnQuietNotice
+        items={[tool("output-available")]}
+        live={false}
+        lifecycle="completed"
+        endedAt={endedAt}
+      />,
+    );
+    // The timer fires while the wall clock still reads 1 ms short of the grace.
+    vi.spyOn(Date, "now").mockReturnValueOnce(endedAt + LATE_REPLY_GRACE_MS - 1);
+    act(() => vi.advanceTimersByTime(LATE_REPLY_GRACE_MS));
+    expect(screen.queryByTestId("turn-quiet-notice")).toBeNull();
+    act(() => vi.advanceTimersByTime(1));
+    expect(screen.getByTestId("turn-quiet-notice").textContent).toBe(
+      "This turn ended without a reply.",
+    );
+  });
 });

@@ -60,15 +60,20 @@ export function turnQuietNoticeText({
   return "This turn ended without a reply.";
 }
 
-/** How long ago `endedAt` was, re-read once the late-reply grace runs out. */
+/** How long ago `endedAt` was, re-read until the late-reply grace has run out. */
 function useEndedAgoMs(endedAt: number | null): number | null {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     if (endedAt === null) return undefined;
-    const remaining = endedAt + LATE_REPLY_GRACE_MS - Date.now();
-    setNow(Date.now());
-    if (remaining <= 0) return undefined;
-    const timer = setTimeout(() => setNow(Date.now()), remaining);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    // A timer can fire a little before the wall clock reaches its mark, so check again then.
+    const check = () => {
+      const current = Date.now();
+      setNow(current);
+      const remaining = endedAt + LATE_REPLY_GRACE_MS - current;
+      if (remaining > 0) timer = setTimeout(check, remaining);
+    };
+    check();
     return () => clearTimeout(timer);
   }, [endedAt]);
   return endedAt === null ? null : Math.max(0, now - endedAt);
