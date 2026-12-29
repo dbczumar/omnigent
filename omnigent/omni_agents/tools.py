@@ -805,7 +805,7 @@ class OmniTaskTools:
             )
             receipt["delivered"] = failure is None
             if failure is not None:
-                from omnigent.factory.milestones import STUCK_LABEL
+                from omnigent.factory.sub_tasks import STUCK_LABEL
 
                 receipt["reply"] = hand_off_line(
                     recorded_title, via=handed["name"], failure=failure

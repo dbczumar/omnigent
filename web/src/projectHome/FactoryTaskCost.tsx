@@ -1,5 +1,5 @@
 // A task's cost on its ticket: its own sessions plus those of the tickets working on it,
-// from the agent's spend, then what other agents paid for its milestones on their boards. Only a task ticket on an agent's board has one, and only its
+// from the agent's spend, then what other agents paid for its sub-tasks on their boards. Only a task ticket on an agent's board has one, and only its
 // owner and Managers can read it; for anyone else the row isn't there.
 import { useQuery } from "@tanstack/react-query";
 import {

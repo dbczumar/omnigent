@@ -365,7 +365,7 @@ export function TaskRow({
   const { viewerId = null, requesterOf, extraOf, listAgentId = null, workingOf } = context;
   // A done task's leftover turn isn't work anyone waits on, and a prompt is waiting on you.
   const working = task.state !== "done" && !task.needs_you && (workingOf?.(task) ?? false);
-  // Each question is answered on the ticket that asks it: the task, or one of its milestones.
+  // Each question is answered on the ticket that asks it: the task, or one of its sub-tasks.
   const asks = task.needs_you ? taskAsks(task) : [];
   // Each open reply's question, by the ticket that asks it. Kept per question, so another
   // question coming or going can't release it.
@@ -413,7 +413,7 @@ export function TaskRow({
   const project =
     hasProject(task) && task.project_name !== shownOwner && !onListAgent ? task.project_name : null;
   // One gray line: the question alone, or what's happening, who, and when. The rest
-  // (milestones, progress, the task's own project) is on the task.
+  // (sub-tasks, progress, the task's own project) is on the task.
   const requester = requesterOf?.(task) ?? null;
   const line = question
     ? [question]

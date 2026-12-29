@@ -385,7 +385,7 @@ def test_idle_notification_deferred_until_settle(
     """
     A finished turn does NOT notify immediately — it is deferred by a settle
     window, so a step-by-step agent that resumes right after going idle
-    doesn't fire a notification per milestone. The notification only lands
+    doesn't fire a notification per step. The notification only lands
     once the session has stayed idle past the settle.
 
     Flow: open the seeded session, send a real prompt, reach ``running``,

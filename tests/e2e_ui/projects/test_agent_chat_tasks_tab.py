@@ -181,7 +181,7 @@ def test_phone_agent_chat_opens_tasks_from_the_header_in_one_tap(
 
 #: Near the longest choice an ask may offer, as a whole sentence.
 _LONG_CHOICE = (
-    "Leave the milestones open; I'll describe them in the thread once the release notes "
+    "Leave the sub-tasks open; I'll describe them in the thread once the release notes "
     "are drafted and checked"
 )
 
@@ -200,7 +200,7 @@ def test_a_long_answer_choice_wraps_inside_the_tasks_panel(
     base_url, db_uri = board_server
     page.set_viewport_size(viewport)
     session_id, _board, _asked_id = _agent_thread_with_ask(
-        base_url, db_uri, "Which milestones should stay open?", options=("Red", _LONG_CHOICE)
+        base_url, db_uri, "Which sub-tasks should stay open?", options=("Red", _LONG_CHOICE)
     )
 
     page.goto(f"{base_url}/c/{session_id}")

@@ -240,8 +240,14 @@ def _event_line(event: TicketEvent, limit: int) -> str:
         key for key in changes if key not in ("labels", "stage_id", "title", "priority")
     )
     if others:
-        parts.append(f"{', '.join(key.replace('_', ' ') for key in others)} changed")
+        parts.append(
+            f"{', '.join(_CHANGE_NAMES.get(key, key.replace('_', ' ')) for key in others)} changed"
+        )
     return "- " + ("; ".join(parts) if parts else event.kind)
+
+
+#: Change keys whose spoken name isn't just the key with spaces.
+_CHANGE_NAMES = {"sub_task": "sub-task"}
 
 
 def _event_priority(event: TicketEvent) -> int | None:

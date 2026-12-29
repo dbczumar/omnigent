@@ -12,8 +12,8 @@ from typing import Any
 
 import httpx
 
-from omnigent.factory.milestones import STUCK_LABEL
 from omnigent.factory.stall import WAITING_LABEL
+from omnigent.factory.sub_tasks import STUCK_LABEL
 from omnigent.omni_agents.tools import TASK_LABEL_KEY, VIA_LABEL_KEY
 from omnigent.runner.identity import ORCHESTRATION_SOURCE_HEADER
 from tests.e2e.test_omni_agent_list_e2e import _accepted, _acting_as, _send

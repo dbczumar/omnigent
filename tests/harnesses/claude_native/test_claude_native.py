@@ -2545,7 +2545,7 @@ async def test_prepare_daemon_terminal_reports_progress_steps(
     Daemon-routed startup surfaces each long wait to the user.
 
     The user-visible failure mode is silence until ``tmux attach``.
-    This test pins the small set of user-facing milestones shown while
+    This test pins the small set of user-facing startup steps shown while
     the CLI creates the session, waits for the runner, and waits for the
     runner-owned Claude terminal. Regressing to internal labels or
     silence makes this test fail.

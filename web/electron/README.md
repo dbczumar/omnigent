@@ -240,7 +240,7 @@ For a customer report, reproduce the problem and choose **Server → Export
 Diagnostics…**. This works in packaged builds without Developer Mode or a
 terminal. It saves a bounded JSON Lines file (current log plus two rotated
 files, up to 3 MiB) from Electron's per-user logs directory, including desktop
-connection and authentication milestones. On macOS the directory is under
+connection and authentication steps. On macOS the directory is under
 `~/Library/Logs/Omnigent/` (or `Omnigent Dev` for development). This is an
 application log, **not** the macOS Unified Log or a collection of system-wide
 logs. The export excludes renderer console, CLI/server output, cookies and token
