@@ -19,9 +19,8 @@ export function MobileAgentTasksButton({
       data-testid="mobile-agent-tasks-button"
       className="h-11 shrink-0 gap-1.5 rounded-full border-none bg-transparent px-2 text-ui font-medium shadow-none hover:bg-transparent"
     >
+      {/* Icon only: the word leaves the agent's name no room; the label carries it. */}
       <ListChecksIcon className="size-5" />
-      {/* A count leaves the agent's name no room beside the word; the label carries it. */}
-      {waiting === 0 && "Tasks"}
       {waiting > 0 && (
         <span
           data-testid="mobile-agent-tasks-waiting"
