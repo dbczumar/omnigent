@@ -581,7 +581,7 @@ function mergeAvailableAgents(
 // Catalog-only list backing the placeholder rows. Shared by the hook's
 // catalog query and the merged queryFn (via fetchQuery), so a picker mount
 // issues a single GET /v1/agents for both.
-const AGENT_CATALOG_QUERY_KEY = ["available-agents-catalog"] as const;
+export const AGENT_CATALOG_QUERY_KEY = ["available-agents-catalog"] as const;
 // The caller's own agents (GET /v1/agents?scope=user); refetch after an install.
 export const USER_AGENTS_QUERY_KEY = ["available-agents-user"] as const;
 const AVAILABLE_AGENTS_STALE_MS = 30_000;
