@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import re
 from typing import TYPE_CHECKING, Any, Literal
 
 from omnigent.entities.conversation import NewConversationItem, parse_item_data
@@ -42,6 +43,15 @@ Outcome = Literal["done", "cancelled", "stuck"]
 _REASON_CHARS = 200
 #: How far up a sub-task's parents to look for the chat that recorded its task.
 _CHAT_ANCESTORS = 5
+#: How many sub-tasks' outcomes stand in for a parent whose own update only counts them.
+_SUB_TASK_OUTCOMES = 3
+#: The count-only brief a task closed by its sub-tasks gets (``milestones.done_brief`` and
+#: its legacy wording): it says nothing about what was delivered.
+_COUNT_BRIEF = re.compile(
+    r"^done(:|\s+with\b).*\b(sub-tasks?|milestones?) finished\.?$", re.IGNORECASE
+)
+#: A leading "Done" the line's own verb already says.
+_DONE_PREFIX = re.compile(r"^done\s*[:.!,-]\s*", re.IGNORECASE)
 
 
 def outcome_line(
@@ -83,14 +93,45 @@ def _label(ticket: Ticket, key: str) -> str | None:
     )
 
 
-def _final_update(factory: FactoryRuntime, project: Project, ticket: Ticket) -> str:
-    """The ticket's last final update, else its latest update; empty when it has neither."""
+def _own_update(factory: FactoryRuntime, project: Project, ticket: Ticket) -> str:
+    """The ticket's last final update, else its latest update, unless it only counts sub-tasks."""
     events = factory.tickets.list_events(project.id, ticket.id, newest_first=True, limit=50).items
-    for event in events:
-        text = event.payload.get("text")
-        if event.kind == "comment" and event.payload.get("final") is True and text:
-            return str(text)
-    return ticket.latest_update or ""
+    text = next(
+        (
+            str(event.payload["text"])
+            for event in events
+            if event.kind == "comment"
+            and event.payload.get("final") is True
+            and event.payload.get("text")
+        ),
+        ticket.latest_update or "",
+    ).strip()
+    return "" if _COUNT_BRIEF.match(text) else text
+
+
+def _final_update(factory: FactoryRuntime, project: Project, ticket: Ticket) -> str:
+    """What the task delivered, in its own words or, failing those, its sub-tasks'.
+
+    A task closed by its sub-tasks gets only a count as its update, so the sub-tasks'
+    own outcomes say what was delivered. With none, the task's title does.
+    """
+    text = _own_update(factory, project, ticket)
+    if not text:
+        family = factory.tickets.get_family(project.id, ticket.id)
+        children = [
+            child.ticket_id
+            for child in (family.children if family is not None else [])
+            if child.project_id == project.id
+        ][:_SUB_TASK_OUTCOMES]
+        found = factory.tickets.get_tickets(project.id, children) if children else {}
+        parts = [
+            part
+            for child_id in children
+            if (child := found.get(child_id)) is not None
+            and (part := _DONE_PREFIX.sub("", _own_update(factory, project, child)).rstrip(" ."))
+        ]
+        text = "; ".join(parts)
+    return _DONE_PREFIX.sub("", text) or ticket.title
 
 
 def _chat_for(

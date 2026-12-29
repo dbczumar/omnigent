@@ -1,4 +1,5 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type * as SessionsApiModule from "@/lib/sessionsApi";
 import { copyText } from "@/lib/clipboard";
@@ -1714,5 +1715,20 @@ describe("TaskNotice", () => {
     const note = screen.getByRole("note");
     expect(note.textContent).toBe("This agent's Managers can see your tasks.");
     expect(note.dataset.testid).toBe("task-visibility-notice");
+  });
+
+  it("links the chat's task even before the chat's link scope loads", () => {
+    const queryClient = new QueryClient();
+    queryClient.setQueryData(["session", "chat-1"], { id: "chat-1", projectId: "project-1" });
+    render(
+      <QueryClientProvider client={queryClient}>
+        <ConversationScopeContext.Provider value="chat-1">
+          <TaskNotice text="T-3 is done: shipped the export fix." />
+        </ConversationScopeContext.Provider>
+      </QueryClientProvider>,
+    );
+
+    expect(screen.getByRole("button", { name: "T-3" })).toBeVisible();
+    expect(screen.getByRole("note").textContent).toBe("T-3 is done: shipped the export fix.");
   });
 });
