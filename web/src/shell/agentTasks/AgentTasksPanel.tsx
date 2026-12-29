@@ -271,7 +271,7 @@ function AgentTaskList({
           )}
           {spend && !showSpend && (
             <p className="text-xs text-muted-foreground" data-testid="agent-spend">
-              Spend shows once this agent&apos;s board is on.
+              Spend shows after this agent&apos;s first chat or task.
             </p>
           )}
           {spend && showSpend && spend.tasks.status === "ready" && (
