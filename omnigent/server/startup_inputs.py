@@ -1265,8 +1265,18 @@ class ManagedStartupInputs:
                 wake.set()
                 return
             worker.cancel()
-        if connection is None or not connection.registered_with_managed_token:
+        if connection is None:
             return
+        # A managed host's worker delivers its sessions' inputs itself. Any other host's
+        # sessions deliver through their own drains, which only a new message used to
+        # start, so a runner that died with its host (every host restart kills them)
+        # left its saved inputs undelivered. Rescanning starts those drains, and a drain
+        # relaunches the runner through the message path.
+        recover = (
+            self._recover_session
+            if connection.registered_with_managed_token
+            else self._start_host_session_drain
+        )
         wake = asyncio.Event()
 
         async def serve() -> None:
@@ -1287,7 +1297,7 @@ class ManagedStartupInputs:
                     for session_id in ids:
                         if self.hosts.get(host_id) is not connection:
                             return
-                        scan_busy |= await self._recover_session(
+                        scan_busy |= await recover(
                             app, session_id, connection, housekeeping_enabled=housekeeping_enabled
                         )
                     after = next_after
@@ -1324,6 +1334,30 @@ class ManagedStartupInputs:
                 self._workers.pop(key, None)
 
         task.add_done_callback(remove_worker)
+
+    async def _start_host_session_drain(
+        self,
+        app: Any,
+        session_id: str,
+        connection: HostConnection,
+        *,
+        housekeeping_enabled: bool | None = None,
+    ) -> bool:
+        """Start the drain of an external host's session that has saved inputs; never busy.
+
+        The drain sets its own retry cadence, so the host's scan stays on its idle backoff.
+        """
+        del housekeeping_enabled  # The drain does its own housekeeping.
+        if (current_workspace_id(), session_id) in self._drains:
+            return False
+        conv = await asyncio.to_thread(self.conversations.get_conversation, session_id)
+        if conv is None or conv.host_id != connection.host_id:
+            return False
+        # A drain with nothing to deliver settles the session's startup, which a
+        # launch still in flight owns.
+        if await self.has_undelivered(session_id):
+            await self.deliver_pending(app, session_id, conv)
+        return False
 
     def runner_changed(self, app: Any, runner_id: str) -> None:
         """Recover saved turns in one paged pass for this runner connection."""
