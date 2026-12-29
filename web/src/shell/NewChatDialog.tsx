@@ -822,6 +822,13 @@ export function isValidWorkspace(workspace: string): boolean {
   return isHostAbsolutePath(workspace.trim());
 }
 
+/** An agent's own folder, saved home-relative; the server makes it on the chosen host. */
+const AGENT_FOLDER = /^~\/omni-agents\/[a-z0-9][a-z0-9-]{0,63}$/;
+
+export function isAgentFolder(workspace: string): boolean {
+  return AGENT_FOLDER.test(workspace.trim());
+}
+
 /**
  * Normalize a host filesystem path for equality comparison.
  *
@@ -6109,7 +6116,10 @@ function NewChatLandingContent({
     _setCostControlMode(isAutoHarness(inherited) ? "on" : null);
   }, [curationRejectedTheRememberedPick, effectiveAgentId]);
   const workspaceTrimmed = workspace.trim();
-  const workspaceValid = isValidWorkspace(workspace);
+  // An agent's own home-relative folder counts only as that agent's saved one.
+  const workspaceValid =
+    isValidWorkspace(workspace) ||
+    (isAgentFolder(workspace) && workspace.trim() === storedProjectConfig?.workspace);
   const isCloudHost =
     sandboxSelected || (selectedHost?.name?.toLowerCase().includes("cloud") ?? false);
 
@@ -7717,7 +7727,11 @@ function NewChatLandingContent({
         // by the picked host; interactionTelemetry completes/settles the span.
         markSessionCreated(data.id, sandboxSelected ? "sandbox" : "computer");
         if (!siblingSourceId && !sandboxSelected && selectedHostId && workspaceTrimmed) {
-          await launchRunner(selectedHostId, data.id, workspaceTrimmed, bundledGitOptions);
+          // The server made an agent's folder on the host; launch in its absolute path.
+          const launchWorkspace = isAgentFolder(workspaceTrimmed)
+            ? ((await getSessionSlim(data.id)).workspace ?? workspaceTrimmed)
+            : workspaceTrimmed;
+          await launchRunner(selectedHostId, data.id, launchWorkspace, bundledGitOptions);
         }
         // Only now does the session exist for this create: a runner that failed to launch
         // leaves the draft with the viewer, and nothing counts it delivered.
@@ -8060,7 +8074,7 @@ function NewChatLandingContent({
         );
       }
       // Sandbox creates have no user-picked workspace to remember.
-      if (!sandboxSelected) addRecent(workspaceTrimmed);
+      if (!sandboxSelected && !isAgentFolder(workspaceTrimmed)) addRecent(workspaceTrimmed);
       // Remember the launched harness so the picker promotes it out of "More"
       // next time. Recorded only on a successful create, so a harness the user
       // merely browsed past never earns a primary slot.

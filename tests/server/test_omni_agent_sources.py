@@ -290,6 +290,50 @@ async def test_the_first_board_read_of_a_turn_carries_the_owners_sources(
             undo()
 
 
+async def test_a_turn_whose_end_was_lost_doesnt_cost_the_next_turn_its_sources(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    """Guards that a missed turn end (a host that reconnected mid-turn, say) can't leave the
+    next catch-up without the sources: the check is per turn the server knows, and the
+    receipt says what to do with it."""
+    client = client_for("factory")
+    unregister = _register_board_sources(client)
+    turns: dict[str, str | None] = {"now": "resp-1"}
+    omni_board_sources.set_turn_lookup(lambda _conversation_id: turns["now"])  # type: ignore[attr-defined]
+    try:
+        omni_id = await _omni_with_team(client, db_uri)
+        owner = _session(db_uri, omni_id, ALICE)
+        failed, board = await _call(client, owner, "ticket_list")
+        assert not failed
+        sources = board[omni_board_sources.SOURCES_RESULT_KEY]
+        assert "tidy the board without asking" in sources.get("next", ""), sources
+
+        failed, again = await _call(client, owner, "ticket_list")
+        assert not failed and omni_board_sources.SOURCES_RESULT_KEY not in again
+
+        turns["now"] = "resp-2"  # no turn end arrived for resp-1
+        failed, next_turn = await _call(client, owner, "ticket_list")
+        assert not failed and omni_board_sources.SOURCES_RESULT_KEY in next_turn
+
+        # A turn the server hasn't named yet, as a native turn starts, is a new turn too.
+        turns["now"] = None
+        failed, unnamed_turn = await _call(client, owner, "ticket_list")
+        assert not failed and omni_board_sources.SOURCES_RESULT_KEY in unnamed_turn
+        failed, again = await _call(client, owner, "ticket_list")
+        assert not failed and omni_board_sources.SOURCES_RESULT_KEY not in again
+
+        # A check the agent ran itself counts for its own turn only.
+        turns["now"] = "resp-3"
+        failed, _ = await _call(client, owner, SOURCES_TOOL_NAME)
+        assert not failed
+        failed, after_check = await _call(client, owner, "ticket_list")
+        assert not failed and omni_board_sources.SOURCES_RESULT_KEY not in after_check
+    finally:
+        for undo in unregister:
+            undo()
+
+
 async def test_other_chats_on_the_agent_get_the_board_alone(
     client_for: Any,  # noqa: F811
     db_uri: str,

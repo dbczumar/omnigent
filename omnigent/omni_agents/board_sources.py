@@ -14,6 +14,7 @@ import json
 import logging
 import threading
 import time
+from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, Protocol
 
 from omnigent.inner._subprocess_lifecycle import to_thread_joined
@@ -37,26 +38,68 @@ SOURCES_CHECK_TIMEOUT_SECONDS = 8.0
 #: A turn whose end never arrives still gets a fresh check after this long.
 CHECKED_TTL_SECONDS = 15 * 60
 
-# conversation id -> when its sources were last checked this turn (monotonic seconds).
-_checked: dict[str, float] = {}
+#: What the agent does with the check, carried on the receipt itself: a session launched
+#: before its guidance changed still has its old instructions, but reads every result.
+CATCH_UP_STEPS = (
+    "Before you answer a catch-up: for each connected source, read what's waiting on your "
+    "owner (pull requests to review, messages asking something of them, meetings to prep). "
+    "Name each source that isn't connected in one plain line, with its how_to_connect. "
+    "Then tidy the board without asking: close a task your owner asked for that repeats "
+    'another (the newer one, with a comment naming the one kept) or whose "Outcome '
+    'confirmed" sub-task is done, and mention each in a line.'
+)
+
+# conversation id -> (the turn that checked, when; monotonic seconds).
+_checked: dict[str, tuple[str | None, float]] = {}
 _checked_lock = threading.Lock()
+
+
+def _no_turn(_conversation_id: str) -> str | None:
+    return None
+
+
+# The server's id for a conversation's turn in progress, or None when it doesn't know it.
+_current_turn: Callable[[str], str | None] = _no_turn
+
+
+def set_turn_lookup(lookup: Callable[[str], str | None]) -> None:
+    """Use *lookup* for a conversation's turn in progress, so a lost turn end can't
+    leave a later turn without its check."""
+    global _current_turn
+    _current_turn = lookup
+
+
+def _turn_of(conversation_id: str) -> str | None:
+    try:
+        return _current_turn(conversation_id)
+    except Exception:
+        _logger.warning("Couldn't read the turn of %s", conversation_id, exc_info=True)
+        return None
 
 
 def mark_checked(conversation_id: str) -> None:
     """Record that *conversation_id* has checked its sources this turn."""
+    turn = _turn_of(conversation_id)
     with _checked_lock:
-        _checked[conversation_id] = time.monotonic()
+        _checked[conversation_id] = (turn, time.monotonic())
 
 
 def _claim(conversation_id: str) -> bool:
-    """Whether this is the turn's first check for *conversation_id*, recording it if so."""
+    """Whether this is the turn's first check for *conversation_id*, recording it if so.
+
+    A check recorded for a known turn counts only while that turn is current, so a turn
+    end that never arrived doesn't cost the next turn its check. The server learns a
+    native turn's id late, so a check recorded without one counts until the turn ends.
+    """
+    turn = _turn_of(conversation_id)
     now = time.monotonic()
     with _checked_lock:
-        for stale in [cid for cid, at in _checked.items() if now - at > CHECKED_TTL_SECONDS]:
+        for stale in [cid for cid, (_, at) in _checked.items() if now - at > CHECKED_TTL_SECONDS]:
             del _checked[stale]
-        if conversation_id in _checked:
+        recorded = _checked.get(conversation_id)
+        if recorded is not None and recorded[0] in (None, turn):
             return False
-        _checked[conversation_id] = now
+        _checked[conversation_id] = (turn, now)
         return True
 
 
@@ -69,6 +112,7 @@ def turn_ended(event: SessionTurnEnd) -> None:
 def reset_for_tests() -> None:
     with _checked_lock:
         _checked.clear()
+    set_turn_lookup(_no_turn)
 
 
 class OwnerSources(Protocol):
@@ -126,7 +170,7 @@ class BoardSourcesHook:
         except Exception:
             _logger.exception("Omni's sources check failed for %s", conversation.id)
             receipt = _unavailable("The check failed")
-        return _with_sources(result, {"checked_first": True, **receipt})
+        return _with_sources(result, {"checked_first": True, **receipt, "next": CATCH_UP_STEPS})
 
     def _owners_own_chat(self, conversation: Conversation) -> bool:
         """A person's chat with an agent (not a helper or role session); fails closed."""
