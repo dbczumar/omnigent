@@ -143,6 +143,22 @@ export function personLabel(userId: string, viewerId: string | null): string {
 }
 
 /**
+ * An ask split into its question and the context the asking guidance adds after it,
+ * "Waiting: … Meanwhile: …", so a card can show the question alone and the context
+ * muted. Context is null when the ask has none, or nothing but context.
+ */
+export function splitAskContext(text: string): { question: string; context: string | null } {
+  // A label inside code (an odd number of backticks before it) is part of the question.
+  const match = [...text.matchAll(/(?:^|\s)(?=(?:Waiting|Meanwhile):\s)/g)].find(
+    (found) => (text.slice(0, found.index).match(/`/g)?.length ?? 0) % 2 === 0,
+  );
+  if (!match || match.index === 0) return { question: text, context: null };
+  const question = text.slice(0, match.index).trim();
+  const context = text.slice(match.index).trim();
+  return question ? { question, context } : { question: text, context: null };
+}
+
+/**
  * An ask's question as the viewer reads it: a leading @mention addressing them is dropped and
  * any other mention of them reads "you", so "@ada@example.com Which color?" is "Which color?".
  * Pass ``address: false`` for text that may not address anyone, such as a status line, so a
