@@ -1119,6 +1119,48 @@ describe("UserBubble messages from another session", () => {
     expect(screen.getByText("[System: build finished]")).toBeInTheDocument();
   });
 
+  it("names a reply from an agent's thread by the agent, not the chat title", () => {
+    const client = new QueryClient();
+    client.setQueryData(["session", "s_agent"], {
+      title: "Plan the launch checklist",
+      parentSessionId: null,
+      labels: { omni_agent_thread: "ag_builder" },
+    });
+    client.setQueryData(
+      ["omni-agents"],
+      [{ id: "ag_builder", name: "Builder E", project_id: "p_b" }],
+    );
+    renderOriginBubble(client, "[Message from session s_agent]\nAll set");
+    expect(screen.getByTestId("message-origin").textContent).toBe("From@Builder E");
+  });
+
+  it("keeps a subagent's own title inside an agent's project", () => {
+    const client = new QueryClient();
+    client.setQueryData(["session", "s_worker"], {
+      title: "Lint pass",
+      parentSessionId: "s_parent",
+      projectId: "p_b",
+    });
+    client.setQueryData(
+      ["omni-agents"],
+      [{ id: "ag_builder", name: "Builder E", project_id: "p_b" }],
+    );
+    renderOriginBubble(client, "[Message from session s_worker]\nDone");
+    expect(screen.getByTestId("message-origin").textContent).toBe("From@Lint pass");
+  });
+
+  it("keeps the chat title when the sender's agent isn't in the agents list", () => {
+    const client = new QueryClient();
+    client.setQueryData(["session", "s_agent"], {
+      title: "Plan the launch checklist",
+      parentSessionId: null,
+      labels: { omni_agent_thread: "ag_other" },
+    });
+    client.setQueryData(["omni-agents"], []);
+    renderOriginBubble(client, "[Message from session s_agent]\nAll set");
+    expect(screen.getByTestId("message-origin").textContent).toBe("From@Plan the launch checklist");
+  });
+
   it("collapses a message from another session to its first line until expanded", () => {
     const client = new QueryClient();
     client.setQueryData(["session", "s_src"], { title: "Reviewer", parentSessionId: null });
