@@ -2203,7 +2203,7 @@ describe("renderTriggerPrompt", () => {
       `Only emails ${filter} count. Check the conditions against each message's From, To, Cc and Subject headers yourself, ignoring case.`,
       "then work through the results oldest first by their internalDate. If you can't read every page, start no sessions in this run and keep the previous check time.",
       'title "Gmail <message ID>"',
-      "gives the email's message ID, thread ID, sender, recipients, date and subject, but not its body, which the session reads with its own Gmail tools between <gmail-message> and </gmail-message> lines.",
+      "gives the email's message ID, thread ID, sender, recipients, date and subject, never its body, between <gmail-message> and </gmail-message> lines.",
       "say that this automation needs a Gmail MCP server where it runs.",
     ]) {
       expect(prompt).toContain(text);

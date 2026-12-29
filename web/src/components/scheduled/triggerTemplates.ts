@@ -1758,9 +1758,14 @@ function describeGmailFilter(fields: TriggerFields): string {
   return phrases.length === 0 ? "" : `that ${joinAnd(phrases)}`;
 }
 
+/** A label as both the prompt and its search show it: quotes and braces would break the query. */
+function gmailLabelName(label: string): string {
+  return label.replace(/["{}]/g, "").trim();
+}
+
 /** The Gmail search operator for one label, e.g. `in:inbox` or `label:"Customers"`. */
 function gmailLabelQuery(label: string): string {
-  return label.toLowerCase() === "inbox" ? "in:inbox" : `label:"${label.replace(/"/g, "")}"`;
+  return label.toLowerCase() === "inbox" ? "in:inbox" : `label:"${label}"`;
 }
 
 /** Calendar entries that aren't meetings, whichever event the trigger fires on. */
@@ -2113,7 +2118,10 @@ function sourceText(source: TriggerSource, fields: TriggerFields, shared: boolea
     };
   }
   if (source === "gmail") {
-    const labels = scopeList(fields.scope);
+    const named = scopeList(fields.scope)
+      .map(gmailLabelName)
+      .filter((l) => l !== "");
+    const labels = named.length > 0 ? named : ["INBOX"];
     const where = joinAnd(
       labels.map((l) => (l.toLowerCase() === "inbox" ? "your inbox" : `label "${l}"`)),
     );
@@ -2135,7 +2143,7 @@ function sourceText(source: TriggerSource, fields: TriggerFields, shared: boolea
       fence: "gmail-message",
       title: '"Gmail <message ID>"',
       details:
-        "the email's message ID, thread ID, sender, recipients, date and subject, but not its body, which the session reads with its own Gmail tools",
+        "the email's message ID, thread ID, sender, recipients, date and subject, never its body,",
       linkBack: (link) =>
         `For each email ${handled}, create a draft reply in its thread with the text "${link}", and never send it.`,
       opening: "newly received email",

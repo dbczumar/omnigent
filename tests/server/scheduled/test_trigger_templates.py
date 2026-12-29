@@ -227,8 +227,15 @@ def test_gmail_prompt_matches_on_headers_and_never_reads_the_body() -> None:
     assert 'q set to "{in:inbox label:"Customers"} after:<that time in Unix seconds>"' in prompt
     assert "never its body" in prompt
     assert '"Gmail <message ID>"' in prompt
-    assert "but not its body" in prompt
+    assert "date and subject, never its body, between <gmail-message> and" in prompt
     assert "draft reply" not in prompt
+
+
+def test_gmail_names_a_quoted_label_the_way_it_searches_for_it() -> None:
+    config = _config("gmail", "received", 'Support "VIP", {Team}', scopeOperator="in")
+    prompt = encode_trigger_prompt(config, {"sessionLink": "https://omnigent.example.com/c/X"})
+    assert 'in label "Support VIP" and label "Team"' in prompt
+    assert '{label:"Support VIP" label:"Team"} after:' in prompt
 
 
 def test_gmail_link_back_is_a_draft_that_is_never_sent() -> None:

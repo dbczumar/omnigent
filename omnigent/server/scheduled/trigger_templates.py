@@ -1170,9 +1170,14 @@ def _describe_gmail_filter(fields: dict[str, Any]) -> str:
     return f"that {_join_and(phrases)}" if phrases else ""
 
 
+def _gmail_label_name(label: str) -> str:
+    """A label as both the prompt and its search show it: quotes and braces would break the query."""
+    return re.sub(r'["{}]', "", label).strip()
+
+
 def _gmail_label_query(label: str) -> str:
     """The Gmail search operator for one label, e.g. ``in:inbox`` or ``label:"Customers"``."""
-    return "in:inbox" if label.lower() == "inbox" else f'label:"{label.replace(chr(34), "")}"'
+    return "in:inbox" if label.lower() == "inbox" else f'label:"{label}"'
 
 
 @dataclass(frozen=True)
@@ -1644,7 +1649,9 @@ def _google_calendar_text(fields: dict[str, Any], handled: str, start_none: str)
 
 
 def _gmail_text(fields: dict[str, Any], handled: str, start_none: str) -> _SourceText:
-    labels = _scope_list(fields["scope"])
+    labels = [name for name in map(_gmail_label_name, _scope_list(fields["scope"])) if name] or [
+        "INBOX"
+    ]
     where = _join_and(
         ["your inbox" if label.lower() == "inbox" else f'label "{label}"' for label in labels]
     )
@@ -1681,8 +1688,8 @@ def _gmail_text(fields: dict[str, Any], handled: str, start_none: str) -> _Sourc
         fence="gmail-message",
         title='"Gmail <message ID>"',
         details=(
-            "the email's message ID, thread ID, sender, recipients, date and subject, but not its "
-            "body, which the session reads with its own Gmail tools"
+            "the email's message ID, thread ID, sender, recipients, date and subject, never its "
+            "body,"
         ),
         link_back=lambda link: (
             f'For each email {handled}, create a draft reply in its thread with the text "{link}", '
