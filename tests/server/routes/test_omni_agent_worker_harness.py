@@ -15,13 +15,15 @@ from tests.server.routes.test_factory_identity_sessions import (
     AGENT_SPECS,
     ALICE,
     HEADERS,
+    NATIVE_AGENT_ID,
+    PROJECT_AGENT_ID,
     _native_copy_id,
     _online_host,
     _project_without_agents,
     _start,
     client_for,  # noqa: F401 - fixture
 )
-from tests.server.routes.test_factory_routes import AS_BOB, _share
+from tests.server.routes.test_factory_routes import AS_BOB, BOB, _share
 
 pytestmark = pytest.mark.asyncio
 
@@ -202,3 +204,40 @@ async def test_the_choice_applies_on_hosts_without_a_definite_report(
     assert started.status_code == 200, started.text
     session = app.state.factory.conversation_store.get_conversation(started.json()["session_id"])
     assert session.agent_id == _native_copy_id(project_id, role, CODEX_NATIVE_AGENT_NAME)
+
+
+async def test_an_editor_without_factory_of_their_own_cant_switch_a_shared_agents_thread(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A shared agent's Editor needn't opt in to Factory to chat in it; the harness
+    switch refuses them all the same."""
+    client = client_for("factory")
+    factory = client._transport.app.state.factory
+    created = await client.post("/v1/omni-agents", json={"name": "Ops"}, headers=HEADERS)
+    assert created.status_code == 200, created.text
+    agent = created.json()
+    opened = await client.get(f"/v1/omni-agents/{agent['id']}/thread", headers=HEADERS)
+    assert opened.status_code == 200, opened.text
+    _share(db_uri, agent["project_id"], LEVEL_EDIT)
+    thread = await client.post(
+        "/v1/sessions",
+        json={
+            "agent_id": NATIVE_AGENT_ID,
+            "project_id": agent["project_id"],
+            "initial_items": [],
+        },
+        headers=AS_BOB,
+    )
+    assert thread.status_code == 201, thread.text
+    enabled_for = factory._enabled_for
+    monkeypatch.setattr(factory, "_enabled_for", lambda owner: owner != BOB and enabled_for(owner))
+
+    refused = await client.post(
+        f"/v1/sessions/{thread.json()['id']}/switch-harness",
+        json={"agent_id": PROJECT_AGENT_ID},
+        headers=AS_BOB,
+    )
+    assert refused.status_code == 403, refused.text
+    assert "Managers" in refused.text

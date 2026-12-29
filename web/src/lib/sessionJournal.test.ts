@@ -582,6 +582,17 @@ describe("taskPreviewText", () => {
     },
   );
 
+  it("says an idle plan waits on the user once the agent answered", () => {
+    const entries = [plan(0, ["build"], ["test", ["build"]]), status(1, "build", "done")];
+    const progress = stepProgress(planSteps(entries[0]!), entries, false);
+    expect(pausedLabel(progress, entries, false)).toBe("Stopped");
+    expect(pausedLabel(progress, entries, false, undefined, true)).toBe("Waiting on you");
+    // Working, or an automation run's end, still win.
+    expect(pausedLabel(progress, entries, true, undefined, true)).toBeNull();
+    const scheduled = [entries[0]!, { ...entries[1]!, scheduled_task_run_id: RUN }];
+    expect(pausedLabel(progress, scheduled, false, undefined, true)).toBe("Run ended");
+  });
+
   it("names the task in progress, else the next one, else how the list ended", () => {
     expect(taskPreviewText([])).toBeNull();
     expect(taskPreviewText(nativeTaskProgress(TODOS, true))).toBe("Documenting it");
@@ -592,6 +603,7 @@ describe("taskPreviewText", () => {
     );
     expect(taskPreviewText(next)).toBe("Next: ship");
     expect(taskPreviewText(next, "Stopped")).toBe("Stopped · Next: ship");
+    expect(taskPreviewText(next, "Waiting on you")).toBe("Waiting on you · Next: ship");
     // A task waiting for the user comes first, even while another one runs.
     const asking = stepProgress(
       planSteps(plan(0, ["deploy"], ["approve"])),

@@ -107,7 +107,8 @@ def test_fork_from_middle_truncates_history(
     # first bubble guarantees we pass turn 1's response id, not turn 2's.
     first_assistant = assistant.nth(0)
     first_assistant.hover()
-    first_assistant.get_by_test_id("fork-from-response").click()
+    first_assistant.get_by_test_id("reply-actions-menu").click()
+    page.get_by_test_id("fork-from-response").click()
 
     dialog = page.get_by_test_id("fork-session-dialog")
     expect(dialog).to_be_visible()

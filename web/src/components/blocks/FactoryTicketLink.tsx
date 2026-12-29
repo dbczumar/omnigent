@@ -10,6 +10,7 @@ import {
   type ReactNode,
 } from "react";
 import { useProjects } from "@/hooks/useConversations";
+import { useIsOmniAgentThread } from "@/hooks/useIsOmniAgentThread";
 import { sessionQueryOptions } from "@/hooks/useSession";
 import {
   factoryKeys,
@@ -21,6 +22,8 @@ import {
 import { factoryTicketPath } from "@/lib/factoryTicketReferences";
 import { Link, useLocation, useNavigate } from "@/lib/routing";
 import { ApiError } from "@/lib/sessionsApi";
+import { openTasksTab } from "@/store/sessionTasksActions";
+import { openTask, showTaskDetail, type FocusedTaskRef } from "@/store/taskFocus";
 import { ticketAssignee } from "@/projectHome/factoryTicketLabels";
 import { readFactorySettings, useFactoryFeature } from "@/projectHome/useFactoryProject";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
@@ -41,6 +44,8 @@ let latestActivation: symbol | null = null;
 const FactoryTicketLinksContext = createContext<{
   projectId: string;
   summaries: QueryClient;
+  /** The chat is an Omni Agent's, whose tasks open in its Tasks panel instead of the board. */
+  agentSessionId: string | null;
 } | null>(null);
 
 export function FactoryTicketLinksProvider({
@@ -62,6 +67,7 @@ export function FactoryTicketLinksProvider({
   });
   const project = projects.data?.find((entry) => entry.id === projectId);
   const enabled = project?.factory_enabled ?? settings.data?.enabled;
+  const agentThread = useIsOmniAgentThread(sessionId);
   // Keep summaries across message unmounts and chat switches; their keys include the project.
   const [summaries] = useState(() => new QueryClient());
   useEffect(() => {
@@ -69,8 +75,11 @@ export function FactoryTicketLinksProvider({
     return () => summaries.unmount();
   }, [summaries]);
   const value = useMemo(
-    () => (projectId && enabled === true ? { projectId, summaries } : null),
-    [projectId, enabled, summaries],
+    () =>
+      projectId && enabled === true
+        ? { projectId, summaries, agentSessionId: agentThread ? sessionId : null }
+        : null,
+    [projectId, enabled, summaries, agentThread, sessionId],
   );
   return (
     <FactoryTicketLinksContext.Provider value={value}>
@@ -120,7 +129,79 @@ async function loadSummary(
   }
 }
 
+/** A task in an Omni Agent's chat, opened the way its Tasks panel opens one. */
+async function openAgentChatTask(
+  conversationId: string,
+  projectId: string,
+  ticketId: string,
+  number?: number | null,
+): Promise<void> {
+  const ticket = await getTicket(projectId, ticketId);
+  const task: FocusedTaskRef = {
+    projectId,
+    ticketId,
+    number: number ?? ticket.number ?? null,
+    title: ticket.title,
+  };
+  openTask(conversationId, task);
+  showTaskDetail(conversationId);
+  openTasksTab(conversationId);
+}
+
+/**
+ * A task reference in an Omni Agent's reply. The board is internal to the agent, so the
+ * reference opens the task in the chat's Tasks panel; an unreadable task leaves the chat as is.
+ */
+export function AgentTaskLink({
+  conversationId,
+  projectId,
+  ticket,
+  children,
+}: {
+  conversationId: string;
+  projectId: string;
+  ticket: { reference: string } | { ticketId: string };
+  children: ReactNode;
+}) {
+  const open = async () => {
+    try {
+      if ("ticketId" in ticket) {
+        await openAgentChatTask(conversationId, projectId, ticket.ticketId);
+        return;
+      }
+      const found = await getTicketByNumber(projectId, ticket.reference);
+      await openAgentChatTask(conversationId, projectId, found.id, found.number);
+    } catch {
+      // Not readable by this person: the chat stays as it was.
+    }
+  };
+  return (
+    <button
+      type="button"
+      className="font-medium underline decoration-border underline-offset-2 hover:decoration-foreground"
+      onClick={() => void open()}
+    >
+      {children}
+    </button>
+  );
+}
+
 export function FactoryTicketLink({ reference }: { reference: string }) {
+  const scope = useFactoryTicketLinks();
+  if (scope?.agentSessionId)
+    return (
+      <AgentTaskLink
+        conversationId={scope.agentSessionId}
+        projectId={scope.projectId}
+        ticket={{ reference }}
+      >
+        {reference}
+      </AgentTaskLink>
+    );
+  return <BoardTicketLink reference={reference} />;
+}
+
+function BoardTicketLink({ reference }: { reference: string }) {
   const scope = useFactoryTicketLinks();
   const navigate = useNavigate();
   const location = useLocation();

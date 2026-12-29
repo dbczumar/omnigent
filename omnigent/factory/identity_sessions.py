@@ -64,6 +64,7 @@ from omnigent.factory.session_overlay import (
 from omnigent.factory.ticket_store import parse_id
 from omnigent.inference_config import normalize_inference_harness
 from omnigent.native.native_coding_agents import native_coding_agent_for_agent_name
+from omnigent.omni_agents.folders import is_agent_folder
 from omnigent.planes.api import (
     RoleSessionAuthority,
     RoleSessionReply,
@@ -1142,9 +1143,12 @@ async def _start_identity_session(
         if hosts is None or not hosts.is_online(host_id):
             return None
         # A folder the role or board saves is kept; only the host comes from the chat.
+        # An agent's own default folder isn't one: its team works where its chat does.
         saved_workspace = identity.session_overrides.get("workspace") or project.config.get(
             "workspace"
         )
+        if is_agent_folder(saved_workspace):
+            saved_workspace = None
         return host_id, None if saved_workspace else workspace
 
     def host_native_agent(identity: ProjectIdentity, *, keep_on_miss: bool) -> Agent | None:

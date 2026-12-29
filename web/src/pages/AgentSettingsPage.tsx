@@ -43,6 +43,7 @@ import {
 } from "@/lib/omniAgentsApi";
 import { FactoryMandateDialog } from "@/projectHome/FactoryMandateDialog";
 import { FactoryShareDialog } from "@/projectHome/FactoryShareDialog";
+import { AgentShareDialog } from "@/shell/AgentShareDialog";
 import { personName } from "@/projectHome/factoryTicketLabels";
 import { projectHomePath } from "@/projectHome/projectHomeNavigation";
 import { readFactorySettings } from "@/projectHome/useFactoryProject";
@@ -136,7 +137,7 @@ function AgentSettings({ agent }: { agent: OmniAgent }) {
   const [instructions, setInstructions] = useServerField(agent.instructions);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [dialog, setDialog] = useState<"mandate" | "share" | null>(null);
+  const [dialog, setDialog] = useState<"mandate" | "share" | "share-agent" | null>(null);
   const [confirmReset, setConfirmReset] = useState(false);
   const [deleting, setDeleting] = useState(false);
 
@@ -328,14 +329,24 @@ function AgentSettings({ agent }: { agent: OmniAgent }) {
                 Managers change its settings; Editors chat with it.
               </span>
               {boardOn && canEdit && (
-                <Button
-                  size="sm"
-                  variant="outline"
-                  data-testid="agent-settings-access"
-                  onClick={() => setDialog("share")}
-                >
-                  Manage access
-                </Button>
+                <div className="flex flex-wrap gap-2">
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    data-testid="agent-settings-share"
+                    onClick={() => setDialog("share-agent")}
+                  >
+                    Share…
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    data-testid="agent-settings-access"
+                    onClick={() => setDialog("share")}
+                  >
+                    Manage access
+                  </Button>
+                </div>
               )}
             </div>
           )}
@@ -484,6 +495,9 @@ function AgentSettings({ agent }: { agent: OmniAgent }) {
             void factory.refetch();
           }}
         />
+      )}
+      {dialog === "share-agent" && (
+        <AgentShareDialog agent={agent} onClose={() => setDialog(null)} />
       )}
       {dialog === "share" && (
         <FactoryShareDialog

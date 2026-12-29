@@ -2208,6 +2208,17 @@ body {
   font-size: 1em;
 }
 
+/* On the phone layout a table drops its outer card, so its own border is the
+ * only frame. Set here rather than on ChatTable, since Streamdown draws the
+ * tables in reasoning itself. */
+[data-streamdown="table-wrapper"] {
+  @variant max-md {
+    padding: 0;
+    border-width: 0;
+    background-color: transparent;
+  }
+}
+
 /* Keep Streamdown's actions aligned with our header overlays; sticky controls
  * otherwise drift into the block body when the transcript scrolls. */
 .chat-code-block > [data-streamdown="code-block"] > .sticky,
@@ -2234,6 +2245,30 @@ body {
 .chat-code-wrap > [data-streamdown="code-block"] > [data-streamdown="code-block-body"] code > span {
   padding-left: 2.5rem;
   text-indent: -2.5rem;
+}
+
+/* On the phone layout a short block keeps only its outer card: no inner frame
+ * and no line numbers, so its text gets the full width. With the number gutter
+ * gone, wrapped lines need no hang-indent past it. */
+.chat-code-short > [data-streamdown="code-block"] > [data-streamdown="code-block-body"] {
+  @variant max-md {
+    padding: 0 0.25rem 0.25rem;
+    border-width: 0;
+    background-color: transparent;
+  }
+}
+.chat-code-short
+  > [data-streamdown="code-block"]
+  > [data-streamdown="code-block-body"]
+  code
+  > span {
+  @variant max-md {
+    padding-left: 0;
+    text-indent: 0;
+    &::before {
+      display: none;
+    }
+  }
 }
 
 /* Reserve the 1.5rem fullscreen button plus Streamdown's 0.5rem action gap.

@@ -2350,34 +2350,20 @@ describe("NewChatLandingScreen initial picker loading", () => {
       mockModelQueries(() => pendingModels);
       renderLanding();
 
-      expect(screen.getByTestId("new-chat-landing-host-chip")).toHaveAccessibleName(
-        expect.stringContaining("No host selected"),
-      );
-      expect(screen.getByTestId("new-chat-landing-workspace-chip")).toHaveAccessibleName(
-        "Working directory: No host selected",
-      );
-      expect(screen.getByTestId("new-chat-landing-workspace-chip")).toBeDisabled();
-      expect(screen.getByTestId("new-chat-landing-workspace-chip")).not.toHaveTextContent(
-        "No host selected",
-      );
-      expect(screen.getByTestId("new-chat-landing-branch-chip")).toHaveAccessibleName(
-        "No host selected",
-      );
-      expect(screen.getByTestId("new-chat-landing-branch-chip")).toBeDisabled();
-      expect(screen.getByTestId("new-chat-landing-branch-chip")).not.toHaveTextContent(
-        "No host selected",
-      );
+      const hostChip = screen.getByTestId("new-chat-landing-host-chip");
+      expect(hostChip).toHaveAccessibleName(expect.stringContaining("No host selected"));
+      // The chip says what to do instead of showing only a status dot and an icon.
+      expect(hostChip).toHaveTextContent("Choose host");
+      // With no host there is nothing to pick, so the folder, branch and permission chips
+      // are hidden instead of showing as unlabeled icons.
+      expect(screen.queryByTestId("new-chat-landing-workspace-controls")).toBeNull();
+      expect(screen.queryByTestId("new-chat-landing-workspace-chip")).toBeNull();
+      expect(screen.queryByTestId("new-chat-landing-branch-chip")).toBeNull();
       expect(screen.getByTestId("new-chat-landing-agent-select")).toHaveAccessibleName(
         "No host selected",
       );
       expect(screen.getByTestId("new-chat-landing-agent-select")).toBeDisabled();
-      expect(screen.getByTestId("new-chat-landing-permission-chip")).toHaveAccessibleName(
-        "Permission mode: No host selected",
-      );
-      expect(screen.getByTestId("new-chat-landing-permission-chip")).not.toHaveTextContent(
-        "No host selected",
-      );
-      expect(screen.getByTestId("new-chat-landing-permission-chip")).toBeDisabled();
+      expect(screen.queryByTestId("new-chat-landing-permission-chip")).toBeNull();
       expect(useHostModelOptionsMock).toHaveBeenCalledWith(
         null,
         "claude-native",
@@ -4230,6 +4216,66 @@ describe("NewChatLandingScreen", () => {
         expect.stringContaining("No host selected"),
       ),
     );
+  });
+
+  it("defaults to the online host on the server's commit over the name order", async () => {
+    // machine-1 sorts first by name, so only the build preference picks machine-2.
+    mockHosts([
+      { ...host("online", 1), build_commit: null, on_server_build: null },
+      { ...host("online", 2), build_commit: "abc123", on_server_build: true },
+    ]);
+    renderLanding();
+
+    await waitFor(() =>
+      expect(screen.getByTestId("new-chat-landing-host-chip")).toHaveAccessibleName(
+        "Host: machine-2, Online",
+      ),
+    );
+  });
+
+  it("moves its own pick to the host on the server's commit once that host reconnects", async () => {
+    // After a server restart both hosts list as online before their tunnels report a build.
+    mockHosts([
+      { ...host("online", 1), on_server_build: null },
+      { ...host("online", 2), on_server_build: null },
+    ]);
+    renderLanding();
+    const chip = screen.getByTestId("new-chat-landing-host-chip");
+    await waitFor(() => expect(chip).toHaveAccessibleName("Host: machine-1, Online"));
+
+    mockHosts([
+      { ...host("online", 1), on_server_build: null },
+      { ...host("online", 2), on_server_build: true },
+    ]);
+    fireEvent.change(screen.getByTestId("new-chat-landing-input"), {
+      target: { value: "rerender" },
+    });
+
+    await waitFor(() => expect(chip).toHaveAccessibleName("Host: machine-2, Online"));
+  });
+
+  it("keeps a remembered host when a host on the server's commit appears", async () => {
+    localStorage.setItem("omnigent:last-host-choice", "host_1");
+    mockHosts([
+      { ...host("online", 1), on_server_build: null },
+      { ...host("online", 2), on_server_build: null },
+    ]);
+    renderLanding();
+    const chip = screen.getByTestId("new-chat-landing-host-chip");
+    await waitFor(() => expect(chip).toHaveAccessibleName("Host: machine-1, Online"));
+
+    mockHosts([
+      { ...host("online", 1), on_server_build: null },
+      { ...host("online", 2), on_server_build: true },
+    ]);
+    fireEvent.change(screen.getByTestId("new-chat-landing-input"), {
+      target: { value: "rerender" },
+    });
+
+    await new Promise((resolve) => {
+      setTimeout(resolve, 50);
+    });
+    expect(chip).toHaveAccessibleName("Host: machine-1, Online");
   });
 
   it.each([false, true])(

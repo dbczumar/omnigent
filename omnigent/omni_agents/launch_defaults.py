@@ -17,7 +17,7 @@ from __future__ import annotations
 import logging
 import re
 from collections.abc import Callable, Iterable, Mapping
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, TypedDict
 
 if TYPE_CHECKING:
     from omnigent.stores.conversation_store import Conversation, ConversationStore
@@ -29,6 +29,12 @@ _logger = logging.getLogger(__name__)
 DEFAULT_AGENT_EFFORT = "medium"
 #: Marks a session whose defaults were applied, so they're applied only once.
 DEFAULTS_APPLIED_LABEL_KEY = "omni_agent.launch_defaults"
+
+
+class _LaunchDefaultUpdates(TypedDict, total=False):
+    reasoning_effort: str
+    model_override: str
+
 
 # Lighter variants never win over a full model, whatever their version.
 _LIGHTWEIGHT_TOKENS = frozenset({"haiku", "mini", "nano", "lite", "flash", "small", "spark"})
@@ -102,19 +108,54 @@ def strongest_model(options: Iterable[Any]) -> str | None:
     return str(max(rows, key=_rank)["id"])
 
 
-def _is_agent_session(conv: Conversation) -> bool:
+def is_agent_project_id(project_id: str | None) -> bool:
+    """Whether *project_id* is an agent's project; ``False`` when it can't be read."""
     from omnigent.omni_agents.automations import is_agent_project
 
-    if conv.project_id is None or conv.parent_conversation_id is not None:
-        return False
     reader = _project_reader
-    if reader is None:
+    if project_id is None or reader is None:
         return False
     try:
-        return is_agent_project(reader(conv.project_id))
+        return is_agent_project(reader(project_id))
     except Exception:
-        _logger.debug("project read failed for %s", conv.project_id, exc_info=True)
+        _logger.debug("project read failed for %s", project_id, exc_info=True)
         return False
+
+
+def _is_agent_session(conv: Conversation) -> bool:
+    return conv.parent_conversation_id is None and is_agent_project_id(conv.project_id)
+
+
+def default_effort(harness: str) -> str | None:
+    """Medium when *harness* takes it, else ``None``."""
+    from omnigent.util.reasoning_effort import efforts_for_harness
+
+    return (
+        DEFAULT_AGENT_EFFORT
+        if DEFAULT_AGENT_EFFORT in (efforts_for_harness(harness) or ())
+        else None
+    )
+
+
+async def default_model(harness: str, model_options: Callable[[str], Any]) -> str | None:
+    """The strongest launchable model the host lists for *harness*, or ``None``.
+
+    :param model_options: Awaitable factory returning the host's rows for a harness.
+    """
+    from omnigent.models.model_override import validate_model_override
+
+    def usable(row: Any) -> bool:
+        try:
+            validate_model_override(str(row.get("id") or ""))
+        except (AttributeError, ValueError):
+            return False
+        return True
+
+    try:
+        return strongest_model(filter(usable, await model_options(harness) or ()))
+    except Exception:
+        _logger.debug("model options unavailable for %s", harness, exc_info=True)
+        return None
 
 
 async def apply_agent_launch_defaults(
@@ -154,39 +195,21 @@ async def _apply(
 ) -> None:
     import asyncio
 
-    from omnigent.models.model_override import validate_model_override
-    from omnigent.util.reasoning_effort import efforts_for_harness
-
     if harness is None or (not after_harness_switch and DEFAULTS_APPLIED_LABEL_KEY in conv.labels):
         return
     if not await asyncio.to_thread(_is_agent_session, conv):
         return
-    model: str | None = None
-    if conv.model_override is None:
-
-        def usable(row: Any) -> bool:
-            try:
-                validate_model_override(str(row.get("id") or ""))
-            except (AttributeError, ValueError):
-                return False
-            return True
-
-        try:
-            model = strongest_model(filter(usable, await model_options(harness) or ()))
-        except Exception:
-            _logger.debug("model options unavailable for %s", conv.id, exc_info=True)
-    effort = (
-        DEFAULT_AGENT_EFFORT
-        if DEFAULT_AGENT_EFFORT in (efforts_for_harness(harness) or ())
-        else None
+    model = (
+        None if conv.model_override is not None else await default_model(harness, model_options)
     )
+    effort = default_effort(harness)
 
-    def write() -> dict[str, str]:
+    def write() -> _LaunchDefaultUpdates:
         # Re-read: a pick made while the host listed its models wins.
         fresh = conversation_store.get_conversation(conv.id)
         if fresh is None:
             return {}
-        updates: dict[str, str] = {}
+        updates: _LaunchDefaultUpdates = {}
         if fresh.reasoning_effort is None and effort is not None:
             updates["reasoning_effort"] = effort
         if fresh.model_override is None and model is not None:

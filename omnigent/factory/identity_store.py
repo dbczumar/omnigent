@@ -1103,6 +1103,7 @@ class SqlAlchemyProjectIdentityStore:
         session_overrides: Mapping[str, Any] | None = None,
         agent_id: object = UNCHANGED_AGENT,
         agent_id_if_unset: str | None = None,
+        manager_override_keys: frozenset[str] = frozenset(),
         on_updated: Callable[[ProjectIdentity, ProjectIdentity], None] | None = None,
     ) -> ProjectIdentity | None:
         """Change the given fields; replace the editable session override overlay.
@@ -1118,6 +1119,8 @@ class SqlAlchemyProjectIdentityStore:
         lands this way, and an agent the owner chose while it was minted stands.
         It is not a person's choice, so it needs no owner-in-person check.
 
+        :param manager_override_keys: Owner-only keys this actor, a Manager the
+            caller already checked, may also change in person; an agent never may.
         :returns: The identity, or ``None`` when it doesn't exist.
         :param on_updated: Receives the before and after snapshots after commit.
         """
@@ -1211,13 +1214,10 @@ class SqlAlchemyProjectIdentityStore:
                         if key in OWNER_ONLY_OVERRIDE_KEYS and key not in session_overrides
                     }
                     next_overrides = _serialized_overrides({**kept, **session_overrides})
-                _require_owner_in_person(
-                    project,
-                    actor_user_id,
-                    by_agent,
-                    _owner_only_changes(row.session_overrides, next_overrides),
-                    "change",
-                )
+                changed_keys = _owner_only_changes(row.session_overrides, next_overrides)
+                if not by_agent:
+                    changed_keys = [k for k in changed_keys if k not in manager_override_keys]
+                _require_owner_in_person(project, actor_user_id, by_agent, changed_keys, "change")
                 row.session_overrides = next_overrides
             row.updated_at = now_epoch()
             flush_envelope_rows(session)

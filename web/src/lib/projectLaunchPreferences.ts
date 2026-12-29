@@ -144,3 +144,56 @@ export function onProjectLaunchDefaultsCleared(listener: () => void): () => void
   window.addEventListener(CLEARED_EVENT, listener);
   return () => window.removeEventListener(CLEARED_EVENT, listener);
 }
+
+const AGENT_PICKS_STORAGE_KEY = "omnigent:agent-composer-picks";
+
+/** A model or effort picked in an agent's composer before its chat exists. */
+export interface AgentComposerPick {
+  model?: string;
+  effort?: string;
+}
+
+const agentPicksSchema = z.record(
+  z.string(),
+  z.record(z.string(), z.object({ model: z.string().optional(), effort: z.string().optional() })),
+);
+
+function readAgentPicks(): z.infer<typeof agentPicksSchema> {
+  try {
+    const parsed = agentPicksSchema.safeParse(
+      JSON.parse(window.localStorage.getItem(AGENT_PICKS_STORAGE_KEY) ?? "null"),
+    );
+    return parsed.success ? parsed.data : {};
+  } catch {
+    return {};
+  }
+}
+
+/**
+ * The model and effort last picked for `harness` in agent project `projectId`'s
+ * composer, so a pick made before the first send survives a reload. Agent
+ * projects keep their own picks: another chat's remembered pick (say Haiku)
+ * must not replace an agent's strong default. Never throws.
+ */
+export function readAgentComposerPick(projectId: string, harness: string): AgentComposerPick {
+  if (typeof window === "undefined") return {};
+  return readAgentPicks()[projectId]?.[harness] ?? {};
+}
+
+/** Merge `pick` into the agent project's remembered pick; swallows storage errors. */
+export function writeAgentComposerPick(
+  projectId: string,
+  harness: string,
+  pick: AgentComposerPick,
+): void {
+  if (typeof window === "undefined") return;
+  try {
+    const all = readAgentPicks();
+    const project = all[projectId] ?? {};
+    project[harness] = { ...project[harness], ...pick };
+    all[projectId] = project;
+    window.localStorage.setItem(AGENT_PICKS_STORAGE_KEY, JSON.stringify(all));
+  } catch {
+    // localStorage quota or access errors shouldn't break the composer.
+  }
+}

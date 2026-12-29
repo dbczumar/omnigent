@@ -8153,7 +8153,7 @@ async def apply_agent_defaults_after_harness_switch(
             if conv is not None and conv.host_id is not None and host_registry is not None
             else None
         )
-        if conv is None or host_conn is None:
+        if conv is None or host_conn is None or host_registry is None:
             return
         harness = await asyncio.to_thread(_resolve_harness, conv)
     except Exception:  # noqa: BLE001

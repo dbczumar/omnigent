@@ -525,6 +525,7 @@ async def test_ticket_moves_labels_assignees_and_final_updates(board: Any) -> No
         "in_progress": 0,
         "review": 0,
         "done": 1,
+        "canceled": 0,
     }
     await call("POST", ticket + "/comments", text="Too short", final=True, status=400)
     await call("POST", ticket + "/comments", text=FINAL, final=True)

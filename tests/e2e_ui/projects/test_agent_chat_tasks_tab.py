@@ -115,10 +115,10 @@ def test_agent_chat_opens_on_tasks_and_answers_an_ask_in_place(
     expect(tasks_tab).to_have_attribute("aria-selected", "true")
     for name in ("Files", "Changes", "Pull Requests"):
         expect(page.get_by_role("tab", name=name, exact=True)).to_have_count(0)
-    waiting = page.get_by_test_id("agent-tasks-waiting")
+    waiting = page.get_by_test_id("global-tasks-needs-you")
     expect(waiting.get_by_text(question)).to_be_visible()
     expect(
-        page.get_by_test_id("agent-tasks-open").get_by_text("Timer wake-ups are never lost")
+        page.get_by_test_id("global-tasks-list").get_by_text("Timer wake-ups are never lost")
     ).to_be_visible()
     if shots := os.environ.get("AGENT_TASKS_SCREENSHOT_DIR"):
         page.screenshot(path=str(Path(shots) / "agent-tasks-tab.png"))
@@ -155,9 +155,9 @@ def test_phone_agent_chat_opens_tasks_from_the_header_in_one_tap(
     tasks.tap()
     sheet = page.get_by_test_id("tasks-panel-drawer")
     expect(sheet).to_have_attribute("data-state", "open")
-    expect(sheet.get_by_test_id("agent-tasks-waiting").get_by_text(question)).to_be_visible()
+    expect(sheet.get_by_test_id("global-tasks-needs-you").get_by_text(question)).to_be_visible()
     expect(
-        sheet.get_by_test_id("agent-tasks-open").get_by_text("Timer wake-ups are never lost")
+        sheet.get_by_test_id("global-tasks-list").get_by_text("Timer wake-ups are never lost")
     ).to_be_visible()
     # Full screen once the slide-in transition settles.
     page.wait_for_function(

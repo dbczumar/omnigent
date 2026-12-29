@@ -2623,6 +2623,12 @@ def create_scheduled_tasks_router(
             else:
                 project = await _launch_project(owner, body.project_id, request=request)
         _remember_project(request, project)
+        if body.agent_id is None:
+            # Unreachable: _target_calling_agent names an agent or raises.
+            raise OmnigentError(
+                "agent_id is required: name the agent each run starts",
+                code=ErrorCode.INVALID_INPUT,
+            )
         agent, workspace, model_override, reasoning_effort = await _validate_launch_inputs(
             request,
             owner=owner,
@@ -3067,6 +3073,7 @@ def create_scheduled_tasks_router(
                 agent = omni_agent_automations.read_agent_project(factory, listed_id, owner=owner)
                 if (
                     agent is not None
+                    and factory is not None
                     and factory.enabled_for(agent.user_id)
                     and omni_agent_automations.agent_level(factory, agent, owner) is not None
                 ):

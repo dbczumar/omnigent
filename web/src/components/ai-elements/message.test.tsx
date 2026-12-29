@@ -1,3 +1,8 @@
+/// <reference types="node" />
+import { readFileSync } from "node:fs";
+import { transform } from "lightningcss";
+import { parse, type AtRule, type ChildNode, type Root } from "postcss";
+import { compile } from "tailwindcss";
 import userEvent from "@testing-library/user-event";
 import type { Element as HastElement, Root as HastRoot } from "hast";
 import {
@@ -645,6 +650,47 @@ it("preserves ordinary code fences in reasoning", () => {
   expect(screen.queryByRole("button", { name: "Toggle word wrap" })).toBeNull();
 });
 
+describe("MessageResponse table frame", () => {
+  const markdown = "| Time | Plan |\n| --- | --- |\n| 9:00 | Kickoff |";
+  it.each([
+    { name: "a reply", content: <MessageResponse>{markdown}</MessageResponse> },
+    {
+      name: "reasoning",
+      content: (
+        <Reasoning isStreaming>
+          <ReasoningContent>{markdown}</ReasoningContent>
+        </Reasoning>
+      ),
+    },
+  ])("draws one frame around a table in $name on the phone layout only", async ({ content }) => {
+    render(content);
+    const frame = (await screen.findByRole("table")).parentElement!;
+    const card = frame.parentElement!;
+    expect(card).toHaveAttribute("data-streamdown", "table-wrapper");
+    // The actions stay, above the table.
+    expect(within(card).getByTitle("View fullscreen")).toBeInTheDocument();
+
+    const css = await compiledTableCss([...card.classList, ...frame.classList]);
+    const box = (element: Element, layout: "phone" | "desktop") => {
+      const style = matchedStyle(css, element, layout);
+      return {
+        border: style["border-width"],
+        background: style["background-color"],
+        padding: style.padding,
+      };
+    };
+    const inner = { border: "1px", background: "var(--color-background)", padding: undefined };
+    expect(box(card, "phone")).toEqual({ border: "0", background: "#0000", padding: "0" });
+    expect(box(frame, "phone")).toEqual(inner);
+    expect(box(card, "desktop")).toEqual({
+      border: "1px",
+      background: "var(--color-sidebar)",
+      padding: "calc(var(--spacing) * 2)",
+    });
+    expect(box(frame, "desktop")).toEqual(inner);
+  });
+});
+
 describe("MessageResponse table fullscreen", () => {
   const tableMarkdown = "| Name | Value |\n| --- | --- |\n| Alpha | One |";
 
@@ -698,6 +744,56 @@ describe("MessageResponse table fullscreen", () => {
   });
 });
 
+/** The chat code block rules of index.css, compiled by Tailwind with the phone variant they use. */
+function compiledCodeBlockCss(): Promise<Root> {
+  return compiledCss((node) => node.type === "rule" && node.selector.startsWith(".chat-code-"));
+}
+
+/** These utility classes, then index.css's table card rule: unlayered in the app, so it wins there too. */
+function compiledTableCss(classes: string[]): Promise<Root> {
+  const theme =
+    "@theme { --spacing: 4px; --radius-lg: 8px; --radius-md: 6px; --color-border: gray; --color-sidebar: silver; --color-background: white; }";
+  return compiledCss(
+    (node) => node.type === "rule" && node.selector === '[data-streamdown="table-wrapper"]',
+    `${theme}\n@tailwind utilities;`,
+    classes,
+  );
+}
+
+async function compiledCss(
+  pick: (node: ChildNode) => boolean,
+  before = "",
+  classes: string[] = [],
+): Promise<Root> {
+  const picked = parse(readFileSync("src/index.css", "utf8")).nodes.filter(
+    (node) =>
+      (node.type === "atrule" && node.name === "custom-variant" && /^max-md\b/.test(node.params)) ||
+      pick(node),
+  );
+  const { build } = await compile([before, ...picked.map(String)].join("\n"));
+  // Flattens the nesting, so each selector can be matched on its own.
+  const flat = transform({
+    filename: "index.css",
+    code: Buffer.from(build(classes)),
+    targets: { safari: 15 << 16 },
+  });
+  return parse(flat.code.toString());
+}
+
+/** The declarations that reach an element, in source order: these rules never differ in specificity. */
+function matchedStyle(css: Root, element: Element, layout: "phone" | "desktop", pseudo = "") {
+  const style: Record<string, string> = {};
+  css.walkRules((rule) => {
+    const media = rule.parent?.type === "atrule" ? (rule.parent as AtRule) : null;
+    if (media && layout === "desktop") return;
+    const [, selector, target = ""] = /^(.*?)(::?before)?$/s.exec(rule.selector)!;
+    if (target.replace(/^:+/, "") !== pseudo.replace(/^:+/, "") || !element.matches(selector!))
+      return;
+    rule.walkDecls((decl) => void (style[decl.prop] = decl.value));
+  });
+  return style;
+}
+
 describe("MessageResponse code-block copy", () => {
   it("wraps code by default and exposes the wrap state through the toggle", async () => {
     const { container } = render(
@@ -716,6 +812,52 @@ describe("MessageResponse code-block copy", () => {
     fireEvent.click(toggle);
     expect(toggle).toHaveAttribute("aria-pressed", "true");
     expect(block).toHaveClass("chat-code-wrap");
+  });
+
+  it.each([
+    { lines: 1, short: true },
+    { lines: 15, short: true },
+    { lines: 16, short: false },
+  ])("marks a $lines-line block short: $short", async ({ lines, short }) => {
+    const code = Array.from({ length: lines }, (_, i) => `step ${i + 1}`).join("\n");
+    const { container } = render(
+      <MessageResponse>{`\`\`\`text\n${code}\n\`\`\``}</MessageResponse>,
+    );
+
+    await screen.findByRole("button", { name: "Copy Code" });
+    const block = container.querySelector(".chat-code-block")!;
+    expect(block.classList.contains("chat-code-short")).toBe(short);
+    // The phone rules in index.css reach the frame and the numbered lines by this path.
+    const lineSpans = block.querySelectorAll(
+      ':scope > [data-streamdown="code-block"] > [data-streamdown="code-block-body"] code > span',
+    );
+    expect(lineSpans).toHaveLength(lines);
+  });
+
+  it("drops a short block's inner frame and line numbers on the phone layout only", async () => {
+    const compiled = await compiledCodeBlockCss();
+    const fence = (lines: number) =>
+      `\`\`\`text\n${Array.from({ length: lines }, (_, i) => `step ${i + 1}`).join("\n")}\n\`\`\``;
+    const { container } = render(
+      <MessageResponse>{`${fence(3)}\n\n${fence(16)}`}</MessageResponse>,
+    );
+    await waitFor(() => expect(container.querySelectorAll(".chat-code-block")).toHaveLength(2));
+    const [short, long] = [...container.querySelectorAll(".chat-code-block")].map((block) => ({
+      body: block.querySelector('[data-streamdown="code-block-body"]')!,
+      line: block.querySelector('[data-streamdown="code-block-body"] code > span')!,
+    }));
+    const styles = (layout: "phone" | "desktop", { body, line }: NonNullable<typeof short>) => ({
+      frame: matchedStyle(compiled, body, layout)["border-width"],
+      number: matchedStyle(compiled, line, layout, "::before").display,
+      indent: matchedStyle(compiled, line, layout)["text-indent"],
+    });
+
+    expect(styles("phone", short!)).toEqual({ frame: "0", number: "none", indent: "0" });
+    // Everything else keeps Streamdown's frame and numbers, and the wrapped hang-indent.
+    const unchanged = { frame: undefined, number: undefined, indent: "-2.5rem" };
+    expect(styles("desktop", short!)).toEqual(unchanged);
+    expect(styles("phone", long!)).toEqual(unchanged);
+    expect(styles("desktop", long!)).toEqual(unchanged);
   });
 
   it("applies one block's wrap toggle to every code block and keeps it after a remount", async () => {

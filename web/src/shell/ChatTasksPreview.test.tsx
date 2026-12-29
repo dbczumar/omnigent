@@ -45,9 +45,9 @@ describe("ChatTasksPreview", () => {
   it("previews the count and the task in progress, and opens the Tasks tab on click", () => {
     render(<ChatTasksPreview conversationId="c" tasks={view(TODOS)} />);
     const preview = screen.getByTestId("tasks-preview");
-    expect(preview.textContent).toBe("Tasks1/3·Documenting it");
+    expect(preview.textContent).toBe("Plan1/3·Documenting it");
     expect(preview.getAttribute("aria-label")).toBe(
-      "Tasks, 1 of 3 finished: Documenting it. Open the Tasks tab",
+      "Plan, 1 of 3 finished: Documenting it. Open the Plan tab",
     );
     fireEvent.click(preview);
     expect(useSessionTasksActions.getState().tasksTabToOpen).toBe("c");
@@ -66,7 +66,7 @@ describe("ChatTasksPreview", () => {
         tasks={view([], { plan, progress, native: false, sessionWorking: false })}
       />,
     );
-    expect(screen.getByTestId("tasks-preview").textContent).toBe("Tasks2/2·Finished, 1 failed");
+    expect(screen.getByTestId("tasks-preview").textContent).toBe("Plan2/2·Finished, 1 failed");
   });
 
   it("leads with a task waiting for you, in pink", () => {
@@ -84,7 +84,7 @@ describe("ChatTasksPreview", () => {
       <ChatTasksPreview conversationId="c" tasks={view([], { plan, progress, native: false })} />,
     );
     const preview = screen.getByTestId("tasks-preview");
-    expect(preview.textContent).toBe("Tasks1/2·Waiting for you: approve");
+    expect(preview.textContent).toBe("Plan1/2·Waiting for you: approve");
     expect(within(preview).getByText("Waiting for you")).toHaveClass("text-brand-accent");
   });
 
@@ -97,7 +97,7 @@ describe("ChatTasksPreview", () => {
     );
     const preview = screen.getByTestId("tasks-preview");
     expect(preview.getAttribute("aria-label")).toBe(
-      "Tasks for Cut GET /orders p95 by 20%, 0 of 1 finished: Next: measure. Open the Tasks tab",
+      "Plan for Cut GET /orders p95 by 20%, 0 of 1 finished: Next: measure. Open the Plan tab",
     );
     fireEvent.focus(preview);
     expect(await screen.findByRole("tooltip")).toHaveTextContent("Cut GET /orders p95 by 20%");
@@ -118,7 +118,7 @@ describe("ChatTasksPreview", () => {
     expect(preview).toHaveAttribute("data-in-toolbar", "");
     // A row floating over the chat passes clicks through everywhere but the preview.
     expect(preview).toHaveClass("pointer-events-auto");
-    expect(preview.textContent).toBe("Tasks1/3·Documenting it");
+    expect(preview.textContent).toBe("Plan1/3·Documenting it");
     // The safe-area hook positions the banner below the header; the toolbar sits in its row.
     expect(container.firstElementChild).not.toHaveClass("chat-tasks-preview");
     fireEvent.click(preview);
