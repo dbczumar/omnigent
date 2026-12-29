@@ -12,7 +12,14 @@ from typing import Any
 import pytest
 
 from omnigent.factory import agent_activity
-from omnigent.factory.agent_activity import activity_summary, month_start
+from omnigent.factory.agent_activity import (
+    MERGED_PRS_STALE_SECONDS,
+    activity_summary,
+    month_start,
+    refresh_if_stale,
+)
+from omnigent.factory.beta.store import Doc
+from omnigent.omni_agents import entries
 from omnigent.omni_agents.guidance import AGENT_CREATE_TOOL_NAME, AGENT_LIST_TOOL_NAME
 from tests.server.routes.test_factory_identity_sessions import (
     ALICE,
@@ -33,8 +40,59 @@ _REFRESH_STEPS = 50
 @pytest.fixture(autouse=True)
 def _fresh_activity() -> Any:
     agent_activity.clear_cache()
+    entries.clear_managers_cache()
     yield
     agent_activity.clear_cache()
+    entries.clear_managers_cache()
+
+
+class _Board:
+    """Just the gate and refresh-marker reads ``refresh_if_stale`` makes.
+
+    A stand-in, not the real runtime: the case under test is a marker a build left
+    behind, which a live server only writes when a build is cut off midway.
+    """
+
+    def __init__(self, marker: dict[str, Any], updated_at: int) -> None:
+        self.beta = self
+        self._doc = Doc("p1", "merged_prs_refresh", "refresh", marker, updated_at, None)
+
+    def beta_open(self, project_id: str) -> bool:
+        return True
+
+    def get_doc(self, project_id: str, kind: str, key: str) -> Doc:
+        return self._doc
+
+    def project(self, project_id: str, **_: Any) -> None:
+        return None
+
+
+def test_a_build_cut_off_midway_is_resumed_once_its_mark_is_stale() -> None:
+    now = 1_800_000_000
+    building = {
+        "v": 1,
+        "complete": True,
+        "building": True,
+        "refreshed_at": now - 7_200,
+        "count": 3,
+    }
+    recent = _Board(building, updated_at=now - 60)
+    assert refresh_if_stale(recent, "p1", now=now) is False  # type: ignore[arg-type]
+    stalled = _Board(building, updated_at=now - MERGED_PRS_STALE_SECONDS - 1)
+    assert refresh_if_stale(stalled, "p1", now=now) is True  # type: ignore[arg-type]
+    fresh = {"v": 1, "complete": True, "refreshed_at": now - 60, "count": 3}
+    assert refresh_if_stale(_Board(fresh, now - 60), "p1", now=now) is False  # type: ignore[arg-type]
+
+
+def test_a_failed_gate_read_leaves_the_entry_without_activity() -> None:
+    class Broken:
+        def beta_open(self, project_id: str) -> bool:
+            raise RuntimeError("store down")
+
+    class Project:
+        id = "p1"
+
+    assert agent_activity.agent_activity(Broken(), Project()) is None  # type: ignore[arg-type]
 
 
 async def finish_with_prs(client: Any, project_id: str, title: str, prs: list[str]) -> None:

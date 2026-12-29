@@ -24,6 +24,8 @@ from typing import TYPE_CHECKING, Any
 
 from cachetools import TTLCache
 
+from omnigent.db.db_models import current_workspace_id
+
 if TYPE_CHECKING:
     from omnigent.entities import Project
     from omnigent.factory.runtime import FactoryRuntime
@@ -40,14 +42,17 @@ REFRESH_STEPS_MAX = 200
 MERGED_PRS_READ_MAX = 2_000
 #: Most finished-ticket pages one read takes.
 DONE_PAGES_MAX = 5
+#: Most background rebuilds one server runs at once; the rest wait for a later read.
+REFRESHES_MAX = 4
 _DONE_PAGE = 100
 _CACHE_MAX = 1_024
 
-_cache: TTLCache[tuple[str, str], dict[str, Any]] = TTLCache(
+# Keys carry the workspace: the same project id can exist in two workspaces.
+_cache: TTLCache[tuple[int, str, int], dict[str, Any]] = TTLCache(
     maxsize=_CACHE_MAX, ttl=ACTIVITY_TTL_SECONDS
 )
 _cache_lock = threading.Lock()
-_refreshing: set[str] = set()
+_refreshing: set[tuple[int, str]] = set()
 _refreshing_lock = threading.Lock()
 
 
@@ -135,24 +140,29 @@ def refresh_if_stale(factory: FactoryRuntime, project_id: str, *, now: float) ->
     """Start rebuilding a missing or stale merged-PR snapshot in the background.
 
     Returns whether a rebuild started; one runs per project at a time, and Factory's
-    lease keeps two servers from building the same one.
+    lease keeps two servers from building the same one. A build that stopped partway
+    (a restart, a rate limit) leaves its head marked building; once that mark is stale
+    the next read resumes it from the lease's checkpoint.
     """
     from omnigent.factory.beta import pr_metrics
 
     if not factory.beta_open(project_id):
         return False
-    head = pr_metrics._refresh_status(
-        factory.beta.get_doc(project_id, "merged_prs_refresh", "refresh")
-    )
-    if head is not None and (
-        head.get("building") is True
-        or now - (head.get("refreshed_at") or 0) < MERGED_PRS_STALE_SECONDS
-    ):
-        return False
-    with _refreshing_lock:
-        if project_id in _refreshing:
+    doc = factory.beta.get_doc(project_id, "merged_prs_refresh", "refresh")
+    head = pr_metrics._refresh_status(doc)
+    if doc is not None and head is not None:
+        if head.get("building") is True and now - doc.updated_at < MERGED_PRS_STALE_SECONDS:
             return False
-        _refreshing.add(project_id)
+        if (
+            head.get("building") is not True
+            and now - (head.get("refreshed_at") or 0) < MERGED_PRS_STALE_SECONDS
+        ):
+            return False
+    key = (current_workspace_id(), project_id)
+    with _refreshing_lock:
+        if key in _refreshing or len(_refreshing) >= REFRESHES_MAX:
+            return False
+        _refreshing.add(key)
     context = contextvars.copy_context()
 
     def run() -> None:
@@ -162,7 +172,7 @@ def refresh_if_stale(factory: FactoryRuntime, project_id: str, *, now: float) ->
             _logger.warning("Couldn't refresh merged PRs for %s", project_id, exc_info=True)
         finally:
             with _refreshing_lock:
-                _refreshing.discard(project_id)
+                _refreshing.discard(key)
 
     threading.Thread(target=run, name="omni-agent-merged-prs", daemon=True).start()
     return True
@@ -176,16 +186,18 @@ def agent_activity(
     ``merged_prs`` is ``None`` until a merged-PR snapshot has finished; a ``*_more``
     flag means the count stopped at its read cap.
     """
-    if factory is None or not factory.beta_open(project.id):
+    if factory is None:
         return None
     now = time.time() if now is None else now
     since = month_start(now)
-    key = (project.id, str(since))
+    key = (current_workspace_id(), project.id, since)
     with _cache_lock:
         cached = _cache.get(key)
     if cached is not None:
         return cached
     try:
+        if not factory.beta_open(project.id):
+            return None
         merged, merged_more = _merged_prs(factory, project.id, since)
         done, done_more = _tasks_done(factory, project, since)
     except Exception:

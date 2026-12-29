@@ -53,7 +53,10 @@ export function AgentEntryLine({
   const line = agent ? agentEntryLine(agent, viewerId) : "";
   if (!line) return null;
   return (
-    <span data-testid={testId} className={cn("truncate text-xs text-muted-foreground", className)}>
+    <span
+      data-testid={testId}
+      className={cn("line-clamp-2 text-xs text-muted-foreground", className)}
+    >
       {line}
     </span>
   );
