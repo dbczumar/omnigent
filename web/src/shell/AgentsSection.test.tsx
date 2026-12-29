@@ -1,5 +1,6 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type * as RoutingModule from "@/lib/routing";
 import type { OmniAgent } from "@/lib/omniAgentsApi";
@@ -153,6 +154,24 @@ it("gives every top-level agent a menu whose Agent settings opens its Settings p
   );
   fireEvent.click(screen.getByTestId("sidebar-agent-shared-settings"));
   expect(navigate).toHaveBeenCalledWith("/agents/shared");
+});
+
+it("highlights the agent whose thread is open", async () => {
+  api.listOmniAgents.mockResolvedValue([omni, agent("authoring")]);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  client.setQueryData(["session", "thread-1"], { labels: { omni_agent_thread: "authoring" } });
+  render(
+    <QueryClientProvider client={client}>
+      <MemoryRouter initialEntries={["/c/thread-1"]}>
+        <Routes>
+          <Route path="/c/:conversationId" element={<AgentsSection />} />
+        </Routes>
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+  const row = await screen.findByTestId("sidebar-agent-authoring");
+  expect(row.getAttribute("aria-current")).toBe("page");
+  expect(screen.getByTestId("sidebar-agent-omni").getAttribute("aria-current")).toBeNull();
 });
 
 it("gives Omni no menu, since it can only be reset", async () => {

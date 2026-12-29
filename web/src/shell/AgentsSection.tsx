@@ -32,7 +32,8 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
-import { useNavigate } from "@/lib/routing";
+import { useNavigate, useParams } from "@/lib/routing";
+import { useOmniAgentThreadId } from "@/hooks/useIsOmniAgentThread";
 import { cn } from "@/lib/utils";
 import {
   DELETED_OMNI_AGENTS_QUERY_KEY,
@@ -49,7 +50,7 @@ import {
 } from "@/lib/omniAgentsApi";
 import starfishIcon from "@/assets/omnigent-starfish-icon.png";
 import { DeleteAgentDialog } from "./DeleteAgentDialog";
-import { SIDEBAR_HOVER_HIGHLIGHT, SIDEBAR_ROW } from "./sidebarStyles";
+import { SIDEBAR_ACTIVE_HIGHLIGHT, SIDEBAR_HOVER_HIGHLIGHT, SIDEBAR_ROW } from "./sidebarStyles";
 
 /** Where a click on an agent goes: its thread, or a new chat in its project. */
 export function agentDestination(agent: OmniAgent, conversationId: string | null): string {
@@ -107,6 +108,8 @@ export function AgentsSection() {
     queryFn: ({ signal }) => listOmniAgents(signal),
     staleTime: 30_000,
   });
+  const { conversationId: activeConversationId } = useParams<{ conversationId: string }>();
+  const activeAgentId = useOmniAgentThreadId(activeConversationId ?? null);
 
   const open = async (agent: OmniAgent) => {
     let conversationId: string | null = null;
@@ -177,6 +180,7 @@ export function AgentsSection() {
               <li key={agent.id}>
                 <AgentRow
                   agent={agent}
+                  active={agent.id === activeAgentId}
                   onOpen={() => void open(agent)}
                   onDelete={canEditOmniAgent(agent) ? () => setDeleting(agent) : undefined}
                   caret={
@@ -195,6 +199,7 @@ export function AgentsSection() {
                         <AgentRow
                           agent={child}
                           nested
+                          active={child.id === activeAgentId}
                           onOpen={() => {
                             // Keep the row the viewer just opened in view.
                             setExpanded((e) => ({ ...e, [agent.id]: true }));
@@ -238,6 +243,7 @@ export function AgentsSection() {
 function AgentRow({
   agent,
   nested = false,
+  active = false,
   caret,
   onOpen,
   onPromote,
@@ -245,6 +251,8 @@ function AgentRow({
 }: {
   agent: OmniAgent;
   nested?: boolean;
+  /** Whether the open chat is this agent's thread. */
+  active?: boolean;
   caret?: { open: boolean; toggle: () => void };
   onOpen: () => void;
   onPromote?: () => void;
@@ -259,10 +267,12 @@ function AgentRow({
         type="button"
         data-testid={testId}
         title={agent.description || agent.name}
+        aria-current={active ? "page" : undefined}
         onClick={onOpen}
         className={cn(
           SIDEBAR_ROW,
           SIDEBAR_HOVER_HIGHLIGHT,
+          active && SIDEBAR_ACTIVE_HIGHLIGHT,
           "flex w-full items-center border-0 text-left text-foreground transition-colors",
           nested && "pl-7",
           (caret || menu) && "pr-8",
