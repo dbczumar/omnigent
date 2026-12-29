@@ -15,12 +15,15 @@ from __future__ import annotations
 import math
 import re
 from dataclasses import dataclass
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from omnigent.errors import ErrorCode, OmnigentError
 from omnigent.planes.project_records import PROJECT_MANDATE_MAX_BYTES, validate_mandate
+
+if TYPE_CHECKING:
+    from omnigent.omni_agents.scope import ActingFor
 
 #: The mandate's soft size target, in estimated tokens.
 MANDATE_TARGET_TOKENS = 1_500
@@ -399,3 +402,51 @@ def apply_mandate_edit(mandate: str, edit: MandateEdit) -> str:
     if mandate.endswith("\n") and result:
         result += doc.eol + "\n"
     return validate_mandate(result)
+
+
+#: Why a worker on a task can't change the agent's rules: it acts for the task's requester.
+TASK_MANDATE_REFUSAL = (
+    "only this agent's Managers can change its rules (its mandate), and the person this "
+    "task is for is {role}. Don't change the rule or work around it. Say which rule "
+    "stands in the way in your report, and ask one of the agent's Managers to make the "
+    "change."
+)
+#: A session on tasks for no single person, or with none read, has no one's rights to use.
+TASK_NO_REQUESTER_MANDATE = (
+    "this session works on tasks for no single person, so it can't change the agent's "
+    "rules (its mandate). Only a Manager can, and only on a task they asked for."
+)
+#: The person a task is for has no access to the agent, so the task can't reach its rules.
+TASK_NO_ACCESS_MANDATE = (
+    "the person this task is for has no access to this agent, so this session can't "
+    "change its rules (its mandate). Say so in your report."
+)
+
+
+def level_role(level: int | None) -> str:
+    from omnigent.factory.access import LEVEL_NAMES
+
+    return {"Editor": "an Editor", "Viewer": "a Viewer"}.get(
+        LEVEL_NAMES.get(level, "") if level is not None else "", "not a Manager"
+    )
+
+
+def worker_mandate_refusal(acting: ActingFor | None, *, proposing: bool) -> str | None:
+    """Why a worker acting with *acting*'s rights may not write the mandate, or ``None``.
+
+    A write needs a Manager, so an Editor's worker is refused a write but may propose
+    one: ``proposing`` lets it through, and the caller files a proposal instead. No
+    single requester, or one without access, is refused either way. ``None`` means the
+    session isn't a worker. The reason has no ``Refused:`` prefix; the caller adds it.
+    """
+    from omnigent.server.auth import LEVEL_MANAGE
+
+    if acting is None:
+        return None
+    if acting.person is None:
+        return TASK_NO_REQUESTER_MANDATE
+    if acting.level is None:
+        return TASK_NO_ACCESS_MANDATE
+    if not proposing and acting.level < LEVEL_MANAGE:
+        return TASK_MANDATE_REFUSAL.format(role=level_role(acting.level))
+    return None

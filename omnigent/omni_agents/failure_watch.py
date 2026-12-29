@@ -11,9 +11,9 @@ it into one of four states:
   so the board scan's own reminder at one threshold has already gone unanswered.
 
 A prompt gets one activity line, so the person who can answer sees why work paused.
-A dead or stalled worker is restarted, at most :data:`MAX_RESTARTS` times and
-:data:`RESTART_COOLDOWN_S` apart. A worker with no live session is started again through
-the per-ticket worker path. Otherwise the project's coordinator
+A dead or stalled worker is restarted, at most :data:`MAX_RESTARTS` times (Urgent work
+:data:`URGENT_MAX_RESTARTS`) and :data:`RESTART_COOLDOWN_S` apart. A worker with no live
+session is started again through the per-ticket worker path. Otherwise the project's coordinator
 (the router, usually the Lead) is asked to restart it with its own authority. When the
 worker is the coordinator itself, the request goes to that session, which resumes it.
 If the worker still isn't healthy after the last try, the ticket gets a ``stuck`` label
@@ -64,7 +64,11 @@ from omnigent.mcp_selection import FACTORY_MCP_SERVICE
 from omnigent.omni_agents import agent_block
 from omnigent.omni_agents import budget as omni_budget
 from omnigent.omni_agents.guidance import BUDGET_PAUSED_RULE
-from omnigent.omni_agents.hand_off_delivery import delivery_state, note_delivery
+from omnigent.omni_agents.hand_off_delivery import (
+    DELIVERY_NOTE_KIND,
+    delivery_state,
+    note_delivery,
+)
 from omnigent.omni_agents.hand_offs import (
     HAND_OFF_CHAT_LABEL,
     HAND_OFF_STALL_SECONDS,
@@ -73,6 +77,7 @@ from omnigent.omni_agents.hand_offs import (
     OWN_WORK_QUIET_SECONDS,
     OWN_WORK_RETRY_SECONDS,
     STUCK_VIA_LABEL,
+    URGENT_ASK_LABEL,
     hand_off_failure_reason,
     hand_off_progress,
     hand_off_stall_reason,
@@ -83,6 +88,7 @@ from omnigent.omni_agents.hand_offs import (
 )
 from omnigent.omni_agents.scope import TASK_LABEL_KEY
 from omnigent.omni_agents.task_outcomes import post_paused
+from omnigent.omni_agents.wakes import is_urgent_ticket
 from omnigent.planes.api import TurnDelivery, TurnDeliveryRequest
 from omnigent.planes.project_records import (
     BACK_OFFICE_IDENTITY_UUID,
@@ -110,6 +116,8 @@ _logger = logging.getLogger(__name__)
 
 STUCK_LABEL = "stuck"
 MAX_RESTARTS = 3
+#: Urgent work gets one restart before a person is asked, not the full set.
+URGENT_MAX_RESTARTS = 1
 RESTART_COOLDOWN_S = 5 * 60
 #: A worker counts as stalled after this many stall thresholds without progress.
 STALL_FACTOR = 2
@@ -126,6 +134,9 @@ _EVENTS_READ = 50
 SYSTEM_ACTOR_NAME = "failure-watch"
 #: How many paused lines the watch remembers writing; the chat's own dedupe backs it.
 _PAUSED_TOLD_MAX = 10_000
+#: How far back a task's activity is read for its latest delivery line.
+_DELIVERY_LINE_LOOKBACK = 20
+_TAKEN_SUFFIX = " took the request."
 FAILURE_WATCH_AGENT_ID = uuid.uuid5(uuid.NAMESPACE_URL, "omnigent:omni-agents:failure-watch").hex
 #: The payload key whose value marks an event as this watcher's.
 MARKER_KEY = "failure_watch"
@@ -239,6 +250,9 @@ def read_cycle(events: Sequence[TicketEvent]) -> Cycle:
         if kind in ("recovered", "stuck"):
             after_lasting_failure = kind == "stuck" and bool(marker.get("cause"))
             break
+        if kind == "urgent_asked" and key is None and isinstance(marker.get("cycle"), str):
+            # The ask is written before the cycle's first restart: keep its key for that.
+            key = marker.get("cycle")
         if kind == "restart":
             tries += 1
             last_try_at = max(last_try_at, event.created_at)
@@ -320,6 +334,31 @@ def watch_notice_header(what: str, waited: float | None = None) -> str:
     return f"[System: {what}{after}]"
 
 
+#: How the early ask's own labels start, so taking it back leaves anyone else's alone.
+_URGENT_ASK_REASON = "urgent, and "
+_URGENT_ASK_QUESTION = "Urgent work on "
+
+
+def _without_urgent_ask(labels: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
+    """*labels* without an Urgent task's early ask, keeping a question someone else asked."""
+
+    def ours(label: dict[str, Any]) -> bool:
+        key, value = label.get("key"), str(label.get("value") or "")
+        return (
+            key == URGENT_ASK_LABEL
+            or (key == STUCK_LABEL and value.startswith(_URGENT_ASK_REASON))
+            or (key == NEEDS_HUMAN_LABEL and value.startswith(_URGENT_ASK_QUESTION))
+        )
+
+    return [label for label in labels if not ours(label)]
+
+
+def _restart_limit(ticket: Ticket) -> int:
+    return (
+        URGENT_MAX_RESTARTS if is_urgent_ticket(ticket.labels, ticket.priority) else MAX_RESTARTS
+    )
+
+
 def _reference(ticket: Ticket) -> str:
     return f"T-{ticket.number}" if ticket.number else f"ticket {ticket.id}"
 
@@ -352,6 +391,8 @@ class FailureWatch:
         self._project_after: tuple[int, str] | None = None
         # The tasks whose paused line this watch has written, by month and limit.
         self._paused_told: set[tuple[str, str]] = set()
+        # The hand-offs whose "took the request" line this watch has written.
+        self._took_told: set[str] = set()
         # Projects with a hand-off that hasn't started, until when to look at them closely.
         # The regular pass reaches a project only every few minutes once there are many.
         self._hot: dict[tuple[int, str], float] = {}
@@ -491,8 +532,13 @@ class FailureWatch:
                         not role
                         or role in roles.retired
                         or role not in roles.names
-                        or has_label(ticket, STUCK_LABEL)
-                        or has_label(ticket, NEEDS_HUMAN_LABEL)
+                        or (
+                            (
+                                has_label(ticket, STUCK_LABEL)
+                                or has_label(ticket, NEEDS_HUMAN_LABEL)
+                            )
+                            and not has_label(ticket, URGENT_ASK_LABEL)
+                        )
                         or has_label(ticket, WAITING_LABEL)
                     ):
                         continue
@@ -584,6 +630,10 @@ class FailureWatch:
         started, acknowledged = await asyncio.to_thread(
             hand_off_progress, self._conversations, ticket
         )
+        if started is True and not ours:
+            # A request noted queued when sent says so once its thread takes it; a Stuck
+            # flag coming off says it started instead.
+            await self._note_taken(project, ticket, agent)
         theirs = (
             await asyncio.to_thread(self._their_task, agent, thread_id, acknowledged)
             if started is True and acknowledged and not ours
@@ -827,6 +877,41 @@ class FailureWatch:
             )
         except Exception:
             _logger.warning("Failure watch could not note a hand-off's delivery", exc_info=True)
+
+    def _last_delivery_line(self, project: Project, ticket: Ticket) -> str | None:
+        events = self._factory.tickets.list_events(
+            project.id, ticket.id, limit=_DELIVERY_LINE_LOOKBACK, newest_first=True
+        ).items
+        for event in events:
+            marker = event.payload.get(MARKER_KEY)
+            if isinstance(marker, dict) and marker.get("kind") == DELIVERY_NOTE_KIND:
+                text = event.payload.get("text")
+                return text if isinstance(text, str) else None
+        return None
+
+    async def _note_taken(self, project: Project, ticket: Ticket, agent: str) -> None:
+        """Follow a delivery line that left the request waiting with one saying it's taken."""
+        if ticket.id in self._took_told:
+            return
+        try:
+            last = await asyncio.to_thread(self._last_delivery_line, project, ticket)
+            if last is not None and not last.endswith(_TAKEN_SUFFIX):
+                await asyncio.to_thread(
+                    note_delivery,
+                    self._factory,
+                    project,
+                    ticket.id,
+                    f"{agent}'s thread{_TAKEN_SUFFIX}",
+                    actor_name=SYSTEM_ACTOR_NAME,
+                    marker_key=MARKER_KEY,
+                    agent_id=FAILURE_WATCH_AGENT_ID,
+                )
+        except Exception:
+            _logger.warning("Failure watch could not note a hand-off's start", exc_info=True)
+            return
+        if len(self._took_told) >= _PAUSED_TOLD_MAX:
+            self._took_told.clear()
+        self._took_told.add(ticket.id)
 
     async def _resume_thread(self, thread_id: str) -> None:
         """Send a hand-off thread's saved request on, starting its runner if it's gone.
@@ -1266,6 +1351,11 @@ class FailureWatch:
                 and progress is not None
                 and progress.position > cycle.last_try_position
             ):
+                if has_label(ticket, URGENT_ASK_LABEL):
+                    if progress.actor.session_id is None:
+                        # A person's reply to the ask is no sign the worker is back.
+                        return
+                    await self._withdraw_urgent_ask(project, ticket, actor)
                 await self._record(
                     ticket,
                     cycle,
@@ -1306,8 +1396,28 @@ class FailureWatch:
                 marker={"kind": "stuck", "cycle": cycle.key, "cause": cause},
             )
             return
-        if cycle.tries >= MAX_RESTARTS:
+        urgent = is_urgent_ticket(ticket.labels, ticket.priority)
+        limit = _restart_limit(ticket)
+        if urgent and not cycle.tries and not has_label(ticket, STUCK_LABEL):
+            # Urgent work doesn't wait out a restart: a person is asked now, and the ask
+            # is withdrawn if the restart below brings the worker back.
+            reference = _reference(ticket)
+            await self._flag_stuck(
+                project,
+                ticket,
+                actor,
+                reason=f"{_URGENT_ASK_REASON}{found.reason}",
+                question=(
+                    f"{_URGENT_ASK_QUESTION}{reference} failed: {found.reason}. It's being "
+                    "restarted now; this clears by itself if the worker comes back."
+                ),
+                marker={"kind": "urgent_asked", "cycle": cycle.key},
+                extra_labels=[{"key": URGENT_ASK_LABEL, "value": cycle.key}],
+            )
+        if cycle.tries >= limit:
             reason = f"{_tries(cycle.tries)} didn't help: {found.reason}"
+            if urgent:
+                reason = f"urgent, and {reason}"
             await self._flag_stuck(
                 project,
                 ticket,
@@ -1326,7 +1436,8 @@ class FailureWatch:
             ticket,
             cycle,
             f"restart:{attempt}",
-            f"Restarting the worker because {found.reason}. Try {attempt} of {MAX_RESTARTS}.",
+            f"Restarting the worker because {found.reason}. Try {attempt} of {limit}."
+            + (" It's Urgent, so a person has been asked too." if urgent else ""),
             actor,
             session_id=worker.id if worker is not None else None,
         ):
@@ -1377,7 +1488,7 @@ class FailureWatch:
                 f"{found.reason}. Role id: `{role}`.\n\n{details}\n\n"
                 f"Restart it now with {FACTORY_MCP_SERVICE}__identity_session {how}, then "
                 f"tell it to pick {reference} back up. This is try {attempt} of "
-                f"{MAX_RESTARTS}; after that the task is flagged Stuck for a person."
+                f"{_restart_limit(ticket)}; after that the task is flagged Stuck for a person."
             )
         else:
             _logger.warning("Failure watch found no coordinator for %s", project.id)
@@ -1416,6 +1527,29 @@ class FailureWatch:
             return None
         return session.id
 
+    async def _withdraw_urgent_ask(
+        self, project: Project, ticket: Ticket, actor: EventActor
+    ) -> None:
+        """Take back the ask an Urgent ticket got on its first failure, once it's back up."""
+
+        def edit(_project: Any, locked: Ticket, _latest: Any) -> TicketChange:
+            if not has_label(locked, URGENT_ASK_LABEL):
+                return TicketChange()
+            return TicketChange(
+                labels=_without_urgent_ask(locked.labels),
+                payload={
+                    "text": "Not stuck: the worker is back up, so the question is withdrawn.",
+                    "system_actor": SYSTEM_ACTOR_NAME,
+                    MARKER_KEY: {"kind": "urgent_ask_withdrawn"},
+                },
+            )
+
+        written = await asyncio.to_thread(
+            self._factory.tickets.edit_ticket, project.id, ticket.id, actor=actor, edit=edit
+        )
+        if written is not None and written[1]:
+            self._factory.ticket_events_written(written[0], written[1])
+
     async def _flag_stuck(
         self,
         project: Project,
@@ -1425,16 +1559,26 @@ class FailureWatch:
         reason: str,
         question: str,
         marker: dict[str, Any],
+        extra_labels: Sequence[dict[str, str]] = (),
     ) -> None:
-
         def edit(_project: Any, locked: Ticket, _latest: Any) -> TicketChange:
-            # Under the ticket's lock, so concurrent passes flag it once.
-            if has_label(locked, STUCK_LABEL) or has_label(locked, NEEDS_HUMAN_LABEL):
+            # Under the ticket's lock, so concurrent passes flag it once. An Urgent ticket's
+            # early ask gives way to the flag that follows it, which says what happened since.
+            urgent_ask = has_label(locked, URGENT_ASK_LABEL)
+            if not urgent_ask and (
+                has_label(locked, STUCK_LABEL) or has_label(locked, NEEDS_HUMAN_LABEL)
+            ):
                 return TicketChange()
-            labels = [*locked.labels]
+            if urgent_ask and extra_labels:
+                return TicketChange()
+            labels = _without_urgent_ask(locked.labels) if urgent_ask else [*locked.labels]
+            if any(label.get("key") in (STUCK_LABEL, NEEDS_HUMAN_LABEL) for label in labels):
+                # Someone asked their own question since: it stands, and the ask just ends.
+                return TicketChange(labels=labels)
             labels += [
                 {"key": STUCK_LABEL, "value": reason[:200]},
                 {"key": NEEDS_HUMAN_LABEL, "value": question[:200]},
+                *extra_labels,
             ]
             return TicketChange(
                 labels=labels,

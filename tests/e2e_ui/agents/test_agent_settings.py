@@ -1,6 +1,6 @@
 """E2E: renaming an agent on its Settings page reaches its chat header and the Agents list.
 
-The agent's thread chat links to ``/agents/<id>``; a saved rename must show
+The agent's thread chat's actions menu links to ``/agents/<id>``; a saved rename must show
 in the page title, then in the thread's breadcrumb and the sidebar row once the
 person goes back to chat. Real server and SPA.
 """
@@ -45,7 +45,11 @@ def test_rename_on_settings_page_shows_in_chat_header_and_agents_list(
     ).raise_for_status()
 
     page.goto(f"{base_url}/c/{thread_id}")
-    page.get_by_test_id("chat-header-agent-settings").click(timeout=30_000)
+    # Settings sits in the header's actions menu; the bar keeps no separate button.
+    header = page.get_by_role("banner")
+    expect(header.get_by_role("link", name="Agent settings")).to_have_count(0)
+    header.get_by_role("button", name="Conversation actions").click(timeout=30_000)
+    page.get_by_role("menuitem", name="Agent settings").click()
     expect(page).to_have_url(re.compile(rf"/agents/{agent['id']}$"))
     title = page.get_by_test_id("agent-settings-title")
     expect(title).to_have_text(old_name, timeout=30_000)

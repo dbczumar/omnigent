@@ -19,6 +19,7 @@ from omnigent.factory import notifications, ticket_store, tickets
 from omnigent.factory.assignees import ASSIGNEE_LABEL, identity_assignee
 from omnigent.factory.identity_store import LEAD_IDENTITY_UUID
 from omnigent.factory.notifications import FactoryNotifications
+from omnigent.factory.priority import PRIORITY_HIGH, PRIORITY_NONE, PRIORITY_URGENT
 from omnigent.factory.project_settings import factory_settings
 from omnigent.factory.responder import ASSIGNEE
 from omnigent.factory.stages import project_stages
@@ -29,7 +30,7 @@ from omnigent.factory.ticket_store import (
     NOTIFICATION_SKIPPED,
     TicketEvent,
 )
-from omnigent.omni_agents.wakes import coordinator_wake, wakes_now
+from omnigent.omni_agents.wakes import coordinator_wake, is_urgent_ticket, wakes_now
 from omnigent.stores.project_store.sqlalchemy_store import SqlAlchemyProjectStore
 from tests.factory.test_notifications import OWNER, _Board, _written
 
@@ -327,6 +328,70 @@ async def test_anything_on_an_urgent_ticket_wakes_the_coordinator_at_once(
         )
     )
     assert board.sent.to() == [router]
+
+
+async def test_raising_a_ticket_to_urgent_priority_wakes_the_coordinator_at_once(
+    board: _Board, clock: list[int]
+) -> None:
+    project = _agent_board(board)
+    ticket, _worker, router = _assigned(board, project)
+    changes = _written(
+        lambda: tickets.update_ticket(
+            board.factory, board.person(project), ticket, priority="urgent"
+        )
+    )
+    await board.worker.after_write(changes)
+    assert router in board.sent.to()
+    assert "Priority: Urgent" in "".join(turn.text for turn in board.sent.turns)
+
+
+async def test_a_ticket_at_urgent_priority_wakes_the_coordinator_for_later_routine_news(
+    board: _Board, clock: list[int]
+) -> None:
+    project = _agent_board(board)
+    ticket, worker, router = _assigned(board, project)
+    tickets.update_ticket(board.factory, board.person(project), ticket, priority="urgent")
+    await board.worker.run_pass()
+    board.sent.turns.clear()
+    await board.worker.after_write(
+        _written(
+            lambda: tickets.update_ticket(
+                board.factory, board.agent(project, worker), ticket, stage_id=_end_stage(project)
+            )
+        )
+    )
+    assert board.sent.to() == [router]
+
+
+async def test_urgency_comes_from_the_priority_field_or_the_fallback_label() -> None:
+    assert is_urgent_ticket([], PRIORITY_URGENT)
+    assert is_urgent_ticket([{"key": "priority", "value": "Medium"}], PRIORITY_URGENT)
+    assert not is_urgent_ticket([], PRIORITY_HIGH)
+    assert not is_urgent_ticket([], PRIORITY_NONE)
+    assert is_urgent_ticket([{"key": "priority", "value": "urgent"}])
+    assert not is_urgent_ticket([{"key": "priority", "value": "high"}], PRIORITY_NONE)
+
+
+async def test_coordinator_wakes_read_the_ticket_priority(board: _Board) -> None:
+    agents = _agent_board(board)
+    settings = factory_settings(agents.config)
+    ticket = board.ticket(agents)
+    active = next(stage.id for stage in project_stages(settings).stages if not stage.is_complete)
+    created = next(
+        event
+        for event in board.factory.tickets.list_events(agents.id, ticket).items
+        if event.kind == "created"
+    )
+    moved = replace(created, kind="updated", payload={"changes": {"stage_id": active}})
+    assert coordinator_wake(agents, moved, settings, ticket_priority=PRIORITY_NONE) is None
+    assert coordinator_wake(agents, moved, settings, ticket_priority=PRIORITY_HIGH) is None
+    assert coordinator_wake(agents, moved, settings, ticket_priority=PRIORITY_URGENT) == "urgent"
+    assert (
+        coordinator_wake(
+            agents, moved, settings, ticket_labels=[], ticket_priority=PRIORITY_URGENT
+        )
+        == "urgent"
+    )
 
 
 async def test_on_other_boards_a_finished_ticket_waits_for_the_digest(board: _Board) -> None:

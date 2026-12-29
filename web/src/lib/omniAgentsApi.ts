@@ -7,19 +7,6 @@ import { authenticatedFetch } from "./identity";
 import { apiErrorFromResponse } from "./apiError";
 import { timezoneRequestHeaders } from "./timezones";
 
-/** This month's work from an agent's board (server: `agent_activity`). */
-export interface OmniAgentActivity {
-  /** PRs merged since `since`, or null until the board's PR snapshot is built. */
-  merged_prs: number | null;
-  merged_prs_more?: boolean;
-  tasks_done: number;
-  tasks_done_more?: boolean;
-  /** Start of the month counted, in epoch seconds (UTC). */
-  since: number;
-  /** One line, e.g. "7 PRs merged · 12 tasks done this month". */
-  summary: string;
-}
-
 export interface OmniAgent {
   object: "omni_agent";
   id: string;
@@ -52,8 +39,6 @@ export interface OmniAgent {
   is_new?: boolean;
   /** The monthly spend limit in micro-dollars, or null for no limit. */
   monthly_limit_micros?: number | null;
-  /** What the agent got done this month, or null when its board can't be read. */
-  activity?: OmniAgentActivity | null;
   /** When the agent was deleted, for one in the recently deleted list. */
   deleted_at?: number | null;
   /** Last moment a deleted agent can be restored. */
@@ -108,8 +93,13 @@ export async function listOmniAgents(signal?: AbortSignal): Promise<OmniAgent[]>
   return body.data;
 }
 
+/** The new-agent chat: nothing is created until its first message is sent. */
+export const NEW_AGENT_PARAM = "new-agent";
+export const NEW_AGENT_CHAT_PATH = `/?${NEW_AGENT_PARAM}=1`;
+
+/** With no name the server names the agent "New agent" and it renames itself on its first turn. */
 export async function createOmniAgent(input: {
-  name: string;
+  name?: string;
   description?: string;
   instructions?: string;
 }): Promise<OmniAgent> {
@@ -423,6 +413,19 @@ export async function restoreOmniAgent(agentId: string): Promise<OmniAgent> {
   );
 }
 
+/** The caller's agents with a turn running, and the tasks their workers run. */
+export interface OmniAgentsWorking {
+  agents: string[];
+  tasks: { project_id: string; ticket_id: string }[];
+}
+
+/** Its own root, so refreshing the agent list doesn't refetch it and the reverse. */
+export const OMNI_AGENTS_WORKING_QUERY_KEY = ["omni-agents-working"] as const;
+
+export async function getOmniAgentsWorking(signal?: AbortSignal): Promise<OmniAgentsWorking> {
+  return json(await authenticatedFetch(`${BASE}/working`, { signal }));
+}
+
 export const DELETED_OMNI_AGENTS_QUERY_KEY = ["omni-agents", "deleted"] as const;
 
 /** The caller's deleted agents that can still be restored, newest first. */
@@ -614,6 +617,9 @@ export async function updateOmniAgentSkill(
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(change),
         retryRateLimited: true,
+        replaces: Object.keys(change).map(
+          (field) => `omni-agent:${agentId}:skill:${name}:${field}`,
+        ),
       },
     ),
   );
