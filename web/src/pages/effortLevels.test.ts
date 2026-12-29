@@ -115,22 +115,6 @@ describe("effortLevelsForConv", () => {
   });
 });
 
-describe("permission chip in an agent's chat", () => {
-  it("shows the mode control in a chat with Omni or another agent", () => {
-    const thread = { omni_agent_thread: "omni_proj" };
-    expect(
-      shouldShowPermissionModeControl({
-        labels: { ...thread, "omnigent.wrapper": "claude-code-native-ui" },
-      }),
-    ).toBe(true);
-    expect(
-      shouldShowCodexApprovalModeControl({
-        labels: { ...thread, "omnigent.wrapper": "codex-native-ui" },
-      }),
-    ).toBe(true);
-  });
-});
-
 describe("shouldShowModelPicker", () => {
   it("returns true for claude-code-native-ui wrapper", () => {
     const conv = { labels: { "omnigent.wrapper": "claude-code-native-ui" } };
@@ -269,6 +253,23 @@ describe("shouldShowCodexApprovalModeControl", () => {
       false,
     );
     expect(shouldShowCodexApprovalModeControl(null)).toBe(false);
+  });
+});
+
+describe("an agent's thread", () => {
+  // It's the person's own front-lead session, and a stalled one in Manual must say so.
+  it("shows the same permission or approval mode as any session on its harness", () => {
+    const thread = { omni_agent_thread: "omni" };
+    expect(
+      shouldShowPermissionModeControl({
+        labels: { "omnigent.wrapper": "claude-code-native-ui", ...thread },
+      }),
+    ).toBe(true);
+    expect(
+      shouldShowCodexApprovalModeControl({
+        labels: { "omnigent.wrapper": "codex-native-ui", ...thread },
+      }),
+    ).toBe(true);
   });
 });
 

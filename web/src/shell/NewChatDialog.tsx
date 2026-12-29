@@ -7453,18 +7453,6 @@ function NewChatLandingContent({
       )
         createLabels[OMNI_AGENT_THREAD_LABEL] = resolvedProject.omni_agent_id;
 
-      // The server starts a chat with an Omni Agent in automatic review, so a person who
-      // picked the harness's own default asks for its manual mode instead.
-      const omniAgentManualPick =
-        createLabels[OMNI_AGENT_THREAD_LABEL] !== undefined &&
-        (agentSupportsPermissionMode
-          ? permissionMode === CLAUDE_NATIVE_DEFAULT_PERMISSION_MODE
-          : agentSupportsApprovalMode && !isGenieAgent
-            ? approvalMode === CODEX_NATIVE_DEFAULT_APPROVAL_MODE && !bypassSandbox
-            : agentSupportsCursorMode
-              ? cursorExecMode === CURSOR_NATIVE_DEFAULT_EXEC_MODE
-              : agentSupportsDevinPermission &&
-                devinPermissionMode === DEVIN_NATIVE_DEFAULT_PERMISSION_MODE);
       if (siblingSource) createLabels[CLIENT_CREATE_TOKEN_LABEL] = nestedProvisional.token;
       const skill = isNativeTerminalAgent
         ? null
@@ -7704,10 +7692,9 @@ function NewChatLandingContent({
                         : undefined,
           // Smart Routing starts the routed CLI in automatic review; Manual asks the
           // server for the routed CLI's explicit manual mode.
-          ...((smartRoutingHarnessSelected &&
-            smartRoutingApprovalSupported &&
-            smartRoutingApproval === SMART_ROUTING_MANUAL) ||
-          (!smartRoutingHarnessSelected && omniAgentManualPick)
+          ...(smartRoutingHarnessSelected &&
+          smartRoutingApprovalSupported &&
+          smartRoutingApproval === SMART_ROUTING_MANUAL
             ? { automatic_approval: false }
             : {}),
           // Model + reasoning effort, persisted on the session row before
@@ -9312,38 +9299,44 @@ function NewChatLandingContent({
                       </DropdownMenu>
                     </MobileHeaderControlPortal>
 
-                    <SessionControlPortal sessionId={null} slot="permission">
-                      {noExecutionTargetSelected ? (
-                        <ComposerPermissionPicker
-                          label="Permission mode"
-                          value="No host selected"
-                          harness={permissionHarness}
-                          disabled
-                          iconOnly
-                          options={directModeOptions}
-                          onSelect={selectDirectMode}
-                          testIdPrefix="new-chat-landing"
-                        />
-                      ) : pickerLoading && !interactiveWhileLoading && cachedPermission === null ? (
-                        <NewChatPickerLoading
-                          label="Loading permissions"
-                          testId="new-chat-landing-permission-loading"
-                        />
-                      ) : visiblePermissionRow ? (
-                        <ComposerPermissionPicker
-                          label={visiblePermissionRow.label}
-                          value={visiblePermissionRow.value}
-                          harness={smartRoutingHarnessSelected ? null : permissionHarness}
-                          selectedValue={selectedDirectMode}
-                          loading={pickerLoading}
-                          interactiveWhileLoading={interactiveWhileLoading}
-                          disabled={homeProjectSaved}
-                          options={permissionOptions}
-                          onSelect={selectPermissionOption}
-                          testIdPrefix="new-chat-landing"
-                        />
-                      ) : null}
-                    </SessionControlPortal>
+                    {/* An agent's thread is a chat with the agent, not a coding session, so
+                it has no permission mode to pick. */}
+                    {landingAgentId === null && (
+                      <SessionControlPortal sessionId={null} slot="permission">
+                        {noExecutionTargetSelected ? (
+                          <ComposerPermissionPicker
+                            label="Permission mode"
+                            value="No host selected"
+                            harness={permissionHarness}
+                            disabled
+                            iconOnly
+                            options={directModeOptions}
+                            onSelect={selectDirectMode}
+                            testIdPrefix="new-chat-landing"
+                          />
+                        ) : pickerLoading &&
+                          !interactiveWhileLoading &&
+                          cachedPermission === null ? (
+                          <NewChatPickerLoading
+                            label="Loading permissions"
+                            testId="new-chat-landing-permission-loading"
+                          />
+                        ) : visiblePermissionRow ? (
+                          <ComposerPermissionPicker
+                            label={visiblePermissionRow.label}
+                            value={visiblePermissionRow.value}
+                            harness={smartRoutingHarnessSelected ? null : permissionHarness}
+                            selectedValue={selectedDirectMode}
+                            loading={pickerLoading}
+                            interactiveWhileLoading={interactiveWhileLoading}
+                            disabled={homeProjectSaved}
+                            options={permissionOptions}
+                            onSelect={selectPermissionOption}
+                            testIdPrefix="new-chat-landing"
+                          />
+                        ) : null}
+                      </SessionControlPortal>
+                    )}
                     {codexPlanModeSelectable && codexPlanMode && (
                       <span
                         data-testid="new-chat-landing-plan-mode"
