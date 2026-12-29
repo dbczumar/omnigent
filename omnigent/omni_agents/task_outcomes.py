@@ -30,6 +30,7 @@ from omnigent.planes.project_records import factory_settings
 if TYPE_CHECKING:
     from omnigent.entities import Project
     from omnigent.factory.runtime import FactoryRuntime
+    from omnigent.omni_agents.budget import Budget
     from omnigent.planes.project_records import Ticket, TicketEvent
 
 _logger = logging.getLogger(__name__)
@@ -37,7 +38,7 @@ _logger = logging.getLogger(__name__)
 #: The ``event_type`` of the ``resource_event`` transcript item the web renders.
 TASK_OUTCOME_EVENT_TYPE = "omni.task.outcome_notice"
 
-Outcome = Literal["done", "cancelled", "stuck"]
+Outcome = Literal["done", "cancelled", "stuck", "paused", "undelivered"]
 
 #: The longest outcome text a line carries; the rest is left on the task.
 _REASON_CHARS = 200
@@ -205,14 +206,8 @@ def _post_outcome(factory: FactoryRuntime, project: Project, event: TicketEvent)
         key = event.id
     elif _label(ticket, STUCK_LABEL) is not None:
         # Read from the ticket, not the edit: the failure watch's flag records no label change.
-        outcome = "stuck"
-        stuck = _label(ticket, STUCK_LABEL) or ""
-        chat = _chat_for(factory, project, ticket, direct_only=False)
-        if chat is None:
-            return
-        reason = stuck
-        # The reason stands for the flag, so a label edit that leaves it stuck posts once.
-        key = f"stuck:{stuck}"
+        _post_stuck(factory, project, ticket)
+        return
     else:
         return
     chat_id, part_of = chat
@@ -224,6 +219,64 @@ def _post_outcome(factory: FactoryRuntime, project: Project, event: TicketEvent)
         outcome_line(f"T-{ticket.number}", outcome, reason, part_of=part_of),
         outcome_item_id(ticket.id, key),
         outcome=outcome,
+    )
+
+
+def paused_line(subject: str, agent: str, limit_micros: int | None) -> str:
+    """The chat's line for a task *subject* that *agent*'s monthly spend limit holds back.
+
+    *limit_micros* is ``None`` for a person who can't change the limit: they aren't shown
+    it, and a Manager raises it.
+    """
+    if limit_micros is None:
+        return (
+            f"{subject} is paused: {agent} reached its monthly spend limit. "
+            "A Manager can raise the limit, or it waits until next month."
+        )
+    return (
+        f"{subject} is paused: {agent} reached its {_dollars(limit_micros)} monthly limit. "
+        "Raise the limit, or it waits until next month."
+    )
+
+
+def _dollars(micros: int) -> str:
+    whole, cents = divmod(round(micros / 10_000), 100)
+    return f"${whole:,}" if cents == 0 else f"${whole:,}.{cents:02d}"
+
+
+def post_paused(
+    factory: FactoryRuntime, project: Project, ticket: Ticket, *, agent: Project, budget: Budget
+) -> None:
+    """Tell the chat that recorded *ticket* that *agent*'s spend limit holds it, once.
+
+    *agent* is the board whose limit it reached: *project* itself for the agent's own
+    work, or the agent a task was handed to. The line is kept once per month and limit,
+    so a raised limit that's reached again says so again.
+    """
+    from omnigent.omni_agents.automations import can_manage_agent
+
+    if ticket.number is None:
+        return
+    chat = _chat_for(factory, project, ticket, direct_only=False)
+    if chat is None:
+        return
+    chat_id, part_of = chat
+    subject = f"T-{ticket.number}" if part_of is None else f"T-{ticket.number} (part of {part_of})"
+    # A recorded task is requested by the person whose chat recorded it. A failed read
+    # leaves the amount out, so it's never shown to someone who may not see it.
+    try:
+        shown = can_manage_agent(factory, agent, ticket.requested_by)
+    except Exception:
+        _logger.warning("Couldn't read a requester's level on an agent", exc_info=True)
+        shown = False
+    _write_line(
+        factory,
+        project,
+        chat_id,
+        ticket,
+        paused_line(subject, agent.name, budget.limit_micros if shown else None),
+        outcome_item_id(ticket.id, f"paused:{budget.key}"),
+        outcome="paused",
     )
 
 
@@ -278,4 +331,80 @@ def _write_line(
                 **item_data,
             },
         },
+    )
+
+
+def post_stuck(factory: FactoryRuntime, project: Project, ticket_id: str) -> None:
+    """Write the stuck line for a task the failure watch just flagged, if a chat recorded it.
+
+    The watch writes it before its note to the chat, which leaves the stall to this line;
+    the same line from the flag's ticket event then adds nothing.
+    """
+    try:
+        if not is_agent_board(project):
+            return
+        ticket = factory.tickets.get_ticket(project.id, ticket_id)
+        if ticket is not None and ticket.number is not None:
+            _post_stuck(factory, project, ticket)
+    except Exception:
+        _logger.warning("Could not tell a chat its task is stuck", exc_info=True)
+
+
+def _post_stuck(factory: FactoryRuntime, project: Project, ticket: Ticket) -> None:
+    stuck = _label(ticket, STUCK_LABEL)
+    chat = _chat_for(factory, project, ticket, direct_only=False) if stuck else None
+    if stuck is None or chat is None:
+        return
+    chat_id, part_of = chat
+    _write_line(
+        factory,
+        project,
+        chat_id,
+        ticket,
+        outcome_line(f"T-{ticket.number}", "stuck", stuck, part_of=part_of),
+        # The reason stands for the flag, so a label edit that leaves it stuck posts once.
+        outcome_item_id(ticket.id, f"stuck:{stuck}"),
+        outcome="stuck",
+    )
+
+
+def post_undelivered_report(factory: FactoryRuntime, source: Any, chat_id: str) -> None:
+    """Tell the chat that handed work to *source*'s agent that a report from it was refused.
+
+    *source* is the session the thread rules allowed to report here. Only a chat with an
+    open hand-off to that agent hears it, once per task, and the line carries none of the
+    sender's words: the task holds its status.
+    """
+    try:
+        _post_undelivered_report(factory, source, chat_id)
+    except Exception:
+        _logger.warning("Could not tell a chat its agent's report was refused", exc_info=True)
+
+
+def _post_undelivered_report(factory: FactoryRuntime, source: Any, chat_id: str) -> None:
+    from omnigent.omni_agents.hand_offs import open_hand_off
+
+    if not source.project_id:
+        return
+    chat = factory.session_conversation(chat_id)
+    if chat is None or not chat.project_id:
+        return
+    ticket = open_hand_off(factory, chat, source.project_id)
+    project = factory.project(chat.project_id, refresh_gate=False) if ticket else None
+    agent = factory.project(source.project_id, refresh_gate=False) if project else None
+    if ticket is None or project is None or agent is None or ticket.number is None:
+        return
+    reference = f"T-{ticket.number}"
+    text = (
+        f"{_one_line(agent.name)} tried to report back here on {reference}, but the "
+        f"message was refused. Open {reference} for its latest."
+    )
+    _write_line(
+        factory,
+        project,
+        chat.id,
+        ticket,
+        text,
+        outcome_item_id(ticket.id, f"undelivered:{source.project_id}"),
+        outcome="undelivered",
     )

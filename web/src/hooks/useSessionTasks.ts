@@ -9,9 +9,12 @@ import { useServerInfo } from "@/lib/CapabilitiesContext";
 import { isFeatureEnabled } from "@/lib/capabilities";
 import { hasPendingOwnElicitation } from "@/lib/blocks";
 import { parentIdFromLabels } from "@/lib/sessionHost";
+import { messagedSinceLastTaskMarker } from "@/lib/taskActivity";
 import { turnEndedWithReply } from "@/lib/turnStopReason";
 import {
+  isPlanComplete,
   pausedLabel,
+  planGraphRevision,
   sessionTaskList,
   WORKFLOW_QUESTION_PHASE,
   type JournalEntry,
@@ -40,6 +43,11 @@ export interface SessionTasksView extends SessionTaskList {
    * reply, "Run ended" after an automation run, else "Stopped". Null otherwise.
    */
   paused: PausedLabel | null;
+  /**
+   * Whether the list had finished before the person's latest message: it was an
+   * earlier job's, so the chat's preview leaves it out. The Plan tab still shows it.
+   */
+  finishedEarlier: boolean;
 }
 
 /**
@@ -75,6 +83,9 @@ export function useSessionTasks(
   const endedWithReply = useConversationEntryValue(conversationId ?? null, (state) =>
     turnEndedWithReply(state.blocks),
   );
+  const messagedSinceMarker = useConversationEntryValue(conversationId ?? null, (state) =>
+    messagedSinceLastTaskMarker(state.blocks),
+  );
   const entries = journalSupported ? journal.entries : NO_ENTRIES;
   const tasks = sessionTaskList(
     entries,
@@ -89,5 +100,11 @@ export function useSessionTasks(
     loading: serverInfo === "loading" || journal.isLoading,
     sessionWorking,
     paused: pausedLabel(tasks.progress, entries, sessionWorking, undefined, endedWithReply),
+    finishedEarlier:
+      messagedSinceMarker &&
+      (isPlanComplete(tasks.progress, planGraphRevision(entries)) ||
+        // A list that ended with failures finished too: "Finished, 1 failed".
+        (tasks.progress.length > 0 &&
+          tasks.progress.every((item) => item.state === "done" || item.state === "failed"))),
   };
 }

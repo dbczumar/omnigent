@@ -1185,7 +1185,8 @@ export const BubbleView = memo(
     if (bubble.kind === "harness_switch") {
       return <HarnessSwitchMarker from={bubble.from} to={bubble.to} carried={bubble.carried} />;
     }
-    if (bubble.kind === "task_notice") return <TaskNotice text={bubble.text} />;
+    if (bubble.kind === "task_notice")
+      return <TaskNotice text={bubble.text} resolved={bubble.resolved} />;
     if (bubble.kind === "subagent_activity") {
       return <ActivityNotice data={bubble.data} />;
     }
@@ -1937,6 +1938,8 @@ function AssistantBubble({
   const conversationId = scopedConversationId ?? activeConversationId;
   const rootSessionStatus = useChatStore((s) => s.sessionStatus);
   const rootHasPendingElicitation = useChatStore((s) => hasPendingElicitationBlock(s.blocks));
+  // When this tab saw the latest turn end; its reply can still be on the way.
+  const rootTurnEndedAt = useChatStore((s) => s.activeResponse?.completedAt ?? null);
   const sessionStatus = scopedConversationId ? scopedState.sessionStatus : rootSessionStatus;
   // A pending blocking elicitation means the turn is parked awaiting the user — still in
   // flight even when its lifecycle or the session status reads settled.
@@ -2155,23 +2158,25 @@ function AssistantBubble({
             onContinue={recoveryDisabled ? undefined : () => continueTurn()}
           />
         )}
-        {conversationOnly && isLastAssistant && !bubble.continued && !stoppedEarly && (
-          <TurnQuietNotice
-            items={mainItems}
-            lifecycle={bubble.lifecycle}
-            // A turn parked on the person's answer isn't stuck, so it gets no quiet line.
-            live={
-              !hasPendingElicitation &&
-              isTurnPossiblyLive({
+        {/* A turn parked on the person's answer is neither stuck nor over, so it gets no line. */}
+        {conversationOnly &&
+          isLastAssistant &&
+          !bubble.continued &&
+          !stoppedEarly &&
+          !hasPendingElicitation && (
+            <TurnQuietNotice
+              items={mainItems}
+              lifecycle={bubble.lifecycle}
+              endedAt={scopedConversationId ? null : rootTurnEndedAt}
+              live={isTurnPossiblyLive({
                 sessionStatus,
                 turnLifecycle: bubble.lifecycle,
                 isLastAssistant,
                 hasPendingElicitation,
                 showsWorking,
-              })
-            }
-          />
-        )}
+              })}
+            />
+          )}
         {bubble.lifecycle === "cancelled" && (
           <p
             className="mt-1 flex items-center gap-1 text-sm text-muted-foreground"

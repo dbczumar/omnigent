@@ -1,3 +1,11 @@
+import type * as AgentLaunchDefaultsModule from "@/hooks/useAgentLaunchDefaults";
+
+// A plain chat asks the host for its strongest model; most tests count fetch calls, so that
+// lookup is stubbed out unless a test sets it.
+vi.mock("@/hooks/useAgentLaunchDefaults", async (importOriginal) => ({
+  ...(await importOriginal<typeof AgentLaunchDefaultsModule>()),
+  useChatLaunchDefaults: vi.fn(() => ({ data: undefined, pending: false })),
+}));
 import genieCodeLogo from "@/assets/genie-code-logo.svg";
 import { MOBILE_BREAKPOINT_PX } from "@/hooks/useIsMobileViewport";
 import { EditorView } from "@codemirror/view";
@@ -6563,6 +6571,8 @@ describe("NewChatLandingScreen", () => {
     fireEvent.pointerMove(submit.parentElement!, { pointerType: "mouse" });
 
     expect(await screen.findByRole("tooltip")).toHaveTextContent("Enter a message to get started");
+    // An empty draft explains itself, so nothing is added below the composer.
+    expect(screen.queryByTestId("new-chat-landing-submit-reason")).not.toBeInTheDocument();
   });
 
   it.each(["message", "attachment"] as const)(
@@ -6584,7 +6594,8 @@ describe("NewChatLandingScreen", () => {
         });
       }
       const reason = "Please choose a host and working directory";
-      expect(screen.queryByText(reason)).not.toBeInTheDocument();
+      // Said in words below the composer, not only on hover.
+      expect(screen.getByTestId("new-chat-landing-submit-reason")).toHaveTextContent(reason);
       const submit = screen.getByTestId("new-chat-landing-submit");
       const trigger = submit.parentElement!;
       expect(submit).toBeDisabled();
@@ -6621,6 +6632,7 @@ describe("NewChatLandingScreen", () => {
       fireEvent.click(screen.getByTestId("workspace-picker-select"));
       await waitFor(() => expect(submit).toBeEnabled());
       expect(screen.queryByText(reason)).not.toBeInTheDocument();
+      expect(screen.queryByTestId("new-chat-landing-submit-reason")).not.toBeInTheDocument();
       expect(trigger).toHaveAttribute("tabindex", "-1");
       expect(trigger).not.toHaveAttribute("aria-disabled");
     },
@@ -16604,7 +16616,10 @@ describe("NewChatLandingScreen agent landing", () => {
     const cards = screen.getAllByTestId("agent-starter");
     expect(cards).toHaveLength(4);
     expect(cards[0]).toHaveTextContent("Find work for me");
-    expect(screen.queryByTestId("new-chat-landing-permission-chip")).toBeNull();
+    // The new chat says which mode it will run in before the first send.
+    expect(await screen.findByTestId("new-chat-landing-permission-chip")).toHaveTextContent(
+      "Auto",
+    );
 
     await waitFor(() => expect(cards[0]).toBeEnabled());
     fireEvent.click(cards[0]);
@@ -16634,6 +16649,20 @@ describe("NewChatLandingScreen agent landing", () => {
     expect(
       JSON.parse(localStorage.getItem("omnigent:last-mode-by-harness") ?? "{}")["claude-native"],
     ).toMatchObject({ mode: "default", modeChosen: "1" });
+  });
+
+  it("runs an agent's new chat in the mode picked on its chip", async () => {
+    renderLanding({}, "/?project=Omni");
+    const cards = await screen.findAllByTestId("agent-starter");
+    await waitFor(() =>
+      expect(screen.getByTestId("new-chat-landing-permission-chip")).toHaveTextContent("Auto"),
+    );
+    pickPermissionOption("default");
+    expect(screen.getByTestId("new-chat-landing-permission-chip")).toHaveTextContent("Manual");
+    await waitFor(() => expect(cards[0]).toBeEnabled());
+    fireEvent.click(cards[0]);
+    const { body } = await readCreateBody();
+    expect(body.terminal_launch_args).toEqual(["--permission-mode", "default"]);
   });
 
   it("shows the agent's Tasks beside the greeting before its thread exists", async () => {

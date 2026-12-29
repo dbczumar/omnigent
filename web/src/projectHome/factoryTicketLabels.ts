@@ -20,6 +20,8 @@ export const TARGET_DATE_LABEL = "target-date";
 /** The agent a task was handed to; its value is the agent's name. */
 export const HANDED_TO_LABEL = "omni-via";
 export const WAITING_LABEL = "waiting";
+/** Set while a task is flagged Stuck; its value is why. */
+export const STUCK_LABEL = "stuck";
 /**
  * Bookkeeping labels an agent's board keeps on its tasks. Cards hide them; the ticket
  * panel still lists them.
@@ -138,6 +140,22 @@ export function personName(userId: string): string {
 /** "you" for the viewer, else the person's name. */
 export function personLabel(userId: string, viewerId: string | null): string {
   return viewerId !== null && userId === viewerId ? "you" : personName(userId);
+}
+
+/**
+ * An ask split into its question and the context the asking guidance adds after it,
+ * "Waiting: … Meanwhile: …", so a card can show the question alone and the context
+ * muted. Context is null when the ask has none, or nothing but context.
+ */
+export function splitAskContext(text: string): { question: string; context: string | null } {
+  // A label inside code (an odd number of backticks before it) is part of the question.
+  const match = [...text.matchAll(/(?:^|\s)(?=(?:Waiting|Meanwhile):\s)/g)].find(
+    (found) => (text.slice(0, found.index).match(/`/g)?.length ?? 0) % 2 === 0,
+  );
+  if (!match || match.index === 0) return { question: text, context: null };
+  const question = text.slice(0, match.index).trim();
+  const context = text.slice(match.index).trim();
+  return question ? { question, context } : { question: text, context: null };
 }
 
 /**

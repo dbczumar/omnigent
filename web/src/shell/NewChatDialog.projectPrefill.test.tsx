@@ -1,3 +1,11 @@
+import type * as AgentLaunchDefaultsModule from "@/hooks/useAgentLaunchDefaults";
+
+// A plain chat asks the host for its strongest model; most tests count fetch calls, so that
+// lookup is stubbed out unless a test sets it.
+vi.mock("@/hooks/useAgentLaunchDefaults", async (importOriginal) => ({
+  ...(await importOriginal<typeof AgentLaunchDefaultsModule>()),
+  useChatLaunchDefaults: vi.fn(() => ({ data: undefined, pending: false })),
+}));
 import type * as SandboxModelOptionsModule from "@/hooks/useSandboxModelOptions";
 
 vi.mock("@/hooks/useSandboxModelOptions", async (importOriginal) => ({
@@ -1660,6 +1668,29 @@ describe("NewChatLandingScreen global always-use-worktree default", () => {
     const body = await submitAndReadBody();
     // The server makes the folder on the host from the config it already holds.
     expect(body.project_id).toBe("proj_alpha");
+    expect("workspace" in body).toBe(false);
+  });
+
+  it("keeps an agent's own folder when another host is picked, without a host folder lookup", async () => {
+    vi.mocked(useHosts).mockReturnValue({
+      data: [host(), host({ host_id: "host_2", name: "build-box" })],
+    } as ReturnType<typeof useHosts>);
+    setProjectConfig({ host_id: "host_1", workspace: "~/omni-agents/triage-1a2b3c4d" });
+    renderLanding();
+
+    const chip = () => screen.getByTestId("new-chat-landing-workspace-chip");
+    await waitFor(() => expect(chip().textContent).toContain("triage-1a2b3c4d"));
+    fireEvent.pointerDown(screen.getByTestId("new-chat-landing-host-chip"), { button: 0 });
+    fireEvent.click(await screen.findByTestId("new-chat-landing-host-host_2"));
+    await waitFor(() => expect(chip().textContent).toContain("triage-1a2b3c4d"));
+    expect(chip()).toHaveAccessibleName("Working directory: ~/omni-agents/triage-1a2b3c4d");
+    // A home-relative path would resolve against the host's own working folder.
+    expect(
+      vi.mocked(useHostWorktrees).mock.calls.some(([, path]) => path?.startsWith("~") === true),
+    ).toBe(false);
+
+    const body = await submitAndReadBody();
+    expect(body.host_id).toBe("host_2");
     expect("workspace" in body).toBe(false);
   });
 

@@ -629,6 +629,10 @@ export interface TaskNoticeBlock {
   type: "task_notice";
   ctx: BlockContext;
   text: string;
+  /** How the task ended, for a task's outcome line (e.g. "stuck", "paused"). */
+  outcome?: string;
+  /** The task an outcome line names. */
+  ticketId?: string;
 }
 
 /** A file artifact produced by the agent. */

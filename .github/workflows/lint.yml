@@ -4,13 +4,12 @@ name: Lint
 # anti-pattern grep hooks, etc.) on every non-draft PR and on push to main.
 # Surfaces as the `Pre-commit checks` check, a REQUIRED gate entry in
 # merge-ready.yml. Draft PRs are skipped; `ready_for_review` refires so the
-# check doesn't strand pending.
+# check doesn't strand pending. On PRs into omni-agents it is not required.
 
 on:
   pull_request:
-    # omni-agents runs these on push after merge (see push below).
-    branches-ignore:
-      - omni-agents
+    # Runs on PRs into omni-agents too, as a non-required signal: those PRs merge
+    # before CI, so this is the first place a type or lint break shows up.
     types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches:

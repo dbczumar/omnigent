@@ -360,10 +360,12 @@ own workers leave it alone; once it's done, remove its `waiting` label and move 
 the end stage. Questions for the person go to the \
 person, not back to the agent.
 - If that agent hasn't started within a few minutes, a "[System: Hand-off not \
-started …]" note arrives here and the task is marked Stuck; for your own workers it's a \
-"[System: Task not started …]" note. The person sees only its first line, so tell them \
-right away in a line of your own, without quoting it, and ask whether to send it again \
-or have you do it; don't wait for them to ask.
+started …]" note arrives here and the task is marked Stuck. The chat already shows the \
+person a line saying the task is stuck and why, so don't repeat it: ask them right away, \
+in one line, whether to send it again or have you do it. For your own workers it's a \
+"[System: Task not started …]" note, of which the person sees only the first line, so \
+tell them in a line of your own, without quoting it, and ask the same; don't wait for \
+them to ask.
 - A step only the person can do, such as approving that agent's pull request, comes \
 back to them on that agent's ticket and shows in their Tasks. Leave it to them; never \
 do it for them.

@@ -31,9 +31,14 @@ import {
   hasProject,
   isOverdue,
   NOT_STARTED_GROUP,
+  STUCK_GROUP,
   type TaskGroups,
 } from "@/pages/globalTasks/taskGrouping";
-import { briefForViewer, questionForViewer } from "@/projectHome/factoryTicketLabels";
+import {
+  briefForViewer,
+  questionForViewer,
+  splitAskContext,
+} from "@/projectHome/factoryTicketLabels";
 import { projectHomePath } from "@/projectHome/projectHomeNavigation";
 import { currentBriefWording } from "@/shell/agentTasks/taskBriefWording";
 import { listedTaskState } from "@/shell/agentTasks/taskState";
@@ -95,6 +100,7 @@ export function TaskList({
   needsYouLead = null,
   onOpen,
   context = NO_ROW_CONTEXT,
+  doneFold,
 }: {
   groups: TaskGroups;
   grouping: GroupBy;
@@ -105,8 +111,14 @@ export function TaskList({
   lit?: string | null;
   onOpen: (task: GlobalTask) => void;
   context?: TaskRowContext;
+  /** Whether Done is unfolded, for a host that needs to know; the list keeps it otherwise. */
+  doneFold?: { open: boolean; onOpenChange: (open: boolean) => void };
 }) {
-  const [doneOpen, setDoneOpen] = useState(false);
+  const [ownDoneOpen, setOwnDoneOpen] = useState(false);
+  const { open: doneOpen, onOpenChange: setDoneOpen } = doneFold ?? {
+    open: ownDoneOpen,
+    onOpenChange: setOwnDoneOpen,
+  };
   // Canceled tasks fold in with Done but weren't done, so the count leaves them out.
   const doneCount = groups.done.filter((task) => !task.canceled).length;
   return (
@@ -132,6 +144,8 @@ export function TaskList({
           icon={
             grouping === "project" ? (
               <FolderIcon className="size-4 text-muted-foreground" />
+            ) : group.key === STUCK_GROUP ? (
+              <CircleAlertIcon className="size-4 text-red-600" />
             ) : group.key === NOT_STARTED_GROUP ? (
               <CircleIcon className="size-4 text-muted-foreground" />
             ) : (
@@ -152,7 +166,7 @@ export function TaskList({
             className="flex items-center gap-2 px-3 py-2 text-sm text-muted-foreground hover:text-foreground"
             aria-expanded={doneOpen}
             aria-label={`${doneHeading(doneDays)}, ${doneCount}`}
-            onClick={() => setDoneOpen((value) => !value)}
+            onClick={() => setDoneOpen(!doneOpen)}
           >
             <CircleCheckIcon className="size-4 text-violet-600" />
             {doneHeading(doneDays)}
@@ -234,6 +248,7 @@ function StateIcon({ task }: { task: GlobalTask }) {
       <CircleCheckIcon className="size-4 text-violet-600" aria-label="Done" />
     );
   }
+  if (task.stuck) return <CircleAlertIcon className="size-4 text-red-600" aria-label="Stuck" />;
   if (task.started === false)
     return <CircleIcon className="size-4 text-muted-foreground" aria-label="Not started" />;
   return <CircleDotIcon className="size-4 text-amber-500" aria-label="In progress" />;
@@ -284,19 +299,25 @@ export function TaskRow({
   // A question on one of the task's milestones is answered on that milestone.
   const milestone = task.ask == null ? (task.waiting_on ?? null) : null;
   const asked = milestone ? waitingMilestoneTask(task) : task;
-  const subtitle = task.needs_you
-    ? questionForViewer(
-        asked.ask?.question ?? approvalWait(asked) ?? asked.needs_human ?? "Waiting on you",
-        viewerId,
+  // An ask's "Waiting: … Meanwhile: …" is context: muted under the question it follows.
+  const asking = task.needs_you
+    ? splitAskContext(
+        questionForViewer(
+          asked.ask?.question ?? approvalWait(asked) ?? asked.needs_human ?? "Waiting on you",
+          viewerId,
+        ),
       )
+    : null;
+  const askContext = asking?.context ?? null;
+  const subtitle = asking
+    ? asking.question
     : task.latest_update &&
       briefForViewer(currentBriefWording(task.latest_update), viewerId, {
         address: task.ask != null,
       });
   const overdue = isOverdue(task);
-  const handOff = handOffStatus(task);
-  // These name an agent or a reason, so they run long; Paused and Overdue are short.
-  const flagsBelow = handOff != null || task.stuck;
+  // A reason runs long; Paused and Overdue are short.
+  const flagsBelow = task.stuck;
   // The row's icon carries its state, whatever the grouping, so only Canceled (which
   // shares Done's section) is spelled out; Stuck and Paused have their own flags.
   const state = listedTaskState(task);
@@ -313,7 +334,9 @@ export function TaskRow({
     task.via ? `via ${task.via}` : null,
     requester ? `requested by ${requester}` : null,
   ].filter(Boolean);
-  const hasDetails = details.length > 0 || task.task_project != null || extra != null;
+  const handOff = handOffStatus(task);
+  const hasDetails =
+    details.length > 0 || handOff != null || task.task_project != null || extra != null;
   return (
     <div
       role="button"
@@ -356,11 +379,21 @@ export function TaskRow({
           <div
             className={cn(
               "line-clamp-2 text-xs break-words @2xl:line-clamp-none @2xl:truncate",
-              task.needs_you ? "text-pink-700 dark:text-pink-300" : "text-muted-foreground",
+              task.needs_you
+                ? "font-semibold text-pink-700 dark:text-pink-300"
+                : "text-muted-foreground",
             )}
             data-testid={`task-row-subtitle-${task.id}`}
           >
             {subtitle}
+          </div>
+        )}
+        {askContext && (
+          <div
+            className="line-clamp-2 text-xs break-words text-muted-foreground @2xl:line-clamp-1"
+            data-testid={`task-row-ask-context-${task.id}`}
+          >
+            {askContext}
           </div>
         )}
         {hasDetails && (
@@ -369,6 +402,16 @@ export function TaskRow({
             data-testid={`task-row-details-${task.id}`}
           >
             {details.length > 0 && <span className="min-w-0 truncate">{details.join(" · ")}</span>}
+            {handOff && details.length > 0 && <span aria-hidden="true">·</span>}
+            {handOff && (
+              <span
+                className="min-w-0 truncate"
+                title={handOff}
+                data-testid={`task-row-hand-off-${task.id}`}
+              >
+                {handOff}
+              </span>
+            )}
             {task.task_project && <ProjectLink task={task} project={task.task_project} />}
             {extra != null && (
               <span className="min-w-0 truncate" data-testid={`task-row-extra-${task.id}`}>
@@ -415,16 +458,6 @@ export function TaskRow({
             data-testid={`task-row-paused-${task.id}`}
           >
             {PAUSED_BUDGET_LABEL}
-          </span>
-        )}
-        {handOff && (
-          <span
-            // An agent's name can be long: the chip shortens and its tooltip has the rest.
-            className={cn(FLAG_CLASS, "max-w-full shrink truncate bg-muted text-muted-foreground")}
-            title={handOff}
-            data-testid={`task-row-hand-off-${task.id}`}
-          >
-            {handOff}
           </span>
         )}
         {task.stuck && (

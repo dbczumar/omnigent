@@ -23,6 +23,7 @@ from urllib.parse import urlparse
 import pytest
 from playwright.sync_api import BrowserContext, Request, Route, WebSocketRoute
 
+from tests._helpers.sidebar_baseline import WHOLE_SIDEBAR_INIT_SCRIPT
 from tests.helpers.ui_configuration import isolate_playwright_output
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -207,9 +208,12 @@ def _register_app_shell_defaults(contract: BrowserContract) -> None:
 
 @pytest.fixture
 def browser_contract(
+    request: pytest.FixtureRequest,
     context: BrowserContext,
     browser_base_url: str,
 ) -> Iterator[BrowserContract]:
+    if request.node.get_closest_marker("sidebar_product_default") is None:
+        context.add_init_script(WHOLE_SIDEBAR_INIT_SCRIPT)
     contract = BrowserContract(context=context, base_url=browser_base_url)
 
     def deny_http(route: Route, request: Request) -> None:

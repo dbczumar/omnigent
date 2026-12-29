@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { journalEntry, journalPlan } from "@/test/journalFixtures";
 import { nativeTaskProgress, planSteps, stepProgress } from "./sessionJournal";
+import type { AnyBlock } from "./blocks";
 import {
+  messagedSinceLastTaskMarker,
   planChangeText,
   readTaskActivity,
   repeatsTaskMarker,
@@ -170,5 +172,37 @@ describe("repeatsTaskMarker", () => {
     expect(repeatsTaskMarker("mcp__tracker__sys_journal_write_status", accepted, false)).toBe(
       false,
     );
+  });
+});
+
+describe("messagedSinceLastTaskMarker", () => {
+  const ctx = { agent: null, depth: 0, turn: 0, timestamp: 0, responseId: "r", itemId: null };
+  const said = { type: "user_message", ctx, content: [] } as AnyBlock;
+  const reply = { type: "text", ctx, text: "Done." } as unknown as AnyBlock;
+  const done = {
+    type: "native_tool",
+    ctx,
+    toolType: "subagent_activity",
+    label: "",
+    data: marker("session.journal.task", { name: "Ship it", status: "done", native: true }),
+  } as AnyBlock;
+  const subagent = {
+    type: "native_tool",
+    ctx,
+    toolType: "subagent_activity",
+    label: "",
+    data: { type: "resource_event", resource_type: "session" },
+  } as AnyBlock;
+
+  it("is true only once a message follows the latest task marker", () => {
+    expect(messagedSinceLastTaskMarker([said, done, reply])).toBe(false);
+    expect(messagedSinceLastTaskMarker([said, done, reply, said])).toBe(true);
+    expect(messagedSinceLastTaskMarker([said, done, said, subagent, reply])).toBe(true);
+    expect(messagedSinceLastTaskMarker([said, done, said, done])).toBe(false);
+  });
+
+  it("is false with no task marker to go by", () => {
+    expect(messagedSinceLastTaskMarker([said, reply, said])).toBe(false);
+    expect(messagedSinceLastTaskMarker([])).toBe(false);
   });
 });

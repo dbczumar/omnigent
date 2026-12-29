@@ -76,10 +76,13 @@ function ChoiceWithSubmenu({ choice }: { choice: ComposerConfigChoice }) {
         className={cn(
           "mobile-touch-target text-13 data-disabled:pointer-events-none data-disabled:opacity-50",
           choice.className,
+          // Beside its hint, check and chevron a long name would wrap and break the
+          // menu's row grid, so it stays one line; the row's title has the full name.
+          "whitespace-nowrap",
         )}
         {...choice.data}
       >
-        <span className="min-w-0 flex-1">{choice.label}</span>
+        <span className="min-w-0 flex-1 truncate">{choice.label}</span>
         {choice.hint != null && (
           <span className="shrink-0 text-xs text-muted-foreground">{choice.hint}</span>
         )}

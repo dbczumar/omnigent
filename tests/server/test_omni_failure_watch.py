@@ -24,7 +24,12 @@ from omnigent.factory.identity_store import (
 from omnigent.factory.project_settings import factory_settings
 from omnigent.factory.stages import project_stages
 from omnigent.factory.stall import HANDED_OFF_LABEL
-from omnigent.factory.ticket_store import EventActor, SqlAlchemyProjectTicketStore, TicketEvent
+from omnigent.factory.ticket_store import (
+    EventActor,
+    SqlAlchemyProjectTicketStore,
+    TicketEvent,
+    TicketRef,
+)
 from omnigent.factory.ticket_workers import TICKET_WORKER_LABEL_KEY
 from omnigent.omni_agents.failure_watch import (
     MARKER_KEY,
@@ -58,6 +63,8 @@ from tests.server.routes.test_factory_identity_sessions import (
 from tests.server.test_omni_agent_sessions import _agent_project
 
 NOW = 1_900_000_000.0
+#: How long a started worker may write nothing before its task is flagged.
+OWN_WORK_QUIET_SECONDS = 600
 STALL = 60 * 60.0
 
 
@@ -458,6 +465,8 @@ async def test_a_hand_off_that_never_starts_is_flagged_to_the_chat_and_cleared_o
         "agent": "Builder",
         "session_id": thread.id,
         "started": False,
+        "acknowledged": False,
+        "their_task": None,
         "since": ticket.created_at,
         "stalled": False,
     }
@@ -589,6 +598,131 @@ async def test_own_work_no_worker_starts_is_retried_then_flagged_to_the_chat_and
 
 
 @pytest.mark.asyncio
+async def test_own_work_whose_worker_went_quiet_is_flagged_to_the_chat_and_cleared(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client = client_for("factory")
+    factory = client._transport.app.state.factory
+    project_id = _agent_project(db_uri)
+    activated = await client.post(f"/v1/omni-agents/{project_id}/activate", headers=HEADERS)
+    assert activated.status_code == 200, activated.text
+    conversations = SqlAlchemyConversationStore(db_uri)
+    chat = conversations.create_conversation(
+        title="Omni", agent_id=IDENTITY_AGENT_ID, project_id=project_id
+    )
+    tickets = SqlAlchemyProjectTicketStore(db_uri)
+    ticket = tickets.create_ticket(
+        project_id,
+        title="Write the soak test",
+        description="",
+        actor=EventActor(user_id=ALICE),
+        stage_id=_first_stage(db_uri, project_id),
+        labels=[
+            {"key": TASK_LABEL_KEY, "value": ""},
+            {"key": "assignee", "value": identity_assignee(BACK_OFFICE_IDENTITY_UUID)},
+            {"key": HAND_OFF_CHAT_LABEL, "value": chat.id},
+        ],
+    )
+    # The worker made a couple of calls, then its process died: nothing more is written,
+    # and the task never moves on.
+    worker = _ticket_worker(db_uri, project_id, ticket.id, BACK_OFFICE_IDENTITY_UUID)
+    _say(conversations, worker, "user")
+    _say(conversations, worker, "assistant")
+    wrote = time.time()
+
+    def stuck() -> list[str]:
+        stored = tickets.get_ticket(project_id, ticket.id)
+        assert stored is not None
+        return [label["value"] for label in stored.labels if label["key"] == STUCK_LABEL]
+
+    clock = [wrote + OWN_WORK_QUIET_SECONDS - 30]
+    delivery = _RecordingDelivery()
+    watch = FailureWatch(factory, conversations, delivery, clock=lambda: clock[0])
+    await watch.check_once()
+    assert stuck() == [] and delivery.sent == []
+
+    # Quiet past the window: Stuck, and the chat that recorded it hears once.
+    clock[0] = wrote + OWN_WORK_QUIET_SECONDS + 30
+    await watch.check_once()
+    await watch.check_once()
+    assert stuck() == ["Work on it stopped 10 min ago"]
+    assert [target for target, _ in delivery.sent] == [chat.id]
+    notice = delivery.sent[0][1].text
+    assert notice.startswith(
+        f"[System: Task stopped]\nWork on T-{ticket.number} stopped 10 min ago and the task "
+        "hasn't moved, so the task is marked Stuck."
+    )
+    assert "Write the soak test" in notice and "try the task again" in notice
+
+    # Once it writes again, the flag comes off and the chat isn't told again.
+    _say(conversations, worker, "assistant")
+    clock[0] = time.time() + 60
+    await watch.check_once()
+    assert stuck() == []
+    assert len(delivery.sent) == 1
+    assert _watch_events(tickets, project_id, ticket.id)[-1].payload["text"] == (
+        "Work on it is moving again."
+    )
+
+    # A worker that's waiting on the person is quiet by design.
+    asked = tickets.create_ticket(
+        project_id,
+        title="Pick the region",
+        description="",
+        actor=EventActor(user_id=ALICE),
+        stage_id=_first_stage(db_uri, project_id),
+        labels=[
+            {"key": TASK_LABEL_KEY, "value": ""},
+            {"key": "assignee", "value": identity_assignee(BACK_OFFICE_IDENTITY_UUID)},
+            {"key": HAND_OFF_CHAT_LABEL, "value": chat.id},
+            {"key": "needs-human", "value": "Which region?"},
+        ],
+    )
+    asking = _ticket_worker(db_uri, project_id, asked.id, BACK_OFFICE_IDENTITY_UUID)
+    _say(conversations, asking, "assistant")
+    clock[0] = time.time() + OWN_WORK_QUIET_SECONDS + 60
+    await watch.check_once()
+    flagged = tickets.get_ticket(project_id, asked.id)
+    assert flagged is not None and STUCK_LABEL not in [label["key"] for label in flagged.labels]
+    assert not any("Pick the region" in request.text for _, request in delivery.sent)
+
+    # Nor is one that filed the work as children: it waits on them.
+    routed = tickets.create_ticket(
+        project_id,
+        title="Route the migration",
+        description="",
+        actor=EventActor(user_id=ALICE),
+        stage_id=_first_stage(db_uri, project_id),
+        labels=[
+            {"key": TASK_LABEL_KEY, "value": ""},
+            {"key": "assignee", "value": identity_assignee(BACK_OFFICE_IDENTITY_UUID)},
+            {"key": HAND_OFF_CHAT_LABEL, "value": chat.id},
+        ],
+    )
+    child = tickets.create_ticket(
+        project_id,
+        title="Run the migration",
+        description="",
+        actor=EventActor(user_id=ALICE),
+        stage_id=_first_stage(db_uri, project_id),
+    )
+    assert tickets.place_child(
+        TicketRef(project_id, routed.id),
+        TicketRef(project_id, child.id),
+        position=None,
+        actor=EventActor(user_id=ALICE),
+    )
+    routing = _ticket_worker(db_uri, project_id, routed.id, BACK_OFFICE_IDENTITY_UUID)
+    _say(conversations, routing, "assistant")
+    clock[0] = time.time() + OWN_WORK_QUIET_SECONDS + 60
+    await watch.check_once()
+    placed = tickets.get_ticket(project_id, routed.id)
+    assert placed is not None and STUCK_LABEL not in [label["key"] for label in placed.labels]
+    assert not any("Route the migration" in request.text for _, request in delivery.sent)
+
+
+@pytest.mark.asyncio
 async def test_the_tasks_list_flags_a_stalled_hand_off_before_the_watch_runs(
     client_for: Any,  # noqa: F811
     db_uri: str,
@@ -619,12 +753,451 @@ async def test_the_tasks_list_flags_a_stalled_hand_off_before_the_watch_runs(
             listed = list_tasks(factory, ALICE, project_id=project_id)["data"]
         return next(entry for entry in listed if entry["id"] == ticket.id)
 
-    # Without the request in the thread nothing can be told, so nothing is flagged.
-    unknown = entry()
-    assert unknown["hand_off"]["started"] is None and unknown["hand_off"]["stalled"] is False
-    assert unknown["stuck"] is False
+    # A request that never reached the thread hasn't started either, so it's flagged.
+    undelivered = entry()
+    assert undelivered["hand_off"]["started"] is False
+    assert undelivered["hand_off"]["stalled"] is True and undelivered["stuck"] is True
     _say(conversations, thread.id, "user", stable_id=hand_off_item_id(ticket.id, thread.id))
     stalled = entry()
     assert stalled["hand_off"]["started"] is False and stalled["hand_off"]["stalled"] is True
+    assert stalled["hand_off"]["acknowledged"] is False
     assert stalled["stuck"] is True
     assert stalled["stuck_reason"] == "Builder hasn't started it after 7 min"
+
+
+@pytest.mark.asyncio
+async def test_the_tasks_list_reads_a_hand_offs_own_acknowledgement(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client = client_for("factory")
+    factory = client._transport.app.state.factory
+    project_id = _agent_project(db_uri)
+    activated = await client.post(f"/v1/omni-agents/{project_id}/activate", headers=HEADERS)
+    assert activated.status_code == 200, activated.text
+    conversations = SqlAlchemyConversationStore(db_uri)
+    chat = conversations.create_conversation(title="Omni", agent_id=IDENTITY_AGENT_ID)
+    thread = conversations.create_conversation(title="Builder", agent_id=IDENTITY_AGENT_ID)
+    tickets = SqlAlchemyProjectTicketStore(db_uri)
+    stage = _first_stage(db_uri, project_id)
+    unsent = tickets.create_ticket(
+        project_id,
+        title="Never sent",
+        description="",
+        actor=EventActor(user_id=ALICE),
+        stage_id=stage,
+        labels=[{"key": HANDED_OFF_LABEL, "value": "Builder"}],
+    )
+    handed = tickets.create_ticket(
+        project_id,
+        title="Ship the fixes",
+        description="",
+        actor=EventActor(user_id=ALICE),
+        stage_id=stage,
+        labels=[
+            {"key": HANDED_OFF_LABEL, "value": "Builder"},
+            {"key": HAND_OFF_THREAD_LABEL, "value": thread.id},
+            {"key": HAND_OFF_CHAT_LABEL, "value": chat.id},
+        ],
+    )
+    later = handed.created_at + HAND_OFF_STALL_SECONDS + 120
+
+    def entry(ticket_id: str) -> dict[str, Any]:
+        with patch("omnigent.factory.global_tasks.now_epoch", return_value=later):
+            listed = list_tasks(factory, ALICE, project_id=project_id)["data"]
+        return next(entry for entry in listed if entry["id"] == ticket_id)
+
+    # Not one a chat recorded (an older ticket, or labeled by hand): nothing says it stalled.
+    never = entry(unsent.id)
+    assert never["hand_off"]["session_id"] is None
+    assert never["hand_off"]["started"] is None and never["stuck"] is False
+
+    # The request is in the thread, but the agent's turn on it isn't readable there.
+    _say(conversations, thread.id, "user", stable_id=hand_off_item_id(handed.id, thread.id))
+    assert entry(handed.id)["stuck"] is True
+
+    # Another session's message, or the person's own words, aren't the agent's answer.
+    # Nor is its answer about another task it was handed: they share the thread.
+    for text in (
+        f"[Message from session {chat.id}]\nfiled as T-9",
+        f"Builder said it filed T-{handed.number} as T-9",
+        f"[Message from session {thread.id}]\nGot T-{handed.number + 50}: filed as T-4.",
+    ):
+        conversations.append(
+            chat.id,
+            [
+                NewConversationItem(
+                    response_id="turn-2",
+                    type="message",
+                    data=MessageData(role="user", content=[{"type": "input_text", "text": text}]),
+                )
+            ],
+        )
+    assert entry(handed.id)["hand_off"]["acknowledged"] is False
+
+    conversations.append(
+        chat.id,
+        [
+            NewConversationItem(
+                response_id="turn-3",
+                type="message",
+                data=MessageData(
+                    role="user",
+                    content=[
+                        {
+                            "type": "input_text",
+                            "text": f"[Message from session {thread.id}]\n"
+                            f"Got your T-{handed.number}: filed as T-3, and my workers have it.",
+                        }
+                    ],
+                ),
+            )
+        ],
+    )
+    # A busy chat afterwards doesn't push the answer out of reach.
+    for turn in range(60):
+        _say(conversations, chat.id, "assistant")
+        conversations.append(
+            chat.id,
+            [
+                NewConversationItem(
+                    response_id=f"busy-{turn}",
+                    type="message",
+                    data=MessageData(
+                        role="user", content=[{"type": "input_text", "text": "and then?"}]
+                    ),
+                )
+            ],
+        )
+    acked = entry(handed.id)
+    assert acked["hand_off"]["acknowledged"] is True
+    assert acked["hand_off"]["their_task"] == "T-3"
+    assert acked["hand_off"]["started"] is True and acked["hand_off"]["stalled"] is False
+    assert acked["started"] is True and acked["stuck"] is False
+
+
+LIMIT_MICROS = 1_000_000
+
+
+async def _at_limit(client: Any, project_id: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Give *project_id* a $1 limit and report this month's spend as $6.58.
+
+    Only the spend read is stubbed: these tests run no sessions to bill.
+    """
+    from omnigent.omni_agents import budget as omni_budget
+
+    limited = await client.patch(
+        f"/v1/omni-agents/{project_id}",
+        json={"monthly_limit_micros": LIMIT_MICROS},
+        headers=HEADERS,
+    )
+    assert limited.status_code == 200, limited.text
+    real = omni_budget.month_spent
+    monkeypatch.setattr(
+        omni_budget,
+        "month_spent",
+        lambda factory, project, *, now: (
+            6_580_000 if project.id == project_id else real(factory, project, now=now)
+        ),
+    )
+    omni_budget.forget(project_id)
+
+
+def _chat_lines(conversations: SqlAlchemyConversationStore, chat_id: str) -> list[str]:
+    items = conversations.list_items(chat_id, limit=100).data
+    return [
+        item.data.resource["text"]
+        for item in items
+        if item.type == "resource_event"
+        and getattr(item.data, "event_type", None) == "omni.task.outcome_notice"
+    ]
+
+
+@pytest.mark.asyncio
+async def test_own_work_held_by_the_spend_limit_is_paused_not_stuck(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = client_for("factory")
+    factory = client._transport.app.state.factory
+    project_id = _agent_project(db_uri, name="Auto J")
+    activated = await client.post(f"/v1/omni-agents/{project_id}/activate", headers=HEADERS)
+    assert activated.status_code == 200, activated.text
+    conversations = SqlAlchemyConversationStore(db_uri)
+    chat = conversations.create_conversation(
+        title="Auto J", agent_id=IDENTITY_AGENT_ID, project_id=project_id
+    )
+    tickets = SqlAlchemyProjectTicketStore(db_uri)
+    ticket = tickets.create_ticket(
+        project_id,
+        title="Write a two-line poem",
+        description="",
+        actor=EventActor(user_id=ALICE),
+        requested_by=ALICE,
+        stage_id=_first_stage(db_uri, project_id),
+        labels=[
+            {"key": TASK_LABEL_KEY, "value": ""},
+            {"key": "assignee", "value": identity_assignee(BACK_OFFICE_IDENTITY_UUID)},
+            {"key": HAND_OFF_CHAT_LABEL, "value": chat.id},
+        ],
+    )
+    # Flagged by an earlier pass, before the limit was reached.
+    tickets.update_ticket(
+        project_id,
+        ticket.id,
+        actor=EventActor(user_id=ALICE),
+        labels=[
+            *ticket.labels,
+            {"key": STUCK_LABEL, "value": "Work on it hasn't started after 5 min"},
+        ],
+    )
+    await _at_limit(client, project_id, monkeypatch)
+    started: list[tuple[str, str]] = []
+
+    async def reconcile(project_id: str, ticket_id: str) -> None:
+        started.append((project_id, ticket_id))
+
+    clock = [float(ticket.created_at + HAND_OFF_STALL_SECONDS + 240)]
+    delivery = _RecordingDelivery()
+    watch = FailureWatch(
+        factory, conversations, delivery, reconcile=reconcile, clock=lambda: clock[0]
+    )
+    await watch.check_once()
+    await watch.check_once()
+
+    # No worker may start, so none is started again, nothing says "not started", and the
+    # earlier flag comes off.
+    assert started == [] and delivery.sent == []
+    stored = tickets.get_ticket(project_id, ticket.id)
+    assert stored is not None
+    assert STUCK_LABEL not in [label["key"] for label in stored.labels]
+    assert _watch_events(tickets, project_id, ticket.id)[-1].payload["text"] == (
+        "Not stuck: paused because Auto J reached its spend limit."
+    )
+    # The chat gets one line naming the limit and the choices.
+    assert _chat_lines(conversations, chat.id) == [
+        f"T-{ticket.number} is paused: Auto J reached its $1 monthly limit. "
+        "Raise the limit, or it waits until next month."
+    ]
+    listed = next(
+        entry
+        for entry in list_tasks(factory, ALICE, project_id=project_id)["data"]
+        if entry["id"] == ticket.id
+    )
+    assert listed["paused"] == "budget" and listed["stuck_reason"] is None
+
+
+@pytest.mark.asyncio
+async def test_a_stuck_line_then_the_limit_leaves_both_lines_naming_the_task(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The chat keeps its stuck line and gets one paused line, both naming the task.
+
+    The web settles the earlier line in place from these fields, since a transcript
+    item is never rewritten.
+    """
+    client = client_for("factory")
+    factory = client._transport.app.state.factory
+    project_id = _agent_project(db_uri, name="Auto J")
+    activated = await client.post(f"/v1/omni-agents/{project_id}/activate", headers=HEADERS)
+    assert activated.status_code == 200, activated.text
+    conversations = SqlAlchemyConversationStore(db_uri)
+    chat = conversations.create_conversation(
+        title="Auto J", agent_id=IDENTITY_AGENT_ID, project_id=project_id
+    )
+    tickets = SqlAlchemyProjectTicketStore(db_uri)
+    ticket = tickets.create_ticket(
+        project_id,
+        title="Write a two-line poem",
+        description="",
+        actor=EventActor(user_id=ALICE),
+        requested_by=ALICE,
+        stage_id=_first_stage(db_uri, project_id),
+        labels=[
+            {"key": TASK_LABEL_KEY, "value": ""},
+            {"key": "assignee", "value": identity_assignee(BACK_OFFICE_IDENTITY_UUID)},
+            {"key": HAND_OFF_CHAT_LABEL, "value": chat.id},
+        ],
+    )
+
+    async def reconcile(project_id: str, ticket_id: str) -> None:
+        return None
+
+    clock = [float(ticket.created_at + HAND_OFF_STALL_SECONDS + 240)]
+    delivery = _RecordingDelivery()
+    watch = FailureWatch(
+        factory, conversations, delivery, reconcile=reconcile, clock=lambda: clock[0]
+    )
+    # Before the limit is reached, a task that never started is flagged Stuck.
+    await watch.check_once()
+    flagged = tickets.get_ticket(project_id, ticket.id)
+    assert flagged is not None and STUCK_LABEL in [label["key"] for label in flagged.labels]
+
+    await _at_limit(client, project_id, monkeypatch)
+    await watch.check_once()
+    await watch.check_once()
+
+    lines = [
+        item.data
+        for item in conversations.list_items(chat.id, limit=100).data
+        if item.type == "resource_event"
+        and getattr(item.data, "event_type", None) == "omni.task.outcome_notice"
+    ]
+    assert [(line.resource["outcome"], line.resource_id) for line in lines] == [
+        ("stuck", ticket.id),
+        ("paused", ticket.id),
+    ]
+    assert lines[0].resource["text"].startswith(f"T-{ticket.number} is stuck")
+    assert lines[1].resource["text"] == (
+        f"T-{ticket.number} is paused: Auto J reached its $1 monthly limit. "
+        "Raise the limit, or it waits until next month."
+    )
+    assert lines[0].resource_type == lines[1].resource_type == "ticket"
+
+
+@pytest.mark.asyncio
+async def test_a_hand_off_whose_task_the_spend_limit_holds_is_paused_in_both_chats(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = client_for("factory")
+    factory = client._transport.app.state.factory
+    omni_id = _agent_project(db_uri)
+    helper_id = _agent_project(db_uri, name="Auto J", builtin=None)
+    for agent_id in (omni_id, helper_id):
+        activated = await client.post(f"/v1/omni-agents/{agent_id}/activate", headers=HEADERS)
+        assert activated.status_code == 200, activated.text
+    conversations = SqlAlchemyConversationStore(db_uri)
+    tickets = SqlAlchemyProjectTicketStore(db_uri)
+    chat = conversations.create_conversation(
+        title="Omni", agent_id=IDENTITY_AGENT_ID, project_id=omni_id
+    )
+    thread = conversations.create_conversation(
+        title="Auto J", agent_id=IDENTITY_AGENT_ID, project_id=helper_id
+    )
+
+    def hand_off(title: str, thread_id: str, requested_by: str) -> Any:
+        ticket = tickets.create_ticket(
+            omni_id,
+            title=title,
+            description="",
+            actor=EventActor(user_id=ALICE),
+            requested_by=requested_by,
+            stage_id=_first_stage(db_uri, omni_id),
+            labels=[
+                {"key": HANDED_OFF_LABEL, "value": "Auto J"},
+                {"key": "waiting", "value": "on Auto J, which does it"},
+                {"key": HAND_OFF_THREAD_LABEL, "value": thread_id},
+                {"key": HAND_OFF_CHAT_LABEL, "value": chat.id},
+            ],
+        )
+        _say(conversations, thread_id, "user", stable_id=hand_off_item_id(ticket.id, thread_id))
+        return ticket
+
+    # Handed off by someone who can't change Auto J's limit, so the line leaves it out.
+    ticket = hand_off("Write a two-line poem", thread.id, "bob@example.com")
+    # Auto J's chat answers at its limit; until it files the task, nothing is paused.
+    _say(conversations, thread.id, "assistant")
+    await _at_limit(client, helper_id, monkeypatch)
+    clock = [float(ticket.created_at + HAND_OFF_STALL_SECONDS + 240)]
+    delivery = _RecordingDelivery()
+    watch = FailureWatch(factory, conversations, delivery, clock=lambda: clock[0])
+    await watch.check_once()
+    assert _chat_lines(conversations, chat.id) == []
+
+    # Auto J's chat files it for its own workers, which the limit holds.
+    filed = tickets.create_ticket(
+        helper_id,
+        title="Write a two-line poem",
+        description="",
+        actor=EventActor(user_id=ALICE),
+        requested_by=ALICE,
+        stage_id=_first_stage(db_uri, helper_id),
+        labels=[
+            {"key": TASK_LABEL_KEY, "value": ""},
+            {"key": "assignee", "value": identity_assignee(BACK_OFFICE_IDENTITY_UUID)},
+            {"key": HAND_OFF_CHAT_LABEL, "value": thread.id},
+        ],
+    )
+    clock[0] = filed.created_at + HAND_OFF_STALL_SECONDS + 240
+    await watch.check_once()
+    await watch.check_once()
+
+    for board, task in ((omni_id, ticket), (helper_id, filed)):
+        stored = tickets.get_ticket(board, task.id)
+        assert stored is not None
+        assert STUCK_LABEL not in [label["key"] for label in stored.labels]
+    assert delivery.sent == []
+    assert _chat_lines(conversations, chat.id) == [
+        f"T-{ticket.number} is paused: Auto J reached its monthly spend limit. "
+        "A Manager can raise the limit, or it waits until next month."
+    ]
+    assert _chat_lines(conversations, thread.id) == [
+        f"T-{filed.number} is paused: Auto J reached its $1 monthly limit. "
+        "Raise the limit, or it waits until next month."
+    ]
+
+    # One its agent acknowledged as a task of its own that's done isn't held by the limit.
+    project = SqlAlchemyProjectStore(db_uri).get(helper_id, user_id=ALICE)
+    assert project is not None
+    for _ in range(3):
+        # Numbers apart from the handing board's, which the acknowledgement also quotes.
+        tickets.create_ticket(
+            helper_id,
+            title="Earlier work",
+            description="",
+            actor=EventActor(user_id=ALICE),
+            stage_id=project_stages(factory_settings(project.config)).end_stages[0].id,
+        )
+    finished = tickets.create_ticket(
+        helper_id,
+        title="Summarize the notes",
+        description="",
+        actor=EventActor(user_id=ALICE),
+        requested_by=ALICE,
+        stage_id=project_stages(factory_settings(project.config)).end_stages[0].id,
+        labels=[
+            {"key": TASK_LABEL_KEY, "value": ""},
+            {"key": HAND_OFF_CHAT_LABEL, "value": thread.id},
+        ],
+    )
+    summary = hand_off("Summarize the notes", thread.id, ALICE)
+    conversations.append(
+        chat.id,
+        [
+            NewConversationItem(
+                response_id="ack",
+                type="message",
+                data=MessageData(
+                    role="user",
+                    content=[
+                        {
+                            "type": "input_text",
+                            "text": f"[Message from session {thread.id}]\nFiled "
+                            f"T-{summary.number} as T-{finished.number}; it's done.",
+                        }
+                    ],
+                ),
+            )
+        ],
+    )
+    clock[0] = summary.created_at + HAND_OFF_STALL_SECONDS + 240
+    await watch.check_once()
+    assert len(_chat_lines(conversations, chat.id)) == 1
+
+    # A hand-off whose thread never answers is still a stall, limit or not.
+    silent = conversations.create_conversation(
+        title="Auto J", agent_id=IDENTITY_AGENT_ID, project_id=helper_id
+    )
+    unanswered = hand_off("Draft the release notes", silent.id, ALICE)
+    clock[0] = unanswered.created_at + HAND_OFF_STALL_SECONDS + 240
+    await watch.check_once()
+    stored = tickets.get_ticket(omni_id, unanswered.id)
+    assert stored is not None
+    assert [label["value"] for label in stored.labels if label["key"] == STUCK_LABEL] == [
+        "Auto J hasn't started it after 9 min"
+    ]

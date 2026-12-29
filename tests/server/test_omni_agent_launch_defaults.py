@@ -427,3 +427,18 @@ async def test_only_a_caller_who_can_read_the_agent_sees_its_launch_defaults(
         url = f"/v1/hosts/{host_id}/harnesses/claude-native/agent-defaults"
         owner = await client.get(url, params=params, headers={"X-Forwarded-Email": ALICE})
         assert owner.json() == {"model": "opus", "effort": "medium"}
+
+
+async def test_a_plain_chat_reads_the_strongest_model_at_medium_on_its_own_host(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client = client_for("factory")
+    app, _project_id, _role_id, _turns = await _board(client, db_uri, agent=True)
+    async with _claude_host(app, db_uri) as (host_id, _launched):
+        url = f"/v1/hosts/{host_id}/harnesses/claude-native/chat-defaults"
+        shown = await client.get(url, headers={"X-Forwarded-Email": ALICE})
+        assert shown.status_code == 200, shown.text
+        assert shown.json() == {"model": "opus", "effort": "medium"}
+        refused = await client.get(url, headers={"X-Forwarded-Email": MALLORY})
+        assert refused.status_code == 403

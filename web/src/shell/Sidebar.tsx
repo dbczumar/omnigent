@@ -1812,7 +1812,8 @@ function SidebarImpl({
           tabIndex={effectiveOpen ? 0 : -1}
           aria-hidden={!effectiveOpen}
           className={cn(
-            "fixed inset-0 z-[45] bg-transparent transition-[opacity,visibility] duration-200 ease-out md:hidden dark:bg-black/25",
+            // Dims the page beside the drawer, so it reads as behind it.
+            "fixed inset-0 z-[45] bg-black/30 transition-[opacity,visibility] duration-200 ease-out md:hidden dark:bg-black/50",
             // invisible: the macOS shell makes any rendered button a no-drag title-bar region.
             effectiveOpen ? "opacity-100" : "pointer-events-none invisible opacity-0",
           )}
@@ -1955,11 +1956,16 @@ function SidebarImpl({
         data-sidebar-motion={sidebarMotion || undefined}
         data-floating={peek ? "true" : "false"}
       >
-        {mobileLayout && effectiveOpen && (
+        {/* Over the page, the backing stays mounted so the drawer is opaque while it slides closed. */}
+        {mobileLayout && (effectiveOpen || !sideBySide) && (
           <OmniGlassSurface
             variant="menu"
             borderRadius={0}
-            className="sidebar-glass-surface -z-10"
+            className={cn(
+              "sidebar-glass-surface -z-10",
+              // Over the page, the drawer is opaque so no page text shows through it.
+              !sideBySide && "[--omni-glass-background:var(--card-solid)]",
+            )}
           />
         )}
         {/* Right-edge resize handle, mirroring the right rail's left-edge

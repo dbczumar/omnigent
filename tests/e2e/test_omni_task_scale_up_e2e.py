@@ -135,9 +135,9 @@ async def test_a_task_scales_up_into_a_project_and_never_back(
     failed, own = await _call(client, chat, "omni_task_scale_up", task_id=forged["id"])
     assert not failed, own
     assert own["made"] is True and own["project_id"] != project_id
-    # A milestone isn't a task of its own to scale up.
+    # A sub-task isn't a task of its own to scale up.
     failed, refused = await _call(client, chat, "omni_task_scale_up", task_id=milestones[0])
-    assert failed and "milestone" in refused
+    assert failed and "sub-task" in refused
 
 
 async def test_sharing_a_task_makes_it_a_project_shared_with_that_person(

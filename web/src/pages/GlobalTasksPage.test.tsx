@@ -418,7 +418,7 @@ describe("GlobalTasksPage", () => {
     }
   });
 
-  it("puts hand-off and Stuck flags under a row's title, not beside it, at any width", async () => {
+  it("puts a Stuck flag under a row's title, not beside it, at any width", async () => {
     renderPage({
       list: {
         ...listing,
@@ -446,15 +446,17 @@ describe("GlobalTasksPage", () => {
     for (const id of ["t-stalled", "t-stuck"]) {
       expect(screen.getByTestId(`task-row-flags-${id}`)).toHaveClass("order-last", "basis-full");
     }
-    for (const flag of ["hand-off", "stuck", "overdue"]) {
+    for (const flag of ["stuck", "overdue"]) {
       expect(flags).toContainElement(screen.getByTestId(`task-row-${flag}-t-stalled`));
     }
+    // Who it went to is a detail of the task, not a flag.
+    expect(flags).not.toContainElement(screen.getByTestId("task-row-hand-off-t-stalled"));
     // A long reason wraps within that line instead of running off the row.
     expect(flags).toHaveClass("min-w-0");
     expect(screen.getByTestId("task-row-stuck-t-stalled")).toHaveClass("shrink", "break-words");
-    // A long agent name shortens the hand-off chip; its tooltip has the whole status.
+    // A long agent name shortens the hand-off status; its tooltip has the whole of it.
     const handOff = screen.getByTestId("task-row-hand-off-t-stalled");
-    expect(handOff).toHaveClass("truncate", "max-w-full");
+    expect(handOff).toHaveClass("truncate");
     expect(handOff).toHaveAttribute("title", "Handed to Builder · waiting to start");
     // A short flag alone stays beside the title.
     const late = screen.getByTestId("task-row-flags-t-late");
@@ -500,6 +502,35 @@ describe("GlobalTasksPage", () => {
     const late = screen.getByTestId("task-row-date-t-late");
     expect(late.textContent).toBe(short(new Date("2020-01-02T00:00:00")));
     expect(late).toHaveClass("text-red-700");
+  });
+
+  it("counts in the filter menus the rows the list shows, as Done folds and unfolds", async () => {
+    renderPage();
+    const user = userEvent.setup();
+    const done = await screen.findByTestId("global-tasks-done");
+    const unassigned = async () => {
+      await user.click(screen.getByTestId("global-tasks-filter"));
+      await user.click(await screen.findByTestId("global-tasks-filter-agent"));
+      const item = await screen.findByRole("menuitemcheckbox", { name: /Unassigned/ });
+      const text = item.textContent;
+      await user.keyboard("{Escape}{Escape}");
+      return text;
+    };
+    expect(await unassigned()).toBe("Unassigned2");
+    await user.click(within(done).getByRole("button", { name: /Done this week/ }));
+    expect(await unassigned()).toBe("Unassigned4");
+    await user.click(within(done).getByRole("button", { name: /Done this week/ }));
+    expect(await unassigned()).toBe("Unassigned2");
+  });
+
+  it("opens New task with a tall brief box and one calendar icon", async () => {
+    renderPage();
+    await userEvent.click(screen.getByTestId("global-tasks-new"));
+    expect(await screen.findByTestId("new-task-description")).toHaveClass("min-h-30");
+    const date = screen.getByTestId("new-task-target-date");
+    // The browser's button is see-through and covers our icon.
+    expect(date).toHaveClass("[&::-webkit-calendar-picker-indicator]:bg-none");
+    expect(date.closest("label")!.querySelectorAll("svg")).toHaveLength(1);
   });
 
   it("makes the toolbar's controls full tap targets on a phone", async () => {

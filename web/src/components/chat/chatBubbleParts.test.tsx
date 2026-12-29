@@ -13,7 +13,7 @@ import {
 import { buildBubbles, type Bubble } from "@/lib/renderItems";
 import { itemsToBlocks } from "@/lib/itemsToBlocks";
 import type { ConversationItem } from "@/lib/conversationItems";
-import type { PendingInput } from "@/lib/types";
+import type { PendingInput, SessionStatus } from "@/lib/types";
 import { SESSION_MENTION_HINT } from "@/lib/composerMentions";
 import { PEER_SESSION_MESSAGES_STORAGE_KEY } from "@/lib/peerSessionMessagePreferences";
 import { formatLocalReviewComments } from "@/lib/localReviewComments";
@@ -1117,6 +1117,48 @@ describe("UserBubble messages from another session", () => {
     renderOriginBubble(client, "[Message from session s_src]\n[System: build finished]");
     expect(screen.getByTestId("message-origin").textContent).toBe("From@Casual greeting");
     expect(screen.getByText("[System: build finished]")).toBeInTheDocument();
+  });
+
+  it("names a reply from an agent's thread by the agent, not the chat title", () => {
+    const client = new QueryClient();
+    client.setQueryData(["session", "s_agent"], {
+      title: "Plan the launch checklist",
+      parentSessionId: null,
+      labels: { omni_agent_thread: "ag_builder" },
+    });
+    client.setQueryData(
+      ["omni-agents"],
+      [{ id: "ag_builder", name: "Builder E", project_id: "p_b" }],
+    );
+    renderOriginBubble(client, "[Message from session s_agent]\nAll set");
+    expect(screen.getByTestId("message-origin").textContent).toBe("From@Builder E");
+  });
+
+  it("keeps a subagent's own title inside an agent's project", () => {
+    const client = new QueryClient();
+    client.setQueryData(["session", "s_worker"], {
+      title: "Lint pass",
+      parentSessionId: "s_parent",
+      projectId: "p_b",
+    });
+    client.setQueryData(
+      ["omni-agents"],
+      [{ id: "ag_builder", name: "Builder E", project_id: "p_b" }],
+    );
+    renderOriginBubble(client, "[Message from session s_worker]\nDone");
+    expect(screen.getByTestId("message-origin").textContent).toBe("From@Lint pass");
+  });
+
+  it("keeps the chat title when the sender's agent isn't in the agents list", () => {
+    const client = new QueryClient();
+    client.setQueryData(["session", "s_agent"], {
+      title: "Plan the launch checklist",
+      parentSessionId: null,
+      labels: { omni_agent_thread: "ag_other" },
+    });
+    client.setQueryData(["omni-agents"], []);
+    renderOriginBubble(client, "[Message from session s_agent]\nAll set");
+    expect(screen.getByTestId("message-origin").textContent).toBe("From@Plan the launch checklist");
   });
 
   it("collapses a message from another session to its first line until expanded", () => {
@@ -2740,6 +2782,21 @@ describe("AssistantBubble in an Omni Agent thread", () => {
     );
     expect(screen.queryByText("This turn ended without a reply.") !== null).toBe(noticeShown);
   });
+
+  it("says nothing about a reply-less turn while an approval waits on the person", () => {
+    useChatStore.setState({ sessionStatus: "idle", blocks: [questionCard()] });
+    const client = new QueryClient();
+    client.setQueryData(["session", "conv_retry"], {
+      projectId: null,
+      labels: { omni_agent_thread: "agent_1" },
+    });
+    render(
+      <QueryClientProvider client={client}>
+        <BubbleView bubble={{ ...bubble, items: [bubble.items[1]!] }} isLastAssistant />
+      </QueryClientProvider>,
+    );
+    expect(screen.queryByTestId("turn-quiet-notice")).toBeNull();
+  });
 });
 
 it("shows a comment on an agent's task as one line in the agent's chat", async () => {
@@ -2816,7 +2873,15 @@ describe("AssistantBubble actions row mid-turn", () => {
 
   function renderLiveBubble(
     items: Extract<Bubble, { kind: "assistant" }>["items"],
-    { lifecycle = "streaming", sessionStatus = "running", showsWorking = false } = {},
+    {
+      lifecycle = "streaming",
+      sessionStatus = "running",
+      showsWorking = false,
+    }: {
+      lifecycle?: Extract<Bubble, { kind: "assistant" }>["lifecycle"];
+      sessionStatus?: SessionStatus;
+      showsWorking?: boolean;
+    } = {},
   ) {
     useChatStore.setState({ sessionStatus });
     render(
