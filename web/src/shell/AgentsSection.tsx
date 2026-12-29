@@ -222,6 +222,7 @@ export function AgentsSection({ onNavigate }: { onNavigate?: () => void } = {}) 
                   onOpenSettings={() => navigate(omniAgentSettingsPath(agent.id))}
                   onDelete={canEditOmniAgent(agent) ? () => setDeleting(agent) : undefined}
                   onShare={canEditOmniAgent(agent) ? () => setSharing(agent) : undefined}
+                  hidesNewAgent={!isOpen && children.some((c) => c.is_new)}
                   caret={
                     children.length > 0
                       ? {
@@ -306,6 +307,7 @@ function AgentRow({
   nested = false,
   active = false,
   caret,
+  hidesNewAgent = false,
   onOpen,
   onOpenSettings,
   onPromote,
@@ -319,6 +321,8 @@ function AgentRow({
   /** Whether the open chat is this agent's thread. */
   active?: boolean;
   caret?: { open: boolean; toggle: () => void };
+  /** Its collapsed group holds a new agent, so the row carries the mark instead. */
+  hidesNewAgent?: boolean;
   onOpen: () => void;
   onOpenSettings: () => void;
   onPromote?: () => void;
@@ -362,7 +366,7 @@ function AgentRow({
               <RunningDot />
             </span>
           )}
-          {agent.is_new && (
+          {(agent.is_new || hidesNewAgent) && (
             <span
               data-testid={`${testId}-new`}
               className={cn(
