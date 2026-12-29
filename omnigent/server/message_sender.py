@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from typing import Any
 
 from omnigent.harness_aliases import canonicalize_harness
 from omnigent.harness_plugins import harness_capabilities
 from omnigent.inner.native_attachments import framework_text_notice_block
 from omnigent.runtime.prompt import names_sender, sender_context_enabled, sender_notice
+
+logger = logging.getLogger(__name__)
 
 # Harnesses whose executors read framework notices: OpenAI Agents as system
 # context, the Claude SDK and Claude Code through their prompt-hook context.
@@ -108,7 +111,12 @@ def sender_today(factory: Any, conversation: Any) -> str | None:
         return None
     from omnigent.omni_agents.person_time import agent_chat_today
 
-    return agent_chat_today(factory, conversation)
+    # The date is context; a failed read leaves it out rather than failing the send.
+    try:
+        return agent_chat_today(factory, conversation)
+    except Exception:  # noqa: BLE001 - the date is optional context
+        logger.warning("Couldn't read today's date for an agent chat", exc_info=True)
+        return None
 
 
 def runner_delivery_content(

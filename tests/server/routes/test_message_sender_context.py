@@ -36,7 +36,11 @@ from omnigent.runtime.prompt import (
     sender_notice,
 )
 from omnigent.server.feature_flags import resolve_feature_flags
-from omnigent.server.message_sender import runner_message_content, session_sender_context
+from omnigent.server.message_sender import (
+    runner_message_content,
+    sender_today,
+    session_sender_context,
+)
 from omnigent.server.routes._sessions.orchestration import (
     _dispatch_session_event_to_runner_impl,
     _forward_event_to_runner,
@@ -1284,3 +1288,14 @@ def test_only_a_valid_new_time_zone_is_kept_on_the_thread(db_uri: str) -> None:
     assert store.get_labels(thread, (PERSON_TIMEZONE_LABEL_KEY,)) == {
         PERSON_TIMEZONE_LABEL_KEY: "Europe/Paris"
     }
+
+
+def test_a_failed_project_read_leaves_todays_date_out() -> None:
+    class _FailingFactory:
+        def project(self, *_args: Any, **_kwargs: Any) -> Any:
+            raise RuntimeError("projects store unavailable")
+
+    class _Conversation:
+        project_id = "proj-1"
+
+    assert sender_today(_FailingFactory(), _Conversation()) is None
