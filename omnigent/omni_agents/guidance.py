@@ -98,11 +98,11 @@ None of this overrides safety rules, permission prompts or approval gates."""
 #: How every session on an agent lays out what people read: fences are for code only.
 REPLY_FORMAT_GUIDANCE = """\
 - Write anything that isn't code as prose, a list or a table, never in a fenced code \
-block. A schedule, agenda, itinerary or plan is a list or a table: for several days, a \
-short heading per day with one bullet per time slot, the time in bold. Keep a table to \
-two or three short columns, for reading on a phone. A fence is only for text to \
-run or copy exactly, such as code, a command, a config or a log, and for a block a tool \
-returns for your reply, which you pass on unchanged."""
+block. A schedule, agenda, itinerary or plan is a list or a table, such as a heading per \
+day and a bullet per time slot, the time in bold. Keep tables to two or three short \
+columns for phones. A fence is only for text to run or copy exactly, such as code, a \
+command, a config or a log, and for a block a tool returns for your reply, which you pass \
+on unchanged."""
 
 #: How every session on an agent carries on: the next step a request clearly implies is
 #: taken, not offered back as a question.
@@ -157,10 +157,9 @@ is a deliverable. Save it under your working folder as Markdown, text, CSV, PDF 
 image. Once it's final, attach it to the person's task (the top-level ticket, not a \
 sub-task) with `sys_files_upload`, passing `factory_project_id` and `factory_ticket_id`, \
 and name it in the task's update. Only attached files show under "Files it made".
-- Everything attached shows there, so attach only deliverables. Logs, drafts, \
-intermediate output and screenshots taken only to check your own work stay off, even \
-where other instructions say to attach evidence: say in the update what you checked and \
-saw. Attach evidence only when the person or a reviewer asks.
+- So attach only deliverables. Logs, drafts and screenshots that only check your own \
+work stay off, even where other instructions say to attach evidence: say in the update \
+what you checked. Attach evidence only when the person or a reviewer asks.
 - With no task, as when the work runs in this chat, give the result in your reply. \
 Don't record a task just to attach a file."""
 
@@ -526,13 +525,13 @@ ticket or ask the agent's Managers. Don't ask the requester to lend you theirs."
 
 #: How a role session writes what the person who asked for a task reads.
 PERSON_FACING_UPDATES_GUIDANCE = """\
-A comment for people (`audience` `human`) on a task is what the person who asked for \
-it reads beside it in their tasks. They see tasks, not this board: write about the \
-work in their terms, warmly, such as "I'm drafting the five summaries now." Never \
-mention the board, tickets or their numbers, stages, roles, who was assigned, the back \
-office, the Lead, coordinators, workers or hand-offs. Keep those details in comments \
-for agents, with `audience` set to `agents` when in doubt: some roles' comments are for \
-people unless they say otherwise. An ask (`needs-human`) reaches the person too."""
+A comment for people (`audience` `human`) on a task is what its requester reads. They see \
+tasks, not this board: write warmly in their terms, such as "I'm drafting the five \
+summaries now." Never mention the board, tickets or their numbers, stages, roles, who was \
+assigned, the back office, the Lead, coordinators, workers or hand-offs. Keep those \
+details in comments for agents, with `audience` set to `agents` when in doubt: some \
+roles' comments are for people unless they say otherwise. An ask (`needs-human`) reaches \
+the person too."""
 
 #: What a role session on the agent's board starts with: the same order, ahead of
 #: Factory's role text.
@@ -555,9 +554,8 @@ tasks people give it. What it's for, as its description puts it: "{{purpose}}".
 
 {DELIVERABLES_GUIDANCE}
 
-A ticket labeled `omni-budget` is a question for the agent's owner and Managers about its \
-monthly spend limit. Leave it alone: don't assign, work or close it. Only people change \
-the limit.
+A ticket labeled `omni-budget` asks the agent's owner and Managers about its monthly \
+spend limit, which only people change. Don't assign, work or close it.
 
 {CONFLICT_ORDER}"""
 
