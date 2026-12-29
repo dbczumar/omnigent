@@ -122,13 +122,12 @@ def test_empty_landing_matches_baseline(
         "aria-label", "Claude Code, unavailable", timeout=30_000
     )
     expect(page.get_by_test_id("new-chat-landing-workspace-chip")).to_be_visible()
-    # The Sessions list starts collapsed, so wait for its header and for the list
-    # fetch to finish rather than for its empty-state copy.
+    # The Sessions list starts collapsed, showing only its header whether or not
+    # the (empty) list has arrived, so wait for the header, not empty-state copy.
     sidebar = page.get_by_role("complementary", name="Conversations", exact=True)
     expect(sidebar.get_by_role("heading", name="Sessions", exact=True)).to_be_visible(
         timeout=30_000
     )
-    expect(sidebar.get_by_text("Loading…")).to_have_count(0, timeout=30_000)
 
     # Settle web fonts + kill the blinking caret (both time-dependent).
     settle_for_snapshot(page)
