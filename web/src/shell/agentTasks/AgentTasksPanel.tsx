@@ -118,6 +118,12 @@ export function AgentTasksPanel({
   // Kept here, above the list, so the filter survives opening a task and coming back.
   const [picked, setPicked] = useState<AgentTaskFilter>("mine");
   const [taskFilters, setTaskFilters] = useState<TaskFilters>(EMPTY_TASK_FILTERS);
+  // Categories and labels are one board's, so another agent starts unfiltered.
+  const [filtersBoard, setFiltersBoard] = useState(projectId);
+  if (filtersBoard !== projectId) {
+    setFiltersBoard(projectId);
+    setTaskFilters(EMPTY_TASK_FILTERS);
+  }
   if (conversationId && focused && detailShown) {
     return (
       <div
@@ -177,7 +183,9 @@ function AgentTaskList({
     return task.requested_by === viewerId ? "you" : personName(task.requested_by);
   };
   const rows = useMemo(() => data?.data ?? [], [data]);
-  const options = useMemo(() => filterOptions(rows, { doneOpen: true }), [rows]);
+  // Held here so the menu counts Done only while the list shows it, as the Tasks page does.
+  const [doneOpen, setDoneOpen] = useState(false);
+  const options = useMemo(() => filterOptions(rows, { doneOpen }), [rows, doneOpen]);
   const filtered = useMemo(() => applyTaskFilters(rows, taskFilters), [rows, taskFilters]);
   const groups = useMemo(
     () => groupTasks(filtered, "state", data?.recovery_asks),
@@ -257,7 +265,7 @@ function AgentTaskList({
   const filterBar = (
     <div className="mb-3 flex flex-wrap items-center gap-2">
       {showBar}
-      {rows.length > 0 && (
+      {(rows.length > 0 || AGENT_PANEL_FILTER_KEYS.some((key) => taskFilters[key].length > 0)) && (
         <>
           <TaskFilterChips
             keys={AGENT_PANEL_FILTER_KEYS}
@@ -334,6 +342,7 @@ function AgentTaskList({
           groups={groups}
           grouping="state"
           doneDays={AGENT_TASKS_DONE_DAYS}
+          doneFold={{ open: doneOpen, onOpenChange: setDoneOpen }}
           needsYouLead={
             approvals.count > 0
               ? {
