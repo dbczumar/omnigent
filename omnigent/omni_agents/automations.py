@@ -483,7 +483,8 @@ def resolve_run_outcome(
         if outcome.task_title is not None:
             if factory is None:
                 labels[outcome_key] = (
-                    f"Couldn't make a task ({outcome.task_title}): the board is unavailable."
+                    f"Couldn't make a task ({outcome.task_title}): "
+                    "tasks are unavailable right now."
                 )[:_LABEL_VALUE_MAX_CHARS]
             else:
                 labels[ticket_key] = _file_task(factory, project, task, outcome, conversation_id)

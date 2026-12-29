@@ -12,6 +12,7 @@ from omnigent.omni_agents.escalation import (
     with_escalations,
 )
 from omnigent.omni_agents.guidance import (
+    DEFAULT_AGENT_PURPOSE,
     OMNI_GUIDANCE,
     REQUESTER_STEPS_GUIDANCE,
     ROLE_OMNI_GUIDANCE,
@@ -89,7 +90,7 @@ def test_an_ordinary_board_gets_no_escalation() -> None:
 
 
 def test_workers_hand_requester_only_steps_back_and_never_borrow_identity() -> None:
-    role = ROLE_OMNI_GUIDANCE.format(name="Authoring PRs")
+    role = ROLE_OMNI_GUIDANCE.format(name="Authoring PRs", purpose=DEFAULT_AGENT_PURPOSE)
     assert REQUESTER_STEPS_GUIDANCE in role
     assert "never as the person who asked for it" in REQUESTER_STEPS_GUIDANCE
     assert "Never borrow their identity" in REQUESTER_STEPS_GUIDANCE
@@ -110,7 +111,7 @@ def test_workers_hand_requester_only_steps_back_and_never_borrow_identity() -> N
 
 
 def test_omni_leaves_a_requester_only_step_to_the_person() -> None:
-    text = OMNI_GUIDANCE.format(name="Omni")
+    text = OMNI_GUIDANCE.format(name="Omni", purpose=DEFAULT_AGENT_PURPOSE)
     assert "A step only the person can do" in text
     assert "never do it for them" in text
     assert REQUESTER_STEPS_GUIDANCE not in text

@@ -19,6 +19,7 @@ from omnigent.factory.ticket_store import SqlAlchemyProjectTicketStore
 from omnigent.factory.tools import FactoryTools
 from omnigent.omni_agents.guidance import (
     CONFLICT_ORDER,
+    DEFAULT_AGENT_PURPOSE,
     KEEP_GOING_GUIDANCE,
     OMNI_GUIDANCE,
     ROLE_OMNI_GUIDANCE,
@@ -50,10 +51,17 @@ INSTRUCTIONS = "Keep Alice's release work moving."
 
 
 def _agent_project(
-    db_uri: str, *, owner: str = ALICE, name: str = "Omni", builtin: str | None = "omni"
+    db_uri: str,
+    *,
+    owner: str = ALICE,
+    name: str = "Omni",
+    builtin: str | None = "omni",
+    description: str | None = None,
 ) -> str:
     """An Omni Agent's hidden project, stored the way agent creation stores it."""
     block: dict[str, Any] = {"v": 1, "instructions": INSTRUCTIONS}
+    if description is not None:
+        block["description"] = description
     if builtin is not None:
         block["builtin"] = builtin
     project = SqlAlchemyProjectStore(db_uri).create(
@@ -107,7 +115,7 @@ async def test_track_message_records_a_task_on_the_agents_board(
         # The native launch text: Omni's guidance, then Factory's notice and mandate.
         text = current_session_instructions(conv)
         assert text is not None
-        guidance = OMNI_GUIDANCE.format(name="Omni")
+        guidance = OMNI_GUIDANCE.format(name="Omni", purpose=DEFAULT_AGENT_PURPOSE)
         assert text.startswith(guidance)
         assert text.index(UNTRUSTED_INPUT_NOTICE) > text.index(guidance)
         assert INSTRUCTIONS in text
@@ -139,7 +147,9 @@ async def test_track_message_records_a_task_on_the_agents_board(
         role = conversations.get_conversation(conv.id)
         assert role is not None
         role_text = current_session_instructions(role) or ""
-        assert role_text.startswith(ROLE_OMNI_GUIDANCE.format(name="Omni"))
+        assert role_text.startswith(
+            ROLE_OMNI_GUIDANCE.format(name="Omni", purpose=DEFAULT_AGENT_PURPOSE)
+        )
         assert guidance not in role_text and CONFLICT_ORDER in role_text
     finally:
         for stop in unregister:
@@ -153,7 +163,12 @@ async def test_a_created_agent_and_its_workers_take_the_clear_next_step(
     client = client_for("factory")
     unregister = _register(client)
     try:
-        project_id = _agent_project(db_uri, name="On-call helper", builtin=None)
+        project_id = _agent_project(
+            db_uri,
+            name="On-call helper",
+            builtin=None,
+            description="Pages the on-call engineer and drafts the incident notes.",
+        )
         thread = _agent_in(db_uri, project_id)
         conversations = SqlAlchemyConversationStore(db_uri)
         conv = conversations.get_conversation(thread[ORCHESTRATION_SOURCE_HEADER])
@@ -162,14 +177,22 @@ async def test_a_created_agent_and_its_workers_take_the_clear_next_step(
         assert activated.status_code == 200, activated.text
 
         text = current_session_instructions(conv) or ""
-        assert text.startswith(OMNI_GUIDANCE.format(name="On-call helper"))
+        purpose = "Pages the on-call engineer and drafts the incident notes"
+        assert text.startswith(OMNI_GUIDANCE.format(name="On-call helper", purpose=purpose))
+        # The agent knows what it's for from its first line.
+        assert (
+            "You are On-call helper, an Omni Agent: Pages the on-call engineer and drafts "
+            "the incident notes. You own the tasks"
+        ) in text
         assert KEEP_GOING_GUIDANCE in text
 
         conversations.set_labels(conv.id, {PROJECT_IDENTITY_LABEL_KEY: "0" * 32})
         role = conversations.get_conversation(conv.id)
         assert role is not None
         role_text = current_session_instructions(role) or ""
-        assert role_text.startswith(ROLE_OMNI_GUIDANCE.format(name="On-call helper"))
+        assert role_text.startswith(
+            ROLE_OMNI_GUIDANCE.format(name="On-call helper", purpose=purpose)
+        )
         assert KEEP_GOING_GUIDANCE in role_text
     finally:
         for stop in unregister:
