@@ -1105,7 +1105,9 @@ function AppShellImpl() {
   const conversationsLoading = useLoadedConversationsSelector((loaded) => loaded.isLoading);
   const header = useHeaderConversation(headerConversationId, conversationsLoading);
   // The header names the agent of its thread; the orb on its edge shows that agent too.
-  const headerThreadAgent = useOmniAgent(header.isChildSession ? null : header.agentThreadId);
+  const headerThreadAgent = useOmniAgent(
+    header.isChildSession || isTempConvId(headerConversationId) ? null : header.agentThreadId,
+  );
   const activeConv = useLoadedConversation(serverConversationId) ?? null;
   // What ⌘K commands act on. The level is only authoritative once this route's snapshot loads.
   const commandSession = useCommandSession(serverConversationId, activeConv);
