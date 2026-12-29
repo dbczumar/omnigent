@@ -1,3 +1,4 @@
+# Before editing the agent prompt text here, read omnigent/omni_agents/CLAUDE.md.
 """Omni Agents: long-lived agents you chat with, each backed by a hidden project.
 
 An agent is stored on its own project row, with no table of its own: the project's
@@ -82,8 +83,6 @@ SHARED_AGENT_PAGES = 5
 SHARED_ACCESS = {LEVEL_MANAGE: "manager", LEVEL_EDIT: "editor", LEVEL_READ: "viewer"}
 #: Highest monthly spend limit, in micro-dollars ($1,000,000).
 MONTHLY_LIMIT_MAX_MICROS = 1_000_000 * 1_000_000
-#: How long a deleted agent can be restored.
-RESTORE_WINDOW_S = 30 * 24 * 3600
 #: The ``omni_agent`` block key of a transfer waiting for its recipient.
 TRANSFER_KEY = "transfer"
 #: The ``omni_agent`` block key of the agent's finished transfers.
@@ -206,11 +205,6 @@ class OmniAgent:
         return parent if isinstance(parent, str) else None
 
     @property
-    def restore_until(self) -> int | None:
-        at = self.deleted_at
-        return None if at is None else at + RESTORE_WINDOW_S
-
-    @property
     def parent_id(self) -> str | None:
         """The agent it nests under in the nav, or ``None`` at the top level."""
         return None if self.promoted else self.created_by
@@ -279,7 +273,6 @@ class OmniAgent:
             "shared": self.shared,
             "monthly_limit_micros": self.monthly_limit_micros,
             "deleted_at": self.deleted_at,
-            "restore_until": self.restore_until,
             "transfer": self.transfer,
             "transfers": list(self.transfers),
             "icon": self.icon,
@@ -413,6 +406,10 @@ class OmniAgentService:
 
     def __init__(self, project_store: ProjectStore) -> None:
         self._projects = project_store
+
+    @property
+    def projects(self) -> ProjectStore:
+        return self._projects
 
     # ── Agents ────────────────────────────────────────────────────
 
@@ -577,15 +574,13 @@ class OmniAgentService:
             if (agent := OmniAgent.from_project(project)) is not None and agent.deleted is None
         ]
 
-    def list_deleted(self, user_id: str | None, *, now: int) -> builtins.list[OmniAgent]:
-        """Deleted agents that can still be restored; those deleted with their creator
-        come back with it, so they aren't listed."""
+    def list_deleted(self, user_id: str | None) -> builtins.list[OmniAgent]:
+        """Archived agents; those archived with their creator come back with it, so
+        they aren't listed."""
         return [
             agent
             for agent in self.owned(user_id)
-            if agent.deleted is not None
-            and agent.deleted_with is None
-            and (agent.restore_until or 0) > now
+            if agent.deleted is not None and agent.deleted_with is None
         ]
 
     def set_deleted(

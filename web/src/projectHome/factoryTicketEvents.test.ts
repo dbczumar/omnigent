@@ -50,6 +50,22 @@ describe("groupTicketEvents", () => {
     expect(groupTicketEvents(events)).toEqual([[events[0]], events[1], events[2], [events[3]]]);
   });
 
+  it("folds a person's note for agents with the agents' notes, and keeps a person's comment in view", () => {
+    const wake = event(1, "comment", { text: "@Lead Wake", audience: "agents" });
+    const plain = event(2, "comment", { text: "Thanks", audience: "human" });
+    const stallScan = event(3, "execution", {
+      text: "Stalled",
+      system_actor: "board-stall-scanner",
+    });
+    expect(groupTicketEvents([wake, plain, stallScan])).toEqual([[wake], plain, stallScan]);
+    const answer = event(4, "comment", {
+      text: "Go ahead",
+      audience: "agents",
+      cleared_needs_human: true,
+    });
+    expect(groupTicketEvents([answer])).toEqual([answer]);
+  });
+
   it("folds edits at their newest entry and merges adjacent notes without crossing unread", () => {
     const actor = { session_id: "lead" };
     const events = [

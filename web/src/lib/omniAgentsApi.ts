@@ -39,10 +39,8 @@ export interface OmniAgent {
   is_new?: boolean;
   /** The monthly spend limit in micro-dollars, or null for no limit. */
   monthly_limit_micros?: number | null;
-  /** When the agent was deleted, for one in the recently deleted list. */
+  /** When the agent was archived, for one in Settings › Archived. */
   deleted_at?: number | null;
-  /** Last moment a deleted agent can be restored. */
-  restore_until?: number | null;
   /** A transfer waiting for its recipient to set the identity; it runs as the owner until then. */
   transfer?: OmniAgentPendingTransfer | null;
   /** Finished transfers, oldest first. */
@@ -318,6 +316,19 @@ export function canEditOmniAgent(agent: Pick<OmniAgent, "access">): boolean {
   return agent.access === undefined || agent.access === "owner" || agent.access === "manager";
 }
 
+/** Where a click on an agent goes: its thread, or a new chat in its project. */
+export function agentDestination(agent: OmniAgent, conversationId: string | null): string {
+  if (conversationId) return `/c/${encodeURIComponent(conversationId)}`;
+  const project = `/?project=${encodeURIComponent(agent.name)}`;
+  // Someone else's agent isn't among the viewer's projects, so name it by id.
+  return agent.shared ? `${project}&agent=${encodeURIComponent(agent.id)}` : project;
+}
+
+/** Whether the caller owns the agent, the only one who may delete it for good. */
+export function ownsOmniAgent(agent: Pick<OmniAgent, "access" | "shared">): boolean {
+  return !agent.shared && (agent.access === undefined || agent.access === "owner");
+}
+
 /** A shared-memory write waiting for the caller's choice. */
 export interface OmniMemorySave {
   id: string;
@@ -462,7 +473,7 @@ export async function getOmniAgentDeletion(agentId: string): Promise<OmniAgentDe
   return json(await authenticatedFetch(`${BASE}/${encodeURIComponent(agentId)}/deletion`));
 }
 
-/** Archive the agent and everything it owns; it can be restored for a while. */
+/** Archive the agent and everything it owns, until it's unarchived or deleted. */
 export async function deleteOmniAgent(agentId: string): Promise<OmniAgent> {
   return json(
     await authenticatedFetch(`${BASE}/${encodeURIComponent(agentId)}`, {
@@ -500,6 +511,15 @@ export async function getOmniAgentsWorking(signal?: AbortSignal): Promise<OmniAg
 export const DELETED_OMNI_AGENTS_QUERY_KEY = ["omni-agents", "deleted"] as const;
 
 /** The caller's deleted agents that can still be restored, newest first. */
+/** Delete the agent for good with everything archiving it covers; there's no undo. */
+export async function purgeOmniAgent(agentId: string): Promise<void> {
+  const res = await authenticatedFetch(`${BASE}/${encodeURIComponent(agentId)}/purge`, {
+    method: "POST",
+    retryRateLimited: true,
+  });
+  if (!res.ok) throw await apiErrorFromResponse(res);
+}
+
 export async function listDeletedOmniAgents(signal?: AbortSignal): Promise<OmniAgent[]> {
   const body = await json<{ data: OmniAgent[] }>(
     await authenticatedFetch(`${BASE}/deleted`, { signal }),

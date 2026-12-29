@@ -1,18 +1,17 @@
 import { useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+  ArchiveIcon,
   ArrowUpToLineIcon,
   ChevronRightIcon,
   LinkIcon,
   MoreHorizontalIcon,
   PlusIcon,
-  RotateCcwIcon,
   SlidersHorizontalIcon,
   SmilePlusIcon,
   Trash2Icon,
   UserPlusIcon,
 } from "lucide-react";
-import { toast } from "sonner";
 import { AgentHoverCard } from "@/components/omniAgents/AgentHoverCard";
 import { RunningDot } from "@/components/RunningDot";
 import { Button } from "@/components/ui/button";
@@ -28,17 +27,16 @@ import { useOmniAgentThreadId } from "@/hooks/useIsOmniAgentThread";
 import { useOmniAgentsWorking } from "@/hooks/useOmniAgentsWorking";
 import { cn } from "@/lib/utils";
 import {
-  DELETED_OMNI_AGENTS_QUERY_KEY,
   NEW_AGENT_CHAT_PATH,
   OMNI_AGENTS_QUERY_KEY,
   canChatWithOmniAgent,
+  agentDestination,
   canEditOmniAgent,
+  ownsOmniAgent,
   getOmniAgentThread,
-  listDeletedOmniAgents,
   listOmniAgents,
   omniAgentSettingsPath,
   promoteOmniAgent,
-  restoreOmniAgent,
   type OmniAgent,
 } from "@/lib/omniAgentsApi";
 import { AgentAvatar } from "@/components/omniAgents/AgentAvatar";
@@ -47,20 +45,13 @@ import { Popover, PopoverAnchor, PopoverContent } from "@/components/ui/popover"
 import { AgentShareForm } from "@/projectHome/FactoryShareDialog";
 import { copyLinkWithToast } from "./copyLinkWithToast";
 import { DeleteAgentDialog } from "./DeleteAgentDialog";
+import { useArchiveAgent } from "./useArchiveAgent";
 import {
   SIDEBAR_ACTIVE_HIGHLIGHT,
   SIDEBAR_HOVER_HIGHLIGHT,
   SIDEBAR_PHONE_MENU,
   SIDEBAR_ROW,
 } from "./sidebarStyles";
-
-/** Where a click on an agent goes: its thread, or a new chat in its project. */
-export function agentDestination(agent: OmniAgent, conversationId: string | null): string {
-  if (conversationId) return `/c/${encodeURIComponent(conversationId)}`;
-  const project = `/?project=${encodeURIComponent(agent.name)}`;
-  // Someone else's agent isn't among the viewer's projects, so name it by id.
-  return agent.shared ? `${project}&agent=${encodeURIComponent(agent.id)}` : project;
-}
 
 function AgentIcon({ agent }: { agent: OmniAgent }) {
   return <AgentAvatar icon={agent.icon} builtin={agent.builtin} size={16} className="size-4" />;
@@ -165,19 +156,12 @@ export function AgentsSection({ onNavigate }: { onNavigate?: () => void } = {}) 
     await queryClient.invalidateQueries({ queryKey: OMNI_AGENTS_QUERY_KEY });
   };
 
-  const restore = async (agent: OmniAgent) => {
-    try {
-      await restoreOmniAgent(agent.id);
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : String(err));
-      return;
-    }
-    await Promise.all([
-      queryClient.invalidateQueries({ queryKey: OMNI_AGENTS_QUERY_KEY }),
-      queryClient.invalidateQueries({ queryKey: ["projects"] }),
-      queryClient.invalidateQueries({ queryKey: ["conversations"] }),
-    ]);
-  };
+  const { archive } = useArchiveAgent();
+  // Archiving is undoable, like a session's; deleting for good is the owner's alone.
+  const rowActions = (agent: OmniAgent) => ({
+    onArchive: canEditOmniAgent(agent) ? () => void archive(agent) : undefined,
+    onDelete: ownsOmniAgent(agent) ? () => setDeleting(agent) : undefined,
+  });
 
   const tree = nestAgents(agents.filter((agent) => !agent.shared));
   const shared = agents.filter((agent) => agent.shared);
@@ -220,8 +204,9 @@ export function AgentsSection({ onNavigate }: { onNavigate?: () => void } = {}) 
                   active={agent.id === activeAgentId}
                   onOpen={() => void open(agent)}
                   onOpenSettings={() => navigate(omniAgentSettingsPath(agent.id))}
-                  onDelete={canEditOmniAgent(agent) ? () => setDeleting(agent) : undefined}
+                  {...rowActions(agent)}
                   onShare={canEditOmniAgent(agent) ? () => setSharing(agent) : undefined}
+                  hidesNewAgent={!isOpen && children.some((c) => c.is_new)}
                   caret={
                     children.length > 0
                       ? {
@@ -247,7 +232,7 @@ export function AgentsSection({ onNavigate }: { onNavigate?: () => void } = {}) 
                           }}
                           onOpenSettings={() => navigate(omniAgentSettingsPath(child.id))}
                           onPromote={() => void promote(child)}
-                          onDelete={canEditOmniAgent(child) ? () => setDeleting(child) : undefined}
+                          {...rowActions(child)}
                           onShare={canEditOmniAgent(child) ? () => setSharing(child) : undefined}
                         />
                       </li>
@@ -271,7 +256,7 @@ export function AgentsSection({ onNavigate }: { onNavigate?: () => void } = {}) 
                       active={agent.id === activeAgentId}
                       onOpen={() => void open(agent)}
                       onOpenSettings={() => navigate(omniAgentSettingsPath(agent.id))}
-                      onDelete={canEditOmniAgent(agent) ? () => setDeleting(agent) : undefined}
+                      {...rowActions(agent)}
                       onShare={canEditOmniAgent(agent) ? () => setSharing(agent) : undefined}
                     />
                   </li>
@@ -281,7 +266,6 @@ export function AgentsSection({ onNavigate }: { onNavigate?: () => void } = {}) 
           )}
         </ul>
       )}
-      {!collapsed && <RecentlyDeletedAgents onRestore={(agent) => void restore(agent)} />}
       {sharing && <AgentShareForm agent={sharing} onClose={() => setSharing(null)} />}
       {deleting && (
         <DeleteAgentDialog
@@ -289,10 +273,11 @@ export function AgentsSection({ onNavigate }: { onNavigate?: () => void } = {}) 
           open
           onOpenChange={(next) => !next && setDeleting(null)}
           onDeleted={() => {
-            const gone = deleting;
-            toast(`Deleted ${gone.name}`, {
-              action: { label: "Undo", onClick: () => void restore(gone) },
-            });
+            // Its page, or a private agent's it made, is gone with it.
+            const active = agents.find((agent) => agent.id === activeAgentId);
+            if (active && (active.id === deleting.id || active.created_by === deleting.id)) {
+              navigate("/");
+            }
           }}
         />
       )}
@@ -306,10 +291,12 @@ function AgentRow({
   nested = false,
   active = false,
   caret,
+  hidesNewAgent = false,
   onOpen,
   onOpenSettings,
   onPromote,
   onShare,
+  onArchive,
   onDelete,
 }: {
   agent: OmniAgent;
@@ -319,10 +306,13 @@ function AgentRow({
   /** Whether the open chat is this agent's thread. */
   active?: boolean;
   caret?: { open: boolean; toggle: () => void };
+  /** Its collapsed group holds a new agent, so the row carries the mark instead. */
+  hidesNewAgent?: boolean;
   onOpen: () => void;
   onOpenSettings: () => void;
   onPromote?: () => void;
   onShare?: () => void;
+  onArchive?: () => void;
   onDelete?: () => void;
 }) {
   const testId = `sidebar-agent-${agent.builtin ?? agent.id}`;
@@ -362,7 +352,7 @@ function AgentRow({
               <RunningDot />
             </span>
           )}
-          {agent.is_new && (
+          {(agent.is_new || hidesNewAgent) && (
             <span
               data-testid={`${testId}-new`}
               className={cn(
@@ -401,6 +391,7 @@ function AgentRow({
           onChangeIcon={canChangeIcon ? () => setPickingIcon(true) : undefined}
           onPromote={onPromote}
           onShare={onShare}
+          onArchive={onArchive}
           onDelete={onDelete}
         />
       )}
@@ -464,6 +455,7 @@ function AgentRowMenu({
   onChangeIcon,
   onPromote,
   onShare,
+  onArchive,
   onDelete,
 }: {
   agent: OmniAgent;
@@ -475,6 +467,7 @@ function AgentRowMenu({
   onPromote?: () => void;
   /** Opens the share dialog; absent when the caller can't share the agent. */
   onShare?: () => void;
+  onArchive?: () => void;
   onDelete?: () => void;
 }) {
   const link = () => `${window.location.origin}${agentDestination(agent, null)}`;
@@ -540,78 +533,23 @@ function AgentRowMenu({
         </DropdownMenuItem>
         <DropdownMenuSeparator />
         <DropdownMenuItem
+          data-testid={`${testId}-archive`}
+          disabled={!onArchive}
+          onSelect={onArchive}
+        >
+          <ArchiveIcon />
+          Archive
+        </DropdownMenuItem>
+        <DropdownMenuItem
           variant="destructive"
           data-testid={`${testId}-delete`}
           disabled={!onDelete}
           onSelect={onDelete}
         >
           <Trash2Icon />
-          Delete agent
+          Delete
         </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
   );
-}
-
-/** Deleted agents the viewer can still restore; hidden while there are none. */
-function RecentlyDeletedAgents({ onRestore }: { onRestore: (agent: OmniAgent) => void }) {
-  const [open, setOpen] = useState(false);
-  const { data: deleted = [] } = useQuery({
-    queryKey: DELETED_OMNI_AGENTS_QUERY_KEY,
-    queryFn: ({ signal }) => listDeletedOmniAgents(signal),
-    staleTime: 30_000,
-  });
-  if (deleted.length === 0) return null;
-  return (
-    <div data-testid="sidebar-agents-deleted">
-      <button
-        type="button"
-        aria-expanded={open}
-        onClick={() => setOpen((o) => !o)}
-        className={cn(
-          SIDEBAR_ROW,
-          SIDEBAR_HOVER_HIGHLIGHT,
-          "flex w-full items-center border-0 text-left text-muted-foreground transition-colors",
-        )}
-      >
-        <Trash2Icon className="ui-icon" />
-        <span className="min-w-0 truncate">Recently deleted</span>
-        <span className="ml-auto shrink-0 text-xs">{deleted.length}</span>
-      </button>
-      {open && (
-        <ul className="flex flex-col">
-          {deleted.map((agent) => (
-            <li
-              key={agent.id}
-              className={cn(SIDEBAR_ROW, "flex items-center pl-7 text-muted-foreground")}
-            >
-              <span className="min-w-0 truncate" title={restoreHint(agent)}>
-                {agent.name}
-              </span>
-              <Button
-                variant="ghost"
-                size="sm"
-                data-testid={`sidebar-agent-${agent.id}-restore`}
-                className="ml-auto h-6 shrink-0 px-2"
-                onClick={() => onRestore(agent)}
-              >
-                <RotateCcwIcon className="ui-icon" />
-                Restore
-              </Button>
-            </li>
-          ))}
-        </ul>
-      )}
-    </div>
-  );
-}
-
-/** "Can be restored until Jan 28", for a deleted agent's row. */
-export function restoreHint(agent: OmniAgent): string {
-  if (!agent.restore_until) return "Can be restored";
-  const until = new Date(agent.restore_until * 1000).toLocaleDateString(undefined, {
-    month: "short",
-    day: "numeric",
-  });
-  return `Can be restored until ${until}`;
 }

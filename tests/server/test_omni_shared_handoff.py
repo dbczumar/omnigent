@@ -95,3 +95,10 @@ async def test_a_grantees_omni_lists_agents_they_can_give_work_to(
 def test_guidance_counts_shared_agents_and_keeps_the_thread_the_persons() -> None:
     assert f"`{AGENT_LIST_TOOL_NAME}` includes agents shared with the person" in OMNI_GUIDANCE
     assert "the thread is still the person's own" in OMNI_GUIDANCE
+
+
+def test_guidance_retries_a_refused_hand_off_and_never_hands_it_back() -> None:
+    """A refused hand-off is retried once and kept on Omni's own board, not given to the person."""
+    assert "A refused hand-off, or missing task tools, gets one retry" in OMNI_GUIDANCE
+    assert "keep the task on your own board" in OMNI_GUIDANCE
+    assert "Never ask the person to route it." in OMNI_GUIDANCE
