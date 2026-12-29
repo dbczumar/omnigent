@@ -46,6 +46,7 @@ import { ActivityNotice } from "./TaskActivityMessage";
 import { TerminalCommandCard } from "./TerminalCommandCard";
 import { ErrorBanner, PolicyDeniedBanner, RetryIndicator } from "./StatusBlocks";
 import { ToolCard, ToolGroupSummary } from "./ToolCard";
+import { AutomationChip, createdAutomation, SCHEDULED_TASK_CREATE_NAMES } from "./AutomationChip";
 import { foldNoticeRuns, type TaskMarkerItem, type TurnSegment } from "./turnSegments";
 
 // Re-exported for the existing import sites; it lives in ./ChatMarkdown so
@@ -863,6 +864,8 @@ function isPersistentToolCard(item: RenderItem): boolean {
     item.kind === "tool" &&
     (ADVISE_MODELS_NAMES.has(item.execution.name) ||
       SESSION_SEND_NAMES.has(item.execution.name) ||
+      (SCHEDULED_TASK_CREATE_NAMES.has(item.execution.name) &&
+        createdAutomation(item.output) !== null) ||
       outboundSessionMessage(item) !== null)
   );
 }
@@ -972,6 +975,11 @@ function renderItem(
             state={item.state}
           />
         );
+      }
+      // An automation the agent made reads as a chip naming it and its schedule.
+      if (SCHEDULED_TASK_CREATE_NAMES.has(item.execution.name)) {
+        const automation = createdAutomation(item.output);
+        if (automation !== null) return <AutomationChip key={key} automation={automation} />;
       }
       // A message to another session reads "To @recipient", once, in place of its call.
       const outbound = outboundSessionMessage(item);

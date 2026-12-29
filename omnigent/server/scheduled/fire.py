@@ -1780,6 +1780,8 @@ async def _continue_session(
         app_state=deps.app_state,
         host_registry=deps.host_registry,
     )
+    # A run as an agent ends with the outcome line its run history shows.
+    omni_agent_automations.note_agent_run(await _continued_agent_project(deps, task), task)
     progress = _PromptSendProgress(recorder.dispatching)
     progress_token = _PROMPT_SEND_PROGRESS.set(progress)
     # Stamped before the prompt goes in, so the journal entries the session records
@@ -2889,6 +2891,26 @@ async def _agent_revision(deps: FireDeps, conv: Conversation) -> str | None:
     return (
         mcp_selection_revision(agent.bundle_location, conv.labels) if agent is not None else None
     )
+
+
+async def _continued_agent_project(deps: FireDeps, task: ScheduledTask) -> Project | None:
+    """The agent a continuing run runs as, or ``None``; a failed read sends no brief."""
+    if task.project_id is None:
+        return None
+    factory = getattr(deps.app_state, "factory", None)
+    owner = task.user_id if task.user_id is not None else deps.single_user_owner
+
+    def lookup() -> Project | None:
+        project = omni_agent_automations.read_agent_project(factory, task.project_id, owner=owner)
+        if project is None or not omni_agent_automations.can_manage_agent(factory, project, owner):
+            return None
+        return project
+
+    try:
+        return await asyncio.to_thread(lookup)
+    except Exception:
+        _logger.exception("scheduled fire: task %s could not read its agent", task.id)
+        return None
 
 
 async def _fire_project(deps: FireDeps, task: ScheduledTask) -> Project | None:

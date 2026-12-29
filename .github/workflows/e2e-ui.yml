@@ -13,7 +13,13 @@ name: E2E UI Tests
 #   workflow_dispatch   manual run on the selected workflow ref.
 
 on:
+  push:
+    branches:
+      - omni-agents
   pull_request:
+    # omni-agents runs these on push after merge (see push below).
+    branches-ignore:
+      - omni-agents
     # No labeled/unlabeled: a skip-security-scan waiver re-runs this workflow's
     # Security Gate via rerun-security-gate.yml, so label churn need not re-run
     # the heavy Playwright suite. (#399 added these for the gate; superseded.)
@@ -45,7 +51,7 @@ permissions:
 
 concurrency:
   # PRs key by number, dispatch by ref (so re-runs cancel), and schedule by SHA.
-  group: e2e-ui-${{ github.workflow }}-${{ github.event.pull_request.number || (github.event_name == 'workflow_dispatch' && github.ref) || github.sha }}
+  group: e2e-ui-${{ github.workflow }}-${{ github.event.pull_request.number || (github.event_name == 'workflow_dispatch' && github.ref) || (github.event_name == 'push' && github.ref == 'refs/heads/omni-agents' && github.ref) || github.sha }}
   cancel-in-progress: true
 
 env:

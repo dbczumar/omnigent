@@ -618,28 +618,31 @@ def test_picker_rows_follow_the_row_grid(
             summaries[1]["x"] + summaries[1]["width"], abs=TOLERANCE
         )
     else:
-        # The session picker has one config row; its submenu holds the model and
-        # effort rows, which share one grid across the section break.
+        # On the phone the one config row opens a page holding the model and effort
+        # rows, which share one grid across the section break. On desktop the
+        # models sit in the menu itself and each opens its own Effort flyout.
+        phone = viewport is PHONE
         page.get_by_test_id("composer-config-gear").click()
-        page.get_by_test_id("composer-agent-edit").click()
+        if phone:
+            page.get_by_test_id("composer-agent-edit").click()
         submenu = page.get_by_test_id("composer-agent-config-menu")
         expect(submenu).to_be_visible()
-        # The phone layout swaps the submenu in as a page of the menu itself, so
-        # settle the menu root as well as the desktop sub-content portal.
         _settle_menu(page.locator(".composer-agent-menu").first)
         _settle_menu(submenu)
-        model_rows = submenu.get_by_test_id("composer-agent-models").get_by_role(
-            "menuitemcheckbox"
-        )
-        effort_rows = submenu.get_by_test_id("composer-agent-efforts").get_by_role(
-            "menuitemcheckbox"
-        )
+        model_rows = submenu.get_by_test_id("composer-agent-models").locator("[data-model-id]")
+        if not phone:
+            submenu.locator('[data-testid="composer-agent-models"] [data-active="true"]').hover()
+            effort_menu = page.get_by_test_id("composer-agent-effort-menu")
+            expect(effort_menu).to_be_visible()
+            _settle_menu(effort_menu)
+        effort_rows = page.get_by_test_id("composer-agent-efforts").get_by_role("menuitemcheckbox")
         model_boxes = [box(model_rows.nth(index)) for index in range(model_rows.count())]
         effort_boxes = [box(effort_rows.nth(index)) for index in range(effort_rows.count())]
         assert len(model_boxes) >= 2 and len(effort_boxes) >= 2
         assert_row_grid(model_boxes)
         assert_row_grid(effort_boxes)
-        for key in ("x", "width", "height"):
+        # Rows in separate desktop menus share only their height.
+        for key in ("x", "width", "height") if phone else ("height",):
             assert effort_boxes[0][key] == pytest.approx(model_boxes[0][key], abs=TOLERANCE)
     if surface == "landing":
         menu = page.locator(".composer-agent-menu").first
@@ -710,8 +713,8 @@ def test_model_flyout_stays_inside_the_chat_beside_the_workspace(
         "el => Promise.all(el.getAnimations().map(animation => animation.finished))"
     )
     page.get_by_test_id("composer-config-gear").click()
-    page.get_by_test_id("composer-agent-edit").click()
-    flyout_menu = page.get_by_test_id("composer-agent-config-menu")
+    page.get_by_test_id("composer-agent-model-sonnet").hover()
+    flyout_menu = page.get_by_test_id("composer-agent-effort-menu")
     expect(flyout_menu).to_be_visible()
     _settle_menu(flyout_menu)
     chat_pane = box(page.get_by_role("main"))

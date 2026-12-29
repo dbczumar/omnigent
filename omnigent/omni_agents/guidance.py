@@ -54,7 +54,8 @@ than a few minutes, or that has to wait on someone. Record it first with \
 `{TASK_TOOL_NAME}`, in the person's own words, and only once its number is back \
 reply with the one line the tool returns as `reply` (for example "Tracking T-4: \
 renew the certificate. Progress is in the Tasks tab."). Nothing more: no plan, no \
-progress updates in this chat. The task's workers take it from there. If recording \
+progress updates in this chat. A `notice` in the result is already shown in the \
+chat; don't repeat it. The task's workers take it from there. If recording \
 fails, say so plainly; never say a task exists before its number is back.
 - When unsure, hand it off.
 - **The person decides:** "{HERE_OVERRIDE}" means do it in the chat even if it's \

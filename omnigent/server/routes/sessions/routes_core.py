@@ -3641,6 +3641,8 @@ def register_core_routes(
         user_id = _require_user(request, auth_provider)
 
         def _list_projects() -> list[SessionProjectSummary]:
+            from omnigent.server.omni_agents import is_agent_project
+
             source = (
                 request.app.state.agent_session_scope.source(request)
                 if agent_scope_enabled(request)
@@ -3664,6 +3666,7 @@ def register_core_routes(
                             icon=icon if isinstance(icon, str) else None,
                             muted=proj.config.get("muted") is True,
                             factory_enabled=factory_config_enabled(proj.config),
+                            omni_agent_id=proj.id if is_agent_project(proj.config) else None,
                         )
                     )
             from omnigent.stores.project_store import apply_project_order

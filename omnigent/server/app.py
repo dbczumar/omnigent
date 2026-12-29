@@ -13,6 +13,7 @@ import os
 import posixpath
 import re
 import tarfile
+import threading
 import time
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from contextlib import AbstractContextManager, asynccontextmanager, suppress
@@ -2837,8 +2838,9 @@ def create_app(
         Revocation depends on the generation it binds: bind the owner's live saved
         generation, never a cached one or ``None``, and supply it on every replica.
     :param factory_owned_projects: Async batch ownership lookup for the Factory outbox,
-        board scan and deleted-project sweep. It must resolve deleted ids too. Each replica
-        polls its outbox and boards every minute and sweeps its projects every ten minutes.
+        board scan, failure watch and deleted-project sweep. It must resolve deleted ids
+        too. Each replica polls its outbox and boards every minute and sweeps its projects
+        every ten minutes.
         Without it all projects are eligible and the usual election and local wakes apply.
     :param factory_board_scan_delivery: Resolve live sessions and deliver reserved board
         reminders. Without it the scanner and outbox use local sessions and digests.
@@ -3629,6 +3631,7 @@ def create_app(
 
         # The release flag selects one scheduler for the lifetime of this server.
         scheduler_start_retry: asyncio.Task[None] | None = None
+        outcome_sweep: threading.Timer | None = None
         scheduled_task_scheduler: ScheduledTaskScheduler | PersistentTaskScheduler | None = None
         session_triggers.configure(
             scheduled_task_store if automations_enabled and automations_v2_enabled else None,
@@ -3773,6 +3776,14 @@ def create_app(
 
             # Turn completion is event-driven, with a lazy-on-read stale-running
             # backstop. Persistent scheduling separately recovers expired startups.
+            from omnigent.omni_agents.automations import start_outcome_sweep
+
+            # An agent run's outcome a restart stopped from being recorded.
+            outcome_sweep = start_outcome_sweep(
+                task_store=scheduled_task_store,
+                conversation_store=conversation_store,
+                factory_getter=lambda: getattr(app_inst.state, "factory", None),
+            )
 
         managed_sandbox_reaper: ManagedSandboxReaper | None = None
         if sandbox_config is not None:
@@ -3853,6 +3864,22 @@ def create_app(
         if stuck_tool_calls is not None and conversation_store is not None:
             conversation_store.stuck_tool_call_cleanup_enabled = factory_background_open
             stuck_tool_calls.start()
+        from omnigent.omni_agents.failure_watch import FailureWatch
+
+        failure_watch = (
+            FailureWatch(
+                app.state.factory,
+                conversation_store,
+                app.state.turn_delivery,
+                reconcile=ticket_workers.reconcile if ticket_workers is not None else None,
+                owner_scope=resolved_factory_owner_scope,
+                owned_projects=factory_owned_projects,
+            )
+            if stuck_tool_calls is not None and conversation_store is not None
+            else None
+        )
+        if failure_watch is not None:
+            failure_watch.start()
         # Startup is done; uvicorn starts serving once this lifespan yields.
         froze_startup_heap = _freeze_startup_heap()
         # The session plane serves no ticket writes, so it has nothing to forward.
@@ -3869,6 +3896,8 @@ def create_app(
             if froze_startup_heap:
                 # Lets a process that outlives this server (tests, embedders) collect it.
                 gc.unfreeze()
+            if failure_watch is not None:
+                await failure_watch.stop()
             if stuck_tool_calls is not None:
                 if conversation_store is not None:
                     conversation_store.stuck_tool_call_cleanup_enabled = None
@@ -3894,6 +3923,8 @@ def create_app(
             session_triggers.configure(None)
             await pull_request_refresher.aclose()
             await stop_factory_retention()
+            if outcome_sweep is not None:
+                outcome_sweep.cancel()
             await runner_session_initializer.shutdown()
             if app.state.factory is not None:
                 await app.state.factory.stop_role_starts()
@@ -4743,12 +4774,20 @@ def create_app(
         conversation_store, scheduled_task_store, host_session_recoverer=host_session_recoverer
     )
     if scheduled_task_store is not None:
-        from omnigent.omni_agents.automations import run_finished_hook
+        from omnigent.omni_agents.automations import run_finished_hook, turn_ended_hook
 
         # An automation run as an agent records what it did, or files its task.
         session_live_state.add_run_succeeded_hook(
             run_finished_hook(
                 get_task=scheduled_task_store.get,
+                conversation_store=conversation_store,
+                factory_getter=lambda: getattr(app.state, "factory", None),
+            )
+        )
+        session_live_state.add_turn_ended_hook(
+            turn_ended_hook(
+                get_task=scheduled_task_store.get,
+                get_run=scheduled_task_store.get_run,
                 conversation_store=conversation_store,
                 factory_getter=lambda: getattr(app.state, "factory", None),
             )
@@ -6389,6 +6428,20 @@ def create_app(
             ),
             prefix="/v1",
             tags=["projects"],
+        )
+        # Omni Agents live on hidden projects.
+        from omnigent.server.omni_agents import OmniAgentService
+        from omnigent.server.routes.omni_agents import create_omni_agents_router
+
+        app.include_router(
+            create_omni_agents_router(
+                OmniAgentService(project_store),
+                auth_provider=auth_provider,
+                conversation_store=conversation_store,
+                permission_store=permission_store,
+            ),
+            prefix="/v1",
+            tags=["omni-agents"],
         )
     # Mounted on every server; each Factory route answers 404 while Factory is gated off.
     factory_module.register(

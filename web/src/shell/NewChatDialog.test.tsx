@@ -16500,3 +16500,75 @@ describe("starter card project mode", () => {
     });
   });
 });
+
+describe("NewChatLandingScreen agent landing", () => {
+  const OMNI_AGENT = {
+    object: "omni_agent",
+    id: "omni_proj",
+    project_id: "omni_proj",
+    name: "Omni",
+    description: "your built-in agent",
+    instructions: "",
+    builtin: "omni",
+    owner: "me",
+    icon: "starfish",
+    created_at: 0,
+    updated_at: 0,
+  };
+
+  beforeEach(() => {
+    setupLandingMocks();
+    setPendingInitialPromptMock.mockReset();
+    useProjectsMock.mockReturnValue({
+      ...SUCCESS_QUERY_STATE,
+      data: [{ id: "omni_proj", name: "Omni", omni_agent_id: "omni_proj" }],
+    });
+    const fallback = authenticatedFetchMock.getMockImplementation();
+    authenticatedFetchMock.mockImplementation(((input: RequestInfo | URL, init?: RequestInit) =>
+      String(input) === "/v1/omni-agents"
+        ? Promise.resolve({ ok: true, json: async () => ({ data: [OMNI_AGENT] }) } as Response)
+        : (fallback?.(input, init) ??
+          Promise.resolve({
+            ok: true,
+            json: async () => ({ id: "conv_new" }),
+          } as Response))) as typeof authenticatedFetch);
+  });
+
+  it("greets with Omni's starters and sends the clicked one as the first message", async () => {
+    renderLanding({}, "/?project=Omni");
+    expect(
+      await screen.findByRole("heading", { name: "What can I take off your plate?" }),
+    ).toBeInTheDocument();
+    const cards = screen.getAllByTestId("agent-starter");
+    expect(cards).toHaveLength(4);
+    expect(cards[0]).toHaveTextContent("Find work for me");
+
+    await waitFor(() => expect(cards[0]).toBeEnabled());
+    fireEvent.click(cards[0]);
+    const { body } = await readCreateBody();
+    expect(body.labels).toMatchObject({ omni_agent_thread: "omni_proj" });
+    await waitFor(() => expect(setPendingInitialPromptMock).toHaveBeenCalled());
+    expect(JSON.stringify(setPendingInitialPromptMock.mock.calls[0]![1])).toContain(
+      "Set this up as an automation, then run it once now.",
+    );
+  });
+
+  it("shows the connect steps instead when no host is online", async () => {
+    mockHosts([host("offline")]);
+    renderLanding({}, "/?project=Omni");
+    expect(await screen.findByTestId("agent-landing-no-host")).toHaveTextContent(
+      "Omni needs a computer to work on",
+    );
+    expect(screen.queryByTestId("agent-starter")).toBeNull();
+  });
+
+  it("keeps the plain composer for ordinary projects", async () => {
+    useProjectsMock.mockReturnValue({
+      ...SUCCESS_QUERY_STATE,
+      data: [{ id: "proj_alpha", name: "Alpha" }],
+    });
+    renderLanding({}, "/?project=Alpha");
+    await screen.findByTestId("new-chat-landing-submit");
+    expect(screen.queryByTestId("agent-landing")).toBeNull();
+  });
+});

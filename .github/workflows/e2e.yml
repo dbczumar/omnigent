@@ -22,7 +22,13 @@ name: E2E Tests
 on:
   schedule:
     - cron: "0 9 * * *"
+  push:
+    branches:
+      - omni-agents
   pull_request:
+    # omni-agents runs these on push after merge (see push below).
+    branches-ignore:
+      - omni-agents
     # labeled/unlabeled: kept for the skip-security-scan recovery path
     # (rerun-security-gate-run.yml falls back to this trigger). The concurrency
     # group key isolates label events so they never cancel a code-push run.
@@ -53,7 +59,7 @@ concurrency:
   # PRs key by number, dispatch by branch (so re-runs cancel); schedule keys
   # by SHA so each merge to `main` gets its own run. Label events append the
   # label name so they get an isolated slot and never cancel a code-push run.
-  group: e2e-${{ github.workflow }}-${{ github.event.pull_request.number || (github.event_name == 'workflow_dispatch' && github.ref) || github.sha }}-${{ (github.event.action == 'labeled' || github.event.action == 'unlabeled') && github.event.label.name || 'run' }}
+  group: e2e-${{ github.workflow }}-${{ github.event.pull_request.number || (github.event_name == 'workflow_dispatch' && github.ref) || (github.event_name == 'push' && github.ref == 'refs/heads/omni-agents' && github.ref) || github.sha }}-${{ (github.event.action == 'labeled' || github.event.action == 'unlabeled') && github.event.label.name || 'run' }}
   cancel-in-progress: true
 
 permissions:

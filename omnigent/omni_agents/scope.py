@@ -1,0 +1,371 @@
+"""Each person's chat with an Omni Agent reads only that person's work.
+
+An agent's project holds every requester's tasks, so its sessions are split by who
+they work for:
+
+- A **front lead** is a person's chat with the agent: a session on the agent's
+  project that isn't a Factory role, or a helper such a chat started. It is bound
+  to its root session's owner, and the server scopes it to that person. Its board
+  reads see only their tasks and those tasks' milestones; it can't message another
+  person's thread.
+- **Coordinators and workers** (role sessions and the helpers they start) aren't
+  scoped, since they don't talk to people. A worker may message a person's thread
+  only when it's linked to work that person asked for, so its report reaches only
+  the requester.
+
+Milestones are the tickets that relate to a task (a task's child tickets record it in
+their related tickets until tickets have parents). A ticket is in a person's scope when
+it is:
+
+- a task that person requested; or
+- a ticket whose related tickets include one of their tasks.
+
+Relations are stored one way and can't be read in reverse, so a ticket related only
+from the task's side is in no one's scope; and a non-task ticket needs that relation,
+since ``requested_by`` on a ticket a worker filed names the session's owner, not the
+person it's for. A person's chat therefore files new tickets as tasks or relates them
+to one of their tasks.
+
+Everything here reads the stores directly, off the event loop, and fails closed:
+a front lead whose owner can't be read sees nothing.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any
+
+from omnigent.errors import OmnigentError
+from omnigent.omni_agents import agent_block
+from omnigent.stores.conversation_store import PROJECT_IDENTITY_LABEL_KEY
+
+if TYPE_CHECKING:
+    from omnigent.entities import Conversation
+    from omnigent.factory.runtime import FactoryRuntime
+
+#: The label every recorded task carries, so task lists and scope checks can find them.
+TASK_LABEL_KEY = "omni-task"
+
+#: How many of a worker's linked tickets one message check reads, a page at a time.
+LINKED_READ_MAX = 1000
+LINKED_READ_PAGE = 100
+
+#: What a refused read says. It reads like a missing ticket, so it reveals nothing.
+OUT_OF_SCOPE = "Ticket not found"
+OUT_OF_SCOPE_FILE = "File not found"
+NOT_YOUR_THREAD = (
+    "This chat can only message its own person's sessions and the agent's team, "
+    "not another person's thread"
+)
+WORKER_NOT_REQUESTER = "A worker can only message the thread of someone whose task it's working on"
+UNRELATED_CREATE = (
+    "In a person's chat, record new work with omni_task_record, or relate the new "
+    "ticket to one of their tasks"
+)
+LINK_OTHER_SESSION = "A person's chat can only link its own sessions to tickets"
+SUMMARY_REFUSED = (
+    "ticket_summary counts every requester's tickets, so it isn't available in a "
+    "person's chat; use ticket_list instead"
+)
+
+
+@dataclass(frozen=True)
+class PersonScope:
+    """A front lead's scope on its agent's project.
+
+    :param project_id: The agent's project.
+    :param person: The person the chat works for; ``None`` when their identity can't
+        be read, which puts nothing in scope.
+    """
+
+    project_id: str
+    person: str | None
+
+
+def _labels(value: Any) -> Mapping[str, Any]:
+    return getattr(value, "labels", None) or {}
+
+
+def _is_role(conversation: Conversation) -> bool:
+    return bool(_labels(conversation).get(PROJECT_IDENTITY_LABEL_KEY))
+
+
+def _root(factory: FactoryRuntime, conversation: Conversation) -> Conversation | None:
+    root_id = conversation.root_conversation_id or conversation.id
+    if root_id == conversation.id:
+        return conversation
+    return factory.session_conversation(root_id)
+
+
+def agent_project_id(factory: FactoryRuntime, conversation: Conversation) -> str | None:
+    """The agent project *conversation* is filed in, or ``None`` for any other session."""
+    if not conversation.project_id:
+        return None
+    project = factory.project(conversation.project_id, refresh_gate=False)
+    if project is None or agent_block(project.config) is None:
+        return None
+    return project.id
+
+
+def is_team_session(factory: FactoryRuntime, conversation: Conversation) -> bool:
+    """Whether *conversation* is a role session or a helper one started (not a person's chat)."""
+    if _is_role(conversation):
+        return True
+    root = _root(factory, conversation)
+    return root is not None and _is_role(root)
+
+
+def front_lead_scope(factory: FactoryRuntime, conversation: Conversation) -> PersonScope | None:
+    """The person scope *conversation* reads under, or ``None`` when it isn't scoped.
+
+    Unscoped: sessions outside an agent's project, the agent's role sessions and their
+    helpers, and every session on a server without permissions (one person uses it).
+    """
+    if not factory.authenticated:
+        return None
+    project_id = agent_project_id(factory, conversation)
+    if project_id is None or _is_role(conversation):
+        return None
+    root = _root(factory, conversation)
+    if root is None:
+        return PersonScope(project_id, None)
+    if _is_role(root):
+        return None
+    try:
+        person = factory.owner_of_session(root)
+    except OmnigentError:
+        person = None
+    return PersonScope(project_id, person)
+
+
+def _field(ticket: Any, name: str) -> Any:
+    if isinstance(ticket, Mapping):
+        return ticket.get(name)
+    return getattr(ticket, name, None)
+
+
+def is_task(ticket: Any) -> bool:
+    """Whether *ticket* (a stored ticket or a ticket view) is a recorded task."""
+    return any(
+        isinstance(label, Mapping) and label.get("key") == TASK_LABEL_KEY
+        for label in _field(ticket, "labels") or []
+    )
+
+
+def _related_ids(ticket: Any) -> list[str]:
+    return [value for value in _field(ticket, "related_ids") or [] if isinstance(value, str)]
+
+
+def _read_related(
+    factory: FactoryRuntime, project_id: str, tickets: Iterable[Any]
+) -> Mapping[str, Any]:
+    """The tickets *tickets* relate to, by id, in one read (tasks need none)."""
+    wanted = {
+        related_id
+        for ticket in tickets
+        if ticket is not None and not is_task(ticket)
+        for related_id in _related_ids(ticket)
+    }
+    return factory.tickets.get_tickets(project_id, sorted(wanted)) if wanted else {}
+
+
+def ticket_in_scope(
+    factory: FactoryRuntime,
+    scope: PersonScope,
+    ticket: Any,
+    related: Mapping[str, Any] | None = None,
+) -> bool:
+    """Whether *scope*'s person may read *ticket* (see the module docstring).
+
+    :param related: *ticket*'s related tickets by id, when the caller already read them.
+    """
+    if scope.person is None or ticket is None:
+        return False
+    if is_task(ticket):
+        return _field(ticket, "requested_by") == scope.person
+    if related is None:
+        related = _read_related(factory, scope.project_id, [ticket])
+    return any(
+        is_task(task) and _field(task, "requested_by") == scope.person
+        for related_id in _related_ids(ticket)
+        if (task := related.get(related_id)) is not None
+    )
+
+
+def ticket_id_in_scope(factory: FactoryRuntime, scope: PersonScope, ticket_id: str) -> bool:
+    """Whether *ticket_id* names a ticket on the agent's project that is in *scope*."""
+    ticket = factory.tickets.get_ticket(scope.project_id, ticket_id)
+    return ticket_in_scope(factory, scope, ticket)
+
+
+def _named_ticket_ids(arguments: Mapping[str, Any]) -> list[str]:
+    ids: list[str] = []
+    for key in ("ticket_id", "source_ticket_id"):
+        value = arguments.get(key)
+        if isinstance(value, str) and value:
+            ids.append(value)
+    related = arguments.get("related_ids")
+    if isinstance(related, Iterable) and not isinstance(related, (str, bytes)):
+        ids.extend(value for value in related if isinstance(value, str) and value)
+    return ids
+
+
+def _labels_task(arguments: Mapping[str, Any]) -> bool:
+    labels = arguments.get("labels")
+    return isinstance(labels, list) and any(
+        isinstance(label, Mapping) and label.get("key") == TASK_LABEL_KEY for label in labels
+    )
+
+
+def _own_session(factory: FactoryRuntime, scope: PersonScope, session_id: str) -> bool:
+    """Whether *session_id* is one of *scope*'s person's chats or their helpers."""
+    found = factory.session_conversation(session_id)
+    if found is None:
+        return False
+    theirs = front_lead_scope(factory, found)
+    return theirs is not None and theirs == scope
+
+
+def file_in_scope(factory: FactoryRuntime, scope: PersonScope, file_id: str) -> bool:
+    """Whether *scope*'s person may use *file_id*: it's on an in-scope ticket, or, when
+    on no ticket, it was saved from their own chat."""
+    from omnigent.factory import files
+
+    try:
+        stored = files._scoped_file(factory, scope.project_id, file_id)
+    except OmnigentError:
+        return False
+    view = files.file_view(scope.project_id, stored)
+    ticket_id = view.get("ticket_id")
+    if isinstance(ticket_id, str) and ticket_id:
+        return ticket_id_in_scope(factory, scope, ticket_id)
+    session_id = view.get("session_id")
+    return (
+        isinstance(session_id, str)
+        and bool(session_id)
+        and _own_session(factory, scope, session_id)
+    )
+
+
+def refusal(
+    factory: FactoryRuntime, scope: PersonScope, tool: str, arguments: Mapping[str, Any]
+) -> str | None:
+    """Why a front lead in *scope* can't call *tool* with *arguments*, or ``None``.
+
+    Checks every ticket the call names (as subject, source or related ticket), every
+    file it names (read, updated or replaced) and every session it links. A new ticket
+    must be a task or relate to one. Listings are filtered afterwards instead
+    (:func:`filter_result`). A cross-project board read needs the person on that project.
+    """
+    if scope.person is None:
+        return OUT_OF_SCOPE
+    if tool == "ticket_summary":
+        return SUMMARY_REFUSED
+    if tool == "project_board_read":
+        target = arguments.get("project_id")
+        project = factory.project(target, refresh_gate=False) if isinstance(target, str) else None
+        if project is None or (factory.project_level(project, scope.person) or 0) < 1:
+            return "Project not found"
+        return None
+    if tool == "artifact_list" and not arguments.get("ticket_id"):
+        return "In a person's chat, list one ticket's files: pass ticket_id"
+    for ticket_id in _named_ticket_ids(arguments):
+        if not ticket_id_in_scope(factory, scope, ticket_id):
+            return OUT_OF_SCOPE
+    if (
+        tool == "ticket_create"
+        and not _labels_task(arguments)
+        and not arguments.get("related_ids")
+    ):
+        return UNRELATED_CREATE
+    for key in ("file_id", "replace_id"):
+        file_id = arguments.get(key)
+        if isinstance(file_id, str) and file_id and not file_in_scope(factory, scope, file_id):
+            return OUT_OF_SCOPE_FILE
+    session_id = arguments.get("session_id")
+    if (
+        tool in {"ticket_link_session", "ticket_unlink_session"}
+        and isinstance(session_id, str)
+        and session_id
+        and not _own_session(factory, scope, session_id)
+    ):
+        return LINK_OTHER_SESSION
+    return None
+
+
+#: Tools whose result lists tickets under ``data``; a front lead sees only its own.
+FILTERED_LISTINGS = frozenset({"ticket_list", "ticket_search", "ticket_related"})
+
+
+def filter_result(factory: FactoryRuntime, scope: PersonScope, tool: str, payload: Any) -> Any:
+    """*payload* with the tickets outside *scope* removed, for :data:`FILTERED_LISTINGS`.
+
+    The cursor is kept, so paging still walks the whole board; a page can come back
+    with few or no tickets, as filtered pages already can.
+    """
+    if tool not in FILTERED_LISTINGS or not isinstance(payload, dict):
+        return payload
+    data = payload.get("data")
+    if not isinstance(data, list):
+        return payload
+    related = _read_related(factory, scope.project_id, data)
+    kept = [item for item in data if ticket_in_scope(factory, scope, item, related)]
+    return {**payload, "data": kept}
+
+
+def message_refusal(
+    factory: FactoryRuntime, source: Conversation, target: Conversation
+) -> str | None:
+    """Why *source* can't message *target* under the agents' thread rules, or ``None``.
+
+    - A front lead may message its own person's sessions and the agent's team (role
+      sessions and their helpers, on any project), never another person's thread.
+    - A worker on an agent's project may message a person's thread on that project
+      only when the worker is linked to a ticket in that person's scope.
+    Sessions outside agents' projects are unaffected.
+    """
+    if is_team_session(factory, target):
+        return None
+    target_agent = agent_project_id(factory, target)
+    scope = front_lead_scope(factory, source)
+    if scope is not None:
+        if scope.person is None:
+            return NOT_YOUR_THREAD
+        target_root = _root(factory, target)
+        try:
+            owner = factory.owner_of_session(target_root) if target_root is not None else None
+        except OmnigentError:
+            owner = None
+        if owner != scope.person:
+            return NOT_YOUR_THREAD
+        return None
+    source_agent = agent_project_id(factory, source)
+    if source_agent is None or target_agent != source_agent:
+        return None
+    if not is_team_session(factory, source) or not factory.authenticated:
+        return None
+    target_scope = front_lead_scope(factory, target)
+    if target_scope is None:
+        return None
+    if target_scope.person is None:
+        return WORKER_NOT_REQUESTER
+    source_root = _root(factory, source)
+    candidates = {source.id}
+    if source_root is not None:
+        candidates.add(source_root.id)
+    after: str | None = None
+    for _page in range(LINKED_READ_MAX // LINKED_READ_PAGE):
+        linked = factory.tickets.tickets_linked_to_sessions(
+            source_agent, sorted(candidates), after=after, limit=LINKED_READ_PAGE
+        )
+        tickets = factory.tickets.get_tickets(source_agent, linked) if linked else {}
+        related = _read_related(factory, source_agent, tickets.values())
+        if any(
+            ticket_in_scope(factory, target_scope, ticket, related) for ticket in tickets.values()
+        ):
+            return None
+        if len(linked) < LINKED_READ_PAGE:
+            break
+        after = linked[-1]
+    return WORKER_NOT_REQUESTER

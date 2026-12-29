@@ -1,0 +1,95 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { AgentGreeting, AgentNeedsHost } from "./AgentLanding";
+import { agentIntro, agentStarters, OMNI_STARTERS } from "./agentStarters";
+
+afterEach(cleanup);
+
+function renderGreeting(onSend = vi.fn(), disabled = false) {
+  render(
+    <AgentGreeting
+      icon={null}
+      agentName="Omni"
+      heading="What can I take off your plate?"
+      intro="intro"
+      starters={OMNI_STARTERS}
+      disabled={disabled}
+      onSend={onSend}
+    />,
+  );
+  return onSend;
+}
+
+describe("AgentGreeting", () => {
+  it("shows the featured starter first, then the rest", () => {
+    renderGreeting();
+    const cards = screen.getAllByTestId("agent-starter");
+    expect(cards.map((card) => card.querySelector(".home-idea-card-title")?.textContent)).toEqual([
+      "Find work for me",
+      "Catch me up",
+      "Land my open PRs",
+      "Build a feature",
+    ]);
+    expect(cards[0]).toHaveClass("agent-starter-featured");
+    expect(
+      screen.getByRole("heading", { name: "What can I take off your plate?" }),
+    ).toBeInTheDocument();
+  });
+
+  it("sends the clicked starter", () => {
+    const onSend = renderGreeting();
+    fireEvent.click(screen.getByRole("button", { name: /Catch me up/ }));
+    expect(onSend).toHaveBeenCalledWith(OMNI_STARTERS.find((s) => s.title === "Catch me up"));
+  });
+
+  it("disables the starters while a send is in flight", () => {
+    const onSend = renderGreeting(vi.fn(), true);
+    for (const card of screen.getAllByTestId("agent-starter")) expect(card).toBeDisabled();
+    fireEvent.click(screen.getAllByTestId("agent-starter")[0]);
+    expect(onSend).not.toHaveBeenCalled();
+  });
+
+  it("shows no starter group for an agent without starters", () => {
+    render(
+      <AgentGreeting
+        icon={null}
+        agentName="Helper"
+        heading="Hi"
+        intro="x"
+        starters={[]}
+        disabled={false}
+        onSend={vi.fn()}
+      />,
+    );
+    expect(screen.queryByRole("group")).toBeNull();
+  });
+});
+
+describe("AgentNeedsHost", () => {
+  it("shows the connect steps and waits for a host", () => {
+    render(<AgentNeedsHost icon={null} agentName="Omni" instructions={<pre>omnigent host</pre>} />);
+    expect(
+      screen.getByRole("heading", { name: "Omni needs a computer to work on" }),
+    ).toBeInTheDocument();
+    expect(screen.getByText("omnigent host")).toBeInTheDocument();
+    expect(screen.getByRole("status")).toHaveTextContent("Waiting for a host…");
+  });
+});
+
+describe("agent starters", () => {
+  it("gives Omni its four starters and other agents none", () => {
+    expect(agentStarters("omni")).toHaveLength(4);
+    expect(agentStarters(null)).toEqual([]);
+  });
+
+  it("names no specific source", () => {
+    const text = OMNI_STARTERS.map((s) => `${s.title} ${s.description} ${s.prompt}`).join(" ");
+    expect(text).not.toMatch(/\b(gmail|email|github|calendar|drive|inbox)\b/i);
+  });
+
+  it("invites starters only when there are some", () => {
+    const agent = { name: "Omni", description: "your built-in agent" };
+    expect(agentIntro(agent, true)).toMatch(/one of these/);
+    expect(agentIntro(agent, false)).not.toMatch(/one of these/);
+  });
+});

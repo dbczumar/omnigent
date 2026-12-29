@@ -30,6 +30,9 @@ import { STARTING_GRACE_S } from "@/hooks/useSessionLiveness";
 import { FALLBACK_SERVER_INFO } from "@/lib/capabilities";
 import { renderSidebar } from "@/test/sidebarTestHelpers";
 import { conversationPage } from "@/test/sidebarMockHelpers";
+import { showWholeSidebarForTests } from "@/test/sidebarNavDefaults";
+// Every nav row shown and every section open; see sidebarNavDefaults.ts.
+beforeEach(showWholeSidebarForTests);
 
 const useConvMock = vi.mocked(useConversations);
 

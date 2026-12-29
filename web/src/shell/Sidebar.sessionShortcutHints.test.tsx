@@ -11,6 +11,7 @@ import { renderSidebar } from "@/test/sidebarTestHelpers";
 import { isCommandAvailable, type PaletteCommand } from "@/store/paletteCommands";
 
 import { useSessionNavigationCommands } from "./sessionNavigationCommands";
+import { showWholeSidebarForTests } from "@/test/sidebarNavDefaults";
 
 vi.mock("@/hooks/useScopeCache", () => import("@/test/mockScopeCache"));
 vi.mock("@/components/PermissionsModal", () => ({ PermissionsModal: () => null }));
@@ -94,6 +95,7 @@ async function waitPastRevealDelay() {
 
 beforeEach(() => {
   localStorage.clear();
+  showWholeSidebarForTests();
   mocks.mobile = false;
   mocks.pinned = pinnedFixtures(["conv_a", "conv_b", "conv_c"]);
   vi.mocked(useConversations).mockImplementation(() =>
