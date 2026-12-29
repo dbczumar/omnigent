@@ -233,3 +233,23 @@ describe("a factory-work-rules-proposal block", () => {
     },
   );
 });
+
+describe("an omni-memory-save block", () => {
+  const hex = (digit: string) => digit.repeat(32);
+  const save = (body: string) => parseFactoryFence("omni-memory-save", body);
+
+  it("names the agent and the pending save", () => {
+    expect(save(JSON.stringify({ agent: hex("a"), save: hex("b"), extra: 1 }))).toEqual({
+      kind: "memory-save",
+      agentId: hex("a"),
+      saveId: hex("b"),
+    });
+  });
+
+  it("stays code unless both ids are 32 lowercase hex digits", () => {
+    expect(save(JSON.stringify({ agent: hex("a") }))).toBeNull();
+    expect(save(JSON.stringify({ agent: "../x", save: hex("b") }))).toBeNull();
+    expect(save(JSON.stringify({ agent: hex("A"), save: hex("b") }))).toBeNull();
+    expect(save("not json")).toBeNull();
+  });
+});

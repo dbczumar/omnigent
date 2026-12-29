@@ -66,7 +66,7 @@ async def factory_server() -> AsyncIterator[tuple[httpx.AsyncClient, str]]:
         "OMNIGENT_CONFIG_HOME": str(root / "config"),
         "OMNIGENT_DATA_DIR": str(root / "data"),
         "TMPDIR": str(root / "tmp"),
-        "OMNIGENT_FEATURES": "factory",
+        "OMNIGENT_FEATURES": "factory,memory",
         "OPENAI_API_KEY": "stub-not-used",
     }
     log = open(root / "server.log", "w")  # noqa: SIM115 — the subprocess holds the FD
