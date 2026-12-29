@@ -412,11 +412,20 @@ def test_query_replies_stop_queueing_at_the_limit_and_resume(tmp_path: Path) -> 
             "approve Write: test_release_notes.py",
         ),
         ("approve Edit: /srv/repo/src/app.py", "approve Edit: app.py"),
-        ("approve Bash: cat ~/notes.txt and/or ./build/out.log", "approve Bash: cat notes.txt and/or out.log"),
+        (
+            "approve Bash: cat ~/notes.txt and/or ./build/out.log",
+            "approve Bash: cat notes.txt and/or out.log",
+        ),
         ("PostToolUse hook failed: exit 127", "input needed"),
         ("permission prompt", "permission prompt"),
     ],
-    ids=["failed-hook-and-path", "absolute-path", "home-and-relative", "only-a-failed-hook", "plain"],
+    ids=[
+        "failed-hook-and-path",
+        "absolute-path",
+        "home-and-relative",
+        "only-a-failed-hook",
+        "plain",
+    ],
 )
 def test_a_blocked_reason_names_the_prompt_without_host_paths(raw: str, shown: str) -> None:
     assert plain_blocked_reason(raw) == shown

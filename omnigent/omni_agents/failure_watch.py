@@ -67,8 +67,8 @@ from omnigent.omni_agents.hand_offs import (
     HAND_OFF_STALL_SECONDS,
     HAND_OFF_THREAD_LABEL,
     OWN_WORK_RETRY_SECONDS,
+    hand_off_progress,
     hand_off_stall_reason,
-    hand_off_started,
     own_work_stall_reason,
     worker_started,
 )
@@ -433,8 +433,8 @@ class FailureWatch:
         ours = stuck is not None and stuck.startswith(flag_prefix)
         if stuck is not None and not ours:
             return
-        started = await asyncio.to_thread(
-            hand_off_started, self._conversations, ticket.id, thread_id
+        started, acknowledged = await asyncio.to_thread(
+            hand_off_progress, self._conversations, ticket
         )
         # Once flagged Stuck, the person decides whether to send it again.
         if started is not True and not ours and self._resume_inputs is not None:
@@ -442,7 +442,7 @@ class FailureWatch:
         # The receiving agent's chat answers at its limit; the work it filed for that is
         # what waits. A thread that never answered is a stall, whatever the budget.
         held = (
-            await asyncio.to_thread(self._held_by_limit, ticket, agent, thread_id)
+            await asyncio.to_thread(self._held_by_limit, ticket, agent, thread_id, acknowledged)
             if started is True and not has_label(ticket, NEEDS_HUMAN_LABEL)
             else None
         )
@@ -462,7 +462,7 @@ class FailureWatch:
         if waited < HAND_OFF_STALL_SECONDS:
             return
         if started is None:
-            # Unknown, such as a delivery that already failed and says so: never a false flag.
+            # The thread can't be read: never a false flag.
             return
         # Flag a hand-off that hasn't started, clear our flag once it has; else nothing changed.
         if started != ours:
@@ -604,12 +604,13 @@ class FailureWatch:
         )
 
     def _held_by_limit(
-        self, ticket: Ticket, agent_name: str, thread_id: str
+        self, ticket: Ticket, agent_name: str, thread_id: str, acknowledged: str | None
     ) -> tuple[Project, Budget] | None:
         """The agent a hand-off went to and its budget, when its limit holds the work.
 
-        That's when the agent is at its limit and its thread filed a task for the hand-off,
-        since it was sent, that the limit pauses.
+        That's when the agent is at its limit and the limit pauses the task its thread filed
+        for the hand-off: the one its acknowledgement names (*acknowledged*, such as
+        ``"T-6"``), else any it filed since the hand-off was sent.
         """
         thread = self._conversations.get_conversation(thread_id)
         if thread is None or not thread.project_id:
@@ -623,6 +624,17 @@ class FailureWatch:
             return None
         if (ticket.id, budget.key) in self._paused_told:
             return agent, budget
+        named = int(acknowledged[2:]) if acknowledged else None
+        if named is not None:
+            found = self._factory.tickets.get_ticket_by_number(agent.id, named)
+            stage = (
+                project_stages(factory_settings(agent.config)).get(found.stage_id)
+                if found is not None
+                else None
+            )
+            candidates = [found] if found is not None and stage and not stage.is_complete else []
+        else:
+            candidates = omni_budget._open_tickets(self._factory, agent)
         held = any(
             label_value(filed, HAND_OFF_CHAT_LABEL) == thread_id
             and filed.created_at >= ticket.created_at
@@ -632,7 +644,7 @@ class FailureWatch:
                 waiting=has_label(filed, NEEDS_HUMAN_LABEL),
                 budget=budget,
             )
-            for filed in omni_budget._open_tickets(self._factory, agent)
+            for filed in candidates
         )
         return (agent, budget) if held else None
 

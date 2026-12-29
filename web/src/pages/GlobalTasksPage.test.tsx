@@ -418,7 +418,7 @@ describe("GlobalTasksPage", () => {
     }
   });
 
-  it("puts hand-off and Stuck flags under a desktop row's title, not beside it", async () => {
+  it("puts a Stuck flag under a desktop row's title, not beside it", async () => {
     renderPage({
       list: {
         ...listing,
@@ -449,9 +449,11 @@ describe("GlobalTasksPage", () => {
         "@2xl:basis-full",
       );
     }
-    for (const flag of ["hand-off", "stuck", "overdue"]) {
+    for (const flag of ["stuck", "overdue"]) {
       expect(flags).toContainElement(screen.getByTestId(`task-row-${flag}-t-stalled`));
     }
+    // Who it went to is a detail of the task, not a flag.
+    expect(flags).not.toContainElement(screen.getByTestId("task-row-hand-off-t-stalled"));
     // A long reason wraps within that line instead of running off the row.
     expect(flags).toHaveClass("@2xl:min-w-0");
     expect(screen.getByTestId("task-row-stuck-t-stalled")).toHaveClass(

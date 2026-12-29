@@ -1352,6 +1352,46 @@ def create_hosts_router(
             "effort": default_effort(canonical),
         }
 
+    @router.get("/hosts/{host_id}/harnesses/{harness}/chat-defaults")
+    async def get_host_chat_defaults(
+        request: Request,
+        host_id: str,
+        harness: str,
+    ) -> dict[str, str | None]:
+        """The model and effort a plain new chat starts on, on this host, when nobody picked.
+
+        The strongest model the host offers for *harness*, at Medium when the harness
+        takes it: the same ranking an agent's first chat uses. The new-session page
+        sends both pinned at create, so the chip shows what the first turn runs.
+
+        :raises HTTPException: as ``model-options``.
+        """
+        from omnigent.omni_agents.launch_defaults import default_effort, default_model
+
+        user_id = require_user(request, auth_provider)
+        host = await asyncio.to_thread(host_store.get_host, host_id)
+        if host is None:
+            raise HTTPException(status_code=404, detail="host not found")
+        if user_id is not None and host.user_id != user_id:
+            raise HTTPException(status_code=403, detail="not your host")
+        conn = host_registry.get(host.host_id)
+        if conn is None:
+            raise _host_absent_error(host)
+        canonical = canonicalize_harness(harness) or harness
+        _require_harness_setup_support(conn, "pre-launch model listing")
+
+        async def model_options(launch_harness: str) -> list[Any]:
+            result = await _proxy_model_options(
+                host_registry=host_registry, host_conn=conn, harness=launch_harness
+            )
+            models = result.get("models") if result.get("status") == "ok" else None
+            return models if isinstance(models, list) else []
+
+        return {
+            "model": await default_model(canonical, model_options),
+            "effort": default_effort(canonical),
+        }
+
     @router.post("/hosts/{host_id}/runners")
     async def launch_runner(
         request: Request,

@@ -80,6 +80,10 @@ export interface TaskHandOff {
   agent: string;
   session_id: string | null;
   started: boolean | null;
+  /** The receiving agent answered the handing chat; omitted by older servers. */
+  acknowledged?: boolean;
+  /** Its own task number, e.g. "T-3", when its acknowledgement names one. */
+  their_task?: string | null;
   since: number;
   stalled: boolean;
 }
@@ -88,6 +92,7 @@ export interface TaskHandOff {
 export function handOffStatus(task: GlobalTask): string | null {
   const handOff = task.hand_off;
   if (!handOff || task.state === "done") return null;
+  if (handOff.their_task) return `Handed to ${handOff.agent} · its ${handOff.their_task}`;
   if (handOff.started === true) return `Handed to ${handOff.agent} · started`;
   if (handOff.started === false) return `Handed to ${handOff.agent} · waiting to start`;
   return `Handed to ${handOff.agent}`;

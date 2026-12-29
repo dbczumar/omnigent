@@ -38,7 +38,7 @@ _logger = logging.getLogger(__name__)
 #: The ``event_type`` of the ``resource_event`` transcript item the web renders.
 TASK_OUTCOME_EVENT_TYPE = "omni.task.outcome_notice"
 
-Outcome = Literal["done", "cancelled", "stuck", "paused"]
+Outcome = Literal["done", "cancelled", "stuck", "paused", "undelivered"]
 
 #: The longest outcome text a line carries; the rest is left on the task.
 _REASON_CHARS = 200
@@ -337,4 +337,46 @@ def _write_line(
                 **item_data,
             },
         },
+    )
+
+
+def post_undelivered_report(factory: FactoryRuntime, source: Any, chat_id: str) -> None:
+    """Tell the chat that handed work to *source*'s agent that a report from it was refused.
+
+    *source* is the session the thread rules allowed to report here. Only a chat with an
+    open hand-off to that agent hears it, once per task, and the line carries none of the
+    sender's words: the task holds its status.
+    """
+    try:
+        _post_undelivered_report(factory, source, chat_id)
+    except Exception:
+        _logger.warning("Could not tell a chat its agent's report was refused", exc_info=True)
+
+
+def _post_undelivered_report(factory: FactoryRuntime, source: Any, chat_id: str) -> None:
+    from omnigent.omni_agents.hand_offs import open_hand_off
+
+    if not source.project_id:
+        return
+    chat = factory.session_conversation(chat_id)
+    if chat is None or not chat.project_id:
+        return
+    ticket = open_hand_off(factory, chat, source.project_id)
+    project = factory.project(chat.project_id, refresh_gate=False) if ticket else None
+    agent = factory.project(source.project_id, refresh_gate=False) if project else None
+    if ticket is None or project is None or agent is None or ticket.number is None:
+        return
+    reference = f"T-{ticket.number}"
+    text = (
+        f"{_one_line(agent.name)} tried to report back here on {reference}, but the "
+        f"message was refused. Open {reference} for its latest."
+    )
+    _write_line(
+        factory,
+        project,
+        chat.id,
+        ticket,
+        text,
+        outcome_item_id(ticket.id, f"undelivered:{source.project_id}"),
+        outcome="undelivered",
     )
