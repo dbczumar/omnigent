@@ -464,7 +464,6 @@ class OmniTaskTools:
         and an existing thread that wins the claim is kept.
         """
         from omnigent.omni_agents.activation import ensure_agent_active
-        from omnigent.server.omni_agents import THREAD_LABEL_KEY
         from omnigent.server.project_session_cleanup import project_fence_options
 
         factory = self._factory
@@ -484,13 +483,23 @@ class OmniTaskTools:
             workspace=config.get("workspace") if placed else conversation.workspace,
             harness_override=None if placed else conversation.harness_override,
             project_id=project.id,
-            labels={THREAD_LABEL_KEY: agent.id},
             **project_fence_options(factory, person),
         )
-        if permissions is not None and person is not None:
-            permissions.ensure_user(person)
-            permissions.grant(person, created.id, LEVEL_OWNER)
-        thread, _ = threads.claim(person, agent, created.id)
+        # Owned before it's labeled, as the web flow does, so a racing claim sees it.
+        try:
+            if permissions is not None and person is not None:
+                permissions.ensure_user(person)
+                permissions.grant(person, created.id, LEVEL_OWNER)
+            thread, _ = threads.claim(person, agent, created.id)
+        except Exception:
+            conversations.archive_conversation_if_project(
+                created.id, expected_project_id=project.id
+            )
+            raise
+        if thread != created.id:
+            conversations.archive_conversation_if_project(
+                created.id, expected_project_id=project.id
+            )
         return thread
 
 

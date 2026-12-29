@@ -23,14 +23,17 @@ from omnigent.runner.identity import (
     RUNNER_TUNNEL_TOKEN_HEADER,
     token_bound_runner_id,
 )
+from omnigent.server.auth import LEVEL_OWNER
 from omnigent.server.omni_agents import THREAD_LABEL_KEY, OmniAgentService
 from omnigent.server.routes._auth_helpers import get_session_owner_id
+from omnigent.stores.conversation_store import CREATED_BY_SESSION_LABEL_KEY
 from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConversationStore
 from omnigent.stores.permission_store.sqlalchemy_store import SqlAlchemyPermissionStore
 from omnigent.stores.project_store.sqlalchemy_store import SqlAlchemyProjectStore
 from tests.server.routes.test_factory_identity_sessions import (
     ALICE,
     HEADERS,
+    IDENTITY_AGENT_ID,
     client_for,  # noqa: F401
 )
 from tests.server.test_factory_tools import _call
@@ -55,6 +58,16 @@ def _acting_as(db_uri: str, session_id: str, owner: str) -> dict[str, str]:
         ORCHESTRATION_SOURCE_HEADER: session_id,
         RUNNER_TUNNEL_TOKEN_HEADER: token,
     }
+
+
+def _unfiled_helper(db_uri: str, parent: str, owner: str) -> dict[str, str]:
+    """A helper of *parent* stored without a project, as sub-agent rows are."""
+    conversations = SqlAlchemyConversationStore(db_uri)
+    helper = conversations.create_conversation(
+        title="helper", agent_id=IDENTITY_AGENT_ID, parent_conversation_id=parent
+    )
+    SqlAlchemyPermissionStore(db_uri).grant(owner, helper.id, LEVEL_OWNER)
+    return _acting_as(db_uri, helper.id, owner)
 
 
 def _project_sessions(db_uri: str, project_id: str) -> list[str]:
@@ -196,6 +209,19 @@ async def test_only_peoples_chats_with_agents_message_across_agents(
         _share(db_uri, BOB, alice_research)
         refused = await _message(client, bob_chat, alice_research)
         assert refused.status_code in (403, 404) and not _authorized(refused), refused.text
+
+        # Only a person's own top-level chat crosses: not its helpers, filed or not,
+        # nor a session another session started.
+        omni_chat_id = alice_omni[ORCHESTRATION_SOURCE_HEADER]
+        filed_helper = _session(db_uri, omni_id, ALICE, parent=omni_chat_id)
+        unfiled_helper = _unfiled_helper(db_uri, omni_chat_id, ALICE)
+        started = _session(db_uri, omni_id, ALICE)
+        SqlAlchemyConversationStore(db_uri).set_labels(
+            started[ORCHESTRATION_SOURCE_HEADER], {CREATED_BY_SESSION_LABEL_KEY: omni_chat_id}
+        )
+        for source in (filed_helper, unfiled_helper, started):
+            refused = await _message(client, source, alice_research)
+            assert refused.status_code in (403, 404) and not _authorized(refused), refused.text
 
         # An agent's team, and sessions on ordinary boards, stay in their projects.
         worker = _session(db_uri, research.id, ALICE, role=True)
