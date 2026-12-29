@@ -146,7 +146,8 @@ def held_instructions(session_id: str) -> tuple[str | None, ...] | None:
     A write that was never confirmed may or may not have reached the process.
     """
     pending = _pending.get(session_id, _given.get(session_id))
-    if session_id not in _given or pending is _UNRESOLVED:
+    # Only the _UNRESOLVED mark is neither text nor None.
+    if session_id not in _given or not (pending is None or isinstance(pending, str)):
         return None
     return (_given[session_id], pending)
 
