@@ -65,20 +65,29 @@ export function AutomationAgentIcon({
   );
 }
 
-/** "· <icon> Omni" after an automation's schedule line; nothing for other automations. */
-export function AutomationAgentSuffix({ task }: { task: Pick<ScheduledTask, "omniAgent"> }) {
+/**
+ * "· <icon> Omni" after an automation's schedule line; nothing for other automations.
+ * `truncate` ends a name too long for its container with an ellipsis instead of wrapping it.
+ */
+export function AutomationAgentSuffix({
+  task,
+  truncate = false,
+}: {
+  task: Pick<ScheduledTask, "omniAgent">;
+  truncate?: boolean;
+}) {
   const agent = task.omniAgent;
   if (!agent) return null;
   return (
     <>
       {" · "}
       <span
-        className="inline-flex items-center gap-1 align-middle"
+        className={cn("inline-flex items-center gap-1 align-middle", truncate && "min-w-0")}
         data-testid="task-agent"
         data-agent-id={agent.id}
       >
         <AutomationAgentIcon agent={agent} />
-        {agent.name}
+        {truncate ? <span className="truncate">{agent.name}</span> : agent.name}
       </span>
     </>
   );

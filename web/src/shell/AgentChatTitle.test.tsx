@@ -33,3 +33,22 @@ it("shows just the truncating name when compact, as in a phone header", () => {
     "Trip agent· Tracks a trip · private to you",
   );
 });
+
+it("leads with the agent's avatar, left to the header's orb on wide windows", () => {
+  const agent = {
+    id: "a1",
+    name: "Chad",
+    description: "",
+    access: "owner",
+    owner: "me@example.com",
+    icon: "pip",
+  } as unknown as OmniAgent;
+  // The avatar's inline display would beat a class on it, so its wrapper hides it.
+  render(<AgentChatTitle agent={agent} />);
+  const icon = screen.getByTestId("agent-chat-title-icon");
+  expect(icon).toHaveClass("md:hidden");
+  expect(icon.querySelector("[data-pixel-avatar]")).not.toBeNull();
+  cleanup();
+  render(<AgentChatTitle agent={agent} compact />);
+  expect(screen.getByTestId("agent-chat-title-icon")).not.toHaveClass("md:hidden");
+});

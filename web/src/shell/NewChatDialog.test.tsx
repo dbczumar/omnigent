@@ -103,6 +103,7 @@ import {
   NewChatLandingScreen,
   resetLandingDraft,
 } from "./NewChatDialog";
+import { MobileHeaderActionsSlot, MobileHeaderControlsProvider } from "./MobileHeaderControlsSlot";
 import { landingDrafts, newSessionHoldsSpaceDraft } from "./landingDrafts";
 import { writeProjectLaunchDefaults } from "@/lib/projectLaunchPreferences";
 import {
@@ -1587,6 +1588,7 @@ function renderLanding(
   onRender?: ProfilerOnRenderCallback,
   strictMode = false,
   routing: RoutingApi = reactRouterRouting,
+  phoneHeader = false,
 ) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
@@ -1605,7 +1607,12 @@ function renderLanding(
           <MemoryRouter initialEntries={[route]}>
             <RoutingProvider value={routing}>
               <LandingNavigationProbe />
-              {onRender ? (
+              {phoneHeader ? (
+                <MobileHeaderControlsProvider>
+                  <MobileHeaderActionsSlot />
+                  <NewChatLandingScreen />
+                </MobileHeaderControlsProvider>
+              ) : onRender ? (
                 <Profiler id="landing" onRender={onRender}>
                   <NewChatLandingScreen />
                 </Profiler>
@@ -16644,9 +16651,7 @@ describe("NewChatLandingScreen agent landing", () => {
     expect(cards).toHaveLength(4);
     expect(cards[0]).toHaveTextContent("Find work for me");
     // The new chat says which mode it will run in before the first send.
-    expect(await screen.findByTestId("new-chat-landing-permission-chip")).toHaveTextContent(
-      "Auto",
-    );
+    expect(await screen.findByTestId("new-chat-landing-permission-chip")).toHaveTextContent("Auto");
 
     await waitFor(() => expect(cards[0]).toBeEnabled());
     fireEvent.click(cards[0]);
@@ -16713,6 +16718,39 @@ describe("NewChatLandingScreen agent landing", () => {
         String(path).startsWith("/v1/factory/tasks?done_days=7&project=omni_proj&filter=all"),
       ),
     ).toBe(true);
+  });
+
+  it("on a phone, opens the agent's Tasks from the header before its thread exists", async () => {
+    const landingFetch = authenticatedFetchMock.getMockImplementation();
+    authenticatedFetchMock.mockImplementation(((input: RequestInfo | URL, init?: RequestInit) =>
+      String(input).startsWith("/v1/factory/tasks?")
+        ? Promise.resolve(
+            new Response(JSON.stringify({ data: [], projects: [], truncated: false }), {
+              status: 200,
+            }),
+          )
+        : landingFetch!(input, init)) as typeof authenticatedFetch);
+    const restoreViewport = forceMobileViewport();
+    try {
+      renderLanding({}, "/?project=Omni", undefined, false, reactRouterRouting, true);
+      const button = await screen.findByTestId(
+        "mobile-agent-tasks-button",
+        {},
+        { timeout: 10_000 },
+      );
+      expect(button).toHaveAccessibleName("Tasks");
+      // A 44px touch target, as in the agent's thread.
+      expect(button).toHaveClass("h-11");
+      expect(screen.queryByTestId("agent-landing-tasks")).toBeNull();
+      expect(screen.queryByTestId("agent-tasks-panel")).toBeNull();
+      fireEvent.click(button);
+      const drawer = await screen.findByTestId("agent-landing-tasks-drawer");
+      expect(
+        await within(drawer).findByTestId("agent-tasks-empty", {}, { timeout: 10_000 }),
+      ).toHaveTextContent("Ask Omni for something and it shows up here.");
+    } finally {
+      restoreViewport();
+    }
   });
 
   it("on a phone, gives the greeting the space above the composer and a placeholder that fits", async () => {

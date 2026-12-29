@@ -16,6 +16,7 @@ import { resetUiFeatureOverridesForTests, writeUiFeatureOverride } from "@/lib/u
 import { writeNestedAgentsPlacement } from "@/lib/nestedAgentsPlacementPreferences";
 import { useFeatureFlagsPickerStore } from "@/store/featureFlagsPicker";
 import { wireListRow } from "@/test/sessionListWire";
+import { PHONE_SOLID_SURFACE } from "@/lib/phoneSolidSurface";
 import { OMNI_AGENTS_QUERY_KEY, type OmniAgent } from "@/lib/omniAgentsApi";
 import { ChatHeader } from "./ChatHeader";
 import { MobileHeaderButtonGroup, MobileHeaderLink } from "./MobileHeaderButton";
@@ -1126,6 +1127,22 @@ describe("ChatHeader — floating mobile controls", () => {
     expect(onOpenSidebar).toHaveBeenCalledWith(false);
   });
 
+  it("makes a chat's floating controls solid, and leaves a page's bar alone", () => {
+    isMobileMock.mockReturnValue(true);
+    const chat = renderHeader({ sidebarOpen: false, conversationId: "conv-1", canShare: true });
+    const header = chat.container.querySelector("header")!;
+    expect(header).toHaveClass(PHONE_SOLID_SURFACE);
+    const surfaces = header.querySelectorAll<HTMLElement>(".omni-glass-surface");
+    expect(surfaces).toHaveLength(2);
+    for (const surface of surfaces) {
+      expect(surface.style.background).toContain("var(--omni-glass-background");
+    }
+    chat.unmount();
+
+    const page = renderHeader({ sidebarOpen: false });
+    expect(page.container.querySelector("header")).not.toHaveClass(PHONE_SOLID_SURFACE);
+  });
+
   it("shares the glass material across the sidebar and grouped session actions", () => {
     isMobileMock.mockReturnValue(true);
     renderHeader({
@@ -1712,6 +1729,16 @@ describe("ChatHeader — agent chat Tasks on a phone", () => {
     isMobileMock.mockReturnValue(mobile);
     renderHeader({ sidebarOpen: true, conversationId: "conv_agent", onOpenAgentTasks, pending });
     expect(screen.queryByTestId("mobile-agent-tasks-button")).toBeNull();
+  });
+
+  it("leaves a page with no session room for its own actions only on a phone", () => {
+    isMobileMock.mockReturnValue(true);
+    const { unmount } = renderHeader({ sidebarOpen: false, conversationId: null });
+    expect(screen.getByTestId("mobile-header-actions-slot")).toBeInTheDocument();
+    unmount();
+    renderHeader({ sidebarOpen: false, conversationId: "conv_agent", onOpenAgentTasks: () => {} });
+    // In a session the header's own Tasks button stands alone.
+    expect(screen.queryByTestId("mobile-header-actions-slot")).toBeNull();
   });
 });
 

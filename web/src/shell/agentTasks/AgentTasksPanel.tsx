@@ -85,7 +85,7 @@ export function useAgentTasksWaitingCount(projectId: string | null): number {
     () => (data?.data ?? []).filter((task) => task.needs_you).length,
     [data],
   );
-  return questions + approvals.items.length;
+  return questions + approvals.count;
 }
 
 /**
@@ -285,7 +285,7 @@ function AgentTaskList({
           )}
         </section>
       )}
-      {rows.length === 0 && approvals.items.length === 0 ? (
+      {rows.length === 0 && approvals.count === 0 ? (
         <div
           data-testid="agent-tasks-empty"
           className="flex flex-col items-center gap-1.5 px-6 pt-48 text-center"
@@ -313,9 +313,9 @@ function AgentTaskList({
           grouping="state"
           doneDays={AGENT_TASKS_DONE_DAYS}
           needsYouLead={
-            approvals.items.length > 0
+            approvals.count > 0
               ? {
-                  count: approvals.items.length,
+                  count: approvals.count,
                   content: <AgentSessionApprovalCards approvals={approvals} />,
                 }
               : null

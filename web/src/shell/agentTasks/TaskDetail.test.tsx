@@ -181,7 +181,9 @@ beforeEach(() => {
             stage:
               server.ticket.stage_id === "dropped"
                 ? { id: "dropped", name: "Won't do", is_complete: true, outcome: "cancelled" }
-                : { id: "in_progress", name: "Build", is_complete: false, outcome: null },
+                : server.ticket.stage_id === "shipped"
+                  ? { id: "shipped", name: "Shipped", is_complete: true, outcome: "done" }
+                  : { id: "in_progress", name: "Build", is_complete: false, outcome: null },
             needs_you: server.needsYou ?? false,
             started: server.started,
             stuck: server.stuck ?? false,
@@ -1085,6 +1087,77 @@ it("on a phone, makes every control a tap target and lets sub-task titles wrap",
   expect(title.nextElementSibling).toHaveClass("max-md:basis-full");
   expect(title).not.toHaveClass("truncate");
   expect(title.className).not.toMatch(/line-clamp/);
+});
+
+it("offers only the person's moves in the State select: finish as Done or Canceled, then Reopen", async () => {
+  server.permissionLevel = LEVEL_EDIT;
+  server.ticket = { ...server.ticket, ask: null, requested_by: VIEWER };
+  mount(<TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={() => undefined} />);
+  const state = await screen.findByRole("combobox", { name: "State" });
+  expect(state).toHaveTextContent("In progress");
+  await userEvent.click(state);
+  const listbox = await screen.findByRole("listbox");
+  expect(within(listbox).getByText("Finish as")).toBeVisible();
+  expect(
+    within(listbox)
+      .getAllByRole("option")
+      .map((option) => option.textContent),
+  ).toEqual(["Done", "Canceled"]);
+  // The board's stages are the agent's own workflow.
+  expect(listbox).not.toHaveTextContent(/Build|Shipped|Won't do/);
+  await userEvent.click(within(listbox).getByRole("option", { name: "Done" }));
+  await waitFor(() => expect(server.stageWrites).toEqual([{ stage_id: "shipped" }]));
+  await waitFor(() =>
+    expect(screen.getByRole("combobox", { name: "State" })).toHaveTextContent("Done"),
+  );
+  await userEvent.click(screen.getByRole("combobox", { name: "State" }));
+  const finished = await screen.findByRole("listbox");
+  expect(
+    within(finished)
+      .getAllByRole("option")
+      .map((option) => option.textContent),
+  ).toEqual(["Canceled", "Reopen"]);
+  await userEvent.click(within(finished).getByRole("option", { name: "Reopen" }));
+  await waitFor(() =>
+    expect(server.stageWrites).toEqual([{ stage_id: "shipped" }, { stage_id: "in_progress" }]),
+  );
+});
+
+it("cancels from the State select as its requester does, telling the workers to stop", async () => {
+  server.permissionLevel = LEVEL_EDIT;
+  server.ticket = { ...server.ticket, ask: null, requested_by: VIEWER };
+  mount(<TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={() => undefined} />);
+  await userEvent.click(await screen.findByRole("combobox", { name: "State" }));
+  await userEvent.click(await screen.findByRole("option", { name: "Canceled" }));
+  await waitFor(() =>
+    expect(server.stageWrites).toEqual([
+      { stage_id: "dropped", comment: "Canceled by its requester." },
+    ]),
+  );
+  await waitFor(() =>
+    expect(screen.getByRole("combobox", { name: "State" })).toHaveTextContent("Canceled"),
+  );
+});
+
+it("offers Canceled in the State select only to the task's requester", async () => {
+  server.permissionLevel = LEVEL_EDIT;
+  server.ticket = { ...server.ticket, ask: null };
+  mount(<TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={() => undefined} />);
+  await userEvent.click(await screen.findByRole("combobox", { name: "State" }));
+  const listbox = await screen.findByRole("listbox");
+  expect(
+    within(listbox)
+      .getAllByRole("option")
+      .map((option) => option.textContent),
+  ).toEqual(["Done"]);
+});
+
+it("shows a read-only viewer the task's state as plain text", async () => {
+  server.permissionLevel = LEVEL_READ;
+  server.ticket = { ...server.ticket, ask: null };
+  mount(<TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={() => undefined} />);
+  expect(await screen.findByTestId("factory-ticket-task-state")).toHaveTextContent("In progress");
+  expect(screen.queryByRole("combobox", { name: "State" })).toBeNull();
 });
 
 it("lets the task's requester cancel it from its header, finishing it as Canceled", async () => {

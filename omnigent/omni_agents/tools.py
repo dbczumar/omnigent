@@ -377,37 +377,32 @@ _SHARE_PAGE = 100
 
 
 def hand_off_line(
-    reference: str,
     title: str,
     *,
     via: str | None = None,
     failure: str | None = None,
     paused: bool = False,
 ) -> str:
-    """The chat's whole reply once a task is recorded: its number, its title, who has it.
+    """The chat's whole reply once a task is recorded, in the person's terms.
 
     *via* names the agent doing it, when it isn't this one; *failure* is why the request
     never reached that agent. *paused* says the doing agent's spend limit holds it; the
-    paused line the tool writes beside the reply names the limit and how to go on. The
-    routing reason is never part of it.
+    paused line the tool writes beside the reply names the limit and how to go on. Board
+    numbers and the routing reason are never part of it: the person sees neither anywhere
+    else, and a hand-off reads the same whatever was handed.
     """
     title = title.rstrip(".")
     if via is None:
+        recorded = f'I\'ve added "{title}" to your tasks.'
         if paused:
-            return (
-                f"I've recorded {reference}: {title}. It's paused for budget, "
-                "so no work starts yet."
-            )
+            return f"{recorded} It's paused for budget, so no work starts yet."
         # Recorded isn't started: whether work runs is the tray's to show, as it happens.
-        return f"I've recorded {reference}: {title}. Follow along in the tray."
+        return f"{recorded} Follow along in the tray."
     if failure is not None:
-        return f"I couldn't hand {reference} ({title}) to {via}: {failure}. It's marked Stuck."
+        return f"I couldn't hand this to {via}: {failure}. It's marked Stuck."
     if paused:
-        return (
-            f"I've handed {reference} ({title}) to {via}, but it's paused for budget, "
-            "so no work starts yet."
-        )
-    return f"I've handed {reference} ({title}) to {via}. I'll pass on what it says here."
+        return f"Handed to {via}, but it's paused for budget, so no work starts yet."
+    return f"Handed to {via}."
 
 
 _MANDATE_WRITE_ATTEMPTS = 3
@@ -636,11 +631,7 @@ class OmniTaskTools:
             "number": ticket["number"],
             "title": recorded_title,
             "reference": reference,
-            "reply": hand_off_line(
-                reference,
-                recorded_title,
-                via=handed["name"] if handed else None,
-            ),
+            "reply": hand_off_line(recorded_title, via=handed["name"] if handed else None),
         }
         if handed is not None:
             receipt["handed_to"] = handed
@@ -652,7 +643,7 @@ class OmniTaskTools:
                 from omnigent.factory.milestones import STUCK_LABEL
 
                 receipt["reply"] = hand_off_line(
-                    reference, recorded_title, via=handed["name"], failure=failure
+                    recorded_title, via=handed["name"], failure=failure
                 )
                 flagged = await self._board_tools.call(
                     conversation,
@@ -672,10 +663,7 @@ class OmniTaskTools:
             doer = project if handed is None else handed["id"]
             if await self._paused_at_kickoff(project, receipt["id"], doer):
                 receipt["reply"] = hand_off_line(
-                    reference,
-                    recorded_title,
-                    via=handed["name"] if handed else None,
-                    paused=True,
+                    recorded_title, via=handed["name"] if handed else None, paused=True
                 )
         # A person's first task tells them who else manages the agent and so sees it.
         notice = await to_thread_joined(

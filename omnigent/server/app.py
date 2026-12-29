@@ -4331,6 +4331,8 @@ def create_app(
     app.state.sidebar_owner_filter_all_default = sidebar_owner_filter_all_default
     app.state.mcp_disabled_servers = app_mcp_disabled_servers
     app.state.automations = True if automations is None else automations
+    # How often a trigger template's automation polls its service, for one an agent creates.
+    app.state.automation_trigger_poll_minutes = trigger_poll_minutes
     app.state.policy_modules = list(policy_modules or [])
 
     def automations_available() -> bool:
@@ -6627,6 +6629,7 @@ def create_app(
             tags=["projects"],
         )
         # Omni Agents live on hidden projects.
+        from omnigent.omni_agents.slack_app import SlackApps
         from omnigent.server.omni_agents import OmniAgentService
         from omnigent.server.routes.omni_agents import create_omni_agents_router
 
@@ -6636,6 +6639,7 @@ def create_app(
                 auth_provider=auth_provider,
                 conversation_store=conversation_store,
                 permission_store=permission_store,
+                slack_apps=SlackApps.from_env(project_store.storage_location),
             ),
             prefix="/v1",
             tags=["omni-agents"],
