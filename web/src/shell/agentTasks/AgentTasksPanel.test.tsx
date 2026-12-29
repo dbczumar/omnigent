@@ -359,6 +359,12 @@ describe("AgentTasksPanel", () => {
         state: "done",
         stage: { id: "done", name: "Released", is_complete: true, outcome: "done" },
       }),
+      task({
+        id: "t-open",
+        number: 6,
+        title: "Draft the sharing note",
+        stage: { id: "open", name: "To do", is_complete: false, outcome: null },
+      }),
     ]);
     const work = await screen.findByTestId("agent-task-t-work");
     expect(work).toHaveTextContent("In progress");
@@ -370,6 +376,10 @@ describe("AgentTasksPanel", () => {
     const done = await screen.findByTestId("agent-task-t-done");
     expect(done).toHaveTextContent("Done");
     expect(done).not.toHaveTextContent("Released");
+    // Not started yet isn't a state: an open task in the board's first stage is in progress.
+    const open = screen.getByTestId("agent-task-t-open");
+    expect(open).toHaveTextContent("In progress");
+    expect(open).not.toHaveTextContent("To do");
   });
 
   it("asks the person to give the agent its first task when its board is empty", async () => {

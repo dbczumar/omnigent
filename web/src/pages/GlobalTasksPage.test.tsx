@@ -189,6 +189,32 @@ describe("GlobalTasksPage", () => {
     expect(fetchMock.mock.calls[0][0]).toBe("/v1/factory/tasks?show=mine&done_days=7");
   });
 
+  it("labels each task with the state its agent's Tasks panel shows, not its board stage", async () => {
+    renderPage({
+      list: {
+        ...listing,
+        data: [
+          task({
+            id: "t-open",
+            title: "Draft the sharing note",
+            stage: { id: "open", name: "To do", is_complete: false, outcome: null },
+          }),
+          task({ id: "t-working", title: "Draft the launch post" }),
+          task({ id: "t-paused", title: "Index the archive", paused: "budget" }),
+        ],
+      },
+    });
+    const open = await screen.findByTestId("global-task-t-open");
+    expect(open).toHaveTextContent("In progress");
+    expect(open).not.toHaveTextContent("To do");
+    const working = screen.getByTestId("global-task-t-working");
+    expect(working).toHaveTextContent("In progress");
+    expect(working).not.toHaveTextContent("Working");
+    const paused = screen.getByTestId("global-task-t-paused");
+    expect(paused).toHaveTextContent("Paused · budget");
+    expect(paused).not.toHaveTextContent("In progress");
+  });
+
   it("answers a question in place by commenting on its ticket", async () => {
     renderPage();
     const needs = await screen.findByTestId("global-tasks-needs-you");

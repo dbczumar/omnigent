@@ -38,7 +38,7 @@ import {
   useTaskDetailShown,
 } from "@/store/taskFocus";
 import { TaskDetail } from "./TaskDetail";
-import { type TaskState, taskState } from "./taskState";
+import { listedTaskState, type TaskState } from "./taskState";
 
 const DAY_SECONDS = 24 * 3600;
 
@@ -522,12 +522,9 @@ function ProjectLink({
 
 /** The task's state in the requester's words, as its detail shows it; Stuck is a flag beside it. */
 function StateChip({ task }: { task: GlobalTask }) {
-  // The board already answered "is the viewer asked?", so only the stage is left to read.
-  const state: TaskState | typeof PAUSED_BUDGET_LABEL = task.needs_you
-    ? "Waiting on you"
-    : task.state !== "done" && task.paused === "budget"
-      ? PAUSED_BUDGET_LABEL
-      : taskState({ ask: null, completed_at: null }, task.stage, null);
+  const listed = listedTaskState(task);
+  const state: TaskState | typeof PAUSED_BUDGET_LABEL =
+    listed === "In progress" && task.paused === "budget" ? PAUSED_BUDGET_LABEL : listed;
   const tone =
     state === "Waiting on you"
       ? "bg-amber-100 text-amber-800 dark:bg-amber-950/40 dark:text-amber-300"

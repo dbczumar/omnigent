@@ -44,6 +44,7 @@ import { AgentMark } from "@/pages/globalTasks/AgentMark";
 import { AnswerInPlace } from "@/pages/globalTasks/AnswerInPlace";
 import { NewTaskDialog } from "@/pages/globalTasks/NewTaskDialog";
 import { openGlobalTask } from "@/pages/globalTasks/openGlobalTask";
+import { listedTaskState } from "@/shell/agentTasks/taskState";
 import {
   applyTaskFilters,
   EMPTY_TASK_FILTERS,
@@ -395,6 +396,9 @@ function StateIcon({ task }: { task: GlobalTask }) {
 function TaskRow({ task, onOpen }: { task: GlobalTask; onOpen: (task: GlobalTask) => void }) {
   const subtitle = task.needs_you ? (task.ask?.question ?? "Waiting on you") : task.latest_update;
   const overdue = isOverdue(task);
+  // The words the task's detail and its agent's Tasks panel use, never the board's stage;
+  // a paused task's badge stands in for it, as on the panel.
+  const state = listedTaskState(task);
   return (
     <div
       role="button"
@@ -411,11 +415,8 @@ function TaskRow({ task, onOpen }: { task: GlobalTask; onOpen: (task: GlobalTask
         <div className="flex items-center gap-2">
           <span className="truncate text-sm">{task.title}</span>
           <UrgentMark priority={task.priority} />
-          {task.state === "done" && task.canceled && (
-            <span className="text-xs text-muted-foreground">Canceled</span>
-          )}
-          {task.state === "in_progress" && !task.needs_you && (
-            <span className="text-xs text-muted-foreground">{task.stage.name}</span>
+          {state !== "Done" && state !== "Waiting on you" && task.paused !== "budget" && (
+            <span className="text-xs text-muted-foreground">{state}</span>
           )}
         </div>
         {subtitle && (
