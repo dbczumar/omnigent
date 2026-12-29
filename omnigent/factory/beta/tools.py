@@ -388,32 +388,70 @@ def _open_ticket_worker_role(call: BetaToolCall) -> str | None:
     return role if worker is not None and worker.id == call.conversation.id else None
 
 
-def _other_ticket(path: str, ticket_id: str) -> bool:
-    """Whether *path* is in a ticket's memory other than *ticket_id*'s.
+def _worker_ticket(call: BetaToolCall) -> str | None:
+    """The ticket *call*'s session works: its own label or, for a helper, its root's.
 
-    Those paths are /identities/<role>/tickets/<ticket>/..., and a bare tickets folder
-    holds every ticket's entries, so it counts too.
+    A helper (a sub-agent) doesn't carry its ticket's label, so it takes its root's.
     """
+    conversation = call.conversation
+    ticket_id = worker_ticket_id(conversation.labels)
+    if (
+        ticket_id is None
+        and conversation.kind == "sub_agent"
+        and conversation.root_conversation_id
+    ):
+        root = call.runtime.session_conversation(conversation.root_conversation_id)
+        if root is not None:
+            ticket_id = worker_ticket_id(root.labels)
+    return ticket_id
+
+
+def _own_ticket(path: str, role: str | None, ticket_id: str) -> bool:
+    """Whether *path* is in *ticket_id*'s memory under *role*, matched exactly."""
+    return role is not None and in_prefix(path, f"/identities/{role}/tickets/{ticket_id}")
+
+
+def _ticket_reachable(path: str, role: str | None, ticket_id: str) -> bool:
+    """Whether a ticket's worker may read, list, search or change *path*.
+
+    That is /project, which only its reads reach, and its own ticket's memory. Every other
+    /identities path is hidden, so a spelling that isn't an exact match is refused too.
+    """
+    return in_prefix(path, "/project") or _own_ticket(path, role, ticket_id)
+
+
+def _ticket_folder(path: str) -> bool:
+    """Whether *path* is in some role's tickets folder, whatever the case of its names."""
     parts = path.split("/")
     return (
-        len(parts) > 3
-        and parts[1] == "identities"
-        and parts[3] == "tickets"
-        and (len(parts) < 5 or parts[4] != ticket_id)
+        len(parts) > 3 and parts[1].casefold() == "identities" and parts[3].casefold() == "tickets"
     )
 
 
-def _ticket_memory_path(path: str, role: str | None, ticket_id: str) -> str:
-    """Keep a ticket worker to its own ticket's memory.
+def _reachable(
+    call: BetaToolCall, ticket_id: str | None, role: str | None
+) -> Callable[[str], bool] | None:
+    """Which memory paths *call*'s session may see and use, or ``None`` for all of them.
 
-    The role's own checkpoint path is the worker's checkpoint, which is kept per ticket.
-    Other tickets' entries are refused rather than silently read or written.
+    A helper whose ticket can't be resolved is denied every role's ticket folder, so
+    it can't read another ticket's memory by its path.
     """
-    if role is not None and path == f"/identities/{role}/working-state":
+    if ticket_id is not None:
+        return lambda path: _ticket_reachable(path, role, ticket_id)
+    if call.conversation.kind == "sub_agent":
+        return lambda path: not _ticket_folder(path)
+    return None
+
+
+def _ticket_memory_path(path: str, role: str | None, ticket_id: str) -> str:
+    """The path a ticket's worker means by *path*, as given.
+
+    The bare ``working-state`` shortcut is the worker's checkpoint, kept for its ticket.
+    The role-wide path spelled out in full is not, so it stays where it is and is refused.
+    """
+    if role is not None and path.lstrip("/") == "working-state":
         return working_state_path(role, ticket_id)
-    if _other_ticket(path, ticket_id):
-        raise BetaStoreError("A ticket's worker can only use its own ticket's memory")
-    return path
+    return _memory_path(path, role)
 
 
 def _memory_path(path: str, role: str | None) -> str:
@@ -444,15 +482,17 @@ def _memory_run(operation: str, call: BetaToolCall) -> str:
         options = model.model_validate(call.arguments)
     except ValidationError as exc:
         raise BetaStoreError("Invalid memory tool arguments") from exc
-    ticket_id = worker_ticket_id(call.conversation.labels)
-    visible = None if ticket_id is None else (lambda path: not _other_ticket(path, ticket_id))
-    if isinstance(options, MemoryList):
-        return _memory_output(memory.list_entries(options, visible))
-    if isinstance(options, MemorySearch):
-        return _memory_output(memory.search(options, visible))
+    ticket_id = _worker_ticket(call)
+    if isinstance(options, (MemoryList, MemorySearch)):
+        role = _memory_role(call, writing=False) if ticket_id is not None else None
+        reachable = _reachable(call, ticket_id, role)
+        if isinstance(options, MemoryList):
+            return _memory_output(memory.list_entries(options, reachable))
+        return _memory_output(memory.search(options, reachable))
     writing = operation in {"write", "delete"}
     role = _memory_role(call, writing=writing)
-    if writing and agent_block(call.project.config) is not None:
+    # A ticket's worker writes only its own ticket, so the board's shared rules don't apply.
+    if writing and ticket_id is None and agent_block(call.project.config) is not None:
         # An agent's board keeps each fact with its audience (see beta.agent_memory).
         assert isinstance(options, (MemoryWrite, MemoryRead))
         changed = agent_memory_change(call, options, role)
@@ -460,12 +500,20 @@ def _memory_run(operation: str, call: BetaToolCall) -> str:
             return changed
     if writing and role is None:
         raise BetaStoreError("Only the current session of a project role can change memory.")
-    path = _memory_path(options.path, role)
     if ticket_id is not None:
-        path = _ticket_memory_path(path, role, ticket_id)
+        path = _ticket_memory_path(options.path, role, ticket_id)
+    else:
+        path = _memory_path(options.path, role)
+    reachable = _reachable(call, ticket_id, role)
+    if reachable is not None and not reachable(path):
+        raise BetaStoreError(
+            "Only /project and this session's own ticket's memory are available here"
+        )
     if writing:
         if in_prefix(path, "/project") and role != "orchestrator":
             raise BetaStoreError("Only the Lead writes shared memory; send it a suggestion.")
+        if ticket_id is not None and not _own_ticket(path, role, ticket_id):
+            raise BetaStoreError("A ticket's worker can only change its own ticket's memory")
         if not any(in_prefix(path, area) for area in ("/project", f"/identities/{role}")):
             raise BetaStoreError("A role cannot change another role's memory")
         if isinstance(options, MemoryWrite):

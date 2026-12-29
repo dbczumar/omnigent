@@ -533,6 +533,8 @@ class TicketWorkers:
                 # A review session outlasts the ticket being sent back or reassigned.
                 reviews[role] = (session, involvement)
                 continue
+            if ended and role is not None:
+                await asyncio.to_thread(_drop_working_state, factory, project, ticket.id, role)
             if not session.archived:
                 # Done, unassigned or handed to another role: this session's part is over.
                 await self._archive(project, ticket, session, involvement)
@@ -850,6 +852,18 @@ class TicketWorkers:
             involvement=_REVIEWING if involvement == _REVIEW_ENDED else _WORKING,
         )
         self._refresh_agent_sessions(project)
+
+
+def _drop_working_state(
+    factory: FactoryRuntime, project: Project, ticket_id: str, role: str
+) -> None:
+    """Delete a role's checkpoint for a finished ticket, which no session will load again.
+
+    Each checkpoint counts against the memory kind's document cap, which no TTL clears.
+    """
+    from omnigent.factory.beta.memory import ProjectMemory, working_state_path
+
+    ProjectMemory(factory.beta, project.id).delete(working_state_path(role, ticket_id))
 
 
 def _background_request(app: FastAPI) -> Any:
