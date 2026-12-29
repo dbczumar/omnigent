@@ -31,22 +31,23 @@ _HINT_JS = """el => {
   if (!hint) return { composer: card.getAttribute("data-mobile-composer"), hint: null };
   const style = getComputedStyle(hint);
   const box = hint.getBoundingClientRect();
-  const lefts = [...card.querySelectorAll("button")]
+  const buttons = [...card.querySelectorAll("button")]
     .map(b => b.getBoundingClientRect())
-    .filter(r => r.width > 0 && r.left >= box.left)
-    .map(r => r.left);
+    .filter(r => r.width > 0 && r.bottom > box.top && r.top < box.bottom);
   return {
     composer: card.getAttribute("data-mobile-composer"),
     hint: hint.textContent,
+    shown: style.display !== "none" && box.width > 0,
     fits: hint.scrollWidth <= hint.clientWidth,
     ellipsis: style.textOverflow === "ellipsis" && style.whiteSpace === "nowrap",
-    clear: box.right <= Math.min(...lefts) + 0.5,
+    buttonsBeside: buttons.length,
+    clear: buttons.every(r => r.right <= box.left + 0.5 || r.left >= box.right - 0.5),
     nativeHint: getComputedStyle(el, "::placeholder").color,
   };
 }"""
 
 
-def _assert_hint_reads_in_full(input_box: Locator, expected: str) -> None:
+def _assert_hint_reads_in_full(input_box: Locator, expected: str, *, may_trim: bool) -> None:
     expect(input_box).to_have_attribute("placeholder", expected)
     # An empty composer collapses to one row once nothing in it has focus.
     input_box.page.evaluate("() => document.activeElement?.blur()")
@@ -62,8 +63,13 @@ def _assert_hint_reads_in_full(input_box: Locator, expected: str) -> None:
         input_box.page.screenshot(
             path=f"{shot_dir}/hint-{expected[:3]}-{len(os.listdir(shot_dir))}.png"
         )
-    # It reads in full, or it ends in an ellipsis, and it stays clear of the buttons.
-    assert hint["fits"] or hint["ellipsis"], hint
+    # The input's own hint is hidden, so the hint is drawn once, in one line.
+    assert hint["shown"], hint
+    assert hint["nativeHint"] == "rgba(0, 0, 0, 0)", hint
+    # It reads in full, or (only where a hint is allowed to be trimmed) ends in an
+    # ellipsis, and it overlaps neither the mode chip nor the buttons on its right.
+    assert hint["fits"] or (may_trim and hint["ellipsis"]), hint
+    assert hint["buttonsBeside"] >= 2, hint
     assert hint["clear"], hint
 
 
@@ -91,9 +97,10 @@ def test_the_phone_composer_hint_reads_in_full_in_both_modes(
     landing_chip = page.get_by_test_id("new-chat-landing-permission-chip")
     expect(landing_chip).to_be_visible(timeout=30_000)
 
-    for mode in ("Auto", "Manual"):
+    # The wider "Manual" label leaves room for "Ask anyth…" at this width.
+    for mode, may_trim in (("Auto", False), ("Manual", True)):
         _pick_mode(page, landing_chip, "new-chat-landing-permission-menu", mode)
-        _assert_hint_reads_in_full(landing, "Ask anything…")
+        _assert_hint_reads_in_full(landing, "Ask anything…", may_trim=may_trim)
 
     landing.fill("Say hello")
     submit = page.get_by_test_id("new-chat-landing-submit")
@@ -104,4 +111,4 @@ def test_the_phone_composer_hint_reads_in_full_in_both_modes(
     # After a send, the chat's hint fits too, whether or not the turn is still running.
     reply = page.get_by_placeholder("Reply…")
     expect(reply).to_be_visible(timeout=60_000)
-    _assert_hint_reads_in_full(reply, "Reply…")
+    _assert_hint_reads_in_full(reply, "Reply…", may_trim=False)
