@@ -25,7 +25,8 @@ import {
   type TicketLabel,
 } from "@/lib/factoryApi";
 import type { LanePage } from "./FactoryTicketBoard";
-import { useSearchParams } from "@/lib/routing";
+import { Link, useSearchParams } from "@/lib/routing";
+import { factoryTicketPath } from "@/lib/factoryTicketReferences";
 import { relativeTime } from "@/lib/relativeTime";
 import { nearestScrollParent, scrollToCenterWithin } from "@/lib/scrollParent";
 import { FactoryAvatar } from "./FactoryAvatar";
@@ -45,6 +46,7 @@ import {
   groupTicketEvents,
   isAgentNote,
   labelsBeforeChanges,
+  namedChildTicket,
   ticketEventFoldKeys,
 } from "./factoryTicketEvents";
 import { apiRoleId, personLabel, personName } from "./factoryTicketLabels";
@@ -96,7 +98,13 @@ function useEntryActor(
 ): { name: string; avatar: ReactNode; title?: string } {
   const role = event.session_id ? roles.get(event.session_id) : undefined;
   const harness = useCachedFactoryHarness(!event.system && !role ? event.session_id : null);
-  if (event.system) return { name: "System", avatar: neutralAvatar };
+  if (event.system) {
+    // A move the board made itself, such as a task closing when its milestones finish.
+    const moved =
+      event.kind === "updated" &&
+      typeof (event.payload.stage as { name?: unknown } | null)?.name === "string";
+    return { name: moved ? "Automatically" : "System", avatar: neutralAvatar };
+  }
   if (event.session_id) {
     if (role) {
       return {
@@ -503,6 +511,32 @@ function ActivityTimestamp({ updatedAt, since }: { updatedAt: number; since?: nu
   );
 }
 
+/** An entry's summary, with the child ticket it names linked to that ticket. */
+function EventSummary({
+  event,
+  labelsBefore,
+}: {
+  event: TicketEvent;
+  labelsBefore: readonly TicketLabel[] | undefined;
+}) {
+  const text = eventSummary(event, labelsBefore);
+  const child = namedChildTicket(event);
+  const at = child ? text.indexOf(child.text) : -1;
+  if (!child || at < 0) return text;
+  return (
+    <>
+      {text.slice(0, at)}
+      <Link
+        to={factoryTicketPath(child.projectId, child.reference)}
+        className="text-foreground underline-offset-2 hover:underline"
+      >
+        {child.text}
+      </Link>
+      {text.slice(at + child.text.length)}
+    </>
+  );
+}
+
 function ActivityEntry({
   projectId,
   event,
@@ -570,7 +604,12 @@ function ActivityEntry({
               {actor.name}
               {onBehalfOf && <span className="sr-only">, on behalf of {onBehalfOf}</span>}
             </span>{" "}
-            {summary ?? (ask ? eventSummary(ask) : eventSummary(event, labelsBefore))}
+            {summary ??
+              (ask ? (
+                eventSummary(ask)
+              ) : (
+                <EventSummary event={event} labelsBefore={labelsBefore} />
+              ))}
             {tag && (
               <>
                 {" "}

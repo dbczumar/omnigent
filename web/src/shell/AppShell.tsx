@@ -177,7 +177,8 @@ import { isFeatureEnabled, isSingleUserMode, SHARING_OFF_REASON } from "@/lib/ca
 import { useProjectKanbanEnabled } from "@/lib/projectKanbanPreferences";
 import { isCurrentServerLocal } from "@/lib/serverOrigin";
 import { holdsInitialDraft, isTempConvId, useChatStore } from "@/store/chatStore";
-import { useSessionTasksActions } from "@/store/sessionTasksActions";
+import { openTasksTab, useSessionTasksActions } from "@/store/sessionTasksActions";
+import { openTask as focusTask, showTaskDetail, takeNextAgentThreadFocus } from "@/store/taskFocus";
 import { useCanStartSideChat } from "@/hooks/usePermissions";
 import { supportsSideChat } from "@/lib/sideChat";
 import { subagentTabId } from "@/lib/subagentTabs";
@@ -1183,6 +1184,16 @@ function AppShellImpl() {
     if (readSessionWorkspaceState(conversationId).open !== undefined) return;
     setRightPanelOpenImmediately(true);
   }, [conversationId, agentBoardId, setRightPanelOpenImmediately]);
+  // A Tasks page click on the agent's task, made before this thread existed, focuses it here.
+  const threadCreatedAt = activeConv?.created_at;
+  useEffect(() => {
+    if (!serverConversationId || !agentThreadLabel || threadCreatedAt == null) return;
+    const task = takeNextAgentThreadFocus(agentThreadLabel, threadCreatedAt * 1000);
+    if (!task) return;
+    focusTask(serverConversationId, task);
+    showTaskDetail(serverConversationId);
+    openTasksTab(serverConversationId);
+  }, [serverConversationId, agentThreadLabel, threadCreatedAt]);
   const structurallyReadOnly = readOnlyReasonForSessionLabels(activeSession, activeConv) !== null;
   // Structurally read-only sessions show their panes read-only, whatever the viewer's level.
   const contentPermissionLevel = structurallyReadOnly ? LEVEL_READ : permissionLevel;

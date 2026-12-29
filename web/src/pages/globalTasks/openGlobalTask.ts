@@ -1,7 +1,7 @@
 import type { GlobalTask } from "@/lib/globalTasksApi";
 import { getOmniAgentThread } from "@/lib/omniAgentsApi";
 import { openTasksTab } from "@/store/sessionTasksActions";
-import { openTask as focusTask, showTaskDetail } from "@/store/taskFocus";
+import { focusNextAgentThread, openTask as focusTask, showTaskDetail } from "@/store/taskFocus";
 
 /**
  * Where a Tasks page row goes. A task on an agent's board opens in the viewer's thread
@@ -30,19 +30,22 @@ export async function openGlobalTask(
     onItsBoard();
     return;
   }
+  const focused = {
+    projectId: task.project_id,
+    ticketId: task.id,
+    number: task.number ?? null,
+    title: task.title,
+  };
   if (!conversationId) {
+    // The new chat becomes the thread once its first message is sent; the shell focuses it then.
+    focusNextAgentThread(task.agent_id, focused);
     // Named by id too, so an agent shared with the viewer isn't a same-named one of theirs.
     navigate(
       `/?project=${encodeURIComponent(task.project_name)}&agent=${encodeURIComponent(task.agent_id)}`,
     );
     return;
   }
-  focusTask(conversationId, {
-    projectId: task.project_id,
-    ticketId: task.id,
-    number: task.number ?? null,
-    title: task.title,
-  });
+  focusTask(conversationId, focused);
   showTaskDetail(conversationId);
   openTasksTab(conversationId);
   navigate(`/c/${encodeURIComponent(conversationId)}`);

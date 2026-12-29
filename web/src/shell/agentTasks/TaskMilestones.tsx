@@ -384,7 +384,7 @@ function AddMilestone({
         className="h-7 w-36"
         onChange={(event) => setTargetDate(event.target.value)}
       />
-      <Button type="submit" size="xs" disabled={!title.trim() || busy}>
+      <Button type="submit" size="xs" aria-label="Add milestone" disabled={!title.trim() || busy}>
         Add
       </Button>
     </form>

@@ -114,6 +114,7 @@ from omnigent.factory.stages import (
     project_stages,
     stage_settings_fingerprint,
 )
+from omnigent.factory.system_actors import TASK_PROGRESS_AGENT_ID
 from omnigent.factory.ticket_outputs import (
     OUTPUT_EVENT,
     OUTPUT_URL_MAX_CHARS,
@@ -647,13 +648,61 @@ def event_view(
         "payload": payload,
         "created_at": event.created_at,
     }
-    # The reserved system writer's user id is the owner's; only the display uses this.
-    if event.actor.agent_id == SYSTEM_ACTOR:
+    # The reserved system writers' user id is the owner's; only the display uses this.
+    if event.actor.agent_id in (SYSTEM_ACTOR, TASK_PROGRESS_AGENT_ID):
         view["system"] = True
     return view
 
 
 def _event_views(
+    factory: FactoryRuntime,
+    caller: FactoryCaller,
+    ticket: Ticket,
+    events: Sequence[TicketEvent],
+) -> list[dict[str, Any]]:
+    """Public event views, naming each child they change when the caller can read it."""
+    views = _event_views_unnamed(factory, caller, ticket, events)
+    _name_children(factory, caller, views)
+    return views
+
+
+def _child_change(view: dict[str, Any]) -> dict[str, Any] | None:
+    changes = view["payload"].get("changes")
+    child = changes.get("children") if isinstance(changes, dict) else None
+    if (
+        isinstance(child, dict)
+        and isinstance(child.get("project_id"), str)
+        and isinstance(child.get("ticket_id"), str)
+    ):
+        return child
+    return None
+
+
+def _name_children(
+    factory: FactoryRuntime, caller: FactoryCaller, views: list[dict[str, Any]]
+) -> None:
+    """Add each child change's ticket number and title, as the family view shows them.
+
+    The event records only the child's reference. A child the caller can't read stays
+    unnamed, and an agent reading another project's child gets its number alone.
+    """
+    changed = [(view, child) for view in views if (child := _child_change(view)) is not None]
+    if not changed:
+        return
+    refs = list({TicketRef(child["project_id"], child["ticket_id"]) for _, child in changed})
+    found = _resolve_links(factory, caller, refs)
+    for view, child in changed:
+        linked = found.get(TicketRef(child["project_id"], child["ticket_id"]))
+        if linked is None:
+            continue
+        named = {key: linked[key] for key in ("number", "title") if key in linked}
+        view["payload"] = {
+            **view["payload"],
+            "changes": {**view["payload"]["changes"], "children": {**child, "ticket": named}},
+        }
+
+
+def _event_views_unnamed(
     factory: FactoryRuntime,
     caller: FactoryCaller,
     ticket: Ticket,

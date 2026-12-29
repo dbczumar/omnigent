@@ -87,6 +87,7 @@ import { FactoryTicketDecision } from "./FactoryTicketDecisionPanel";
 import { FactoryTicketWaitCard } from "./FactoryTicketWaitCard";
 import { askCommentText } from "./factoryTicketEvents";
 import { useLoadedTicketEvents } from "./useFactoryTicketActivity";
+import { TaskMilestones } from "@/shell/agentTasks/TaskMilestones";
 import { FactoryTicketSignOffs } from "./FactoryTicketSignOffs";
 import { FactoryTicketFinalResult } from "./FactoryTicketFinalResult";
 import {
@@ -604,6 +605,9 @@ function FactoryTicketPanelBody({
           returnFocusSessionId={returnFocusSessionId}
           onFocusReturned={onFocusReturned}
         />
+      </div>
+      <div className="w-full empty:hidden">
+        <TaskMilestones projectId={projectId} ticketId={ticketId} canEdit={canEdit} />
       </div>
       <div className="w-full empty:hidden">
         <FactoryTicketPullRequests
