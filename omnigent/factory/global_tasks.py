@@ -12,12 +12,13 @@ Nothing new is stored.
 from __future__ import annotations
 
 import asyncio
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Query, Request
 
 from omnigent.db.utils import now_epoch
 from omnigent.entities import Project
+from omnigent.errors import ErrorCode, OmnigentError
 from omnigent.factory.access import FactoryAccess, FactoryCaller, available_factory
 from omnigent.factory.asks import answers, needs_human, open_ask
 from omnigent.factory.assignees import (
@@ -42,7 +43,7 @@ from omnigent.factory.runtime import FactoryRuntime
 from omnigent.factory.stages import CANCELLED, Stages, project_stages
 from omnigent.factory.ticket_store import Ticket, TicketFamily
 from omnigent.omni_agents import agent_block
-from omnigent.server.auth import LEVEL_EDIT
+from omnigent.server.auth import LEVEL_EDIT, LEVEL_MANAGE
 from omnigent.server.routes._auth_helpers import require_user
 
 #: Most tickets the list reads, newest update first, in one statement.
@@ -242,6 +243,10 @@ def _agent_entry(project: Project, level: int, block: dict[str, Any]) -> dict[st
     }
 
 
+#: The agent chat's task filters, for one agent's board.
+AgentTaskFilter = Literal["mine", "projects", "all"]
+
+
 def list_tasks(
     factory: FactoryRuntime,
     user_id: str | None,
@@ -249,6 +254,7 @@ def list_tasks(
     show: Literal["mine", "all"] = "mine",
     done_days: int = 7,
     project_id: str | None = None,
+    agent_filter: AgentTaskFilter | None = None,
 ) -> dict[str, Any]:
     """The caller's Tasks list: one ticket read across all their projects.
 
@@ -258,13 +264,27 @@ def list_tasks(
     agent's name: the creator handed that work over but still answers for it. The
     caller's own Omni also lists every question on another board that's waiting on
     them, such as a shared agent's request for their approval, marked the same way.
+
+    *agent_filter* is the agent chat's filter over *project_id*, in place of *show*:
+    ``mine`` is the tasks the caller requested; ``projects`` is milestones whose task
+    is on another board the caller can see; ``all`` is every task, for Managers only.
+
+    :raises OmnigentError: ``INVALID_INPUT`` for *agent_filter* without *project_id*,
+        ``FORBIDDEN`` for ``all`` below Manager.
     """
+    if agent_filter is not None and project_id is None:
+        raise OmnigentError("A task filter needs a project", code=ErrorCode.INVALID_INPUT)
     visible = factory.task_projects(user_id)
     projects = {
         project.id: (project, level)
         for project, level in visible
         if project_id is None or project.id == project_id
     }
+    if agent_filter == "all" and project_id in projects and projects[project_id][1] < LEVEL_MANAGE:
+        # Everyone's requests on the board are its Managers' to see, not its Editors'.
+        raise OmnigentError(
+            "Only Managers can see all of this agent's tasks", code=ErrorCode.FORBIDDEN
+        )
     via: dict[str, str] = {}
     # Boards whose tickets show only while waiting on the caller.
     waiting_boards: set[str] = set()
@@ -378,11 +398,34 @@ def list_tasks(
         if task_row is not None and built[key]["mine"]:
             task_row["mine"] = True
 
+    def from_my_projects(ticket: Ticket) -> bool:
+        parent = families[(ticket.project_id, ticket.id)].parent
+        return (
+            parent is not None
+            and parent.project_id not in projects
+            and parent.project_id in levels
+        )
+
+    def filtered(ticket: Ticket) -> bool:
+        row = built[(ticket.project_id, ticket.id)]
+        if agent_filter is None:
+            return show == "all" or row["mine"]
+        # A question for the caller is theirs under any filter, for Waiting on you.
+        if row["needs_you"]:
+            return True
+        if agent_filter == "mine":
+            return user_id is not None and user_id in (ticket.requested_by, ticket.owner_id)
+        if agent_filter == "projects":
+            return from_my_projects(ticket)
+        return True
+
     def shown(ticket: Ticket) -> bool:
         row = built[(ticket.project_id, ticket.id)]
-        if show == "mine" and not row["mine"]:
-            return False
-        if ticket.project_id in waiting_boards and not row["needs_you"]:
+        if ticket.project_id in waiting_boards:
+            # Another board's question shows only while it waits on the caller.
+            if not row["needs_you"]:
+                return False
+        elif not filtered(ticket):
             return False
         return not (row["state"] == "done" and (done_days == 0 or ticket.updated_at < done_since))
 
@@ -436,12 +479,19 @@ def create_global_tasks_router(access: FactoryAccess) -> APIRouter:
         show: Literal["mine", "all"] = "mine",
         done_days: int = Query(default=7, ge=0, le=365),
         project: str | None = Query(default=None, min_length=1, max_length=64),
+        task_filter: Annotated[AgentTaskFilter | None, Query(alias="filter")] = None,
     ) -> dict[str, Any]:
         """Tickets across every Factory project the caller can see, for the Tasks page."""
         user_id = require_user(request, access.auth_provider)
         factory = available_factory(request)
         return await asyncio.to_thread(
-            list_tasks, factory, user_id, show=show, done_days=done_days, project_id=project
+            list_tasks,
+            factory,
+            user_id,
+            show=show,
+            done_days=done_days,
+            project_id=project,
+            agent_filter=task_filter,
         )
 
     return router

@@ -1,9 +1,10 @@
 import { useQuery } from "@tanstack/react-query";
 import { ListChecksIcon } from "lucide-react";
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 
 import { UrgentMark } from "@/components/TicketPriority";
 import {
+  type AgentTaskFilter,
   agentTaskKeys,
   type GlobalTask,
   listAgentTasks,
@@ -11,19 +12,23 @@ import {
   waitingMilestoneTask,
 } from "@/lib/globalTasksApi";
 import {
+  canEditOmniAgent,
   formatUsd,
   type PaidByAgent,
   paidByLine,
   getOmniAgentSpend,
   listOmniAgents,
   OMNI_AGENTS_QUERY_KEY,
+  type OmniAgent,
   omniAgentSpendQueryKey,
   spendSummary,
 } from "@/lib/omniAgentsApi";
 import { useNavigate } from "@/lib/routing";
 import { cn } from "@/lib/utils";
+import { useViewerId } from "@/hooks/useViewerId";
 import { AnswerInPlace } from "@/pages/globalTasks/AnswerInPlace";
 import { compareTasks } from "@/pages/globalTasks/taskGrouping";
+import { personName } from "@/projectHome/factoryTicketLabels";
 import {
   hideTaskDetail,
   openTask as focusTask,
@@ -39,11 +44,14 @@ const DAY_SECONDS = 24 * 3600;
 /** Refetch often enough that a new question shows up while the chat is open. */
 const AGENT_TASKS_REFETCH_MS = 30_000;
 
-/** The agent's tasks and the questions waiting on the viewer, read from its admin board. */
-export function useAgentTasks(projectId: string | null) {
+/**
+ * The agent's tasks under *filter*, read from its admin board. The questions waiting on the
+ * viewer come under any filter, so the default one feeds the tab's count.
+ */
+export function useAgentTasks(projectId: string | null, filter: AgentTaskFilter = "mine") {
   return useQuery({
-    queryKey: agentTaskKeys.board(projectId ?? ""),
-    queryFn: ({ signal }) => listAgentTasks(projectId as string, signal),
+    queryKey: agentTaskKeys.board(projectId ?? "", filter),
+    queryFn: ({ signal }) => listAgentTasks(projectId as string, filter, signal),
     enabled: projectId != null,
     refetchInterval: AGENT_TASKS_REFETCH_MS,
   });
@@ -64,16 +72,30 @@ export function useAgentSpend(agentId: string | null) {
   });
 }
 
-/** The agent's name, from the agents list the nav already loads; null until it arrives. */
-function useAgentName(projectId: string): string | null {
+/** The agent, from the agents list the nav already loads; null until it arrives. */
+function useAgent(projectId: string): OmniAgent | null {
   const { data } = useQuery({
     queryKey: OMNI_AGENTS_QUERY_KEY,
     queryFn: ({ signal }) => listOmniAgents(signal),
     select: (agents) =>
-      agents.find((agent) => agent.project_id === projectId || agent.id === projectId)?.name ??
-      null,
+      agents.find((agent) => agent.project_id === projectId || agent.id === projectId) ?? null,
   });
   return data ?? null;
+}
+
+const FILTER_LABELS: Record<AgentTaskFilter, string> = {
+  mine: "Mine",
+  projects: "From my projects",
+  all: "All",
+};
+
+/**
+ * The filters a viewer can pick: All is for the agent's owner and Managers, and Omni is only
+ * ever its owner's, so it has none to pick from.
+ */
+export function agentTaskFilters(agent: OmniAgent | null): AgentTaskFilter[] {
+  if (agent == null || agent.builtin === "omni") return [];
+  return canEditOmniAgent(agent) ? ["mine", "projects", "all"] : ["mine", "projects"];
 }
 
 /** How many questions on the agent's board are waiting on the viewer, for the tab's count. */
@@ -122,6 +144,8 @@ export function AgentTasksPanel({
 }) {
   const focused = useFocusedTask(conversationId);
   const detailShown = useTaskDetailShown(conversationId);
+  // Kept here, above the list, so the filter survives opening a task and coming back.
+  const [picked, setPicked] = useState<AgentTaskFilter>("mine");
   if (conversationId && focused && detailShown) {
     return (
       <div
@@ -137,20 +161,42 @@ export function AgentTasksPanel({
       </div>
     );
   }
-  return <AgentTaskList projectId={projectId} conversationId={conversationId} />;
+  return (
+    <AgentTaskList
+      projectId={projectId}
+      conversationId={conversationId}
+      picked={picked}
+      onPick={setPicked}
+    />
+  );
 }
 
 function AgentTaskList({
   projectId,
   conversationId,
+  picked,
+  onPick,
 }: {
   projectId: string;
   conversationId: string | null;
+  picked: AgentTaskFilter;
+  onPick: (filter: AgentTaskFilter) => void;
 }) {
   const navigate = useNavigate();
-  const { data, error, isLoading } = useAgentTasks(projectId);
+  const agent = useAgent(projectId);
+  const filters = agentTaskFilters(agent);
+  // Omni's board and the agents it made are its owner's alone, so it lists all of them. A
+  // filter the viewer lost, such as All after being moved down to Editor, falls back to Mine.
+  const filter: AgentTaskFilter =
+    agent?.builtin === "omni" ? "all" : filters.includes(picked) ? picked : "mine";
+  const { data, error, isLoading } = useAgentTasks(projectId, filter);
   const spend = useAgentSpend(projectId).data;
-  const agentName = useAgentName(projectId);
+  const agentName = agent?.name ?? null;
+  const viewerId = useViewerId();
+  const requesterOf = (task: GlobalTask): string | null => {
+    if (filter !== "all" || filters.length === 0 || !task.requested_by) return null;
+    return task.requested_by === viewerId ? "you" : personName(task.requested_by);
+  };
   const { waiting, open, done } = useMemo(() => splitAgentTasks(data ?? []), [data]);
   // Only the agent's own tasks have a cost here; a task from another agent's board is its own,
   // and a ticket working on a task has its cost counted in that task's.
@@ -175,13 +221,52 @@ function AgentTaskList({
     }
   };
 
+  // The month's results sit beside its spend, so they're for the same people.
+  const activity = agent != null && canEditOmniAgent(agent) ? (agent.activity ?? null) : null;
+  const showSpend = spend?.tracked === true;
+  const filterBar =
+    filters.length > 0 ? (
+      <div
+        role="group"
+        aria-label="Show tasks"
+        className="mb-3 flex gap-1"
+        data-testid="agent-task-filters"
+      >
+        {filters.map((option) => (
+          <button
+            key={option}
+            type="button"
+            aria-pressed={filter === option}
+            data-testid={`agent-task-filter-${option}`}
+            className={cn(
+              "rounded-md px-2 py-1 text-xs font-medium",
+              filter === option
+                ? "bg-muted text-foreground"
+                : "text-muted-foreground hover:bg-muted/60",
+            )}
+            onClick={() => onPick(option)}
+          >
+            {FILTER_LABELS[option]}
+          </button>
+        ))}
+      </div>
+    ) : null;
+
   if (isLoading) {
-    return <div className="p-4 text-sm text-muted-foreground">Loading tasks…</div>;
+    return (
+      <div className="px-4 py-3">
+        {filterBar}
+        <div className="text-sm text-muted-foreground">Loading tasks…</div>
+      </div>
+    );
   }
   if (error) {
     return (
-      <div role="alert" className="p-4 text-sm text-destructive">
-        {error instanceof Error ? error.message : "Couldn't load tasks"}
+      <div className="px-4 py-3">
+        {filterBar}
+        <div role="alert" className="text-sm text-destructive">
+          {error instanceof Error ? error.message : "Couldn't load tasks"}
+        </div>
       </div>
     );
   }
@@ -191,24 +276,40 @@ function AgentTaskList({
       className="flex h-full min-h-0 flex-col overflow-y-auto px-4 py-3"
       data-testid="agent-tasks-panel"
     >
-      {spend?.tracked && (
-        <p
-          className={cn(
-            "mb-3 text-xs",
-            spend.over_limit ? "text-destructive" : "text-muted-foreground",
+      {filterBar}
+      {(activity?.summary || showSpend) && (
+        <section data-testid="agent-activity" className="mb-4">
+          <SectionHeading title="Activity" count="This month" />
+          {activity?.summary && (
+            <p className="text-xs text-foreground" data-testid="agent-activity-summary">
+              {activity.summary}
+            </p>
           )}
-          data-testid="agent-spend"
-          title="Approximate: every session on this agent's board, at known model prices."
-        >
-          {spendSummary(spend)}
-        </p>
+          {spend && showSpend && (
+            <p
+              className={cn(
+                "text-xs",
+                spend.over_limit ? "text-destructive" : "text-muted-foreground",
+              )}
+              data-testid="agent-spend"
+              title="Approximate: every session on this agent's board, at known model prices."
+            >
+              {spendSummary(spend)}
+            </p>
+          )}
+        </section>
       )}
       {waiting.length > 0 && (
         <section data-testid="agent-tasks-waiting" className="mb-4">
           <SectionHeading title="Waiting on you" count={String(waiting.length)} />
           <div className="flex flex-col gap-2">
             {waiting.map((task) => (
-              <WaitingCard key={task.id} task={task} onOpen={openTask} />
+              <WaitingCard
+                key={task.id}
+                task={task}
+                requester={requesterOf(task)}
+                onOpen={openTask}
+              />
             ))}
           </div>
         </section>
@@ -219,22 +320,42 @@ function AgentTaskList({
           className="flex flex-col items-center gap-1.5 px-6 pt-48 text-center"
         >
           <ListChecksIcon aria-hidden className="mb-1.5 size-6 text-muted-foreground" />
-          <p className="text-ui font-medium">No tasks yet</p>
-          <p className="max-w-64 text-sm text-muted-foreground">
-            Ask {agentName ?? "the agent"} for something and it shows up here.
-          </p>
+          {filter === "mine" ? (
+            <>
+              <p className="text-ui font-medium">No tasks yet</p>
+              <p className="max-w-64 text-sm text-muted-foreground">
+                Ask {agentName ?? "the agent"} for something and it shows up here.
+              </p>
+            </>
+          ) : (
+            <p className="text-ui font-medium">
+              {filter === "projects" ? "Nothing from your projects" : "No tasks"}
+            </p>
+          )}
         </div>
       ) : (
         <section data-testid="agent-tasks-open">
           <SectionHeading title="Tasks" count={`${open.length} open`} />
           {open.map((task) => (
-            <TaskItem key={task.id} task={task} cost={costOf(task)} onOpen={openTask} />
+            <TaskItem
+              key={task.id}
+              task={task}
+              cost={costOf(task)}
+              requester={requesterOf(task)}
+              onOpen={openTask}
+            />
           ))}
           {done.length > 0 && (
             <>
               <SectionHeading title="Done this week" count={String(done.length)} />
               {done.map((task) => (
-                <TaskItem key={task.id} task={task} cost={costOf(task)} onOpen={openTask} />
+                <TaskItem
+                  key={task.id}
+                  task={task}
+                  cost={costOf(task)}
+                  requester={requesterOf(task)}
+                  onOpen={openTask}
+                />
               ))}
             </>
           )}
@@ -253,7 +374,16 @@ function SectionHeading({ title, count }: { title: string; count: string }) {
   );
 }
 
-function WaitingCard({ task, onOpen }: { task: GlobalTask; onOpen: (task: GlobalTask) => void }) {
+function WaitingCard({
+  task,
+  requester,
+  onOpen,
+}: {
+  task: GlobalTask;
+  /** Who asked for the task, shown under All. */
+  requester: string | null;
+  onOpen: (task: GlobalTask) => void;
+}) {
   const target = formatTarget(task.target_date);
   // A question on one of the task's milestones is answered on that milestone.
   const milestone = task.ask == null ? (task.waiting_on ?? null) : null;
@@ -280,6 +410,7 @@ function WaitingCard({ task, onOpen }: { task: GlobalTask; onOpen: (task: Global
           task.title,
           milestone ? `on “${milestone.title}”` : null,
           task.via ? `via ${task.via}` : null,
+          requester ? `requested by ${requester}` : null,
           target ? `due ${target}` : null,
         ]
           .filter(Boolean)
@@ -299,10 +430,13 @@ interface TaskCost {
 function TaskItem({
   task,
   cost,
+  requester,
   onOpen,
 }: {
   task: GlobalTask;
   cost: TaskCost | null;
+  /** Who asked for the task, shown under All. */
+  requester: string | null;
   onOpen: (task: GlobalTask) => void;
 }) {
   const target = formatTarget(task.target_date);
@@ -332,6 +466,14 @@ function TaskItem({
           </span>
         )}
         {task.via && <span className="text-muted-foreground">via {task.via}</span>}
+        {requester && (
+          <span
+            className="truncate text-muted-foreground"
+            data-testid={`agent-task-requester-${task.id}`}
+          >
+            requested by {requester}
+          </span>
+        )}
         {target && <span className="text-muted-foreground">{target}</span>}
         {cost != null && (
           <span
