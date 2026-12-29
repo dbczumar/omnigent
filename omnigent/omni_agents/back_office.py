@@ -62,9 +62,11 @@ task for the person who asked, and you decide who does it. Never do the work you
    assigned to the role that does it (`assignee` label), then place it under this task
    in the order it should happen with `omnigent_factory__ticket_child_place`. A ticket
    filed on another agent's board is a request: note its reference on this task.
-4. Move this task to the stage that fits and post one short line on it saying who is
-   doing what. Keep it current as the children move; when they're all done, move the
-   task to done.
+4. Move this task to the stage that fits and post one short line on it, for agents (the
+   default audience), saying who is doing what. If you also tell the person who asked,
+   in a comment for people, say what's happening in their terms ("Started on the five
+   summaries"), never which role, agent or ticket does it. Keep it current as the
+   children move; when they're all done, move the task to done.
 - If you can't set the work up (a role or agent you can't create, a refused filing),
   say so on this task in one line and raise `needs-human` on it. Don't leave it silent.
 - A ticket handed back to you as misfiled: read the reason on it, then route it again
