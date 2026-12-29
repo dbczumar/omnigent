@@ -402,12 +402,7 @@ def test_long_model_and_permission_remain_single_row(
     assert permission_bounds is not None and send_bounds is not None
     page.get_by_test_id("composer-config-gear").click()
     mobile = width < 1181
-    # Phones keep a config row summarizing the model; desktop lists the model rows directly.
-    summary = (
-        page.get_by_test_id("composer-agent-model-summary")
-        if mobile
-        else page.locator(f'[data-testid="composer-agent-models"] [data-model-id="{model}"]')
-    )
+    summary = page.locator(f'[data-testid="composer-agent-models"] [data-model-id="{model}"]')
     expect(summary).to_contain_text(display_name)
     page.get_by_test_id("composer-agent-menu").screenshot(
         path=tmp_path / f"harness-row-{width}.png", animations="disabled"
@@ -437,8 +432,7 @@ def test_long_model_and_permission_remain_single_row(
         "title", "Opus 4.8 1M"
     )
     if mobile:
-        expect(summary).to_have_attribute("title", display_name)
-        page.get_by_test_id("composer-agent-edit").click()
+        # Phones list the models on the menu's first page, with no config page to open.
         expect(page.get_by_role("menuitemcheckbox", name=display_name, exact=True)).to_be_visible()
     assert all(results.values()), results
 
