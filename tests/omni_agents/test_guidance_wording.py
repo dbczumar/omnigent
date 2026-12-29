@@ -140,7 +140,11 @@ def test_every_session_keeps_scratch_files_local_and_steps_plain(guidance: str) 
     assert "Run one plain command per step" in text
     assert "A command the safety check stops is a refusal: don't retry it" in text
     assert "Screenshots of the deployed app are a known limit" in text
-    assert "say once that they're from a local server, not the deployed app" in text
+    assert (
+        "say once that they're from a local server, so the deployed app itself isn't confirmed"
+        in text
+    )
+    assert "If you can't take local ones either, say once what's missing." in text
     assert "Don't ask the person to take deployed-app screenshots." in text
 
 

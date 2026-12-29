@@ -141,9 +141,11 @@ long script that chains deletes, functions and background jobs. A command the sa
 check stops is a refusal: don't retry it or work around it.
 - Screenshots of the deployed app are a known limit: your runs can't sign in to it. \
 When a task asks for them, check the change on a local server instead and screenshot it \
-at desktop and phone sizes, for example with `omni-local-server` and `omni-screenshot` \
-where your machine has them. Attach those, and say once that they're from a local \
-server, not the deployed app. Don't ask the person to take deployed-app screenshots."""
+at desktop and phone sizes, with `omni-local-server` and `omni-screenshot` where your \
+machine has them, or else a local `omnigent server` and a headless browser. Attach \
+those, and say once that they're from a local server, so the deployed app itself isn't \
+confirmed. If you can't take local ones either, say once what's missing. Don't ask the \
+person to take deployed-app screenshots."""
 
 #: A task lists only its ticket's attachments under "Files it made", so a deliverable left
 #: on the machine never shows there; scratch files stay off so the list stays curated.
