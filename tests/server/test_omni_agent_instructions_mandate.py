@@ -15,9 +15,7 @@ import pytest
 from omnigent.factory.beta.text_history import history
 from omnigent.factory.instructions import AGENT_MANDATE_HEADING
 from omnigent.factory.project_settings import factory_enabled, factory_settings
-from omnigent.factory.share_provider import SqlProjectShareProvider
 from omnigent.runner.identity import ORCHESTRATION_SOURCE_HEADER
-from omnigent.server.auth import LEVEL_MANAGE
 from omnigent.server.omni_agents import OMNI_INSTRUCTIONS, agent_block
 from omnigent.server.session_instructions import current_session_instructions
 from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConversationStore
@@ -27,9 +25,10 @@ from tests.server.routes.test_factory_identity_sessions import (
     HEADERS,
     client_for,  # noqa: F401
 )
-from tests.server.routes.test_factory_routes import BOB
-from tests.server.test_omni_agent_scope import _session, _shared_agent
+from tests.server.test_omni_agent_scope import _session
 from tests.server.test_omni_agent_sessions import _register
+from tests.server.test_omni_agent_sharing import BOB, ERIN, _as
+from tests.server.test_omni_agent_sharing import _shared_agent as _shared_with_others
 
 pytestmark = pytest.mark.asyncio
 
@@ -134,16 +133,13 @@ async def test_an_editor_cant_change_the_rules_through_the_agent_api(
     db_uri: str,
 ) -> None:
     client = client_for("factory")
-    agent_id = await _shared_agent(client, db_uri)
-    before = _mandate(db_uri, agent_id)
+    agent = await _shared_with_others(client)
     refused = await client.patch(
-        f"/v1/omni-agents/{agent_id}",
-        json={"instructions": EDITED},
-        headers={"X-Forwarded-Email": BOB},
+        f"/v1/omni-agents/{agent['id']}", json={"instructions": EDITED}, headers=_as(BOB)
     )
     # Changing the agent through its API takes a Manager.
     assert refused.status_code == 403, refused.text
-    assert _mandate(db_uri, agent_id) == before
+    assert _mandate(db_uri, agent["id"]) == SEED
 
 
 async def test_a_managers_instructions_edit_is_the_mandate(
@@ -151,20 +147,15 @@ async def test_a_managers_instructions_edit_is_the_mandate(
     db_uri: str,
 ) -> None:
     client = client_for("factory")
-    agent_id = await _shared_agent(client, db_uri)
-    project = SqlAlchemyProjectStore(db_uri).get(agent_id, user_id=ALICE)
-    assert project is not None
-    SqlProjectShareProvider(db_uri).grant(project, BOB, LEVEL_MANAGE, actor=ALICE)
+    agent = await _shared_with_others(client)
     edited = await client.patch(
-        f"/v1/omni-agents/{agent_id}",
-        json={"instructions": EDITED},
-        headers={"X-Forwarded-Email": BOB},
+        f"/v1/omni-agents/{agent['id']}", json={"instructions": EDITED}, headers=_as(ERIN)
     )
     assert edited.status_code == 200, edited.text
     assert edited.json()["instructions"] == EDITED
-    assert _mandate(db_uri, agent_id) == EDITED
-    latest = history(client._transport.app.state.factory, agent_id)[0].payload
-    assert (latest["by"]["via"], latest["by"]["user_id"]) == ("person", BOB)
+    assert _mandate(db_uri, agent["id"]) == EDITED
+    latest = history(client._transport.app.state.factory, agent["id"])[0].payload
+    assert (latest["by"]["via"], latest["by"]["user_id"]) == ("person", ERIN)
 
 
 async def test_resetting_omni_resets_its_mandate(
