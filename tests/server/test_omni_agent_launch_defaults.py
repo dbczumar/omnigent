@@ -1487,3 +1487,68 @@ async def test_a_prefixed_row_runs_the_model_the_chat_answered_on() -> None:
     run = _Store(_Conv(id="run"))
     await _apply(run, _host_with_a_lightweight_default)
     assert run.conv.model_override == DEFAULT_OPUS
+
+
+@pytest.mark.parametrize(
+    ("failure_source", "from_runner", "skipped"),
+    [
+        ("claude_unserved_model", True, True),
+        ("claude_hook", True, False),
+        # A person can't steer the host's launches by posting the same report.
+        ("claude_unserved_model", False, False),
+    ],
+)
+async def test_a_turn_failed_on_an_unserved_model_skips_it_on_the_host(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    tmp_path: Path,
+    failure_source: str,
+    from_runner: bool,
+    skipped: bool,
+) -> None:
+    from omnigent.runner.identity import RUNNER_TUNNEL_TOKEN_HEADER, token_bound_runner_id
+    from omnigent.server.auth import LEVEL_OWNER
+    from omnigent.stores.permission_store.sqlalchemy_store import SqlAlchemyPermissionStore
+
+    launch_defaults._unresponsive.clear()
+    client = client_for("factory")
+    app, project_id, _role_id, _turns = await _board(client, db_uri, agent=True)
+    workspace = tmp_path / "work"
+    workspace.mkdir()
+    store = SqlAlchemyConversationStore(db_uri)
+    token = "unserved-model-runner-token"
+    try:
+        async with _claude_host(app, db_uri, rows=MANAGED_ROWS) as (host_id, _launched):
+            conv = store.create_conversation(
+                title="Chat",
+                agent_id=NATIVE_AGENT_ID,
+                host_id=host_id,
+                workspace=str(workspace),
+                project_id=project_id,
+                runner_id=token_bound_runner_id(token),
+            )
+            store.update_conversation_with_changes(conv.id, model_override="opus")
+            SqlAlchemyPermissionStore(db_uri).grant(ALICE, conv.id, LEVEL_OWNER)
+            headers = {"X-Forwarded-Email": ALICE}
+            if from_runner:
+                headers[RUNNER_TUNNEL_TOKEN_HEADER] = token
+            status = await client.post(
+                f"/v1/sessions/{conv.id}/events",
+                headers=headers,
+                json={
+                    "type": "external_session_status",
+                    "data": {
+                        "status": "failed",
+                        "failure_detail": "The model isn't available.",
+                        "failure_context": {
+                            "failure_source": failure_source,
+                            "native_model": NEWER_OPUS,
+                        },
+                    },
+                },
+            )
+            assert status.status_code == 202, status.text
+            skip = launch_defaults._skipped_models(host_id, "claude-native")
+            assert skip == ({NEWER_OPUS.lower()} if skipped else frozenset())
+    finally:
+        launch_defaults._unresponsive.clear()

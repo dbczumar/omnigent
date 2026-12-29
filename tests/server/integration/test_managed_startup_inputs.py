@@ -23,7 +23,12 @@ from sqlalchemy import event
 from starlette.datastructures import Headers
 
 from omnigent.db.db_models import current_workspace_id
-from omnigent.entities.conversation import ErrorData, MessageData, NewConversationItem
+from omnigent.entities.conversation import (
+    FAILURE_WATCH_ORIGIN,
+    ErrorData,
+    MessageData,
+    NewConversationItem,
+)
 from omnigent.entities.scheduled_task import ScheduledRunLogContext
 from omnigent.errors import OmnigentError
 from omnigent.harness_plugins import CLAUDE_NATIVE_CODING_AGENT, CODEX_NATIVE_CODING_AGENT
@@ -369,6 +374,39 @@ async def test_saved_queue_admission_matches_visible_waiting_inputs(
         ]
         assert reads and all("LIMIT" in sql.upper() for sql in reads)
         assert (await env.client.get(f"/v1/sessions/{session_id}")).json()["pending_inputs"] == []
+
+
+async def test_a_queued_failure_watch_note_keeps_its_origin_in_the_snapshot(db_uri: str) -> None:
+    """A note the server saves while the session is offline keeps its origin while it waits.
+
+    Clients show the origin-marked note as the app's status line, so a queued copy that lost
+    it would render as the person's own message.
+    """
+    from omnigent.server.host_registry import HostRegistry
+
+    store = SqlAlchemyConversationStore(db_uri)
+    session = store.create_conversation()
+    service = ManagedStartupInputs(store, HostRegistry())
+    try:
+        await service.enqueue(
+            session.id,
+            SessionEventInput(
+                type="message",
+                data={
+                    "role": "user",
+                    "stable_id": uuid4().hex,
+                    "origin": FAILURE_WATCH_ORIGIN,
+                    "content": [{"type": "input_text", "text": "[System: Hand-off not started]"}],
+                },
+            ),
+            user_id=None,
+            headers=Headers(),
+        )
+        queued, failed = await service.snapshot(session.id)
+    finally:
+        await service.shutdown()
+    assert failed == []
+    assert [entry.get("origin") for entry in queued] == [FAILURE_WATCH_ORIGIN]
 
 
 @pytest.mark.parametrize("restart_after_save", [False, True])

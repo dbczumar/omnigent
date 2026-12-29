@@ -4703,7 +4703,7 @@ async def _interrupt_stuck_turn(deps: FireDeps, conv: Conversation) -> None:
                 )
             return
         owner_id = None
-        if getattr(app.state, "permission_store", None) is not None:
+        if getattr(getattr(app, "state", None), "permission_store", None) is not None:
             owner = await asyncio.to_thread(
                 deps.conversation_store.get_session_owner_bounded, conv.root_conversation_id
             )
