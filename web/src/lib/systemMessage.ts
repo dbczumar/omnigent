@@ -396,6 +396,9 @@ const BRIEF_CLOSE =
   "  PRIORITY: <urgent, high, medium or low>, a line to add only when what it found makes the level obvious, such as an outage\n" +
   "  <what needs doing and where it stands>\n" +
   "The server files the task on your board for you; don't file it yourself.\n" +
+  "If what you handled belongs to something that can come up again (an incident, a thread, an issue or a pull request), name it on a line before the OUTCOME or TASK line:\n" +
+  "  THREAD: <its id or link>\n" +
+  "A repeat of it is then added to the open task instead of making a new one.\n" +
   "</omni-agent-automation>";
 
 function escapeRegExp(text: string): string {
