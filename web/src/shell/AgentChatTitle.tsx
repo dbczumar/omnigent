@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { BotIcon } from "lucide-react";
 import starfishIcon from "@/assets/omnigent-starfish-icon.png";
+import { cn } from "@/lib/utils";
 import { listOmniAgents, OMNI_AGENTS_QUERY_KEY, type OmniAgent } from "@/lib/omniAgentsApi";
 
 /** Who can see an agent's thread, as its header words it. */
@@ -25,7 +26,14 @@ export function useOmniAgent(agentId: string | null): OmniAgent | undefined {
  * An agent thread's header title, "<icon> Name · description · scope". The thread is
  * the viewer's one ongoing chat with the agent, so the agent stands in for a session title.
  */
-export function AgentChatTitle({ agent }: { agent: OmniAgent }) {
+export function AgentChatTitle({
+  agent,
+  compact = false,
+}: {
+  agent: OmniAgent;
+  /** Just the icon and name, truncating, for a phone header beside other controls. */
+  compact?: boolean;
+}) {
   const description = agent.description.trim();
   return (
     <span
@@ -38,10 +46,16 @@ export function AgentChatTitle({ agent }: { agent: OmniAgent }) {
       ) : (
         <BotIcon aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
       )}
-      <span className="shrink-0 font-semibold text-foreground">{agent.name}</span>
-      <span className="min-w-0 truncate text-muted-foreground">
-        {description && <>· {description} </>}· {agentScopeLabel(agent)}
+      <span
+        className={cn("font-semibold text-foreground", compact ? "min-w-0 truncate" : "shrink-0")}
+      >
+        {agent.name}
       </span>
+      {!compact && (
+        <span className="min-w-0 truncate text-muted-foreground">
+          {description && <>· {description} </>}· {agentScopeLabel(agent)}
+        </span>
+      )}
     </span>
   );
 }

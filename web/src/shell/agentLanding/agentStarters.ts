@@ -52,11 +52,20 @@ export function agentStarters(builtin: string | null | undefined): readonly Agen
   return builtin === "omni" ? OMNI_STARTERS : [];
 }
 
+/** A description as its own sentence: capitalized and ending in one stop, whatever was typed. */
+function asSentence(text: string): string {
+  const trimmed = text.trim().replace(/\.+$/, "").trimEnd();
+  if (!trimmed) return "";
+  const sentence = trimmed[0].toUpperCase() + trimmed.slice(1);
+  return /[.!?…]$/.test(sentence) ? sentence : `${sentence}.`;
+}
+
 /** The line under an agent's greeting. */
 export function agentIntro(
   agent: { name: string; description?: string | null },
   hasStarters: boolean,
 ): string {
-  const who = agent.description ? `I'm ${agent.name}, ${agent.description}.` : `I'm ${agent.name}.`;
+  const description = asSentence(agent.description ?? "");
+  const who = description ? `I'm ${agent.name}. ${description}` : `I'm ${agent.name}.`;
   return `${who} Ask for anything, big or small${hasStarters ? ", or start with one of these." : "."}`;
 }
