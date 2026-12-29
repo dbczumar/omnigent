@@ -3883,6 +3883,8 @@ function AppShellImpl() {
                 data-workspace-panel-animate={rightPanelVisibilityAnimating || undefined}
                 // A session's chat floats as one pane; the panes view floats its own cards.
                 data-main-view={mainColumnView}
+                // Beside a docked sidebar the header has no clearance, so it stays see-through.
+                data-page-chrome={headerConversationId || headerClearanceHidden ? undefined : ""}
                 className={cn(
                   "relative flex min-h-0 min-w-0 flex-1",
                   panelOpen && !terminalFirst && "md:hidden",
