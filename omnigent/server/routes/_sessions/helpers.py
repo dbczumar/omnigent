@@ -8259,11 +8259,13 @@ async def move_agent_legacy_auto_pick(
     from omnigent.omni_agents.launch_defaults import (
         DEFAULTS_APPLIED,
         DEFAULTS_APPLIED_LABEL_KEY,
+        DEFAULTS_DEFAULT_PICKED,
         move_legacy_auto_pick,
     )
 
     if (
-        conv.labels.get(DEFAULTS_APPLIED_LABEL_KEY) in (None, DEFAULTS_APPLIED)
+        conv.labels.get(DEFAULTS_APPLIED_LABEL_KEY)
+        in (None, DEFAULTS_APPLIED, DEFAULTS_DEFAULT_PICKED)
         or conv.id in _LEGACY_AUTO_PICK_TRIED
     ):
         return None
