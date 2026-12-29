@@ -2,6 +2,11 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { type ChildSessionInfo, childSessionsQueryKey } from "@/hooks/useChildSessions";
 import { useOptionalLoadedConversations } from "@/hooks/useSidebarData";
+import {
+  listOmniAgents,
+  OMNI_AGENT_THREAD_LABEL,
+  OMNI_AGENTS_QUERY_KEY,
+} from "@/lib/omniAgentsApi";
 import { getSessionSlim } from "@/lib/sessionsApi";
 import { childPrimaryLabel } from "@/shell/subagentLabel";
 
@@ -45,9 +50,32 @@ export function useSessionLabel(
     retry: false,
     retryOnMount: false,
   });
-  if (row) return { title: row.title || "Untitled session", isSubagent: !!row.parent_session_id };
-  if (child) return { title: childPrimaryLabel(child), isSubagent: true };
   const session = snapshot.data;
+  // An agent's thread goes by the agent's name, as its own header shows it, not the chat title.
+  const agentId = (row?.labels ?? session?.labels)?.[OMNI_AGENT_THREAD_LABEL] || null;
+  const projectId = row ? (row.project_id ?? null) : (session?.projectId ?? null);
+  const agents = useQuery({
+    queryKey: OMNI_AGENTS_QUERY_KEY,
+    queryFn: ({ signal }) => listOmniAgents(signal),
+    staleTime: 30_000,
+    // The Agents nav loads the same list, so this is usually a cache read.
+    enabled: agentId !== null || projectId !== null,
+  });
+  const agentName =
+    agentId === null && projectId === null
+      ? null
+      : agents.data?.find(
+          (agent) => agent.id === agentId || (projectId !== null && agent.project_id === projectId),
+        )?.name || null;
+  if (row)
+    return {
+      title: agentName ?? (row.title || "Untitled session"),
+      isSubagent: !!row.parent_session_id,
+    };
+  if (child) return { title: childPrimaryLabel(child), isSubagent: true };
   if (!session) return null;
-  return { title: session.title || "Untitled session", isSubagent: !!session.parentSessionId };
+  return {
+    title: agentName ?? (session.title || "Untitled session"),
+    isSubagent: !!session.parentSessionId,
+  };
 }
