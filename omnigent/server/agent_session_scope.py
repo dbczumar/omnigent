@@ -67,6 +67,15 @@ SessionOperation = Literal["read", "peer_message", "change", "fork", "own"]
 _ORIGIN_SCOPE_KEY = "omnigent.agent_scope_origin"
 _SOURCE_SCOPE_KEY = "omnigent.agent_scope_source"
 _EVENT_ANCESTRY_KEY = "omnigent.agent_event_ancestry"
+# Labels that rule a session out of reaching across agents: it was started by another
+# session, is a side chat, runs a role, or relays input at a capped level.
+_CHAT_LABEL_KEYS = (
+    CREATED_BY_SESSION_LABEL_KEY,
+    SIDE_CHAT_SOURCE_LABEL_KEY,
+    PROJECT_IDENTITY_LABEL_KEY,
+    _TURN_LEVEL_CAP_LABEL,
+    FORWARDED_INPUT_CAP_LABEL,
+)
 _FORK_ANCESTRY_KEY = "omnigent.agent_fork_ancestry"
 
 
@@ -377,6 +386,41 @@ class AgentSessionScope:
             return set()
         return {key for key, project in filings.items() if project is None or project in ordinary}
 
+    def _between_agent_chats(self, source: AgentSource, target: Any) -> bool:
+        """Whether every origin and the target are people's own chats with Omni Agents.
+
+        A person reaches their other agents through their own thread with each, so a
+        peer message may cross agents' projects here. Only top-level chats filed on an
+        agent count: helpers, sessions another session started, role sessions and
+        capped chats don't. The agents' thread rules
+        (:func:`omnigent.omni_agents.scope.message_refusal`) then keep it to one person.
+        """
+        from omnigent.omni_agents import agent_block
+
+        if self._projects is None or source.unresolved or not source.sessions:
+            return False
+        ids = [target.id, *(session_id for session_id, _ in source.sessions)]
+        projects: set[str] = set()
+        for session_id in ids:
+            chat = self._conversations.get_conversation(session_id, label_keys=_CHAT_LABEL_KEYS)
+            if (
+                chat is None
+                or not chat.project_id
+                or chat.parent_conversation_id
+                or chat.root_conversation_id not in (None, chat.id)
+                or any(chat.labels.get(key) for key in _CHAT_LABEL_KEYS)
+            ):
+                return False
+            projects.add(chat.project_id)
+        if len(projects) > MAX_LEVELS_BATCH:
+            return False
+        found = self._projects.get_for_access(sorted(projects))
+        return all(
+            (project := found.get(project_id)) is not None
+            and agent_block(project.config) is not None
+            for project_id in projects
+        )
+
     def require(
         self,
         connection: HTTPConnection,
@@ -419,6 +463,8 @@ class AgentSessionScope:
             peer = target.id in self._ordinary_peers(
                 connection, source, [target], cache, fresh=fresh_source
             )
+        if not peer and operation == "peer_message":
+            peer = self._between_agent_chats(source, target)
         if not peer and self.hidden(target, source, cache):
             raise OmnigentError("Conversation not found", code=ErrorCode.NOT_FOUND)
         if self._permission_store is not None and not check_session_access(

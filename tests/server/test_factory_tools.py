@@ -515,6 +515,7 @@ async def test_tools_call_the_board_in_process_as_the_session(
         "external_ref",
         "source_ticket_id",
         "follow_up_for",
+        "priority",
     }
     assert not {"source_ticket_id", "follow_up_for"}.intersection(
         create_schema["inputSchema"].get("required", [])
