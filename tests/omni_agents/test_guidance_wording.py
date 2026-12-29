@@ -39,9 +39,11 @@ def test_every_session_takes_the_clear_next_step_instead_of_offering_it(guidance
     assert KEEP_GOING_GUIDANCE in guidance
     text = " ".join(KEEP_GOING_GUIDANCE.split())
     assert "When the next step is clear, take it and say in one line what you did." in text
-    assert "retrying a step that failed" in text
+    assert "retrying once or twice a step that failed for a passing reason" in text
+    assert "within your rules and the rest of this guidance" in text
     assert 'Don\'t end a turn with "Should I…?" or "Do you want me to…?"' in text
-    # A decline is a decision, not a failure to retry or route around.
+    # A refusal is a decision, not a failure to retry or route around.
+    assert "a declined approval, a denied permission or a blocked call" in text
     assert "Don't retry it, and don't get the same result another way." in text
     assert "Ask only when the answer would change the result" in text
     assert "the question goes on its ticket as its ask" in text

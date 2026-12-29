@@ -168,7 +168,9 @@ async def test_a_created_agent_and_its_workers_take_the_clear_next_step(
         conversations.set_labels(conv.id, {PROJECT_IDENTITY_LABEL_KEY: "0" * 32})
         role = conversations.get_conversation(conv.id)
         assert role is not None
-        assert KEEP_GOING_GUIDANCE in (current_session_instructions(role) or "")
+        role_text = current_session_instructions(role) or ""
+        assert role_text.startswith(ROLE_OMNI_GUIDANCE.format(name="On-call helper"))
+        assert KEEP_GOING_GUIDANCE in role_text
     finally:
         for stop in unregister:
             stop()
