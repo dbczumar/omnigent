@@ -6,11 +6,18 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { authenticatedFetch } from "@/lib/identity";
 import type { GlobalTask, GlobalTaskList } from "@/lib/globalTasksApi";
+import type { OmniAgent } from "@/lib/omniAgentsApi";
 import { GlobalTasksPage } from "@/pages/GlobalTasksPage";
 import { useSessionTasksActions } from "@/store/sessionTasksActions";
 import { getFocusedTask, resetTaskFocusForTesting, useTaskDetailShown } from "@/store/taskFocus";
 
-vi.mock("@/lib/identity", () => ({ authenticatedFetch: vi.fn() }));
+vi.mock("@/lib/identity", () => ({
+  authenticatedFetch: vi.fn(),
+  // The New task picker names the viewer "you" in an agent's entry.
+  getCurrentUserId: () => "owner@example.com",
+  resolveIdentity: async () => undefined,
+  subscribeIdentity: () => () => undefined,
+}));
 
 const fetchMock = vi.mocked(authenticatedFetch);
 const now = Math.floor(Date.now() / 1000);
@@ -122,10 +129,16 @@ function DetailShown({ conversationId }: { conversationId: string }) {
 function renderPage({
   list = listing,
   omniThread = "c-omni",
-}: { list?: GlobalTaskList; omniThread?: string | null | "forbidden" } = {}) {
+  omniAgents,
+}: {
+  list?: GlobalTaskList;
+  omniThread?: string | null | "forbidden";
+  omniAgents?: Partial<OmniAgent>[];
+} = {}) {
   fetchMock.mockImplementation(async (path, init) => {
     const url = String(path);
     if (url.startsWith("/v1/factory/tasks")) return respond(list);
+    if (url === "/v1/omni-agents" && omniAgents) return respond({ data: omniAgents });
     if (url === "/v1/omni-agents/p-omni/thread") {
       if (omniThread === "forbidden") {
         return new Response(JSON.stringify({ error: { code: "not_found" } }), { status: 404 });
@@ -301,6 +314,44 @@ describe("GlobalTasksPage", () => {
         ),
       ).toBe(true),
     );
+  });
+
+  it("shows each agent's owner, Managers and this month's activity in the picker", async () => {
+    const releaseDesk = {
+      id: "p-release",
+      name: "Release desk",
+      can_file: true,
+      description: "Ships releases",
+      builtin: null,
+    };
+    renderPage({
+      list: { ...listing, agents: [...(listing.agents ?? []), releaseDesk] },
+      omniAgents: [
+        {
+          id: "a-release",
+          project_id: "p-release",
+          name: "Release desk",
+          builtin: null,
+          owner: "alice.smith@example.com",
+          managers: ["owner@example.com"],
+          activity: {
+            merged_prs: 7,
+            tasks_done: 12,
+            since: 0,
+            summary: "7 PRs merged · 12 tasks done this month",
+          },
+        },
+      ],
+    });
+    await screen.findByTestId("global-tasks-needs-you");
+    await userEvent.click(screen.getByTestId("global-tasks-new"));
+    const dialog = await screen.findByTestId("new-task-dialog");
+    await userEvent.click(within(dialog).getByTestId("new-task-assign"));
+    expect(await screen.findByTestId("new-task-agent-entry-p-release")).toHaveTextContent(
+      "Alice Smith · Managers: you · 7 PRs merged · 12 tasks done this month",
+    );
+    // An agent missing from the agents list (here Omni) just shows no entry.
+    expect(screen.queryByTestId("new-task-agent-entry-p-omni")).toBeNull();
   });
 
   it("names the empty target date field, but keeps a half-typed date visible", async () => {

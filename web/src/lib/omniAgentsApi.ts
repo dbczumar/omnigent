@@ -6,16 +6,16 @@
 import { authenticatedFetch } from "./identity";
 import { apiErrorFromResponse } from "./apiError";
 
-/** An agent's results since the start of the month; a count with `_more` set is a floor. */
+/** This month's work from an agent's board (server: `agent_activity`). */
 export interface OmniAgentActivity {
-  /** Null when merged PRs can't be counted, such as without a GitHub sign-in. */
+  /** PRs merged since `since`, or null until the board's PR snapshot is built. */
   merged_prs: number | null;
-  merged_prs_more: boolean;
+  merged_prs_more?: boolean;
   tasks_done: number;
-  tasks_done_more: boolean;
-  /** The month's start, in epoch seconds. */
+  tasks_done_more?: boolean;
+  /** Start of the month counted, in epoch seconds (UTC). */
   since: number;
-  /** The counts in words, such as "7 PRs merged · 12 tasks done". */
+  /** One line, e.g. "7 PRs merged · 12 tasks done this month". */
   summary: string;
 }
 
@@ -30,6 +30,8 @@ export interface OmniAgent {
   /** `"omni"` for the built-in chief of staff, else null. */
   builtin: string | null;
   owner: string | null;
+  /** People the owner shared the agent with as Managers. */
+  managers?: string[];
   /** Whose credentials the agent's work runs as; defaults to the owner, who alone sets it. */
   identity?: string | null;
   /** The caller's access: `"owner"`, or `"manager"`, `"editor"` or `"viewer"` when shared. */

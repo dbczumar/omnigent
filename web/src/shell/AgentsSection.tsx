@@ -13,6 +13,7 @@ import {
   UserPlusIcon,
 } from "lucide-react";
 import { toast } from "sonner";
+import { AgentEntryHoverCard } from "@/components/omniAgents/AgentEntry";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -305,33 +306,34 @@ function AgentRow({
   const menu = agent.builtin !== "omni";
   return (
     <div className="group/agent relative flex items-center">
-      <button
-        type="button"
-        data-testid={testId}
-        title={agent.description || agent.name}
-        aria-current={active ? "page" : undefined}
-        onClick={onOpen}
-        className={cn(
-          SIDEBAR_ROW,
-          SIDEBAR_HOVER_HIGHLIGHT,
-          active && SIDEBAR_ACTIVE_HIGHLIGHT,
-          "flex w-full items-center border-0 text-left text-foreground transition-colors",
-          nested && "pl-7",
-          (caret || menu) && "pr-8",
-          caret && menu && "pr-14",
-        )}
-      >
-        <AgentIcon agent={agent} />
-        <span className="min-w-0 truncate">{agent.name}</span>
-        {agent.is_new && (
-          <span
-            data-testid={`${testId}-new`}
-            className="ml-auto shrink-0 rounded px-1 text-xs font-medium text-primary"
-          >
-            new
-          </span>
-        )}
-      </button>
+      <AgentEntryHoverCard agent={agent} testId={`${testId}-entry`}>
+        <button
+          type="button"
+          data-testid={testId}
+          aria-current={active ? "page" : undefined}
+          onClick={onOpen}
+          className={cn(
+            SIDEBAR_ROW,
+            SIDEBAR_HOVER_HIGHLIGHT,
+            active && SIDEBAR_ACTIVE_HIGHLIGHT,
+            "flex w-full items-center border-0 text-left text-foreground transition-colors",
+            nested && "pl-7",
+            (caret || menu) && "pr-8",
+            caret && menu && "pr-14",
+          )}
+        >
+          <AgentIcon agent={agent} />
+          <span className="min-w-0 truncate">{agent.name}</span>
+          {agent.is_new && (
+            <span
+              data-testid={`${testId}-new`}
+              className="ml-auto shrink-0 rounded px-1 text-xs font-medium text-primary"
+            >
+              new
+            </span>
+          )}
+        </button>
+      </AgentEntryHoverCard>
       {caret && (
         <Button
           variant="ghost"

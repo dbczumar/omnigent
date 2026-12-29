@@ -11,9 +11,10 @@ over the same bridge. Both refuse outside an agent's project.
 - ``omni_agent_create``: a new private agent for a different kind of work. It has the
   creating agent's owner and, copied once at creation, its Managers; it nests under its
   creator, is turned on, and lets its creator's board file work on it.
-- ``agent_list``: the person's other agents, each with what it takes on and the
-  person's own thread with it. Naming one gets that thread, made on first use, so a
-  chat reaches the agent with ``sys_session_message`` under the usual thread rules.
+- ``agent_list``: the person's other agents, each with what it takes on, its owner,
+  Managers and this month's activity, and the person's own thread with it. Naming one
+  gets that thread, made on first use, so a chat reaches the agent with
+  ``sys_session_message`` under the usual thread rules.
 - ``omni_share_review_done``: records that the owner's chat showed its one-time review
   of a newly shared agent (see :mod:`omnigent.omni_agents.preferences`), so it stops.
 - ``omni_mandate_edit``: changes one section or bullet of the agent's mandate (see
@@ -44,6 +45,7 @@ from omnigent.inner._subprocess_lifecycle import to_thread_joined
 from omnigent.omni_agents import OMNI_AGENT_CONFIG_KEY, agent_block
 from omnigent.omni_agents import budget as omni_budget
 from omnigent.omni_agents.back_office import BACK_OFFICE_SETUP_FAILED, ensure_back_office
+from omnigent.omni_agents.entries import entry_details
 from omnigent.omni_agents.guidance import (
     AGENT_CREATE_TOOL_NAME,
     AGENT_LIST_TOOL_NAME,
@@ -208,9 +210,11 @@ _LIST_SCHEMA = {
     "description": (
         "The person's other Omni Agents, and those shared with them as Editor or Manager: "
         "id, name, description, `intake` (what it takes on and how to ask), `access` "
-        "(owner, editor or manager) and `session_id`, the person's own thread with it, or null "
-        "until they have one. Pass agent_id to get that agent's thread, made on first "
-        f"use. Reach the agent by sending its session_id a message with "
+        "(owner, editor or manager), `owner`, `managers`, `activity` (this month's work "
+        "from its board, with a one-line `summary`, or null while its board is off) and "
+        "`session_id`, the person's own thread with it, or null until they have one. "
+        "Pass agent_id to get that agent's thread, made on first use. Reach the agent "
+        "by sending its session_id a message with "
         f"{SESSION_MESSAGE_TOOL_NAME}. Only works in a person's chat with an agent."
     ),
     "inputSchema": AgentList.model_json_schema(),
@@ -719,6 +723,7 @@ class OmniTaskTools:
             agents = [agent for agent in agents if agent.id == agent_id]
             if not agents:
                 raise OmnigentError(UNKNOWN_AGENT, code=ErrorCode.NOT_FOUND)
+        details = entry_details(factory, agents)
         rows = []
         for agent in agents:
             thread = threads.current(person, agent)
@@ -733,6 +738,8 @@ class OmniTaskTools:
                     "description": agent.description,
                     "intake": _intake(agent),
                     "access": agent.access,
+                    "owner": agent.project.user_id,
+                    **details[agent.id],
                     "session_id": self._reachable(conversation, thread),
                 }
             )

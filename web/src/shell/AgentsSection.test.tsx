@@ -371,3 +371,35 @@ it("confirms Copy link in a nested agent's menu", async () => {
     else delete (navigator as { clipboard?: unknown }).clipboard;
   }
 });
+
+it("shows an agent's entry when its row is hovered", async () => {
+  api.listOmniAgents.mockResolvedValue([
+    omni,
+    agent("release", {
+      name: "Release desk",
+      description: "Cuts and ships releases",
+      owner: "alice.smith@example.com",
+      managers: ["bob.jones@example.com"],
+      shared: true,
+      access: "manager",
+      activity: {
+        merged_prs: 3,
+        tasks_done: 2,
+        since: 0,
+        summary: "3 PRs merged · 2 tasks done this month",
+      },
+    }),
+  ]);
+  renderSection();
+
+  const row = await screen.findByTestId("sidebar-agent-release");
+  fireEvent.focus(row);
+  const entry = await screen.findByTestId("sidebar-agent-release-entry");
+  expect(entry).toHaveTextContent("Release desk");
+  expect(entry).toHaveTextContent("Cuts and ships releases");
+  expect(entry).toHaveTextContent("OwnerAlice Smith");
+  expect(entry).toHaveTextContent("ManagersBob Jones");
+  expect(screen.getByTestId("sidebar-agent-release-entry-activity")).toHaveTextContent(
+    "3 PRs merged · 2 tasks done this month",
+  );
+});
