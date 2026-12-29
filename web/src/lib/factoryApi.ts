@@ -1511,11 +1511,15 @@ export interface FactoryShare {
   granted_by?: string | null;
   /** Whether their own Factory flag is on; off, they still use the project at their level. */
   factory_enabled: boolean;
+  /** A grant's response only: a line to show, never a refusal. */
+  warning?: string;
 }
 
 export interface FactorySharesPage extends Page<FactoryShare> {
   /** Live deployment policy; older servers omit this and offer all three levels. */
   grantable_levels?: FactoryShareLevel[];
+  /** For an agent that runs as its owner: the line shown when Manager is chosen. */
+  manager_warning?: string | null;
 }
 
 /** Only a Manager, the owner included, may list, grant or revoke a project's shares. */

@@ -189,7 +189,7 @@ def given_sign_offs(
                 raise _forbidden(f"Only a person can add {key}, not an agent")
             if caller.level < LEVEL_MANAGE:
                 raise _forbidden(f"Only the project owner or a Manager can add {key}")
-        elif key == OWNER_OK_LABEL and not (caller.is_owner and person):
+        elif key == OWNER_OK_LABEL and not (caller.acts_as_owner and person):
             raise _forbidden(f"Only the project owner, in person, can add {key}")
         elif key == APPROVED_LABEL and not (owner_in_person or reviewer):
             raise _forbidden(f"Only the project owner or its reviewer can set {key}")

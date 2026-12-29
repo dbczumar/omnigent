@@ -2439,6 +2439,11 @@ class FactoryRuntime:
                     store = self._stores[name] = build()
         return store
 
+    @property
+    def project_store(self) -> ProjectStore | None:
+        """The server's project store, or ``None`` on a server without projects."""
+        return self._project_store
+
     def project(self, project_id: str, *, refresh_gate: bool = True) -> Project | None:
         """The project with *project_id* in the current workspace, whoever owns it.
 

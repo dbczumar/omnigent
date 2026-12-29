@@ -79,6 +79,23 @@ class FactoryCaller:
         return self.level_cap is None and self.project.user_id == self.principal_id
 
     @property
+    def acts_as_owner(self) -> bool:
+        """Whether owner-only checks pass: the owner, or on an Omni Agent's project a
+        Manager in person. Agents' Managers equal the owner except for its identity, so
+        checks about what runs as the owner (code, host, credentials) use :attr:`is_owner`.
+        """
+        if self.is_owner:
+            return True
+        from omnigent.omni_agents import is_agent_config
+
+        return (
+            self.source_session_id is None
+            and self.level_cap is None
+            and self.level >= LEVEL_MANAGE
+            and is_agent_config(self.project.config)
+        )
+
+    @property
     def actor(self) -> EventActor:
         """The caller and private cap provenance recorded on the activity it causes."""
         return EventActor(
@@ -224,7 +241,7 @@ async def require_project(
     :param min_level: The least level the route needs.
     :param human_only: Refuse requests a runner makes for an agent.
     :param owner_only: Only the project's owner, by ``projects.user_id``, may call; a
-        Manager can't.
+        Manager can't, except on an Omni Agent's project.
     :param active: Require the project to have turned Factory on; only the opt-in
         itself is reachable without it.
     :param cleanup: Allow human Manager cleanup even when feature flags are disabled.
@@ -305,6 +322,12 @@ async def require_project(
                     code=ErrorCode.FORBIDDEN,
                 )
         if source is not None:
+            if owner_only and caller.project.user_id != user_id:
+                # An agent's Manager stands in for its owner only in person.
+                raise OmnigentError(
+                    "Only this agent's owner or a Manager, in person, can do this",
+                    code=ErrorCode.FORBIDDEN,
+                )
             # An agent filed in another project needs that project's board-reader link.
             origin = getattr(request.state, "verified_agent_origin", None)
             home = origin.source if origin else None
@@ -382,6 +405,13 @@ def may_read_project(
     return level is not None and level >= LEVEL_READ
 
 
+def agent_manager_is_owner(project: Project) -> bool:
+    """Whether *project*'s Managers pass its owner-only checks: an Omni Agent's do."""
+    from omnigent.omni_agents import is_agent_config
+
+    return is_agent_config(project.config)
+
+
 def project_access(
     factory: FactoryRuntime,
     project_id: str,
@@ -399,6 +429,12 @@ def project_access(
     )
     if owner_only:
         level = LEVEL_MANAGE if project.user_id == user_id else None
+        if level is None and agent_manager_is_owner(project):
+            level = factory.project_level(project, user_id, known_active=active and is_active)
+            if level is not None and level < LEVEL_MANAGE:
+                raise OmnigentError(
+                    "Only this agent's owner or a Manager can do this", code=ErrorCode.FORBIDDEN
+                )
     else:
         level = (
             factory.project_cleanup_level(project, user_id)

@@ -52,6 +52,8 @@ def _eligible(caller: FactoryCaller, choices: Approvers) -> bool:
         return False
     if caller.is_owner:
         return "owner" in choices.roles
+    if caller.acts_as_owner and "owner" in choices.roles:
+        return True
     role = "manager" if caller.level == LEVEL_MANAGE else "editor"
     return role in choices.roles or caller.principal_id in choices.members
 
@@ -129,7 +131,9 @@ def _view(
 ) -> dict[str, Any]:
     values = label_values(ticket.labels)
     rows = []
-    owner = caller.is_owner and caller.source_session_id is None and caller.level >= LEVEL_EDIT
+    owner = (
+        caller.acts_as_owner and caller.source_session_id is None and caller.level >= LEVEL_EDIT
+    )
     for rule in rules.approval_rules():
         key = rule.id
         matches = applies(
@@ -267,7 +271,8 @@ def approve_sign_off(
         current, _ = tickets._approval_context(factory, caller, project, session, ())
         rules = _rules(factory, project)
         selected = next((rule for rule in rules.approvals if rule.id == key), None)
-        if not (selected and selected.approvers) and (custom or withdraw) and not current.is_owner:
+        owner_decides = custom or withdraw
+        if not (selected and selected.approvers) and owner_decides and not current.acts_as_owner:
             raise OmnigentError("Only the project owner can decide", code=ErrorCode.FORBIDDEN)
         grants = _grants(factory, project, ticket_id, rules, session)
 
