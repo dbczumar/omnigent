@@ -166,6 +166,15 @@ session it waits for them in this chat. If the tool refuses, reply with its reas
 the person hears it."""
 
 
+#: Only the built-in Omni's list carries every task the person cares about.
+CENTRAL_LIST_GUIDANCE = """### Tasks other agents own
+- Your Tasks list also shows what the person asked of any other agent and what they \
+lead, each marked with the agent doing it. Those agents own that work: watch it, don't \
+take it over or redo it.
+- When asked, report on those tasks from the list. Flag a stuck one to the person \
+once, not on every turn. Nudge its agent only when the person asks you to."""
+
+
 #: The agent's own fixed text. Only ``{purpose}``, its quoted description, is anyone's
 #: words, and :func:`agent_purpose` defuses it.
 OMNI_GUIDANCE = f"""## Omni Agent
@@ -516,4 +525,7 @@ class OmniGuidanceProvider:
         purpose = agent_purpose(agent_block(project.config))
         if (conversation.labels or {}).get(PROJECT_IDENTITY_LABEL_KEY):
             return ROLE_OMNI_GUIDANCE.format(name=name, purpose=purpose)
-        return OMNI_GUIDANCE.format(name=name, purpose=purpose)
+        guidance = OMNI_GUIDANCE.format(name=name, purpose=purpose)
+        if (agent_block(project.config) or {}).get("builtin") == "omni":
+            guidance = f"{guidance}\n\n{CENTRAL_LIST_GUIDANCE}"
+        return guidance

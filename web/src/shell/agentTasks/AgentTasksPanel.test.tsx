@@ -142,6 +142,9 @@ function renderPanel(
         status: 200,
       });
     }
+    if (url === "/v1/omni-agents/p-deploys/thread") {
+      return new Response(JSON.stringify({ conversation_id: "conv_deploys" }), { status: 200 });
+    }
     if (url === "/v1/projects/p-agent/waiting-sessions") {
       const data = agentSessions.map((entry) => entry.row);
       return new Response(JSON.stringify({ data }), { status: 200 });
@@ -834,6 +837,22 @@ describe("AgentTasksPanel", () => {
     expect(await screen.findByTestId("global-task-t-handed")).toBeInTheDocument();
     expect(screen.queryByTestId("agent-task-filters")).not.toBeInTheDocument();
     expect(screen.getByTestId("global-task-t-handed")).not.toHaveTextContent("requested by");
+  });
+
+  it("opens a task another agent owns in the viewer's thread with that agent", async () => {
+    const handed = task({
+      id: "t-handed",
+      project_id: "p-deploys",
+      via: "Deploys",
+      agent: "Deploys",
+      agent_id: "p-deploys",
+    });
+    renderPanel([...board, handed], "conv_1", undefined, { access: "owner", builtin: "omni" });
+    const user = userEvent.setup();
+    await user.click(await screen.findByTestId("global-task-t-handed"));
+    await waitFor(() =>
+      expect(screen.getByLabelText("Location")).toHaveTextContent("/c/conv_deploys"),
+    );
   });
 
   it("keeps the picked filter after opening a task and coming back", async () => {
