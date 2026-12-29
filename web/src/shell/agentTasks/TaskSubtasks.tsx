@@ -50,11 +50,14 @@ function milestoneKey(milestone: Milestone): string {
   return `${milestone.project_id}:${milestone.ticket_id}`;
 }
 
+const ANY_SUBTASK = () => true;
+
 export function TaskSubtasks({
   projectId,
   ticketId,
   canEdit,
   onOpen,
+  canOpen = ANY_SUBTASK,
 }: {
   projectId: string;
   ticketId: string;
@@ -62,6 +65,8 @@ export function TaskSubtasks({
   canEdit: boolean;
   /** Opens a sub-task the viewer can read. */
   onOpen: (subtask: Milestone) => void;
+  /** Whether *onOpen* has somewhere to take this sub-task. */
+  canOpen?: (subtask: Milestone) => boolean;
 }) {
   const [adding, setAdding] = useState(false);
   const client = useQueryClient();
@@ -143,7 +148,7 @@ export function TaskSubtasks({
             onDragEnd={() => setDragging(null)}
             onDrop={(event) => onDrop(event, index)}
             onMove={(position) => move(milestone, position)}
-            onOpen={() => onOpen(milestone)}
+            onOpen={canOpen(milestone) ? () => onOpen(milestone) : null}
             onDrop_={(reason) =>
               change.mutate(() =>
                 dropMilestone(projectId, ticketId, milestoneTarget(milestone), reason),
@@ -201,7 +206,7 @@ function SubtaskRow({
   onDragEnd: () => void;
   onDrop: (event: DragEvent) => void;
   onMove: (position: number) => void;
-  onOpen: () => void;
+  onOpen: (() => void) | null;
   onDrop_: (reason: string) => void;
 }) {
   const [reason, setReason] = useState<string | null>(null);
@@ -246,8 +251,8 @@ function SubtaskRow({
         />
         <button
           type="button"
-          disabled={milestone.hidden}
-          onClick={onOpen}
+          disabled={milestone.hidden || !onOpen}
+          onClick={onOpen ?? undefined}
           className={cn(
             "min-w-0 flex-1 truncate text-left underline-offset-2 enabled:hover:underline disabled:cursor-default",
             status === "dropped" && "text-muted-foreground line-through",

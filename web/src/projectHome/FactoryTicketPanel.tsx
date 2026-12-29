@@ -265,6 +265,8 @@ function FactoryTicketPanelBody({
       setSearch(new URLSearchParams(projectTicketPanelSearch(subtask.ticket_id, search)));
     else if (subtask.number) navigate(factoryTicketPath(subtask.project_id, `T-${subtask.number}`));
   };
+  const canOpenSubtask = (subtask: Milestone) =>
+    Boolean(onOpenTicket) || subtask.project_id === projectId || Boolean(subtask.number);
   // A role chat can change data while ticket activity is paused.
   // Refresh the ticket, attachments, linked pull requests and statuses on return.
   const wasPaused = useRef(activityPaused);
@@ -682,6 +684,7 @@ function FactoryTicketPanelBody({
           ticketId={ticketId}
           canEdit={canEdit}
           onOpen={openSubtask}
+          canOpen={canOpenSubtask}
         />
       </div>
       <div className="w-full empty:hidden">

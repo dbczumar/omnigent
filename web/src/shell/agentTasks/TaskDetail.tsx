@@ -1,6 +1,7 @@
 // One task opened from an agent chat: a task is a ticket, so this is the board's ticket panel,
 // without the board around it. Closing goes back to the chat's tasks.
 import { useQuery } from "@tanstack/react-query";
+import { ChevronLeftIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { canEditBoard, factoryKeys, getFactorySettings } from "@/lib/factoryApi";
 import type { FocusedTaskRef } from "@/lib/taskFocusHint";
@@ -31,9 +32,20 @@ export function TaskDetail({
     queryFn: () => getFactorySettings(projectId),
   });
   const agent = useBoardAgent(projectId);
-  if (!settings.data) {
+  // Waiting on the agent too keeps the panel from showing the board's roles first, then Omni.
+  if (!settings.data || agent === undefined) {
     return (
-      <div data-testid="task-detail" className="flex flex-col gap-3 p-4 text-sm">
+      <div data-testid="task-detail" className="flex flex-col items-start gap-3 p-4 text-sm">
+        <Button
+          variant="ghost"
+          size="sm"
+          className="-ml-2 max-md:min-h-10"
+          data-testid="factory-ticket-back"
+          onClick={onBack}
+        >
+          <ChevronLeftIcon aria-hidden />
+          Tasks
+        </Button>
         {settings.isError ? (
           <div role="alert" className="text-muted-foreground">
             Couldn’t load this task.

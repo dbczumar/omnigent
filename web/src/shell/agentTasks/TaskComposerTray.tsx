@@ -63,6 +63,8 @@ export function TaskComposerTray({ conversationId }: { conversationId: string | 
         <DialogContent
           className="flex h-[85dvh] flex-col overflow-hidden p-0 sm:max-w-xl"
           aria-describedby={undefined}
+          // The panel's own back button closes it; a corner X would sit over its header actions.
+          showCloseButton={false}
         >
           <DialogTitle className="sr-only">{task.title}</DialogTitle>
           <TaskDetail

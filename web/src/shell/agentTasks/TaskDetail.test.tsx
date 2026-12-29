@@ -48,6 +48,7 @@ interface FakeServer {
   milestoneWrites: { method: string; path: string; body: Record<string, unknown> }[];
   /** Whether the ticket is on Omni's own board, so Omni stands in for its roles. */
   onAgentBoard: boolean;
+  settingsFail: boolean;
   sessions: Partial<TicketSession>[];
 }
 
@@ -135,6 +136,7 @@ beforeEach(() => {
     milestones: { task_id: TICKET_ID, progress: null, data: [] },
     milestoneWrites: [],
     onAgentBoard: true,
+    settingsFail: false,
     sessions: [{ session_id: "conv_builder" }],
   };
   vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -147,6 +149,8 @@ beforeEach(() => {
     if (path === "/v1/omni-agents") return json({ data: server.onAgentBoard ? [OMNI] : [] });
     if (path === `${TICKET}/sessions`) return json({ data: server.sessions, next_cursor: null });
     if (path === TICKET && method === "GET") return json(server.ticket);
+    if (path === `${PROJECT}/factory` && server.settingsFail)
+      return new Response("{}", { status: 500 });
     if (path === `${PROJECT}/factory`)
       return json({
         enabled: true,
@@ -266,6 +270,15 @@ it("opens the task as its ticket panel, with Omni as its assignee and the actor 
   expect(onBack).toHaveBeenCalledOnce();
 });
 
+it("keeps the way back to the tasks while the task can't load", async () => {
+  server.settingsFail = true;
+  const onBack = vi.fn();
+  mount(<TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={onBack} />);
+  expect(await screen.findByText(/Couldn’t load this task/, {}, { timeout: 5000 })).toBeVisible();
+  await userEvent.click(screen.getByTestId("factory-ticket-back"));
+  expect(onBack).toHaveBeenCalledOnce();
+});
+
 it("keeps the assignee picker on a task that isn't on an agent's board", async () => {
   server.onAgentBoard = false;
   server.ticket = { ...server.ticket, ask: null };
@@ -378,6 +391,8 @@ it("shows the focused task in the tray, opens its detail, and × ends the focus"
   expect(await within(dialog).findByTestId("factory-ticket-agent-assignee")).toHaveTextContent(
     "Omni",
   );
+  // Back is the dialog's one close control, so nothing sits over the panel's header actions.
+  expect(within(dialog).queryByRole("button", { name: "Close" })).toBeNull();
   await userEvent.click(within(dialog).getByTestId("factory-ticket-back"));
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   await userEvent.click(screen.getByRole("button", { name: "Stop chatting about this task" }));

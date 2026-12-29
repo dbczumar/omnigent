@@ -174,7 +174,7 @@ function AgentTaskList({
   onPick: (filter: AgentTaskFilter) => void;
 }) {
   const navigate = useNavigate();
-  const agent = useBoardAgent(projectId);
+  const agent = useBoardAgent(projectId) ?? null;
   const filters = agentTaskFilters(agent);
   // Omni's board and the agents it made are its owner's alone, so it lists all of them. A
   // filter the viewer lost, such as All after being moved down to Editor, falls back to Mine.
