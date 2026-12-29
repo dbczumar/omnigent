@@ -397,13 +397,12 @@ export function TaskRow({
         </div>
       </div>
       {task.needs_you && <AnswerInPlace task={asked} inline />}
-      {/* In a wide list, long flags take a line under the text, so they never squeeze the
-          title or move the columns. A narrow list lays each flag out in the row itself. */}
+      {/* Long flags take a line under the text, so they never squeeze the title or, in a
+          wide list, move the columns. Short ones sit in the row itself. */}
       <div
         className={cn(
           "contents",
-          flagsBelow &&
-            "@2xl:order-last @2xl:flex @2xl:min-w-0 @2xl:basis-full @2xl:flex-wrap @2xl:gap-2 @2xl:pl-7",
+          flagsBelow && "order-last flex min-w-0 basis-full flex-wrap gap-2 pl-7",
         )}
         data-testid={`task-row-flags-${task.id}`}
       >
@@ -420,7 +419,9 @@ export function TaskRow({
         )}
         {handOff && (
           <span
-            className={cn(FLAG_CLASS, "bg-muted text-muted-foreground")}
+            // An agent's name can be long: the chip shortens and its tooltip has the rest.
+            className={cn(FLAG_CLASS, "max-w-full shrink truncate bg-muted text-muted-foreground")}
+            title={handOff}
             data-testid={`task-row-hand-off-${task.id}`}
           >
             {handOff}
@@ -430,7 +431,7 @@ export function TaskRow({
           <span
             className={cn(
               FLAG_CLASS,
-              "whitespace-normal @2xl:min-w-0 @2xl:shrink @2xl:break-words",
+              "min-w-0 shrink whitespace-normal break-words",
               RED_FLAG_CLASS,
             )}
             title={task.stuck_reason ?? undefined}

@@ -1,6 +1,6 @@
-// Sidebar status indicator. Approval surfaces as a "Needs response" tag so
-// it reads at a glance; other states stay compact. Verbose copy
-// (incl. the approval count) lives in the tooltip.
+// Session status indicator. Approval surfaces as a "Needs response" tag so it
+// reads at a glance; in the sidebar it is a compact pink count instead, so it
+// leaves the row's title its width. Verbose copy lives in the tooltip.
 
 import { RunningDot } from "@/components/RunningDot";
 import { Badge } from "@/components/ui/badge";
@@ -47,19 +47,32 @@ function describe(state: SessionState, inSidebar: boolean): Visual {
     case "awaiting": {
       // The runner infers this reason from the terminal's screen, so stay tentative.
       const { label, tooltip } = awaitingStateCopy(state);
+      if (inSidebar) {
+        return {
+          kind: state.kind,
+          ariaLabel: tooltip,
+          tooltip: `${label} · ${tooltip}`,
+          // The pink count the Tasks row uses for what needs you; a terminal prompt
+          // has no count, so it shows "!".
+          render: () => (
+            <>
+              <span
+                aria-hidden
+                className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-pink-600 px-1 text-[0.75em] font-medium text-white tabular-nums"
+              >
+                {state.terminalReason || state.count < 1 ? "!" : state.count}
+              </span>
+              <span className="sr-only">{label}</span>
+            </>
+          ),
+        };
+      }
       return {
         kind: state.kind,
         ariaLabel: tooltip,
         tooltip,
         render: () => (
-          <Badge
-            className={cn(
-              "border-transparent",
-              inSidebar
-                ? "bg-[var(--sidebar-active)] text-[var(--sidebar-active-foreground)]"
-                : "bg-warning/15 text-[#8f5c0a] dark:text-warning",
-            )}
-          >
+          <Badge className="border-transparent bg-warning/15 text-[#8f5c0a] dark:text-warning">
             {label}
           </Badge>
         ),

@@ -545,32 +545,24 @@ const SESSION_STATE_SLOT_WIDE_CLASS = "md:group-hover:opacity-0";
 // Sidebar width under which hover actions move into a panel beside the row.
 const NARROW_ACTIONS_WIDTH_PX = 320;
 
-// Small markers (running/starting/unseen dot, or the draft pencil when there's
-// no session state) get a fixed size-6 centered box so their glyph lands 16px
-// from the right edge — lining up vertically with the desktop kebab and the
-// size-6 section-header icons above (the marker column) in every viewport. The
-// "awaiting" pill keeps its natural width — a fixed box would clip its "Needs
-// response" label.
-function isDotMarker(state: SessionState | null): boolean {
-  return state === null || state.kind !== "awaiting";
-}
+// Every marker (a state dot or count, or the draft pencil) gets a fixed size-6
+// centered box so its glyph lands 16px from the right edge — lining up
+// vertically with the desktop kebab and the size-6 section-header icons above
+// (the marker column) in every viewport.
 const SESSION_STATE_DOT_SLOT_CLASS = "w-6 justify-center";
 
 // Per trailing slot: the title's right reserve, and with the w-6 shared icon,
 // a wider reserve plus the icon offset that sits it just left of the slot.
 const TRAILING_SLOT_LAYOUT = {
-  awaiting: { reserve: "pr-29", sharedReserve: "pr-36", sharedIcon: "right-29" },
   marker: { reserve: "pr-8", sharedReserve: "pr-14", sharedIcon: "right-8" },
   updated: { reserve: "pr-11", sharedReserve: "pr-18", sharedIcon: "right-11" },
   none: { reserve: "pr-2", sharedReserve: "pr-8", sharedIcon: "right-1" },
 } as const;
 
 function trailingSlotKind(
-  state: SessionState | null,
   hasSessionIndicator: boolean,
   showUpdated: boolean,
 ): keyof typeof TRAILING_SLOT_LAYOUT {
-  if (state?.kind === "awaiting") return "awaiting";
   if (hasSessionIndicator) return "marker";
   if (showUpdated) return "updated";
   return "none";
@@ -3128,7 +3120,7 @@ function ProjectShowMoreRow({
           <span
             className={cn(
               "-translate-y-1/2 pointer-events-none absolute top-1/2 right-1 flex h-5 items-center",
-              isDotMarker(marker) && SESSION_STATE_DOT_SLOT_CLASS,
+              SESSION_STATE_DOT_SLOT_CLASS,
             )}
           >
             <SessionStateBadge state={marker} inSidebar />
@@ -5656,9 +5648,8 @@ function SectionHeader({
               : hasPersistentAction
                 ? "mr-7"
                 : clusterRestMargin,
-            // Dots/spinners and the mute bell use a w-6 box (centered 16px from the edge, like rows);
-            // the "awaiting" pill keeps its natural width so its label isn't clipped.
-            (!showsMarker || isDotMarker(marker ?? null)) && "w-6",
+            // Markers and the mute bell use a w-6 box (centered 16px from the edge, like rows).
+            "w-6",
             // Fade out so the revealed kebab takes the marker's place,
             // mirroring a row's time/marker slot.
             hasAction && cn(showsMarker ? markerFade : muteBellFade, actionFocusFade),
@@ -8064,8 +8055,7 @@ function ConversationRowImpl({
   // The "Show → Updated" timestamp takes the indicator slot only when it's free.
   const show = useContext(SidebarShowContext);
   const showUpdated = show.includes("updated") && !hasSessionIndicator;
-  const trailingLayout =
-    TRAILING_SLOT_LAYOUT[trailingSlotKind(sessionState, hasSessionIndicator, showUpdated)];
+  const trailingLayout = TRAILING_SLOT_LAYOUT[trailingSlotKind(hasSessionIndicator, showUpdated)];
   const showHarness = show.includes("harness");
   const enclosingFolder = useContext(EnclosingProjectFolderContext);
   const resolvedFactoryRole = useFactorySessionRole({
@@ -8329,6 +8319,8 @@ function ConversationRowImpl({
 
   const rowIcon = (
     <span
+      // The link is named by its title alone; the hover card names the harness.
+      aria-hidden
       className={cn(
         "flex size-4 shrink-0 items-center justify-center",
         iconInGutter && "absolute top-0.5",
@@ -8862,10 +8854,8 @@ function ConversationRowImpl({
             !narrowActions && SESSION_STATE_SLOT_WIDE_CLASS,
             overlayTop,
             "right-1",
-            // The wide "awaiting" pill keeps its natural width; every other
-            // marker (running/starting/unseen dot, or the draft pencil) sits in
-            // the fixed centered box so it lines up under the kebab.
-            isDotMarker(sessionState) && SESSION_STATE_DOT_SLOT_CLASS,
+            // The fixed centered box lines the marker up under the kebab.
+            SESSION_STATE_DOT_SLOT_CLASS,
           )}
         >
           {renderSessionIndicator()}
