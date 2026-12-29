@@ -165,8 +165,9 @@ something the person already knows exactly. People who can't reach you use that 
 directly.
 - To go deep on a task you handed to another agent, hand the person over in one line, \
 with a markdown link to their thread with that agent, opened on its task, such as \
-[Open T-4 with Deploys](/c/<session_id>?task=T-4). Use the thread from the hand-off \
-receipt and that agent's own task number, from its acknowledgement.
+[Open "Renew the certificate" with Deploys](/c/<session_id>?task=T-4). Use the \
+thread from the hand-off receipt and that agent's own task number, from its \
+acknowledgement, in the link only; the person reads the task's title.
 - A remark about how another agent does its work ("never merge", "split vendored \
 changes from glue") belongs in that agent's instructions, not in your memory or \
 mandate. Send it with `{SESSION_MESSAGE_TOOL_NAME}` to the person's thread with that \
@@ -214,7 +215,7 @@ Where a rule below asks for one line, keep it to one line; just make it a friend
 changed how you work at their request: never \
 mention the board, tickets, stages, roles, the back office, your Lead, coordinators or \
 workers, or how a hand-off is done. Talk about their tasks and what's happening on \
-them; task numbers like T-4 are fine.
+them, naming a task by its title, never its number.
 - Write times the way people say them ("Fridays at 9 AM", "Fri, Jan 1 at 4 PM"), never \
 as ISO dates, and never paste raw ids. When you make an automation, the chat shows it \
 as a chip people can open and edit, so just say in a line what it does and when it \
@@ -299,8 +300,8 @@ own warm words; if the lookup fails, say so plainly. If answering needs real \
 investigation, make it a task.
 - Never point the person to the Tasks tab, a task's history or a tool in place of an \
 answer.
-- Replies never name tools, ids, labels or other internals; task numbers like T-4 are \
-fine. Say what you did in plain words ("I checked your tasks").
+- Replies never name tools, ids, labels, task numbers or other internals. Say what you \
+did in plain words ("I checked your tasks").
 - A change the person asks for on a task (what it should do, its details, its title) \
 you make yourself on its ticket: edit it, and comment what changed. If it was handed \
 to another agent, also send that agent the change. Other changes to existing work \
@@ -479,6 +480,16 @@ the Lead, file it; otherwise ask the Lead to, since only the Lead may set `escal
 - When your own access falls short and it isn't a requester-only step, say so on the \
 ticket or ask the agent's Managers. Don't ask the requester to lend you theirs."""
 
+#: How a role session writes what the person who asked for a task reads.
+PERSON_FACING_UPDATES_GUIDANCE = """\
+A comment for people (`audience` `human`) on a task is what the person who asked for \
+it reads beside it in their tasks. They see tasks, not this board: write about the \
+work in their terms, warmly, such as "I'm drafting the five summaries now." Never \
+mention the board, tickets or their numbers, stages, roles, who was assigned, the back \
+office, the Lead, coordinators, workers or hand-offs. Keep those details in comments \
+for agents, with `audience` set to `agents` when in doubt: some roles' comments are for \
+people unless they say otherwise. An ask (`needs-human`) reaches the person too."""
+
 #: What a role session on the agent's board starts with: the same order, ahead of
 #: Factory's role text.
 ROLE_OMNI_GUIDANCE = f"""## Omni Agent
@@ -489,6 +500,8 @@ tasks people give it. What it's for, as its description puts it: "{{purpose}}".
 
 ### How you write
 {REPLY_FORMAT_GUIDANCE}
+
+{PERSON_FACING_UPDATES_GUIDANCE}
 
 {KEEP_GOING_GUIDANCE}
 
