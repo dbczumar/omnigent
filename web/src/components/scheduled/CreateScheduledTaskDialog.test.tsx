@@ -41,6 +41,7 @@ import type { AvailableAgent } from "@/hooks/useAvailableAgents";
 import { CapabilitiesProvider } from "@/lib/CapabilitiesContext";
 import { SERVER_INFO_OFFLINE_FALLBACK } from "@/lib/bootCapabilities";
 import type { ServerInfo } from "@/lib/capabilities";
+import type * as AutomationAgentsModule from "./automationAgents";
 import type { AutomationSourceSession } from "@/lib/automationFromSession";
 import { MemoryRouter } from "react-router-dom";
 import {
@@ -79,6 +80,15 @@ vi.mock("@/hooks/useHostWorktrees", () => ({
   },
 }));
 vi.mock("@/hooks/useAvailableAgents", () => ({ useAvailableAgents: vi.fn() }));
+// The agents a new automation can be aimed at; none (today's host and harness pickers)
+// unless a test adds some.
+const automationAgents = vi.hoisted(() => ({
+  current: [] as { id: string; name: string; builtin: string | null }[],
+}));
+vi.mock("./automationAgents", async (importOriginal) => ({
+  ...(await importOriginal<typeof AutomationAgentsModule>()),
+  useAutomationAgents: () => ({ data: automationAgents.current }),
+}));
 // The Policies row's picker lists this registry; a test may add entries with defaults.
 const ASK_GUARD = { handler: "h.ask", kind: "callable", name: "Ask Guard", description: "asks" };
 const policyRegistry = vi.hoisted(() => ({
@@ -375,6 +385,7 @@ const mutateAsync = vi.fn();
 const updateMutateAsync = vi.fn();
 
 beforeEach(() => {
+  automationAgents.current = [];
   policyRegistry.current = [ASK_GUARD];
   policyRegistry.failed = false;
   // A new draft starts at a random minute; 0 keeps the 9:00 default these tests assume.
@@ -10066,4 +10077,50 @@ describe("a new automation's random minute", () => {
       expect(await submittedRule()).toBe(`FREQ=DAILY;BYHOUR=${hour};BYMINUTE=${minute}`);
     },
   );
+});
+
+describe("aimed at an agent", () => {
+  const OMNI = { id: "proj_omni", name: "Omni", builtin: "omni" };
+  const REVIEWER = { id: "proj_reviewer", name: "Reviewer", builtin: null };
+
+  it("offers Omni by default in place of the host, harness and permission pickers", () => {
+    automationAgents.current = [OMNI, REVIEWER];
+    renderDialog();
+    expect(screen.getByTestId("task-omni-agent-trigger")).toHaveTextContent("Omni");
+    expect(screen.queryByTestId("task-host-trigger")).toBeNull();
+    expect(screen.queryByTestId("task-agent-picker")).toBeNull();
+    expect(screen.queryByTestId("task-permission-trigger")).toBeNull();
+  });
+
+  it("creates the automation aimed at the picked agent, with no host or launch overrides", async () => {
+    automationAgents.current = [OMNI, REVIEWER];
+    renderDialog();
+    fireEvent.change(screen.getByTestId("task-name-input"), { target: { value: "Nightly" } });
+    fireEvent.change(screen.getByTestId("task-prompt-input"), { target: { value: "Do it" } });
+    fireEvent.click(screen.getByTestId("task-omni-agent-trigger"));
+    fireEvent.click(await screen.findByTestId("task-omni-agent-option-proj_reviewer"));
+    expect(screen.getByTestId("task-omni-agent-trigger")).toHaveTextContent("Reviewer");
+
+    const submit = screen.getByTestId("create-scheduled-task-submit");
+    await waitFor(() => expect(submit).toBeEnabled());
+    fireEvent.click(submit);
+    await waitFor(() => expect(mutateAsync).toHaveBeenCalledTimes(1));
+    const arg = mutateAsync.mock.calls[0][0];
+    expect(arg).toMatchObject({ name: "Nightly", omniAgentId: "proj_reviewer" });
+    expect(arg).not.toHaveProperty("hostId");
+    expect(arg).not.toHaveProperty("permissionMode");
+    expect(arg).not.toHaveProperty("modelOverride");
+  });
+
+  it("keeps today's pickers when the server has no agents", () => {
+    renderDialog();
+    expect(screen.queryByTestId("task-omni-agent-trigger")).toBeNull();
+    expect(screen.getByTestId("task-host-trigger")).toBeInTheDocument();
+  });
+
+  it("keeps an existing automation's saved target on edit", () => {
+    automationAgents.current = [OMNI];
+    render(<CreateScheduledTaskDialog open onOpenChange={vi.fn()} editingTask={scheduledTask()} />);
+    expect(screen.queryByTestId("task-omni-agent-trigger")).toBeNull();
+  });
 });
