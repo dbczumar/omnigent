@@ -23,6 +23,7 @@ from omnigent.omni_agents.guidance import (
     KEEP_GOING_GUIDANCE,
     OMNI_GUIDANCE,
     ROLE_OMNI_GUIDANCE,
+    SCRATCH_FILES_GUIDANCE,
     OmniGuidanceProvider,
 )
 from omnigent.omni_agents.preferences import OmniPreferencesInstructionsProvider
@@ -185,6 +186,7 @@ async def test_a_created_agent_and_its_workers_take_the_clear_next_step(
             'puts it: "Pages the on-call engineer and drafts the incident notes".'
         ) in text
         assert KEEP_GOING_GUIDANCE in text
+        assert SCRATCH_FILES_GUIDANCE in text
 
         conversations.set_labels(conv.id, {PROJECT_IDENTITY_LABEL_KEY: "0" * 32})
         role = conversations.get_conversation(conv.id)
@@ -194,6 +196,7 @@ async def test_a_created_agent_and_its_workers_take_the_clear_next_step(
             ROLE_OMNI_GUIDANCE.format(name="On-call helper", purpose=purpose)
         )
         assert KEEP_GOING_GUIDANCE in role_text
+        assert SCRATCH_FILES_GUIDANCE in role_text
     finally:
         for stop in unregister:
             stop()

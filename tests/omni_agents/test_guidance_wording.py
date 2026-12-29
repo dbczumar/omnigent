@@ -16,6 +16,7 @@ from omnigent.omni_agents.guidance import (
     PURPOSE_MAX_CHARS,
     REQUESTER_STEPS_GUIDANCE,
     ROLE_OMNI_GUIDANCE,
+    SCRATCH_FILES_GUIDANCE,
     SPECIALIST_CHAT_GUIDANCE,
     agent_purpose,
 )
@@ -89,6 +90,19 @@ def test_every_session_reproduces_before_closing_a_fix_as_not_needed(guidance: s
     assert "Reading or comparing the code isn't a check." in text
     assert 'say "couldn\'t confirm"' in text
     assert "leave the work open" in text
+
+
+@pytest.mark.parametrize(
+    "guidance", [OMNI_GUIDANCE, ROLE_OMNI_GUIDANCE], ids=["front-desk", "role"]
+)
+def test_every_session_keeps_scratch_files_local_and_steps_plain(guidance: str) -> None:
+    assert SCRATCH_FILES_GUIDANCE in guidance
+    text = " ".join(SCRATCH_FILES_GUIDANCE.split())
+    assert "in a folder under your working folder, for example `./.scratch/`" in text
+    assert "Overwrite a scratch file instead of deleting it first." in text
+    assert "don't delete with a glob or a path held in a variable" in text
+    assert "Run one plain command per step" in text
+    assert "A command the safety check stops is a refusal: don't retry it" in text
 
 
 def test_a_persons_chat_says_when_another_agents_own_chat_is_the_better_place() -> None:
