@@ -519,6 +519,13 @@ class OmniTaskTools:
             self._agents = OmniAgentService(store)
         return self._agents
 
+    def _in_agent_run(self, conversation_id: str) -> bool:
+        from omnigent.omni_agents.automations import is_agent_run_turn
+        from omnigent.server.session_live_state import conversation_store
+
+        store = conversation_store()
+        return store is not None and is_agent_run_turn(store, conversation_id)
+
     async def call(
         self,
         conversation: Conversation,
@@ -559,6 +566,19 @@ class OmniTaskTools:
         )
         if project is None or agent_block(project.config) is None:
             return _error(f"{TASK_TOOL_NAME} only works in an Omni Agent's sessions")
+        # An automation run's task is filed from its reply, which labels it with the
+        # automation and links it from the run; a task filed here would have neither. Handing
+        # work to another agent has no reply form, so it still goes through here.
+        if record.handed_to is None and await to_thread_joined(
+            self._in_agent_run, conversation.id
+        ):
+            return _error(
+                "Nothing was filed: this is an automation run, and the server files its task "
+                "from your final reply. End it as the automation's instructions say: a line "
+                "'TASK: <short task title>' with a short description after it, and a "
+                "'THREAD: <id or link>' line before it if this belongs to an incident, thread, "
+                "issue or pull request."
+            )
         labels = [{"key": TASK_LABEL_KEY, "value": ""}]
         details = record.details.strip()
         if record.asked_by_session is not None:
