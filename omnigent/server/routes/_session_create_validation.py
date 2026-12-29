@@ -95,6 +95,35 @@ def _shared_agent_project(
     return None
 
 
+def _activate_own_agent(
+    factory: FactoryRuntime | None, project: Project, user_id: str | None
+) -> Project:
+    """Turn on the board of the caller's own agent before a session is filed into it.
+
+    A chat opened straight into an agent's project, as the composer does right after
+    the agent is made, would otherwise run without the agent's guidance and board, and
+    its turns would add nothing to the agent's spend, which Factory records only while
+    the board is on. A board that can't be turned on leaves the session as it was.
+    """
+    from omnigent.omni_agents.activation import ensure_agent_active
+    from omnigent.planes.project_records import factory_enabled
+    from omnigent.server.omni_agents import is_agent_project
+
+    if (
+        factory is None
+        or project.user_id != user_id
+        or not is_agent_project(project.config)
+        or factory_enabled(project.config)
+        or not factory.enabled_for(user_id)
+    ):
+        return project
+    try:
+        return ensure_agent_active(factory, project.id, user_id)
+    except OmnigentError:
+        _logger.warning("Couldn't turn on the board of agent %s", project.id, exc_info=True)
+        return project
+
+
 async def resolve_project_session_create(
     *,
     body: Any,
@@ -142,6 +171,10 @@ async def resolve_project_session_create(
         shared_agent = project is not None
     if project is None:
         raise OmnigentError("Project not found", code=ErrorCode.NOT_FOUND)
+    if not shared_agent:
+        project = await asyncio.to_thread(
+            _activate_own_agent, factory or shared_agents, project, user_id
+        )
     if shared_agent and getattr(body, "project_identity_id", None) is not None:
         raise OmnigentError(
             "Only the agent's owner can start its team's sessions", code=ErrorCode.FORBIDDEN

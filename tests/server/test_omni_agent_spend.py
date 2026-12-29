@@ -14,13 +14,14 @@ from omnigent.factory.share_provider import SqlProjectShareProvider
 from omnigent.omni_agents.guidance import BUDGET_TOOL_NAME
 from omnigent.omni_agents.scope import TASK_LABEL_KEY
 from omnigent.server.auth import LEVEL_EDIT, LEVEL_MANAGE
-from omnigent.server.omni_agents import OmniAgentService
+from omnigent.server.omni_agents import THREAD_LABEL_KEY, OmniAgentService
 from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConversationStore
 from omnigent.stores.project_store.sqlalchemy_store import SqlAlchemyProjectStore
 from tests.server.routes.test_factory_identity_sessions import (
     ALICE,
     HEADERS,
     IDENTITY_AGENT_ID,
+    NATIVE_AGENT_ID,
     client_for,  # noqa: F401
 )
 from tests.server.test_factory_tools import _call
@@ -103,6 +104,45 @@ async def test_sessions_on_the_agent_add_up_to_its_month_and_its_tasks(
     # The task carries its lead's cost and its work ticket's worker; the unlinked chat
     # belongs to no task.
     assert tasks["by_task"] == {task: 3_250_000, other: 1_000_000}
+
+
+async def test_a_new_agents_first_chat_counts_toward_its_month(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    """Guards that a chat opened straight into a new agent's project, as the composer does
+    right after the agent is made, turns its board on, so its cost shows against the limit."""
+    client = client_for("factory")
+    factory = client._transport.app.state.factory
+    factory.start_beta_hooks()
+    created = await client.post("/v1/omni-agents", json={"name": "Budget desk"}, headers=HEADERS)
+    assert created.status_code == 200, created.text
+    agent_id = created.json()["id"]
+    limited = await client.patch(
+        f"/v1/omni-agents/{agent_id}", json={"monthly_limit_micros": 3_000_000}, headers=HEADERS
+    )
+    assert limited.status_code == 200, limited.text
+    assert (await _spend(client, agent_id))["tracked"] is False
+
+    chat = await client.post(
+        "/v1/sessions",
+        json={
+            "project_id": agent_id,
+            "agent_id": NATIVE_AGENT_ID,
+            "labels": {THREAD_LABEL_KEY: agent_id},
+        },
+        headers=HEADERS,
+    )
+    assert chat.status_code == 201, chat.text
+    conversation = SqlAlchemyConversationStore(db_uri).get_conversation(chat.json()["id"])
+    assert conversation is not None
+    factory.cost_delta(conversation, ALICE, 0.25)
+    factory._stores["cost_buffer"].flush()
+
+    body = await _spend(client, agent_id)
+    assert body["tracked"] is True
+    assert body["spent_micros"] == 250_000
+    assert body["remaining_micros"] == 2_750_000
 
 
 async def test_the_owner_sets_and_removes_the_monthly_limit(
