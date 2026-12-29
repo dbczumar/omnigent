@@ -1,5 +1,5 @@
 import { createPortal } from "react-dom";
-import type { CSSProperties, ReactNode } from "react";
+import { type CSSProperties, type ReactNode, useState } from "react";
 import { isIndentedSibling } from "@/lib/sessionFamilies";
 import {
   ArrowLeftIcon,
@@ -22,8 +22,8 @@ import {
   PanelRightIcon,
   SearchIcon,
   ShareIcon,
-  SquareKanbanIcon,
   Settings2Icon,
+  SquareKanbanIcon,
   TerminalIcon,
   UserPlusIcon,
   XIcon,
@@ -51,6 +51,8 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { AgentInfoButton } from "@/components/AgentInfo";
 import { AgentChatTitle, useOmniAgent } from "./AgentChatTitle";
+import { AgentShareForm } from "@/projectHome/FactoryShareDialog";
+import { canEditOmniAgent } from "@/lib/omniAgentsApi";
 import { ConversationBreadcrumb } from "./ConversationBreadcrumb";
 import { HeaderConversationMenu } from "./HeaderConversationMenu";
 import { SessionActionMenuItem } from "@/components/SessionActionMenuItem";
@@ -430,7 +432,7 @@ export function ChatHeader({
   canShare: canShareSession,
   canFork,
   forkDisabledReason,
-  shareDisabled = false,
+  shareDisabled: sessionShareDisabled = false,
   shareDisabledReason,
   onShare,
   onFork,
@@ -463,8 +465,17 @@ export function ChatHeader({
   const hasPageTitle = !conversationId && pageTitle !== undefined;
   // A person's thread with an agent: its right panel drops the session tools, so its menu does too.
   const agentChat = agentThreadId !== null && !isChildSession;
-  // Session sharing isn't how an agent is shared; an agent chat offers neither until it can.
-  const canShare = canShareSession && !agentChat;
+  const threadAgent = useOmniAgent(isChildSession || pending ? null : agentThreadId);
+  // An agent chat's Share shares the agent, on its project's share form; Omni can't be shared.
+  const shareableAgent =
+    agentChat && threadAgent && threadAgent.builtin !== "omni" && canEditOmniAgent(threadAgent)
+      ? threadAgent
+      : null;
+  const [sharingAgent, setSharingAgent] = useState(false);
+  const canShare = agentChat ? shareableAgent !== null : canShareSession;
+  const share = agentChat ? () => setSharingAgent(true) : onShare;
+  const shareDisabled = !agentChat && sessionShareDisabled;
+  const shareLabel = shareableAgent ? `Share ${shareableAgent.name}` : "Share session";
   // The session tabs an agent chat's right panel drops; its own Tasks has a header button.
   const sessionTabs = !agentChat;
   // Workspace-rail entries (Files · Changes · Agents · Shells · Logs), each
@@ -616,7 +627,6 @@ export function ChatHeader({
       </>
     ) : null;
   const showShare = !pending && canShare;
-  const threadAgent = useOmniAgent(isChildSession || pending ? null : agentThreadId);
   // Session actions (pin/share/rename/project/archive/delete). Desktop hangs
   // them off the breadcrumb title; mobile puts the kebab in the right-hand
   // control cluster instead — the native iOS/Android shells hide the
@@ -634,7 +644,7 @@ export function ChatHeader({
         forkDisabledReason={forkDisabledReason}
         shareDisabled={shareDisabled}
         shareDisabledReason={shareDisabledReason}
-        onShare={onShare}
+        onShare={share}
         onFork={onFork}
         hasAgentInfo={isMobile && hasAgentInfo}
         onAgentInfo={onAgentInfo}
@@ -642,7 +652,7 @@ export function ChatHeader({
         workspaceItems={isMobile ? workspaceItems : null}
         agentChat={agentChat}
         agentName={threadAgent?.name ?? null}
-        agentSettingsTo={isMobile && !isChildSession ? agentSettingsTo : null}
+        agentSettingsTo={isChildSession ? null : agentSettingsTo}
       />
     ) : null;
   // Slack-style "Move to…" shortcut on the breadcrumb's folder tag: click it to
@@ -821,20 +831,24 @@ export function ChatHeader({
           isMobile && agentChat && "gap-1",
         )}
       >
-        {/* A phone's bar leaves room for the agent's name; the "…" menu carries Settings. */}
-        {!pending && conversationId && !isChildSession && agentSettingsTo && !isMobile && (
-          <MobileHeaderLink
-            to={agentSettingsTo}
-            variant="ghost"
-            size="icon-xs"
-            aria-label="Agent settings"
-            title="Agent settings"
-            data-testid="chat-header-agent-settings"
-            className="shrink-0"
-          >
-            <Settings2Icon aria-hidden className="size-4" />
-          </MobileHeaderLink>
-        )}
+        {/* Settings lives in the actions menu; a viewer without that menu keeps this link. */}
+        {!pending &&
+          conversationId &&
+          !isChildSession &&
+          agentSettingsTo &&
+          !isMobile &&
+          !conversationMenu && (
+            <MobileHeaderLink
+              to={agentSettingsTo}
+              variant="ghost"
+              size="icon-xs"
+              aria-label="Agent settings"
+              title="Agent settings"
+              className="shrink-0"
+            >
+              <Settings2Icon aria-hidden className="size-4" />
+            </MobileHeaderLink>
+          )}
         {!pending && conversationId && !isChildSession && factoryEnabled && projectLinkTo && (
           <MobileHeaderLink
             to={projectLinkTo}
@@ -987,7 +1001,7 @@ export function ChatHeader({
                         ? undefined
                         : () => {
                             trackClick("chat.header.mobile_share", "button");
-                            onShare();
+                            share();
                           }
                     }
                     disabled={shareDisabled}
@@ -1048,8 +1062,8 @@ export function ChatHeader({
         ) : showShare ? (
           <Button
             type="button"
-            aria-label="Share session"
-            onClick={onShare}
+            aria-label={shareLabel}
+            onClick={share}
             componentId="chat.header.share"
             // share-button-glassy (index.css) paints the pink gradient,
             // shadow, and white text in both light and dark mode.
@@ -1061,6 +1075,9 @@ export function ChatHeader({
             Share
           </Button>
         ) : null}
+        {sharingAgent && shareableAgent && (
+          <AgentShareForm agent={shareableAgent} onClose={() => setSharingAgent(false)} />
+        )}
         {/* Beside the right-panel toggle: both show or hide a panel on the right. */}
         {!pending && conversationId && sessionOverviewControl}
         {/* Shown open or closed, after Share and the overview control; the panel's X also closes it. */}

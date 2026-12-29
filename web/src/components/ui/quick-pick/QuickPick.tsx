@@ -23,6 +23,7 @@ import { Button } from "@/components/ui/button";
 import { CompactShortcutKeys } from "@/components/ui/kbd";
 import { Spinner } from "@/components/ui/spinner";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { useTouchClient } from "@/hooks/useTouchClient";
 import { pickListInputProps, readlineListStep } from "@/lib/listNavigationKeys";
 import { hasCommandModifier, isMacPlatform } from "@/lib/hotkeys";
 import { isImeCompositionKeyEvent } from "@/lib/ime";
@@ -257,6 +258,8 @@ function FooterAction({
 }) {
   // The key caps are hidden from assistive tech, so the name says the key.
   const spokenKey = shortcut.replace("Meta+", "⌘").replace("Control+", "Ctrl+");
+  // A touch client has no keys to press, so its footer keeps the tappable labels alone.
+  const touch = useTouchClient();
   return (
     <Button
       type="button"
@@ -270,7 +273,7 @@ function FooterAction({
       onClick={onClick}
       className="-mx-1 shrink-0 gap-1.5 px-1 font-normal text-muted-foreground hover:text-foreground"
     >
-      <CompactShortcutKeys keys={keys} />
+      {!touch && <CompactShortcutKeys keys={keys} />}
       <span>{label}</span>
     </Button>
   );

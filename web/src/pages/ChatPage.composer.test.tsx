@@ -4110,7 +4110,8 @@ describe("Composer model/effort label", () => {
     expect(row).toHaveTextContent("Opus");
     expect(row).toHaveTextContent("xHigh");
     expect(row).toHaveAttribute("data-active", "true");
-    expect(row).toHaveAttribute("title", "system.ai.claude-opus-4-6");
+    // The row holds its name to one line, so its tooltip spells it out.
+    expect(row).toHaveAttribute("title", "Opus · system.ai.claude-opus-4-6");
     // Effort lives in the model's own flyout, not the top level.
     expect(screen.queryByTestId("composer-agent-efforts")).toBeNull();
     fireEvent.keyDown(row, { key: "ArrowRight" });

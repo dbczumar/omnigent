@@ -1,9 +1,10 @@
 """Skill tools for an Omni Agent's sessions, and the skill index in their startup text.
 
 :class:`OmniSkillTools` is a Factory tool provider, served next to the board tools.
-It works only in sessions on an agent's project, where the agent changes its skills
-freely. A write from a person's chat waits for that person's OK
-(:func:`~omnigent.omni_agents.skills.ask_person`), since everyone will use the skill.
+It works only in sessions on an agent's project. A write from a person's chat waits for
+that person's OK (:func:`~omnigent.omni_agents.skills.ask_person`), since everyone will
+use the skill. A worker on a task acts for the task's requester: it shares a skill at once
+only when it cites a source everyone can see, and otherwise waits for the requester's OK.
 
 :class:`OmniSkillsInstructionsProvider` gives every session on an agent's project the
 skills guidance and one line per skill, so a session reads a skill only when it's relevant.
@@ -12,7 +13,9 @@ skills guidance and one line per skill, so a session reads a skill only when it'
 from __future__ import annotations
 
 import json
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from omnigent.db.db_models import current_workspace_id
 from omnigent.errors import OmnigentError
@@ -20,26 +23,30 @@ from omnigent.factory.background import background_scope
 from omnigent.factory.instructions import fenced_data
 from omnigent.inner._subprocess_lifecycle import to_thread_joined
 from omnigent.omni_agents import agent_block
-from omnigent.omni_agents.scope import front_lead_scope
+from omnigent.omni_agents.mandate_edits import level_role
+from omnigent.omni_agents.scope import ActingFor, acting_for, front_lead_scope
 from omnigent.omni_agents.skills import (
     DESCRIPTION_MAX_CHARS,
+    NOT_YOURS_SKILL,
     SKILL_NAME_MAX_CHARS,
     SKILLS_GUIDANCE,
     SkillChange,
     agent_project_active,
     ask_person,
     delete_skill,
+    may_replace,
     read_skill,
     read_skills,
     save_block,
     skills_index,
     write_skill,
 )
+from omnigent.server.auth import LEVEL_EDIT
 
 if TYPE_CHECKING:
     from fastapi import Request
 
-    from omnigent.entities import Conversation
+    from omnigent.entities import Conversation, Project
     from omnigent.factory.runtime import FactoryRuntime
 
 LIST_TOOL = "omni_skill_list"
@@ -47,6 +54,33 @@ READ_TOOL = "omni_skill_read"
 WRITE_TOOL = "omni_skill_write"
 DELETE_TOOL = "omni_skill_delete"
 NOT_AN_AGENT = "Skill tools only work in an Omni Agent's sessions"
+#: A task write that no one can OK: its task has no single person it's for.
+NO_REQUESTER = (
+    "Nothing was changed: this session works on no single person's task, so no one can "
+    "OK it. A skill can be written here only with a `source` everyone with access can see."
+)
+#: A worker's write acts with its requester's rights, and sharing needs an Editor's.
+NOT_AN_EDITOR_SKILL = (
+    "Nothing was changed: the person this task is for is {role}, and only an Editor or a "
+    "Manager can share a skill for everyone on this agent."
+)
+NO_ACCESS_SKILL = (
+    "Nothing was changed: the person this task is for has no access to this agent, so no "
+    "skill can be shared for them."
+)
+
+
+class SkillSource(BaseModel):
+    """What a worker's skill cites, as a shared memory fact does.
+
+    Mirrors the factory's ``MemorySource``, which the omni side can't import; a test keeps
+    the two in step.
+    """
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+    kind: Literal["file", "ci_run", "doc", "pr", "ticket", "work_result"]
+    ref: str = Field(min_length=1, max_length=500)
+
 
 _NAME = {
     "type": "string",
@@ -80,8 +114,9 @@ _SCHEMAS = [
             "Create or change one of this agent's skills, shared with everyone who uses "
             "it. A new skill needs a description and instructions; a change gives only "
             "what changes. `files` adds or replaces scripts and reference files in its "
-            "folder, and null removes one. In a person's chat the change waits for their "
-            "OK, and the result says so."
+            "folder, and null removes one. In a person's chat, or on a task someone asked "
+            "for, the change waits for that person's OK, and the result says so; on a "
+            "task, a `source` shares it at once."
         ),
         "inputSchema": {
             "type": "object",
@@ -101,6 +136,14 @@ _SCHEMAS = [
                     "additionalProperties": {"type": ["string", "null"]},
                     "description": "Relative path, e.g. 'scripts/check.sh', to its text, or null.",
                 },
+                "source": {
+                    **SkillSource.model_json_schema(),
+                    "description": (
+                        "On a task: what the skill cites, a file, CI run, doc, PR, ticket or "
+                        "work result that everyone with access can see. Cited, it's shared "
+                        "at once; uncited, the task's requester OKs it first."
+                    ),
+                },
             },
             "required": ["name"],
             "additionalProperties": False,
@@ -108,7 +151,10 @@ _SCHEMAS = [
     },
     {
         "name": DELETE_TOOL,
-        "description": "Delete one of this agent's skills. It's gone: there's no history.",
+        "description": (
+            "Delete one of this agent's skills. It's gone: there's no history. In a "
+            "person's chat, or on a task, it waits for that person's OK."
+        ),
         "inputSchema": {
             "type": "object",
             "properties": {"name": _NAME},
@@ -209,6 +255,17 @@ class OmniSkillTools:
                     "reply": shared,
                 }
             )
+        project = self._factory.project(project_id, refresh_gate=False)
+        acting = acting_for(self._factory, project, conversation) if project is not None else None
+        if acting is not None and project is not None:
+            return self._task_change(
+                conversation,
+                project,
+                change,
+                delete=delete,
+                source=arguments.get("source"),
+                acting=acting,
+            )
         if delete:
             if not delete_skill(self._factory, project_id, change.name):
                 return _error(f"No skill named {change.name!r}")
@@ -217,6 +274,71 @@ class OmniSkillTools:
             self._factory, project_id, change, by=f"session:{conversation.id}"
         )
         return _result({"status": "created" if created else "updated", **skill_view(skill)})
+
+    def _task_change(
+        self,
+        conversation: Conversation,
+        project: Project,
+        change: SkillChange,
+        *,
+        delete: bool,
+        source: Any,
+        acting: ActingFor,
+    ) -> dict[str, Any]:
+        """A write by a worker on a task: it acts with the requester's rights.
+
+        The requester must be an Editor, or a Manager, as a shared memory write needs. A
+        cited write is shared at once, and replacing a skill takes a Manager or the person
+        who last wrote it. Otherwise it waits for the requester's OK.
+        """
+        factory = self._factory
+        person = acting.person
+        if person is None:
+            return _error(NO_REQUESTER)
+        if acting.level is None:
+            return _error(NO_ACCESS_SKILL)
+        if acting.level < LEVEL_EDIT:
+            return _error(NOT_AN_EDITOR_SKILL.format(role=level_role(acting.level)))
+        if source is not None and not delete:
+            try:
+                cited = SkillSource.model_validate(source)
+            except ValidationError as error:
+                return _error(f"Invalid source: {error.errors(include_url=False)}")
+            if not may_replace(read_skill(factory, project.id, change.name), acting.level, person):
+                return _error(NOT_YOURS_SKILL)
+            skill, created = write_skill(factory, project.id, change, by=person)
+            return _result(
+                {
+                    "status": "created" if created else "updated",
+                    "cites": f"{cited.kind} {cited.ref}",
+                    **skill_view(skill),
+                }
+            )
+        pending = ask_person(
+            factory,
+            project.id,
+            change,
+            person=person,
+            session_id=conversation.id,
+            delete=delete,
+            from_task=True,
+        )
+        shared = (
+            f"The skill `{change.name}` is shared with everyone who uses this agent, "
+            "so it's deleted once the person this task is for OKs it."
+            if delete
+            else f"The skill `{change.name}` will be shared with everyone who uses this "
+            "agent, so it's saved once the person this task is for OKs it."
+        )
+        return _result(
+            {
+                "status": "needs_ok",
+                "save": pending.id,
+                "name": change.name,
+                "ask": save_block(project.id, pending.id),
+                "reply": shared,
+            }
+        )
 
 
 class OmniSkillsInstructionsProvider:

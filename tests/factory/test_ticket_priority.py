@@ -186,15 +186,16 @@ def test_worker_startup_and_reopen_texts_carry_the_priority() -> None:
 async def test_raising_a_running_tickets_priority_wakes_its_worker(board: _Board) -> None:
     """A priority change reaches the worker at once with the new level and its pace."""
     project = _agent_board(board)
-    ticket, worker, _router = _assigned(board, project)
+    ticket, worker, router = _assigned(board, project)
     board.share(project, EDITOR, LEVEL_EDIT)
     editor = FactoryCaller(EDITOR, project, LEVEL_EDIT)
     changes = _written(
         lambda: tickets.update_ticket(board.factory, editor, ticket, priority="urgent")
     )
     await board.worker.after_write(changes)
-    assert board.sent.to() == [worker]
-    turn = board.sent.turns[0].text
+    # Urgent on an agent's board: the coordinator hears of it at once too.
+    assert set(board.sent.to()) == {worker, router}
+    turn = next(turn.text for turn in board.sent.turns if turn.session_id == worker)
     assert "changed priority from none to Urgent" in turn
     assert "Priority: Urgent\n\n" in turn
     assert priority_pace(1) in turn

@@ -1399,6 +1399,31 @@ def test_a_watch_that_posts_nothing_back_says_so() -> None:
 
 
 @pytest.mark.parametrize(
+    ("link_back", "line"),
+    [
+        (True, "Link back: saves each session's link as a draft reply, never sent"),
+        (False, "Link back: saves nothing in Gmail"),
+    ],
+)
+def test_a_gmail_watch_says_its_link_back_is_an_unsent_draft(link_back: bool, line: str) -> None:
+    template = {
+        "source": "gmail",
+        "event": "received",
+        "scope": "INBOX",
+        "scope_operator": "in",
+        "conditions": [],
+        "instructions": "Draft a reply.",
+        "link_back": link_back,
+    }
+    result = _ask_to_create(
+        {"name": "Mail", "permission_mode": None, "trigger_template": template}
+    )
+    assert result["result"] == "ASK", result
+    assert line in str(result["reason"])
+    assert "posts" not in str(result["reason"]).split("Link back:")[1].splitlines()[0]
+
+
+@pytest.mark.parametrize(
     ("template", "shown"),
     [
         (
@@ -1564,6 +1589,107 @@ def test_a_create_that_watches_a_service_is_refused_when_it_cant_be_written(
     )
     assert result["result"] == "DENY", result
     assert reason in str(result["reason"])
+
+
+@pytest.mark.parametrize(
+    "template",
+    [
+        {
+            "template": "pagerduty",
+            "services": ["Omnigent"],
+            "conditions": "urgency is high",
+            "instructions": "Investigate.",
+        },
+        {"source": None, "instructions": "Investigate."},
+        {"source": "trello", "event": "created", "scope": "x", "instructions": "Investigate."},
+        {**_PAGERDUTY_TEMPLATE, "conditions": None},
+        {
+            **_PAGERDUTY_TEMPLATE,
+            "conditions": [{"field": "urgency", "operator": "is", "value": "high", "op": "x"}],
+        },
+    ],
+    ids=["guessed-fields", "null-source", "other-source", "null-conditions", "condition-key"],
+)
+def test_a_guessed_watch_is_refused_with_every_wrong_field_and_an_example(
+    template: dict[str, object],
+) -> None:
+    from omnigent.policies.builtins.safety import check_scheduled_task_change
+    from omnigent.server.scheduled.trigger_templates import TRIGGER_TEMPLATE_EXAMPLE
+
+    # An unknown source once reached the template lookup and failed with KeyError('None').
+    result = check_scheduled_task_change(
+        {
+            "type": "tool_call",
+            "target": "sys_scheduled_task_create",
+            "data": {
+                "name": "sys_scheduled_task_create",
+                "arguments": {"name": "Omnigent incidents", "trigger_template": template},
+            },
+            "context": {"conversation_id": "conv_1"},
+        }
+    )
+    assert result["result"] == "DENY", result
+    reason = str(result["reason"])
+    assert TRIGGER_TEMPLATE_EXAMPLE in reason
+    assert "source, event, scope and instructions are required" in reason
+
+
+def test_a_guessed_watch_names_its_unknown_missing_and_misshapen_fields() -> None:
+    reason = _ask_to_create(
+        {
+            "name": "Omnigent incidents",
+            "prompt": "Check PagerDuty.",
+            "trigger_template": {
+                "template": "pagerduty",
+                "services": ["Omnigent"],
+                "conditions": "urgency is high",
+                "session": "continue",
+            },
+        }
+    )["reason"]
+    assert "Leave out prompt with trigger_template" in str(reason)
+    assert "unknown fields template, services, session" in str(reason)
+    assert "missing source, event, scope, instructions" in str(reason)
+    assert "conditions must be a list of {field, operator, value} objects" in str(reason)
+
+
+def test_the_example_watch_is_one_the_check_takes() -> None:
+    import json
+
+    from omnigent.server.scheduled.trigger_templates import TRIGGER_TEMPLATE_EXAMPLE
+
+    result = _ask_to_create(
+        {
+            "name": "Omnigent incidents",
+            "permission_mode": "default",
+            "trigger_template": json.loads(TRIGGER_TEMPLATE_EXAMPLE),
+        }
+    )
+    assert result["result"] == "ASK", result
+
+
+def test_a_watch_of_all_services_is_refused_before_anyone_approves_it() -> None:
+    import json
+
+    from omnigent.server.scheduled.trigger_templates import TRIGGER_TEMPLATE_EXAMPLE
+
+    template = {**json.loads(TRIGGER_TEMPLATE_EXAMPLE), "scope": "all", "scope_operator": "is"}
+    result = _ask_to_create(
+        {"name": "All incidents", "permission_mode": "default", "trigger_template": template}
+    )
+    assert result["result"] == "DENY", result
+    assert "scope 'all' isn't a service name" in str(result["reason"])
+
+
+def test_the_tool_shows_the_same_example_as_the_refusals() -> None:
+    from omnigent.server.scheduled import trigger_templates
+    from omnigent.tools.builtins import scheduled_tasks
+
+    assert scheduled_tasks.TRIGGER_TEMPLATE_EXAMPLE == trigger_templates.TRIGGER_TEMPLATE_EXAMPLE
+    assert scheduled_tasks._TRIGGER_TEMPLATE_PROPERTY["description"].startswith(
+        f"Example, for every PagerDuty incident on a service named like Omnigent: "
+        f"{trigger_templates.TRIGGER_TEMPLATE_EXAMPLE}."
+    )
 
 
 def test_a_create_on_omnigent_events_still_asks() -> None:
@@ -2202,3 +2328,110 @@ def test_automation_update_card_reads_the_stored_session_mode() -> None:
         {"session_mode": "new"},
     )
     assert not any(line.startswith("Each run continues") for line in lines)
+
+
+def _person_review_event(tool: str, arguments: dict, caller: str = "conv_chat") -> PolicyEvent:
+    return {
+        "type": "tool_call",
+        "target": tool,
+        "data": {"name": tool, "arguments": arguments},
+        "context": {"conversation_id": caller},
+    }
+
+
+_DAILY_DIGEST = {
+    "name": "Daily digest",
+    "prompt": "Summarize yesterday's open tasks.",
+    "permission_mode": None,
+    "rrule": "FREQ=DAILY;BYHOUR=9",
+}
+
+
+@pytest.mark.parametrize(
+    ("tool", "arguments"),
+    [
+        ("sys_scheduled_task_create", _DAILY_DIGEST),
+        ("sys_scheduled_task_create", {**_DAILY_DIGEST, "permission_mode": "default"}),
+        (
+            "sys_scheduled_task_create",
+            {**_DAILY_DIGEST, "session_mode": "continue", "session_id": "conv_chat"},
+        ),
+        (
+            "sys_scheduled_task_update",
+            {"scheduled_task_id": "st_1", "rrule": "FREQ=WEEKLY", "permission_mode": None},
+        ),
+        ("sys_scheduled_task_delete", {"scheduled_task_id": "st_1"}),
+        ("sys_reminder_set", {"message": "Check the deploy.", "delay_seconds": 1800}),
+    ],
+)
+def test_a_persons_own_request_changes_an_automation_without_the_card(
+    tool: str, arguments: dict
+) -> None:
+    """In a turn a person started, what they asked for runs without the review card."""
+    from omnigent.policies.builtins.safety import (
+        ask_on_scheduled_task_change,
+        person_requested_automation_review,
+    )
+
+    review = person_requested_automation_review(ask_on_scheduled_task_change)
+    assert review(_person_review_event(tool, arguments))["result"] == "ALLOW"
+
+
+@pytest.mark.parametrize(
+    ("tool", "arguments"),
+    [
+        # Unattended runs that would skip approval widen what runs unseen.
+        ("sys_scheduled_task_create", {**_DAILY_DIGEST, "permission_mode": "bypassPermissions"}),
+        # Aimed at another session.
+        (
+            "sys_scheduled_task_create",
+            {**_DAILY_DIGEST, "session_mode": "continue", "session_id": "conv_other"},
+        ),
+        (
+            "sys_scheduled_task_update",
+            {"scheduled_task_id": "st_1", "session_id": "conv_other", "permission_mode": None},
+        ),
+        (
+            "sys_scheduled_task_update",
+            {"scheduled_task_id": "st_1", "permission_mode": "bypassPermissions"},
+        ),
+        # The run's approval can't be read without the mode.
+        ("sys_scheduled_task_update", {"scheduled_task_id": "st_1", "rrule": "FREQ=WEEKLY"}),
+    ],
+)
+def test_a_persons_request_that_widens_unseen_runs_still_asks(tool: str, arguments: dict) -> None:
+    from omnigent.policies.builtins.safety import (
+        ask_on_scheduled_task_change,
+        person_requested_automation_review,
+    )
+
+    review = person_requested_automation_review(ask_on_scheduled_task_change)
+    assert review(_person_review_event(tool, arguments))["result"] == "ASK"
+
+
+def test_a_persons_malformed_automation_is_still_refused() -> None:
+    from omnigent.policies.builtins.safety import (
+        ask_on_scheduled_task_change,
+        person_requested_automation_review,
+    )
+
+    review = person_requested_automation_review(ask_on_scheduled_task_change)
+    result = review(
+        _person_review_event("sys_scheduled_task_create", {**_DAILY_DIGEST, "prompt": "  "})
+    )
+    assert result["result"] == "DENY"
+    assert "non-empty" in result["reason"]
+
+
+def test_the_persons_review_leaves_other_tools_to_the_session_rule() -> None:
+    from omnigent.policies.builtins.safety import person_requested_automation_review
+
+    seen: list[PolicyEvent] = []
+
+    def fallback(event: PolicyEvent) -> dict:
+        seen.append(event)
+        return {"result": "ASK", "reason": "session rule"}
+
+    event = _person_review_event("sys_add_policy", {"name": "x"})
+    assert person_requested_automation_review(fallback)(event)["reason"] == "session rule"
+    assert seen == [event]

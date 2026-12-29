@@ -23,6 +23,7 @@ from omnigent.factory.identity_store import (
     BACK_OFFICE_IDENTITY_UUID,
     SqlAlchemyProjectIdentityStore,
 )
+from omnigent.factory.priority import PRIORITY_NONE, PRIORITY_URGENT
 from omnigent.factory.project_settings import factory_settings
 from omnigent.factory.stages import project_stages
 from omnigent.factory.stall import HANDED_OFF_LABEL
@@ -39,6 +40,7 @@ from omnigent.omni_agents.failure_watch import (
     MAX_RESTARTS,
     RESTART_COOLDOWN_S,
     STUCK_LABEL,
+    URGENT_MAX_RESTARTS,
     FailureWatch,
     assess_worker,
     lasting_failure,
@@ -302,6 +304,73 @@ async def test_a_killed_worker_is_restarted_and_a_repeatedly_killed_one_shows_st
     assert stuck.payload["text"] == (
         f"Flagged Stuck: {MAX_RESTARTS} restarts didn't help: its session failed."
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("urgent", [True, False])
+async def test_an_urgent_worker_is_restarted_once_then_flagged_for_a_person(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    urgent: bool,
+) -> None:
+    client = client_for("factory")
+    factory = client._transport.app.state.factory
+    project_id = _agent_project(db_uri)
+    activated = await client.post(f"/v1/omni-agents/{project_id}/activate", headers=HEADERS)
+    assert activated.status_code == 200, activated.text
+
+    conversations = SqlAlchemyConversationStore(db_uri)
+    builder = SqlAlchemyProjectIdentityStore(db_uri).create_identity(
+        project_id, actor_user_id=ALICE, name="Builder", agent_id=IDENTITY_AGENT_ID
+    )
+    project = SqlAlchemyProjectStore(db_uri).get(project_id, user_id=ALICE)
+    assert project is not None
+    roles = project_roles(factory.identities, project)
+    assert roles.router is not None
+    lead_session = _role_session(db_uri, project_id, roles.router)
+    building = project_stages(factory_settings(project.config)).stages[1]
+    tickets = SqlAlchemyProjectTicketStore(db_uri)
+    ticket = tickets.create_ticket(
+        project_id,
+        title="Rotate the signing key",
+        description="",
+        actor=EventActor(user_id=ALICE),
+        stage_id=building.id,
+        labels=[{"key": "assignee", "value": identity_assignee(builder.id)}],
+        priority=PRIORITY_URGENT if urgent else PRIORITY_NONE,
+    )
+    worker = _ticket_worker(db_uri, project_id, ticket.id, builder.id)
+
+    clock = [time.time()]
+    delivery = _RecordingDelivery()
+    watch = FailureWatch(factory, conversations, delivery, clock=lambda: clock[0])
+
+    # The first failure: every worker is restarted, and nothing reads Stuck yet.
+    conversations.set_labels(worker, {LATEST_ACTIVITY_ERROR_LABEL_KEY: "error"})
+    await watch.check_once()
+    assert [target for target, _ in delivery.sent] == [lead_session]
+    limit = URGENT_MAX_RESTARTS if urgent else MAX_RESTARTS
+    assert f"try 1 of {limit};" in delivery.sent[0][1].text
+    stored = tickets.get_ticket(project_id, ticket.id)
+    assert stored is not None
+    assert STUCK_LABEL not in [label["key"] for label in stored.labels]
+    lines = [event.payload["text"] for event in _watch_events(tickets, project_id, ticket.id)]
+    restart = f"Restarting the worker because its session failed. Try 1 of {limit}."
+    if urgent:
+        restart += " It's Urgent, so a person is asked if this doesn't bring it back."
+    assert lines == [restart]
+
+    # Still down after the cooldown: Urgent work goes to a person now; other work retries.
+    clock[0] += RESTART_COOLDOWN_S + 1
+    await watch.check_once()
+    stored = tickets.get_ticket(project_id, ticket.id)
+    assert stored is not None
+    keys = [label["key"] for label in stored.labels]
+    assert (STUCK_LABEL in keys and "needs-human" in keys) is urgent
+    lines = [event.payload["text"] for event in _watch_events(tickets, project_id, ticket.id)]
+    flagged = "Flagged Stuck: urgent, and 1 restart didn't help: its session failed."
+    assert (flagged in lines) is urgent
+    assert ("Restarting the worker because its session failed. Try 2 of 3." in lines) is not urgent
 
 
 @pytest.mark.asyncio
@@ -1794,3 +1863,111 @@ async def test_a_failed_sub_task_worker_flags_it_its_task_and_the_hand_off_at_on
         await watch.check_once()
     assert stuck(builder_id, task.id) is None
     assert stuck(omni_id, handed.id) is None
+
+
+def test_a_native_threads_taken_request_reads_as_taken_and_its_reply_as_started(
+    db_uri: str,
+) -> None:
+    """A native thread's transcript takes the saved request under another id; a cancelled
+    one leaves only its receipt and never reads as taken or started."""
+    from omnigent.entities.conversation import StartupInputOptions
+    from omnigent.omni_agents.hand_off_delivery import delivery_state
+    from omnigent.omni_agents.hand_offs import hand_off_started
+    from omnigent.planes.guards import CONVERSATION_READS
+
+    conversations = SqlAlchemyConversationStore(db_uri)
+
+    def save(thread_id: str, ticket_id: str) -> str:
+        [saved] = conversations.append(
+            thread_id,
+            [
+                NewConversationItem(
+                    type="message",
+                    response_id=PENDING_INPUT_RESPONSE_ID,
+                    status="in_progress",
+                    stable_id=hand_off_item_id(ticket_id, thread_id),
+                    data=MessageData(
+                        role="user",
+                        content=[{"type": "input_text", "text": "Do it"}],
+                        startup_options=StartupInputOptions(factory_delivery=True),
+                    ),
+                )
+            ],
+        )
+        return saved.id
+
+    def state(thread_id: str, ticket_id: str) -> tuple[str, bool | None]:
+        return (
+            delivery_state(conversations, ticket_id, thread_id),
+            hand_off_started(conversations, ticket_id, thread_id),
+        )
+
+    thread = conversations.create_conversation(title="Builder", agent_id=IDENTITY_AGENT_ID)
+    ticket_id = "c" * 32
+    assert state(thread.id, ticket_id) == ("the request isn't in its thread", False)
+    pending_id = save(thread.id, ticket_id)
+    # The transcript's echo replaces the saved request under its own id.
+    conversations.append(
+        thread.id,
+        [
+            NewConversationItem(
+                type="message",
+                response_id="turn-1",
+                replaces_pending_id=pending_id,
+                data=MessageData(role="user", content=[{"type": "input_text", "text": "Do it"}]),
+            )
+        ],
+    )
+    assert conversations.get_item(thread.id, pending_id) is None
+    assert state(thread.id, ticket_id) == ("its thread took the request", False)
+    _say(conversations, thread.id, "assistant")
+    assert state(thread.id, ticket_id) == ("its thread took the request", True)
+
+    # Two requests saved together; the thread takes the second, then the first is
+    # cancelled while queued. Its receipt stays, but nothing took it, so the reply to
+    # the other request isn't its start.
+    other = conversations.create_conversation(title="Builder", agent_id=IDENTITY_AGENT_ID)
+    save(other.id, ticket_id)
+    taken_id = save(other.id, "d" * 32)
+    conversations.append(
+        other.id,
+        [
+            NewConversationItem(
+                type="message",
+                response_id="turn-1",
+                replaces_pending_id=taken_id,
+                data=MessageData(role="user", content=[{"type": "input_text", "text": "Do it"}]),
+            )
+        ],
+    )
+    conversations.settle_pending_inputs(other.id, cancel=True)
+    _say(conversations, other.id, "assistant")
+    assert state(other.id, ticket_id) == (
+        "the request was saved, but it's no longer queued in its thread",
+        False,
+    )
+    assert state(other.id, "d" * 32) == ("its thread took the request", True)
+    # The project plane allows the read; a guarded store denies unlisted methods.
+    assert "factory_delivery_echo" in CONVERSATION_READS
+
+
+def test_an_echo_bucket_keeps_its_newest_entries_within_one_label() -> None:
+    """Echo records stay inside the receipt range and one label, so reads stay bounded."""
+    from omnigent.db.db_models import LABEL_VALUE_MAX_LEN
+    from omnigent.stores.factory_delivery import (
+        RECEIPT_LABEL_PREFIX,
+        RECEIPT_LABEL_PREFIX_END,
+        echo_label,
+        find_echo,
+        record_echo,
+    )
+
+    assert RECEIPT_LABEL_PREFIX <= echo_label("x") < RECEIPT_LABEL_PREFIX_END
+    value = None
+    for index in range(10):
+        value = record_echo(value, f"saved-{index}", f"{index:032x}")
+        assert value is not None and len(value) <= LABEL_VALUE_MAX_LEN
+    assert find_echo(value, "saved-9") == f"{9:032x}"
+    assert find_echo(value, "saved-4") == f"{4:032x}"
+    assert find_echo(value, "saved-3") is None
+    assert record_echo(value, "saved-10", "not-an-item-id") is None

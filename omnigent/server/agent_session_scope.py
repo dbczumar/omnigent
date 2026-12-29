@@ -82,6 +82,14 @@ _FORK_ANCESTRY_KEY = "omnigent.agent_fork_ancestry"
 _logger = logging.getLogger(__name__)
 
 
+# What a person's chat with an Omni Agent changes when it names someone else's agent or
+# project for an automation that should run as its own agent.
+_AGENT_CHAT_FIXES = {
+    "project differs": "leave out project_id, so it goes on the agent's own project.",
+    "agent differs": "leave out agent_id, or name the chat's own agent.",
+}
+
+
 @dataclass(frozen=True)
 class AgentSource:
     """Verified origins and their effective projects; empty means unverified."""
@@ -389,7 +397,7 @@ class AgentSessionScope:
             return set()
         return {key for key, project in filings.items() if project is None or project in ordinary}
 
-    def _agent_chat_runs_itself(
+    def _agent_chat_refusal(
         self,
         session_id: str | None,
         project_id: str | None,
@@ -398,8 +406,9 @@ class AgentSessionScope:
         agent_id: str | None,
         source_session_id: str | None,
         origin: Any,
-    ) -> bool:
-        """Whether a person's own chat with an Omni Agent creates one that runs as it.
+    ) -> str | None:
+        """Why the caller isn't a person's own chat with an Omni Agent creating one that
+        runs as it, or ``None`` when it is.
 
         Each run starts a new session on the agent's project, as the agent, so the run
         stays where the agent's own sessions already are; a continued one names no
@@ -410,28 +419,85 @@ class AgentSessionScope:
         from omnigent.omni_agents import agent_block
 
         source = origin.source if origin is not None else None
+        failed = next(
+            (
+                clause
+                for clause, refused in (
+                    ("no project store", self._projects is None),
+                    ("no verified source session", source is None),
+                    ("session mode", session_mode not in ("new", "continue")),
+                    ("names a session", session_id is not None or source_session_id is not None),
+                    ("no project or agent", not project_id or agent_id is None),
+                    ("agent differs", source is None or source.agent_id != agent_id),
+                )
+                if refused
+            ),
+            None,
+        )
         if (
-            self._projects is None
-            or source is None
-            or session_mode not in ("new", "continue")
-            or session_id is not None
-            or source_session_id is not None
-            or not project_id
-            or source.project_id != project_id
-            or agent_id is None
-            or source.agent_id != agent_id
+            failed is None
+            and source is not None
+            and source.project_id != project_id
+            # Recurring work the agent gave an agent of its own runs there, not as itself.
+            and not self._made_by_chat_agent(project_id, source.project_id)
         ):
+            failed = "project differs"
+        if failed is None:
+            assert source is not None
+            chat = self._conversations.get_conversation(source.id, label_keys=_CHAT_LABEL_KEYS)
+            if chat is None:
+                failed = "source session missing"
+            elif chat.parent_conversation_id or chat.root_conversation_id not in (None, chat.id):
+                failed = "not a top-level chat"
+            elif any(chat.labels.get(key) for key in _CHAT_LABEL_KEYS):
+                failed = "helper, role or capped chat"
+        if failed is None:
+            assert self._projects is not None and project_id is not None
+            project = self._projects.get_for_access([project_id]).get(project_id)
+            if project is None or agent_block(project.config) is None:
+                failed = "not an agent's project"
+        return failed
+
+    def _is_agent_chat(self, origin: Any) -> bool:
+        """Whether the caller is a person's own chat with an Omni Agent."""
+        source = origin.source if origin is not None else None
+        return source is not None and (
+            self._agent_chat_refusal(
+                None,
+                source.project_id,
+                session_mode="new",
+                agent_id=source.agent_id,
+                source_session_id=None,
+                origin=origin,
+            )
+            is None
+        )
+
+    def _made_by_chat_agent(self, project_id: str | None, chat_project_id: str | None) -> bool:
+        """Whether *project_id* is an agent the chat's agent made, with the same owner."""
+        from omnigent.omni_agents import agent_block
+
+        if self._projects is None or not project_id or not chat_project_id:
             return False
-        chat = self._conversations.get_conversation(source.id, label_keys=_CHAT_LABEL_KEYS)
-        if (
-            chat is None
-            or chat.parent_conversation_id
-            or chat.root_conversation_id not in (None, chat.id)
-            or any(chat.labels.get(key) for key in _CHAT_LABEL_KEYS)
-        ):
+        found = self._projects.get_for_access([project_id, chat_project_id])
+        made, maker = found.get(project_id), found.get(chat_project_id)
+        if made is None or maker is None or agent_block(maker.config) is None:
             return False
-        project = self._projects.get_for_access([project_id]).get(project_id)
-        return project is not None and agent_block(project.config) is not None
+        block = agent_block(made.config)
+        return (
+            block is not None
+            and block.get("created_by") == maker.id
+            and made.user_id == maker.user_id
+        )
+
+    def _relayed_chat(self, origin: Any) -> bool:
+        """Whether the calling chat is running a message another session relayed to it."""
+        source = origin.source if origin is not None else None
+        if source is None:
+            return False
+        keys = (FORWARDED_INPUT_CAP_LABEL,)
+        chat = self._conversations.get_conversation(source.id, label_keys=keys)
+        return chat is not None and bool(chat.labels.get(FORWARDED_INPUT_CAP_LABEL))
 
     def _between_agent_chats(self, source: AgentSource, target: Any) -> bool:
         """Whether every origin and the target are people's own chats with Omni Agents.
@@ -744,14 +810,19 @@ class AgentSessionScope:
                     actor=actor,
                 ):
                     return True
-        if (not existing_target or editing) and self._agent_chat_runs_itself(
-            session_id,
-            project_id,
-            session_mode=session_mode,
-            agent_id=agent_id,
-            source_session_id=source_session_id,
-            origin=getattr(connection.state, "verified_agent_origin", None),
-        ):
+        chat_refusal = (
+            self._agent_chat_refusal(
+                session_id,
+                project_id,
+                session_mode=session_mode,
+                agent_id=agent_id,
+                source_session_id=source_session_id,
+                origin=getattr(connection.state, "verified_agent_origin", None),
+            )
+            if not existing_target or editing
+            else "changes an existing automation"
+        )
+        if chat_refusal is None:
             return True
         scope_source = self.source(connection, cache)
         restricted = scope_source is not None
@@ -764,9 +835,34 @@ class AgentSessionScope:
                 filed = next((item.project_id for item in lineage or [] if item.project_id), None)
                 restricted = not self.ordinary_scope(connection, scope_source, project_id, filed)
         if session_id is None and restricted:
+            _logger.info(
+                "Refused an agent's automation that names no session: %s",
+                chat_refusal,
+                extra={"project_id": project_id},
+            )
+            if self._relayed_chat(getattr(connection.state, "verified_agent_origin", None)):
+                raise OmnigentError(
+                    "This chat is handling a message relayed from another session, so it "
+                    "can't create automations that run as this agent. Ask the person to "
+                    "send the request in this chat themselves.",
+                    code=ErrorCode.FORBIDDEN,
+                )
             # Deferred creation has no persisted origin to enforce when the task fires.
+            fix = _AGENT_CHAT_FIXES.get(chat_refusal)
+            if fix and (
+                session_mode is None
+                or not self._is_agent_chat(
+                    getattr(connection.state, "verified_agent_origin", None)
+                )
+            ):
+                fix = None
             raise OmnigentError(
-                "Project-scoped agents can only manage automations that continue a session",
+                "This agent can only manage automations that continue a session"
+                + (
+                    f". To make one that runs as an Omni Agent from its own chat, {fix}"
+                    if fix
+                    else ""
+                ),
                 code=ErrorCode.FORBIDDEN,
             )
 
@@ -780,7 +876,7 @@ class AgentSessionScope:
                 and self._manages_session_project(connection, session_id, cache=cache)
             ):
                 raise OmnigentError(
-                    "Project-scoped agents can only edit one-time automations "
+                    "This agent can only edit one-time automations "
                     "for an existing session; "
                     "ask the owner to manage recurring automations",
                     code=ErrorCode.FORBIDDEN,

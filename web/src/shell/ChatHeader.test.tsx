@@ -498,44 +498,33 @@ describe("ChatHeader — conversation breadcrumb", () => {
     expect(screen.getByRole("button", { name: "Nested agent" })).toBeInTheDocument();
   });
 
-  it("links an agent thread to its agent's Settings page", () => {
-    renderHeader({
-      sidebarOpen: true,
-      conversationId: "thread-1",
-      conversationTitle: "Chat with Omni",
-      projectName: "Omni",
-      agentSettingsTo: "/agents/a1",
-    });
-    const link = screen.getByTestId("chat-header-agent-settings");
-    expect(link).toHaveAttribute("href", "/agents/a1");
-    fireEvent.click(link);
-    expect(screen.getByLabelText("Current URL")).toHaveTextContent("/agents/a1");
-  });
-
-  it("moves an agent thread's Settings link into the phone's actions menu", () => {
-    isMobileMock.mockReturnValue(true);
-    renderHeader({
-      sidebarOpen: false,
-      conversationId: "thread-1",
-      conversationTitle: "Chat with Omni",
-      agentSettingsTo: "/agents/a1",
-      actionConversation: {
-        id: "thread-1",
-        object: "conversation",
-        title: "Chat with Omni",
-        created_at: 1,
-        updated_at: 2,
-        labels: {},
-        permission_level: 3,
-      },
-    });
-    expect(screen.queryByTestId("chat-header-agent-settings")).toBeNull();
-    fireEvent.pointerDown(screen.getByRole("button", { name: "Conversation actions" }), {
-      button: 0,
-    });
-    fireEvent.click(screen.getByRole("menuitem", { name: "Agent settings" }));
-    expect(screen.getByLabelText("Current URL")).toHaveTextContent("/agents/a1");
-  });
+  it.each([false, true])(
+    "opens an agent thread's Settings page from the actions menu, not a header button (mobile=%s)",
+    (mobile) => {
+      isMobileMock.mockReturnValue(mobile);
+      renderHeader({
+        sidebarOpen: !mobile,
+        conversationId: "thread-1",
+        conversationTitle: "Chat with Omni",
+        agentSettingsTo: "/agents/a1",
+        actionConversation: {
+          id: "thread-1",
+          object: "conversation",
+          title: "Chat with Omni",
+          created_at: 1,
+          updated_at: 2,
+          labels: {},
+          permission_level: 3,
+        },
+      });
+      expect(screen.queryByRole("link", { name: "Agent settings" })).toBeNull();
+      fireEvent.pointerDown(screen.getByRole("button", { name: "Conversation actions" }), {
+        button: 0,
+      });
+      fireEvent.click(screen.getByRole("menuitem", { name: "Agent settings" }));
+      expect(screen.getByLabelText("Current URL")).toHaveTextContent("/agents/a1");
+    },
+  );
 
   it("titles an agent thread with the agent's icon, name, description and scope", () => {
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -661,9 +650,21 @@ describe("ChatHeader — conversation breadcrumb", () => {
     expect(screen.getByText("Chat with Omni")).toBeInTheDocument();
   });
 
+  it("keeps an agent thread's Settings link in the bar when there's no actions menu", () => {
+    renderHeader({
+      sidebarOpen: true,
+      conversationId: "thread-1",
+      conversationTitle: "Chat with Omni",
+      agentSettingsTo: "/agents/a1",
+    });
+    expect(screen.queryByRole("button", { name: "Conversation actions" })).toBeNull();
+    fireEvent.click(screen.getByRole("link", { name: "Agent settings" }));
+    expect(screen.getByLabelText("Current URL")).toHaveTextContent("/agents/a1");
+  });
+
   it("shows no agent settings link on an ordinary chat", () => {
     renderHeader({ sidebarOpen: true, conversationId: "c1", conversationTitle: "Plain" });
-    expect(screen.queryByTestId("chat-header-agent-settings")).toBeNull();
+    expect(screen.queryByRole("link", { name: "Agent settings" })).toBeNull();
   });
 
   it.each([false, true])(
@@ -1813,17 +1814,98 @@ describe("ChatHeader — an agent chat's menu and Share", () => {
     expect(items.some((item) => item.startsWith("Agents"))).toBe(true);
   });
 
+  function renderAgentChat(agent: OmniAgent, phone = false, boardOn = true) {
+    // The share form reads the agent's board and its shares from the server.
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL) => {
+      const path = new URL(String(input), "http://localhost").pathname;
+      const body = path.endsWith("/factory")
+        ? { enabled: boardOn }
+        : path.endsWith("/factory/shares")
+          ? { data: [], next_cursor: null, grantable_levels: ["viewer", "editor", "manager"] }
+          : {};
+      return new Response(JSON.stringify(body), {
+        headers: { "Content-Type": "application/json" },
+      });
+    });
+    onTestFinished(() => {
+      vi.unstubAllGlobals();
+    });
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    queryClient.setQueryData(OMNI_AGENTS_QUERY_KEY, [agent]);
+    isMobileMock.mockReturnValue(phone);
+    return renderHeader({
+      queryClient,
+      sidebarOpen: true,
+      conversationId: thread.id,
+      actionConversation: thread,
+      agentThreadId: agent.id,
+      canShare: true,
+      mobileMenu: phoneMenu,
+    });
+  }
+
+  it("shows the Share button for an agent the viewer may share, opening its project's form", async () => {
+    renderAgentChat(omniAgent({ id: "deploys", name: "Deploys" }));
+    const share = screen.getByRole("button", { name: "Share Deploys" });
+    expect(share).toHaveClass("share-button-glassy");
+    expect(screen.queryByRole("button", { name: "Share session" })).toBeNull();
+
+    fireEvent.click(share);
+    const form = await screen.findByTestId("factory-share-dialog");
+    expect(within(form).getByRole("heading", { name: "Share Deploys" })).toBeInTheDocument();
+    // It runs with its owner's access, so the form says what sharing it lets people do.
+    expect(within(form).getByTestId("factory-share-warning")).toHaveTextContent(
+      "They'll be able to act as you.",
+    );
+    // New shares start at Editor.
+    fireEvent.click(await within(form).findByRole("combobox", { name: "Level for the new share" }));
+    expect(screen.getByRole("option", { name: "Editor" })).toHaveAttribute("aria-selected", "true");
+  });
+
+  it("opens the same form from an agent chat's phone menu", async () => {
+    renderAgentChat(omniAgent({ id: "deploys", name: "Deploys" }), true);
+    fireEvent.pointerDown(screen.getByRole("button", { name: "Conversation actions" }), {
+      button: 0,
+    });
+    fireEvent.click(screen.getByRole("menuitem", { name: "Share" }));
+    const form = await screen.findByTestId("factory-share-dialog");
+    expect(within(form).getByRole("heading", { name: "Share Deploys" })).toBeInTheDocument();
+  });
+
+  it("leaves the warning out when the agent runs as someone else", async () => {
+    renderAgentChat(omniAgent({ id: "deploys", name: "Deploys", identity: "bot@example.com" }));
+    fireEvent.click(screen.getByRole("button", { name: "Share Deploys" }));
+    await screen.findByTestId("factory-share-dialog");
+    expect(screen.queryByTestId("factory-share-warning")).toBeNull();
+  });
+
+  it("says to open a chat first when the agent's board isn't on yet", async () => {
+    renderAgentChat(omniAgent({ id: "deploys", name: "Deploys" }), false, false);
+    fireEvent.click(screen.getByRole("button", { name: "Share Deploys" }));
+    const form = await screen.findByTestId("factory-share-dialog");
+    expect(await within(form).findByText(/Open a chat with Deploys first\./)).toHaveAttribute(
+      "role",
+      "status",
+    );
+    expect(screen.queryByRole("combobox", { name: "User ID" })).toBeNull();
+  });
+
   it.each([
-    ["an agent chat", "omni-id", 0],
-    ["a plain session", null, 1],
-  ] as const)("shows the desktop Share button in %s %i times", (_name, agentThreadId, count) => {
+    ["Omni", omniAgent({ id: "omni-id", name: "Omni", builtin: "omni" })],
+    ["an agent the viewer can't share", omniAgent({ id: "x", name: "X", access: "editor" })],
+  ])("hides the Share button for %s", (_name, agent) => {
+    renderAgentChat(agent);
+    expect(screen.queryByRole("button", { name: /^Share/ })).toBeNull();
+  });
+
+  it("keeps the session Share button in a plain session", () => {
     renderHeader({
       sidebarOpen: true,
       conversationId: thread.id,
       actionConversation: thread,
-      agentThreadId,
+      agentThreadId: null,
       canShare: true,
     });
-    expect(screen.queryAllByRole("button", { name: "Share session" })).toHaveLength(count);
+    expect(screen.queryAllByRole("button", { name: "Share session" })).toHaveLength(1);
   });
 });

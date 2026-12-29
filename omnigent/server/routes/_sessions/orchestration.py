@@ -293,6 +293,7 @@ from omnigent.server.routes._sessions.common import (  # noqa: F401
     _TERMINAL_RESPONSE_EVENT_TYPES,
     _TURN_ACTOR_LABEL,
     _TURN_LEVEL_CAP_LABEL,
+    _TURN_PERSON_STARTED_LABEL,
     _deferred_elicitation_clear_tasks,
     _intentional_runner_stop_locks,
     _intentional_stop_sessions,
@@ -10157,7 +10158,8 @@ async def _forward_native_terminal_message(
     :param input_delivery: Queued input identifiers and original enqueue time.
     :param agent_revision: Effective spec revision used to invalidate runner caches.
     :param native_shell_authorized: Owner authorization for this shell delivery.
-    :param name_sender: Add the sender beside the typed text, for Claude Code only.
+    :param name_sender: Add the sender beside the typed text, for native harnesses that read
+        framework notices (Claude Code and Codex).
     :param sender: Stored author of the message, e.g. ``"alice@example.com"``.
     :param user_authored: Trusted dispatch provenance, independent of the stored sender.
     :param native_stream_recovery_supported: Native streams with context receipts can recover.
@@ -10180,15 +10182,15 @@ async def _forward_native_terminal_message(
         event["factory_capped_input"] = True
     if name_sender and isinstance(event.get("content"), list):
         from omnigent.server.message_sender import (
-            claude_native_content_with_sender,
+            runner_message_content,
             sender_role,
             sender_today,
         )
 
-        # Claude Code types the content as sent; the sender rides beside it for one turn.
+        # The native CLI gets the content as sent; the sender rides beside it for one turn.
         role = await sender_role(factory, conv, sender) if user_authored else None
         today = await asyncio.to_thread(sender_today, factory, conv)
-        event["content"] = claude_native_content_with_sender(event["content"], sender, role, today)
+        event["content"] = runner_message_content(event["content"], sender, harness, role, today)
     if connection_delivery is not None and isinstance(event.get("content"), list):
         from omnigent.server.message_sender import runner_delivery_content
 
@@ -10876,6 +10878,101 @@ def _runner_reject_detail(response: httpx.Response) -> str:
     return f"{code}: {detail}" if code else detail
 
 
+# A non-person input whose turn never reported its end stops blocking the mark after this.
+_TURN_SOURCE_PENDING_TTL_S = 15 * 60
+
+
+async def _record_turn_source(
+    conversation_store: ConversationStore,
+    conv: Conversation,
+    *,
+    user_authored: bool,
+    factory: FactoryRuntime | None,
+) -> None:
+    """Mark whether a person's own message started the turn in their chat with an agent.
+
+    A person's message that starts a turn there marks it as theirs; one sent mid-turn
+    leaves the mark as it is. Any other input marks the session pending, written before
+    it is forwarded. Until that input's turn ends, a person's message can't claim the
+    turn, even before the runner reports it running. Turn ends clear both marks (see
+    :func:`session_live_state.clear_turn_source`). Sessions that are never marked get
+    no label.
+    """
+    from omnigent.turn_source import (
+        pending_mark,
+        pending_since,
+        person_mark,
+        person_started,
+    )
+
+    # Read fresh: the row the caller holds may carry only some labels.
+    current = (
+        await asyncio.to_thread(
+            conversation_store.get_labels, conv.id, (_TURN_PERSON_STARTED_LABEL,)
+        )
+    ).get(_TURN_PERSON_STARTED_LABEL)
+    now = time.time()
+    if not user_authored:
+        if current is None and not (
+            factory is not None
+            and await asyncio.to_thread(_is_person_agent_chat, factory, conversation_store, conv)
+        ):
+            return
+        await asyncio.to_thread(
+            conversation_store.set_labels, conv.id, {_TURN_PERSON_STARTED_LABEL: pending_mark(now)}
+        )
+        return
+    mid_turn = (
+        _session_status_cache.get(conv.id, conv.live_status) in _MID_TURN_STATUSES
+        or conv.live_status in _MID_TURN_STATUSES
+    )
+    pending = pending_since(current)
+    if (
+        mid_turn
+        or person_started(current)
+        or (pending is not None and now - pending < _TURN_SOURCE_PENDING_TTL_S)
+    ):
+        return
+    if factory is None or not await asyncio.to_thread(
+        _is_person_agent_chat, factory, conversation_store, conv
+    ):
+        return
+    await asyncio.to_thread(
+        conversation_store.set_labels, conv.id, {_TURN_PERSON_STARTED_LABEL: person_mark(now)}
+    )
+
+
+def _is_person_agent_chat(
+    factory: FactoryRuntime, conversation_store: ConversationStore, conv: Conversation
+) -> bool:
+    """Whether *conv* is a person's own top-level chat with Omni or an agent they made."""
+    from omnigent.omni_agents.scope import agent_project_id, is_team_session
+    from omnigent.server.scheduled.harness_settings import (
+        REVIEW_SELECTION_LABEL_KEYS,
+        started_by_an_agent,
+    )
+    from omnigent.stores.conversation_store import PROJECT_IDENTITY_LABEL_KEY
+
+    try:
+        labels = conversation_store.get_labels(
+            conv.id, (*REVIEW_SELECTION_LABEL_KEYS, PROJECT_IDENTITY_LABEL_KEY)
+        )
+        row = replace(conv, labels={**(conv.labels or {}), **labels})
+        # Label-only exits first: every forward to every session asks this.
+        if (
+            row.project_id is None
+            or row.labels.get(PROJECT_IDENTITY_LABEL_KEY)
+            or started_by_an_agent(row)
+        ):
+            return False
+        return agent_project_id(factory, row) is not None and not is_team_session(factory, row)
+    except Exception:
+        logging.getLogger(__name__).warning(
+            "Couldn't tell whether %s is an agent chat", conv.id, exc_info=True
+        )
+        return False
+
+
 async def _record_turn_actor(
     conversation_store: ConversationStore,
     conv: Conversation,
@@ -11095,6 +11192,9 @@ async def _forward_event_to_runner(
         caller_user_id = RESERVED_USER_LOCAL
     if caller_user_id is not None:
         runner_body["caller_user_id"] = caller_user_id
+    await _record_turn_source(
+        conversation_store, conv, user_authored=user_authored, factory=factory
+    )
     # Queued person inputs can still change the fallback label before acceptance;
     # verified opener proof takes precedence over it while the previous turn runs.
     await _record_turn_actor(
@@ -12353,6 +12453,9 @@ async def _dispatch_session_event_to_runner_impl(
             await require_current_workflow_run(
                 conversation_store, session_id, body.workflow_run_id
             )
+            await _record_turn_source(
+                conversation_store, conv, user_authored=user_authored, factory=factory
+            )
             # A non-person input changes the actor only when no turn is live.
             # Recheck Factory live before adding its per-input label write.
             if (
@@ -12402,7 +12505,7 @@ async def _dispatch_session_event_to_runner_impl(
                 agent_revision=agent_revision,
                 factory=factory if factory_live else None,
                 waiting_inputs=startup_input.waiting_inputs if startup_input else (),
-                name_sender=sender_context and native_harness == "claude-native",
+                name_sender=sender_context and native_harness in {"claude-native", "codex-native"},
                 sender=created_by,
                 connection_delivery=connection_delivery,
                 user_authored=user_authored,
@@ -18809,6 +18912,19 @@ async def _handle_mcp_tools_call(
         "sys_scheduled_task_create",
         "sys_scheduled_task_update",
     )
+    if scheduled_change and request is not None and not is_retry and isinstance(arguments, dict):
+        from omnigent.server.routes.scheduled_tasks import unaccepted_overlap_mode_error
+
+        # Refuse before review: approving a task the server won't save leaves the
+        # call waiting on a person only to fail afterwards.
+        overlap_error = unaccepted_overlap_mode_error(request.app.state, arguments)
+        if overlap_error is not None:
+            return _mcp_ok_text_json_response(
+                rpc_id,
+                # The text is the runner's error shape, sent as a JSON string.
+                json.dumps(json.dumps({"error": f"{namespaced_name}: {overlap_error}"})).encode(),
+                is_error=True,
+            )
 
     from omnigent.runner.identity import (
         GUARDED_TASK_CHANGE_HEADER,

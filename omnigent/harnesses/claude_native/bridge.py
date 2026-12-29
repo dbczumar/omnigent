@@ -6140,7 +6140,8 @@ def read_transcript_items_since_with_position(
         usage = _usage_from_transcript_entry(entry)
         if usage is not None:
             latest_usage = usage
-        model = _model_from_transcript_entry(entry)
+        # A sub-agent's records name its own model, not the chat's.
+        model = None if entry.get("isSidechain") is True else _model_from_transcript_entry(entry)
         if model is not None:
             latest_model = model
         custom_title = _custom_title_from_transcript_entry(entry)
@@ -6385,7 +6386,12 @@ def read_transcript_items_from_offset(
         usage = _usage_from_transcript_entry(entry)
         if usage is not None:
             latest_usage = usage
-        model = _model_from_transcript_entry(entry)
+        # A sub-agent's records name its own model, not the chat's.
+        model = (
+            None
+            if not include_sidechains and entry.get("isSidechain") is True
+            else _model_from_transcript_entry(entry)
+        )
         if model is not None:
             latest_model = model
         custom_title = _custom_title_from_transcript_entry(entry)

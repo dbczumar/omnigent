@@ -90,7 +90,8 @@ _OVERLAP_MODE_PROPERTY: dict[str, Any] = {
         "session busy or waiting on an approval): 'allow' (default) starts it anyway, "
         "'skip' records it as skipped, 'queue' starts it once the previous run finishes, "
         "keeping at most one queued (later runs are skipped meanwhile). Run now always "
-        "starts."
+        "starts. Leave it out unless the person asks for one: 'skip' and 'queue' work only "
+        "where the server turns them on, and elsewhere the call is refused."
     ),
 }
 _RRULE_DESC = (
@@ -102,13 +103,23 @@ _RRULE_DESC = (
 )
 
 
+# A complete minimal template; the server's refusals of a template's shape show the same one.
+TRIGGER_TEMPLATE_EXAMPLE = (
+    '{"source": "pagerduty", "event": "triggered", "scope": "Omnigent", '
+    '"scope_operator": "contains", "conditions": [{"field": "urgency", "operator": "is", '
+    '"value": "high"}], "instructions": "Investigate the incident and post what you find."}'
+)
+
 # Mirrors the template forms under New automation, whose prompt the server writes.
 _TRIGGER_TEMPLATE_PROPERTY: dict[str, Any] = {
     "type": "object",
     "description": (
+        f"Example, for every PagerDuty incident on a service named like Omnigent: "
+        f"{TRIGGER_TEMPLATE_EXAMPLE}. Use exactly these keys; conditions is optional. "
         "Watch an outside service and start a session for each new item, in place of "
-        "prompt, rrule and trigger_config: the server writes the same prompt and polling "
-        "schedule as that service's template under New automation. Each check runs with the "
+        "prompt, rrule and trigger_config, and leave out session_mode and session_id: you "
+        "get the same prompt and polling schedule as that service's template under New "
+        "automation. Each check runs with the "
         "MCP servers of the host it runs on, which reach the service. Per source, its events "
         "(scope) and condition fields: "
         "pagerduty: 'triggered' (services; scope_operator is, in or contains); urgency, "
@@ -126,12 +137,24 @@ _TRIGGER_TEMPLATE_PROPERTY: dict[str, Any] = {
         "google_calendar: 'invited', 'ended' (calendars, e.g. 'primary'; scope_operator 'in' "
         "only); title, organizer, attendee, external, topic. Its link back goes in the event's "
         "description, which every guest sees. "
-        "Anything invalid is refused with what's valid, so retry with that."
+        "gmail: 'received' (labels, e.g. 'INBOX'; scope_operator 'in' only); from, to, "
+        "subject, topic. Sessions get the email's IDs, sender, recipients, date and subject, "
+        "never its body; its link back is a draft reply that is never sent. "
+        "Anything invalid is refused with what's valid, so retry with that, and tell the "
+        "user what changed in plain words."
     ),
     "properties": {
         "source": {
             "type": "string",
-            "enum": ["pagerduty", "jira", "github", "linear", "slack", "google_calendar"],
+            "enum": [
+                "pagerduty",
+                "jira",
+                "github",
+                "linear",
+                "slack",
+                "google_calendar",
+                "gmail",
+            ],
         },
         "event": {
             "type": "string",
@@ -222,7 +245,7 @@ class SysScheduledTaskCreateTool(Tool):
             "recurring schedule (rrule) or on Omnigent events (trigger_config). "
             "Provide the prompt to send, the agent to run unless it's you, and either an rrule "
             "or a trigger_config; or, to watch an outside service such as PagerDuty, Jira, "
-            "GitHub, Linear, Slack or Google Calendar, a trigger_template in place of "
+            "GitHub, Linear, Slack, Google Calendar or Gmail, a trigger_template in place of "
             "all three. The workspace is optional: a connected-host "
             "directory (defaulting to its home), or a repository URL for "
             "managed_sandbox (defaulting to the provider's repository). With "
@@ -420,8 +443,10 @@ class SysScheduledTaskCreateTool(Tool):
                             "type": ["string", "null"],
                             "description": (
                                 "Optional existing project id to file every fired session "
-                                "into. Do not set project_name with it. Send JSON null only "
-                                "when the user wants the runs in no project."
+                                "into. An Omni Agent's id, such as one omni_agent_create "
+                                "just returned, aims every run at that agent. Do not set "
+                                "project_name with it. Send JSON null only when the user "
+                                "wants the runs in no project."
                             ),
                         },
                     },

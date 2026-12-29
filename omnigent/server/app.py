@@ -217,7 +217,10 @@ from omnigent.server.routes.proactive_agent_settings import (
 from omnigent.server.routes.projects import create_projects_router
 from omnigent.server.routes.runner_tunnel import create_runner_tunnel_router
 from omnigent.server.routes.scheduled_task_permissions import scheduled_task_sharing_supported
-from omnigent.server.routes.scheduled_tasks import create_scheduled_tasks_router
+from omnigent.server.routes.scheduled_tasks import (
+    accepted_overlap_modes,
+    create_scheduled_tasks_router,
+)
 from omnigent.server.routes.session_mcp_servers import create_session_mcp_servers_router
 from omnigent.server.routes.session_policies import create_session_policies_router
 from omnigent.server.routes.sessions import (
@@ -4994,6 +4997,21 @@ def create_app(
                 factory_getter=lambda: getattr(app.state, "factory", None),
             )
         )
+        from omnigent.omni_agents.launch_defaults import (
+            note_answered_turn,
+            reset_answered_models,
+        )
+
+        reset_answered_models()
+        # An agent's new sessions start on the model its sessions are answering on.
+        session_live_state.add_turn_ended_hook(
+            lambda conversation_id: note_answered_turn(conversation_store, conversation_id)
+        )
+        session_live_state.add_run_succeeded_hook(
+            lambda run: (
+                run.conversation_id and note_answered_turn(conversation_store, run.conversation_id)
+            )
+        )
     # Extend a managed sandbox while its runner tunnel is live (the managed-path
     # caller for SandboxHostLauncher.keep_alive); no-op without a sandbox config.
     managed_host_keepalive.configure(conversation_store, host_store, sandbox_config)
@@ -6077,15 +6095,7 @@ def create_app(
                 "scheduled_task_policies": automations_enabled
                 and policy_store is not None
                 and resolved_feature_flags.enabled(Feature.AUTOMATION_POLICIES),
-                "scheduled_task_overlap_modes": [
-                    mode
-                    for mode, enabled in (
-                        ("allow", True),
-                        ("skip", app.state.automation_overlap_mode_enabled),
-                        ("queue", app.state.automation_overlap_queue_enabled),
-                    )
-                    if enabled and (automations_enabled or mode == "allow")
-                ],
+                "scheduled_task_overlap_modes": accepted_overlap_modes(app.state),
                 "session_timers": bool(app.state.session_timers_enabled),
                 "session_loops": scheduled_task_store is not None,
                 "session_loop_creation": bool(app.state.session_timers_enabled)

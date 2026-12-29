@@ -35,6 +35,7 @@ from omnigent.server.routes._session_create_validation import (
     factory_project_runtime_target,
     validate_factory_project_runtime_config,
 )
+from omnigent.server.routes.scheduled_task_permissions import request_from_agent
 from omnigent.server.routes.sessions import announce_projects_changed
 from omnigent.server.schemas import (
     CreateProjectRequest,
@@ -400,6 +401,15 @@ def create_projects_router(
         await _require_private_source(request, user_id)
         expected_runtime_config: dict[str, Any] | None = None
         _check_auto_compact_window(body.config)
+        if body.config is not None and request_from_agent(request):
+            # The factory block holds the mandate and approvals; an agent's session may
+            # change its project's name and icon, not those.
+            current = await asyncio.to_thread(project_store.get, project_id, user_id=user_id)
+            if current is not None and body.config.get("factory") != current.config.get("factory"):
+                raise OmnigentError(
+                    "Only a person can change a project's rules or approvals",
+                    code=ErrorCode.FORBIDDEN,
+                )
         if body.config is not None:
             factory_enabled_for = getattr(request.app.state, "factory_enabled_for", None)
             if callable(factory_enabled_for) and factory_enabled_for(user_id):

@@ -864,6 +864,8 @@ class _CodexNativeLaunchConfig:
     #: offers are left to top-level sessions.
     has_parent: bool = False
     reported_model: str | None = None
+    #: Read standing approvals at launch; see :func:`_may_have_standing_approvals`.
+    standing_approvals: bool = False
 
 
 @dataclasses.dataclass(frozen=True)
@@ -1829,6 +1831,10 @@ async def _codex_native_launch_config(
         bridge_id=bridge_id,
         has_parent=bool(snapshot.get("parent_session_id")),
         reported_model=_snapshot_reported_model(snapshot),
+        standing_approvals=_may_have_standing_approvals(
+            labels if isinstance(labels, dict) else None,
+            has_parent=bool(snapshot.get("parent_session_id")),
+        ),
     )
 
 
@@ -6818,6 +6824,14 @@ async def _auto_create_codex_terminal(
             memory_suppressed=memory_preference is not False,
         )
 
+    from omnigent.omni_agents.standing_approvals import codex_prefix_rules
+
+    # A task worker starts with its person's "Don't ask again" rules on the agent.
+    app_server.standing_prefix_rules = codex_prefix_rules(
+        await _standing_approvals_for_launch(
+            server_client, session_id, ask=launch_config.standing_approvals
+        )
+    )
     app_server.listen_url = codex_ws_url
     await app_server.start()
     _AUTO_CODEX_APP_SERVERS[session_id] = app_server
@@ -10386,6 +10400,42 @@ def _routed_spawn_launch_args(
     return smart_routing_spawn_note("claude-native"), _ROUTED_SPAWN_ALLOWED_TOOLS
 
 
+def _may_have_standing_approvals(labels: Mapping[str, Any] | None, *, has_parent: bool) -> bool:
+    """Whether a launch should read standing approvals: a ticket worker, or a child
+    session, which may be one's helper. Every other session has none, and its launch
+    shouldn't pay the round trip."""
+    from omnigent.factory.ticket_workers import TICKET_WORKER_LABEL_KEY
+
+    return bool((labels or {}).get(TICKET_WORKER_LABEL_KEY)) or has_parent
+
+
+async def _standing_approvals_for_launch(
+    server_client: httpx.AsyncClient | None, session_id: str, *, ask: bool
+) -> list[dict[str, Any]]:
+    """The standing approvals a task worker starts with, read from the server.
+
+    A failed read launches without them, so the worker prompts as it would have.
+
+    :param ask: From :func:`_may_have_standing_approvals`; ``False`` reads nothing.
+    :returns: Rule objects as ``GET /v1/sessions/{id}/standing-approvals`` lists them.
+    """
+    if server_client is None or not ask:
+        return []
+    try:
+        response = await server_client.get(
+            f"/v1/sessions/{urllib.parse.quote(session_id, safe='')}/standing-approvals",
+            timeout=_LAUNCH_CONFIG_FETCH_TIMEOUT_S,
+        )
+        data = response.json().get("data") if response.status_code == 200 else None
+    except (httpx.HTTPError, ValueError, AttributeError):
+        _logger.warning(
+            "Could not read standing approvals; the worker will ask as usual",
+            extra={"session_id": session_id},
+        )
+        return []
+    return [entry for entry in data if isinstance(entry, dict)] if isinstance(data, list) else []
+
+
 @dataclasses.dataclass(frozen=True)
 class _ClaudeSessionLaunchMetadata:
     """Persisted values consumed by Claude terminal launch."""
@@ -11734,6 +11784,18 @@ async def _auto_create_claude_terminal(
     given_project_instructions = latest_session_instructions(session_id)
     # A project config that changed since the check above can still refuse the launch here.
     try:
+        from omnigent.omni_agents.standing_approvals import claude_allow_rules
+
+        # A task worker starts with its person's "Don't ask again" rules on the agent.
+        standing_tools = claude_allow_rules(
+            await _standing_approvals_for_launch(
+                server_client,
+                session_id,
+                ask=_may_have_standing_approvals(
+                    claude_labels, has_parent=launch_metadata.has_parent
+                ),
+            )
+        )
         # Settings writes are drained on cancellation so a retry's files are not overwritten.
         claude_args = await _run_claude_settings_step(
             functools.partial(
@@ -11755,7 +11817,7 @@ async def _auto_create_claude_terminal(
                 else None,
                 subagent_router_dir=subagent_router_dir,
                 append_system_prompt=startup_instructions,
-                allowed_tools=routed_spawn_tools,
+                allowed_tools=(*routed_spawn_tools, *standing_tools),
                 # The route-turn hook is registered only when this session can
                 # actually route; otherwise every submit would pay its round trip.
                 turn_routing=_claude_turn_router is not None,
@@ -11978,8 +12040,12 @@ async def _auto_create_claude_terminal(
         publication=claim_instructions_publication(),
     )
     timings.mark("tmux_launch")
-    if reset_pick_after_launch:
-        await _clear_session_model_override(session_id, server_client)
+    if reset_pick_after_launch and session_model_override:
+        # A plain Default write can be stored as some other model, or undo a pick
+        # made while this pane launched; retire only the pick this launch refused.
+        await _clear_session_model_override(
+            session_id, server_client, expected_model_override=session_model_override
+        )
     # Surface the terminal on the live SSE stream so an already-connected
     # web UI enables the Terminal toggle immediately. The required-terminal
     # launch helper registers the resource and starts the activity watcher but

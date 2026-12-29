@@ -13,6 +13,9 @@ Code only picks among the models it names as a default (a family alias such as
 ``opus``, or the row it marks as its own default): a picker can also list newer
 models the organization hasn't made a default, and those may bill somewhere a
 session can't run.
+
+Once one of an agent's sessions answers, its model is known to work, so the
+agent's next runs and workers start on it wherever their host lists it.
 """
 
 from __future__ import annotations
@@ -35,6 +38,8 @@ DEFAULT_AGENT_EFFORT = "medium"
 DEFAULTS_APPLIED_LABEL_KEY = "omni_agent.launch_defaults"
 #: The label's value: applied under the current pick rule.
 DEFAULTS_APPLIED = "2"
+#: The label's value once a person picked "Default": the launch keeps it.
+DEFAULTS_DEFAULT_PICKED = "default"
 #: Applied under the earlier rule, which took a Claude host's newest listed
 #: model even when nothing named it a default. Such a pick is moved once.
 _LEGACY_DEFAULTS_APPLIED = "1"
@@ -191,6 +196,48 @@ def is_budget_exhausted(host_id: str | None, harness: str | None, model: str | N
     return bool(model) and model.lower() in budget_exhausted_models(host_id, harness)
 
 
+#: How long the model an agent last answered on is preferred for its new sessions.
+ANSWERED_MODEL_TTL_S = 24 * 60 * 60
+# Agent project id -> (concrete model a session there last answered on, monotonic time).
+# A host can list a newer model it can't serve; one the agent's chat just answered on
+# is known to work, so its runs and workers start there too.
+_answered_models: dict[str, tuple[str, float]] = {}
+
+
+def note_model_answered(project_id: str | None, model: str | None) -> None:
+    """Remember that a session in agent project *project_id* just answered on *model*."""
+    if project_id and model:
+        _answered_models[project_id] = (_model_key(model), time.monotonic())
+
+
+def answered_model(project_id: str | None) -> str | None:
+    """The model an agent's session last answered on, lowercased, or ``None``."""
+    entry = _answered_models.get(project_id) if project_id else None
+    if entry is None:
+        return None
+    model, seen = entry
+    if time.monotonic() - seen > ANSWERED_MODEL_TTL_S:
+        _answered_models.pop(project_id or "", None)
+        return None
+    return model
+
+
+def _answered_row(rows: list[Any], model: str | None, skip: frozenset[str]) -> str | None:
+    """The id of the host's row that runs *model*, unless it's skipped."""
+    if model is None:
+        return None
+    matches = [
+        row
+        for row in rows
+        if isinstance(row, Mapping)
+        and isinstance(row.get("id"), str)
+        and row["id"]
+        and _model_key(str(row.get("model") or row["id"])) == model
+        and not _is_exhausted(row, skip)
+    ]
+    return str(max(matches, key=_rank)["id"]) if matches else None
+
+
 def _is_exhausted(row: Mapping[str, Any], skip: frozenset[str]) -> bool:
     # A family alias such as "opus" runs its concrete model, so either name counts.
     return any(str(row.get(key) or "").lower() in skip for key in ("id", "model"))
@@ -213,8 +260,30 @@ def pick_default_model(
         # With every named default out of budget, the harness's own default would
         # be one of them, so the strongest model left runs instead.
         if named or not any(_names_a_default(row) for row in rows if row not in usable):
+            full = [row for row in usable if _is_full(row)]
+            # A lightweight default such as Haiku gives way to a full model the host
+            # serves with budget left: agents start on the strongest model offered.
+            if named and not _is_full(max(named, key=_rank)) and full:
+                return _settled_full_model(full)
             usable = named
     return strongest_model(usable)
+
+
+def _is_full(row: Mapping[str, Any]) -> bool:
+    return isinstance(row.get("id"), str) and bool(row["id"]) and _rank(row)[0]
+
+
+def _settled_full_model(rows: list[Mapping[str, Any]]) -> str:
+    """The strongest family's earliest listed version among *rows*.
+
+    No default names any of them, and a version newer than another of its family
+    is one the host's organization hasn't made a default yet (it may bill
+    somewhere a session can't run), so it stays opt-in.
+    """
+    family = max(_rank(row)[1] for row in rows)
+    in_family = [row for row in rows if _rank(row)[1] == family]
+    oldest = min(_rank(row)[2] for row in in_family)
+    return str(max((row for row in in_family if _rank(row)[2] == oldest), key=_rank)["id"])
 
 
 async def _usable_rows(harness: str, model_options: Callable[[str], Any]) -> list[Any]:
@@ -231,19 +300,23 @@ async def _usable_rows(harness: str, model_options: Callable[[str], Any]) -> lis
 
 
 async def default_model(
-    harness: str, model_options: Callable[[str], Any], *, host_id: str | None = None
+    harness: str,
+    model_options: Callable[[str], Any],
+    *,
+    host_id: str | None = None,
+    proven: str | None = None,
 ) -> str | None:
     """The strongest launchable model the host lists for *harness*, or ``None``.
 
     :param model_options: Awaitable factory returning the host's rows for a harness.
     :param host_id: The host, so a model recently out of budget there is skipped.
+    :param proven: A concrete model known to answer (see :func:`answered_model`);
+        it wins when the host lists it.
     """
     try:
-        return pick_default_model(
-            harness,
-            await _usable_rows(harness, model_options),
-            skip=budget_exhausted_models(host_id, harness),
-        )
+        rows = await _usable_rows(harness, model_options)
+        skip = budget_exhausted_models(host_id, harness)
+        return _answered_row(rows, proven, skip) or pick_default_model(harness, rows, skip=skip)
     except Exception:
         _logger.debug("model options unavailable for %s", harness, exc_info=True)
         return None
@@ -259,10 +332,12 @@ async def apply_agent_launch_defaults(
 ) -> None:
     """Pin an agent's session to the strongest model at Medium, once.
 
-    Only fills what is unset, so a model or effort someone picked stays. Once
-    a model is settled the session is marked, so a later "Default" pick
-    survives relaunches; a host that couldn't list its models in time is asked
-    again on the next launch. Never raises, so it can't fail a launch.
+    Only fills what is unset, so a model or effort someone picked stays,
+    "Default" included. The session is marked only once it has a model; a
+    session marked but left with none that nobody chose (a harness switch drops
+    the model, and the new harness's host may not list its models in time) is
+    pinned again, so it never starts on whatever lightweight model the host
+    falls back to. Never raises, so it can't fail a launch.
 
     :param conv: The session about to launch.
     :param conversation_store: Where the pinned values are saved.
@@ -288,7 +363,10 @@ async def _apply(
 
     if harness is None:
         return
-    if not after_harness_switch and DEFAULTS_APPLIED_LABEL_KEY in conv.labels:
+    mark = conv.labels.get(DEFAULTS_APPLIED_LABEL_KEY)
+    if not after_harness_switch and mark == DEFAULTS_DEFAULT_PICKED:
+        return
+    if not after_harness_switch and mark is not None and conv.model_override is not None:
         await _move_legacy_pick(conv, conversation_store, harness, model_options)
         return
     if not await asyncio.to_thread(_is_agent_session, conv):
@@ -296,7 +374,12 @@ async def _apply(
     model = (
         None
         if conv.model_override is not None
-        else await default_model(harness, model_options, host_id=conv.host_id)
+        else await default_model(
+            harness,
+            model_options,
+            host_id=conv.host_id,
+            proven=answered_model(conv.project_id),
+        )
     )
     effort = default_effort(harness)
 
@@ -415,6 +498,69 @@ The next message hands it to the pane in-band, then clears it.
 """
 BUDGET_MOVED_FROM_LABEL_KEY = "omni_agent.budget_moved_from"
 """The model, out of budget, that a session was moved off. Kept as a record."""
+
+
+async def repin_retired_pick(
+    conv: Conversation,
+    conversation_store: ConversationStore,
+    harness: str | None,
+    model_options: Callable[[str], Any],
+    retired: str,
+) -> str | None:
+    """Move an agent's session whose pick its host stopped serving onto the strongest one left.
+
+    The pane already relaunched on its provider's default, which can be a much
+    weaker model; the next message hands it the new pick (see
+    :data:`BUDGET_MOVED_MODEL_LABEL_KEY`). A pick made since the retirement
+    wins. Never raises.
+
+    :param conv: The session whose pick was just retired, e.g. after a relaunch.
+    :param harness: The harness it runs, e.g. ``"claude-native"``.
+    :param model_options: Awaitable factory returning the host's rows for a harness.
+    :param retired: The pick the launch couldn't serve, so it isn't chosen again.
+    :returns: The model the session moved to, or ``None`` when it didn't move.
+    """
+    try:
+        return await _repin_retired(conv, conversation_store, harness, model_options, retired)
+    except Exception:
+        _logger.warning("Couldn't move an agent session off a retired model", exc_info=True)
+        return None
+
+
+async def _repin_retired(
+    conv: Conversation,
+    conversation_store: ConversationStore,
+    harness: str | None,
+    model_options: Callable[[str], Any],
+    retired: str,
+) -> str | None:
+    import asyncio
+
+    if harness is None or not await asyncio.to_thread(_is_agent_session, conv):
+        return None
+    skip = budget_exhausted_models(conv.host_id, harness) | {retired.lower()}
+    target = pick_default_model(harness, await _usable_rows(harness, model_options), skip=skip)
+    if target is None:
+        return None
+
+    def write() -> bool:
+        fresh = conversation_store.get_conversation(conv.id)
+        if fresh is None or fresh.model_override is not None:
+            return False
+        conversation_store.update_conversation_with_changes(
+            conv.id,
+            model_override=target,
+            label_updates={BUDGET_MOVED_MODEL_LABEL_KEY: target},
+        )
+        return True
+
+    if not await asyncio.to_thread(write):
+        return None
+    _logger.info(
+        "Agent session moved off a model its host no longer serves",
+        extra={"session_id": conv.id, "from_model": retired, "model_override": target},
+    )
+    return target
 
 
 def _move_off(
@@ -624,3 +770,83 @@ async def _move(
         extra={"session_id": conv.id, "from_model": failed, "model_override": target},
     )
     return target
+
+
+# Text Claude Code writes in place of a reply when the model call failed.
+_CLI_ERROR_REPLY = re.compile(r"\A\s*(?:Please run /login\s*·\s*)?API Error\b")
+# Session id -> the reply item last credited, so a later idle (after a model
+# switch, say) can't credit the new model with an old reply.
+_credited_replies: dict[str, str] = {}
+_CREDITED_REPLIES_MAX = 4096
+
+
+def reset_answered_models() -> None:
+    """Forget every recorded answer, as when a server starts."""
+    _answered_models.clear()
+    _credited_replies.clear()
+
+
+def _model_key(model: str) -> str:
+    """*model* spelled for comparison: lowercased, without a context marker or catalog prefix."""
+    key = model.strip().lower().removesuffix("[1m]")
+    at = key.find("claude-")
+    return key[at:] if at > 0 else key
+
+
+def _is_error_reply(text: str) -> bool:
+    from omnigent.runner.launch_failure import (
+        is_model_endpoint_disabled_error,
+        plain_budget_api_error,
+    )
+
+    return bool(
+        _CLI_ERROR_REPLY.match(text)
+        or is_model_endpoint_disabled_error(text)
+        or plain_budget_api_error(text) is not None
+    )
+
+
+def _latest_reply(conversation_store: ConversationStore, conversation_id: str) -> Any | None:
+    """The newest assistant message after the last user message, or ``None``."""
+    from omnigent.entities.conversation import MessageData
+
+    page = conversation_store.list_items(conversation_id, limit=20, order="desc", type="message")
+    for item in page.data:
+        data = item.data
+        if not isinstance(data, MessageData) or data.is_meta:
+            continue
+        return item if data.role == "assistant" else None
+    return None
+
+
+def note_answered_turn(conversation_store: ConversationStore, conversation_id: str) -> None:
+    """Record the model an agent's session answered on, once its turn ended with a reply.
+
+    Wired as a turn-ended and run-succeeded hook, so it runs on the live-state
+    worker and must stay quick. A reply that is Claude Code's own error text
+    doesn't count, and each reply is credited once. Never raises.
+
+    :param conversation_store: Where the session is read.
+    :param conversation_id: The session whose turn just ended.
+    """
+    try:
+        conv = conversation_store.get_conversation(conversation_id)
+        model = None if conv is None else conv.reported_model or conv.model_override
+        if conv is None or model is None or not conv.project_id:
+            return
+        if not _is_agent_session(conv):
+            return
+        reply = _latest_reply(conversation_store, conversation_id)
+        if reply is None or _credited_replies.get(conversation_id) == reply.id:
+            return
+        from omnigent.server.routes._sessions.helpers import _message_text
+
+        text = _message_text(reply.data.content)
+        if not text or _is_error_reply(text):
+            return
+        if len(_credited_replies) >= _CREDITED_REPLIES_MAX:
+            _credited_replies.clear()
+        _credited_replies[conversation_id] = reply.id
+        note_model_answered(conv.project_id, model)
+    except Exception:
+        _logger.debug("couldn't record %s's answering model", conversation_id, exc_info=True)

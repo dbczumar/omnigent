@@ -335,7 +335,7 @@ class TriggerTemplateInput(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    source: Literal["pagerduty", "jira", "github", "linear", "slack", "google_calendar"]
+    source: Literal["pagerduty", "jira", "github", "linear", "slack", "google_calendar", "gmail"]
     event: str = Field(min_length=1, max_length=64)
     scope: str = Field(max_length=2000)
     scope_operator: Literal["is", "in", "contains"] | None = None
@@ -496,8 +496,8 @@ def _validate_trigger_template_create(body: CreateScheduledTaskRequest) -> None:
     ]
     if clashing:
         raise ValueError(
-            f"trigger_template takes no {', '.join(clashing)}: the server writes the "
-            "prompt and polling schedule from it"
+            f"trigger_template takes no {', '.join(clashing)}: the prompt and schedule "
+            "come from the template"
         )
     if body.session_id is not None or body.source_session_id is not None:
         raise ValueError(
@@ -795,6 +795,47 @@ def queue_mode_supported(request: Request) -> bool:
     database scheduler from before queuing would start a queued run at once.
     """
     return bool(getattr(request.app.state, "automation_overlap_queue_enabled", False))
+
+
+def accepted_overlap_modes(state: Any) -> list[str]:
+    """The ``overlap_mode`` values this server saves, as ``/v1/info`` lists them.
+
+    :param state: The app's ``app.state``.
+    :returns: Modes in order, e.g. ``["allow"]``; ``allow`` is always there.
+    """
+    automations_on = bool(getattr(state, "automations_available", lambda: False)())
+    return [
+        mode
+        for mode, enabled in (
+            ("allow", True),
+            ("skip", getattr(state, "automation_overlap_mode_enabled", False)),
+            ("queue", getattr(state, "automation_overlap_queue_enabled", False)),
+        )
+        if enabled and (automations_on or mode == "allow")
+    ]
+
+
+def unaccepted_overlap_mode_error(state: Any, arguments: dict[str, Any]) -> str | None:
+    """A plain refusal for an ``overlap_mode`` this server would not save, else ``None``.
+
+    Checked before a task change is reviewed, so the call fails at once instead of
+    after a person approves a task the server then refuses.
+    """
+    if "overlap_mode" not in arguments:
+        return None
+    mode = arguments["overlap_mode"]
+    accepted = accepted_overlap_modes(state)
+    if mode in accepted:
+        return None
+    if accepted == ["allow"]:
+        return (
+            f"overlap_mode {mode!r} isn't available on this server. Leave overlap_mode "
+            "out: each scheduled run starts even if the previous one is still going."
+        )
+    return (
+        f"overlap_mode {mode!r} isn't available on this server. Use one of "
+        f"{', '.join(map(repr, accepted))}, or leave overlap_mode out."
+    )
 
 
 def _require_overlap_mode_support(request: Request, overlap_mode: str) -> None:
@@ -1110,7 +1151,7 @@ async def require_scoped_trigger_projects(request: Request, trigger: dict[str, A
         return
     if source.unresolved or not own or projects is None or not projects <= own:
         raise OmnigentError(
-            "A project-scoped agent's event trigger must set project_ids to its own projects",
+            "This agent's event trigger must set project_ids to its own projects",
             code=ErrorCode.FORBIDDEN,
         )
 
@@ -2651,15 +2692,27 @@ def create_scheduled_tasks_router(
         project = project_store.get(project_id, user_id=_project_owner(owner))
         return project is not None and project.name == DEFAULT_AUTOMATION_PROJECT_NAME
 
+    def _chat_host(request: Request, host_id: str | None) -> str | None:
+        """The asking chat's host, when its owner's automations may run there."""
+        host_store = getattr(request.app.state, "host_store", None)
+        if host_id is None or host_store is None:
+            return None
+        host = host_store.get_host(host_id)
+        user_id = require_user(request, auth_provider)
+        if host is None or host.sandbox_provider is not None:
+            return None
+        return host_id if user_id is None or host.user_id == user_id else None
+
     def _target_calling_agent(
         request: Request, body: CreateScheduledTaskRequest, source_id: str | None
     ) -> CreateScheduledTaskRequest:
-        """Aim a create that names no agent at the agent of the session asking for it.
+        """Aim a create that names no agent, or the asking session's own, at that agent.
 
         An agent asked in chat for an automation means one that runs as itself. A run
         that continues a session runs as that session's agent. From a person's chat
         with an Omni Agent, the task targets that Omni Agent, in place of the default
-        project a runner adds, but not of a project the call names.
+        project a runner adds, but not of a project the call names, and runs on the
+        chat's host unless it names one. A create naming another agent is left as is.
 
         :raises OmnigentError: 400 when no verified source session names an agent.
         """
@@ -2668,6 +2721,14 @@ def create_scheduled_tasks_router(
             # Without auth the runner's source header is the only record of the caller.
             source_id = (request.headers.get(ORCHESTRATION_SOURCE_HEADER) or "").strip() or None
         source = conversation_store.get_conversation(source_id) if source_id else None
+        if body.agent_id is not None and (
+            body.session_id is not None
+            or source is None
+            or source.agent_id != body.agent_id
+            or (body.project_id is not None and body.project_id == source.project_id)
+        ):
+            # Only the default project a runner adds needs swapping for the agent's own.
+            return body
         if body.session_id is not None:
             # Scope and ownership checks on the continued session follow in the create.
             continued = conversation_store.get_conversation(body.session_id)
@@ -2693,6 +2754,9 @@ def create_scheduled_tasks_router(
             if agent_project is not None:
                 # model_copy skips the validator that mirrors omni_agent_id into project_id.
                 update["omni_agent_id"] = update["project_id"] = agent_project.id
+                if body.host_id is None and body.execution_target == "connected_host":
+                    # Its runs need what the chat's host has, such as its MCP servers.
+                    update["host_id"] = _chat_host(request, source.host_id)
         return body.model_copy(update=update)
 
     async def _create_task(
@@ -2721,8 +2785,7 @@ def create_scheduled_tasks_router(
             permission_store=permission_store,
             required=guarded,
         )
-        if body.agent_id is None:
-            body = await asyncio.to_thread(_target_calling_agent, request, body, agent_source_id)
+        body = await asyncio.to_thread(_target_calling_agent, request, body, agent_source_id)
         scope = request.app.state.agent_session_scope
         origin = await asyncio.to_thread(scope.automation_origin, request)
         factory = getattr(request.app.state, "factory", None)

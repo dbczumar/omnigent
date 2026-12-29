@@ -7,19 +7,6 @@ import { authenticatedFetch } from "./identity";
 import { apiErrorFromResponse } from "./apiError";
 import { timezoneRequestHeaders } from "./timezones";
 
-/** This month's work from an agent's board (server: `agent_activity`). */
-export interface OmniAgentActivity {
-  /** PRs merged since `since`, or null until the board's PR snapshot is built. */
-  merged_prs: number | null;
-  merged_prs_more?: boolean;
-  tasks_done: number;
-  tasks_done_more?: boolean;
-  /** Start of the month counted, in epoch seconds (UTC). */
-  since: number;
-  /** One line, e.g. "7 PRs merged · 12 tasks done this month". */
-  summary: string;
-}
-
 export interface OmniAgent {
   object: "omni_agent";
   id: string;
@@ -52,8 +39,6 @@ export interface OmniAgent {
   is_new?: boolean;
   /** The monthly spend limit in micro-dollars, or null for no limit. */
   monthly_limit_micros?: number | null;
-  /** What the agent got done this month, or null when its board can't be read. */
-  activity?: OmniAgentActivity | null;
   /** When the agent was deleted, for one in the recently deleted list. */
   deleted_at?: number | null;
   /** Last moment a deleted agent can be restored. */
@@ -108,8 +93,13 @@ export async function listOmniAgents(signal?: AbortSignal): Promise<OmniAgent[]>
   return body.data;
 }
 
+/** The new-agent chat: nothing is created until its first message is sent. */
+export const NEW_AGENT_PARAM = "new-agent";
+export const NEW_AGENT_CHAT_PATH = `/?${NEW_AGENT_PARAM}=1`;
+
+/** With no name the server names the agent "New agent" and it renames itself on its first turn. */
 export async function createOmniAgent(input: {
-  name: string;
+  name?: string;
   description?: string;
   instructions?: string;
 }): Promise<OmniAgent> {
@@ -423,6 +413,19 @@ export async function restoreOmniAgent(agentId: string): Promise<OmniAgent> {
   );
 }
 
+/** The caller's agents with a turn running, and the tasks their workers run. */
+export interface OmniAgentsWorking {
+  agents: string[];
+  tasks: { project_id: string; ticket_id: string }[];
+}
+
+/** Its own root, so refreshing the agent list doesn't refetch it and the reverse. */
+export const OMNI_AGENTS_WORKING_QUERY_KEY = ["omni-agents-working"] as const;
+
+export async function getOmniAgentsWorking(signal?: AbortSignal): Promise<OmniAgentsWorking> {
+  return json(await authenticatedFetch(`${BASE}/working`, { signal }));
+}
+
 export const DELETED_OMNI_AGENTS_QUERY_KEY = ["omni-agents", "deleted"] as const;
 
 /** The caller's deleted agents that can still be restored, newest first. */
@@ -553,4 +556,77 @@ export async function removeOmniAgentFromSlack(agentId: string): Promise<OmniAge
       retryRateLimited: true,
     }),
   );
+}
+
+/** A skill the agent saved as it learned a procedure (server: `skill_view`). */
+export interface OmniAgentSkill {
+  name: string;
+  description: string;
+  /** Epoch seconds of the last write. */
+  updated_at: number;
+}
+
+/** A skill with its instructions and any extra files (server: `skill_view(full=True)`). */
+export interface OmniAgentSkillDetail extends OmniAgentSkill {
+  instructions: string;
+  files: Record<string, string>;
+}
+
+export function omniAgentSkillsQueryKey(agentId: string) {
+  return [...OMNI_AGENTS_QUERY_KEY, agentId, "skills"] as const;
+}
+
+/** The agent's skills; anyone who can read the agent may list them. */
+export async function listOmniAgentSkills(
+  agentId: string,
+  signal?: AbortSignal,
+): Promise<OmniAgentSkill[]> {
+  const body = await json<{ data: OmniAgentSkill[] }>(
+    await authenticatedFetch(`${BASE}/${encodeURIComponent(agentId)}/skills`, { signal }),
+  );
+  return body.data;
+}
+
+export async function getOmniAgentSkill(
+  agentId: string,
+  name: string,
+  signal?: AbortSignal,
+): Promise<OmniAgentSkillDetail> {
+  return json(
+    await authenticatedFetch(
+      `${BASE}/${encodeURIComponent(agentId)}/skills/${encodeURIComponent(name)}`,
+      { signal },
+    ),
+  );
+}
+
+/**
+ * Change a skill's description or instructions (owner and Managers). Fields left out,
+ * files included, keep their saved values.
+ */
+export async function updateOmniAgentSkill(
+  agentId: string,
+  name: string,
+  change: { description?: string; instructions?: string },
+): Promise<OmniAgentSkill & { status: "created" | "updated" }> {
+  return json(
+    await authenticatedFetch(
+      `${BASE}/${encodeURIComponent(agentId)}/skills/${encodeURIComponent(name)}`,
+      {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(change),
+        retryRateLimited: true,
+      },
+    ),
+  );
+}
+
+/** Delete a skill (owner and Managers). */
+export async function deleteOmniAgentSkill(agentId: string, name: string): Promise<void> {
+  const res = await authenticatedFetch(
+    `${BASE}/${encodeURIComponent(agentId)}/skills/${encodeURIComponent(name)}`,
+    { method: "DELETE", retryRateLimited: true },
+  );
+  if (!res.ok) throw await apiErrorFromResponse(res);
 }
