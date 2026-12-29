@@ -32,7 +32,14 @@ import logging
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
 
 from omnigent.errors import ErrorCode, OmnigentError
 from omnigent.factory import agent_spend
@@ -182,6 +189,15 @@ class TaskRecord(BaseModel):
             '"whenever". A hand-off message\'s Priority line counts too. Left out otherwise.'
         ),
     )
+
+    @field_validator("priority", mode="before")
+    @classmethod
+    def _board_spelling(cls, value: Any) -> Any:
+        # The board takes any case and "none"; a model writing either still files the task.
+        if isinstance(value, str):
+            value = value.strip().lower()
+            return None if value == "none" else value
+        return value
 
 
 def hand_off_request(

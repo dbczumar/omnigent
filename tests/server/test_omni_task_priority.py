@@ -30,7 +30,9 @@ from tests.server.test_omni_agent_sessions import _register
 def test_record_takes_a_priority_level_and_leaves_it_out_by_default() -> None:
     assert TaskRecord.model_validate({"title": "x"}).priority is None
     assert TaskRecord.model_validate({"title": "x", "priority": "urgent"}).priority == "urgent"
-    for wrong in ("none", "critical", "Urgent", 1):
+    assert TaskRecord.model_validate({"title": "x", "priority": " Urgent"}).priority == "urgent"
+    assert TaskRecord.model_validate({"title": "x", "priority": "none"}).priority is None
+    for wrong in ("critical", 1):
         with pytest.raises(ValidationError):
             TaskRecord.model_validate({"title": "x", "priority": wrong})
 
@@ -46,7 +48,8 @@ def test_guidance_sets_priority_from_the_chat_and_carries_it_onto_filed_work() -
     assert "with a `priority` when they made one" in OMNI_GUIDANCE
     assert "urgent: …" in OMNI_GUIDANCE
     assert "with this task's priority" in BACK_OFFICE_SECTION
-    assert "takes that ticket's priority" in _BOARD_BASICS
+    assert "takes that ticket's priority; a follow-up that\ncan wait" in _BOARD_BASICS
+    assert "its `priority` when the message gives one" in OMNI_GUIDANCE
 
 
 async def _ticket(client: Any, project_id: str, ticket_id: str) -> dict[str, Any]:

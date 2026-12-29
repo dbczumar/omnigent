@@ -68,9 +68,10 @@ Triage, review and take up work in that order, tickets without one last.
 - High: take it next. High and below go at the normal pace; you may batch low work.
 At every level, never skip or shorten a review, test or approval gate, or go over the
 budget. Set a priority when filing only when the source makes it obvious, such as an
-outage or a named deadline, and say why on the ticket. Work you file for a ticket (a
-child, a follow-up or a request on another board) takes that ticket's priority. Changing
-a priority is a Manager's call, but anyone may raise a ticket to urgent.
+outage or a named deadline, and say why on the ticket. Work a ticket needs done (a child,
+or a request on another board it waits on) takes that ticket's priority; a follow-up that
+can wait is filed at the level its own source makes obvious. Changing a priority is a
+Manager's call, but anyone may raise a ticket to urgent.
 
 ### Your instructions are a snapshot
 This session received the project's instructions and its role's instructions when it
