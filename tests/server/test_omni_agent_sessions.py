@@ -19,6 +19,7 @@ from omnigent.factory.ticket_store import SqlAlchemyProjectTicketStore
 from omnigent.factory.tools import FactoryTools
 from omnigent.omni_agents.guidance import (
     CONFLICT_ORDER,
+    KEEP_GOING_GUIDANCE,
     OMNI_GUIDANCE,
     ROLE_OMNI_GUIDANCE,
     OmniGuidanceProvider,
@@ -48,13 +49,18 @@ pytestmark = pytest.mark.asyncio
 INSTRUCTIONS = "Keep Alice's release work moving."
 
 
-def _agent_project(db_uri: str, *, owner: str = ALICE) -> str:
+def _agent_project(
+    db_uri: str, *, owner: str = ALICE, name: str = "Omni", builtin: str | None = "omni"
+) -> str:
     """An Omni Agent's hidden project, stored the way agent creation stores it."""
+    block: dict[str, Any] = {"v": 1, "instructions": INSTRUCTIONS}
+    if builtin is not None:
+        block["builtin"] = builtin
     project = SqlAlchemyProjectStore(db_uri).create(
         uuid.uuid4().hex,
-        name="Omni",
+        name=name,
         user_id=owner,
-        config={"omni_agent": {"v": 1, "instructions": INSTRUCTIONS, "builtin": "omni"}},
+        config={"omni_agent": block},
     )
     return project.id
 
@@ -135,6 +141,34 @@ async def test_track_message_records_a_task_on_the_agents_board(
         role_text = current_session_instructions(role) or ""
         assert role_text.startswith(ROLE_OMNI_GUIDANCE.format(name="Omni"))
         assert guidance not in role_text and CONFLICT_ORDER in role_text
+    finally:
+        for stop in unregister:
+            stop()
+
+
+async def test_a_created_agent_and_its_workers_take_the_clear_next_step(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client = client_for("factory")
+    unregister = _register(client)
+    try:
+        project_id = _agent_project(db_uri, name="On-call helper", builtin=None)
+        thread = _agent_in(db_uri, project_id)
+        conversations = SqlAlchemyConversationStore(db_uri)
+        conv = conversations.get_conversation(thread[ORCHESTRATION_SOURCE_HEADER])
+        assert conv is not None
+        activated = await client.post(f"/v1/omni-agents/{project_id}/activate", headers=HEADERS)
+        assert activated.status_code == 200, activated.text
+
+        text = current_session_instructions(conv) or ""
+        assert text.startswith(OMNI_GUIDANCE.format(name="On-call helper"))
+        assert KEEP_GOING_GUIDANCE in text
+
+        conversations.set_labels(conv.id, {PROJECT_IDENTITY_LABEL_KEY: "0" * 32})
+        role = conversations.get_conversation(conv.id)
+        assert role is not None
+        assert KEEP_GOING_GUIDANCE in (current_session_instructions(role) or "")
     finally:
         for stop in unregister:
             stop()
