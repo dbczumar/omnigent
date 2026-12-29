@@ -473,12 +473,6 @@ it("shows an agent's entry when its row is hovered", async () => {
       managers: ["bob.jones@example.com"],
       shared: true,
       access: "manager",
-      activity: {
-        merged_prs: 3,
-        tasks_done: 2,
-        since: 0,
-        summary: "3 PRs merged · 2 tasks done this month",
-      },
     }),
   ]);
   renderSection();
@@ -490,9 +484,8 @@ it("shows an agent's entry when its row is hovered", async () => {
   expect(entry).toHaveTextContent("Cuts and ships releases");
   expect(entry).toHaveTextContent("OwnerAlice Smith");
   expect(entry).toHaveTextContent("ManagersBob Jones");
-  expect(screen.getByTestId("sidebar-agent-release-entry-activity")).toHaveTextContent(
-    "3 PRs merged · 2 tasks done this month",
-  );
+  // No results of finished work, such as tasks done or PRs merged.
+  expect(entry).not.toHaveTextContent(/merged|done|activity/i);
 });
 
 it("spins an agent's row while the server says one of its sessions has a turn running", async () => {
