@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, render, screen, within } from "@testing-library/react";
 import type { ComponentProps } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -23,6 +23,7 @@ vi.mock("@/lib/lastAssistantText", async (importOriginal) => ({
 
 afterEach(() => {
   viewport.isMobile = false;
+  vi.restoreAllMocks();
   cleanup();
   writeProjectKanbanNestedCards(false);
 });
@@ -88,8 +89,8 @@ describe("ProjectKanbanBoard", () => {
     viewport.isMobile = isMobile;
     renderBoard({ sessions: [], newSessionAction: <button type="button">New session</button> });
     const empty = within(screen.getByTestId("project-empty"));
-    expect(empty.getByRole("heading", { name: "No sessions yet" })).toBeVisible();
-    expect(empty.getByText(/This project’s sessions show up here/)).toBeVisible();
+    expect(empty.getByRole("heading", { name: "No sessions here" })).toBeVisible();
+    expect(empty.getByText(/This project’s active sessions show up here/)).toBeVisible();
     expect(empty.getByRole("button", { name: "New session" })).toBeVisible();
     // No lanes or tabs that would all read 0.
     expect(screen.queryByRole("tab")).toBeNull();
@@ -109,13 +110,12 @@ describe("ProjectKanbanBoard", () => {
 
   it("marks the end of a phone's status tabs that runs past the edge", () => {
     viewport.isMobile = true;
+    // Measured on mount, before anyone scrolls.
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(390);
+    vi.spyOn(HTMLElement.prototype, "scrollWidth", "get").mockReturnValue(520);
     renderBoard();
     const tabs = screen.getAllByRole("tab").map((tab) => tab.textContent?.replace(/\d+$/, ""));
     expect(tabs).toEqual([...KANBAN_COLUMNS]);
-    const strip = screen.getByRole("tablist").parentElement!;
-    Object.defineProperty(strip, "clientWidth", { configurable: true, value: 390 });
-    Object.defineProperty(strip, "scrollWidth", { configurable: true, value: 520 });
-    fireEvent.scroll(strip);
     expect(screen.getByTestId("lane-tabs-more-end")).toBeInTheDocument();
     expect(screen.queryByTestId("lane-tabs-more-start")).toBeNull();
   });

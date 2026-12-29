@@ -321,12 +321,12 @@ export function ProjectHomeTitle({ projectName: routeName }: { projectName: stri
 /** The phone page's own title row, as Tasks and Automations have, with its labeled create action. */
 export function ProjectPhoneHeading({ projectName: routeName }: { projectName: string }) {
   const { projectName } = useProjectHomeConfig(routeName);
-  const { projectId, canCreateSession } = useFactoryProject(projectName);
+  const { projectId, pending, canCreateSession } = useFactoryProject(projectName);
   return (
     <div className="flex shrink-0 items-start justify-between gap-4 px-4 pb-3">
-      <h1 className="line-clamp-2 min-w-0 text-2xl font-medium wrap-anywhere">{projectName}</h1>
-      {/* A Factory project creates tickets, from its own menu. */}
-      {projectId === null && (
+      <h1 className="line-clamp-3 min-w-0 text-2xl font-medium wrap-anywhere">{projectName}</h1>
+      {/* A Factory project creates tickets, from its own menu; until it's known, offer neither. */}
+      {projectId === null && !pending && (
         <ProjectNewSessionButton
           projectName={projectName}
           canCreateSession={canCreateSession}

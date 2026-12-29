@@ -262,10 +262,10 @@ export function ProjectKanbanBoard({
         style={{ paddingBottom: overlayClearance }}
       >
         <div className="flex max-w-sm flex-col gap-1">
-          <h2 className="text-base font-medium">No sessions yet</h2>
+          <h2 className="text-base font-medium">No sessions here</h2>
           <p className="text-muted-foreground text-pretty">
-            This project’s sessions show up here, grouped by what needs your attention, what’s
-            working and what’s done.
+            This project’s active sessions show up here, grouped by what needs your attention,
+            what’s working and what’s done.
           </p>
         </div>
         {newSessionAction}

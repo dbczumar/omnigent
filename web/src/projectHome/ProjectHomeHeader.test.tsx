@@ -1762,6 +1762,7 @@ describe("ProjectHomeTitle", () => {
   it.each([
     { name: "a ticket project", factoryProjectId: "project-1", canCreateSession: true },
     { name: "someone who can't start one", factoryProjectId: null, canCreateSession: false },
+    { name: "a project still loading", factoryProjectId: null, pending: true },
   ])("titles a phone's page without New session for $name", ({ name: _name, ...access }) => {
     Object.assign(mocks, { isMobile: true, ...access });
     render(
