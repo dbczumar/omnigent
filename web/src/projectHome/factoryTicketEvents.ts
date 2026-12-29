@@ -313,6 +313,16 @@ export function eventSummary(event: TicketEvent, labelsBefore?: readonly TicketL
         if (clearedBy !== undefined) phrases.push(askEnded(clearedBy));
       }
       if ("related_ids" in fields) phrases.push("changed the related tickets");
+      const child = fields.children as { action?: unknown } | undefined;
+      if (typeof child === "object" && child !== null) {
+        const verb = { added: "added", moved: "moved", removed: "removed" }[String(child.action)];
+        phrases.push(verb ? `${verb} a child ticket` : "changed the child tickets");
+      }
+      if ("parent" in fields) {
+        phrases.push(
+          fields.parent ? "made it a child of another ticket" : "removed it from its parent",
+        );
+      }
       return phrases.length > 0 ? joined(phrases) : "updated the ticket";
     }
     default:

@@ -46,7 +46,9 @@ from sqlalchemy.orm import Session, defer, undefer
 from sqlalchemy.orm.attributes import set_committed_value
 
 from omnigent.db.db_models import (
+    PROJECT_TICKET_CHILDREN_MAX,
     PROJECT_TICKET_EVENT_PAYLOAD_MAX_STORED_BYTES,
+    PROJECT_TICKET_REF_BYTES,
     SqlProject,
     SqlProjectIdentity,
     SqlProjectTicket,
@@ -173,6 +175,10 @@ TICKET_EVENT_CAP = 2000
 STAGE_MOVE_RESERVE = 100
 #: Most related ticket ids one ticket records.
 RELATED_IDS_MAX = 32
+#: Most child tickets one parent orders.
+CHILDREN_MAX = PROJECT_TICKET_CHILDREN_MAX
+#: Most parents a child-placement check walks up, so a cycle is refused.
+FAMILY_DEPTH_MAX = 16
 
 #: Most tickets one bulk read takes: every ticket a full page relates to.
 TICKET_READ_MAX = TICKET_PAGE_MAX * RELATED_IDS_MAX
@@ -363,6 +369,39 @@ class Ticket:
     updated_at: int
     owner_id: str | None = None
     number: int | None = None
+
+
+@dataclass(frozen=True, order=True)
+class TicketRef:
+    """A ticket on any project: a parent or child link."""
+
+    project_id: str
+    ticket_id: str
+
+    def view(self) -> dict[str, str]:
+        return {"project_id": self.project_id, "ticket_id": self.ticket_id}
+
+
+@dataclass(frozen=True)
+class TicketFamily:
+    """A ticket's parent, if any, and its children in the parent's chosen order."""
+
+    parent: TicketRef | None
+    children: list[TicketRef]
+
+
+@dataclass(frozen=True)
+class FamilyWrite:
+    """What one child placement or removal wrote: both tickets and their events.
+
+    *child* is ``None`` when a removed child no longer exists.
+    """
+
+    family: TicketFamily
+    parent: Ticket
+    parent_events: list[TicketEvent]
+    child: Ticket | None
+    child_events: list[TicketEvent]
 
 
 @dataclass(frozen=True)
@@ -667,6 +706,28 @@ def _pack_related(related_ids: Sequence[str]) -> bytes | None:
     return b"".join(bytes.fromhex(value) for value in ids) or None
 
 
+def _pack_refs(refs: Sequence[TicketRef]) -> bytes | None:
+    return (
+        b"".join(bytes.fromhex(ref.project_id) + bytes.fromhex(ref.ticket_id) for ref in refs)
+        or None
+    )
+
+
+def _unpack_refs(stored: bytes | None) -> list[TicketRef]:
+    if not stored:
+        return []
+    size = PROJECT_TICKET_REF_BYTES
+    return [
+        TicketRef(stored[index : index + 16].hex(), stored[index + 16 : index + size].hex())
+        for index in range(0, len(stored), size)
+    ]
+
+
+def _unpack_ref(stored: bytes | None) -> TicketRef | None:
+    refs = _unpack_refs(stored)
+    return refs[0] if refs else None
+
+
 def _unpack_related(stored: bytes | None) -> list[str]:
     if not stored:
         return []
@@ -726,6 +787,69 @@ def _ticket_row(
         statement = statement.with_for_update()
     rows = select_envelope_rows(session, statement, SqlProjectTicket)
     return rows[0] if rows else None
+
+
+def _family_row(
+    session: Session, ref: TicketRef, *, include_number: bool, lock: bool
+) -> SqlProjectTicket | None:
+    """A ticket's row with its parent and child links loaded, optionally locked."""
+    statement = (
+        _ticket_select(include_number=include_number)
+        .options(undefer(SqlProjectTicket.child_refs), undefer(SqlProjectTicket.parent_ref))
+        .where(
+            SqlProjectTicket.workspace_id == current_workspace_id(),
+            SqlProjectTicket.project_id == ref.project_id,
+            SqlProjectTicket.id == ref.ticket_id,
+        )
+    )
+    if lock:
+        statement = statement.with_for_update()
+    rows = select_envelope_rows(session, statement, SqlProjectTicket)
+    return rows[0] if rows else None
+
+
+def _link_column(session: Session, ref: TicketRef, column: Any, *, lock: bool) -> Any:
+    """One link column of *ref*'s row, read without decoding the ticket's content."""
+    statement = select(column).where(
+        SqlProjectTicket.workspace_id == current_workspace_id(),
+        SqlProjectTicket.project_id == ref.project_id,
+        SqlProjectTicket.id == ref.ticket_id,
+    )
+    if lock:
+        statement = statement.with_for_update()
+    return session.execute(statement).scalar_one_or_none()
+
+
+def _parent_of(session: Session, ref: TicketRef) -> TicketRef | None:
+    """*ref*'s parent link, locked so a concurrent placement can't close a cycle past it."""
+    return _unpack_ref(_link_column(session, ref, SqlProjectTicket.parent_ref, lock=True))
+
+
+def _claims_child(session: Session, parent: TicketRef, child: TicketRef) -> bool:
+    """Whether *parent* still exists and lists *child*; a back-link without that is stale."""
+    stored = _link_column(session, parent, SqlProjectTicket.child_refs, lock=False)
+    return child in _unpack_refs(stored)
+
+
+def _note_link(
+    session: Session,
+    row: SqlProjectTicket,
+    payload: dict[str, Any],
+    actor: EventActor,
+    *,
+    session_ids: SessionIdCodec,
+) -> list[SqlProjectTicketEvent]:
+    """Record a link change on *row* if its activity has room.
+
+    A full activity log mustn't strand a link, so the link still changes without it.
+    """
+    if not _has_room(row, stage_move=False):
+        return []
+    return [_append(session, row, "updated", payload, actor, session_ids=session_ids)]
+
+
+def _family(row: SqlProjectTicket) -> TicketFamily:
+    return TicketFamily(_unpack_ref(row.parent_ref), _unpack_refs(row.child_refs))
 
 
 def _lock_ticket_counter(session: Session, project_id: str) -> SqlProjectTicketCounter:
@@ -2024,6 +2148,208 @@ class SqlAlchemyProjectTicketStore:
 
         return _sized(
             lambda: run_write_transaction(self._session_immediate, "update_ticket", write)
+        )
+
+    # ── Parent and child links ──────────────────────────────────────────────
+
+    def _ref(self, project_id: str, ticket_id: str) -> TicketRef | None:
+        key = self._ticket_key(project_id, ticket_id)
+        return TicketRef(key[1], key[2]) if key is not None else None
+
+    def get_family(self, project_id: str, ticket_id: str) -> TicketFamily | None:
+        """A ticket's parent and ordered children; ``None`` when the ticket is missing."""
+        ref = self._ref(project_id, ticket_id)
+        if ref is None:
+            return None
+        with self._session("select_ticket_family") as session:
+            row = session.execute(
+                select(SqlProjectTicket.parent_ref, SqlProjectTicket.child_refs).where(
+                    SqlProjectTicket.workspace_id == current_workspace_id(),
+                    SqlProjectTicket.project_id == ref.project_id,
+                    SqlProjectTicket.id == ref.ticket_id,
+                )
+            ).one_or_none()
+        if row is None:
+            return None
+        return TicketFamily(_unpack_ref(row[0]), _unpack_refs(row[1]))
+
+    def place_child(
+        self,
+        parent: TicketRef,
+        child: TicketRef,
+        *,
+        position: int | None,
+        actor: EventActor,
+    ) -> FamilyWrite | None:
+        """Insert *child* into *parent*'s ordered children at *position*, or move it there.
+
+        *position* counts from 0 and is clamped to the list; ``None`` puts the child
+        last. Both tickets are locked, in a fixed order, so concurrent placements
+        can't interleave. A child has one parent: one placed elsewhere must be removed
+        there first, though a back-link its parent no longer backs is overwritten. A
+        placement that would make a ticket its own ancestor is refused; the depth limit
+        counts only the parent's ancestors, so it bounds lookups rather than total depth.
+        The child's side of the link is recorded in its activity only while that has
+        room, so a full log can't strand it.
+
+        :returns: What was written, or ``None`` when either ticket is missing. Moving a
+            child to where it already is writes nothing and records no events.
+        :raises TicketStoreError: For a refused placement.
+        """
+        parent = self._ref(parent.project_id, parent.ticket_id)
+        child = self._ref(child.project_id, child.ticket_id)
+        if parent is None or child is None:
+            return None
+        if parent == child:
+            raise TicketStoreError("A ticket can't be its own child")
+        if position is not None and position < 0:
+            raise TicketStoreError("position must be 0 or more")
+        _check_actor(actor, self._session_ids)
+        numbers_ready = self._ticket_numbers_ready()
+
+        def write(session: Session) -> FamilyWrite | None:
+            rows: dict[TicketRef, SqlProjectTicket] = {}
+            for ref in sorted((parent, child)):
+                row = _family_row(session, ref, include_number=numbers_ready, lock=True)
+                if row is None:
+                    return None
+                rows[ref] = row
+            parent_row, child_row = rows[parent], rows[child]
+            current = _unpack_ref(child_row.parent_ref)
+            if (
+                current is not None
+                and current != parent
+                and _claims_child(session, current, child)
+            ):
+                raise TicketStoreError(
+                    "That ticket already has a parent; remove it from that parent first"
+                )
+            ancestor = _unpack_ref(parent_row.parent_ref)
+            for _depth in range(FAMILY_DEPTH_MAX):
+                if ancestor is None:
+                    break
+                if ancestor == child:
+                    raise TicketStoreError("A ticket can't be a child of its own descendant")
+                ancestor = _parent_of(session, ancestor)
+            else:
+                if ancestor is not None:
+                    raise TicketStoreError(f"Tickets nest at most {FAMILY_DEPTH_MAX} levels deep")
+            children = _unpack_refs(parent_row.child_refs)
+            existing = child in children
+            if not existing and len(children) >= CHILDREN_MAX:
+                raise TicketStoreError(f"A ticket can have at most {CHILDREN_MAX} children")
+            before = children.index(child) if existing else None
+            if existing:
+                children.remove(child)
+            index = len(children) if position is None else min(position, len(children))
+            children.insert(index, child)
+            if before == index:
+                return FamilyWrite(
+                    _family(parent_row), _ticket(parent_row), [], _ticket(child_row), []
+                )
+            parent_row.child_refs = _pack_refs(children)
+            parent_events = [
+                _append(
+                    session,
+                    parent_row,
+                    "updated",
+                    {
+                        "changes": {
+                            "children": {
+                                "action": "moved" if existing else "added",
+                                **child.view(),
+                                "position": index,
+                            }
+                        }
+                    },
+                    actor,
+                    session_ids=self._session_ids,
+                )
+            ]
+            child_events = []
+            if not existing:
+                child_row.parent_ref = _pack_refs([parent])
+                child_events = _note_link(
+                    session,
+                    child_row,
+                    {"changes": {"parent": parent.view()}},
+                    actor,
+                    session_ids=self._session_ids,
+                )
+            flush_envelope_rows(session)
+            return FamilyWrite(
+                _family(parent_row),
+                _ticket(parent_row),
+                [_event(event, self._session_ids) for event in parent_events],
+                _ticket(child_row),
+                [_event(event, self._session_ids) for event in child_events],
+            )
+
+        return _sized(lambda: run_write_transaction(self._session_immediate, "place_child", write))
+
+    def remove_child(
+        self, parent: TicketRef, child: TicketRef, *, actor: EventActor
+    ) -> FamilyWrite | None:
+        """Take *child* out of *parent*'s children and clear its back-link.
+
+        A child that no longer exists is still taken out of the list, and removal works
+        on tickets whose activity is full; it's recorded where there's room.
+
+        :returns: What was written, or ``None`` when the parent is missing.
+        :raises TicketStoreError: When *child* isn't one of *parent*'s children.
+        """
+        parent = self._ref(parent.project_id, parent.ticket_id)
+        child = self._ref(child.project_id, child.ticket_id)
+        if parent is None or child is None:
+            return None
+        _check_actor(actor, self._session_ids)
+        numbers_ready = self._ticket_numbers_ready()
+
+        def write(session: Session) -> FamilyWrite | None:
+            rows: dict[TicketRef, SqlProjectTicket | None] = {}
+            for ref in sorted({parent, child}):
+                rows[ref] = _family_row(session, ref, include_number=numbers_ready, lock=True)
+            parent_row, child_row = rows[parent], rows[child]
+            if parent_row is None:
+                return None
+            children = _unpack_refs(parent_row.child_refs)
+            if child not in children:
+                raise TicketStoreError("That ticket isn't one of this ticket's children")
+            index = children.index(child)
+            children.remove(child)
+            parent_row.child_refs = _pack_refs(children)
+            parent_events = _note_link(
+                session,
+                parent_row,
+                {
+                    "changes": {
+                        "children": {"action": "removed", **child.view(), "position": index}
+                    }
+                },
+                actor,
+                session_ids=self._session_ids,
+            )
+            child_events = []
+            if child_row is not None and _unpack_ref(child_row.parent_ref) == parent:
+                child_row.parent_ref = None
+                child_events = _note_link(
+                    session,
+                    child_row,
+                    {"changes": {"parent": None}},
+                    actor,
+                    session_ids=self._session_ids,
+                )
+            flush_envelope_rows(session)
+            return FamilyWrite(
+                _family(parent_row),
+                _ticket(parent_row),
+                [_event(event, self._session_ids) for event in parent_events],
+                _ticket(child_row) if child_row is not None else None,
+                [_event(event, self._session_ids) for event in child_events],
+            )
+
+        return _sized(
+            lambda: run_write_transaction(self._session_immediate, "remove_child", write)
         )
 
     def edit_ticket(
