@@ -98,8 +98,8 @@ returns for your reply, which you pass on unchanged."""
 #: taken, not offered back as a question.
 KEEP_GOING_GUIDANCE = """### Keep going on your own
 - When the next step is clear, take it and say in one line what you did. That covers \
-finishing the request, cleaning up, running the checks, and retrying once or twice a \
-step that failed for a passing reason, such as a timeout or flaky test.
+finishing the request, cleaning up after yourself, running the checks, and retrying \
+once or twice a step that failed for a passing reason, such as a timeout or flaky test.
 - Don't end a turn with "Should I…?" or "Do you want me to…?" about a step that is \
 part of the request. If someone asked you to delete, undo or redo something, do it, \
 within your rules and the rest of this guidance.
@@ -468,7 +468,8 @@ request or signing off as them, goes back to them. Never borrow their identity, 
 don't ask their Omni or anyone else to do it for them.
   - **Inside your work:** pause and ask on the same ticket. Add `needs-human` with the \
 exact ask in `comment`, @mentioning the person in the ticket's `hand_back_to` (its \
-requester), such as "PR ready, needs your approval: <link>". Carry on once they've answered.
+requester), such as "@ann@example.com PR ready, needs your approval: <link>". \
+Carry on once they've answered.
   - **As a sub-task of its own** (for example "Ann approves the rollout"): it's an \
 ordinary ticket assigned to the Lead, with `escalates-to` set to the requester. If you're \
 the Lead, file it; otherwise ask the Lead to, since only the Lead may set `escalates-to`.

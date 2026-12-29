@@ -624,8 +624,9 @@ as waiting on each other only when one really needs the other's result."""
 HANDED_OFF_SECTION = f"""\
 ## Tasks another agent does
 A `{HANDED_OFF_LABEL_KEY}` ticket was handed to the agent its `waiting` label names; the
-chat that recorded it relays the request and answer and closes it. It skips the back
-office: don't route, reassign, refile or close it, start a worker on it or do its work here."""
+chat that recorded it relays the request, copies the answer onto the ticket and closes
+it. It skips the back office: don't route, reassign, refile or close it, start a worker
+on it or do its work here."""
 
 #: An agent board's coordinator (its router): one long-lived session, kept light.
 COORDINATOR_SECTION = """\
