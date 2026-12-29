@@ -3997,6 +3997,13 @@ def create_app(
         if budget_watch is not None:
             budget_watch.start()
         omni_budget.install(budget_watch)
+        slack_follower = (
+            getattr(app.state, "omni_agent_slack_follower", None)
+            if app.state.factory is not None
+            else None
+        )
+        if slack_follower is not None:
+            slack_follower.start(owned_projects=factory_owned_projects)
         failure_watch = (
             FailureWatch(
                 app.state.factory,
@@ -4041,6 +4048,8 @@ def create_app(
                 await failure_watch.stop()
             if task_briefs is not None:
                 await task_briefs.stop()
+            if slack_follower is not None:
+                await slack_follower.stop()
             if budget_watch is not None:
                 omni_budget.install(None)
                 await budget_watch.stop()
@@ -6632,16 +6641,23 @@ def create_app(
         )
         # Omni Agents live on hidden projects.
         from omnigent.omni_agents.slack_app import SlackApps
+        from omnigent.omni_agents.slack_app_follows import AppThreadFollower
         from omnigent.server.omni_agents import OmniAgentService
         from omnigent.server.routes.omni_agents import create_omni_agents_router
 
+        omni_agent_service = OmniAgentService(project_store)
+        slack_apps = SlackApps.from_env(project_store.storage_location)
+        # Started with the server (see the lifespan); posts Slack-filed tasks' news.
+        app.state.omni_agent_slack_follower = AppThreadFollower(
+            app, slack_apps, omni_agent_service
+        )
         app.include_router(
             create_omni_agents_router(
-                OmniAgentService(project_store),
+                omni_agent_service,
                 auth_provider=auth_provider,
                 conversation_store=conversation_store,
                 permission_store=permission_store,
-                slack_apps=SlackApps.from_env(project_store.storage_location),
+                slack_apps=slack_apps,
             ),
             prefix="/v1",
             tags=["omni-agents"],
