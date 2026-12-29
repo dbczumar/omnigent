@@ -280,7 +280,8 @@ function ProjectLink({
     <button
       type="button"
       data-testid={`task-row-task-project-${task.id}`}
-      aria-label={`Open project ${project.name}`}
+      // Starts with the visible words so speech input can say them (WCAG 2.5.3).
+      aria-label={`Project · Open: ${project.name}`}
       className="shrink-0 font-medium text-foreground hover:underline"
       onClick={(event) => {
         // The row opens the task; this opens its project instead.
@@ -442,7 +443,11 @@ export function TaskRow({
           data-testid={`task-row-subtitle-${task.id}`}
         >
           <span
-            className="line-clamp-2 min-w-0 break-words @2xl:line-clamp-none @2xl:truncate"
+            // What's waiting on the viewer wraps rather than being cut off on a wide list.
+            className={cn(
+              "line-clamp-2 min-w-0 break-words",
+              !question && "@2xl:line-clamp-none @2xl:truncate",
+            )}
             title={line.join(" · ")}
           >
             {line.join(" · ")}

@@ -65,6 +65,8 @@ _COUNT_BRIEF = re.compile(
 _BOARD_SUMMARY = re.compile(
     r"^(Moved to .+|Priority: .+|Updated the ticket|Linked (a pull request|pull requests))$"
 )
+#: The note the board's own Cancel writes; the line's verb already says it was cancelled.
+_REQUESTER_CANCEL = re.compile(r"^canceled by its requester(?:\s*:\s*|\.?\s*$)", re.IGNORECASE)
 #: A leading "Done" the line's own verb already says.
 _DONE_PREFIX = re.compile(r"^done(?:\s*[:.!,-]\s*|\s*$)", re.IGNORECASE)
 
@@ -101,9 +103,14 @@ def outcome_line(
 _CLIP = "…"
 
 
+#: A markdown link; the line renders as plain text, so only its words are kept.
+_MARKDOWN_LINK = re.compile(r"\[([^\[\]\n]+)\]\([^()\s]*\)")
+
+
 def _one_line(text: str) -> str:
     """*text* on one line, with any wrapper tag it carries defused and no trailing stop."""
-    flat = " ".join(defuse_tags(text, WRAPPER_TAGS).split()).rstrip(" .")
+    plain = _MARKDOWN_LINK.sub(r"\1", text)
+    flat = " ".join(defuse_tags(plain, WRAPPER_TAGS).split()).rstrip(" .")
     if len(flat) <= _REASON_CHARS:
         return flat
     return flat[: _REASON_CHARS - 1].rstrip(" .,;:") + _CLIP
@@ -169,7 +176,7 @@ def _final_update(
     """
     text = _own_update(factory, project, ticket)
     if outcome != "done":
-        return _DONE_PREFIX.sub("", text)
+        return _DONE_PREFIX.sub("", _REQUESTER_CANCEL.sub("", text))
     if not text:
         stages = project_stages(factory_settings(project.config))
         family = factory.tickets.get_family(project.id, ticket.id)

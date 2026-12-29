@@ -6411,6 +6411,7 @@ def _publish_status(
     status_intake: int | None = None,
     status_at_intake: str | None = None,
     stored_elsewhere: bool = False,
+    settles_scheduled_run: bool = True,
 ) -> None:
     """
     Publish a typed :class:`SessionStatusEvent` to the live stream and
@@ -6438,6 +6439,9 @@ def _publish_status(
         run, logged a failure and resolved a sticky ``failed``, so this one only updates
         its caches and streams. It takes no intake, so an edge this instance is still
         preparing isn't dropped as stale behind it.
+    :param settles_scheduled_run: Whether a terminal edge may settle the session's
+        running scheduled run. ``False`` for an edge that only frees waiting tabs
+        and reports no turn of its own.
     :param session_id: Session/conversation identifier.
     :param status: New session status value.
     :param error: Failure detail to forward on a ``"failed"``
@@ -6488,7 +6492,9 @@ def _publish_status(
         )
         # Completion belongs to the ended turn, even when a newer turn is running.
         # The store transitions a scheduled run only while that run is still running.
-        if status == "idle" and scheduled_run_outcome != "failed":
+        if not settles_scheduled_run:
+            pass
+        elif status == "idle" and scheduled_run_outcome != "failed":
             session_live_state.persist_scheduled_run_completion(
                 session_id, "succeeded", turn_completed=turn_completed
             )
@@ -6634,7 +6640,7 @@ def _publish_status(
     # the common case: interactive (non-scheduled) conversations have no
     # running run, and the reverse lookup cheaply returns None. running/waiting
     # edges are skipped entirely so the hot path pays nothing mid-turn.
-    if stored_elsewhere:
+    if stored_elsewhere or not settles_scheduled_run:
         pass
     elif scheduled_run_outcome == "failed":
         session_live_state.persist_scheduled_run_completion(
@@ -13706,9 +13712,10 @@ def _reject_server_reserved_label_seed(
             f"label {WORKTREE_ROOT_LABEL_KEY!r} is server-internal and cannot be set by clients",
             code=ErrorCode.INVALID_INPUT,
         )
+    from omnigent.server.omni_agents import TASK_CHAT_LABEL_KEY
     from omnigent.session_level_cap import reject_level_cap_labels
 
-    for server_key in (_TURN_ACTOR_LABEL, _TURN_PERSON_STARTED_LABEL):
+    for server_key in (_TURN_ACTOR_LABEL, _TURN_PERSON_STARTED_LABEL, TASK_CHAT_LABEL_KEY):
         if server_key in labels:
             raise OmnigentError(
                 f"label {server_key!r} is server-internal and cannot be set by clients",

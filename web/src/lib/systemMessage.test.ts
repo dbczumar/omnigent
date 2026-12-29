@@ -449,6 +449,9 @@ const BRIEF_CLOSING = [
   "  PRIORITY: <urgent, high, medium or low>, a line to add only when what it found makes the level obvious, such as an outage",
   "  <what needs doing and where it stands>",
   "The server files the task on your board for you; don't file it yourself.",
+  "If what you handled belongs to something that can come up again (an incident, a thread, an issue or a pull request), name it on a line before the OUTCOME or TASK line:",
+  "  THREAD: <its id or link>",
+  "A repeat of it is then added to the open task instead of making a new one.",
   "</omni-agent-automation>",
 ].join("\n");
 
@@ -488,6 +491,15 @@ describe("stripAgentRunBrief", () => {
   it("hides the brief when it sits before the unattended note", () => {
     const text = `Check the queue.\n\n${agentRunBrief("Triage incidents")}\n\n${AUTOMATION_CONTEXT_NOTE}`;
     expect(stripAgentRunBrief(stripAutomationContext(text))).toBe("Check the queue.");
+  });
+
+  it("hides a brief stored before it named a thread", () => {
+    const older = agentRunBrief("Triage incidents").replace(
+      /If what you handled[^]*?instead of making a new one\.\n/,
+      "",
+    );
+    expect(older).not.toContain("THREAD:");
+    expect(stripAgentRunBrief(`Check the queue.\n\n${older}`)).toBe("Check the queue.");
   });
 
   it("leaves a tampered brief visible", () => {

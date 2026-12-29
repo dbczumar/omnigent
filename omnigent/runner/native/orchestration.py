@@ -40,6 +40,7 @@ from omnigent.util.json_types import JsonObject as _JsonObject
 if TYPE_CHECKING:
     # Type-only import: the runner keeps codex deps out of its runtime import
     # graph (they are imported lazily inside the codex-native helpers).
+    from omnigent.harnesses.claude_native.forwarder import ServedClaudeModels, UnservedModelCheck
     from omnigent.harnesses.claude_native.main import ClaudeNativeUcodeConfig
     from omnigent.harnesses.codex_native.app_server import (
         CodexAppServerClient,
@@ -1293,6 +1294,9 @@ _LAUNCH_CONFIG_RETRYABLE_STATUS = frozenset({500, 502, 503, 504})
 # this long in all, across the timeout/5xx retries. The server gives the runner 10 s
 # to answer a terminal ensure, and the launch after the read takes a few more seconds.
 _LAUNCH_CONFIG_RATE_LIMIT_BUDGET_S = 5.0
+# The standing-approvals read waits less: it follows the metadata read, which may have
+# used that whole budget, and a launch without the rules only prompts as usual.
+_STANDING_APPROVALS_RATE_LIMIT_BUDGET_S = 2.0
 # The read's clock for that budget; tests replace it to step time.
 _launch_config_clock = time.monotonic
 
@@ -10422,9 +10426,13 @@ async def _standing_approvals_for_launch(
     if server_client is None or not ask:
         return []
     try:
-        response = await server_client.get(
-            f"/v1/sessions/{urllib.parse.quote(session_id, safe='')}/standing-approvals",
-            timeout=_LAUNCH_CONFIG_FETCH_TIMEOUT_S,
+        response = await wait_out_rate_limits(
+            functools.partial(
+                server_client.get,
+                f"/v1/sessions/{urllib.parse.quote(session_id, safe='')}/standing-approvals",
+                timeout=_LAUNCH_CONFIG_FETCH_TIMEOUT_S,
+            ),
+            budget_s=_STANDING_APPROVALS_RATE_LIMIT_BUDGET_S,
         )
         data = response.json().get("data") if response.status_code == 200 else None
     except (httpx.HTTPError, ValueError, AttributeError):
@@ -10642,6 +10650,47 @@ async def _load_claude_launch_metadata(
         ),
     )
     return metadata
+
+
+def _silent_turn_model_check(
+    claude_config: ServedClaudeModels | None,
+    launch_model: str | None,
+    rediscover: Callable[[], Awaitable[ServedClaudeModels | None]],
+) -> UnservedModelCheck | None:
+    """
+    The forwarder's check of a silent turn's model against the provider's served list.
+
+    :param claude_config: The provider config the pane launched with, or ``None`` for
+        Claude's own login, which this check leaves alone.
+    :param launch_model: The model the pane launched on, used until Claude Code
+        reports one, e.g. ``"claude-opus-5-6"``.
+    :param rediscover: Resolves the provider's config again with a fresh discovery
+        of the models it serves.
+    :returns: The check, or ``None`` when the launch has no served list to compare.
+    """
+    if claude_config is None or not claude_config.routable_models:
+        return None
+    launch_config = claude_config
+    from omnigent.harnesses.claude_native.forwarder import UnservedModel
+    from omnigent.harnesses.claude_native.main import (
+        claude_model_left_service,
+        claude_served_model_id,
+    )
+
+    async def check(observed_model: str | None) -> UnservedModel | None:
+        model = observed_model or launch_model
+        if not model or claude_served_model_id(launch_config, model) is None:
+            return None
+        try:
+            fresh_config = await rediscover()
+        except Exception:
+            # A failed discovery says nothing about the model, so the turn keeps going.
+            _logger.debug("Claude served-model rediscovery failed", exc_info=True)
+            return None
+        left = claude_model_left_service(launch_config, fresh_config, model)
+        return UnservedModel(*left) if left is not None else None
+
+    return check
 
 
 async def _clear_session_model_override(
@@ -11521,6 +11570,8 @@ async def _auto_create_claude_terminal(
     # Routed launches only: the pin writes ``ANTHROPIC_CUSTOM_MODEL_OPTION``,
     # and on a plain session that displaces the workspace's own picker row for
     # no gain — nothing later re-picks the launch model there.
+    # The served list before the routed pin, to compare with a fresh discovery.
+    catalog_claude_config = claude_config
     if launch_metadata.routing_enabled:
         claude_config = claude_config_with_launch_model_pinned(claude_config, launch_model)
     timings.mark("catalog")
@@ -12158,6 +12209,17 @@ async def _auto_create_claude_terminal(
                 start_at_offset=resume_prefix_bytes,
                 auth=_runner_auth,
                 event_dispatcher=event_dispatcher,
+                unserved_model_check=_silent_turn_model_check(
+                    catalog_claude_config,
+                    launch_model,
+                    # Not the session's resolver: it keeps the config from launch.
+                    lambda: asyncio.to_thread(
+                        resolve_native_claude_config,
+                        spec=None
+                        if resolve_launch_config is None
+                        else _unwrap_resolved_spec(agent_spec),
+                    ),
+                ),
             )
         finally:
             if hook_auth_task is not None:

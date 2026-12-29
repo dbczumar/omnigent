@@ -297,7 +297,7 @@ from omnigent.session_event_batch import MAX_SESSION_EVENT_REQUEST_BYTES
 from omnigent.spec.skill_sources import resolve_session_skills
 from omnigent.spec.types import AgentSpec, LocalToolInfo, SkillSpec
 from omnigent.util.dedicated_executor import DedicatedExecutor
-from omnigent.util.http_retry import clearly_unaccepted, retry_unaccepted
+from omnigent.util.http_retry import clearly_unaccepted, retry_unaccepted, wait_out_rate_limits
 from omnigent.util.json_types import JsonObject as _JsonObject
 
 _logger = logging.getLogger(__name__)
@@ -3118,27 +3118,29 @@ def create_runner_app(
 
     async def _post_instructions_preview_notice(conv_id: str) -> None:
         try:
-            resp = await server_client.post(
-                f"/v1/sessions/{conv_id}/events",
-                json={
-                    "type": "external_conversation_item",
-                    "data": {
-                        "item_type": "error",
-                        "item_data": {
-                            "source": "harness",
-                            "level": "info",
-                            "code": INSTRUCTIONS_PREVIEW_ONLY_CODE,
-                            "title": "Claude may not see all of the updated instructions",
-                            "message": (
-                                "This session's instructions changed, and the change is too "
-                                "long to give the running Claude in full. It sees the start "
-                                "and a saved copy it has to choose to read. Start a new chat "
-                                "to give Claude the whole new instructions from the start."
-                            ),
+            resp = await wait_out_rate_limits(
+                lambda: server_client.post(
+                    f"/v1/sessions/{conv_id}/events",
+                    json={
+                        "type": "external_conversation_item",
+                        "data": {
+                            "item_type": "error",
+                            "item_data": {
+                                "source": "harness",
+                                "level": "info",
+                                "code": INSTRUCTIONS_PREVIEW_ONLY_CODE,
+                                "title": "Claude may not see all of the updated instructions",
+                                "message": (
+                                    "This session's instructions changed, and the change is too "
+                                    "long to give the running Claude in full. It sees the start "
+                                    "and a saved copy it has to choose to read. Start a new chat "
+                                    "to give Claude the whole new instructions from the start."
+                                ),
+                            },
                         },
                     },
-                },
-                timeout=10.0,
+                    timeout=10.0,
+                )
             )
             resp.raise_for_status()
         except (httpx.HTTPError, RuntimeError):

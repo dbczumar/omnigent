@@ -240,15 +240,28 @@ export const SessionHarnessPicker = memo(function SessionHarnessPicker({
     showEffort && !routingOn
       ? formatStatusEffortLabel(selectedEffort ?? harnessDefaultEffort)
       : null;
-  const label = routingOn
+  const resolvedLabel = routingOn
     ? SMART_ROUTING_LABEL
     : modelLabelLoading
-      ? ""
+      ? null
       : claudeFamilyOr(
           compactModelTriggerLabel(
             modelSummary ?? nativeAgent?.displayName ?? harnessLabel ?? "Session",
           ),
         );
+  // A reload of the same model's label (on load, or after a send) keeps naming it.
+  // Any other change (chat, host, harness, model) starts over, so a stale name never
+  // stands in for a different model.
+  const labelScope = [conversationId, modelLabelHostId, sessionHarness, effectiveModel]
+    .map((part) => part ?? "")
+    .join("\u0000");
+  const lastLabelRef = useRef<{ scope: string; label: string } | null>(null);
+  if (!routingOn && !modelLabelLoading && !modelLabelUnavailable && modelLabel) {
+    lastLabelRef.current = { scope: labelScope, label: resolvedLabel ?? "" };
+  }
+  const lastLabel = lastLabelRef.current;
+  const label =
+    resolvedLabel ?? (lastLabel !== null && lastLabel.scope === labelScope ? lastLabel.label : "");
   const availableEfforts =
     modelPickerKind === "codex"
       ? codexEffortLevelsForModel(codexModelOptions, pickerSelectedModel)

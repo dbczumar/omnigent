@@ -4017,6 +4017,7 @@ def create_app(
                 conversation_store,
                 app.state.turn_delivery,
                 reconcile=ticket_workers.reconcile if ticket_workers is not None else None,
+                start_role=ticket_workers.start_role if ticket_workers is not None else None,
                 resume_inputs=(
                     partial(app.state.session_inputs.deliver_pending, app)
                     if getattr(app.state, "session_inputs", None) is not None
@@ -5012,11 +5013,12 @@ def create_app(
         session_live_state.add_turn_ended_hook(
             lambda conversation_id: note_answered_turn(conversation_store, conversation_id)
         )
-        session_live_state.add_run_succeeded_hook(
-            lambda run: (
-                run.conversation_id and note_answered_turn(conversation_store, run.conversation_id)
-            )
-        )
+
+        def _note_run_answered(run: Any) -> None:
+            if run.conversation_id:
+                note_answered_turn(conversation_store, run.conversation_id)
+
+        session_live_state.add_run_succeeded_hook(_note_run_answered)
     # Extend a managed sandbox while its runner tunnel is live (the managed-path
     # caller for SandboxHostLauncher.keep_alive); no-op without a sandbox config.
     managed_host_keepalive.configure(conversation_store, host_store, sandbox_config)
@@ -7339,6 +7341,16 @@ def create_app(
             session_live_state.touch_runner_liveness([runner_id])
         else:
             session_live_state.clear_runner_liveness(runner_id)
+            from omnigent.server.routes._sessions.orchestration import (
+                _release_send_waits_for_departed_runner,
+            )
+
+            try:
+                await _release_send_waits_for_departed_runner(runner_id, conversation_store)
+            except Exception:  # Never block the offline handling below.
+                _logger.warning(
+                    "Could not release send waits for departed runner %s", runner_id, exc_info=True
+                )
 
         # Replace any pending timer so a rapid drop-reconnect-drop gives
         # each outage a full grace window.
