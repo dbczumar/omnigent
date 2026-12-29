@@ -23,6 +23,7 @@ from omnigent.factory.identity_store import (
     BACK_OFFICE_IDENTITY_UUID,
     SqlAlchemyProjectIdentityStore,
 )
+from omnigent.factory.priority import PRIORITY_NONE, PRIORITY_URGENT
 from omnigent.factory.project_settings import factory_settings
 from omnigent.factory.stages import project_stages
 from omnigent.factory.stall import HANDED_OFF_LABEL
@@ -302,6 +303,60 @@ async def test_a_killed_worker_is_restarted_and_a_repeatedly_killed_one_shows_st
     assert stuck.payload["text"] == (
         f"Flagged Stuck: {MAX_RESTARTS} restarts didn't help: its session failed."
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("urgent", [True, False])
+async def test_an_urgent_workers_first_failure_is_flagged_at_once_and_restarted(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    urgent: bool,
+) -> None:
+    client = client_for("factory")
+    factory = client._transport.app.state.factory
+    project_id = _agent_project(db_uri)
+    activated = await client.post(f"/v1/omni-agents/{project_id}/activate", headers=HEADERS)
+    assert activated.status_code == 200, activated.text
+
+    conversations = SqlAlchemyConversationStore(db_uri)
+    builder = SqlAlchemyProjectIdentityStore(db_uri).create_identity(
+        project_id, actor_user_id=ALICE, name="Builder", agent_id=IDENTITY_AGENT_ID
+    )
+    project = SqlAlchemyProjectStore(db_uri).get(project_id, user_id=ALICE)
+    assert project is not None
+    roles = project_roles(factory.identities, project)
+    assert roles.router is not None
+    lead_session = _role_session(db_uri, project_id, roles.router)
+    building = project_stages(factory_settings(project.config)).stages[1]
+    tickets = SqlAlchemyProjectTicketStore(db_uri)
+    ticket = tickets.create_ticket(
+        project_id,
+        title="Rotate the signing key",
+        description="",
+        actor=EventActor(user_id=ALICE),
+        stage_id=building.id,
+        labels=[{"key": "assignee", "value": identity_assignee(builder.id)}],
+        priority=PRIORITY_URGENT if urgent else PRIORITY_NONE,
+    )
+    worker = _ticket_worker(db_uri, project_id, ticket.id, builder.id)
+
+    clock = [time.time()]
+    delivery = _RecordingDelivery()
+    watch = FailureWatch(factory, conversations, delivery, clock=lambda: clock[0])
+
+    # The first failure: an Urgent ticket is flagged for a person at once; any other is
+    # only restarted, and flagged after its retries.
+    conversations.set_labels(worker, {LATEST_ACTIVITY_ERROR_LABEL_KEY: "error"})
+    await watch.check_once()
+    assert [target for target, _ in delivery.sent] == [lead_session]
+    stored = tickets.get_ticket(project_id, ticket.id)
+    assert stored is not None
+    keys = [label["key"] for label in stored.labels]
+    assert (STUCK_LABEL in keys and "needs-human" in keys) is urgent
+    lines = [event.payload["text"] for event in _watch_events(tickets, project_id, ticket.id)]
+    restart = f"Restarting the worker because its session failed. Try 1 of {MAX_RESTARTS}."
+    assert restart in lines
+    assert ("Flagged Stuck: urgent, and its session failed." in lines) is urgent
 
 
 @pytest.mark.asyncio

@@ -130,6 +130,14 @@ def priority_turn(ticket: Ticket, previous: str | None) -> str:
     )
 
 
+def urgent_router_turn(ticket: Ticket) -> str:
+    """The coordinator's turn when a ticket is raised to Urgent: its worker is told too."""
+    return (
+        f"Ticket `{ticket.id}` was raised to Urgent. Its worker has been told; check the "
+        "ticket and keep the Urgent work moving."
+    )
+
+
 #: Longest comment a digest line quotes; the ticket's activity has the rest.
 DIGEST_TEXT_MAX_CHARS = 280
 _DIGEST_HEADING = (

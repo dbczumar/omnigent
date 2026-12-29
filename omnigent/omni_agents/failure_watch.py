@@ -83,6 +83,7 @@ from omnigent.omni_agents.hand_offs import (
 )
 from omnigent.omni_agents.scope import TASK_LABEL_KEY
 from omnigent.omni_agents.task_outcomes import post_paused
+from omnigent.omni_agents.wakes import is_urgent_ticket
 from omnigent.planes.api import TurnDelivery, TurnDeliveryRequest
 from omnigent.planes.project_records import (
     BACK_OFFICE_IDENTITY_UUID,
@@ -1306,6 +1307,21 @@ class FailureWatch:
                 marker={"kind": "stuck", "cycle": cycle.key, "cause": cause},
             )
             return
+        if not cycle.tries and is_urgent_ticket(ticket.labels, ticket.priority):
+            # Urgent work doesn't wait out the retries: the first failure is flagged for a
+            # person now, and the worker is still restarted below.
+            reference = _reference(ticket)
+            await self._flag_stuck(
+                project,
+                ticket,
+                actor,
+                reason=f"urgent, and {found.reason}",
+                question=(
+                    f"Urgent work on {reference} failed: {found.reason}. It is being "
+                    "restarted; check its session, then remove the stuck label once it's sorted."
+                ),
+                marker={"kind": "stuck", "cycle": cycle.key, "urgent": True},
+            )
         if cycle.tries >= MAX_RESTARTS:
             reason = f"{_tries(cycle.tries)} didn't help: {found.reason}"
             await self._flag_stuck(
