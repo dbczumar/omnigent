@@ -34,7 +34,7 @@ from omnigent.omni_agents.guidance import (
 )
 def test_guidance_calls_a_tasks_children_sub_tasks(guidance: str) -> None:
     # The agent repeats its guidance's words to people, who only ever see sub-tasks.
-    assert re.search(r"sub-task|\bbrief\b", guidance, re.IGNORECASE) is None
+    assert re.search(r"milestone|\bbrief\b", guidance, re.IGNORECASE) is None
 
 
 def test_a_clear_hand_off_starts_in_the_same_turn_with_its_assumptions() -> None:

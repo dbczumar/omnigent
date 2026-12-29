@@ -672,7 +672,7 @@ function serve({
     if (path === "/v1/connections/github/repos" && method === "GET")
       return json({ connected: false, repos: [] });
     // The ticket panel's sub-tasks section reads the ticket's children as sub-tasks.
-    if (path === `${TICKET}/subtasks` && method === "GET")
+    if (path === `${TICKET}/sub-tasks` && method === "GET")
       return json({
         task_id: TICKET_ID,
         progress: state.subtaskProgress,

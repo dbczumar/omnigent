@@ -154,9 +154,7 @@ export function TaskSubtasks({
             onMove={(position) => move(subtask, position)}
             onOpen={canOpen(subtask) ? () => onOpen(subtask) : null}
             onDrop_={(reason) =>
-              change.mutate(() =>
-                dropSubtask(projectId, ticketId, subtaskTarget(subtask), reason),
-              )
+              change.mutate(() => dropSubtask(projectId, ticketId, subtaskTarget(subtask), reason))
             }
           />
         ))}
@@ -317,9 +315,7 @@ function SubtaskRow({
           </span>
         )}
       </div>
-      {subtask.needs_you && subtask.question && (
-        <SubtaskQuestion question={subtask.question} />
-      )}
+      {subtask.needs_you && subtask.question && <SubtaskQuestion question={subtask.question} />}
       {reason !== null && (
         <form onSubmit={drop} className="flex items-center gap-1.5 pl-6">
           <Input

@@ -270,7 +270,7 @@ beforeEach(() => {
         })),
         next_cursor: null,
       });
-    if (path.startsWith(`${TICKET}/subtasks`)) {
+    if (path.startsWith(`${TICKET}/sub-tasks`)) {
       if (method !== "GET") server.subtaskWrites.push({ method, path, body });
       return json(server.subtasks);
     }
@@ -338,7 +338,7 @@ it("opens the task as its ticket panel, with Omni as its assignee and the actor 
   expect(panel).not.toHaveTextContent("Roles and sessions");
   // The panel's own words: a description, never a brief or sub-tasks.
   expect(within(panel).getByText("retries are idempotent.", { exact: false })).toBeInTheDocument();
-  expect(panel).not.toHaveTextContent(/brief|subtask/i);
+  expect(panel).not.toHaveTextContent(/brief|milestone/i);
   expect(screen.getByTestId("factory-ticket-latest-update")).toHaveTextContent(
     "PR #42 is waiting on your approval.",
   );
@@ -600,7 +600,7 @@ it("rewords a progress brief stored before sub-tasks had their name", async () =
   expect(await screen.findByTestId("factory-ticket-latest-update")).toHaveTextContent(
     "0 of 2 sub-tasks done. Next: “Fix merged”.",
   );
-  expect(document.body).not.toHaveTextContent(/subtask/i);
+  expect(document.body).not.toHaveTextContent(/milestone/i);
 });
 
 it("names the task by its title alone, with every section headed alike", async () => {
@@ -885,7 +885,7 @@ it("lists the task's sub-tasks, adds one by title with +, and moves, drops and o
   await user.click(screen.getByRole("button", { name: "Drop" }));
 
   await waitFor(() => expect(server.subtaskWrites).toHaveLength(3));
-  const base = `${TICKET}/subtasks`;
+  const base = `${TICKET}/sub-tasks`;
   expect(server.subtaskWrites).toEqual([
     { method: "POST", path: base, body: { title: "Docs updated" } },
     {

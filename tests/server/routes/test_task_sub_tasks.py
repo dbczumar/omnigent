@@ -272,7 +272,7 @@ async def test_people_edit_sub_tasks_from_the_task_without_board_access(
         await client.get(f"/v1/projects/{admin}/tickets/{task}/events", headers=AS_ALICE)
     ).json()["data"]
     sub_task_lines = [
-        event["payload"]["changes"].get("sub-task", {}).get("action")
+        event["payload"]["changes"].get("sub_task", {}).get("action")
         or event["payload"]["changes"].get("children", {}).get("action")
         for event in timeline
         if event["kind"] == "updated" and isinstance(event["payload"].get("changes"), dict)
@@ -447,9 +447,9 @@ async def test_cancelling_a_task_cancels_its_open_sub_tasks_with_it(
         await client.get(f"/v1/projects/{board}/tickets/{task}/events", headers=AS_ALICE)
     ).json()["data"]
     notes = [
-        event["payload"]["changes"]["sub-task"]
+        event["payload"]["changes"]["sub_task"]
         for event in events
-        if event["kind"] == "updated" and "sub-task" in event["payload"].get("changes", {})
+        if event["kind"] == "updated" and "sub_task" in event["payload"].get("changes", {})
     ]
     numbers = [
         f"T-{(await _ticket_view(client, board, child))['number']}"

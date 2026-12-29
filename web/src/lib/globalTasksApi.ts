@@ -412,7 +412,7 @@ export const taskSubtaskKeys = {
 };
 
 function subtasksPath(projectId: string, ticketId: string): string {
-  return `/v1/projects/${encodeURIComponent(projectId)}/tickets/${encodeURIComponent(ticketId)}/subtasks`;
+  return `/v1/projects/${encodeURIComponent(projectId)}/tickets/${encodeURIComponent(ticketId)}/sub-tasks`;
 }
 
 async function subtaskRequest(
