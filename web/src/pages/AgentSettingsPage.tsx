@@ -20,25 +20,30 @@ import {
 import { Textarea } from "@/components/ui/textarea";
 import { factoryKeys, updateMandate } from "@/lib/factoryApi";
 import { nativeCodingAgentForHarness } from "@/lib/nativeCodingAgents";
-import { Link, useNavigate, useParams } from "@/lib/routing";
+import { Link, useNavigate, useParams, useSearchParams } from "@/lib/routing";
 import {
   OMNI_AGENTS_QUERY_KEY,
+  addOmniAgentToSlack,
   canEditOmniAgent,
   getOmniAgent,
   getOmniAgentSources,
+  getOmniAgentSlackApp,
   getOmniAgentSpend,
   getOmniAgentThread,
   getWorkerHarness,
   limitStatus,
+  omniAgentSlackAppQueryKey,
   omniAgentSourcesQueryKey,
   omniAgentSpendQueryKey,
   parseUsdInput,
+  removeOmniAgentFromSlack,
   resetOmni,
   setWorkerHarness,
   spendSummary,
   updateOmniAgent,
   workerHarnessQueryKey,
   type OmniAgent,
+  type OmniAgentSlackApp,
   type WorkerHarnessOption,
 } from "@/lib/omniAgentsApi";
 import { FactoryMandateDialog } from "@/projectHome/FactoryMandateDialog";
@@ -423,6 +428,8 @@ function AgentSettings({ agent }: { agent: OmniAgent }) {
         onSave={(limit) => save({ monthly_limit_micros: limit })}
       />
 
+      <SlackSettings agentId={agent.id} />
+
       <WorkerHarnessSettings agent={agent} canManage={canEdit} />
 
       {error && (
@@ -647,6 +654,105 @@ const DEFAULT_WORKER_HARNESS = "claude-native";
 /** A harness's product name, as the rest of the app shows it ("Claude Code"). */
 function harnessName(option: WorkerHarnessOption): string {
   return nativeCodingAgentForHarness(option.harness)?.displayName ?? option.name;
+}
+
+/** The agent's own Slack app, which gives it an @-handle there; hidden from viewers until it exists. */
+function SlackSettings({ agentId }: { agentId: string }) {
+  const queryClient = useQueryClient();
+  const queryKey = omniAgentSlackAppQueryKey(agentId);
+  const slack = useQuery({
+    queryKey,
+    queryFn: ({ signal }) => getOmniAgentSlackApp(agentId, signal),
+    retry: retryTransientErrors,
+  });
+  const [searchParams] = useSearchParams();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const app = slack.data;
+  if (!app || (app.state === "none" && !app.can_add)) return null;
+
+  async function change(request: (agentId: string) => Promise<OmniAgentSlackApp>) {
+    setBusy(true);
+    setError(null);
+    try {
+      queryClient.setQueryData(queryKey, await request(agentId));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Couldn't change its Slack app.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <SettingsGroup title="Slack" testId="agent-settings-slack">
+      <Row label="App">
+        <div className="flex flex-col items-start gap-2" data-testid="agent-settings-slack-status">
+          {app.state === "installed" ? (
+            <span>
+              In Slack as @{app.handle}
+              {app.team && <span className="text-muted-foreground"> · {app.team}</span>}
+            </span>
+          ) : app.state === "waiting" ? (
+            <>
+              <span>Waiting for a Slack admin to approve</span>
+              {app.install_url && (
+                <span className="text-sm text-muted-foreground">
+                  Send a Slack admin the{" "}
+                  <a
+                    href={app.install_url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="underline underline-offset-2 hover:text-foreground"
+                  >
+                    install link
+                  </a>
+                  .
+                </span>
+              )}
+              {app.can_add && (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={busy}
+                  onClick={() => void change(removeOmniAgentFromSlack)}
+                >
+                  Start over
+                </Button>
+              )}
+            </>
+          ) : app.available ? (
+            <>
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={busy}
+                onClick={() => void change(addOmniAgentToSlack)}
+              >
+                {busy ? "Adding…" : "Add to Slack"}
+              </Button>
+              <span className="text-sm text-muted-foreground">
+                Gives it its own app and @-handle. A Slack admin approves it.
+              </span>
+            </>
+          ) : (
+            <span className="text-muted-foreground" title={app.unavailable_reason ?? undefined}>
+              Not set up on this server.
+            </span>
+          )}
+          {app.state !== "installed" && searchParams.get("slack") === "failed" && (
+            <span className="text-sm text-destructive" role="alert">
+              The Slack install didn&apos;t finish. Try the install link again.
+            </span>
+          )}
+          {error && (
+            <span className="text-sm text-destructive" role="alert">
+              {error}
+            </span>
+          )}
+        </div>
+      </Row>
+    </SettingsGroup>
+  );
 }
 
 /** The harness new workers on the agent's board start on; Managers change it. */

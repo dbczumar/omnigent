@@ -506,3 +506,50 @@ export async function getOmniAgentSources(
   );
   return body.data;
 }
+
+/** An agent's own Slack app (server: `omnigent.omni_agents.slack_app`). */
+export interface OmniAgentSlackApp {
+  object: "omni_agent.slack_app";
+  /** `none` until it's added, `waiting` for a Slack admin to install it, then `installed`. */
+  state: "none" | "waiting" | "installed";
+  handle?: string | null;
+  team?: string | null;
+  /** The admin's install link; only the owner and Managers get it. */
+  install_url?: string | null;
+  /** Whether this server can make Slack apps at all. */
+  available: boolean;
+  unavailable_reason: string | null;
+  can_add: boolean;
+}
+
+export function omniAgentSlackAppQueryKey(agentId: string) {
+  return [...OMNI_AGENTS_QUERY_KEY, agentId, "slack-app"] as const;
+}
+
+export async function getOmniAgentSlackApp(
+  agentId: string,
+  signal?: AbortSignal,
+): Promise<OmniAgentSlackApp> {
+  return json(
+    await authenticatedFetch(`${BASE}/${encodeURIComponent(agentId)}/slack/app`, { signal }),
+  );
+}
+
+/** Create the agent's Slack app; it then waits for a Slack admin to install it. */
+export async function addOmniAgentToSlack(agentId: string): Promise<OmniAgentSlackApp> {
+  return json(
+    await authenticatedFetch(`${BASE}/${encodeURIComponent(agentId)}/slack/app`, {
+      method: "POST",
+      retryRateLimited: true,
+    }),
+  );
+}
+
+/** Drop an app still waiting for a Slack admin, so it can be added afresh. */
+export async function removeOmniAgentFromSlack(agentId: string): Promise<OmniAgentSlackApp> {
+  return json(
+    await authenticatedFetch(`${BASE}/${encodeURIComponent(agentId)}/slack/app`, {
+      method: "DELETE",
+    }),
+  );
+}
