@@ -26,6 +26,7 @@ import { FactoryOptInField } from "@/projectHome/FactoryOptInField";
 import { Switch } from "@/components/ui/switch";
 import { useProjectConfig, useUpdateProjectConfig } from "@/hooks/useConversations";
 import { parseTargetDate } from "@/projectHome/projectTargetDate";
+import { storedProjectLead } from "@/projectHome/projectLead";
 import { useAvailableAgents } from "@/hooks/useAvailableAgents";
 import { useAgentModelChoices } from "@/hooks/useAgentModelChoices";
 import { useStableCallback } from "@/hooks/useStableCallback";
@@ -145,6 +146,8 @@ export function ProjectSettingsDialog({
   const [baseBranch, setBaseBranch] = useState("");
   // The input's `YYYY-MM-DD`; blank clears the project's target date.
   const [targetDate, setTargetDate] = useState("");
+  // The lead's user id; blank leaves the owner, the default, as the lead.
+  const [lead, setLead] = useState("");
   const [agentId, setAgentId] = useState<string | null>(null);
   const [permissionHarness, setPermissionHarness] = useState<string | null>(null);
   const [permissionMode, setPermissionMode] = useState(NONE);
@@ -240,6 +243,7 @@ export function ProjectSettingsDialog({
     setUseWorktree(c.use_worktree ?? readAlwaysUseWorktree());
     setBaseBranch(c.base_branch ?? "");
     setTargetDate(parseTargetDate(c.target_date) ? (c.target_date ?? "") : "");
+    setLead(storedProjectLead(c) ?? "");
     setAgentId(c.agent_id ?? null);
     setPermissionHarness(c.harness ?? null);
     setPermissionMode(c.permission_mode ?? NONE);
@@ -273,6 +277,7 @@ export function ProjectSettingsDialog({
       useWorktree !== (seeded.use_worktree ?? readAlwaysUseWorktree()) ||
       baseBranch !== (seeded.base_branch ?? "") ||
       targetDate !== (parseTargetDate(seeded.target_date) ? seeded.target_date : "") ||
+      lead.trim() !== (storedProjectLead(seeded) ?? "") ||
       agentId !== (seeded.agent_id ?? null) ||
       model !== (seeded.model ?? NONE) ||
       effort !== (seeded.effort || NONE)
@@ -330,6 +335,9 @@ export function ProjectSettingsDialog({
     else delete config.base_branch;
     if (parseTargetDate(targetDate)) config.target_date = targetDate;
     else delete config.target_date;
+    const savedLead = storedProjectLead({ lead: lead.trim() });
+    if (savedLead) config.lead = savedLead;
+    else delete config.lead;
     // A model default is only meaningful for an agent whose harness takes a
     // model override — drop it otherwise so a stale alias can't linger after
     // the default agent changes to one without a model choice. While the
@@ -820,6 +828,30 @@ export function ProjectSettingsDialog({
               disabled={inputsDisabled}
             />
           </Field>
+
+          {factoryEnabled && (
+            <Field
+              label="Lead"
+              hint="The person accountable for the project; blank keeps you, its owner"
+              htmlFor="project-settings-lead"
+            >
+              <input
+                id="project-settings-lead"
+                // Text, not email: a user id needn't be an email, and an email input that
+                // fails validation would block saving every other setting.
+                type="text"
+                inputMode="email"
+                autoComplete="off"
+                maxLength={254}
+                data-testid="project-settings-lead"
+                className="w-full rounded-md border bg-transparent px-3 py-2 text-ui outline-none disabled:cursor-not-allowed disabled:opacity-50"
+                placeholder="name@example.com"
+                value={lead}
+                onChange={(e) => setLead(e.target.value)}
+                disabled={inputsDisabled}
+              />
+            </Field>
+          )}
 
           <ProjectAgentFields
             agentId={agentId}

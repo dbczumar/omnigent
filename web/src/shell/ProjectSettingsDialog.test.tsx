@@ -584,6 +584,32 @@ describe("ProjectSettingsDialog", () => {
     );
   });
 
+  it("saves, shows and clears a Factory project's lead", async () => {
+    factoryEnabledMock.value = true;
+    projectGet.mockResolvedValue({
+      id: "p_1",
+      name: "Work",
+      config: { lead: "lee@example.com" },
+    });
+    renderDialog();
+    const input = await screen.findByTestId("project-settings-lead");
+    await waitFor(() => expect(input).toHaveValue("lee@example.com"));
+    fireEvent.change(input, { target: { value: " sam@example.com " } });
+    fireEvent.click(screen.getByTestId("project-settings-save"));
+    await waitFor(() =>
+      expect(projectPatch).toHaveBeenCalledWith(
+        "p_1",
+        expect.objectContaining({ lead: "sam@example.com" }),
+      ),
+    );
+
+    projectPatch.mockClear();
+    fireEvent.change(input, { target: { value: "" } });
+    fireEvent.click(screen.getByTestId("project-settings-save"));
+    await waitFor(() => expect(projectPatch).toHaveBeenCalled());
+    expect(projectPatch.mock.calls[0]?.[1]).not.toHaveProperty("lead");
+  });
+
   it("saves, shows and clears the project's target date", async () => {
     projectGet.mockResolvedValue({
       id: "p_1",

@@ -72,6 +72,7 @@ import { FactoryShareDialog } from "./FactoryShareDialog";
 import { FactoryStagesDialog } from "./FactoryStagesDialog";
 import { FactoryProjectSpend } from "./FactoryProjectSpend";
 import { ProjectHeaderChips } from "./ProjectHeaderChips";
+import { projectLeadId, useProjectOwnerId } from "./projectLead";
 import { FactoryConnectionsMenu, useFactoryConnectionsAvailable } from "./FactoryConnectionsMenu";
 import { teamAccess } from "./FactoryTeamDialog";
 import { REVIEWER_SETUP_ATTENTION, useReviewerSetupNeeded } from "./FactoryReviewerStatus";
@@ -170,6 +171,8 @@ export function ProjectHomeTitle({ projectName: routeName }: { projectName: stri
   const factoryFeature = useFactoryFeature();
   const serverInfo = useServerInfo();
   const { owner, projectId: factoryProjectId, betaAvailable } = useFactoryProject(projectName);
+  // Keyed on the Factory id, which a shared project has too: its viewer doesn't list it.
+  const ownerId = useProjectOwnerId(factoryProjectId);
   const location = useLocation();
   const navigate = useNavigate();
   const restoreTitleFocus = useRef(false);
@@ -298,7 +301,10 @@ export function ProjectHomeTitle({ projectName: routeName }: { projectName: stri
         )}
       >
         {factoryProjectId !== null && (
-          <ProjectHeaderChips projectId={factoryProjectId} targetDate={config?.target_date} />
+          <ProjectHeaderChips
+            targetDate={config?.target_date}
+            leadId={projectLeadId(config, ownerId)}
+          />
         )}
         {factoryProjectId !== null && betaAvailable && (
           <FactoryProjectSpend projectId={factoryProjectId} />
@@ -418,9 +424,11 @@ export function ProjectHomeHeaderActions({ projectName }: { projectName: string 
     canEdit,
     canCreateSession,
     owner,
+    permissionLevel,
     betaAvailable,
     initialStage,
   } = useFactoryProject(projectName);
+  const canStartLead = permissionLevel !== null && teamAccess(owner, permissionLevel).canManage;
   const [searchParams] = useSearchParams();
   const boardOpen = !searchParams.has("tab");
   let searchLabel = projectId !== null ? "Search tickets" : "Filter sessions";
@@ -432,6 +440,7 @@ export function ProjectHomeHeaderActions({ projectName }: { projectName: string 
         key={projectId}
         projectId={projectId}
         canEdit={canEdit}
+        canStartLead={canStartLead}
         boardOpen={boardOpen}
       />
     );
@@ -484,18 +493,22 @@ export function ProjectHomeHeaderActions({ projectName }: { projectName: string 
 function FactoryHeaderBoardActions({
   projectId,
   canEdit,
+  canStartLead,
   boardOpen,
 }: {
   projectId: string;
   canEdit: boolean;
+  /** Whether Chat may start a Lead that has no session yet: the owner or a Manager. */
+  canStartLead: boolean;
   boardOpen: boolean;
 }) {
   const closeComposer = () => useProjectComposerStore.getState().setOpen(false);
   const { lead, sessionId, open, toggle } = useProjectLeadToggle(projectId, {
     enabled: boardOpen,
+    canStart: canStartLead,
     onOpen: closeComposer,
   });
-  const hasLead = canEdit && boardOpen && lead !== null && Boolean(sessionId);
+  const hasLead = canEdit && boardOpen && lead !== null && (Boolean(sessionId) || canStartLead);
   return (
     <>
       {hasLead && (
@@ -503,6 +516,7 @@ function FactoryHeaderBoardActions({
           <TooltipTrigger asChild>
             <Button
               type="button"
+              variant="outline"
               size="sm"
               aria-expanded={open}
               aria-controls={open ? "project-session-panel" : undefined}
@@ -528,13 +542,7 @@ function FactoryHeaderBoardActions({
           <TooltipContent side="bottom">Chat with {lead.name}</TooltipContent>
         </Tooltip>
       )}
-      {canEdit && (
-        <FactoryProjectActions
-          projectId={projectId}
-          onNewTicket={closeComposer}
-          secondary={hasLead}
-        />
-      )}
+      {canEdit && <FactoryProjectActions projectId={projectId} onNewTicket={closeComposer} />}
     </>
   );
 }
