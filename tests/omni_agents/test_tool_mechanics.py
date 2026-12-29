@@ -11,7 +11,6 @@ from typing import Any
 
 import pytest
 
-from omnigent.factory.beta.tools import TOOLS as BOARD_TOOLS
 from omnigent.omni_agents.tools import OmniTaskTools
 from omnigent.tools.builtins.scheduled_tasks import SysScheduledTaskCreateTool
 from omnigent.tools.builtins.session_message import SysSessionMessageTool
@@ -29,8 +28,6 @@ def _described(tool: str) -> str:
         return json.dumps(SysScheduledTaskCreateTool().get_schema(), ensure_ascii=False)
     if tool == "sys_session_message":
         return SysSessionMessageTool.description()
-    if tool == "memory_write":
-        return BOARD_TOOLS["memory_write"].description
     return _omni_tool(tool)
 
 
@@ -53,8 +50,6 @@ MECHANICS: list[tuple[str, str]] = [
     ("sys_session_message", "check once with sys_session_get_history"),
     ("sys_scheduled_task_create", "a connector missing from your own tools doesn't block it"),
     ("sys_scheduled_task_create", "aims every run at that agent"),
-    ("memory_write", "a path outside /project/ saves to that person's own memory"),
-    ("memory_write", "end your reply with the block the result returns"),
 ]
 
 

@@ -130,3 +130,24 @@ def test_every_skill_the_mode_lines_name_exists() -> None:
 
     assert named <= SYSTEM_SKILL_NAMES, f"Named but not shipped: {named - SYSTEM_SKILL_NAMES}"
     assert named == SYSTEM_SKILL_NAMES, f"Shipped but never named: {SYSTEM_SKILL_NAMES - named}"
+
+
+def test_a_broken_shipped_folder_leaves_the_other_skills_offered(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import shutil
+
+    import omnigent.omni_agents.system_skills as module
+
+    shipped = tmp_path / "system_skills"
+    shutil.copytree(SYSTEM_SKILLS_DIR, shipped)
+    broken = sorted(SYSTEM_SKILL_NAMES)[0]
+    (shipped / broken / SKILL_FILE).write_text("no front matter\n", encoding="utf-8")
+    monkeypatch.setattr(module, "SYSTEM_SKILLS_DIR", shipped)
+    system_skills.cache_clear()
+    try:
+        names = {skill.name for skill in system_skills()}
+        assert names == set(SYSTEM_SKILL_NAMES) - {broken}
+        assert system_skill(broken) is None
+    finally:
+        system_skills.cache_clear()

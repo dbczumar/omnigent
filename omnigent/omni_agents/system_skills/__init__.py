@@ -15,12 +15,15 @@ skill with one of their names is never delivered in their place.
 from __future__ import annotations
 
 import functools
+import logging
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 import yaml
 
 from omnigent.errors import ErrorCode, OmnigentError
+
+logger = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
     from omnigent.omni_agents.skills import AgentSkill
@@ -120,10 +123,18 @@ def load_system_skill(folder: Path) -> AgentSkill:
 
 @functools.cache
 def system_skills() -> tuple[AgentSkill, ...]:
-    """Every system skill, sorted by name. Read once; the package doesn't change."""
-    return tuple(
-        load_system_skill(SYSTEM_SKILLS_DIR / name) for name in sorted(SYSTEM_SKILL_NAMES)
-    )
+    """Every system skill, sorted by name. Read once; the package doesn't change.
+
+    A broken folder is logged and left out, so it can't take the person's own skills down
+    with it: one failure here would otherwise drop the session's whole skill offer.
+    """
+    skills = []
+    for name in sorted(SYSTEM_SKILL_NAMES):
+        try:
+            skills.append(load_system_skill(SYSTEM_SKILLS_DIR / name))
+        except (OSError, ValueError, yaml.YAMLError):
+            logger.exception("System skill %s failed to load; leaving it out", name)
+    return tuple(skills)
 
 
 def system_skill(name: object) -> AgentSkill | None:
@@ -132,4 +143,4 @@ def system_skill(name: object) -> AgentSkill | None:
         return None
     assert isinstance(name, str)
     wanted = name.strip().lower()
-    return next(skill for skill in system_skills() if skill.name == wanted)
+    return next((skill for skill in system_skills() if skill.name == wanted), None)
