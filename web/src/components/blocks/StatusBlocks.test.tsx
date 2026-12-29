@@ -1667,10 +1667,17 @@ describe("HarnessSwitchMarker", () => {
   it("renders the divider text between two rules", () => {
     render(<HarnessSwitchMarker from="Claude Code" to="Codex" />);
 
-    const divider = screen.getByTestId("harness-switch-divider");
-    expect(divider.textContent).toBe(
-      "Switched from Claude Code to Codex · thread, tasks and memory carried over",
-    );
+    screen.getByText("Switched from Claude Code to Codex · thread, tasks and memory carried over");
+  });
+
+  // Which wording shows depends on the thread's width: see test_harness_switch_divider.py.
+  it("has a short wording for a narrow thread, with the rest below the rule", () => {
+    render(<HarnessSwitchMarker from="Claude Code" to="Codex" />);
+
+    const pill = screen.getByTestId("harness-switch-divider").querySelector(".rounded-full");
+    expect(pill).toContainElement(screen.getByText("Switched to Codex"));
+    const rest = screen.getByText("from Claude Code · thread, tasks and memory carried over");
+    expect(pill).not.toContainElement(rest);
   });
 
   it("shows the new harness's glyph in a pill on dashed rules", () => {
@@ -1702,9 +1709,8 @@ describe("HarnessSwitchMarker", () => {
   it("says so when the new harness starts without the thread", () => {
     render(<HarnessSwitchMarker from="Claude Code" to="Cursor" carried={false} />);
 
-    expect(screen.getByTestId("harness-switch-divider").textContent).toBe(
-      "Switched from Claude Code to Cursor · starts without the earlier thread",
-    );
+    screen.getByText("Switched from Claude Code to Cursor · starts without the earlier thread");
+    screen.getByText("from Claude Code · starts without the earlier thread");
   });
 });
 

@@ -1048,7 +1048,8 @@ export function CompactionMarker() {
 /**
  * Divider where the session moved to another harness mid-thread: a bordered pill
  * with the new harness's glyph on a dashed rule, so it reads as a break in the
- * transcript, not a message.
+ * transcript, not a message. A phone or a narrow pane can't fit the sentence on one
+ * line, so there the rule says only what it switched to, unboxed, with the rest below.
  */
 export function HarnessSwitchMarker({
   from,
@@ -1063,27 +1064,33 @@ export function HarnessSwitchMarker({
   const harness = NATIVE_CODING_AGENTS.find(
     (agent) => agent.displayName === to || agent.agentName === to,
   );
+  const outcome = carried
+    ? "thread, tasks and memory carried over"
+    : "starts without the earlier thread";
   return (
     <div
-      className="not-prose flex w-full items-center gap-3 py-2 text-xs text-muted-foreground"
+      className="not-prose @container w-full py-2 text-xs text-muted-foreground"
       data-testid="harness-switch-divider"
     >
-      <span aria-hidden="true" className="min-w-0 flex-1 border-t border-dashed border-border" />
-      <span className="inline-flex min-w-0 items-center gap-1.5 rounded-full border border-border bg-background px-2.5 py-0.5 break-words">
-        {harness && (
-          <ComposerAgentIcon
-            agent={{ name: harness.agentName, harness: harness.harness }}
-            className="size-3.5"
-          />
-        )}
-        <span className="min-w-0 text-center">
-          Switched from {from} to {to}
-          {carried
-            ? " · thread, tasks and memory carried over"
-            : " · starts without the earlier thread"}
+      <div className="flex items-center gap-3">
+        <span aria-hidden="true" className="min-w-6 flex-1 border-t border-dashed border-border" />
+        <span className="inline-flex min-w-0 items-center gap-1.5 rounded-full border border-border bg-background px-2.5 py-0.5 break-words @max-2xl:border-0 @max-2xl:bg-transparent @max-2xl:p-0">
+          {harness && (
+            <ComposerAgentIcon
+              agent={{ name: harness.agentName, harness: harness.harness }}
+              className="size-3.5"
+            />
+          )}
+          <span className="min-w-0 text-center @max-2xl:hidden">
+            Switched from {from} to {to} · {outcome}
+          </span>
+          <span className="min-w-0 text-center @2xl:hidden">Switched to {to}</span>
         </span>
-      </span>
-      <span aria-hidden="true" className="min-w-0 flex-1 border-t border-dashed border-border" />
+        <span aria-hidden="true" className="min-w-6 flex-1 border-t border-dashed border-border" />
+      </div>
+      <div className="text-center text-[11px] text-balance break-words @2xl:hidden">
+        from {from} · {outcome}
+      </div>
     </div>
   );
 }
