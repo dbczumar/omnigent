@@ -13,6 +13,7 @@ from typing import Any
 import pytest
 
 from omnigent.errors import OmnigentError
+from omnigent.factory.beta.kinds import AGENT_SKILL_MAX_BYTES
 from omnigent.factory.share_provider import SqlProjectShareProvider
 from omnigent.omni_agents.skill_routes import MANAGERS_ONLY
 from omnigent.omni_agents.skill_tools import (
@@ -21,7 +22,6 @@ from omnigent.omni_agents.skill_tools import (
     OmniSkillTools,
 )
 from omnigent.omni_agents.skills import (
-    AGENT_SKILL_MAX_BYTES,
     SKILL_FILE,
     SKILL_INDEX_MAX_BYTES,
     SKILLS_GUIDANCE,
