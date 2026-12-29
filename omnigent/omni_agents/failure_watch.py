@@ -73,6 +73,7 @@ from omnigent.omni_agents.hand_offs import (
     OWN_WORK_QUIET_SECONDS,
     OWN_WORK_RETRY_SECONDS,
     STUCK_VIA_LABEL,
+    URGENT_ASK_LABEL,
     hand_off_failure_reason,
     hand_off_progress,
     hand_off_stall_reason,
@@ -113,9 +114,6 @@ STUCK_LABEL = "stuck"
 MAX_RESTARTS = 3
 #: Urgent work gets one restart before a person is asked, not the full set.
 URGENT_MAX_RESTARTS = 1
-#: Marks the ask an Urgent ticket gets on its first failure. Unlike a Stuck flag, it keeps
-#: the ticket watched, so the ask clears by itself when the restart brings the worker back.
-URGENT_ASK_LABEL = "stuck-urgent"
 RESTART_COOLDOWN_S = 5 * 60
 #: A worker counts as stalled after this many stall thresholds without progress.
 STALL_FACTOR = 2
@@ -245,6 +243,9 @@ def read_cycle(events: Sequence[TicketEvent]) -> Cycle:
         if kind in ("recovered", "stuck"):
             after_lasting_failure = kind == "stuck" and bool(marker.get("cause"))
             break
+        if kind == "urgent_asked" and key is None and isinstance(marker.get("cycle"), str):
+            # The ask is written before the cycle's first restart: keep its key for that.
+            key = marker.get("cycle")
         if kind == "restart":
             tries += 1
             last_try_at = max(last_try_at, event.created_at)
@@ -324,6 +325,25 @@ def watch_notice_header(what: str, waited: float | None = None) -> str:
     """
     after = "" if waited is None else f" after {_minutes(waited)} min"
     return f"[System: {what}{after}]"
+
+
+#: How the early ask's own labels start, so taking it back leaves anyone else's alone.
+_URGENT_ASK_REASON = "urgent, and "
+_URGENT_ASK_QUESTION = "Urgent work on "
+
+
+def _without_urgent_ask(labels: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
+    """*labels* without an Urgent task's early ask, keeping a question someone else asked."""
+
+    def ours(label: dict[str, Any]) -> bool:
+        key, value = label.get("key"), str(label.get("value") or "")
+        return (
+            key == URGENT_ASK_LABEL
+            or (key == STUCK_LABEL and value.startswith(_URGENT_ASK_REASON))
+            or (key == NEEDS_HUMAN_LABEL and value.startswith(_URGENT_ASK_QUESTION))
+        )
+
+    return [label for label in labels if not ours(label)]
 
 
 def _restart_limit(ticket: Ticket) -> int:
@@ -1284,6 +1304,9 @@ class FailureWatch:
                 and progress.position > cycle.last_try_position
             ):
                 if has_label(ticket, URGENT_ASK_LABEL):
+                    if progress.actor.session_id is None:
+                        # A person's reply to the ask is no sign the worker is back.
+                        return
                     await self._withdraw_urgent_ask(project, ticket, actor)
                 await self._record(
                     ticket,
@@ -1335,9 +1358,9 @@ class FailureWatch:
                 project,
                 ticket,
                 actor,
-                reason=f"urgent, and {found.reason}",
+                reason=f"{_URGENT_ASK_REASON}{found.reason}",
                 question=(
-                    f"Urgent work on {reference} failed: {found.reason}. It's being "
+                    f"{_URGENT_ASK_QUESTION}{reference} failed: {found.reason}. It's being "
                     "restarted now; this clears by itself if the worker comes back."
                 ),
                 marker={"kind": "urgent_asked", "cycle": cycle.key},
@@ -1465,11 +1488,7 @@ class FailureWatch:
             if not has_label(locked, URGENT_ASK_LABEL):
                 return TicketChange()
             return TicketChange(
-                labels=[
-                    label
-                    for label in locked.labels
-                    if label.get("key") not in (STUCK_LABEL, NEEDS_HUMAN_LABEL, URGENT_ASK_LABEL)
-                ],
+                labels=_without_urgent_ask(locked.labels),
                 payload={
                     "text": "Not stuck: the worker is back up, so the question is withdrawn.",
                     "system_actor": SYSTEM_ACTOR_NAME,
@@ -1504,12 +1523,10 @@ class FailureWatch:
                 return TicketChange()
             if urgent_ask and extra_labels:
                 return TicketChange()
-            labels = [
-                label
-                for label in locked.labels
-                if not urgent_ask
-                or label.get("key") not in (STUCK_LABEL, NEEDS_HUMAN_LABEL, URGENT_ASK_LABEL)
-            ]
+            labels = _without_urgent_ask(locked.labels) if urgent_ask else [*locked.labels]
+            if any(label.get("key") in (STUCK_LABEL, NEEDS_HUMAN_LABEL) for label in labels):
+                # Someone asked their own question since: it stands, and the ask just ends.
+                return TicketChange(labels=labels)
             labels += [
                 {"key": STUCK_LABEL, "value": reason[:200]},
                 {"key": NEEDS_HUMAN_LABEL, "value": question[:200]},

@@ -309,7 +309,9 @@ async def test_a_killed_worker_is_restarted_and_a_repeatedly_killed_one_shows_st
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("outcome", ["routine", "urgent, back up", "urgent, still down"])
+@pytest.mark.parametrize(
+    "outcome", ["routine", "urgent, back up", "urgent, back up asking", "urgent, still down"]
+)
 async def test_an_urgent_workers_first_failure_asks_a_person_while_it_restarts(
     client_for: Any,  # noqa: F811
     db_uri: str,
@@ -374,11 +376,36 @@ async def test_an_urgent_workers_first_failure_asks_a_person_while_it_restarts(
     await watch.check_once()
     assert len(delivery.sent) == 1 and len(lines()) == (2 if urgent else 1)
 
-    if outcome == "urgent, back up":
-        # The restart brings it back: the ask is withdrawn, with no Stuck left behind.
+    if outcome.startswith("urgent, back up"):
         assert conversations.replace_label_if(
             worker, LATEST_ACTIVITY_ERROR_LABEL_KEY, expected="error", value=None
         )
+        # A person's reply to the ask is no sign the worker is back: the ask stays.
+        tickets.append_event(
+            project_id,
+            ticket.id,
+            kind="comment",
+            payload={"text": "Looking now."},
+            actor=EventActor(user_id=ALICE),
+        )
+        await watch.check_once()
+        assert URGENT_ASK_LABEL in labels() and "needs-human" in labels()
+        own_question = "Should the old key stay valid for a day?"
+        if outcome == "urgent, back up asking":
+            # The restarted worker asks a question of its own, in the ask's place.
+            stored = tickets.get_ticket(project_id, ticket.id)
+            assert stored is not None
+            tickets.update_ticket(
+                project_id,
+                ticket.id,
+                actor=EventActor(user_id=ALICE, agent_id=builder.id, session_id=worker),
+                labels=[
+                    *(label for label in stored.labels if label["key"] != "needs-human"),
+                    {"key": "needs-human", "value": own_question},
+                ],
+            )
+        # The restart brings it back: the ask is withdrawn, with no Stuck left behind, and a
+        # question the worker asked itself stands.
         tickets.append_event(
             project_id,
             ticket.id,
@@ -387,7 +414,12 @@ async def test_an_urgent_workers_first_failure_asks_a_person_while_it_restarts(
             actor=EventActor(user_id=ALICE, agent_id=builder.id, session_id=worker),
         )
         await watch.check_once()
-        assert not {STUCK_LABEL, "needs-human", URGENT_ASK_LABEL} & set(labels())
+        assert not {STUCK_LABEL, URGENT_ASK_LABEL} & set(labels())
+        stored = tickets.get_ticket(project_id, ticket.id)
+        assert stored is not None
+        assert label_value(stored, "needs-human") == (
+            own_question if outcome == "urgent, back up asking" else None
+        )
         assert lines()[-2:] == [
             "Not stuck: the worker is back up, so the question is withdrawn.",
             "The worker is back up after 1 restart.",
