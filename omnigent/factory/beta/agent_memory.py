@@ -34,7 +34,13 @@ from omnigent.factory.beta.memory import (
     validate_path,
 )
 from omnigent.factory.beta.store import BetaStoreError
-from omnigent.omni_agents.memory import MEMORY_SAVE_FENCE, personal_root
+from omnigent.omni_agents.mandate_edits import estimate_tokens
+from omnigent.omni_agents.memory import (
+    MEMORY_SAVE_FENCE,
+    PREFERENCES_TARGET_TOKENS,
+    personal_root,
+    preferences_path,
+)
 from omnigent.omni_agents.scope import front_lead_scope, task_requester
 from omnigent.server.auth import LEVEL_EDIT, LEVEL_MANAGE
 from omnigent.stores.memory_store import ACTOR_TYPE_USER, MAX_CONTENT_BYTES, MemoryActor
@@ -168,9 +174,23 @@ def agent_memory_change(
         personal = personal_path(project.id, path)
         if isinstance(options, MemoryWrite):
             save_personal(factory, person, personal, options.text)
-            return f"Saved to {person}'s own memory at {personal}."
+            saved = f"Saved to {person}'s own memory at {personal}."
+            if personal != preferences_path(project.id):
+                return saved
+            # Preferences load in full into their chat and their tasks' workers.
+            call.edited.append(project)
+            tokens = estimate_tokens(options.text)
+            if tokens <= PREFERENCES_TARGET_TOKENS:
+                return saved
+            return (
+                f"{saved} It's about {tokens:,} tokens, over its {PREFERENCES_TARGET_TOKENS} "
+                "target: merge what overlaps and drop what no longer applies."
+            )
         store = _personal_store(factory, person)
-        return _deleted(store.delete(MemoryActor(ACTOR_TYPE_USER, person), personal))
+        deleted = _deleted(store.delete(MemoryActor(ACTOR_TYPE_USER, person), personal))
+        if personal == preferences_path(project.id):
+            call.edited.append(project)
+        return deleted
     if role is None or not in_prefix(path, "/project"):
         return None
     validate_path(path)

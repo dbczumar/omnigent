@@ -2685,6 +2685,24 @@ describe("aimed at an agent", () => {
     expect(screen.getByTestId("task-detail-run-now")).toBeDisabled();
   });
 
+  it("lets a Manager of the agent run, pause and delete someone else's automation", () => {
+    setTask(
+      task({
+        viewerRole: "viewer",
+        omniAgentId: "proj_shared",
+        omniAgent: { id: "proj_shared", name: "Incidents", builtin: null, canManage: true },
+      }),
+    );
+    setRuns([]);
+    renderPage();
+
+    expect(screen.getByTestId("task-detail-delete")).toBeEnabled();
+    expect(screen.getByTestId("task-detail-pause-toggle")).toBeEnabled();
+    expect(screen.getByTestId("task-detail-run-now")).toBeEnabled();
+    // Editing it stays with its owner.
+    expect(screen.getByTestId("task-detail-edit")).toBeDisabled();
+  });
+
   it("shows no agent or run line on an automation without one", () => {
     setTask(task());
     setRuns([run()]);

@@ -1,6 +1,6 @@
 // The task detail and the task tray through real hooks, with a fake server behind fetch.
 import type { ReactNode } from "react";
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, useLocation } from "react-router-dom";
@@ -9,7 +9,8 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { CapabilitiesProvider } from "@/lib/CapabilitiesContext";
 import { FALLBACK_SERVER_INFO } from "@/lib/capabilities";
 import type { FactoryStage, Ticket, TicketEvent } from "@/lib/factoryApi";
-import { LEVEL_EDIT, LEVEL_MANAGE } from "@/lib/permissionsApi";
+import type { Milestone, TaskMilestones } from "@/lib/globalTasksApi";
+import { LEVEL_EDIT, LEVEL_MANAGE, LEVEL_READ } from "@/lib/permissionsApi";
 import { OMNI_AGENT_THREAD_LABEL } from "@/lib/omniAgentsApi";
 import { useSessionTasksActions } from "@/store/sessionTasksActions";
 import {
@@ -42,6 +43,26 @@ interface FakeServer {
   events: TicketEvent[];
   permissionLevel: number;
   comments: string[];
+  milestones: TaskMilestones;
+  milestoneWrites: { method: string; path: string; body: Record<string, unknown> }[];
+}
+
+function milestone(id: string, title: string, overrides: Partial<Milestone> = {}): Milestone {
+  return {
+    project_id: PROJECT_ID,
+    ticket_id: id,
+    number: null,
+    title,
+    status: "not_started",
+    target_date: null,
+    question: null,
+    needs_you: false,
+    dropped_by: null,
+    hidden: false,
+    editable: true,
+    updated_at: null,
+    ...overrides,
+  };
 }
 
 let server: FakeServer;
@@ -94,6 +115,8 @@ beforeEach(() => {
     events: [event(1, "Opened both pull requests.")],
     permissionLevel: LEVEL_MANAGE,
     comments: [],
+    milestones: { task_id: TICKET_ID, progress: null, data: [] },
+    milestoneWrites: [],
   };
   vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(String(input), "http://localhost");
@@ -144,6 +167,10 @@ beforeEach(() => {
           checks: { failing: 0, pending: 0, total: 1 },
         })),
       });
+    if (path.startsWith(`${TICKET}/milestones`)) {
+      if (method !== "GET") server.milestoneWrites.push({ method, path, body });
+      return json(server.milestones);
+    }
     if (path === `${TICKET}/events`)
       return json({ data: server.events.filter((entry) => entry.position > 0), next_cursor: null });
     if (path === `${TICKET}/comments` && method === "POST") {
@@ -153,6 +180,13 @@ beforeEach(() => {
       server.events.push(entry);
       server.ticket = { ...server.ticket, last_position: entry.position };
       return json({ ticket: server.ticket, comment: entry });
+    }
+    if (path === TICKET && method === "PATCH" && body.priority) {
+      // The server's rule: only a Manager changes priority, except raising it to Urgent.
+      if (server.permissionLevel < LEVEL_MANAGE && body.priority !== "urgent")
+        return json({ detail: "Only a Manager can change a task's priority." }, 403);
+      server.ticket = { ...server.ticket, priority: body.priority };
+      return json(server.ticket);
     }
     return json({ detail: `Unexpected ${method} ${path}` }, 404);
   });
@@ -401,3 +435,114 @@ it("drops a link to a task the viewer can't read without focusing", async () => 
   await waitFor(() => expect(screen.getByLabelText("Search")).toHaveTextContent(/^$/));
   expect(getFocusedTask("conv_1")).toBeNull();
 });
+
+it("lists the task's milestones and edits them in place through the task", async () => {
+  server.ticket = { ...server.ticket, ask: null };
+  server.milestones = {
+    task_id: TICKET_ID,
+    progress: { done: 1, total: 3, state: "waiting" },
+    data: [
+      milestone("m1", "Fix merged", { status: "done" }),
+      milestone("m2", "Released", {
+        status: "waiting",
+        needs_you: true,
+        question: "Ship on Friday?",
+        project_id: "agent2",
+      }),
+      milestone("m3", "Outcome confirmed", { target_date: "2027-01-20" }),
+    ],
+  };
+  mount(<TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={() => undefined} />);
+  expect(await screen.findByTestId("task-milestones-progress")).toHaveTextContent("1 of 3 done");
+  // A milestone's question for the viewer makes the task wait on them.
+  await waitFor(() =>
+    expect(screen.getByTestId("task-detail-state")).toHaveTextContent("Waiting on you"),
+  );
+  expect(screen.getByTestId("task-milestone-status-m2")).toHaveTextContent("Waiting on you");
+  expect(screen.getByText("Ship on Friday?")).toBeInTheDocument();
+
+  const user = userEvent.setup();
+  await user.type(screen.getByRole("textbox", { name: "New milestone" }), "Docs updated{Enter}");
+  await user.click(screen.getByRole("button", { name: "Released" }));
+  const name = screen.getByRole("textbox", { name: "Milestone name" });
+  await user.clear(name);
+  await user.type(name, "Released to everyone{Enter}");
+  await user.click(screen.getByRole("button", { name: "Move “Outcome confirmed” up" }));
+  await user.click(screen.getByRole("button", { name: "Drop “Released”" }));
+  await user.type(screen.getByRole("textbox", { name: "Why drop it?" }), "Shipped elsewhere");
+  await user.click(screen.getByRole("button", { name: "Drop" }));
+
+  await waitFor(() => expect(server.milestoneWrites).toHaveLength(4));
+  const base = `${TICKET}/milestones`;
+  expect(server.milestoneWrites).toEqual([
+    { method: "POST", path: base, body: { title: "Docs updated" } },
+    {
+      method: "PATCH",
+      path: base,
+      body: { child_ticket_id: "m2", child_project_id: "agent2", title: "Released to everyone" },
+    },
+    {
+      method: "POST",
+      path: `${base}/move`,
+      body: { child_ticket_id: "m3", child_project_id: PROJECT_ID, position: 1 },
+    },
+    {
+      method: "POST",
+      path: `${base}/drop`,
+      body: { child_ticket_id: "m2", child_project_id: "agent2", reason: "Shipped elsewhere" },
+    },
+  ]);
+});
+
+it("shows milestones read-only to a viewer who can't edit the task", async () => {
+  server.permissionLevel = 1;
+  server.milestones = {
+    task_id: TICKET_ID,
+    progress: { done: 0, total: 1, state: "stuck" },
+    data: [milestone("m1", "Fix merged", { status: "stuck" })],
+  };
+  server.ticket = { ...server.ticket, ask: null };
+  mount(<TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={() => undefined} />);
+  expect(await screen.findByTestId("task-milestone-m1")).toBeInTheDocument();
+  await waitFor(() => expect(screen.getByTestId("task-detail-state")).toHaveTextContent("Stuck"));
+  expect(screen.queryByRole("textbox", { name: "New milestone" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Move “Fix merged” up" })).toBeNull();
+  expect(screen.getByRole("button", { name: "Fix merged" })).toBeDisabled();
+});
+
+it("sets the priority from the detail, and an Editor may only raise it to Urgent", async () => {
+  mount(<TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={vi.fn()} />);
+  const picker = await screen.findByLabelText("Priority");
+  expect(picker).toHaveTextContent("No priority");
+  await userEvent.click(picker);
+  await userEvent.click(await screen.findByRole("option", { name: "High" }));
+  await waitFor(() => expect(server.ticket.priority).toBe("high"));
+  await waitFor(() => expect(screen.getByLabelText("Priority")).toHaveTextContent("High"));
+
+  server.permissionLevel = LEVEL_EDIT;
+  server.ticket = { ...server.ticket, priority: "none" };
+  cleanupAndRemount();
+  await userEvent.click(await screen.findByLabelText("Priority"));
+  // Only raising it to Urgent is an Editor's to do, so the other levels can't be picked.
+  expect(await screen.findByRole("option", { name: "Low" })).toHaveAttribute(
+    "aria-disabled",
+    "true",
+  );
+  await userEvent.click(screen.getByRole("option", { name: "Urgent" }));
+  await waitFor(() => expect(server.ticket.priority).toBe("urgent"));
+});
+
+it("shows a reader the priority without a picker", async () => {
+  server.permissionLevel = LEVEL_READ;
+  server.ticket = { ...server.ticket, priority: "urgent" };
+  mount(<TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={vi.fn()} />);
+  const field = await screen.findByTestId("ticket-priority");
+  await waitFor(() => expect(field).toHaveTextContent("Urgent"));
+  expect(screen.queryByLabelText("Priority")).toBeNull();
+  expect(within(field).getByTestId("urgent-mark")).toBeInTheDocument();
+});
+
+function cleanupAndRemount() {
+  cleanup();
+  mount(<TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={vi.fn()} />);
+}

@@ -272,9 +272,10 @@ async def test_a_task_says_so_when_the_back_office_cant_be_added(
         front = _agent_in(db_uri, project_id)
         failed, receipt = await _call(client, front, "omni_task_record", title="Rotate the keys")
         assert not failed, receipt
-        assert _assignee(db_uri, project_id, receipt["id"]) is None
+        # It goes to the coordinator, the Lead, as every agent board's tickets do by default.
+        assert _assignee(db_uri, project_id, receipt["id"]) == f"identity:{LEAD_IDENTITY_UUID}"
         ticket = SqlAlchemyProjectTicketStore(db_uri).get_ticket(project_id, receipt["id"])
-        assert ticket is not None and {label["key"] for label in ticket.labels} == {TASK_LABEL_KEY}
+        assert ticket is not None and TASK_LABEL_KEY in {label["key"] for label in ticket.labels}
         events = SqlAlchemyProjectTicketStore(db_uri).list_events(
             project_id, receipt["id"], limit=50
         )
@@ -301,6 +302,7 @@ async def test_a_retired_back_office_leaves_tasks_to_the_coordinator(
         front = _agent_in(db_uri, project_id)
         failed, receipt = await _call(client, front, "omni_task_record", title="Rotate the keys")
         assert not failed, receipt
-        assert _assignee(db_uri, project_id, receipt["id"]) is None
+        # It goes to the coordinator, the Lead, as every agent board's tickets do by default.
+        assert _assignee(db_uri, project_id, receipt["id"]) == f"identity:{LEAD_IDENTITY_UUID}"
     finally:
         await _stop(stops)

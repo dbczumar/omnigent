@@ -612,7 +612,16 @@ class TicketWorkers:
             session_id,
             involvement=_REVIEWING if review else _WORKING,
         )
+        self._refresh_agent_sessions(project)
         return session_id
+
+    def _refresh_agent_sessions(self, project: Project) -> None:
+        """Bring a just-linked agent worker its task's person's preferences."""
+        from omnigent.omni_agents import agent_block
+        from omnigent.server.project_text_refresh import refresh_after_project_text_edit
+
+        if agent_block(project.config) is not None:
+            refresh_after_project_text_edit(self._app, project)
 
     async def _deliver(self, project: Project, session_id: str, text: str, key: str) -> None:
         from omnigent.planes.api import TurnDeliveryRequest
@@ -665,6 +674,7 @@ class TicketWorkers:
             worker.id,
             involvement=_REVIEWING if involvement == _REVIEW_ENDED else _WORKING,
         )
+        self._refresh_agent_sessions(project)
 
 
 def _background_request(app: FastAPI) -> Any:

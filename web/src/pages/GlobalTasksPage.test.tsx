@@ -241,4 +241,69 @@ describe("GlobalTasksPage", () => {
       });
     });
   });
+
+  it("files a task set Urgent in the modal with that priority", async () => {
+    renderPage();
+    await screen.findByTestId("global-tasks-needs-you");
+    await userEvent.click(screen.getByTestId("global-tasks-new"));
+    const dialog = await screen.findByTestId("new-task-dialog");
+    await userEvent.type(within(dialog).getByLabelText("Task title"), "Checkout is down");
+    await userEvent.click(within(dialog).getByTestId("new-task-assign"));
+    await userEvent.click(
+      within(await screen.findByTestId("new-task-assign-options")).getByText("Docs"),
+    );
+    await userEvent.click(within(dialog).getByLabelText("Priority"));
+    await userEvent.click(await screen.findByRole("option", { name: "Urgent" }));
+    await userEvent.click(within(dialog).getByRole("button", { name: "Create task" }));
+    await waitFor(() => {
+      const call = fetchMock.mock.calls.find(
+        ([path, init]) => path === "/v1/projects/p-docs/tickets" && init?.method === "POST",
+      );
+      expect(JSON.parse(String(call?.[1]?.body))).toEqual({
+        title: "Checkout is down",
+        description: "",
+        labels: [],
+        priority: "urgent",
+      });
+    });
+  });
+
+  it("sorts each group Urgent, High, Medium, Low, then none, marking Urgent red", async () => {
+    const ranked = (["none", "low", "urgent", "medium", "high"] as const).flatMap((priority) => [
+      task({ id: `work-${priority}`, title: `Work ${priority}`, priority }),
+      task({
+        id: `ask-${priority}`,
+        title: `Ask ${priority}`,
+        priority,
+        needs_you: true,
+        ask: { reason: "question", question: `Question ${priority}?` },
+      }),
+    ]);
+    fetchMock.mockImplementation(async () => respond({ ...listing, data: ranked }));
+    render(
+      <QueryClientProvider
+        client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+      >
+        <MemoryRouter initialEntries={["/tasks"]}>
+          <GlobalTasksPage />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    const order = ["urgent", "high", "medium", "low", "none"];
+    const needs = await screen.findByTestId("global-tasks-needs-you");
+    const rows = (root: HTMLElement, prefix: string) =>
+      [...root.querySelectorAll<HTMLElement>(`[data-testid^="global-task-${prefix}-"]`)].map(
+        (row) => row.dataset.testid?.replace(`global-task-${prefix}-`, ""),
+      );
+    expect(rows(needs, "ask")).toEqual(order);
+    expect(rows(document.body, "work")).toEqual(order);
+    const marks = screen.getAllByTestId("urgent-mark");
+    expect(marks).toHaveLength(2);
+    expect(within(screen.getByTestId("global-task-ask-urgent")).getByTestId("urgent-mark")).toBe(
+      marks[0],
+    );
+    expect(within(screen.getByTestId("global-task-work-high")).queryByTestId("urgent-mark")).toBe(
+      null,
+    );
+  });
 });

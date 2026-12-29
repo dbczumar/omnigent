@@ -19,6 +19,7 @@ from omnigent.factory.project_settings import factory_settings
 from omnigent.factory.runtime import FactoryRuntime
 from omnigent.factory.stages import project_stages
 from omnigent.factory.ticket_store import EventActor, parse_id
+from omnigent.omni_agents.escalation import labels_for_new_ticket
 from omnigent.server.auth import LEVEL_EDIT
 
 AUDIT_STREAM = "ticket_intakes"
@@ -228,10 +229,11 @@ def file_ticket(
             f"can be at most {tickets.DESCRIPTION_MAX_CHARS} characters",
             code=ErrorCode.INVALID_INPUT,
         )
+    labels = labels_for_new_ticket(target, [])
     payload: dict[str, Any] = {
         "title": title,
         "description": description,
-        "labels": [],
+        "labels": labels,
         "source": {"project_id": own.id},
     }
     level = priority_level(arguments.priority) if arguments.priority is not None else 0
@@ -255,6 +257,7 @@ def file_ticket(
             description=description,
             choose_stage=choose,
             actor=EventActor(user_id=filed_for),
+            labels=labels,
             requested_by=intake_requester(filed_for),
             payload=payload,
             priority=level,

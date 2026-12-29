@@ -1,9 +1,11 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { toast } from "sonner";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type * as RoutingModule from "@/lib/routing";
 import type { OmniAgent } from "@/lib/omniAgentsApi";
+import { Toaster } from "@/components/ui/sonner";
 import { AgentsSection, nestAgents } from "./AgentsSection";
 
 const navigate = vi.fn();
@@ -174,6 +176,31 @@ it("highlights the agent whose thread is open", async () => {
   expect(screen.getByTestId("sidebar-agent-omni").getAttribute("aria-current")).toBeNull();
 });
 
+it("asks for the new agent's owner, which is you until service principals are supported", async () => {
+  api.listOmniAgents.mockResolvedValue([omni]);
+  api.createOmniAgent.mockResolvedValue(agent("deploys"));
+  renderSection();
+
+  fireEvent.click(await screen.findByTestId("sidebar-agents-new"));
+  fireEvent.change(await screen.findByLabelText("Name"), { target: { value: "Deploys" } });
+  expect(screen.getByRole("radiogroup", { name: "Owner" })).toBeTruthy();
+  expect(screen.getByTestId("new-agent-owner-me").getAttribute("aria-checked")).toBe("true");
+  const servicePrincipal = screen.getByTestId("new-agent-owner-service-principal");
+  expect(servicePrincipal.hasAttribute("disabled")).toBe(true);
+  fireEvent.click(servicePrincipal);
+  expect(screen.getByTestId("new-agent-owner-me").getAttribute("aria-checked")).toBe("true");
+
+  fireEvent.click(screen.getByRole("button", { name: "Create" }));
+  await waitFor(() =>
+    expect(api.createOmniAgent).toHaveBeenCalledWith({
+      name: "Deploys",
+      description: "",
+      instructions: "",
+    }),
+  );
+  await waitFor(() => expect(navigate).toHaveBeenCalledWith("/?project=Deploys"));
+});
+
 it("gives Omni no menu, since it can only be reset", async () => {
   api.listOmniAgents.mockResolvedValue([omni, agent("authoring")]);
   renderSection();
@@ -250,4 +277,30 @@ it("lists recently deleted agents and restores one", async () => {
   await waitFor(() => expect(api.restoreOmniAgent).toHaveBeenCalledWith("drafts"));
   expect(await screen.findByTestId("sidebar-agent-drafts")).toBeTruthy();
   await waitFor(() => expect(screen.queryByTestId("sidebar-agents-deleted")).toBeNull());
+});
+
+it("confirms Copy link in a nested agent's menu", async () => {
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  const original = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+  Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+  try {
+    api.listOmniAgents.mockResolvedValue([
+      omni,
+      agent("deploys", { created_by: omni.id, parent_id: omni.id, is_new: true }),
+    ]);
+    render(<Toaster />);
+    renderSection();
+
+    fireEvent.pointerDown(await screen.findByTestId("sidebar-agent-deploys-menu"), {
+      button: 0,
+      ctrlKey: false,
+    });
+    fireEvent.click(await screen.findByTestId("sidebar-agent-deploys-copy-link"));
+    expect(await screen.findByText("Link copied")).toBeTruthy();
+    expect(writeText).toHaveBeenCalledWith(`${window.location.origin}/?project=Deploys`);
+  } finally {
+    toast.dismiss();
+    if (original) Object.defineProperty(navigator, "clipboard", original);
+    else delete (navigator as { clipboard?: unknown }).clipboard;
+  }
 });

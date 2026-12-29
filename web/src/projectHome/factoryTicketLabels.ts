@@ -11,6 +11,8 @@ import {
 } from "@/lib/factoryApi";
 
 export const ASSIGNEE_LABEL = "assignee";
+/** On an Omni Agent's board, the person a ticket escalates to, by email. */
+export const ESCALATES_TO_LABEL = "escalates-to";
 export const APPROVED_LABEL = "approved";
 export const NEEDS_HUMAN_LABEL = "needs-human";
 /** A task's optional target date, as an ISO day (`2027-01-08`); New task writes it. */

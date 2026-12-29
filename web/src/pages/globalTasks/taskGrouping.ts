@@ -1,4 +1,5 @@
 import type { GlobalTask } from "@/lib/globalTasksApi";
+import { priorityRank } from "@/lib/ticketPriority";
 
 export type FilterKey = "project" | "agent" | "state" | "requestedBy";
 export type TaskFilters = Record<FilterKey, string[]>;
@@ -93,9 +94,14 @@ export function isOverdue(task: GlobalTask, today: string = localToday()): boole
   return task.state === "in_progress" && !!task.target_date && task.target_date < today;
 }
 
-/** Within a group: what blocks first, then the nearest target date, then the oldest. */
+/**
+ * Within a group: what waits on you first, then Urgent, High, Medium, Low and none (a
+ * stuck task sorts within its level), then the nearest target date, then the oldest.
+ */
 export function compareTasks(a: GlobalTask, b: GlobalTask): number {
   if (a.needs_you !== b.needs_you) return a.needs_you ? -1 : 1;
+  const byPriority = priorityRank(a.priority) - priorityRank(b.priority);
+  if (byPriority !== 0) return byPriority;
   if (a.stuck !== b.stuck) return a.stuck ? -1 : 1;
   const aDate = a.target_date ?? "9999-12-31";
   const bDate = b.target_date ?? "9999-12-31";

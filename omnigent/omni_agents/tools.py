@@ -11,6 +11,11 @@ over the same bridge. Both refuse outside an agent's project.
 - ``omni_agent_create``: a new private agent for a different kind of work. It has the
   creating agent's owner and, copied once at creation, its Managers; it nests under its
   creator, is turned on, and lets its creator's board file work on it.
+- ``agent_list``: the person's other agents, each with what it takes on and the
+  person's own thread with it. Naming one gets that thread, made on first use, so a
+  chat reaches the agent with ``sys_session_message`` under the usual thread rules.
+- ``omni_share_review_done``: records that the owner's chat showed its one-time review
+  of a newly shared agent (see :mod:`omnigent.omni_agents.preferences`), so it stops.
 - ``omni_mandate_edit``: changes one section or bullet of the agent's mandate (see
   :mod:`omnigent.omni_agents.mandate_edits`) and saves the result through Factory's
   ``mandate_propose`` tool, which on an agent's project writes it at once with the same
@@ -28,18 +33,20 @@ from typing import TYPE_CHECKING, Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from omnigent.errors import ErrorCode, OmnigentError
+from omnigent.factory import agent_spend
 from omnigent.factory.assignees import ASSIGNEE_LABEL, identity_assignee
 from omnigent.factory.identity_store import BACK_OFFICE_IDENTITY_UUID
 from omnigent.factory.project_settings import factory_settings, validate_mandate
 from omnigent.factory.tools import FactoryTools
 from omnigent.inner._subprocess_lifecycle import to_thread_joined
-from omnigent.omni_agents import agent_block
-from omnigent.omni_agents import spend as agent_spend
+from omnigent.omni_agents import OMNI_AGENT_CONFIG_KEY, agent_block
 from omnigent.omni_agents.back_office import BACK_OFFICE_SETUP_FAILED, ensure_back_office
 from omnigent.omni_agents.guidance import (
     AGENT_CREATE_TOOL_NAME,
+    AGENT_LIST_TOOL_NAME,
     BUDGET_TOOL_NAME,
     MANDATE_TOOL_NAME,
+    SESSION_MESSAGE_TOOL_NAME,
     TASK_TOOL_NAME,
 )
 from omnigent.omni_agents.mandate_edits import (
@@ -49,16 +56,25 @@ from omnigent.omni_agents.mandate_edits import (
     mandate_size,
     over_target_note,
 )
+from omnigent.omni_agents.memory import PREFERENCES_LEAF, SHARE_REVIEWED_FLAG
 from omnigent.omni_agents.notice import record_first_task_notice
-from omnigent.omni_agents.scope import TASK_LABEL_KEY, front_lead_scope
-from omnigent.server.auth import LEVEL_MANAGE
+from omnigent.omni_agents.preferences import SHARE_REVIEW_TOOL_NAME, share_review_pending
+from omnigent.omni_agents.scope import (
+    TASK_LABEL_KEY,
+    agent_project_id,
+    front_lead_scope,
+    is_team_session,
+    message_refusal,
+)
+from omnigent.server.auth import LEVEL_MANAGE, LEVEL_OWNER
 
 if TYPE_CHECKING:
     from fastapi import Request
 
     from omnigent.entities import Conversation, Project
     from omnigent.factory.runtime import FactoryRuntime
-    from omnigent.server.omni_agents import OmniAgentService
+    from omnigent.server.omni_agents import OmniAgent, OmniAgentService, OmniAgentThreads
+    from omnigent.stores.permission_store import PermissionStore
 
 _DESCRIPTION_MAX_CHARS = 2800
 
@@ -105,6 +121,17 @@ _MANDATE_SCHEMA = {
 }
 
 
+_SHARE_REVIEW_SCHEMA = {
+    "name": SHARE_REVIEW_TOOL_NAME,
+    "description": (
+        "Record that you showed the owner the one-time review of this newly shared "
+        "agent's mandate and preferences, so it isn't asked again. Only the owner's chat "
+        "may call it, and only while that review is in its instructions."
+    ),
+    "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+}
+
+
 class AgentCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -136,6 +163,42 @@ _CREATE_SCHEMA = {
     ),
     "inputSchema": AgentCreate.model_json_schema(),
 }
+
+
+class AgentList(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    agent_id: str | None = Field(
+        default=None,
+        max_length=64,
+        description=(
+            "An agent from the list. Gets the person's thread with it in session_id, "
+            "starting one if they have none."
+        ),
+    )
+
+
+_LIST_SCHEMA = {
+    "name": AGENT_LIST_TOOL_NAME,
+    "description": (
+        "The person's other Omni Agents: id, name, description, `intake` (what it takes "
+        "on and how to ask) and `session_id`, the person's own thread with it, or null "
+        "until they have one. Pass agent_id to get that agent's thread, made on first "
+        f"use. Reach the agent by sending its session_id a message with "
+        f"{SESSION_MESSAGE_TOOL_NAME}. Only works in a person's chat with an agent."
+    ),
+    "inputSchema": AgentList.model_json_schema(),
+}
+
+#: What every listed agent is sent and sends back, whatever it takes on.
+AGENT_INTAKE = (
+    f"Send its session_id a message with {SESSION_MESSAGE_TOOL_NAME}: the work in the "
+    "person's words, your task number, and a request for word back. It records the "
+    "task on its own board, replies with its task number, and messages you again when "
+    "the task finishes or is waiting on someone."
+)
+NOT_A_PERSONS_CHAT = f"{AGENT_LIST_TOOL_NAME} only works in a person's chat with an agent"
+UNKNOWN_AGENT = "Agent not found"
 
 
 class BudgetRequest(BaseModel):
@@ -212,7 +275,9 @@ def _managers(factory: FactoryRuntime, project: Project) -> list[str]:
 MANAGERS_ONLY_MANDATE = (
     "Refused: only this agent's Managers can change its rules (its mandate), and the "
     "person in this chat is {role}. Don't change the rule or work around it. Tell them "
-    "which rule stands in the way and offer to ask one of the agent's Managers."
+    "which rule stands in the way and offer to ask one of the agent's Managers. If it's "
+    "how they like things done for them, save it in their preferences instead: "
+    f"`memory_write` at path `{PREFERENCES_LEAF}`."
 )
 
 
@@ -255,7 +320,14 @@ class OmniTaskTools:
         self._agents = agents
 
     def tools(self) -> list[dict[str, Any]]:
-        return [_SCHEMA, _CREATE_SCHEMA, _MANDATE_SCHEMA, _BUDGET_SCHEMA]
+        return [
+            _SCHEMA,
+            _CREATE_SCHEMA,
+            _MANDATE_SCHEMA,
+            _BUDGET_SCHEMA,
+            _SHARE_REVIEW_SCHEMA,
+            _LIST_SCHEMA,
+        ]
 
     def _agent_service(self) -> OmniAgentService:
         if self._agents is None:
@@ -280,10 +352,14 @@ class OmniTaskTools:
     ) -> dict[str, Any]:
         if name == AGENT_CREATE_TOOL_NAME:
             return await self._create_agent(conversation, arguments, actor, request)
+        if name == AGENT_LIST_TOOL_NAME:
+            return await self._list_agents(conversation, arguments, request)
         if name == MANDATE_TOOL_NAME:
             return await self._edit_mandate(conversation, arguments, actor, request=request)
         if name == BUDGET_TOOL_NAME:
             return await self._budget(conversation, arguments, actor, request)
+        if name == SHARE_REVIEW_TOOL_NAME:
+            return await to_thread_joined(self._share_reviewed, conversation, arguments)
         if name != TASK_TOOL_NAME:
             return _error(f"Unknown Omni tool {name!r}")
         try:
@@ -483,6 +559,147 @@ class OmniTaskTools:
             "announcement": creation_announcement(agent, creating),
         }
 
+    async def _list_agents(
+        self, conversation: Conversation, arguments: dict[str, Any], request: Request | None
+    ) -> dict[str, Any]:
+        try:
+            spec = AgentList.model_validate(arguments)
+        except ValidationError as exc:
+            return _error(f"Invalid arguments: {exc.errors(include_url=False)}")
+        state = request.app.state if request is not None else None
+        permissions = getattr(state, "permission_store", None)
+        hosts = getattr(state, "host_store", None)
+        try:
+            listing = await to_thread_joined(
+                self._list_blocking, conversation, spec.agent_id, permissions, hosts
+            )
+        except OmnigentError as exc:
+            return _error(exc.message)
+        return {"result": {"output": json.dumps(listing)}, "isError": False}
+
+    def _person(self, conversation: Conversation) -> str | None:
+        """Whom *conversation* chats for; it lists that person's agents, at their access."""
+        factory = self._factory
+        own = agent_project_id(factory, conversation)
+        if own is None or is_team_session(factory, conversation):
+            raise OmnigentError(NOT_A_PERSONS_CHAT, code=ErrorCode.FORBIDDEN)
+        scope = front_lead_scope(factory, conversation)
+        if scope is not None:
+            if scope.person is None:
+                raise OmnigentError(NOT_A_PERSONS_CHAT, code=ErrorCode.FORBIDDEN)
+            return scope.person
+        # Without permissions one person uses the server, and owns every agent.
+        project = factory.project(own, refresh_gate=False)
+        assert project is not None
+        return project.user_id
+
+    def _list_blocking(
+        self,
+        conversation: Conversation,
+        agent_id: str | None,
+        permissions: PermissionStore | None,
+        hosts: Any,
+    ) -> dict[str, Any]:
+        from omnigent.server.omni_agents import OmniAgentThreads
+
+        factory = self._factory
+        person = self._person(conversation)
+        conversations = factory.conversation_store
+        if conversations is None:
+            raise OmnigentError(
+                "Session storage is unavailable", code=ErrorCode.RUNNER_UNAVAILABLE
+            )
+        threads = OmniAgentThreads(conversations, permissions if factory.authenticated else None)
+        # Only the person's own agents: a chat can't be filed on an agent shared with them.
+        agents = [
+            agent
+            for agent in self._agent_service().list(person)
+            if agent.id != conversation.project_id
+        ]
+        if agent_id is not None:
+            agents = [agent for agent in agents if agent.id == agent_id]
+            if not agents:
+                raise OmnigentError(UNKNOWN_AGENT, code=ErrorCode.NOT_FOUND)
+        rows = []
+        for agent in agents:
+            thread = threads.current(person, agent)
+            if thread is None and agent_id is not None:
+                thread = self._start_thread(
+                    conversation, agent, person, threads, permissions, hosts
+                )
+            rows.append(
+                {
+                    "id": agent.id,
+                    "name": agent.project.name,
+                    "description": agent.description,
+                    "intake": _intake(agent),
+                    "session_id": self._reachable(conversation, thread),
+                }
+            )
+        return {"object": "list", "data": rows}
+
+    def _reachable(self, conversation: Conversation, thread: str | None) -> str | None:
+        """*thread*, when the agents' thread rules let *conversation* message it."""
+        if thread is None:
+            return None
+        target = self._factory.session_conversation(thread)
+        if target is None or message_refusal(self._factory, conversation, target) is not None:
+            return None
+        return thread
+
+    def _start_thread(
+        self,
+        conversation: Conversation,
+        agent: OmniAgent,
+        person: str | None,
+        threads: OmniAgentThreads,
+        permissions: PermissionStore | None,
+        hosts: Any,
+    ) -> str:
+        """Start *person*'s thread with *agent*, placed like the agent's or this chat.
+
+        The agent's board is turned on first, as opening it from the Agents list does,
+        and an existing thread that wins the claim is kept.
+        """
+        from omnigent.omni_agents.activation import ensure_agent_active
+        from omnigent.server.project_session_cleanup import project_fence_options
+
+        factory = self._factory
+        conversations = factory.conversation_store
+        assert conversations is not None
+        project = ensure_agent_active(factory, agent.id, agent.project.user_id, host_store=hosts)
+        config = project.config or {}
+        saved_host = config.get("host_id")
+        placed = isinstance(saved_host, str) and bool(saved_host)
+        saved_agent = config.get("agent_id")
+        created = conversations.create_conversation(
+            title=project.name,
+            agent_id=saved_agent
+            if isinstance(saved_agent, str) and saved_agent
+            else conversation.agent_id,
+            host_id=saved_host if placed else conversation.host_id,
+            workspace=config.get("workspace") if placed else conversation.workspace,
+            harness_override=None if placed else conversation.harness_override,
+            project_id=project.id,
+            **project_fence_options(factory, person),
+        )
+        # Owned before it's labeled, as the web flow does, so a racing claim sees it.
+        try:
+            if permissions is not None and person is not None:
+                permissions.ensure_user(person)
+                permissions.grant(person, created.id, LEVEL_OWNER)
+            thread, _ = threads.claim(person, agent, created.id)
+        except Exception:
+            conversations.archive_conversation_if_project(
+                created.id, expected_project_id=project.id
+            )
+            raise
+        if thread != created.id:
+            conversations.archive_conversation_if_project(
+                created.id, expected_project_id=project.id
+            )
+        return thread
+
     async def _edit_mandate(
         self,
         conversation: Conversation,
@@ -547,3 +764,43 @@ class OmniTaskTools:
         if note := over_target_note(updated):
             receipt["note"] = note
         return {"result": {"output": json.dumps(receipt)}, "isError": False}
+
+    def _share_reviewed(
+        self, conversation: Conversation, arguments: dict[str, Any]
+    ) -> dict[str, Any]:
+        if arguments:
+            return _error(f"{SHARE_REVIEW_TOOL_NAME} takes no arguments")
+        project_id = conversation.project_id
+        project = self._factory.project(project_id, refresh_gate=False) if project_id else None
+        if project is None or agent_block(project.config) is None:
+            return _error(f"{SHARE_REVIEW_TOOL_NAME} only works in an Omni Agent's sessions")
+        scope = front_lead_scope(self._factory, conversation)
+        if scope is None or scope.person is None or scope.person != project.user_id:
+            return _error("Refused: only the owner's chat records the share review")
+        if not share_review_pending(self._factory, project):
+            return _error("Refused: no share review is waiting")
+        store = self._factory.project_store
+        if store is None:
+            return _error("This server has no projects, so no agents")
+        # Reread after the share scan, so a config edit made meanwhile isn't undone.
+        current = store.get(project.id, user_id=project.user_id)
+        if current is None or agent_block(current.config) is None:
+            return _error("Refused: the agent couldn't be updated")
+        block = {**(agent_block(current.config) or {}), SHARE_REVIEWED_FLAG: True}
+        updated = store.update(
+            project.id,
+            user_id=project.user_id,
+            config={**current.config, OMNI_AGENT_CONFIG_KEY: block},
+        )
+        if updated is None:
+            return _error("Refused: the agent couldn't be updated")
+        return {
+            "result": {"output": "Recorded. The share review won't be asked again."},
+            "isError": False,
+        }
+
+
+def _intake(agent: OmniAgent) -> str:
+    """What *agent* takes on, then how to ask it."""
+    takes_on = agent.description.strip() or f"Work for {agent.project.name}."
+    return f"{takes_on.rstrip('.')}. {AGENT_INTAKE}"
