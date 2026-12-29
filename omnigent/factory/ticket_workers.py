@@ -40,6 +40,7 @@ from omnigent.factory.identity_store import (
     parse_id,
     reviewer_identities,
 )
+from omnigent.factory.priority import PRIORITY_NONE, priority_pace, priority_title
 from omnigent.factory.project_settings import factory_settings
 from omnigent.factory.stages import project_stages, review_stage
 from omnigent.stores.conversation_store import PROJECT_IDENTITY_LABEL_KEY
@@ -208,15 +209,25 @@ def _reviewer_roles(project: Project) -> tuple[str, ...]:
     )
 
 
+def _priority_note(priority: int, *, end: str = "\n") -> str:
+    """``Priority: Urgent.`` and its pace, or nothing for a ticket without a priority."""
+    title = priority_title(priority)
+    return f"Priority: {title}. {priority_pace(priority)}{end}" if title is not None else ""
+
+
 def ticket_branch_name(number: int) -> str:
     """A new branch for one worker of T-*number*, unique so a later worker gets its own."""
     return f"omni/t-{number}-{uuid.uuid4().hex[:8]}"
 
 
-def kickoff_text(number: int, title: str, branch: str | None = None) -> str:
-    """The first turn a ticket's worker gets, naming its own *branch* when it has one."""
+def kickoff_text(
+    number: int, title: str, branch: str | None = None, *, priority: int = PRIORITY_NONE
+) -> str:
+    """The first turn a ticket's worker gets, with how its priority paces the work and its
+    own *branch* when it has one."""
     text = (
         f"You're this role's worker for T-{number}: {title}\n"
+        f"{_priority_note(priority)}"
         f"Work only T-{number}, end to end. Read it with ticket_get, move it to the stage "
         "that fits, and post milestones on it. Comments and answers on it come to this "
         "session. It ends when the ticket reaches an end stage, so save anything later "
@@ -230,10 +241,11 @@ def kickoff_text(number: int, title: str, branch: str | None = None) -> str:
     return text
 
 
-def review_kickoff_text(number: int, title: str) -> str:
+def review_kickoff_text(number: int, title: str, priority: int = PRIORITY_NONE) -> str:
     """The first turn a ticket's reviewer session gets, before the review itself."""
     return (
         f"You're this reviewer role's session for T-{number}: {title}\n"
+        f"{_priority_note(priority)}"
         f"Review only T-{number}. Each review of it comes to this session, including "
         "re-reviews after it's sent back, so keep your findings in mind and check what "
         "changed since. Sign off or send it back as the role's instructions say. It ends "
@@ -241,9 +253,12 @@ def review_kickoff_text(number: int, title: str) -> str:
     )
 
 
-def reopen_text(number: int) -> str:
+def reopen_text(number: int, priority: int = PRIORITY_NONE) -> str:
     """The turn a worker gets when its ticket comes back from an end stage."""
-    return f"T-{number} was reopened. Read its latest comments with ticket_get and continue."
+    return (
+        f"T-{number} was reopened. {_priority_note(priority, end=' ')}"
+        "Read its latest comments with ticket_get and continue."
+    )
 
 
 #: The first turn a coordinator started with no live session gets: the board, not an
@@ -433,7 +448,7 @@ class TicketWorkers:
                 await self._deliver(
                     project,
                     worker.id,
-                    reopen_text(ticket.number),
+                    reopen_text(ticket.number, ticket.priority),
                     f"reopen:{ticket.next_event_position}",
                 )
             # A reviewer hears again when the ticket next moves into review.
@@ -564,7 +579,7 @@ class TicketWorkers:
         # turn, find the session: the kickoff comes first. Also when this start joined
         # one a timed-out attempt left unlinked: the stable id keeps it to one kickoff.
         if review:
-            kickoff = review_kickoff_text(ticket.number, ticket.title)
+            kickoff = review_kickoff_text(ticket.number, ticket.title, ticket.priority)
         else:
             started_session = (
                 await asyncio.to_thread(self._factory._sessions.get_conversation, session_id)
@@ -572,7 +587,7 @@ class TicketWorkers:
                 else None
             )
             branch = started_session.git_branch if started_session is not None else None
-            kickoff = kickoff_text(ticket.number, ticket.title, branch)
+            kickoff = kickoff_text(ticket.number, ticket.title, branch, priority=ticket.priority)
         await self._deliver(project, session_id, kickoff, "start")
         await asyncio.to_thread(
             self._factory.tickets.link_session,

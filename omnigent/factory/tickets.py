@@ -87,6 +87,12 @@ from omnigent.factory.mentions import (
     person_mention_resolver,
     resolved_person_mentions,
 )
+from omnigent.factory.priority import (
+    PRIORITY_URGENT,
+    priority_level,
+    priority_name,
+    priority_title,
+)
 from omnigent.factory.project_settings import factory_enabled, factory_settings
 from omnigent.factory.runtime import FactoryRuntime
 from omnigent.factory.signoffs import (
@@ -246,6 +252,20 @@ def _text(value: str, name: str, max_chars: int) -> str:
     if len(trimmed) > max_chars:
         raise _invalid(f"The {name} can be at most {max_chars} characters")
     return trimmed
+
+
+def _priority(value: object) -> int:
+    try:
+        return priority_level(value)
+    except ValueError as exc:
+        raise _invalid(str(exc)) from exc
+
+
+def _require_priority_change(caller: FactoryCaller, level: int) -> None:
+    """Changing a ticket's priority is a Manager's call; anyone who edits may raise it to
+    Urgent."""
+    if level != PRIORITY_URGENT:
+        require_level(caller, LEVEL_MANAGE)
 
 
 def _description(value: str) -> str:
@@ -557,6 +577,7 @@ def ticket_view(ticket: Ticket, roles: Roles) -> dict[str, Any]:
         "description": ticket.description,
         "stage_id": ticket.stage_id,
         "labels": shown_labels(ticket.labels, roles),
+        "priority": priority_name(ticket.priority),
         "related_ids": list(ticket.related_ids),
         "latest_update": ticket.latest_update,
         "requested_by": ticket.requested_by,
@@ -1002,12 +1023,15 @@ def create_ticket(
     external_ref: str | None = None,
     source_ticket_id: str | None = None,
     follow_up_for: str | None = None,
+    priority: str | int | None = None,
 ) -> dict[str, Any]:
     """File a ticket, in the project's initial stage unless *stage_id* names another.
 
-    Filing needs Editor, as do its labels, related tickets and another stage.
+    Filing needs Editor, as do its labels, related tickets and another stage. Whoever
+    files it may give it any *priority*.
     """
     require_level(caller, LEVEL_EDIT)
+    level = _priority(priority) if priority is not None else 0
     factory.require_coordination(caller.source_session_id, "Filing tickets")
     linked: list[tuple[str, dict[str, Any]]] = []
     if external_ref is not None:
@@ -1031,6 +1055,8 @@ def create_ticket(
     validated_labels = _labels(factory, caller.project, labels)
     stored = _scanned_labels(caller, validated_labels, found)
     created: dict[str, Any] = {"title": title, "description": description, "labels": stored}
+    if level:
+        created["priority"] = priority_name(level)
     if found:
         created["redacted"] = found
     related = _related(None, related_ids)
@@ -1124,6 +1150,7 @@ def create_ticket(
             choose_requester=choose_requester if source_id is not None else None,
             payload=created,
             events=events,
+            priority=level,
         )
     # Published as soon as the commit returns, before any read that could still fail.
     factory.ticket_events_written(ticket, recorded)
@@ -1168,9 +1195,12 @@ def update_ticket(
     audience: str | None = None,
     final: bool = False,
     outputs: Sequence[Mapping[str, Any]] = (),
+    priority: str | int | None = None,
 ) -> dict[str, Any]:
     """Edit a ticket's fields, move it, change its labels, post a comment and add its
     outputs (the pull requests its work opened), at once.
+
+    Changing its *priority* needs Manager, except raising it to Urgent.
 
     Label adds and removes apply to the labels as they are when the write commits,
     so concurrent label edits all survive. A final update is valid only when the
@@ -1210,6 +1240,7 @@ def update_ticket(
     if removed & {label["key"] for label in added}:
         raise _invalid("A label key can't be both added and removed")
     related = _related(ticket_key, related_ids) if related_ids is not None else None
+    new_priority = _priority(priority) if priority is not None else None
     linked = _outputs(caller, outputs)
     answering = comment is not None and _answers_person(factory, caller, ticket_key)
     default = (
@@ -1219,7 +1250,7 @@ def update_ticket(
     )
     comment = _text(comment, "comment", COMMENT_MAX_CHARS) if comment is not None else None
     posted = _comment(caller, comment, audience or default, final) if comment is not None else None
-    requested = (new_title, new_description, stage_id, related, posted)
+    requested = (new_title, new_description, stage_id, related, posted, new_priority)
     if all(value is None for value in requested) and not (added or removed or linked or options):
         return get_ticket(factory, caller, ticket_key)
     reads = _reads(factory, caller, added, removed, ticket_id=ticket_key)
@@ -1249,6 +1280,9 @@ def update_ticket(
         if final:
             _require_complete(target or previous)
         moved_to = target if target is not None and target.id != ticket.stage_id else None
+        reprioritized = new_priority is not None and new_priority != ticket.priority
+        if reprioritized:
+            _require_priority_change(caller, new_priority or 0)
         settled = _settle(
             current,
             current_reads,
@@ -1293,7 +1327,11 @@ def update_ticket(
             )
             if value is not None and value != previous_value
         }
+        if reprioritized:
+            changes["priority"] = priority_name(new_priority or 0)
         payload: dict[str, Any] = {"changes": changes}
+        if reprioritized:
+            payload["previous_priority"] = priority_name(ticket.priority)
         if settled.cleared_by is not None:
             payload["cleared_by"] = settled.cleared_by
         if redacted := _redacted_writes(found, changes):
@@ -1305,7 +1343,12 @@ def update_ticket(
                 payload["previous_stage"] = previous.snapshot()
         summary = _summary(comment_payload, comment)
         if summary is None and changes:
-            summary = f"Moved to {moved_to.name}" if moved_to is not None else "Updated the ticket"
+            if moved_to is not None:
+                summary = f"Moved to {moved_to.name}"
+            elif set(changes) == {"priority"}:
+                summary = f"Priority: {priority_title(new_priority or 0) or 'none'}"
+            else:
+                summary = "Updated the ticket"
         if summary is None and linked:
             summary = "Linked a pull request" if len(linked) == 1 else "Linked pull requests"
         return TicketChange(
@@ -1314,6 +1357,7 @@ def update_ticket(
             stage_id=changes.get("stage_id"),
             labels=labels,
             related_ids=related,
+            priority=new_priority if "priority" in changes else None,
             latest_update=summary,
             payload=payload,
             comment=comment_payload,
@@ -2221,9 +2265,14 @@ def list_tickets(
     limit: int = 50,
     completed_since: int | None = None,
     needs: str | None = None,
+    order: str = "newest",
 ) -> dict[str, Any]:
     """One page of the project's tickets, newest first, optionally in one stage and
     either finished since *completed_since* or narrowed by owner or kind.
+
+    With *order* ``"priority"``, one stage's tickets in the order work is taken: Urgent,
+    High, Medium, Low, then those without a priority, each newest first. It needs a
+    *stage_id* and takes no other filter.
 
     With *completed_since*, only tickets that finished at or after it (see
     :func:`completed_at`), each with its ``completed_at``, still newest filed first. A
@@ -2243,6 +2292,17 @@ def list_tickets(
         ``CONFLICT`` where this database can't compare owner ids exactly.
     """
     require_level(caller, LEVEL_READ)
+    if order not in ("newest", "priority"):
+        raise _invalid("order is newest or priority")
+    if order == "priority":
+        return _by_priority(
+            factory,
+            caller,
+            stage_id,
+            after=after,
+            limit=limit,
+            others=(owner, kind, completed_since, needs),
+        )
     selected = _board_filter(caller, needs)
     if completed_since is not None:
         if selected.active:
@@ -2295,6 +2355,38 @@ def list_tickets(
     return {
         "data": [ticket_view(ticket, roles) for ticket in page.items],
         "next_cursor": next_cursor,
+    }
+
+
+def _by_priority(
+    factory: FactoryRuntime,
+    caller: FactoryCaller,
+    stage_id: str | None,
+    *,
+    after: str | None,
+    limit: int,
+    others: Sequence[object],
+) -> dict[str, Any]:
+    if stage_id is None:
+        raise _invalid("A priority listing reads one stage: give stage_id")
+    if any(value is not None for value in others):
+        raise _invalid("A priority listing takes no other filter")
+    with _store_errors():
+        query: dict[str, Any] = {
+            "stage_id": stage_id,
+            "after": after,
+            "limit": _page(limit),
+            "by_priority": True,
+        }
+        if get_envelope_cipher(domain=FACTORY_ENVELOPE_DOMAIN) is None:
+            page = factory.tickets.list_tickets(caller.project.id, **query)
+            roles = _roles_for(factory, caller.project, [ticket.labels for ticket in page.items])
+        else:
+            page, names = factory.tickets.list_tickets_with_roles(caller.project.id, **query)
+            roles = _view_roles(caller.project, names, [ticket.labels for ticket in page.items])
+    return {
+        "data": [ticket_view(ticket, roles) for ticket in page.items],
+        "next_cursor": page.next_cursor,
     }
 
 

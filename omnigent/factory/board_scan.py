@@ -31,6 +31,7 @@ from omnigent.factory.background import (
     background_scope,
     project_owner_scope,
 )
+from omnigent.factory.priority import PRIORITY_URGENT, URGENT_STALL_MINUTES
 from omnigent.factory.project_settings import factory_settings
 from omnigent.factory.runtime import FactoryRuntime
 from omnigent.factory.stages import project_stages
@@ -678,6 +679,10 @@ class BoardScan:
                     )
                     minutes = triage_minutes if triage else rules.minutes_for(ticket.stage_id)
                     minutes = positive_minutes(minutes, rules.default_minutes)
+                    # Urgent work is checked sooner and goes to the router on its first stall.
+                    urgent = not triage and ticket.priority == PRIORITY_URGENT
+                    if urgent:
+                        minutes = min(minutes, URGENT_STALL_MINUTES)
                     age = self._clock() - genuine.created_at
                     noted_at = self._runtime.backlog.observe(
                         project_id,
@@ -710,12 +715,19 @@ class BoardScan:
                         continue
                     if not await asyncio.to_thread(self._open) or self._monotonic() >= deadline:
                         return
-                    if reminded:
+                    escalated = reminded
+                    if reminded or urgent:
                         # Read the router once per pass, even when it is offline. Its own memo:
                         # unlike the triage lookup, this one skips a retired router.
                         if not follow_up_loaded:
                             follow_up_router = await sessions.role(roles.router)
                             follow_up_loaded = True
+                        # Without a router, an urgent ticket's first stall reminds its assignee.
+                        escalated = reminded or (
+                            follow_up_router is not None
+                            and assignee_role(ticket.labels) != roles.router
+                        )
+                    if escalated:
                         target = follow_up_router
                         if target is None:
                             continue
@@ -744,6 +756,14 @@ class BoardScan:
                     resume_after = f"{ticket.created_at}:{ticket.id}"
                     if triage:
                         text = self._triage_message(ticket, scan_stages[ticket.stage_id], age)
+                    elif escalated and not reminded:
+                        text = (
+                            f'Urgent "{ticket.title[:80]}" has stalled for {int(age // 60)} '
+                            f"minutes. Assignee: {self._assignee_name(ticket, roles.names)}; "
+                            f"stage: {rules.watched[ticket.stage_id]}. Urgent work comes to "
+                            "you on its first stall: check the work and decide the next step "
+                            "now."
+                        )
                     elif reminded:
                         text = (
                             f'"{ticket.title[:80]}" has stalled for {int(age // 60)} minutes, '

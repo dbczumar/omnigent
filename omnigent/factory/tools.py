@@ -140,6 +140,13 @@ class _TicketPage(_Arguments):
 
 class _TicketList(_TicketPage):
     completed_since: int | None = Field(default=None, ge=0, le=COMPLETED_SINCE_MAX)
+    order: Literal["newest", "priority"] = Field(
+        default="newest",
+        description=(
+            "priority lists one stage (stage_id required) in work order: urgent, high, "
+            "medium, low, then no priority."
+        ),
+    )
 
 
 class _TicketSearch(_TicketPage):
@@ -394,7 +401,15 @@ def _in_thread(
     return run
 
 
-_RECEIPT_TICKET_KEYS = ("id", "number", "title", "stage_id", "labels", "last_position")
+_RECEIPT_TICKET_KEYS = (
+    "id",
+    "number",
+    "title",
+    "stage_id",
+    "labels",
+    "priority",
+    "last_position",
+)
 _RECEIPT_EVENT_KEYS = ("id", "position", "kind")
 
 
@@ -961,7 +976,8 @@ TOOLS: tuple[_Tool, ...] = (
         "when it entered the end stages it's in now (a stage made an end stage later "
         "counts from when the ticket moved there), still newest filed first. That reads "
         "a bounded window of the board, so a page can hold few or none while next_cursor "
-        "continues." + _SCOPE,
+        "continues. Each ticket has its priority. With order=priority, one stage's tickets "
+        "come in the order to take them: urgent, high, medium, low, then none." + _SCOPE,
         _TicketList,
         _in_thread(tickets.list_tickets),
     ),
@@ -1047,7 +1063,9 @@ TOOLS: tuple[_Tool, ...] = (
         "for an explicit human request, set follow_up_for=caller. "
         "Source labels and approvals are not copied; the actual filer is recorded for audit. "
         "Ordinary approval rules use the chosen requester. "
-        "Returns a receipt: the ticket's id, number, title, stage_id, labels and "
+        "Optional priority is urgent, high, medium or low; set it only when the request "
+        "makes the level obvious, and say why on the ticket. "
+        "Returns a receipt: the ticket's id, number, title, stage_id, labels, priority and "
         "last_position. ticket_get reads the whole ticket." + _SCOPE,
         TicketCreate,
         _receipted(tickets.create_ticket, TicketCreateRequest),
@@ -1062,8 +1080,11 @@ TOOLS: tuple[_Tool, ...] = (
         "To ask a person, add needs-human with the exact question in comment and an "
         "@mention of who decides; a plain comment raises no ask. "
         "Pass one-line choices without @ in ask_options; keep them readable in the question too. "
+        "Changing priority needs Manager, except raising it to urgent; the ticket's worker "
+        "hears the new level. "
         "The asker is recorded for audit. Returns a receipt: the ticket's id, number, "
-        "title, stage_id, labels and last_position, plus ask (reason and responders, or null). "
+        "title, stage_id, labels, priority and last_position, plus ask (reason and responders, "
+        "or null). "
         "ticket_get reads the whole ticket." + _SCOPE,
         _TicketUpdate,
         _receipted(tickets.update_ticket, TicketUpdateRequest, "ticket_id", include_ask=True),

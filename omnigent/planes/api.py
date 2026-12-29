@@ -432,6 +432,7 @@ class TicketCreateRequest(TicketWriteRequest):
     source_ticket_id: Annotated[str | None, Field(min_length=1, max_length=64)] = None
     follow_up_for: Literal["source_owner", "caller"] | None = None
     external_ref: str | None = None
+    priority: str | None = None
 
 
 class TicketUpdateRequest(TicketWriteRequest):
@@ -449,6 +450,7 @@ class TicketUpdateRequest(TicketWriteRequest):
     audience: str | None = None
     final: bool = False
     outputs: list[dict[str, JsonValue]] = Field(default_factory=list)
+    priority: str | None = None
 
 
 class TicketCommentRequest(TicketWriteRequest):
@@ -468,6 +470,7 @@ class TicketIntakeRequest(TicketWriteRequest):
     ingress: Literal["mcp", "route"] = "route"
     title: str
     description: str = ""
+    priority: str | None = None
 
 
 class TicketReceipt(BaseModel):
@@ -481,6 +484,7 @@ class TicketReceipt(BaseModel):
     stage_id: str
     labels: list[dict[str, JsonValue]]
     last_position: int
+    priority: str = "none"
 
 
 class TicketAskReceipt(BaseModel):

@@ -25,6 +25,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from omnigent.errors import ErrorCode, OmnigentError
+from omnigent.factory.priority import priority_level, priority_name
 from omnigent.omni_agents import agent_block
 from omnigent.server.scheduled.schedule import (
     is_trigger_automation,
@@ -103,6 +104,7 @@ def current_agent_brief() -> str | None:
 
 _OUTCOME_LINE = re.compile(r"^\s*OUTCOME:\s*(?P<text>.+?)\s*$", re.IGNORECASE)
 _TASK_LINE = re.compile(r"^\s*TASK:\s*(?P<text>.+?)\s*$", re.IGNORECASE)
+_PRIORITY_LINE = re.compile(r"^\s*PRIORITY:\s*(?P<level>\w+)\W*$", re.IGNORECASE)
 _MATCH_LINE = re.compile(r"^\s*MATCH:\s*(?P<text>.+?)\s*$", re.IGNORECASE)
 
 
@@ -264,6 +266,8 @@ def agent_run_brief(task: ScheduledTask, *, match: str | None = None) -> str:
         "- If it needs follow-up work that should be tracked, a task title line, then "
         "a short description on the lines after it:\n"
         "  TASK: <short task title>\n"
+        "  PRIORITY: <urgent, high, medium or low>, a line to add only when what it found "
+        "makes the level obvious, such as an outage\n"
         "  <what needs doing and where it stands>\n"
         "The server files the task on your board for you; don't file it yourself.\n"
         "</omni-agent-automation>"
@@ -277,6 +281,7 @@ class AgentOutcome:
     line: str
     task_title: str | None = None
     task_description: str = ""
+    task_priority: int = 0
 
 
 def parse_outcome(text: str | None) -> AgentOutcome:
@@ -290,9 +295,22 @@ def parse_outcome(text: str | None) -> AgentOutcome:
         task = _TASK_LINE.match(lines[index])
         if task is not None:
             title = task.group("text")[:_TITLE_MAX_CHARS]
-            description = "\n".join(lines[index + 1 :]).strip()[:_DESCRIPTION_MAX_CHARS]
+            rest = lines[index + 1 :]
+            priority = 0
+            stated = _PRIORITY_LINE.match(rest[0]) if rest else None
+            if stated is not None:
+                try:
+                    priority = priority_level(stated.group("level"))
+                except ValueError:
+                    priority = 0
+                else:
+                    rest = rest[1:]
+            description = "\n".join(rest).strip()[:_DESCRIPTION_MAX_CHARS]
             return AgentOutcome(
-                line=f"Made a task: {title}", task_title=title, task_description=description
+                line=f"Made a task: {title}",
+                task_title=title,
+                task_description=description,
+                task_priority=priority,
             )
         quick = _OUTCOME_LINE.match(lines[index])
         if quick is not None:
@@ -355,6 +373,10 @@ def _file_task(
         stage_id=stage_id,
         labels=[{"key": SOURCE_TICKET_LABEL_KEY, "value": source_label(task)}],
         requested_by=task.user_id,
+        priority=outcome.task_priority,
+        payload={"priority": priority_name(outcome.task_priority)}
+        if outcome.task_priority
+        else None,
     )
     return ticket.id
 

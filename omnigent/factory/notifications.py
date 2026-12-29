@@ -112,6 +112,7 @@ from omnigent.factory.responder import (
     WORKER,
     RelayAuthor,
     comment_turn,
+    priority_turn,
     relay_ask,
     relay_notice_turn,
     relay_turn,
@@ -2792,6 +2793,9 @@ class FactoryNotifications:
         if event.kind == "comment" and event.actor.session_id is None:
             return self._person_comment(project, ticket, event, decision)
         load_roles = load_roles or self._pass_roles_for(project)
+        reprioritized = self._priority_to_worker(project, ticket, event, load_roles)
+        if reprioritized is not None:
+            return reprioritized
         plan = self._review(project, ticket, event, load_roles, decision)
         if (
             isinstance(plan, int)
@@ -2809,6 +2813,32 @@ class FactoryNotifications:
             decision.reason = decision.reason or "routine"
             return NOTIFICATION_SKIPPED
         return plan
+
+    def _priority_to_worker(
+        self, project: Project, ticket: Ticket, event: TicketEvent, load_roles: _HopRoles
+    ) -> _Plan | None:
+        """A priority-only change wakes the ticket's worker with the new level, as a comment
+        would.
+
+        A change made with other edits, such as a stage move or a reassignment, keeps their
+        own path; whoever picks the ticket up there reads its priority with it.
+        """
+        changes = event.payload.get("changes")
+        if (
+            event.kind != "updated"
+            or not isinstance(changes, dict)
+            or set(changes) != {"priority"}
+        ):
+            return None
+        worker_id = self._assignee_session(project, ticket, load_roles())
+        if worker_id is None or worker_id == event.actor.session_id:
+            return None
+        worker = self._project_session(project, worker_id)
+        if worker is None:
+            return None
+        previous = event.payload.get("previous_priority")
+        turn = priority_turn(ticket, str(previous) if isinstance(previous, str) else None)
+        return _Plan([[_Delivery(worker, turn)]])
 
     def _agent_comment_to_worker(
         self, project: Project, ticket: Ticket, event: TicketEvent, load_roles: _HopRoles

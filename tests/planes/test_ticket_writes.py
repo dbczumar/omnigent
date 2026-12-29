@@ -102,7 +102,7 @@ async def test_ticket_write_contract(
             agent_identity_id=LEAD_IDENTITY_UUID,
         )
         scope = {"workspace_id": current_workspace_id(), "project_id": own.id, "actor": actor}
-        receipt_keys = {"id", "number", "title", "stage_id", "labels", "last_position"}
+        receipt_keys = {"id", "number", "title", "stage_id", "labels", "priority", "last_position"}
 
         if turn_user is None and numbers_ready:
             for arguments, wire, sample in (
