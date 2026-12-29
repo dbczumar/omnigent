@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { questionForViewer } from "./factoryTicketLabels";
+import { briefForViewer, questionForViewer } from "./factoryTicketLabels";
 
 describe("questionForViewer", () => {
   const me = "ada.l@example.com";
@@ -38,6 +38,33 @@ describe("questionForViewer", () => {
   it("leaves code as written", () => {
     expect(questionForViewer("Run `git log --author=@ada.l@example.com`?", me)).toBe(
       "Run `git log --author=@ada.l@example.com`?",
+    );
+  });
+});
+
+describe("briefForViewer", () => {
+  const me = "ada.l@example.com";
+
+  it("reads the question in a question brief as addressed to the viewer", () => {
+    expect(briefForViewer("Question: @ada.l@example.com which color?", me)).toBe(
+      "Question: Which color?",
+    );
+    expect(
+      briefForViewer("Question on “Pick: a color”: @ada.l@example.com Which?", me, {
+        address: false,
+      }),
+    ).toBe("Question on “Pick: a color”: Which?");
+    expect(
+      briefForViewer("Question on a sub-task on another board: @ada.l@example.com Which?", me),
+    ).toBe("Question on a sub-task on another board: Which?");
+  });
+
+  it("reads any other brief as a status line", () => {
+    expect(briefForViewer("@ada.l@example.com approved the plan.", me, { address: false })).toBe(
+      "You approved the plan.",
+    );
+    expect(briefForViewer("Question: @bob@example.com Which?", me)).toBe(
+      "Question: @bob@example.com Which?",
     );
   });
 });
