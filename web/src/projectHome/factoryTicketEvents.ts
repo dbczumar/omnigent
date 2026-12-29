@@ -285,7 +285,16 @@ function milestonePhrase(change: {
   title?: unknown;
   target_date?: unknown;
   reason?: unknown;
+  references?: unknown;
 }): string {
+  if (change.action === "cancelled") {
+    const references = Array.isArray(change.references)
+      ? change.references.filter((reference): reference is string => typeof reference === "string")
+      : [];
+    if (references.length === 0) return "cancelled its open sub-tasks with it";
+    const noun = references.length === 1 ? "sub-task" : "sub-tasks";
+    return `cancelled its ${noun} with it: ${references.join(", ")}`;
+  }
   if (change.action === "renamed" && typeof change.title === "string")
     return `renamed a sub-task to “${change.title}”`;
   if (change.action === "dated")
@@ -381,7 +390,14 @@ export function eventSummary(event: TicketEvent, labelsBefore?: readonly TicketL
         );
       }
       const milestone = fields.milestone as
-        { action?: unknown; title?: unknown; target_date?: unknown; reason?: unknown } | undefined;
+        | {
+            action?: unknown;
+            title?: unknown;
+            target_date?: unknown;
+            reason?: unknown;
+            references?: unknown;
+          }
+        | undefined;
       if (typeof milestone === "object" && milestone !== null) {
         phrases.push(milestonePhrase(milestone));
       }

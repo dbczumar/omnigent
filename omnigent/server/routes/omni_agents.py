@@ -22,8 +22,8 @@ from dataclasses import replace
 from typing import Any, Literal
 
 from fastapi import APIRouter, Request
-from fastapi.responses import RedirectResponse
-from pydantic import BaseModel, Field, field_validator
+from fastapi.responses import RedirectResponse, Response
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from omnigent.entities import ScheduledTask
 from omnigent.errors import ErrorCode, OmnigentError
@@ -69,11 +69,18 @@ _logger = logging.getLogger(__name__)
 
 
 class CreateOmniAgentRequest(BaseModel):
-    name: str = Field(min_length=1, max_length=120)
+    #: Left out for a person's new agent from their first message, which names itself.
+    name: str | None = Field(default=None, min_length=1, max_length=120)
     description: str | None = Field(default=None, max_length=500)
     instructions: str | None = Field(default=None, max_length=16_000)
     #: The caller's agent that is making this one (agents creating agents).
     created_by: str | None = Field(default=None, min_length=1, max_length=64)
+
+    @model_validator(mode="after")
+    def _agents_name_what_they_make(self) -> CreateOmniAgentRequest:
+        if self.created_by is not None and self.name is None:
+            raise ValueError("An agent making an agent names it")
+        return self
 
 
 class UpdateOmniAgentRequest(BaseModel):
@@ -115,6 +122,37 @@ class AnswerTaskPromptRequest(BaseModel):
     action: Literal["accept", "decline"]
     #: A native harness's delivery attempt the person saw, as the chat's card sends it.
     native_delivery_attempt: str | None = Field(default=None, max_length=128)
+    #: "Don't ask again": approve and save the rule the prompt offered for the person's
+    #: later workers on this agent. Only with ``accept``, and only when one was offered.
+    remember: bool = False
+    #: The row's ``remember_fingerprint``, when it had one: the exact request shown.
+    request_fingerprint: str | None = Field(default=None, max_length=256)
+
+
+def remember_content(
+    body: AnswerTaskPromptRequest, event: dict[str, Any]
+) -> dict[str, Any] | None:
+    """The answer's content for "Don't ask again", as the prompt's own card sends it."""
+    from omnigent.omni_agents.standing_approvals import offered_rule
+
+    if not body.remember:
+        return None
+    params = event.get("params")
+    if body.action != "accept" or offered_rule(params) is None:
+        raise OmnigentError("This prompt has no rule to remember", code=ErrorCode.INVALID_INPUT)
+    assert isinstance(params, dict)  # offered_rule read it
+    content: dict[str, Any] = {"remember": True}
+    # Codex binds a remembered rule to the exact request the person saw, so the
+    # fingerprint must come from what they saw, not from the card as it is now.
+    fingerprint = params.get("approval_request_fingerprint")
+    if isinstance(fingerprint, str) and fingerprint:
+        if body.request_fingerprint != fingerprint:
+            raise OmnigentError(
+                "This prompt changed. Refresh it before remembering a rule.",
+                code=ErrorCode.CONFLICT,
+            )
+        content["request_fingerprint"] = body.request_fingerprint
+    return content
 
 
 def _not_found() -> OmnigentError:
@@ -254,6 +292,11 @@ def create_omni_agents_router(
         request: Request, agent_id: str, body: UpdateOmniAgentRequest
     ) -> dict[str, Any]:
         user_id = require_user(request, auth_provider)
+        # An agent's session acts with its owner's login, so it must not rewrite the rules.
+        if "instructions" in body.model_fields_set and request_from_agent(request):
+            raise OmnigentError(
+                "Only a person can change an agent's instructions", code=ErrorCode.FORBIDDEN
+            )
         previous: list[int | None] = []
         on_board: list[bool] = []
         to_mandate: list[bool] = []
@@ -524,6 +567,8 @@ def create_omni_agents_router(
     async def reset_omni(request: Request) -> dict[str, Any]:
         """Archive the caller's Omni thread and restore Omni's defaults; Omni stays."""
         user_id = require_user(request, auth_provider)
+        if request_from_agent(request):
+            raise OmnigentError("Only a person can reset Omni", code=ErrorCode.FORBIDDEN)
 
         # Refuse before archiving anything if the mandate can't be reset with the rest.
         board_is_on(request, await asyncio.to_thread(service.ensure_omni, user_id))
@@ -783,9 +828,9 @@ def create_omni_agents_router(
                 raise OmnigentError(
                     "This prompt needs more than approve or deny", code=ErrorCode.INVALID_INPUT
                 )
-            return asking, session
+            return asking, session, event
 
-        session_id, session = await asyncio.to_thread(check)
+        session_id, session, event = await asyncio.to_thread(check)
         meta = (
             {"native_delivery_attempt": body.native_delivery_attempt}
             if body.native_delivery_attempt
@@ -794,14 +839,126 @@ def create_omni_agents_router(
         return await answer_elicitation(
             session_id,
             body.elicitation_id,
-            ElicitationResult.model_validate({"action": body.action, "_meta": meta}),
+            ElicitationResult.model_validate(
+                {"action": body.action, "content": remember_content(body, event), "_meta": meta}
+            ),
             session,
             user_id=user_id,
             runner_router=getattr(request.app.state, "runner_router", None),
             conversation_store=conversation_store,
             agent_store=request.app.state.agent_store,
             permission_store=permission_store,
+            factory=factory,
         )
+
+    # ── Standing approvals ("Don't ask again" on a task worker's prompt) ──
+
+    def approvals_list(approvals: list[Any]) -> dict[str, Any]:
+        return {"object": "list", "data": [approval.to_response() for approval in approvals]}
+
+    @router.get("/omni-agents/{agent_id}/standing-approvals")
+    async def list_standing_approvals(
+        request: Request, agent_id: str, owner: Literal["me", "all"] = "me"
+    ) -> dict[str, Any]:
+        """The caller's standing approvals on the agent; ``owner=all`` lists everyone's,
+        for the agent's Managers only."""
+        from omnigent.omni_agents import standing_approvals
+
+        user_id = require_user(request, auth_provider)
+        factory = require_factory(request)
+
+        def read() -> list[Any]:
+            agent = require_agent(request, user_id, agent_id)
+            if owner == "all":
+                if (agent_level(factory, agent.project, user_id) or 0) < LEVEL_MANAGE:
+                    raise OmnigentError(
+                        "Only the agent's Managers can see everyone's standing approvals",
+                        code=ErrorCode.FORBIDDEN,
+                    )
+                return standing_approvals.list_rules(factory, agent.id)
+            if not user_id:
+                return []
+            return standing_approvals.list_rules(factory, agent.id, user_id)
+
+        return approvals_list(await asyncio.to_thread(read))
+
+    @router.delete("/omni-agents/{agent_id}/standing-approvals/{approval_id}", status_code=204)
+    async def revoke_standing_approval(
+        request: Request, agent_id: str, approval_id: str
+    ) -> Response:
+        """Revoke a standing approval: the caller's own, or anyone's for a Manager.
+
+        Workers already running keep the rule until they end; later ones start without it.
+        """
+        from omnigent.omni_agents import standing_approvals
+
+        user_id = require_user(request, auth_provider)
+        factory = require_factory(request)
+
+        def revoke() -> None:
+            agent = require_agent(request, user_id, agent_id)
+            found = standing_approvals.get_rule(factory, agent.id, approval_id)
+            if found is None:
+                raise OmnigentError("Standing approval not found", code=ErrorCode.NOT_FOUND)
+            if found.owner != user_id:
+                if (agent_level(factory, agent.project, user_id) or 0) < LEVEL_MANAGE:
+                    # Someone else's rule is no more visible to them than a missing one.
+                    raise OmnigentError("Standing approval not found", code=ErrorCode.NOT_FOUND)
+            standing_approvals.revoke_rule(factory, agent.id, approval_id)
+
+        await asyncio.to_thread(revoke)
+        return Response(status_code=204)
+
+    @router.get("/standing-approvals")
+    async def list_my_standing_approvals(request: Request) -> dict[str, Any]:
+        """The caller's standing approvals on every agent they can reach."""
+        from omnigent.omni_agents import standing_approvals
+
+        user_id = require_user(request, auth_provider)
+        factory = require_factory(request)
+
+        def read() -> list[Any]:
+            if not user_id:
+                return []
+            return [
+                approval
+                for agent in list_agents(request, user_id)
+                for approval in standing_approvals.list_rules(factory, agent.id, user_id)
+            ]
+
+        return approvals_list(await asyncio.to_thread(read))
+
+    @router.get("/sessions/{session_id}/standing-approvals")
+    async def session_standing_approvals(request: Request, session_id: str) -> dict[str, Any]:
+        """The rules a task worker starts with, read by its runner at launch.
+
+        Its task's person's rules on its agent; none for any other session.
+        """
+        from omnigent.omni_agents import standing_approvals
+        from omnigent.server.permissions import check_session_access
+
+        user_id = require_user(request, auth_provider)
+        factory = getattr(request.app.state, "factory", None)
+
+        def read() -> list[Any]:
+            conversation = conversation_store.get_conversation(session_id)
+            if conversation is None or (
+                permission_store is not None
+                and not check_session_access(
+                    user_id,
+                    session_id,
+                    LEVEL_EDIT,
+                    permission_store,
+                    conversation_store,
+                    conversation,
+                )
+            ):
+                raise OmnigentError("Session not found", code=ErrorCode.NOT_FOUND)
+            if factory is None:
+                return []
+            return standing_approvals.rules_for_session(factory, conversation)
+
+        return approvals_list(await asyncio.to_thread(read))
 
     def slack_app_response(agent: OmniAgent) -> dict[str, Any]:
         manager = agent.access in ("owner", SHARED_ACCESS[LEVEL_MANAGE])

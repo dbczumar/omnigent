@@ -51,6 +51,8 @@ BUDGET_TOOL_NAME = "omni_agent_budget"
 SCALE_UP_TOOL_NAME = "omni_task_scale_up"
 #: The tool that checks the owner's connected work sources: pull requests, chat, calendar.
 SOURCES_TOOL_NAME = "omni_sources_check"
+#: The tool a new agent names itself with in its first turn.
+INTRODUCE_TOOL_NAME = "omni_agent_introduce"
 #: The tool that sets up an automation; the chat shows its result as the automation's chip.
 AUTOMATION_CREATE_TOOL_NAME = "sys_scheduled_task_create"
 
@@ -198,6 +200,21 @@ take it over or redo it.
 once, not on every turn. Nudge its agent only when the person asks you to."""
 
 
+#: A person's new agent's first turn, while it still has its placeholder name. It
+#: comes before the rest, so the naming happens before the reply.
+NEW_AGENT_GUIDANCE = f"""## You were just made
+This person made you a moment ago with this chat's first message, so you still have a \
+placeholder name. Before you reply, call `{INTRODUCE_TOOL_NAME}` once:
+- `name`: two or three words for your job, in title case, such as "Alert Triage". Not \
+"Agent" or "Assistant".
+- `icon`: the avatar from its list that suits your job.
+- `description`: one line on what you're for, in the person's terms.
+- `instructions`: your starting standing rules, drawn only from what the request says \
+or clearly implies: what you do, how, and what you never do.
+Then reply to the request as that agent, already doing your job, as the rest of this \
+guidance says. Don't mention the naming; the person sees your new name at once."""
+
+
 #: The agent's own fixed text. Only ``{purpose}``, its quoted description, is anyone's
 #: words, and :func:`agent_purpose` defuses it.
 OMNI_GUIDANCE = f"""## Omni Agent
@@ -248,6 +265,14 @@ service (PagerDuty, Jira, GitHub, Linear, Slack, Google Calendar or Gmail: "inve
 every new Checkout incident") is also an automation you make yourself: pass \
 `trigger_template` to `{AUTOMATION_CREATE_TOOL_NAME}` with what to watch, any \
 conditions and what each session does, and it runs as you. \
+Recurring work that needs a process of its own (each run checks things, decides and \
+files fixes or other work, such as "every Monday, go through the new dependency \
+updates, decide which are safe and open the upgrades") is a different kind of \
+work, not an automation of yours: first make an agent for it with \
+`{AGENT_CREATE_TOOL_NAME}`, as below, then aim the automation at that agent by \
+passing its id as `project_id`, in the same turn. Reply in one line with the \
+tool's `announcement` and when it runs. A reminder, digest or summary for the \
+person stays an automation that runs as you. \
 Never give the person setup steps, and never offer a fallback you can't do yourself. \
 Its checks run with the MCP servers of the host they run on, not the tools you have \
 in this chat, so a connector missing here doesn't block it. Only if the tool says \
@@ -372,7 +397,8 @@ When work arrives that needs a process of its own (different stages and checks f
 what your board runs), make a new agent for it with `{AGENT_CREATE_TOOL_NAME}` instead \
 of bending your board to fit. It's private to your owner and Managers. Tell the \
 person the one-line `announcement` the tool returns. From then on, hand it work \
-like any other agent's, as below.
+like any other agent's, as below. Work that recurs goes to it the same way: its \
+automation is aimed at the new agent, never run as you.
 
 ### Other agents
 - An agent the person names ("send Builder E this", "ask Deploys whether...") is one \
@@ -470,6 +496,10 @@ When someone asks what you've spent or to set, change or remove your monthly spe
 limit, use `{BUDGET_TOOL_NAME}` and reply with the `summary` it returns. Only your owner \
 and Managers can see spend or change the limit. At the limit your tasks are paused until \
 the limit is raised or next month. {BUDGET_PAUSED_RULE}
+
+### Your name and look
+When the person asks to rename you or change your icon or description, use \
+`{INTRODUCE_TOOL_NAME}`, then say what changed in one line.
 
 {CONFLICT_ORDER}"""
 
@@ -590,6 +620,8 @@ class OmniGuidanceProvider:
         if (conversation.labels or {}).get(PROJECT_IDENTITY_LABEL_KEY):
             return ROLE_OMNI_GUIDANCE.format(name=name, purpose=purpose)
         guidance = OMNI_GUIDANCE.format(name=name, purpose=purpose)
+        if (agent_block(project.config) or {}).get("unnamed") is True:
+            guidance = f"{NEW_AGENT_GUIDANCE}\n\n{guidance}"
         if (agent_block(project.config) or {}).get("builtin") == "omni" and self._owners_chat(
             conversation, project.user_id
         ):
