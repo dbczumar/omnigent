@@ -25,9 +25,11 @@ export interface FilterOption {
 function filterValue(task: GlobalTask, key: FilterKey): string {
   switch (key) {
     case "project":
-      return task.project_id || NO_PROJECT;
+      return (!task.agent_id && task.project_id) || NO_PROJECT;
     case "agent":
-      return task.agent ?? NO_AGENT;
+      // An agent is told apart by its board; a role or person by the name shown.
+      if (task.agent_id) return `agent:${task.agent_id}`;
+      return task.agent ? `name:${task.agent}` : NO_AGENT;
     case "state":
       return task.state;
     case "requestedBy":
@@ -38,7 +40,7 @@ function filterValue(task: GlobalTask, key: FilterKey): string {
 function filterLabel(task: GlobalTask, key: FilterKey): string {
   switch (key) {
     case "project":
-      return task.project_name || "No project";
+      return (!task.agent_id && task.project_name) || "No project";
     case "agent":
       return task.agent ?? "Unassigned";
     case "state":
@@ -77,6 +79,19 @@ export function applyTaskFilters(tasks: GlobalTask[], filters: TaskFilters): Glo
   return tasks.filter((task) =>
     active.every((key) => filters[key].includes(filterValue(task, key))),
   );
+}
+
+/** Today as `YYYY-MM-DD` in local time, the form target dates are kept in. */
+function localToday(): string {
+  const now = new Date();
+  const month = String(now.getMonth() + 1).padStart(2, "0");
+  const day = String(now.getDate()).padStart(2, "0");
+  return `${now.getFullYear()}-${month}-${day}`;
+}
+
+/** Whether an unfinished task's target date has passed. */
+export function isOverdue(task: GlobalTask, today: string = localToday()): boolean {
+  return task.state === "in_progress" && !!task.target_date && task.target_date < today;
 }
 
 /**

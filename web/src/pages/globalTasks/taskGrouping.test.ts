@@ -6,6 +6,7 @@ import {
   EMPTY_TASK_FILTERS,
   filterOptions,
   groupTasks,
+  isOverdue,
   NO_PROJECT,
 } from "@/pages/globalTasks/taskGrouping";
 
@@ -81,5 +82,34 @@ describe("taskGrouping", () => {
       { value: "p-b", label: "Beta", count: 1 },
       { value: NO_PROJECT, label: "No project", count: 0 },
     ]);
+  });
+
+  it("files an agent's own tasks under the agent and no project", () => {
+    const omni = task("o", {
+      project_id: "p-omni",
+      project_name: "Omni",
+      agent: "Omni",
+      agent_id: "p-omni",
+      agent_builtin: "omni",
+    });
+    const options = filterOptions([omni, task("r", { agent: "Reviewer" }), task("u")]);
+    expect(options.project).toEqual([
+      { value: "p-a", label: "Alpha", count: 2 },
+      { value: NO_PROJECT, label: "No project", count: 1 },
+    ]);
+    expect(options.agent.map((option) => option.label)).toEqual(["Omni", "Reviewer", "Unassigned"]);
+    const onlyOmni = applyTaskFilters([omni, task("u")], {
+      ...EMPTY_TASK_FILTERS,
+      agent: ["agent:p-omni"],
+    });
+    expect(onlyOmni.map((t) => t.id)).toEqual(["o"]);
+  });
+
+  it("flags only unfinished tasks whose target date has passed", () => {
+    const today = "2027-01-10";
+    expect(isOverdue(task("a", { target_date: "2027-01-09" }), today)).toBe(true);
+    expect(isOverdue(task("b", { target_date: "2027-01-10" }), today)).toBe(false);
+    expect(isOverdue(task("c"), today)).toBe(false);
+    expect(isOverdue(task("d", { target_date: "2027-01-01", state: "done" }), today)).toBe(false);
   });
 });

@@ -59,6 +59,11 @@ this branch's side of each conflicting hunk and takes upstream's other edits, an
 it refuses to push a merge that drops a workflow's `omni-agents` push trigger.
 Conflicts in any other file still fail the sync as above.
 
+Upstream and this branch both add database migrations, so a clean merge can
+still leave two Alembic heads. The sync refuses to push one. Merge upstream by
+hand, add an empty merge revision whose `down_revision` lists both heads (like
+`5175b41f2261`), and check that `alembic heads` shows one.
+
 If the failure says the push was rejected for changes under
 `.github/workflows/`, the `OMNI_AGENTS_SYNC_TOKEN` secret is not set; if the
 checkout step fails with an authentication error, the secret has expired.

@@ -79,6 +79,7 @@ import { StageIcon } from "./FactoryStageAppearance";
 import { FactoryTicketActivity, parseEventPosition } from "./FactoryTicketActivity";
 import { useInitialUnreadPosition } from "./FactoryTicketUnreadDivider";
 import { FactoryTicketAttachments } from "./FactoryTicketAttachments";
+import { FactoryTaskCost } from "./FactoryTaskCost";
 import { FactoryAvatar } from "./FactoryAvatar";
 import { FactoryTicketDecision } from "./FactoryTicketDecisionPanel";
 import { FactoryTicketWaitCard } from "./FactoryTicketWaitCard";
@@ -520,6 +521,7 @@ function FactoryTicketPanelBody({
               <SessionUpdatedLabel updatedAt={ticket.updated_at} />
             </dd>
           </div>
+          <FactoryTaskCost projectId={projectId} ticketId={ticket.id} labels={ticket.labels} />
           {(rowLabels.length > 0 || canEdit) && (
             <div className="flex w-full min-w-0 items-start gap-2 group-data-[columns=2]/ticket:contents">
               <dt className="sr-only self-start group-data-[columns=2]/ticket:not-sr-only group-data-[columns=2]/ticket:text-muted-foreground">

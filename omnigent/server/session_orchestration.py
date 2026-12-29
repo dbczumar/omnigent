@@ -435,6 +435,11 @@ def require_orchestration_source(
     return source
 
 
+#: How a message one session sends another starts; a person can type it too, so it
+#: only ever takes trust away.
+PEER_MESSAGE_PREFIX = "[Message from session "
+
+
 def orchestration_message(
     source_id: str, message: object, *, context: str | None = None
 ) -> SessionStartupInput:
@@ -457,7 +462,7 @@ def orchestration_message(
         data={
             "role": "user",
             "content": [
-                {"type": "input_text", "text": f"[Message from session {source_id}]\n{message}"}
+                {"type": "input_text", "text": f"{PEER_MESSAGE_PREFIX}{source_id}]\n{message}"}
             ],
         },
     )

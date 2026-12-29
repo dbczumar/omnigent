@@ -1,0 +1,55 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { render, screen, waitFor } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import { authenticatedFetch } from "@/lib/identity";
+import { FactoryTaskCost } from "./FactoryTaskCost";
+
+vi.mock("@/lib/identity", () => ({ authenticatedFetch: vi.fn() }));
+
+const fetchMock = vi.mocked(authenticatedFetch);
+
+function renderCost(labels: { key: string }[], status = 200, taskStatus = "ready") {
+  fetchMock.mockResolvedValue(
+    new Response(
+      JSON.stringify({
+        tracked: true,
+        spent_micros: 0,
+        limit_micros: null,
+        tasks: { status: taskStatus, days: 90, as_of: 0, by_task: { "tk-1": 3_250_000 } },
+      }),
+      { status },
+    ),
+  );
+  render(
+    <QueryClientProvider
+      client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+    >
+      <dl>
+        <FactoryTaskCost projectId="p-agent" ticketId="tk-1" labels={labels} />
+      </dl>
+    </QueryClientProvider>,
+  );
+}
+
+afterEach(() => fetchMock.mockReset());
+
+describe("FactoryTaskCost", () => {
+  it("shows a task's cost from its agent's spend", async () => {
+    renderCost([{ key: "omni-task" }]);
+    expect(await screen.findByTestId("factory-ticket-task-cost")).toHaveTextContent("$3.25");
+    expect(fetchMock).toHaveBeenCalledWith("/v1/omni-agents/p-agent/spend", expect.anything());
+  });
+
+  it("reads nothing for a ticket that isn't a task", () => {
+    renderCost([{ key: "bug" }]);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(screen.queryByTestId("factory-ticket-task-cost")).not.toBeInTheDocument();
+  });
+
+  it("shows no cost to someone who can't read the agent's spend", async () => {
+    renderCost([{ key: "omni-task" }], 404);
+    await waitFor(() => expect(fetchMock).toHaveBeenCalled());
+    expect(screen.queryByTestId("factory-ticket-task-cost")).not.toBeInTheDocument();
+  });
+});

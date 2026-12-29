@@ -2,6 +2,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 
 import { Button } from "@/components/ui/button";
+import { cn } from "@/lib/utils";
 import {
   approveTask,
   type GlobalTask,
@@ -11,7 +12,7 @@ import {
 } from "@/lib/globalTasksApi";
 
 /** Approve, Hold or Reply, written to the task's ticket without leaving the list. */
-export function AnswerInPlace({ task }: { task: GlobalTask }) {
+export function AnswerInPlace({ task, inline = false }: { task: GlobalTask; inline?: boolean }) {
   const queryClient = useQueryClient();
   const [replying, setReplying] = useState(false);
   const [text, setText] = useState("");
@@ -25,8 +26,17 @@ export function AnswerInPlace({ task }: { task: GlobalTask }) {
   const stop = (event: { stopPropagation: () => void }) => event.stopPropagation();
 
   return (
-    // The row opens the task; clicks on its answers stay here.
-    <div className="mt-1.5 flex flex-wrap items-center gap-2" onClick={stop} onKeyDown={stop}>
+    // The row opens the task; clicks on its answers stay here. Inline, it sits to the
+    // question's right in a list row; otherwise below it, as in a card.
+    <div
+      className={cn(
+        "flex flex-wrap items-center gap-2",
+        inline ? "max-w-[60%] shrink-0 justify-end" : "mt-1.5",
+      )}
+      data-testid={`answer-${task.id}`}
+      onClick={stop}
+      onKeyDown={stop}
+    >
       {!isQuestion && (
         <>
           <Button
@@ -73,7 +83,7 @@ export function AnswerInPlace({ task }: { task: GlobalTask }) {
         </Button>
       ) : (
         <form
-          className="flex flex-1 items-center gap-2"
+          className={cn("flex items-center gap-2", !inline && "flex-1")}
           onSubmit={(event) => {
             event.preventDefault();
             if (!text.trim()) return;
@@ -84,7 +94,10 @@ export function AnswerInPlace({ task }: { task: GlobalTask }) {
             autoFocus
             value={text}
             aria-label={`Reply to ${task.title}`}
-            className="h-7 min-w-0 flex-1 rounded-md border border-input bg-background px-2 text-sm"
+            className={cn(
+              "h-7 min-w-0 rounded-md border border-input bg-background px-2 text-sm",
+              inline ? "w-56" : "flex-1",
+            )}
             onChange={(event) => setText(event.target.value)}
           />
           <Button

@@ -1,9 +1,17 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { CalendarIcon, FolderIcon } from "lucide-react";
+import { CalendarIcon, ChevronDownIcon, FolderIcon } from "lucide-react";
 import { useState } from "react";
 
 import { PrioritySelect } from "@/components/TicketPriority";
 import { Button } from "@/components/ui/button";
+import {
+  Command,
+  CommandEmpty,
+  CommandGroup,
+  CommandInput,
+  CommandItem,
+  CommandList,
+} from "@/components/ui/command";
 import {
   Dialog,
   DialogContent,
@@ -13,17 +21,15 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
-import {
-  Select,
-  SelectContent,
-  SelectGroup,
-  SelectItem,
-  SelectLabel,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Textarea } from "@/components/ui/textarea";
-import { createGlobalTask, type GlobalTaskProject, globalTaskKeys } from "@/lib/globalTasksApi";
+import {
+  createGlobalTask,
+  type GlobalTaskAgent,
+  type GlobalTaskProject,
+  globalTaskKeys,
+} from "@/lib/globalTasksApi";
+import { AgentMark } from "@/pages/globalTasks/AgentMark";
 import type { TicketPriority } from "@/lib/ticketPriority";
 import { requestUrgentNoticePermission } from "@/lib/urgentNotices";
 
@@ -32,21 +38,52 @@ export interface NewTaskDialogProps {
   onOpenChange: (open: boolean) => void;
   /** Boards the task can be filed on; only ones the caller may file on are offered. */
   projects: GlobalTaskProject[];
+  /** Which of those boards are agents', Omni first; they're offered ahead of projects. */
+  agents?: GlobalTaskAgent[];
+}
+
+const NO_AGENTS: GlobalTaskAgent[] = [];
+
+function matches(name: string, search: string): boolean {
+  return name.toLocaleLowerCase().includes(search.trim().toLocaleLowerCase());
 }
 
 /**
- * "New task": a name, who it's assigned to, a priority, an optional target date and what done
- * looks like.
+ * "New task": a name, who it's assigned to, a priority, an optional target date and what
+ * done looks like. An agent gets the task on its own board; a project gets it on the project's
+ * board.
  * Mount it only while open, so each opening starts blank.
  */
-export function NewTaskDialog({ open, onOpenChange, projects }: NewTaskDialogProps) {
+export function NewTaskDialog({
+  open,
+  onOpenChange,
+  projects,
+  agents = NO_AGENTS,
+}: NewTaskDialogProps) {
   const queryClient = useQueryClient();
-  const fileable = projects.filter((project) => project.can_file);
+  const fileableAgents = agents.filter((agent) => agent.can_file);
+  const agentIds = new Set(agents.map((agent) => agent.id));
+  const fileableProjects = projects.filter(
+    (project) => project.can_file && !agentIds.has(project.id),
+  );
   const [title, setTitle] = useState("");
-  const [assignee, setAssignee] = useState<string>(fileable[0]?.id ?? "");
+  const [assignee, setAssignee] = useState<string>(
+    fileableAgents[0]?.id ?? fileableProjects[0]?.id ?? "",
+  );
+  const [picking, setPicking] = useState(false);
+  const [search, setSearch] = useState("");
   const [targetDate, setTargetDate] = useState("");
   const [description, setDescription] = useState("");
   const [priority, setPriority] = useState<TicketPriority>("none");
+  const chosenAgent = fileableAgents.find((agent) => agent.id === assignee);
+  const chosenProject = fileableProjects.find((project) => project.id === assignee);
+  const shownAgents = fileableAgents.filter((agent) => matches(agent.name, search));
+  const shownProjects = fileableProjects.filter((project) => matches(project.name, search));
+  const choose = (id: string) => {
+    setAssignee(id);
+    setPicking(false);
+    setSearch("");
+  };
 
   const create = useMutation({
     mutationFn: () =>
@@ -79,33 +116,87 @@ export function NewTaskDialog({ open, onOpenChange, projects }: NewTaskDialogPro
             onChange={(event) => setTitle(event.target.value)}
           />
           <DialogDescription className="sr-only">
-            Files a task on the board of the project you assign it to.
+            Files a task on the board of the agent or project you assign it to.
           </DialogDescription>
         </DialogHeader>
         <div className="grid grid-cols-2 gap-3">
-          <Select value={assignee} onValueChange={setAssignee}>
-            <SelectTrigger aria-label="Assign to" data-testid="new-task-assign">
-              <span className="text-muted-foreground">Assign to</span>
-              <SelectValue placeholder="Pick a project" />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectGroup>
-                <SelectLabel>Agents</SelectLabel>
-                <div className="px-2 py-1.5 text-xs text-muted-foreground">
-                  Agents arrive soon. For now, file on a project.
-                </div>
-              </SelectGroup>
-              <SelectGroup>
-                <SelectLabel>Projects</SelectLabel>
-                {fileable.map((project) => (
-                  <SelectItem key={project.id} value={project.id}>
-                    <FolderIcon className="size-4 text-muted-foreground" />
-                    {project.name}
-                  </SelectItem>
-                ))}
-              </SelectGroup>
-            </SelectContent>
-          </Select>
+          <Popover
+            open={picking}
+            onOpenChange={(next) => {
+              setPicking(next);
+              if (!next) setSearch("");
+            }}
+          >
+            <PopoverTrigger asChild>
+              <button
+                type="button"
+                aria-label="Assign to"
+                data-testid="new-task-assign"
+                className="flex h-9 min-w-0 items-center gap-2 rounded-md border border-input px-3 text-sm"
+              >
+                <span className="text-muted-foreground">Assign to</span>
+                {chosenAgent && <AgentMark builtin={chosenAgent.builtin} />}
+                {chosenProject && <FolderIcon className="size-4 shrink-0 text-muted-foreground" />}
+                <span className="min-w-0 flex-1 truncate text-left">
+                  {chosenAgent?.name ?? chosenProject?.name ?? "Pick an agent or project"}
+                </span>
+                <ChevronDownIcon className="size-4 shrink-0 opacity-60" />
+              </button>
+            </PopoverTrigger>
+            <PopoverContent
+              align="start"
+              className="w-80 max-w-[calc(100vw-2rem)] p-0"
+              data-testid="new-task-assign-options"
+            >
+              <Command label="Assign to" shouldFilter={false} defaultValue={assignee}>
+                <CommandList aria-label="Agents and projects" className="max-h-72">
+                  <CommandEmpty>No matching agents or projects.</CommandEmpty>
+                  {shownAgents.length > 0 && (
+                    <CommandGroup heading="Agents">
+                      {shownAgents.map((agent) => (
+                        <CommandItem
+                          key={agent.id}
+                          value={agent.id}
+                          data-checked={agent.id === assignee}
+                          onSelect={() => choose(agent.id)}
+                        >
+                          <AgentMark builtin={agent.builtin} />
+                          <span className="shrink-0">{agent.name}</span>
+                          {agent.description && (
+                            <span className="truncate text-xs text-muted-foreground">
+                              {agent.description}
+                            </span>
+                          )}
+                        </CommandItem>
+                      ))}
+                    </CommandGroup>
+                  )}
+                  {shownProjects.length > 0 && (
+                    <CommandGroup heading="Projects">
+                      {shownProjects.map((project) => (
+                        <CommandItem
+                          key={project.id}
+                          value={project.id}
+                          data-checked={project.id === assignee}
+                          onSelect={() => choose(project.id)}
+                        >
+                          <FolderIcon className="size-4 text-muted-foreground" />
+                          <span className="truncate">{project.name}</span>
+                        </CommandItem>
+                      ))}
+                    </CommandGroup>
+                  )}
+                </CommandList>
+                <CommandInput
+                  aria-label="Search agents and projects"
+                  placeholder="Search agents and projects…"
+                  value={search}
+                  onValueChange={setSearch}
+                  maxLength={200}
+                />
+              </Command>
+            </PopoverContent>
+          </Popover>
           <label className="flex h-9 items-center gap-2 rounded-md border border-input px-3 text-sm">
             <CalendarIcon className="size-4 text-muted-foreground" />
             <span className="sr-only">Target date (optional)</span>

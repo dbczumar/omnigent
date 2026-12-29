@@ -1,0 +1,307 @@
+"""Deleting an Omni Agent archives what it owns, and restoring it brings all of it back."""
+
+from __future__ import annotations
+
+import time
+import uuid
+from typing import Any
+
+import httpx
+import pytest
+
+from omnigent.factory.project_settings import factory_enabled
+from omnigent.factory.share_provider import SqlProjectShareProvider
+from omnigent.server.auth import LEVEL_EDIT, LEVEL_MANAGE
+from omnigent.server.omni_agents import RESTORE_WINDOW_S
+from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConversationStore
+from omnigent.stores.project_store.sqlalchemy_store import SqlAlchemyProjectStore
+from omnigent.stores.scheduled_task_store.sqlalchemy_store import SqlAlchemyScheduledTaskStore
+from tests.server.test_omni_agent_automations_routes import (  # noqa: F401
+    ALICE,
+    AS_ALICE,
+    AS_BOB,
+    BOB,
+    _body,
+    app,
+    client,
+)
+
+pytestmark = pytest.mark.asyncio
+
+
+def _ok(response: httpx.Response) -> Any:
+    assert response.status_code == 200, (response.request.url, response.text)
+    return response.json()
+
+
+async def _agent(http: httpx.AsyncClient, name: str, **extra: Any) -> dict[str, Any]:
+    agent = _ok(await http.post("/v1/omni-agents", json={"name": name, **extra}, headers=AS_ALICE))
+    # Opening the thread turns its board on, as the first visit does.
+    _ok(await http.get(f"/v1/omni-agents/{agent['id']}/thread", headers=AS_ALICE))
+    return agent
+
+
+def _session(db_uri: str, project_id: str) -> str:
+    store = SqlAlchemyConversationStore(db_uri)
+    conversation = store.create_conversation(project_id=project_id)
+    return conversation.id
+
+
+async def _automation(http: httpx.AsyncClient, db_uri: str, agent_id: str) -> str:
+    created = await http.post(
+        "/v1/scheduled-tasks", json=_body(db_uri, omni_agent_id=agent_id), headers=AS_ALICE
+    )
+    assert created.status_code in (200, 201), created.text
+    return str(created.json()["id"])
+
+
+def _listed(response: dict[str, Any]) -> set[str]:
+    return {agent["id"] for agent in response["data"]}
+
+
+async def test_delete_archives_the_agent_and_restore_brings_it_back(
+    client: httpx.AsyncClient,  # noqa: F811
+    db_uri: str,
+) -> None:
+    agent = await _agent(client, "Release desk")
+    omni = _ok(await client.get("/v1/omni-agents/omni", headers=AS_ALICE))
+    child = await _agent(client, "Hotfixes", created_by=agent["id"])
+    promoted = await _agent(client, "Docs", created_by=agent["id"])
+    _ok(await client.post(f"/v1/omni-agents/{promoted['id']}/promote", headers=AS_ALICE))
+    sibling = await _agent(client, "Other desk", created_by=omni["id"])
+    session_id = _session(db_uri, agent["id"])
+    child_session = _session(db_uri, child["id"])
+    task_id = await _automation(client, db_uri, agent["id"])
+    memory = await client.put(
+        f"/v1/projects/{agent['id']}/memory/entry",
+        json={"path": "/project/decisions/ship", "text": "Ship on Tuesdays."},
+        headers=AS_ALICE,
+    )
+    assert memory.status_code == 200, memory.text
+
+    preview = _ok(await client.get(f"/v1/omni-agents/{agent['id']}/deletion", headers=AS_ALICE))
+    assert preview["sessions"] >= 1
+    assert preview["automations"] == 1
+    # The promoted agent stands on its own, so it isn't deleted with its creator.
+    assert [entry["id"] for entry in preview["agents"]] == [child["id"]]
+
+    deleted = _ok(await client.delete(f"/v1/omni-agents/{agent['id']}", headers=AS_ALICE))
+    assert deleted["deleted_at"] is not None
+    assert deleted["restore_until"] == deleted["deleted_at"] + RESTORE_WINDOW_S
+
+    listed = _listed(_ok(await client.get("/v1/omni-agents", headers=AS_ALICE)))
+    assert agent["id"] not in listed and child["id"] not in listed
+    assert {omni["id"], promoted["id"], sibling["id"]} <= listed
+    gone = await client.get(f"/v1/omni-agents/{agent['id']}", headers=AS_ALICE)
+    assert gone.status_code == 404
+    # Only the agent shows as deleted; its child comes back with it.
+    assert _listed(_ok(await client.get("/v1/omni-agents/deleted", headers=AS_ALICE))) == {
+        agent["id"]
+    }
+
+    conversations = SqlAlchemyConversationStore(db_uri)
+    for conversation_id in (session_id, child_session):
+        stored = conversations.get_conversation(conversation_id)
+        assert stored is not None and stored.archived
+    task = SqlAlchemyScheduledTaskStore(db_uri).get(task_id)
+    assert task is not None and task.state == "paused"
+    project = SqlAlchemyProjectStore(db_uri).get(agent["id"], user_id=ALICE)
+    assert project is not None and not factory_enabled(project.config)
+    unread = await client.get(
+        f"/v1/projects/{agent['id']}/memory/entry",
+        params={"path": "/project/decisions/ship"},
+        headers=AS_ALICE,
+    )
+    assert unread.status_code != 200
+    # A deleted agent's automations stay put until it's restored.
+    ran = await client.post(f"/v1/scheduled-tasks/{task_id}/run", headers=AS_ALICE)
+    assert ran.status_code == 409, ran.text
+    resumed = await client.patch(
+        f"/v1/scheduled-tasks/{task_id}", json={"state": "active"}, headers=AS_ALICE
+    )
+    assert resumed.status_code == 409, resumed.text
+    aimed = await client.post(
+        "/v1/scheduled-tasks", json=_body(db_uri, omni_agent_id=agent["id"]), headers=AS_ALICE
+    )
+    assert aimed.status_code == 409, aimed.text
+
+    restored = _ok(await client.post(f"/v1/omni-agents/{agent['id']}/restore", headers=AS_ALICE))
+    assert restored["deleted_at"] is None
+    listed = _listed(_ok(await client.get("/v1/omni-agents", headers=AS_ALICE)))
+    assert {agent["id"], child["id"]} <= listed
+    assert _ok(await client.get("/v1/omni-agents/deleted", headers=AS_ALICE))["data"] == []
+    for conversation_id in (session_id, child_session):
+        stored = conversations.get_conversation(conversation_id)
+        assert stored is not None and not stored.archived
+    task = SqlAlchemyScheduledTaskStore(db_uri).get(task_id)
+    assert task is not None and task.state == "active"
+    project = SqlAlchemyProjectStore(db_uri).get(agent["id"], user_id=ALICE)
+    assert project is not None and factory_enabled(project.config)
+    entry = _ok(
+        await client.get(
+            f"/v1/projects/{agent['id']}/memory/entry",
+            params={"path": "/project/decisions/ship"},
+            headers=AS_ALICE,
+        )
+    )
+    assert entry["text"] == "Ship on Tuesdays."
+
+
+async def test_restore_leaves_sessions_archived_before_the_delete(
+    client: httpx.AsyncClient,  # noqa: F811
+    db_uri: str,
+) -> None:
+    agent = await _agent(client, "Release desk")
+    earlier = _session(db_uri, agent["id"])
+    conversations = SqlAlchemyConversationStore(db_uri)
+    conversations.update_conversation(earlier, archived=True)
+    paused_task = await _automation(client, db_uri, agent["id"])
+    SqlAlchemyScheduledTaskStore(db_uri).update(paused_task, state="paused")
+
+    _ok(await client.delete(f"/v1/omni-agents/{agent['id']}", headers=AS_ALICE))
+    _ok(await client.post(f"/v1/omni-agents/{agent['id']}/restore", headers=AS_ALICE))
+
+    stored = conversations.get_conversation(earlier)
+    assert stored is not None and stored.archived
+    task = SqlAlchemyScheduledTaskStore(db_uri).get(paused_task)
+    assert task is not None and task.state == "paused"
+
+
+async def test_omni_cant_be_deleted(client: httpx.AsyncClient) -> None:  # noqa: F811
+    response = await client.delete("/v1/omni-agents/omni", headers=AS_ALICE)
+    assert response.status_code == 400
+    assert "Reset it instead" in response.text
+
+
+async def test_shared_agents_stay_when_their_creator_is_deleted(
+    client: httpx.AsyncClient,  # noqa: F811
+    db_uri: str,
+) -> None:
+    agent = await _agent(client, "Release desk")
+    shared = await _agent(client, "Shared child", created_by=agent["id"])
+    project = SqlAlchemyProjectStore(db_uri).get(shared["id"], user_id=ALICE)
+    assert project is not None
+    SqlProjectShareProvider(db_uri).grant(project, BOB, LEVEL_EDIT, actor=ALICE)
+
+    preview = _ok(await client.get(f"/v1/omni-agents/{agent['id']}/deletion", headers=AS_ALICE))
+    assert preview["agents"] == []
+    _ok(await client.delete(f"/v1/omni-agents/{agent['id']}", headers=AS_ALICE))
+    listed = _ok(await client.get("/v1/omni-agents", headers=AS_ALICE))["data"]
+    # Its creator is gone, so it moves to the top level.
+    assert {entry["id"]: entry["parent_id"] for entry in listed}[shared["id"]] is None
+
+
+@pytest.mark.parametrize(("level", "status"), [(LEVEL_EDIT, 403), (LEVEL_MANAGE, 200)])
+async def test_only_owner_and_managers_can_delete(
+    client: httpx.AsyncClient,  # noqa: F811
+    db_uri: str,
+    level: int,
+    status: int,
+) -> None:
+    agent = await _agent(client, "Release desk")
+    project = SqlAlchemyProjectStore(db_uri).get(agent["id"], user_id=ALICE)
+    assert project is not None
+    SqlProjectShareProvider(db_uri).grant(project, BOB, level, actor=ALICE)
+    response = await client.delete(f"/v1/omni-agents/{agent['id']}", headers=AS_BOB)
+    assert response.status_code == status, response.text
+    gone = await client.get(f"/v1/omni-agents/{agent['id']}", headers=AS_ALICE)
+    assert gone.status_code == (404 if status == 200 else 200)
+    if status == 200:
+        restored = await client.post(f"/v1/omni-agents/{agent['id']}/restore", headers=AS_BOB)
+        assert _ok(restored)["deleted_at"] is None
+
+
+async def test_a_stranger_cant_find_the_agent(client: httpx.AsyncClient) -> None:  # noqa: F811
+    agent = await _agent(client, "Release desk")
+    response = await client.delete(f"/v1/omni-agents/{agent['id']}", headers=AS_BOB)
+    assert response.status_code == 404
+
+
+async def test_agents_its_agents_made_go_with_it(
+    client: httpx.AsyncClient,  # noqa: F811
+) -> None:
+    agent = await _agent(client, "Release desk")
+    child = await _agent(client, "Hotfixes", created_by=agent["id"])
+    grandchild = await _agent(client, "Backports", created_by=child["id"])
+    preview = _ok(await client.get(f"/v1/omni-agents/{agent['id']}/deletion", headers=AS_ALICE))
+    assert {entry["id"] for entry in preview["agents"]} == {child["id"], grandchild["id"]}
+
+    _ok(await client.delete(f"/v1/omni-agents/{agent['id']}", headers=AS_ALICE))
+    assert (
+        _listed(_ok(await client.get("/v1/omni-agents", headers=AS_ALICE)))
+        & {
+            child["id"],
+            grandchild["id"],
+        }
+        == set()
+    )
+    _ok(await client.post(f"/v1/omni-agents/{agent['id']}/restore", headers=AS_ALICE))
+    assert {child["id"], grandchild["id"]} <= _listed(
+        _ok(await client.get("/v1/omni-agents", headers=AS_ALICE))
+    )
+
+
+async def test_a_deleted_agent_cant_be_activated(
+    client: httpx.AsyncClient,  # noqa: F811
+) -> None:
+    agent = await _agent(client, "Release desk")
+    _ok(await client.delete(f"/v1/omni-agents/{agent['id']}", headers=AS_ALICE))
+    activated = await client.post(f"/v1/omni-agents/{agent['id']}/activate", headers=AS_ALICE)
+    assert activated.status_code == 404, activated.text
+
+
+async def test_a_delete_that_fails_partway_stays_restorable(
+    app: Any,  # noqa: F811
+    client: httpx.AsyncClient,  # noqa: F811
+    db_uri: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    agent = await _agent(client, "Release desk")
+    task_id = await _automation(client, db_uri, agent["id"])
+    factory = app.state.factory
+
+    def broken(*args: Any, **kwargs: Any) -> Any:
+        raise RuntimeError("settings store is down")
+
+    monkeypatch.setattr(factory.settings, "update", broken)
+    with pytest.raises(RuntimeError):
+        await client.delete(f"/v1/omni-agents/{agent['id']}", headers=AS_ALICE)
+    monkeypatch.undo()
+
+    assert agent["id"] not in _listed(_ok(await client.get("/v1/omni-agents", headers=AS_ALICE)))
+    deleted = _ok(await client.get("/v1/omni-agents/deleted", headers=AS_ALICE))
+    assert agent["id"] in _listed(deleted)
+    _ok(await client.post(f"/v1/omni-agents/{agent['id']}/restore", headers=AS_ALICE))
+    task = SqlAlchemyScheduledTaskStore(db_uri).get(task_id)
+    assert task is not None and task.state == "active"
+
+
+async def test_restore_refuses_past_the_window_and_for_a_child(
+    client: httpx.AsyncClient,  # noqa: F811
+    db_uri: str,
+) -> None:
+    agent = await _agent(client, "Release desk")
+    child = await _agent(client, "Hotfixes", created_by=agent["id"])
+    _ok(await client.delete(f"/v1/omni-agents/{agent['id']}", headers=AS_ALICE))
+
+    with_parent = await client.post(f"/v1/omni-agents/{child['id']}/restore", headers=AS_ALICE)
+    assert with_parent.status_code == 400
+    assert "Restore that one" in with_parent.text
+
+    store = SqlAlchemyProjectStore(db_uri)
+    project = store.get(agent["id"], user_id=ALICE)
+    assert project is not None
+    block = dict(project.config["omni_agent"])
+    block["deleted"] = {**block["deleted"], "at": int(time.time()) - RESTORE_WINDOW_S - 1}
+    store.update(agent["id"], user_id=ALICE, config={**project.config, "omni_agent": block})
+    assert _ok(await client.get("/v1/omni-agents/deleted", headers=AS_ALICE))["data"] == []
+    late = await client.post(f"/v1/omni-agents/{agent['id']}/restore", headers=AS_ALICE)
+    assert late.status_code == 400
+    assert "too long ago" in late.text
+
+
+async def test_unknown_agent_is_not_found(client: httpx.AsyncClient) -> None:  # noqa: F811
+    missing = uuid.uuid4().hex
+    assert (await client.delete(f"/v1/omni-agents/{missing}", headers=AS_ALICE)).status_code == 404
+    restore = await client.post(f"/v1/omni-agents/{missing}/restore", headers=AS_ALICE)
+    assert restore.status_code == 404

@@ -18,7 +18,6 @@ from omnigent.factory.share_provider import SqlProjectShareProvider
 from omnigent.omni_agents.skill_routes import MANAGERS_ONLY
 from omnigent.omni_agents.skill_tools import (
     NOT_AN_AGENT,
-    OmniSkillsInstructionsProvider,
     OmniSkillTools,
 )
 from omnigent.omni_agents.skills import (
@@ -37,7 +36,6 @@ from omnigent.runner.identity import ORCHESTRATION_SOURCE_HEADER
 from omnigent.server.auth import LEVEL_EDIT, LEVEL_MANAGE
 from omnigent.server.session_instructions import (
     current_session_instructions,
-    register_session_instructions_provider,
 )
 from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConversationStore
 from omnigent.stores.project_store.sqlalchemy_store import SqlAlchemyProjectStore
@@ -62,7 +60,6 @@ def _setup(client: Any) -> list[Any]:
     factory = client._transport.app.state.factory
     return [
         *_register(client),
-        register_session_instructions_provider(OmniSkillsInstructionsProvider(factory)),
         factory.register_tool_provider(OmniSkillTools(factory)),
     ]
 

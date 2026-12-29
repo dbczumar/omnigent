@@ -25,7 +25,12 @@ export interface GlobalTask {
   canceled: boolean;
   requested_by: string | null;
   owner_id: string | null;
+  /** Who is doing it: the agent whose board it's on, else the assignee's role name or email. */
   agent: string | null;
+  /** The agent's id when the task is on an agent's own board, so it has no project. */
+  agent_id?: string | null;
+  /** `"omni"` when that agent is the built-in Omni. */
+  agent_builtin?: string | null;
   target_date: string | null;
   /** Omitted by older servers, which read as no priority. */
   priority?: TicketPriority;
@@ -47,9 +52,16 @@ export interface GlobalTaskProject {
   can_file: boolean;
 }
 
+/** One of `projects` that is an agent's board, so a task can be handed to that agent. */
+export interface GlobalTaskAgent extends GlobalTaskProject {
+  description: string;
+  builtin: string | null;
+}
+
 export interface GlobalTaskList {
   data: GlobalTask[];
   projects: GlobalTaskProject[];
+  agents?: GlobalTaskAgent[];
   truncated: boolean;
 }
 

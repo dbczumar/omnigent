@@ -837,7 +837,11 @@ describe("Sidebar session list", () => {
     const fetch = vi
       .spyOn(identity, "authenticatedFetch")
       .mockImplementation(async (path, init) => {
-        if (path === "/v1/projects/order" || path === "/v1/omni-agents")
+        if (
+          path === "/v1/projects/order" ||
+          path === "/v1/omni-agents" ||
+          path === "/v1/omni-agents/deleted"
+        )
           return original(path, init);
         // The Tasks badge's own read, not a roster check.
         if (String(path).startsWith("/v1/factory/tasks"))

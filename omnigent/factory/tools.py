@@ -77,7 +77,12 @@ from omnigent.factory.ticket_store import EVENT_PAGE_MAX, TICKET_PAGE_MAX
 from omnigent.factory.work_rules import project_work_rules
 from omnigent.inner._subprocess_lifecycle import to_thread_joined
 from omnigent.omni_agents.scope import filter_result as filter_scoped_result
-from omnigent.omni_agents.scope import front_lead_scope
+from omnigent.omni_agents.scope import (
+    front_lead_scope,
+    worker_create_fields,
+    worker_refusal,
+    worker_scope,
+)
 from omnigent.omni_agents.scope import refusal as scope_refusal
 from omnigent.planes.api import (
     SessionPromptAnswer,
@@ -1414,6 +1419,23 @@ class FactoryTools:
                 )
                 if refused is not None:
                     return _error(refused)
+            else:
+                worker = await to_thread_joined(worker_scope, self._factory, conversation)
+                if worker is not None:
+                    refused = await to_thread_joined(
+                        worker_refusal,
+                        self._factory,
+                        worker,
+                        conversation,
+                        name,
+                        parsed.model_dump(),
+                    )
+                    if refused is not None:
+                        return _error(refused)
+                    if name == "ticket_create":
+                        parsed = parsed.model_copy(
+                            update=worker_create_fields(worker, parsed.model_dump())
+                        )
         except OmnigentError as exc:
             return _error(exc.message)
         except Exception:

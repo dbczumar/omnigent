@@ -31,6 +31,12 @@ export interface OmniAgent {
   parent_id?: string | null;
   /** Made by an agent and not opened yet. */
   is_new?: boolean;
+  /** The monthly spend limit in micro-dollars, or null for no limit. */
+  monthly_limit_micros?: number | null;
+  /** When the agent was deleted, for one in the recently deleted list. */
+  deleted_at?: number | null;
+  /** Last moment a deleted agent can be restored. */
+  restore_until?: number | null;
   created_at: number;
   updated_at: number;
 }
@@ -45,6 +51,9 @@ export interface OmniAgentThread {
 export const OMNI_AGENT_THREAD_LABEL = "omni_agent_thread";
 
 export const OMNI_AGENTS_QUERY_KEY = ["omni-agents"] as const;
+
+/** Label on a ticket that is a task someone gave an agent (server: `TASK_LABEL_KEY`). */
+export const OMNI_TASK_LABEL = "omni-task";
 
 const BASE = "/v1/omni-agents";
 
@@ -106,10 +115,16 @@ export async function getOmniAgent(agentId: string, signal?: AbortSignal): Promi
   return json(await authenticatedFetch(`${BASE}/${encodeURIComponent(agentId)}`, { signal }));
 }
 
-/** Rename an agent or change its description (owner and Managers). */
+/** Rename an agent, change its description or set its monthly limit (owner and Managers). */
 export async function updateOmniAgent(
   agentId: string,
-  patch: { name?: string; description?: string; instructions?: string },
+  patch: {
+    name?: string;
+    description?: string;
+    instructions?: string;
+    /** Micro-dollars; null removes the limit. */
+    monthly_limit_micros?: number | null;
+  },
 ): Promise<OmniAgent> {
   return json(
     await authenticatedFetch(`${BASE}/${encodeURIComponent(agentId)}`, {
@@ -167,4 +182,106 @@ export async function answerOmniMemorySave(
       body: JSON.stringify({ choice }),
     }),
   );
+}
+
+/** This month's spend on an agent's project, and what each of its tasks cost. */
+export interface OmniAgentSpend {
+  object: "omni_agent.spend";
+  agent_id: string;
+  unit: "micro_usd";
+  /** UTC calendar month, `YYYY-MM`. */
+  month: string;
+  /** False when the agent's board isn't on, so nothing is recorded. */
+  tracked: boolean;
+  spent_micros: number;
+  approximation_reasons: string[];
+  limit_micros: number | null;
+  remaining_micros: number | null;
+  over_limit: boolean;
+  tasks: {
+    /** `not_calculated` until the first cost snapshot is built. */
+    status: "ready" | "not_calculated" | "untracked";
+    /** How many days back task costs reach. */
+    days: number;
+    as_of: number | null;
+    by_task: Record<string, number>;
+    refreshing?: boolean;
+  };
+}
+
+export function omniAgentSpendQueryKey(agentId: string) {
+  return [...OMNI_AGENTS_QUERY_KEY, agentId, "spend"] as const;
+}
+
+export async function getOmniAgentSpend(
+  agentId: string,
+  signal?: AbortSignal,
+): Promise<OmniAgentSpend> {
+  return json(await authenticatedFetch(`${BASE}/${encodeURIComponent(agentId)}/spend`, { signal }));
+}
+
+/** `$312`, `$4.50`, or `<$0.01` for a cost too small to show in cents. */
+export function formatUsd(micros: number): string {
+  if (micros > 0 && micros < 10_000) return "<$0.01";
+  const cents = Math.round(micros / 10_000);
+  const whole = cents % 100 === 0 || cents >= 10_000;
+  const dollars = whole ? Math.round(cents / 100) : cents / 100;
+  return dollars.toLocaleString("en-US", {
+    style: "currency",
+    currency: "USD",
+    minimumFractionDigits: whole ? 0 : 2,
+    maximumFractionDigits: whole ? 0 : 2,
+  });
+}
+
+/** "$312 of $500 this month", or "$312 this month" with no limit. */
+export function spendSummary(spend: Pick<OmniAgentSpend, "spent_micros" | "limit_micros">): string {
+  const spent = formatUsd(spend.spent_micros);
+  return spend.limit_micros == null
+    ? `${spent} this month`
+    : `${spent} of ${formatUsd(spend.limit_micros)} this month`;
+}
+
+/** Dollars typed in a field to micro-dollars, or null when it isn't a positive amount. */
+export function parseUsdInput(text: string): number | null {
+  const cleaned = text.trim().replace(/^\$/, "").replaceAll(",", "");
+  if (!/^\d+(\.\d{1,2})?$/.test(cleaned)) return null;
+  const micros = Math.round(Number(cleaned) * 100) * 10_000;
+  return micros > 0 ? micros : null;
+}
+
+/** What deleting an agent archives, so the confirmation can name it. */
+export interface OmniAgentDeletion {
+  object: "omni_agent.deletion";
+  sessions: number;
+  automations: number;
+  /** Private, unshared agents this one made, archived along with it. */
+  agents: { id: string; name: string }[];
+}
+
+export async function getOmniAgentDeletion(agentId: string): Promise<OmniAgentDeletion> {
+  return json(await authenticatedFetch(`${BASE}/${encodeURIComponent(agentId)}/deletion`));
+}
+
+/** Archive the agent and everything it owns; it can be restored for a while. */
+export async function deleteOmniAgent(agentId: string): Promise<OmniAgent> {
+  return json(
+    await authenticatedFetch(`${BASE}/${encodeURIComponent(agentId)}`, { method: "DELETE" }),
+  );
+}
+
+export async function restoreOmniAgent(agentId: string): Promise<OmniAgent> {
+  return json(
+    await authenticatedFetch(`${BASE}/${encodeURIComponent(agentId)}/restore`, { method: "POST" }),
+  );
+}
+
+export const DELETED_OMNI_AGENTS_QUERY_KEY = ["omni-agents", "deleted"] as const;
+
+/** The caller's deleted agents that can still be restored, newest first. */
+export async function listDeletedOmniAgents(signal?: AbortSignal): Promise<OmniAgent[]> {
+  const body = await json<{ data: OmniAgent[] }>(
+    await authenticatedFetch(`${BASE}/deleted`, { signal }),
+  );
+  return body.data;
 }

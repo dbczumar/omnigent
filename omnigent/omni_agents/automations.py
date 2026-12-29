@@ -162,6 +162,24 @@ def is_agent_project(project: Project | None) -> bool:
     return project is not None and agent_block(project.config) is not None
 
 
+def is_deleted_agent(project: Project | None) -> bool:
+    """Whether *project* is an agent that was deleted and is waiting to be restored."""
+    block = agent_block(project.config) if project is not None else None
+    return block is not None and isinstance(block.get("deleted"), dict)
+
+
+def require_live_agent(project: Project | None, action: str) -> None:
+    """Refuse to *action* a deleted agent's automations; restoring it brings them back.
+
+    :raises OmnigentError: ``CONFLICT`` for a deleted agent.
+    """
+    if is_deleted_agent(project):
+        raise OmnigentError(
+            f"This agent was deleted. Restore it before you {action} its automations.",
+            code=ErrorCode.CONFLICT,
+        )
+
+
 def read_agent_project(
     factory: FactoryRuntime | None,
     project_id: str | None,
@@ -192,6 +210,28 @@ def agent_level(
     if factory is None:
         return None
     return factory.project_level(project, user_id)
+
+
+def agent_sender_role(factory: FactoryRuntime, project_id: str, user_id: str) -> str | None:
+    """*user_id*'s role on agent *project_id*, e.g. ``"Manager"``, or ``None``.
+
+    ``None`` for a project that isn't an agent's, someone without access, or a read
+    that fails, so a sender is never shown a role they may not hold.
+    """
+    from omnigent.db.db_models import current_workspace_id
+    from omnigent.factory.access import LEVEL_NAMES
+    from omnigent.factory.background import background_scope
+
+    try:
+        with background_scope(current_workspace_id()):
+            project = factory.project(project_id, refresh_gate=False)
+            if not is_agent_project(project):
+                return None
+            level = agent_level(factory, project, user_id)
+    except Exception:  # The role is context; a failed read leaves it out.
+        _logger.warning("Couldn't read a sender's role on an agent", exc_info=True)
+        return None
+    return LEVEL_NAMES.get(level) if level is not None else None
 
 
 def can_manage_agent(

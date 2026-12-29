@@ -63,9 +63,11 @@ def test_agent_chat_opens_on_tasks_and_answers_an_ask_in_place(
     base_url, db_uri = board_server
     suffix = uuid.uuid4().hex[:6]
     board = str(
-        _post(base_url, "/v1/projects", {"name": f"agent-{suffix}", "config": {"host_type": "managed"}})[
-            "id"
-        ]
+        _post(
+            base_url,
+            "/v1/projects",
+            {"name": f"agent-{suffix}", "config": {"host_type": "managed"}},
+        )["id"]
     )
     httpx.put(
         f"{base_url}/v1/projects/{board}/factory", json={"enabled": True}, timeout=30.0
@@ -103,7 +105,9 @@ def test_agent_chat_opens_on_tasks_and_answers_an_ask_in_place(
         expect(page.get_by_role("tab", name=name, exact=True)).to_have_count(0)
     waiting = page.get_by_test_id("agent-tasks-waiting")
     expect(waiting.get_by_text(question)).to_be_visible()
-    expect(page.get_by_test_id("agent-tasks-open").get_by_text("Timer wake-ups are never lost")).to_be_visible()
+    expect(
+        page.get_by_test_id("agent-tasks-open").get_by_text("Timer wake-ups are never lost")
+    ).to_be_visible()
     if shots := os.environ.get("AGENT_TASKS_SCREENSHOT_DIR"):
         page.screenshot(path=str(Path(shots) / "agent-tasks-tab.png"))
 

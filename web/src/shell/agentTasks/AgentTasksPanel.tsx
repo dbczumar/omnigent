@@ -3,6 +3,12 @@ import { useMemo } from "react";
 
 import { UrgentMark } from "@/components/TicketPriority";
 import { agentTaskKeys, type GlobalTask, listAgentTasks } from "@/lib/globalTasksApi";
+import {
+  formatUsd,
+  getOmniAgentSpend,
+  omniAgentSpendQueryKey,
+  spendSummary,
+} from "@/lib/omniAgentsApi";
 import { useNavigate } from "@/lib/routing";
 import { cn } from "@/lib/utils";
 import { AnswerInPlace } from "@/pages/globalTasks/AnswerInPlace";
@@ -27,6 +33,21 @@ export function useAgentTasks(projectId: string | null) {
     queryKey: agentTaskKeys.board(projectId ?? ""),
     queryFn: ({ signal }) => listAgentTasks(projectId as string, signal),
     enabled: projectId != null,
+    refetchInterval: AGENT_TASKS_REFETCH_MS,
+  });
+}
+
+/**
+ * The agent's spend, for its owner and Managers; anyone else gets no data, so the
+ * panel shows nothing. Refetched with the tasks so a task cost catches up after its
+ * snapshot is rebuilt.
+ */
+export function useAgentSpend(agentId: string | null) {
+  return useQuery({
+    queryKey: omniAgentSpendQueryKey(agentId ?? ""),
+    queryFn: ({ signal }) => getOmniAgentSpend(agentId as string, signal),
+    enabled: agentId != null,
+    retry: false,
     refetchInterval: AGENT_TASKS_REFETCH_MS,
   });
 }
@@ -104,7 +125,14 @@ function AgentTaskList({
 }) {
   const navigate = useNavigate();
   const { data, error, isLoading } = useAgentTasks(projectId);
+  const spend = useAgentSpend(projectId).data;
   const { waiting, open, done } = useMemo(() => splitAgentTasks(data ?? []), [data]);
+  // Only the agent's own tasks have a cost here; a task from another agent's board is its own,
+  // and a ticket working on a task has its cost counted in that task's.
+  const costOf = (task: GlobalTask): number | null =>
+    spend?.tasks.status === "ready" && task.project_id === projectId
+      ? (spend.tasks.by_task[task.id] ?? null)
+      : null;
   const openTask = (task: GlobalTask) => {
     if (conversationId) {
       focusTask(conversationId, {
@@ -135,6 +163,18 @@ function AgentTaskList({
       className="flex h-full min-h-0 flex-col overflow-y-auto px-4 py-3"
       data-testid="agent-tasks-panel"
     >
+      {spend?.tracked && (
+        <p
+          className={cn(
+            "mb-3 text-xs",
+            spend.over_limit ? "text-destructive" : "text-muted-foreground",
+          )}
+          data-testid="agent-spend"
+          title="Approximate: every session on this agent's board, at known model prices."
+        >
+          {spendSummary(spend)}
+        </p>
+      )}
       {waiting.length > 0 && (
         <section data-testid="agent-tasks-waiting" className="mb-4">
           <SectionHeading title="Waiting on you" count={String(waiting.length)} />
@@ -153,13 +193,13 @@ function AgentTaskList({
           </p>
         )}
         {open.map((task) => (
-          <TaskItem key={task.id} task={task} onOpen={openTask} />
+          <TaskItem key={task.id} task={task} cost={costOf(task)} onOpen={openTask} />
         ))}
         {done.length > 0 && (
           <>
             <SectionHeading title="Done this week" count={String(done.length)} />
             {done.map((task) => (
-              <TaskItem key={task.id} task={task} onOpen={openTask} />
+              <TaskItem key={task.id} task={task} cost={costOf(task)} onOpen={openTask} />
             ))}
           </>
         )}
@@ -206,7 +246,15 @@ function WaitingCard({ task, onOpen }: { task: GlobalTask; onOpen: (task: Global
   );
 }
 
-function TaskItem({ task, onOpen }: { task: GlobalTask; onOpen: (task: GlobalTask) => void }) {
+function TaskItem({
+  task,
+  cost,
+  onOpen,
+}: {
+  task: GlobalTask;
+  cost: number | null;
+  onOpen: (task: GlobalTask) => void;
+}) {
   const target = formatTarget(task.target_date);
   return (
     <div
@@ -230,6 +278,14 @@ function TaskItem({ task, onOpen }: { task: GlobalTask; onOpen: (task: GlobalTas
         <StateChip task={task} />
         {task.via && <span className="text-muted-foreground">via {task.via}</span>}
         {target && <span className="text-muted-foreground">{target}</span>}
+        {cost != null && (
+          <span
+            className="ml-auto text-muted-foreground"
+            data-testid={`agent-task-cost-${task.id}`}
+          >
+            {formatUsd(cost)}
+          </span>
+        )}
       </div>
     </div>
   );

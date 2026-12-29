@@ -39,6 +39,7 @@ import {
 } from "@/lib/globalTasksApi";
 import { useNavigate } from "@/lib/routing";
 import { cn } from "@/lib/utils";
+import { AgentMark } from "@/pages/globalTasks/AgentMark";
 import { AnswerInPlace } from "@/pages/globalTasks/AnswerInPlace";
 import { NewTaskDialog } from "@/pages/globalTasks/NewTaskDialog";
 import {
@@ -48,6 +49,7 @@ import {
   filterOptions,
   type GroupBy,
   groupTasks,
+  isOverdue,
   NO_PROJECT,
   type TaskFilters,
 } from "@/pages/globalTasks/taskGrouping";
@@ -334,6 +336,7 @@ export function GlobalTasksPage() {
           open={newOpen}
           onOpenChange={setNewOpen}
           projects={tasks.data?.projects ?? []}
+          agents={tasks.data?.agents ?? []}
         />
       )}
     </PageScroll>
@@ -391,6 +394,7 @@ function StateIcon({ task }: { task: GlobalTask }) {
 
 function TaskRow({ task, onOpen }: { task: GlobalTask; onOpen: (task: GlobalTask) => void }) {
   const subtitle = task.needs_you ? (task.ask?.question ?? "Waiting on you") : task.latest_update;
+  const overdue = isOverdue(task);
   return (
     <div
       role="button"
@@ -424,19 +428,37 @@ function TaskRow({ task, onOpen }: { task: GlobalTask; onOpen: (task: GlobalTask
             {subtitle}
           </div>
         )}
-        {task.needs_you && <AnswerInPlace task={task} />}
       </div>
+      {task.needs_you && <AnswerInPlace task={task} inline />}
       {task.stuck && (
         <span className="rounded bg-red-50 px-1.5 py-0.5 text-xs font-semibold text-red-700 dark:bg-red-950/40 dark:text-red-300">
           Stuck
         </span>
       )}
+      {overdue && (
+        <span className="rounded bg-red-50 px-1.5 py-0.5 text-xs font-semibold text-red-700 dark:bg-red-950/40 dark:text-red-300">
+          Overdue
+        </span>
+      )}
       <span className="hidden w-56 items-center gap-1.5 truncate text-xs text-muted-foreground md:flex">
-        <FolderIcon className="size-3.5 shrink-0" />
-        <span className="truncate">{task.project_name}</span>
+        {/* A task on an agent's own board belongs to the agent, not a project. */}
+        {!task.agent_id && (
+          <>
+            <FolderIcon className="size-3.5 shrink-0" />
+            <span className="truncate">{task.project_name}</span>
+          </>
+        )}
       </span>
-      <span className="hidden w-32 truncate text-xs md:block">{task.agent ?? ""}</span>
-      <span className="w-14 text-right text-xs text-muted-foreground">
+      <span className="hidden w-32 items-center gap-1.5 truncate text-xs md:flex">
+        {task.agent_id && <AgentMark builtin={task.agent_builtin} />}
+        <span className="truncate">{task.agent ?? ""}</span>
+      </span>
+      <span
+        className={cn(
+          "w-14 text-right text-xs",
+          overdue ? "font-medium text-red-700 dark:text-red-300" : "text-muted-foreground",
+        )}
+      >
         {formatTarget(task.target_date) ?? ""}
       </span>
     </div>
