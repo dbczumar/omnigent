@@ -375,6 +375,45 @@ export async function answerOmniMemorySave(
   );
 }
 
+/** A skill write waiting for the caller's OK: the change as the agent wrote it. */
+export interface OmniSkillSave {
+  id: string;
+  name: string;
+  /** `delete` asks to remove the skill; `save` to create or change it. */
+  action: "save" | "delete";
+  description: string | null;
+  instructions: string | null;
+  files: string[];
+  removed_files: string[];
+}
+
+export type OmniSkillSaveChoice = "everyone" | "discard";
+
+function skillSaveUrl(agentId: string, saveId: string): string {
+  return `${BASE}/${encodeURIComponent(agentId)}/skill-saves/${encodeURIComponent(saveId)}`;
+}
+
+/** The pending skill save, for the person it waits on; anyone else, or once answered, gets a 404. */
+export async function getOmniSkillSave(agentId: string, saveId: string): Promise<OmniSkillSave> {
+  return json(await authenticatedFetch(skillSaveUrl(agentId, saveId)));
+}
+
+export async function answerOmniSkillSave(
+  agentId: string,
+  saveId: string,
+  choice: OmniSkillSaveChoice,
+): Promise<{ status: "saved" | "deleted" | "discarded"; name?: string }> {
+  return json(
+    await authenticatedFetch(skillSaveUrl(agentId, saveId), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ choice }),
+      retryRateLimited: true,
+      replaces: `omni-skill-save:${saveId}:choice`,
+    }),
+  );
+}
+
 /** This month's spend on an agent's project, and what each of its tasks cost. */
 export interface OmniAgentSpend {
   object: "omni_agent.spend";
