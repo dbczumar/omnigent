@@ -406,6 +406,7 @@ import {
   withoutSandboxHosts,
   type Host,
 } from "@/hooks/useHosts";
+import { defaultOnlineHost } from "@/lib/defaultHost";
 import {
   sandboxModelOptionsKey,
   useSandboxUnsupportedAgents,
@@ -3700,10 +3701,11 @@ function NewChatLandingContent({
       ? null
       : (omniAgents?.find((agent) => agent.id === landingAgentId) ?? null);
   // With nowhere to run, the thread shows the connect-a-host steps until a host
-  // comes online; the default-host effect then picks it.
+  // comes online; the default-host effect then picks it. Only a loaded list can
+  // say no host is online: a failed or not-yet-run fetch has no data, not zero hosts.
   const landingAgentNeedsHost =
     landingAgent !== null &&
-    !hostsLoading &&
+    destinationHosts !== undefined &&
     info !== "loading" &&
     onlineHosts.length === 0 &&
     !managedSandboxesEnabled;
@@ -3927,7 +3929,8 @@ function NewChatLandingContent({
     const online = (hosts ?? []).filter((h) => h.status === "online");
     // Prefer this Mac so the panel's default matches the shell's identity.
     const firstOnline =
-      (floating ? online.find((h) => h.host_id === panelHostId) : undefined) ?? online[0];
+      (floating ? online.find((h) => h.host_id === panelHostId) : undefined) ??
+      defaultOnlineHost(online);
     if (firstOnline) setSelectedHostId(firstOnline.host_id);
   }, [
     hosts,
