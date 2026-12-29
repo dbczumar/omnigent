@@ -483,7 +483,7 @@ class FactoryInstructionsProvider:
                 launch.permission_error = exc
                 raise
         from omnigent.factory.identities import router_identity
-        from omnigent.factory.ticket_workers import TICKET_WORKER_LABEL_KEY
+        from omnigent.factory.ticket_workers import TICKET_WORKER_LABEL_KEY, worker_ticket_id
         from omnigent.omni_agents.wakes import is_agent_board
 
         # An agent board's coordinator is long-lived but light: it compacts sooner and its
@@ -503,7 +503,9 @@ class FactoryInstructionsProvider:
         )
         if identity is not None:
             blocks.append(identity_block(identity.name, identity.instructions))
-            if state := self._runtime.working_state_guidance(project, identity):
+            if state := self._runtime.working_state_guidance(
+                project, identity, worker_ticket_id(conversation.labels)
+            ):
                 blocks.append(state)
         if WORK_RULES_SETTING in settings:
             rules = project_work_rules(settings)

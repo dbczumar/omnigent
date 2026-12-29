@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import pytest
 
-from omnigent.omni_agents.folders import agent_folder, is_agent_folder
+from omnigent.omni_agents.folders import agent_folder, chat_folder, is_agent_folder
 from omnigent.omni_agents.tools import _thread_workspace
 from omnigent.server.omni_agents import OMNI_AGENT_CONFIG_KEY
 from omnigent.server.routes._session_create_validation import _with_agent_folder
@@ -107,3 +109,24 @@ async def test_a_sandbox_chat_on_an_agent_doesnt_take_its_host_folder(db_uri: st
         project_store=store,
     )
     assert resolved.body.workspace is None
+
+
+@pytest.mark.parametrize(
+    ("config", "folder"),
+    [
+        # A created agent keeps the folder it saved.
+        (
+            {OMNI_AGENT_CONFIG_KEY: {}, "workspace": "~/omni-agents/reader-0a0a0a0a"},
+            "~/omni-agents/reader-0a0a0a0a",
+        ),
+        # Omni, and an agent that saved a folder of the person's, get one named for them.
+        ({OMNI_AGENT_CONFIG_KEY: {"builtin": "omni"}}, "~/omni-agents/omni-1a2b3c4d"),
+        ({OMNI_AGENT_CONFIG_KEY: {}, "workspace": "/home/alice"}, "~/omni-agents/omni-1a2b3c4d"),
+        # Other projects aren't agents and keep their chats' folders.
+        ({"workspace": "/home/alice"}, None),
+        (None, None),
+    ],
+)
+def test_the_folder_an_agents_chats_run_in(config: dict | None, folder: str | None) -> None:
+    project = SimpleNamespace(id="1A2B3C4D99", name="Omni", config=config)
+    assert chat_folder(project) == folder

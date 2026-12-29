@@ -35,6 +35,8 @@ DEFAULT_AGENT_EFFORT = "medium"
 DEFAULTS_APPLIED_LABEL_KEY = "omni_agent.launch_defaults"
 #: The label's value: applied under the current pick rule.
 DEFAULTS_APPLIED = "2"
+#: The label's value once a person picked "Default": the launch keeps it.
+DEFAULTS_DEFAULT_PICKED = "default"
 #: Applied under the earlier rule, which took a Claude host's newest listed
 #: model even when nothing named it a default. Such a pick is moved once.
 _LEGACY_DEFAULTS_APPLIED = "1"
@@ -213,8 +215,30 @@ def pick_default_model(
         # With every named default out of budget, the harness's own default would
         # be one of them, so the strongest model left runs instead.
         if named or not any(_names_a_default(row) for row in rows if row not in usable):
+            full = [row for row in usable if _is_full(row)]
+            # A lightweight default such as Haiku gives way to a full model the host
+            # serves with budget left: agents start on the strongest model offered.
+            if named and not _is_full(max(named, key=_rank)) and full:
+                return _settled_full_model(full)
             usable = named
     return strongest_model(usable)
+
+
+def _is_full(row: Mapping[str, Any]) -> bool:
+    return isinstance(row.get("id"), str) and bool(row["id"]) and _rank(row)[0]
+
+
+def _settled_full_model(rows: list[Mapping[str, Any]]) -> str:
+    """The strongest family's earliest listed version among *rows*.
+
+    No default names any of them, and a version newer than another of its family
+    is one the host's organization hasn't made a default yet (it may bill
+    somewhere a session can't run), so it stays opt-in.
+    """
+    family = max(_rank(row)[1] for row in rows)
+    in_family = [row for row in rows if _rank(row)[1] == family]
+    oldest = min(_rank(row)[2] for row in in_family)
+    return str(max((row for row in in_family if _rank(row)[2] == oldest), key=_rank)["id"])
 
 
 async def _usable_rows(harness: str, model_options: Callable[[str], Any]) -> list[Any]:
@@ -259,10 +283,12 @@ async def apply_agent_launch_defaults(
 ) -> None:
     """Pin an agent's session to the strongest model at Medium, once.
 
-    Only fills what is unset, so a model or effort someone picked stays. Once
-    a model is settled the session is marked, so a later "Default" pick
-    survives relaunches; a host that couldn't list its models in time is asked
-    again on the next launch. Never raises, so it can't fail a launch.
+    Only fills what is unset, so a model or effort someone picked stays,
+    "Default" included. The session is marked only once it has a model; a
+    session marked but left with none that nobody chose (a harness switch drops
+    the model, and the new harness's host may not list its models in time) is
+    pinned again, so it never starts on whatever lightweight model the host
+    falls back to. Never raises, so it can't fail a launch.
 
     :param conv: The session about to launch.
     :param conversation_store: Where the pinned values are saved.
@@ -288,7 +314,10 @@ async def _apply(
 
     if harness is None:
         return
-    if not after_harness_switch and DEFAULTS_APPLIED_LABEL_KEY in conv.labels:
+    mark = conv.labels.get(DEFAULTS_APPLIED_LABEL_KEY)
+    if not after_harness_switch and mark == DEFAULTS_DEFAULT_PICKED:
+        return
+    if not after_harness_switch and mark is not None and conv.model_override is not None:
         await _move_legacy_pick(conv, conversation_store, harness, model_options)
         return
     if not await asyncio.to_thread(_is_agent_session, conv):
@@ -387,11 +416,16 @@ async def _move_legacy_pick(
         moved = (
             target if target is not None and fresh.model_override == conv.model_override else None
         )
-        conversation_store.update_conversation_with_changes(
-            conv.id,
-            **({"model_override": moved} if moved is not None else {}),
-            label_updates={DEFAULTS_APPLIED_LABEL_KEY: DEFAULTS_APPLIED},
-        )
+        if moved is None:
+            conversation_store.update_conversation_with_changes(
+                conv.id, label_updates={DEFAULTS_APPLIED_LABEL_KEY: DEFAULTS_APPLIED}
+            )
+        else:
+            conversation_store.update_conversation_with_changes(
+                conv.id,
+                model_override=moved,
+                label_updates={DEFAULTS_APPLIED_LABEL_KEY: DEFAULTS_APPLIED},
+            )
         return moved
 
     moved = await asyncio.to_thread(write)
@@ -410,6 +444,69 @@ The next message hands it to the pane in-band, then clears it.
 """
 BUDGET_MOVED_FROM_LABEL_KEY = "omni_agent.budget_moved_from"
 """The model, out of budget, that a session was moved off. Kept as a record."""
+
+
+async def repin_retired_pick(
+    conv: Conversation,
+    conversation_store: ConversationStore,
+    harness: str | None,
+    model_options: Callable[[str], Any],
+    retired: str,
+) -> str | None:
+    """Move an agent's session whose pick its host stopped serving onto the strongest one left.
+
+    The pane already relaunched on its provider's default, which can be a much
+    weaker model; the next message hands it the new pick (see
+    :data:`BUDGET_MOVED_MODEL_LABEL_KEY`). A pick made since the retirement
+    wins. Never raises.
+
+    :param conv: The session whose pick was just retired, e.g. after a relaunch.
+    :param harness: The harness it runs, e.g. ``"claude-native"``.
+    :param model_options: Awaitable factory returning the host's rows for a harness.
+    :param retired: The pick the launch couldn't serve, so it isn't chosen again.
+    :returns: The model the session moved to, or ``None`` when it didn't move.
+    """
+    try:
+        return await _repin_retired(conv, conversation_store, harness, model_options, retired)
+    except Exception:
+        _logger.warning("Couldn't move an agent session off a retired model", exc_info=True)
+        return None
+
+
+async def _repin_retired(
+    conv: Conversation,
+    conversation_store: ConversationStore,
+    harness: str | None,
+    model_options: Callable[[str], Any],
+    retired: str,
+) -> str | None:
+    import asyncio
+
+    if harness is None or not await asyncio.to_thread(_is_agent_session, conv):
+        return None
+    skip = budget_exhausted_models(conv.host_id, harness) | {retired.lower()}
+    target = pick_default_model(harness, await _usable_rows(harness, model_options), skip=skip)
+    if target is None:
+        return None
+
+    def write() -> bool:
+        fresh = conversation_store.get_conversation(conv.id)
+        if fresh is None or fresh.model_override is not None:
+            return False
+        conversation_store.update_conversation_with_changes(
+            conv.id,
+            model_override=target,
+            label_updates={BUDGET_MOVED_MODEL_LABEL_KEY: target},
+        )
+        return True
+
+    if not await asyncio.to_thread(write):
+        return None
+    _logger.info(
+        "Agent session moved off a model its host no longer serves",
+        extra={"session_id": conv.id, "from_model": retired, "model_override": target},
+    )
+    return target
 
 
 def _move_off(

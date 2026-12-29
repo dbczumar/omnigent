@@ -370,6 +370,64 @@ def encode_trigger_prompt(config: dict[str, Any], ctx: dict[str, Any]) -> str:
 TRIGGER_TEMPLATE_INSTRUCTIONS_MAX_CHARS = 2000
 
 
+# A complete minimal template, shown with every refusal of a template's shape.
+TRIGGER_TEMPLATE_EXAMPLE = (
+    '{"source": "pagerduty", "event": "triggered", "scope": "Omnigent", '
+    '"scope_operator": "contains", "conditions": [{"field": "urgency", "operator": "is", '
+    '"value": "high"}], "instructions": "Investigate the incident and post what you find."}'
+)
+
+_TRIGGER_TEMPLATE_KEYS = (
+    "source",
+    "event",
+    "scope",
+    "scope_operator",
+    "conditions",
+    "target",
+    "instructions",
+    "link_back",
+)
+
+
+def trigger_template_shape_error(template: dict[Any, Any]) -> str | None:
+    """Every wrong, unknown or missing key of an agent's ``trigger_template``, or ``None``.
+
+    Agents guess field names, so one refusal names all of them with a valid example and
+    the next try can get it right.
+    """
+    problems = []
+    unknown = [str(key) for key in template if key not in _TRIGGER_TEMPLATE_KEYS]
+    if unknown:
+        problems.append(f"unknown fields {', '.join(unknown)}")
+    missing = [
+        key
+        for key in ("source", "event", "scope", "instructions")
+        if template.get(key) is None or template.get(key) == ""
+    ]
+    if missing:
+        problems.append(f"missing {', '.join(missing)}")
+    source = template.get("source")
+    if source not in (None, "") and source not in TRIGGER_SOURCES:
+        problems.append(f"source must be one of: {', '.join(TRIGGER_SOURCES)}")
+    conditions = template.get("conditions", [])
+    if not (isinstance(conditions, list) and all(isinstance(c, dict) for c in conditions)):
+        problems.append("conditions must be a list of {field, operator, value} objects")
+    else:
+        extra = sorted(
+            {str(key) for c in conditions for key in c} - {"field", "operator", "value", "name"}
+        )
+        if extra:
+            problems.append(
+                f"conditions take only field, operator, value and name, not {', '.join(extra)}"
+            )
+    if not problems:
+        return None
+    return (
+        f"{'; '.join(problems)}. It takes {', '.join(_TRIGGER_TEMPLATE_KEYS)}; source, event, "
+        f"scope and instructions are required. Example: {TRIGGER_TEMPLATE_EXAMPLE}"
+    )
+
+
 def trigger_template_error(config: dict[str, Any]) -> str | None:
     """Why a config made from an agent's ``trigger_template`` is refused, or ``None``.
 
@@ -377,6 +435,9 @@ def trigger_template_error(config: dict[str, Any]) -> str | None:
     hides, which the form never offers and its editor would show as a different one.
     """
     problem = trigger_config_error(config, TRIGGER_TEMPLATE_INSTRUCTIONS_MAX_CHARS)
+    if problem is not None:
+        return problem
+    problem = _placeholder_scope_error(config)
     if problem is not None:
         return problem
     event = _event(config["source"], config["event"])
@@ -389,6 +450,59 @@ def trigger_template_error(config: dict[str, Any]) -> str | None:
                 + ("; name whose items to watch in target" if event.get("target") else "")
             )
     return None
+
+
+# Scope an agent writes to mean "everything", which a watch matches as a name and so
+# never fires: a wildcard anywhere (including a GitHub "org/*"), and "all <label>s".
+_WILDCARD_SCOPE = re.compile(r"[*%]|.*/\*")
+_EVERYTHING_WORDS = r"(?:all|any|every|everything)"
+
+
+def _placeholder_scope_error(config: dict[str, Any]) -> str | None:
+    """Refuse a scope entry like "*" or "all services", which no real name matches.
+
+    A bare word such as "all" is refused only for PagerDuty, whose service names are free
+    text: elsewhere it can be a real Jira key, channel or team, and "contains" matches it
+    as part of a name. The server can't list the service's names, so the refusal tells the
+    agent to.
+    """
+    source = config["source"]
+    template = TRIGGER_TEMPLATES[source]
+    event = _event(source, config["event"])
+    prefix = _scope_prefix(event)
+    label = "person" if prefix == "@" else event.get("scope_label", template["scope_label"])
+    plural = "people" if label == "person" else f"{label}s"
+    words_refused = config.get("scopeOperator") != "contains"
+    bare_word = "?" if source == "pagerduty" else ""
+    everything = re.compile(
+        rf"{_EVERYTHING_WORDS}(?:\s+(?:{re.escape(label)}|{re.escape(plural)})){bare_word}",
+        re.IGNORECASE,
+    )
+
+    def placeholder(entry: str) -> bool:
+        name = entry.strip("\"'").removeprefix(prefix)
+        return bool(_WILDCARD_SCOPE.fullmatch(name)) or (
+            words_refused and everything.fullmatch(name) is not None
+        )
+
+    refused = next(
+        (entry for entry in _scope_entries(prefix, config["scope"]) if placeholder(entry)), None
+    )
+    if refused is None:
+        return None
+    service = _SERVICE_NAMES[source]
+    contains = (
+        f'. To watch every {label} whose name contains a shared part such as "Omnigent", pass '
+        'that part with scope_operator "contains"'
+        if "contains" in _scope_operators(source)
+        else ""
+    )
+    return (
+        f"scope {refused!r} isn't a {label} name. A watch only sees the {plural} its scope "
+        f"names, so this one would never start a session. Use your {service} tools to list the "
+        f"{plural} and tell the user which ones match, then name them in scope, separated by "
+        f'commas, with scope_operator "in"{contains}.'
+    )
 
 
 def trigger_watch_text(config: dict[str, Any]) -> str:

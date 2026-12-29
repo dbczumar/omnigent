@@ -4767,6 +4767,7 @@ async def _persist_external_conversation_item(
     enabled: bool = True,
     on_direct_input: Callable[[], Awaitable[None]] | None = None,
     on_input_receipt: Callable[[str], Awaitable[None]] | None = None,
+    on_turn_input: Callable[[str], Awaitable[None]] | None = None,
     saved_echo_waits: bool = False,
 ) -> str:
     """
@@ -4794,6 +4795,7 @@ async def _persist_external_conversation_item(
             enabled=enabled,
             on_direct_input=on_direct_input,
             on_input_receipt=on_input_receipt,
+            on_turn_input=on_turn_input,
             saved_echo_waits=saved_echo_waits,
         )
     )
@@ -4834,6 +4836,7 @@ async def _persist_external_conversation_item_serialized(
     enabled: bool = True,
     on_direct_input: Callable[[], Awaitable[None]] | None = None,
     on_input_receipt: Callable[[str], Awaitable[None]] | None = None,
+    on_turn_input: Callable[[str], Awaitable[None]] | None = None,
     saved_echo_waits: bool = False,
 ) -> str:
     """
@@ -4852,6 +4855,7 @@ async def _persist_external_conversation_item_serialized(
             enabled=enabled,
             on_direct_input=on_direct_input,
             on_input_receipt=on_input_receipt,
+            on_turn_input=on_turn_input,
             saved_echo_waits=saved_echo_waits,
         )
 
@@ -4866,6 +4870,7 @@ async def _persist_external_conversation_item_unlocked(
     enabled: bool = True,
     on_direct_input: Callable[[], Awaitable[None]] | None = None,
     on_input_receipt: Callable[[str], Awaitable[None]] | None = None,
+    on_turn_input: Callable[[str], Awaitable[None]] | None = None,
     saved_echo_waits: bool = False,
 ) -> str:
     """
@@ -4880,6 +4885,8 @@ async def _persist_external_conversation_item_unlocked(
     :param conv: Conversation row for title seeding.
     :param body: External item event body.
     :param conversation_store: Store used to append the item.
+    :param on_turn_input: Called with the response id of a newly persisted user
+        message, the input that starts a native turn.
     :param on_direct_input: Called once a newly persisted input landed that no
         queued message accounts for: a person typing in the native terminal, not
         a web or automation message's echo or a replayed item. Its failure is
@@ -5113,6 +5120,20 @@ async def _persist_external_conversation_item_unlocked(
     )
     _release_drained_inputs(session_id, [*skipped_pending, *uncertain_pending, drained])
     _restore_drained_inputs(session_id, held_older, None)
+    if (
+        on_turn_input is not None
+        and drains_pending_inputs
+        and persisted.type == "message"
+        and persisted.response_id
+    ):
+        try:
+            await on_turn_input(persisted.response_id)
+        except Exception:  # noqa: BLE001 — a follow-up must not fail the mirror
+            _logger.warning(
+                "Native turn input follow-up failed",
+                exc_info=True,
+                extra={"session_id": session_id},
+            )
     # Typed in the terminal: no queued message, not even by position, matched it.
     if (
         on_direct_input is not None
@@ -10136,7 +10157,8 @@ async def _forward_native_terminal_message(
     :param input_delivery: Queued input identifiers and original enqueue time.
     :param agent_revision: Effective spec revision used to invalidate runner caches.
     :param native_shell_authorized: Owner authorization for this shell delivery.
-    :param name_sender: Add the sender beside the typed text, for Claude Code only.
+    :param name_sender: Add the sender beside the typed text, for native harnesses that read
+        framework notices (Claude Code and Codex).
     :param sender: Stored author of the message, e.g. ``"alice@example.com"``.
     :param user_authored: Trusted dispatch provenance, independent of the stored sender.
     :param native_stream_recovery_supported: Native streams with context receipts can recover.
@@ -10159,15 +10181,15 @@ async def _forward_native_terminal_message(
         event["factory_capped_input"] = True
     if name_sender and isinstance(event.get("content"), list):
         from omnigent.server.message_sender import (
-            claude_native_content_with_sender,
+            runner_message_content,
             sender_role,
             sender_today,
         )
 
-        # Claude Code types the content as sent; the sender rides beside it for one turn.
+        # The native CLI gets the content as sent; the sender rides beside it for one turn.
         role = await sender_role(factory, conv, sender) if user_authored else None
         today = await asyncio.to_thread(sender_today, factory, conv)
-        event["content"] = claude_native_content_with_sender(event["content"], sender, role, today)
+        event["content"] = runner_message_content(event["content"], sender, harness, role, today)
     if connection_delivery is not None and isinstance(event.get("content"), list):
         from omnigent.server.message_sender import runner_delivery_content
 
@@ -12381,7 +12403,7 @@ async def _dispatch_session_event_to_runner_impl(
                 agent_revision=agent_revision,
                 factory=factory if factory_live else None,
                 waiting_inputs=startup_input.waiting_inputs if startup_input else (),
-                name_sender=sender_context and native_harness == "claude-native",
+                name_sender=sender_context and native_harness in {"claude-native", "codex-native"},
                 sender=created_by,
                 connection_delivery=connection_delivery,
                 user_authored=user_authored,
@@ -16239,6 +16261,33 @@ def _spec_pins_launch_mode(spec: AgentSpec, launch_args: list[str] | None) -> bo
     return owner_mode is not None and owner_mode == spec.executor.config.get("permission_mode")
 
 
+async def _agent_chat_away_from_host_home(
+    *,
+    request: Request,
+    project: Any,
+    host_id: str,
+    workspace: str,
+    own_chat: bool,
+) -> str:
+    """Start an agent's own chat in its folder when it would land in the host's home.
+
+    A chat that named no folder, or one from before agents had folders, sits in the
+    host's home, whose instruction and memory files every other chat there shares.
+    """
+    from omnigent.omni_agents.folders import away_from_host_home, chat_folder
+
+    folder = chat_folder(project) if own_chat else None
+    host_registry = getattr(request.app.state, "host_registry", None)
+    if folder is None or host_registry is None:
+        return workspace
+    try:
+        return await away_from_host_home(
+            host_registry=host_registry, host_id=host_id, workspace=workspace, folder=folder
+        )
+    except ValueError as exc:
+        raise OmnigentError(str(exc), code=ErrorCode.INVALID_INPUT) from exc
+
+
 def _keep_agent_chat_timezone(labels: dict[str, str], request: Request) -> None:
     """Keep the browser's time zone on a new chat with an agent, for its first message's date.
 
@@ -16932,6 +16981,20 @@ async def _create_session_from_existing_agent(
             agent=agent,
             agent_cache=agent_cache,
             request=request,
+        )
+        canonical_workspace = await _agent_chat_away_from_host_home(
+            request=request,
+            project=launch_project,
+            host_id=body.host_id,
+            workspace=canonical_workspace,
+            # Team sessions, sub-agents, forks and workers another session starts
+            # run where their own launch put them; a worktree needs the repo asked for.
+            own_chat=project_identity_id is None
+            and body.parent_session_id is None
+            and getattr(body, "sibling_source_id", None) is None
+            and created_by_session_id is None
+            and created_by_project_id is None
+            and body.git is None,
         )
 
     from omnigent.server.routes._session_harness_readiness import (

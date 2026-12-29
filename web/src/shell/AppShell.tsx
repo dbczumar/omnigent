@@ -3981,12 +3981,13 @@ function AppShellImpl() {
                           name={headerThreadAgent.name}
                           agentName={header.activeSession?.agentName}
                           harness={header.activeSession?.harness}
+                          round
                           avatar={
                             <AgentAvatar
                               icon={headerThreadAgent.icon}
                               builtin={headerThreadAgent.builtin}
-                              size={32}
-                              className="size-8"
+                              size={48}
+                              className="size-12"
                             />
                           }
                         />

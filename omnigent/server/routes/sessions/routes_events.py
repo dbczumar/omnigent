@@ -474,6 +474,7 @@ _METADATA_OBSERVATION_EVENT_TYPES = frozenset(
 # Bounds the side-chat source walk; nested side chats rarely go past a few levels.
 _MAX_SIDE_CHAT_SOURCE_DEPTH = 16
 # Continuations a budget fallback started, kept referenced until they finish.
+# custom-lint: disable-next=workspace-scoped-cache -- set of Task objects
 _BUDGET_FALLBACK_CONTINUATIONS: set[asyncio.Task[None]] = set()
 
 
@@ -556,7 +557,8 @@ def _claude_hook_prompts_waiting(session_id: str, elicitation_ids: list[str]) ->
         elicitation_id = event.get("elicitation_id")
         params = event.get("params")
         if (
-            elicitation_id in wanted
+            isinstance(elicitation_id, str)
+            and elicitation_id in wanted
             and isinstance(params, dict)
             and params.get("policy_name") == _CLAUDE_NATIVE_PERMISSION_POLICY
             and _parked_on_server_future(session_id, elicitation_id)
@@ -3959,6 +3961,25 @@ def register_events_routes(
                 await _end_run_pull_request_turn(getattr(request, "app", None), session_id, labels)
 
             _plain_budget_bubble(body, conv)
+            recoverer = getattr(request.app.state, "host_session_recoverer", None)
+
+            async def _turn_input(response_id: str) -> None:
+                # Claude's running state comes from its status file, which names no turn,
+                # so its prompt's mirror is the turn start host recovery can resume.
+                if conv is None or not conv.runner_id:
+                    return
+                # A mirror that lands after its turn ended must not reopen it.
+                if _session_status_cache.get(session_id, conv.live_status) != "running":
+                    return
+                harness = await asyncio.to_thread(
+                    _native_pane_harness, conv, agent_store=agent_store, agent_cache=agent_cache
+                )
+                if harness != "claude-native":
+                    return
+                await asyncio.to_thread(
+                    recoverer.record_turn, session_id, conv.runner_id, response_id, finished=False
+                )
+
             item_id = await _persist_external_conversation_item(
                 session_id,
                 conv,
@@ -3969,6 +3990,7 @@ def register_events_routes(
                 enabled=background_session_titles_enabled(request.headers),
                 on_direct_input=_direct_input,
                 on_input_receipt=_input_receipt if receipt_enabled else None,
+                on_turn_input=_turn_input if recoverer is not None else None,
                 saved_echo_waits=(
                     (flags := getattr(request.app.state, "feature_flags", None)) is not None
                     and flags.enabled(Feature.SAVED_MESSAGE_DELIVERY)
@@ -4273,11 +4295,14 @@ def register_events_routes(
             if recoverer is not None and (
                 status in {"running", "failed", "waiting"} or recovery_terminal
             ):
+                # Claude's Stop names its reply, not the prompt its turn was recorded
+                # under, so it ends whichever turn is open.
+                claude_turn_end = recovery_terminal and harness == "claude-native"
                 await asyncio.to_thread(
                     recoverer.record_turn,
                     session_id,
                     conv.runner_id,
-                    response_id,
+                    None if claude_turn_end else response_id,
                     finished=status in {"failed", "waiting"}
                     or recovery_terminal
                     or bool(blocked_on),

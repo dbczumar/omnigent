@@ -41,7 +41,6 @@ function useWaitingPrompt(sessionId: string, promptKey: string, answered: boolea
   const snapshot = useQuery({
     queryKey: ["inbox-elicitations", sessionId, "task-row", promptKey],
     queryFn: () => getSession(sessionId),
-    retry: 1,
     gcTime: 0,
     // A native harness takes the answer after the POST, so keep reading until it has.
     refetchInterval: (query: Query<Session>) =>
@@ -251,15 +250,36 @@ function AnswerThroughAgent({
 }
 
 /** Approve, Hold or Reply, written to the task's ticket without leaving the list. */
-export function AnswerInPlace({ task, inline = false }: { task: GlobalTask; inline?: boolean }) {
+export function AnswerInPlace({
+  task,
+  inline = false,
+  onOpenTask,
+}: {
+  task: GlobalTask;
+  inline?: boolean;
+  /** Opens the task, where a question with many or long answers is answered. */
+  onOpenTask?: () => void;
+}) {
   if (task.ask == null && task.approval?.through_agent)
     return <AnswerThroughAgent task={task} approval={task.approval} inline={inline} />;
   if (task.ask == null && task.approval)
     return <AnswerApproval taskId={task.id} approval={task.approval} inline={inline} />;
-  return <AnswerOnTicket task={task} inline={inline} />;
+  return <AnswerOnTicket task={task} inline={inline} onOpenTask={onOpenTask} />;
 }
 
-function AnswerOnTicket({ task, inline }: { task: GlobalTask; inline: boolean }) {
+/** At most this many offered answers show as buttons, and only when each is short. */
+const MAX_LISTED_CHOICES = 2;
+const MAX_LISTED_CHOICE_LENGTH = 24;
+
+function AnswerOnTicket({
+  task,
+  inline,
+  onOpenTask,
+}: {
+  task: GlobalTask;
+  inline: boolean;
+  onOpenTask?: () => void;
+}) {
   const queryClient = useQueryClient();
   const [replying, setReplying] = useState(false);
   const [text, setText] = useState("");
@@ -269,7 +289,13 @@ function AnswerOnTicket({ task, inline }: { task: GlobalTask; inline: boolean })
   });
   // A question is answered with a reply (or one of its offered choices), never approved.
   const isQuestion = task.ask?.reason === "question";
-  const choices = isQuestion ? (task.ask?.options ?? []) : [];
+  const offered = isQuestion ? (task.ask?.options ?? []) : [];
+  // More, or longer, answers than fit a row are picked in the task: Reply opens it.
+  const fits =
+    offered.length <= MAX_LISTED_CHOICES &&
+    offered.every((choice) => choice.length <= MAX_LISTED_CHOICE_LENGTH);
+  const choices = fits ? offered : [];
+  const replyOpensTask = !fits && onOpenTask != null;
   const stop = (event: { stopPropagation: () => void }) => event.stopPropagation();
 
   return (
@@ -311,14 +337,15 @@ function AnswerOnTicket({ task, inline }: { task: GlobalTask; inline: boolean })
           </Button>
         </>
       )}
-      {choices.map((choice) => (
+      {choices.map((choice, index) => (
         <Button
           key={choice}
           size="xs"
-          variant="outline"
-          // A choice can be a whole sentence: it wraps inside the list rather than running
-          // past the panel's edge.
-          className="h-auto min-h-6 max-w-full py-0.5 text-left break-words whitespace-normal"
+          variant={index === 0 ? "default" : "outline"}
+          className={cn(
+            "h-auto min-h-6 max-w-full py-0.5 text-left break-words whitespace-normal",
+            index === 0 && "bg-pink-600 text-white hover:bg-pink-700",
+          )}
           componentId="global-tasks.choice"
           disabled={answer.isPending}
           onClick={() => answer.mutate(() => replyToTask(task, choice))}
@@ -332,7 +359,7 @@ function AnswerOnTicket({ task, inline }: { task: GlobalTask; inline: boolean })
           variant="outline"
           componentId="global-tasks.reply"
           disabled={answer.isPending}
-          onClick={() => setReplying(true)}
+          onClick={() => (replyOpensTask ? onOpenTask() : setReplying(true))}
         >
           Reply
         </Button>

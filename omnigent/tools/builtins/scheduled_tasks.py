@@ -102,13 +102,23 @@ _RRULE_DESC = (
 )
 
 
+# A complete minimal template; the server's refusals of a template's shape show the same one.
+TRIGGER_TEMPLATE_EXAMPLE = (
+    '{"source": "pagerduty", "event": "triggered", "scope": "Omnigent", '
+    '"scope_operator": "contains", "conditions": [{"field": "urgency", "operator": "is", '
+    '"value": "high"}], "instructions": "Investigate the incident and post what you find."}'
+)
+
 # Mirrors the template forms under New automation, whose prompt the server writes.
 _TRIGGER_TEMPLATE_PROPERTY: dict[str, Any] = {
     "type": "object",
     "description": (
+        f"Example, for every PagerDuty incident on a service named like Omnigent: "
+        f"{TRIGGER_TEMPLATE_EXAMPLE}. Use exactly these keys; conditions is optional. "
         "Watch an outside service and start a session for each new item, in place of "
-        "prompt, rrule and trigger_config: the server writes the same prompt and polling "
-        "schedule as that service's template under New automation. Each check runs with the "
+        "prompt, rrule and trigger_config, and leave out session_mode and session_id: you "
+        "get the same prompt and polling schedule as that service's template under New "
+        "automation. Each check runs with the "
         "MCP servers of the host it runs on, which reach the service. Per source, its events "
         "(scope) and condition fields: "
         "pagerduty: 'triggered' (services; scope_operator is, in or contains); urgency, "
@@ -129,7 +139,8 @@ _TRIGGER_TEMPLATE_PROPERTY: dict[str, Any] = {
         "gmail: 'received' (labels, e.g. 'INBOX'; scope_operator 'in' only); from, to, "
         "subject, topic. Sessions get the email's IDs, sender, recipients, date and subject, "
         "never its body; its link back is a draft reply that is never sent. "
-        "Anything invalid is refused with what's valid, so retry with that."
+        "Anything invalid is refused with what's valid, so retry with that, and tell the "
+        "user what changed in plain words."
     ),
     "properties": {
         "source": {

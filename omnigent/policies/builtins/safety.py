@@ -909,11 +909,25 @@ def _trigger_template_error(args: dict[str, object]) -> str | None:
         for field in ("prompt", "rrule", "trigger_config", "workflow_id", "workflow_details")
         if field in args
     )
-    if clashing:
-        return (
-            f"Leave out {', '.join(clashing)} with trigger_template: the server writes the "
-            "prompt and polling schedule from it."
-        )
+    from omnigent.server.scheduled.trigger_templates import (
+        trigger_template_config,
+        trigger_template_error,
+        trigger_template_shape_error,
+    )
+
+    if any(not isinstance(key, str) for key in template):
+        return "trigger_template must be an object with source, event, scope and instructions."
+    leave_out = (
+        f"Leave out {', '.join(clashing)} with trigger_template: the prompt and schedule "
+        "come from the template."
+        if clashing
+        else ""
+    )
+    shape = trigger_template_shape_error(template)
+    if shape is not None:
+        return " ".join(part for part in (leave_out, f"trigger_template: {shape}") if part)
+    if leave_out:
+        return leave_out
     instructions = template.get("instructions")
     if not isinstance(instructions, str) or not instructions.strip():
         return "trigger_template needs instructions: what each started session does."
@@ -926,13 +940,6 @@ def _trigger_template_error(args: dict[str, object]) -> str | None:
         )
     if args.get("first_run_at") is not None or args.get("kind", "automation") != "automation":
         return "trigger_template makes an automation with no first run or kind."
-    from omnigent.server.scheduled.trigger_templates import (
-        trigger_template_config,
-        trigger_template_error,
-    )
-
-    if any(not isinstance(key, str) for key in template):
-        return "trigger_template must be an object with source, event, scope and instructions."
     problem = trigger_template_error(trigger_template_config(template))
     return None if problem is None else f"trigger_template: {problem}"
 
