@@ -26,7 +26,7 @@ from omnigent.omni_agents.memory import PERSONAL_ROOT, PREFERENCES_LEAF
 from omnigent.stores.conversation_store import PROJECT_IDENTITY_LABEL_KEY
 
 if TYPE_CHECKING:
-    from omnigent.entities import Conversation
+    from omnigent.entities import Conversation, Project
     from omnigent.factory.runtime import FactoryRuntime
 
 _logger = logging.getLogger(__name__)
@@ -53,6 +53,8 @@ SCALE_UP_TOOL_NAME = "omni_task_scale_up"
 SOURCES_TOOL_NAME = "omni_sources_check"
 #: The tool a new agent names itself with in its first turn.
 INTRODUCE_TOOL_NAME = "omni_agent_introduce"
+#: The tool that sets the agent's one-line description, which people see beside its name.
+DESCRIBE_TOOL_NAME = "omni_agent_describe"
 #: The tool that sets up an automation; the chat shows its result as the automation's chip.
 AUTOMATION_CREATE_TOOL_NAME = "sys_scheduled_task_create"
 
@@ -213,6 +215,25 @@ placeholder name. Before you reply, call `{INTRODUCE_TOOL_NAME}` once:
 or clearly implies: what you do, how, and what you never do.
 Then reply to the request as that agent, already doing your job, as the rest of this \
 guidance says. Don't mention the naming; the person sees your new name at once."""
+
+
+#: A person's agent whose description is empty, so the guidance has no line for what it's for.
+EMPTY_DESCRIPTION_NOTE = f"""### Your description is empty
+Nothing says what you're for yet. When the person says what it is, set it with \
+`{DESCRIBE_TOOL_NAME}`."""
+
+#: What a person's standing job or lasting preference for how the agent works turns into.
+STANDING_JOB_GUIDANCE = f"""### Standing jobs
+When a person gives you a standing job, a role, or a lasting way to work, do all of this \
+in the same turn:
+- Set your one-line description to it with `{DESCRIBE_TOOL_NAME}`, in the person's terms.
+- Add it to your mandate with `{MANDATE_TOOL_NAME}`, as a standing rule.
+- Tell them in one plain line what you set and added.
+- If the mandate edit is refused because this person is an Editor, the description still \
+changes; say the mandate part waits for a Manager.
+- The mandate describes the job. It never widens what you may approve, change, or access, \
+and it doesn't move any approval or permission. Those stay where your existing rules put \
+them, whatever the job says."""
 
 
 #: The agent's own fixed text. Only ``{purpose}``, its quoted description, is anyone's
@@ -504,6 +525,8 @@ the limit is raised or next month. {BUDGET_PAUSED_RULE}
 When the person asks to rename you or change your icon or description, use \
 `{INTRODUCE_TOOL_NAME}`, then say what changed in one line.
 
+{STANDING_JOB_GUIDANCE}
+
 {CONFLICT_ORDER}"""
 
 #: What a worker on the agent's board does with a step only the requester can do.
@@ -568,6 +591,20 @@ DEFAULT_AGENT_PURPOSE = "a long-lived assistant"
 PURPOSE_MAX_CHARS = 200
 
 
+def has_description(block: dict[str, Any] | None) -> bool:
+    """Whether the agent has a description its people can read beside its name."""
+    description = (block or {}).get("description")
+    return isinstance(description, str) and bool(description.strip())
+
+
+def empty_description_note(block: dict[str, Any] | None, *, may_describe: bool) -> str | None:
+    """The note asking for a description, when the agent has none and this chat may set one.
+
+    A chat that may not set it isn't told to call the tool, which would only refuse.
+    """
+    return EMPTY_DESCRIPTION_NOTE if may_describe and not has_description(block) else None
+
+
 def agent_purpose(block: dict[str, Any] | None) -> str:
     """The agent's description as one clause for the guidance's first line.
 
@@ -608,6 +645,13 @@ class OmniGuidanceProvider:
         # Without a scope one person uses the server and owns every agent.
         return scope is None or scope.person == owner
 
+    def _may_describe(self, conversation: Conversation, project: Project) -> bool:
+        """Whether the description tool would accept *conversation*'s call, read the same way."""
+        from omnigent.omni_agents.tools import description_refusal
+
+        with background_scope(current_workspace_id()):
+            return description_refusal(self._runtime, conversation, project) is None
+
     def current_instructions(self, conversation: Conversation) -> str | None:
         if not self.applies(conversation):
             return None
@@ -623,6 +667,11 @@ class OmniGuidanceProvider:
         if (conversation.labels or {}).get(PROJECT_IDENTITY_LABEL_KEY):
             return ROLE_OMNI_GUIDANCE.format(name=name, purpose=purpose)
         guidance = OMNI_GUIDANCE.format(name=name, purpose=purpose)
+        note = empty_description_note(
+            agent_block(project.config), may_describe=self._may_describe(conversation, project)
+        )
+        if note is not None:
+            guidance = f"{guidance}\n\n{note}"
         if (agent_block(project.config) or {}).get("unnamed") is True:
             guidance = f"{NEW_AGENT_GUIDANCE}\n\n{guidance}"
         if (agent_block(project.config) or {}).get("builtin") == "omni" and self._owners_chat(
