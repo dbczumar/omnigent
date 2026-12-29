@@ -27,6 +27,13 @@ env:
   UPSTREAM_REPO: omnigent-ai/omnigent
   UPSTREAM_BRANCH: main
   ISSUE_TITLE: "omni-agents: upstream main sync failed"
+  # CI workflows whose omni-agents push trigger, branches-ignore and concurrency
+  # key the branch keeps on top of upstream (CI runs after merge here, not on PRs).
+  # A conflict inside these files keeps the branch's side of each conflicting hunk.
+  CI_KEEPER_WORKFLOWS: >-
+    .github/workflows/ci.yml .github/workflows/lint.yml .github/workflows/e2e.yml
+    .github/workflows/e2e-ui.yml .github/workflows/integration.yml
+    .github/workflows/web-tests.yml .github/workflows/ui-snapshot.yml
 
 jobs:
   sync:
@@ -46,6 +53,41 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
+          # Resolve a conflict that touches only CI_KEEPER_WORKFLOWS by keeping the
+          # branch's side of each conflicting hunk; upstream's other edits merge as usual.
+          keep_ci_triggers() {
+            git rev-parse -q --verify MERGE_HEAD > /dev/null || return 1
+            local conflicted f
+            conflicted="$(git diff --name-only --diff-filter=U)"
+            [ -n "$conflicted" ] || return 1
+            for f in $conflicted; do
+              case " $CI_KEEPER_WORKFLOWS " in *" $f "*) ;; *) return 1 ;; esac
+            done
+            for f in $conflicted; do
+              git show ":1:$f" > "$RUNNER_TEMP/base" && git show ":2:$f" > "$RUNNER_TEMP/ours" \
+                && git show ":3:$f" > "$RUNNER_TEMP/theirs" || return 1
+              git merge-file --ours "$RUNNER_TEMP/ours" "$RUNNER_TEMP/base" "$RUNNER_TEMP/theirs" || true
+              cp "$RUNNER_TEMP/ours" "$f" && git add "$f"
+              echo "Kept ${BRANCH}'s CI triggers in $f." | tee -a "$GITHUB_STEP_SUMMARY"
+            done
+            git commit --no-edit --signoff -m "$1" > /dev/null
+          }
+
+          # Fail instead of pushing a merge that dropped the branch's push trigger.
+          check_ci_triggers() {
+            local f missing=""
+            for f in $CI_KEEPER_WORKFLOWS; do
+              python3 - "$f" "$BRANCH" <<'PY' || missing="$missing $f"
+          import sys, yaml
+          on = yaml.safe_load(open(sys.argv[1]))[True]
+          sys.exit(sys.argv[2] not in ((on.get("push") or {}).get("branches") or []))
+          PY
+            done
+            [ -z "$missing" ] && return 0
+            echo "The merge dropped the ${BRANCH} push trigger from:${missing}" | tee -a "$GITHUB_STEP_SUMMARY" > "$RUNNER_TEMP/failure.md"
+            return 1
+          }
+
           # Retry only for a push race with a PR merged into the branch meanwhile;
           # every attempt is a plain fast-forward push.
           for attempt in 1 2 3; do
@@ -57,9 +99,9 @@ jobs:
               echo "Already contains ${UPSTREAM_REPO}@${upstream_sha}." | tee -a "$GITHUB_STEP_SUMMARY"
               exit 0
             fi
-            if ! git merge --no-ff --no-edit --signoff \
-                -m "Merge ${UPSTREAM_REPO}@${upstream_sha:0:12} into ${BRANCH}" FETCH_HEAD \
-                2> "$RUNNER_TEMP/merge.err"; then
+            merge_msg="Merge ${UPSTREAM_REPO}@${upstream_sha:0:12} into ${BRANCH}"
+            if ! git merge --no-ff --no-edit --signoff -m "$merge_msg" FETCH_HEAD \
+                2> "$RUNNER_TEMP/merge.err" && ! keep_ci_triggers "$merge_msg"; then
               cat "$RUNNER_TEMP/merge.err" >&2
               {
                 if git rev-parse -q --verify MERGE_HEAD > /dev/null; then
@@ -77,6 +119,7 @@ jobs:
               git merge --abort || true
               exit 1
             fi
+            check_ci_triggers || exit 1
             if git push origin "HEAD:refs/heads/${BRANCH}" 2> "$RUNNER_TEMP/push.err"; then
               echo "Merged ${UPSTREAM_REPO}@${upstream_sha} into ${BRANCH}." | tee -a "$GITHUB_STEP_SUMMARY"
               exit 0
