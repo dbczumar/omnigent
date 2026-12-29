@@ -542,7 +542,7 @@ describe("AgentTasksPanel", () => {
       }),
     ]);
     const row = await screen.findByTestId("global-task-t-big");
-    const link = within(row).getByRole("button", { name: "Open project New build" });
+    const link = within(row).getByRole("button", { name: "Project · Open: New build" });
     expect(link).toHaveTextContent("▦ Project · Open →");
     expect(screen.getByTestId("global-task-t-own")).not.toHaveTextContent("Project");
     await userEvent.click(link);

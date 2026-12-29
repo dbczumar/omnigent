@@ -231,7 +231,8 @@ function ProjectLink({
     <button
       type="button"
       data-testid={`task-row-task-project-${task.id}`}
-      aria-label={`Open project ${project.name}`}
+      // Starts with the visible words so speech input can say them (WCAG 2.5.3).
+      aria-label={`Project · Open: ${project.name}`}
       className="shrink-0 font-medium text-foreground hover:underline"
       onClick={(event) => {
         // The row opens the task; this opens its project instead.
