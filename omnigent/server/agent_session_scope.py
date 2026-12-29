@@ -82,6 +82,14 @@ _FORK_ANCESTRY_KEY = "omnigent.agent_fork_ancestry"
 _logger = logging.getLogger(__name__)
 
 
+# What a person's chat with an Omni Agent changes when it names someone else's agent or
+# project for an automation that should run as its own agent.
+_AGENT_CHAT_FIXES = {
+    "project differs": "leave out project_id, so it goes on the agent's own project.",
+    "agent differs": "leave out agent_id, or name the chat's own agent.",
+}
+
+
 @dataclass(frozen=True)
 class AgentSource:
     """Verified origins and their effective projects; empty means unverified."""
@@ -443,6 +451,21 @@ class AgentSessionScope:
                 failed = "not an agent's project"
         return failed
 
+    def _is_agent_chat(self, origin: Any) -> bool:
+        """Whether the caller is a person's own chat with an Omni Agent."""
+        source = origin.source if origin is not None else None
+        return source is not None and (
+            self._agent_chat_refusal(
+                None,
+                source.project_id,
+                session_mode="new",
+                agent_id=source.agent_id,
+                source_session_id=None,
+                origin=origin,
+            )
+            is None
+        )
+
     def _relayed_chat(self, origin: Any) -> bool:
         """Whether the calling chat is running a message another session relayed to it."""
         source = origin.source if origin is not None else None
@@ -801,8 +824,21 @@ class AgentSessionScope:
                     code=ErrorCode.FORBIDDEN,
                 )
             # Deferred creation has no persisted origin to enforce when the task fires.
+            fix = _AGENT_CHAT_FIXES.get(chat_refusal)
+            if fix and (
+                session_mode is None
+                or not self._is_agent_chat(
+                    getattr(connection.state, "verified_agent_origin", None)
+                )
+            ):
+                fix = None
             raise OmnigentError(
-                "This agent can only manage automations that continue a session",
+                "This agent can only manage automations that continue a session"
+                + (
+                    f". To make one that runs as an Omni Agent from its own chat, {fix}"
+                    if fix
+                    else ""
+                ),
                 code=ErrorCode.FORBIDDEN,
             )
 
