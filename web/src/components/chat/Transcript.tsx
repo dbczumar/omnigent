@@ -551,7 +551,7 @@ function TranscriptImpl({
           <ChatTasksPreview
             conversationId={conversationId}
             tasks={tasks}
-            className="mt-14 md:mt-12"
+            className="chat-tasks-banner mt-14 md:mt-12"
           />
         ))}
       {/* Wrapper div gives us a ref to scope the SelectionPopup to the
