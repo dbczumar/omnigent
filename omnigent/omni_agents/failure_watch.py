@@ -551,7 +551,11 @@ class FailureWatch:
                 ticket,
                 agent=project,
                 budget=budget,
-                flag_prefix=unstarted_prefix,
+                flag_prefix=(
+                    OWN_WORK_NO_HOST_REASON
+                    if stuck is not None and stuck.startswith(OWN_WORK_NO_HOST_REASON)
+                    else unstarted_prefix
+                ),
                 applies=lambda locked: locked.stage_id in open_stages and _own_work(locked),
             )
             return
