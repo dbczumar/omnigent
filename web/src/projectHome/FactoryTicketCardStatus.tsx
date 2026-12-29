@@ -355,10 +355,9 @@ function StalledNote({
       data-testid="factory-card-stall"
       className="flex min-w-0 flex-wrap items-center gap-2 text-xs"
     >
-      <span
-        id={descriptionId}
-        className="min-w-0 flex-1 truncate font-medium text-amber-800 dark:text-amber-300"
-      >
+      {/* Wraps rather than truncating, so how long it's stalled always reads; in a narrow
+          lane the button moves to the next line. */}
+      <span id={descriptionId} className="min-w-0 font-medium text-amber-800 dark:text-amber-300">
         {`Stalled · no one on this for ${idleFor}`}
       </span>
       {noSession ? (

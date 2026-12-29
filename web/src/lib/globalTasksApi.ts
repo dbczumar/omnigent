@@ -201,7 +201,15 @@ export const globalTaskKeys = {
   scope: (scope: TaskListScope) =>
     scope.project == null
       ? globalTaskKeys.list(scope.show ?? "mine", scope.doneDays)
-      : (["global-tasks", "board", scope.project, scope.filter ?? "mine", scope.doneDays] as const),
+      : scope.filter == null && scope.show != null
+        ? (["global-tasks", "project", scope.project, scope.show, scope.doneDays] as const)
+        : ([
+            "global-tasks",
+            "board",
+            scope.project,
+            scope.filter ?? "mine",
+            scope.doneDays,
+          ] as const),
 };
 
 export { TARGET_DATE_LABEL };
@@ -217,6 +225,17 @@ export function agentBoardScope(
   return { project: projectId, filter, doneDays: AGENT_TASKS_DONE_DAYS };
 }
 
+/** How long done tasks stay listed on a project page's List. */
+export const PROJECT_TASKS_DONE_DAYS = 7;
+
+/**
+ * A project page's List: every ticket on its board, with the agent task the project
+ * realizes, if any.
+ */
+export function projectTasksScope(projectId: string): TaskListScope {
+  return { project: projectId, show: "all", doneDays: PROJECT_TASKS_DONE_DAYS };
+}
+
 /** The tasks in *scope*, read in one request across every board it covers. */
 export async function listTasks(
   scope: TaskListScope,
@@ -226,7 +245,9 @@ export async function listTasks(
   const params = new URLSearchParams(
     scope.project == null
       ? { show: scope.show ?? "mine", done_days: doneDays }
-      : { done_days: doneDays, project: scope.project, filter: scope.filter ?? "mine" },
+      : scope.filter == null && scope.show != null
+        ? { show: scope.show, done_days: doneDays, project: scope.project }
+        : { done_days: doneDays, project: scope.project, filter: scope.filter ?? "mine" },
   );
   const res = await authenticatedFetch(`/v1/factory/tasks?${params}`, { signal });
   if (!res.ok) throw await apiErrorFromResponse(res);

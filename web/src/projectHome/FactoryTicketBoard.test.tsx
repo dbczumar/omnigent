@@ -1667,9 +1667,73 @@ describe("Factory project home gate", () => {
     renderHome(true);
     expect(await screen.findByTestId("factory-ticket-board")).toBeInTheDocument();
     expect(screen.queryByTestId("sessions-board")).toBeNull();
-    expect(await screen.findByRole("region", { name: "Done" })).toHaveTextContent(
-      "Nothing in Done right now.",
+    expect(await screen.findByRole("region", { name: "Done" })).toHaveTextContent("No tickets");
+  });
+
+  it("switches between Board and the shared task list, remembering the choice per project", async () => {
+    const listed = {
+      id: "t-listed",
+      number: 7,
+      project_id: PROJECT_ID,
+      project_name: "Payments",
+      title: "Reconcile the ledger",
+      latest_update: "",
+      stage: { id: "open", name: "Open", is_complete: false, outcome: null },
+      state: "in_progress",
+      canceled: false,
+      requested_by: null,
+      owner_id: null,
+      agent: null,
+      agent_id: null,
+      target_date: null,
+      created_at: 1,
+      updated_at: 2,
+      ask: null,
+      needs_you: false,
+      needs_human: null,
+      mine: false,
+      stuck: false,
+    };
+    const recorded = serve({
+      owned: true,
+      level: LEVEL_MANAGE,
+      override: (method, path) =>
+        method === "GET" && path === "/v1/factory/tasks"
+          ? [200, { data: [listed], projects: [], truncated: false }]
+          : undefined,
+    });
+    renderHome(true);
+    // The board is the default, with its lanes.
+    expect(await screen.findByTestId("factory-ticket-board")).toBeInTheDocument();
+    expect(screen.getByTestId("project-layout-board")).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(screen.getByTestId("project-layout-list"));
+    expect(await screen.findByTestId("global-task-t-listed")).toHaveTextContent(
+      "Reconcile the ledger",
     );
+    expect(screen.queryByTestId("factory-ticket-board")).toBeNull();
+    expect(
+      recorded.some(
+        (request) =>
+          request.method === "GET" &&
+          request.path === `/v1/factory/tasks?show=all&done_days=7&project=${PROJECT_ID}`,
+      ),
+    ).toBe(true);
+    cleanup();
+
+    serve({
+      owned: true,
+      level: LEVEL_MANAGE,
+      override: (method, path) =>
+        method === "GET" && path === "/v1/factory/tasks"
+          ? [200, { data: [listed], projects: [], truncated: false }]
+          : undefined,
+    });
+    renderHome(true);
+    // The list comes back for this project after a reload.
+    expect(await screen.findByTestId("project-task-list")).toBeInTheDocument();
+    expect(screen.getByTestId("project-layout-list")).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(screen.getByTestId("project-layout-board"));
+    expect(await screen.findByTestId("factory-ticket-board")).toBeInTheDocument();
   });
 
   it("folds an agent's lone Done lane into Finished, so its active lanes get the width", async () => {
@@ -1693,6 +1757,8 @@ describe("Factory project home gate", () => {
     expect(await screen.findByTestId("factory-lane-finished")).toBeInTheDocument();
     expect(screen.queryByRole("region", { name: "Done" })).toBeNull();
     expect(screen.getByRole("region", { name: "Open" })).toBeInTheDocument();
+    // Its tasks are listed in its chat, so the board offers no List.
+    expect(screen.queryByTestId("project-layout-list")).toBeNull();
     // Opening Finished shows Done as its lane.
     fireEvent.click(screen.getByRole("button", { name: /^Finished: / }));
     expect(await screen.findByRole("region", { name: "Done" })).toBeInTheDocument();
@@ -13509,7 +13575,7 @@ describe("Factory board controls", () => {
         .map((tab) => tab.textContent),
     ).toEqual(["Open1", "Done"]);
     fireEvent.mouseDown(screen.getByRole("tab", { name: /Done/ }));
-    expect(await screen.findByText("Nothing in Done right now.")).toBeInTheDocument();
+    expect(await screen.findByText("No tickets")).toBeInTheDocument();
     expect(screen.queryByRole("link", { name: /Fix the login redirect/ })).toBeNull();
     cleanup();
     serve({

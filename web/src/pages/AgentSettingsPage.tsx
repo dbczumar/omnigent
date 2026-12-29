@@ -553,7 +553,7 @@ function BudgetSettings({
 
   return (
     <SettingsGroup title="Budget" testId="agent-settings-budget">
-      <Row label="This month">
+      <Row label="Spend">
         {!canEdit ? (
           <span className="text-muted-foreground">Only the owner and Managers see spend.</span>
         ) : spend.data ? (

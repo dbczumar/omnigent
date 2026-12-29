@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { GlobalTask } from "@/lib/globalTasksApi";
 import { authenticatedFetch } from "@/lib/identity";
 import { GlobalTasksPage } from "@/pages/GlobalTasksPage";
+import { ProjectTaskList } from "@/projectHome/ProjectTaskList";
 import { AgentTasksPanel } from "@/shell/agentTasks/AgentTasksPanel";
 
 vi.mock("@/lib/identity", () => ({
@@ -124,10 +125,17 @@ afterEach(() => {
 });
 
 describe("one task list everywhere", () => {
-  it("renders the same tasks identically on the Tasks page and in an agent's Tasks tab", async () => {
+  it("renders the same tasks identically on the Tasks page, an agent's Tasks tab and a project page", async () => {
     serve();
     mount(<GlobalTasksPage />);
     const page = await listed();
+    cleanup();
+
+    serve();
+    mount(<ProjectTaskList projectId="p-build" />);
+    const project = await listed();
+    expect(project.groups).toEqual(page.groups);
+    for (const item of tasks) expect(project.rows[item.id]).toBe(page.rows[item.id]);
     cleanup();
 
     serve();
@@ -154,7 +162,7 @@ describe("one task list everywhere", () => {
     expect(screen.getByTestId("task-row-subtitle-t-ask")).not.toHaveTextContent("@me");
   });
 
-  it("reads both lists through the same endpoint, scoped by board for an agent", async () => {
+  it("reads every list through the same endpoint, scoped by board for an agent or project", async () => {
     serve();
     mount(<GlobalTasksPage />);
     await listed();
@@ -162,12 +170,17 @@ describe("one task list everywhere", () => {
     serve();
     mount(<AgentTasksPanel projectId="p-agent" conversationId="conv_1" />);
     await listed();
+    cleanup();
+    serve();
+    mount(<ProjectTaskList projectId="p-build" />);
+    await listed();
     const reads = fetchMock.mock.calls
       .map(([path]) => String(path))
       .filter((path) => path.startsWith("/v1/factory/tasks"));
     expect(reads).toEqual([
       "/v1/factory/tasks?show=mine&done_days=7",
       "/v1/factory/tasks?done_days=7&project=p-agent&filter=mine",
+      "/v1/factory/tasks?show=all&done_days=7&project=p-build",
     ]);
   });
 

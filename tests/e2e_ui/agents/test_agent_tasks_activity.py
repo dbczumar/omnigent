@@ -98,7 +98,7 @@ def test_owner_sees_filters_and_activity_and_an_editor_sees_neither_all_nor_acti
         activity = panel.get_by_test_id("agent-activity")
         expect(activity).to_be_visible()
         expect(activity.get_by_test_id("agent-activity-summary")).to_have_text("No results yet")
-        expect(activity.get_by_test_id("agent-spend")).to_have_text("$0 this month")
+        expect(activity.get_by_test_id("agent-spend")).to_have_text("$0")
 
         panel.get_by_test_id("agent-task-filter-all").click()
         rows = panel.get_by_test_id(re.compile(r"^global-task-"))

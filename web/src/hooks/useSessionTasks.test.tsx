@@ -1,0 +1,98 @@
+import type * as UseChildSessionsModule from "@/hooks/useChildSessions";
+import type * as UseSessionJournalModule from "@/hooks/useSessionJournal";
+import type * as CapabilitiesModule from "@/lib/CapabilitiesContext";
+
+import { renderHook } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { useChildSessions } from "@/hooks/useChildSessions";
+import { useSessionJournal } from "@/hooks/useSessionJournal";
+import type { AnyBlock } from "@/lib/blocks";
+import { useServerInfo } from "@/lib/CapabilitiesContext";
+import type { JournalEntry } from "@/lib/sessionJournal";
+import { conversationRegistry } from "@/store/conversationRegistry";
+import { journalEntry, journalPlan } from "@/test/journalFixtures";
+import { useSessionTasks } from "./useSessionTasks";
+
+vi.mock("@/hooks/useChildSessions", async (importOriginal) => ({
+  ...(await importOriginal<typeof UseChildSessionsModule>()),
+  useChildSessions: vi.fn(),
+}));
+vi.mock("@/hooks/useSessionJournal", async (importOriginal) => ({
+  ...(await importOriginal<typeof UseSessionJournalModule>()),
+  useSessionJournal: vi.fn(),
+}));
+vi.mock("@/lib/CapabilitiesContext", async (importOriginal) => ({
+  ...(await importOriginal<typeof CapabilitiesModule>()),
+  useServerInfo: vi.fn(),
+}));
+
+const ctx = { agent: null, depth: 0, turn: 0, timestamp: 0, responseId: "turn", itemId: "i" };
+const marker = {
+  type: "native_tool",
+  ctx,
+  toolType: "subagent_activity",
+  label: "Finished Ship it",
+  data: {
+    type: "resource_event",
+    event_type: "session.journal.task",
+    resource_type: "journal",
+    resource_id: "task-2",
+    resource: { name: "Ship it", status: "done", native: true },
+  },
+} as unknown as AnyBlock;
+const said = { type: "user_message", ctx, content: [] } as unknown as AnyBlock;
+
+beforeEach(() => {
+  vi.mocked(useChildSessions).mockReturnValue({ children: [] } as never);
+  vi.mocked(useServerInfo).mockReturnValue({
+    session_journal: true,
+    features: { workflows: true },
+  } as never);
+});
+
+afterEach(() => conversationRegistry.clear());
+
+function status(position: number, step: string, value: string) {
+  return journalEntry(position, {
+    kind: "status",
+    step,
+    scheduled_task_run_id: null,
+    content: { status: value, text: null },
+  });
+}
+
+function finishedEarlier(entries: JournalEntry[], blocks: AnyBlock[]) {
+  vi.mocked(useSessionJournal).mockReturnValue({
+    entries,
+    isLoading: false,
+    error: null,
+    hasOlder: false,
+    loadingOlder: false,
+    loadOlder: vi.fn(),
+    retry: vi.fn(),
+  });
+  conversationRegistry
+    .acquire("conv")
+    .setState({ sessionStatus: "idle", backgroundTaskCount: 0, todos: [], blocks });
+  return renderHook(() => useSessionTasks("conv", true)).result.current.finishedEarlier;
+}
+
+describe("useSessionTasks finishedEarlier", () => {
+  const plan = journalPlan(0, ["a"], ["b"]);
+
+  it("drops a finished plan once the person messages after its last marker", () => {
+    const done = [plan, status(1, "a", "done"), status(2, "b", "done")];
+    expect(finishedEarlier(done, [marker, said])).toBe(true);
+    expect(finishedEarlier(done, [said, marker])).toBe(false);
+  });
+
+  it("counts a plan whose last step failed as finished", () => {
+    const failed = [plan, status(1, "a", "done"), status(2, "b", "failed")];
+    expect(finishedEarlier(failed, [marker, said])).toBe(true);
+  });
+
+  it("keeps a plan with a step still to go", () => {
+    const open = [plan, status(1, "a", "done"), status(2, "b", "started")];
+    expect(finishedEarlier(open, [marker, said])).toBe(false);
+  });
+});
