@@ -1967,7 +1967,31 @@ def register_events_routes(
             request=request,
             body=body,
         ) as activity:
-            return await _submit_event(request, session_id, body, activity=activity, **options)
+            try:
+                return await _submit_event(request, session_id, body, activity=activity, **options)
+            except OmnigentError as exc:
+                # A refusal is told to the chat that handed the sender its task; an
+                # offline host isn't a refusal, since the message waits for it.
+                source = (
+                    getattr(request.state, "verified_peer_source", None)
+                    if isinstance(request, Request)
+                    and body.type == "session_message"
+                    and 400 <= exc.http_status < 500
+                    else None
+                )
+                factory = getattr(request.app.state, "factory", None) if source else None
+                if factory is not None:
+                    from omnigent.omni_agents.task_outcomes import post_undelivered_report
+
+                    await asyncio.to_thread(
+                        post_undelivered_report,
+                        factory,
+                        source,
+                        session_id,
+                        body.data.get("message"),
+                        exc.message,
+                    )
+                raise
 
     async def _submit_event(
         request: Request | _RunnerEventContext | StartupInputContext,
@@ -2215,6 +2239,8 @@ def register_events_routes(
                 manager_alias=manager_alias,
             )
             peer_source = source
+            # A refusal after this point names a verified sender; see _post_event_impl.
+            request.state.verified_peer_source = source
             agents_factory = getattr(request.app.state, "factory", None)
             if agents_factory is not None:
                 from omnigent.omni_agents.scope import message_refusal

@@ -117,3 +117,48 @@ def hand_off_view(
         "since": ticket.created_at,
         "stalled": started is False and now - ticket.created_at >= HAND_OFF_STALL_SECONDS,
     }
+
+
+#: Pages of the requesting board's open tickets read to find a hand-off; each holds 100.
+_HAND_OFF_PAGES = 5
+
+
+def open_hand_off(factory: Any, chat: Any, agent_project_id: str) -> Ticket | None:
+    """The open task *chat* handed to the agent whose board is *agent_project_id*, if any.
+
+    The hand-off record is the requesting board's ticket, labeled with the chat that
+    handed it off and the agent's thread it went to. It is what lets the agent's sessions
+    report back to that one chat, and only while the task is open there.
+    """
+    from omnigent.factory.stages import project_stages
+    from omnigent.planes.project_records import factory_settings
+
+    if not chat.project_id or chat.project_id == agent_project_id:
+        return None
+    project = factory.project(chat.project_id, refresh_gate=False)
+    if project is None:
+        return None
+    open_stages = [
+        stage.id
+        for stage in project_stages(factory_settings(project.config)).stages
+        if not stage.is_complete
+    ]
+    if not open_stages:
+        return None
+    threads: dict[str, bool] = {}
+    after: str | None = None
+    for _ in range(_HAND_OFF_PAGES):
+        page = factory.tickets.scan_ticket_page(project.id, open_stages, after=after)
+        for ticket in page.items:
+            thread_id = _label(ticket, HAND_OFF_THREAD_LABEL)
+            if thread_id is None or _label(ticket, HAND_OFF_CHAT_LABEL) != chat.id:
+                continue
+            if thread_id not in threads:
+                thread = factory.session_conversation(thread_id, label_keys=())
+                threads[thread_id] = thread is not None and thread.project_id == agent_project_id
+            if threads[thread_id]:
+                return ticket
+        after = page.next_cursor
+        if after is None:
+            return None
+    return None
