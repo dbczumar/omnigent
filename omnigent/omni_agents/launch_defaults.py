@@ -35,6 +35,8 @@ DEFAULT_AGENT_EFFORT = "medium"
 DEFAULTS_APPLIED_LABEL_KEY = "omni_agent.launch_defaults"
 #: The label's value: applied under the current pick rule.
 DEFAULTS_APPLIED = "2"
+#: The label's value once a person picked "Default": the launch keeps it.
+DEFAULTS_DEFAULT_PICKED = "default"
 #: Applied under the earlier rule, which took a Claude host's newest listed
 #: model even when nothing named it a default. Such a pick is moved once.
 _LEGACY_DEFAULTS_APPLIED = "1"
@@ -281,12 +283,12 @@ async def apply_agent_launch_defaults(
 ) -> None:
     """Pin an agent's session to the strongest model at Medium, once.
 
-    Only fills what is unset, so a model or effort someone picked stays. The
-    session is marked only once it has a model; a session marked but left with
-    none (a harness switch drops the model, and the new harness's host may not
-    list its models in time) is pinned again, so it never starts on whatever
-    lightweight model the host falls back to. Never raises, so it can't fail a
-    launch.
+    Only fills what is unset, so a model or effort someone picked stays,
+    "Default" included. The session is marked only once it has a model; a
+    session marked but left with none that nobody chose (a harness switch drops
+    the model, and the new harness's host may not list its models in time) is
+    pinned again, so it never starts on whatever lightweight model the host
+    falls back to. Never raises, so it can't fail a launch.
 
     :param conv: The session about to launch.
     :param conversation_store: Where the pinned values are saved.
@@ -312,11 +314,10 @@ async def _apply(
 
     if harness is None:
         return
-    if (
-        not after_harness_switch
-        and DEFAULTS_APPLIED_LABEL_KEY in conv.labels
-        and conv.model_override is not None
-    ):
+    mark = conv.labels.get(DEFAULTS_APPLIED_LABEL_KEY)
+    if not after_harness_switch and mark == DEFAULTS_DEFAULT_PICKED:
+        return
+    if not after_harness_switch and mark is not None and conv.model_override is not None:
         await _move_legacy_pick(conv, conversation_store, harness, model_options)
         return
     if not await asyncio.to_thread(_is_agent_session, conv):
@@ -338,8 +339,7 @@ async def _apply(
             updates["reasoning_effort"] = effort
         if fresh.model_override is None and model is not None:
             updates["model_override"] = model
-        # Marked only with a model in place, which this write may be the one to set.
-        settled = fresh.model_override is not None or "model_override" in updates
+        settled = fresh.model_override is not None or model is not None
         if not updates and not settled:
             return {}
         conversation_store.update_conversation_with_changes(
