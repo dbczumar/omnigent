@@ -22,6 +22,7 @@ from omnigent.runner import session_instructions as instructions
 from omnigent.runner.resource_registry import SessionResourceRegistry
 from omnigent.runner.session_instructions_refresh import refresh_only
 from omnigent.runtime.project_instructions_notice import (
+    AGENT_MANDATE_HEADING,
     PROJECT_INSTRUCTIONS_REMOVED_NOTICE,
     PROJECT_INSTRUCTIONS_SESSION_START_NOTICE,
     PROJECT_INSTRUCTIONS_UPDATED_NOTICE,
@@ -438,3 +439,114 @@ def test_a_relaunch_barrier_skips_an_older_write_but_not_a_newer_one(
     newest = instructions.claim_instructions_publication()
     instructions.deliver_in_claim_order(shared, "D", publication=newest)
     assert (shared / bridge.CLAUDE_INSTRUCTIONS_UPDATE_FILE).read_text().endswith("D")
+
+
+_OMNI_GUIDANCE = "## Omni Agent\nYou are Omni.\n\n" + "Be brief and kind. " * 700
+_OLD_RULE = "Sign replies as Ada."
+_NEW_RULE = "Sign replies as Grace."
+# Claude Code shows the model only a 2 KB preview of hook context over 10,000 characters.
+_HOOK_CONTEXT_CAP = 10_000
+_PREVIEW_CHARS = 2_000
+
+
+def _launch_text(rule: str) -> str:
+    """Launch guidance over the cap, with the mandate and role after it, as a real launch."""
+    mandate = f"{AGENT_MANDATE_HEADING}<project_mandate>\n{rule}\n</project_mandate>"
+    role = (
+        "## Project identity: Lead\nYou run the board.\n\n"
+        "<project_identity_instructions>\nTriage new tickets.\n</project_identity_instructions>"
+    )
+    return "\n\n".join(
+        (
+            _OMNI_GUIDANCE,
+            "## Factory project notice\nThis session is in a Factory project.",
+            mandate,
+            role,
+            "## This agent's skills\nNone yet.",
+        )
+    )
+
+
+async def test_a_mandate_edit_reaches_the_next_reply_in_full(
+    app: Any, db_uri: str, tmp_path: Any, monkeypatch: Any, capsys: Any
+) -> None:
+    isolate_native_bridge_roots(tmp_path / "bridges", monkeypatch)
+    monkeypatch.setattr("omnigent.harnesses.devin_native.bridge._BRIDGE_ROOT", tmp_path / "devin")
+    for state in ("_latest", "_given", "_pending"):
+        monkeypatch.setattr(instructions, state, {})
+    old_text, new_text = _launch_text(_OLD_RULE), _launch_text(_NEW_RULE)
+    store = SqlAlchemyConversationStore(db_uri)
+    session_id = store.create_conversation(agent_id="a" * 32).id
+    bridge_dir = bridge.prepare_bridge_dir(session_id, workspace=tmp_path)
+    terminal = _ScriptedHarnessClient([])
+    registry = SessionResourceRegistry(terminal_registry=TerminalRegistry())
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://server.example.com"
+    ) as server:
+        runner = create_runner_app(
+            process_manager=_FakeProcessManager(terminal),
+            server_client=server,
+            resource_registry=registry,
+        )
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=refresh_only(runner)),
+            base_url="http://runner.example.com",
+        ) as client:
+
+            def delivered(*args: str) -> str:
+                monkeypatch.setattr(sys, "stdin", io.StringIO("{}"))
+                capsys.readouterr()
+                assert hook.main([*args, "--bridge-dir", str(bridge_dir)]) == 0
+                output = capsys.readouterr().out
+                return output and json.loads(output)["hookSpecificOutput"]["additionalContext"]
+
+            async def refresh(text: str) -> None:
+                response = await client.post(
+                    f"/v1/sessions/{session_id}/instructions", json={"session_instructions": text}
+                )
+                assert response.status_code == 200
+
+            async def next_reply() -> None:
+                terminal._sse_frames = [
+                    _sse({"type": "response.created", "response": {"id": "response"}}),
+                    _sse(
+                        {
+                            "type": "response.completed",
+                            "response": {"id": "response", "status": "completed"},
+                        }
+                    ),
+                ]
+                result = await client.post(
+                    f"/v1/sessions/{session_id}/events?stream=true",
+                    json={
+                        "type": "message",
+                        "role": "user",
+                        "harness": "claude-native",
+                        "harness_override": "claude-native",
+                        "content": [{"type": "input_text", "text": "Continue."}],
+                    },
+                )
+                assert result.status_code == 200
+
+            # A running Claude: the edit reaches it as the next prompt's hidden update.
+            instructions.remember_session_instructions(session_id, old_text)
+            instructions.remember_given_instructions(session_id, old_text)
+            await refresh(new_text)
+            await next_reply()
+            update = delivered("instructions-update")
+            assert _NEW_RULE in update and len(update) <= _HOOK_CONTEXT_CAP
+            assert update.index(_NEW_RULE) < _PREVIEW_CHARS
+
+            # A relaunch resets the bridge and resumes with the newest launch text, which
+            # Claude hands to SessionStart. The mandate must sit in a payload of its own.
+            bridge.prepare_bridge_dir(session_id, workspace=tmp_path)
+            bridge.augment_claude_args(
+                ("--resume", session_id),
+                bridge_dir=bridge_dir,
+                python_executable=sys.executable,
+                append_system_prompt=instructions.latest_session_instructions(session_id),
+            )
+            binding = delivered("startup-context", "--part", "binding")
+            assert _NEW_RULE in binding and len(binding) <= _HOOK_CONTEXT_CAP
+            assert binding.index(_NEW_RULE) < _PREVIEW_CHARS
+            assert _OLD_RULE not in binding

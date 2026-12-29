@@ -45,6 +45,8 @@ INLINE_UPDATE_BUDGET_CHARS = 9_000
 #: An Omni Agent's mandate heading. Its rules come first among the agent's layers.
 AGENT_MANDATE_HEADING = "## This agent's rules (mandate, set by its Managers)\n"
 PROJECT_MANDATE_HEADING = "## Project mandate\n"
+#: A project role's instructions. Its heading starts with this prefix, then the role's name.
+PROJECT_IDENTITY_HEADING = "## Project identity: "
 # The rules that bind most go first, so even a saved-output preview carries them.
 _BINDING_HEADINGS = (AGENT_MANDATE_HEADING, PROJECT_MANDATE_HEADING)
 _SECTION_BREAK = re.compile(r"\n\n(?=## )")
@@ -74,6 +76,42 @@ def _heading(section: str) -> str | None:
 def _binding_first(sections: list[str]) -> list[str]:
     binding = [s for s in sections if (s + "\n").startswith(_BINDING_HEADINGS)]
     return binding + [s for s in sections if s not in binding]
+
+
+def split_binding_sections(text: str) -> tuple[str, str]:
+    """Split *text* into its binding sections and the rest, each in its original order.
+
+    Binding sections are the mandates and the role's instructions. Text before the first
+    heading, such as the notice that frames them, is binding too.
+    """
+    binding: list[str] = []
+    rest: list[str] = []
+    for section in _sections(text):
+        if (
+            _heading(section) is None
+            or (section + "\n").startswith(_BINDING_HEADINGS)
+            or section.startswith(PROJECT_IDENTITY_HEADING)
+        ):
+            binding.append(section)
+        else:
+            rest.append(section)
+    return "\n\n".join(binding), "\n\n".join(rest)
+
+
+def startup_context_parts(update: str, launch: str) -> tuple[str, str]:
+    """The SessionStart context as its binding part and its rest, each for its own hook.
+
+    Claude Code saves a hook's context over its cap and shows only a preview, so each part
+    is a separate payload and the binding part is never behind the launch text. An update
+    replaces the launch text's binding sections, so only the update's are kept.
+
+    :param update: The session's saved update notice and text, or ``""``.
+    :param launch: The launch text, or ``""``.
+    """
+    update_binding, update_rest = split_binding_sections(update)
+    launch_binding, launch_rest = split_binding_sections(launch)
+    rest = "\n\n".join(part for part in (update_rest, launch_rest) if part)
+    return (update_binding or launch_binding), rest
 
 
 def _changed_sections(text: str, earlier: Sequence[str | None]) -> str | None:

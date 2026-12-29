@@ -2979,10 +2979,23 @@ def build_hook_settings(
     # curl hook can beat it, and a native sub-agent's parent gets no output.
     turn_end_hook = {"type": "command", "command": python_command}
     context_hooks = {}
-    for subcommand, filename in (
-        ("framework-context", CLAUDE_FRAMEWORK_CONTEXT_FILE),
-        ("startup-context", CLAUDE_STARTUP_CONTEXT_FILE),
-        ("instructions-update", CLAUDE_INSTRUCTIONS_UPDATE_FILE),
+    # Claude Code saves a hook's context over its cap and shows a preview, so the session
+    # start context is two hooks: the binding guidance first, then the rest.
+    for key, subcommand, filename, extra_args in (
+        ("framework-context", "framework-context", CLAUDE_FRAMEWORK_CONTEXT_FILE, ()),
+        (
+            "startup-context-binding",
+            "startup-context",
+            CLAUDE_STARTUP_CONTEXT_FILE,
+            ("--part", "binding"),
+        ),
+        (
+            "startup-context-rest",
+            "startup-context",
+            CLAUDE_STARTUP_CONTEXT_FILE,
+            ("--part", "rest"),
+        ),
+        ("instructions-update", "instructions-update", CLAUDE_INSTRUCTIONS_UPDATE_FILE, ()),
     ):
         context_parts = [
             python,
@@ -2992,6 +3005,7 @@ def build_hook_settings(
             subcommand,
             "--bridge-dir",
             str(bridge_dir),
+            *extra_args,
         ]
         # Read context inside the terminal sandbox; absent files need no Python.
         context_file = shlex.quote(str(bridge_dir / filename))
@@ -3007,7 +3021,7 @@ def build_hook_settings(
             # Advisory: an older hook installed under a live Claude rejects this subcommand,
             # and exit 2 would block the prompt, so a failure here never does.
             command_text += " || :"
-        context_hooks[subcommand] = {"type": "command", "command": command_text}
+        context_hooks[key] = {"type": "command", "command": command_text}
     session_start_hook = {
         "type": "command",
         "command": command,
@@ -3027,7 +3041,15 @@ def build_hook_settings(
         ),
     }
     hooks: dict[str, list[_JsonObject]] = {
-        "SessionStart": [{"hooks": [session_start_hook, context_hooks["startup-context"]]}],
+        "SessionStart": [
+            {
+                "hooks": [
+                    session_start_hook,
+                    context_hooks["startup-context-binding"],
+                    context_hooks["startup-context-rest"],
+                ]
+            }
+        ],
         "SessionEnd": [{"hooks": [hook]}],
         "Stop": [{"hooks": [turn_end_hook]}],
         "StopFailure": [{"hooks": [turn_end_hook]}],

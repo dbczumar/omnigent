@@ -46,6 +46,7 @@ from omnigent.native.elicitation_reattach import (
     PRE_RESOLVED_ELICITATION_TTL_S,
 )
 from omnigent.native.permission_denials import UNANSWERED_PERMISSION_REQUEST_REASON
+from omnigent.runtime.project_instructions_notice import startup_context_parts
 from omnigent.util.json_serialization import json_value_is_unencodable
 
 # The observer path (the default, most frequent invocation — Claude blocks
@@ -1505,14 +1506,19 @@ def _main_framework_context(
             os.rename(path, claimed)
             claimed_path = path = claimed
         if startup:
-            text = ""
+            launch = ""
             with contextlib.suppress(FileNotFoundError):
-                text = path.read_text(encoding="utf-8")
+                launch = path.read_text(encoding="utf-8")
+            update = ""
             with contextlib.suppress(FileNotFoundError):
-                current = (path.parent / CLAUDE_STARTUP_INSTRUCTIONS_UPDATE_FILE).read_text(
+                update = (path.parent / CLAUDE_STARTUP_INSTRUCTIONS_UPDATE_FILE).read_text(
                     encoding="utf-8"
                 )
-                text = "\n\n".join(part for part in (current, text) if part)
+            if args.part is None:
+                text = "\n\n".join(part for part in (update, launch) if part)
+            else:
+                binding, rest = startup_context_parts(update, launch)
+                text = binding if args.part == "binding" else rest
         else:
             text = path.read_text(encoding="utf-8")
         if not startup:
@@ -1570,6 +1576,8 @@ def _parse_evaluate_policy_args(argv: list[str]) -> argparse.Namespace:
     )
     parser.add_argument("--bridge-dir", required=True)
     parser.add_argument("--hook-started-at", type=float)
+    # Session start context is split into payloads that each fit the inline limit.
+    parser.add_argument("--part", choices=("binding", "rest"))
     return parser.parse_args(argv)
 
 
