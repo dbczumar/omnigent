@@ -134,3 +134,37 @@ export function omniAgentSettingsPath(agentId: string): string {
 export function canEditOmniAgent(agent: Pick<OmniAgent, "access">): boolean {
   return agent.access === undefined || agent.access === "owner" || agent.access === "manager";
 }
+
+/** A shared-memory write waiting for the caller's choice. */
+export interface OmniMemorySave {
+  id: string;
+  path: string;
+  text: string;
+}
+
+/** Where a memory save went: `everyone` is shared memory, `mine` the caller's own. */
+export type OmniMemorySaveChoice = "everyone" | "mine";
+
+function memorySaveUrl(agentId: string, saveId: string): string {
+  // An agent's project id is its agent id; the save waits in that project's memory.
+  return `/v1/projects/${encodeURIComponent(agentId)}/memory/saves/${encodeURIComponent(saveId)}`;
+}
+
+/** The pending save, for the person it waits on; anyone else, or once answered, gets a 404. */
+export async function getOmniMemorySave(agentId: string, saveId: string): Promise<OmniMemorySave> {
+  return json(await authenticatedFetch(memorySaveUrl(agentId, saveId)));
+}
+
+export async function answerOmniMemorySave(
+  agentId: string,
+  saveId: string,
+  choice: OmniMemorySaveChoice,
+): Promise<{ id: string; choice: OmniMemorySaveChoice; path: string }> {
+  return json(
+    await authenticatedFetch(memorySaveUrl(agentId, saveId), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ choice }),
+    }),
+  );
+}

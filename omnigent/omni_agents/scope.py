@@ -314,6 +314,40 @@ def filter_result(factory: FactoryRuntime, scope: PersonScope, tool: str, payloa
     return {**payload, "data": kept}
 
 
+def task_requester(
+    factory: FactoryRuntime, project_id: str, conversation: Conversation
+) -> str | None:
+    """The one person whose tasks the session (or its root) is linked to, else ``None``."""
+    root = _root(factory, conversation)
+    candidates = sorted({conversation.id} | ({root.id} if root is not None else set()))
+    people: set[str] = set()
+    after: str | None = None
+    for _page in range(LINKED_READ_MAX // LINKED_READ_PAGE):
+        linked = factory.tickets.tickets_linked_to_sessions(
+            project_id, candidates, after=after, limit=LINKED_READ_PAGE
+        )
+        tickets = factory.tickets.get_tickets(project_id, linked) if linked else {}
+        related = _read_related(factory, project_id, tickets.values())
+        for ticket in tickets.values():
+            tasks = (
+                [ticket]
+                if is_task(ticket)
+                else [related[i] for i in _related_ids(ticket) if i in related]
+            )
+            people.update(
+                person
+                for task in tasks
+                if is_task(task) and isinstance(person := _field(task, "requested_by"), str)
+            )
+        if len(linked) < LINKED_READ_PAGE:
+            break
+        after = linked[-1]
+    else:
+        # Too many links to read them all: another person's task may be among the rest.
+        return None
+    return next(iter(people)) if len(people) == 1 else None
+
+
 def message_refusal(
     factory: FactoryRuntime, source: Conversation, target: Conversation
 ) -> str | None:

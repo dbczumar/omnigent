@@ -4394,6 +4394,20 @@ def create_app(
     app.state.memory_available = lambda: (
         memory_store is not None and app.state.feature_flags.enabled(Feature.MEMORY)
     )
+    if app.state.factory is not None:
+
+        def personal_memory(person: str) -> MemoryStore | None:
+            # An Omni Agent saves what a person's chat learns to that person's own
+            # memory, unless they turned managed memory off.
+            if not app.state.memory_available():
+                return None
+            if user_settings_store is not None and not (
+                user_settings_store.get_managed_memory_enabled(user_id=person)
+            ):
+                return None
+            return memory_store
+
+        app.state.factory.personal_memory = personal_memory
     app.state.memory_search_available = lambda: (
         app.state.memory_available() and memory_store is not None and memory_store.supports_search
     )

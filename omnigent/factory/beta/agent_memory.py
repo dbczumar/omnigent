@@ -1,0 +1,251 @@
+"""Memory on an Omni Agent's board keeps the audience of what it came from.
+
+Shared ``/project/`` memory is in every session's startup index, so private context
+must not land there:
+
+- A person's chat saves to that person's own long-term memory, under
+  ``/agents/<agent>/``, which other people's sessions never load. A shared write from
+  the chat waits as a pending save until the person picks [Save for everyone] or
+  [Keep it mine] in the chat.
+- A role session's shared write must cite a source everyone with access can see (a
+  file, CI run, doc, PR, ticket or work result). Uncited, it is saved for the person
+  the session's task is for, in their own memory.
+- Every shared entry records its source: what it cites, the date, and the person it
+  came from. Managers may delete any shared entry; a person may delete those that
+  came from them.
+
+Secrets are never saved: the tools say so, and nothing here asks for one.
+"""
+
+from __future__ import annotations
+
+import uuid
+from datetime import UTC, datetime
+from typing import TYPE_CHECKING, Any, Literal
+
+from pydantic import BaseModel, ConfigDict
+
+from omnigent.errors import ErrorCode, OmnigentError
+from omnigent.factory.beta.memory import (
+    MemoryRead,
+    MemoryWrite,
+    ProjectMemory,
+    in_prefix,
+    validate_path,
+)
+from omnigent.factory.beta.store import BetaStoreError
+from omnigent.omni_agents.memory import MEMORY_SAVE_FENCE, personal_root
+from omnigent.omni_agents.scope import front_lead_scope, task_requester
+from omnigent.server.auth import LEVEL_EDIT, LEVEL_MANAGE
+from omnigent.stores.memory_store import ACTOR_TYPE_USER, MAX_CONTENT_BYTES, MemoryActor
+from omnigent.stores.memory_store import validate_path as validate_personal_path
+
+if TYPE_CHECKING:
+    from omnigent.entities import Project
+    from omnigent.factory.beta.tools import BetaToolCall
+    from omnigent.factory.runtime import FactoryRuntime
+
+MEMORY_SAVE_KIND = "memory_save"
+SAVE_FOR_EVERYONE = "everyone"
+KEEP_IT_MINE = "mine"
+NO_SOURCE = (
+    "Shared memory must cite a `source` everyone with access can see: a file, CI run, "
+    "doc, PR, ticket or work result. Nothing was saved."
+)
+SAVE_NOT_FOUND = "Memory save not found"
+
+
+class MemorySaveChoice(BaseModel):
+    """A person's answer to a pending save: share it, or keep it in their own memory."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+    choice: Literal["everyone", "mine"]
+
+
+def personal_path(agent_id: str, path: str) -> str:
+    """*path* in a person's memory for *agent_id*: ``/project/x`` and ``x`` become
+    ``/agents/<agent>/x``; a path already there stays."""
+    root = personal_root(agent_id)
+    if not path.startswith("/"):
+        path = "/" + path
+    if not (path == root or path.startswith(root + "/")):
+        rest = path.removeprefix("/project") if in_prefix(path, "/project") else path
+        path = root + rest
+    if path == root:
+        raise BetaStoreError(f"Name an entry under {root}/")
+    return validate_personal_path(path)
+
+
+def _today() -> str:
+    return datetime.now(UTC).date().isoformat()
+
+
+def _personal_store(factory: FactoryRuntime, person: str) -> Any:
+    store = factory.personal_memory(person)
+    if store is None:
+        raise BetaStoreError(
+            f"{person}'s own memory is off, on this server or in their settings. "
+            "Nothing was saved."
+        )
+    return store
+
+
+def person_source(person: str) -> dict[str, str | None]:
+    """The source of a shared entry a person saved themselves."""
+    return {"kind": "person", "ref": person, "date": _today(), "by": None, "from": person}
+
+
+def save_personal(factory: FactoryRuntime, person: str, path: str, text: str) -> None:
+    _personal_store(factory, person).write(MemoryActor(ACTOR_TYPE_USER, person), path, text)
+
+
+def _deleted(deleted: bool) -> str:
+    return "Memory deleted." if deleted else "Memory entry not found."
+
+
+NOT_YOURS = (
+    "Only a Manager, or the person a shared entry came from, can replace or delete it. "
+    "To add a fact, use a new path."
+)
+
+
+def _check_may_change(entry: dict[str, Any] | None, level: int | None, person: str | None) -> None:
+    """Replacing a shared entry takes the same right as deleting it."""
+    if entry is None or (level or 0) >= LEVEL_MANAGE:
+        return
+    if person is None or (entry.get("source") or {}).get("from") != person:
+        raise OmnigentError(NOT_YOURS, code=ErrorCode.FORBIDDEN)
+
+
+def delete_shared(memory: ProjectMemory, path: str, level: int | None, person: str | None) -> bool:
+    """Delete a shared entry for a Manager, or for the person it came from."""
+    entry = memory.read(path)
+    if entry is None:
+        return False
+    _check_may_change(entry, level, person)
+    return memory.delete(path)
+
+
+def _ask(call: BetaToolCall, person: str, path: str, text: str) -> str:
+    # Check now what either choice would refuse later, so the card's two buttons both work.
+    personal_path(call.project.id, path)
+    if len(text.encode("utf-8")) > MAX_CONTENT_BYTES:
+        raise BetaStoreError(f"text exceeds {MAX_CONTENT_BYTES} bytes")
+    entry = ProjectMemory(call.runtime.beta, call.project.id).read(path)
+    _check_may_change(entry, call.level, person)
+    save_id = uuid.uuid4().hex
+    payload = {"v": 1, "path": path, "text": text, "person": person, "created": _today()}
+    if not call.runtime.beta.put_doc(call.project.id, MEMORY_SAVE_KIND, save_id, payload):
+        raise BetaStoreError("Memory is unavailable for this project")
+    block = f'{{"agent": "{call.project.id}", "save": "{save_id}"}}'
+    return (
+        "Not saved yet: shared memory reaches everyone's sessions, so the person decides. "
+        "Ask them in one short line whether everyone should know this, and end your reply "
+        "with this block exactly; the chat shows it as [Save for everyone] and [Keep it "
+        f"mine]:\n\n```{MEMORY_SAVE_FENCE}\n{block}\n```"
+    )
+
+
+def agent_memory_change(
+    call: BetaToolCall, options: MemoryWrite | MemoryRead, role: str | None
+) -> str | None:
+    """Apply a memory write or delete on an agent's board, or ``None`` to leave it to
+    Factory's own rules (a role's own notes, and sessions that aren't scoped here)."""
+    factory, project = call.runtime, call.project
+    writing = isinstance(options, MemoryWrite)
+    path = options.path if options.path.startswith("/") else "/" + options.path
+    memory = ProjectMemory(factory.beta, project.id)
+    scope = front_lead_scope(factory, call.conversation)
+    if scope is not None:
+        person = scope.person
+        if person is None:
+            raise BetaStoreError("This chat's person can't be read, so memory can't change.")
+        if in_prefix(path, "/project"):
+            validate_path(path)
+            if isinstance(options, MemoryWrite):
+                return _ask(call, person, path, options.text)
+            return _deleted(delete_shared(memory, path, call.level, person))
+        personal = personal_path(project.id, path)
+        if isinstance(options, MemoryWrite):
+            save_personal(factory, person, personal, options.text)
+            return f"Saved to {person}'s own memory at {personal}."
+        store = _personal_store(factory, person)
+        return _deleted(store.delete(MemoryActor(ACTOR_TYPE_USER, person), personal))
+    if role is None or not in_prefix(path, "/project"):
+        return None
+    validate_path(path)
+    # A role acts for the person its task is for, with their rights, not its owner's.
+    requester = task_requester(factory, project.id, call.conversation)
+    requester_level = factory.project_level(project, requester) if requester else None
+    if not writing:
+        return _deleted(delete_shared(memory, path, requester_level, requester))
+    assert isinstance(options, MemoryWrite)
+    if options.source is None:
+        if requester is None:
+            raise BetaStoreError(NO_SOURCE)
+        personal = personal_path(project.id, path)
+        save_personal(factory, requester, personal, options.text)
+        return (
+            f"No source cited, so this was saved only for {requester}, in their own "
+            f"memory at {personal}."
+        )
+    source = {
+        "kind": options.source.kind,
+        "ref": options.source.ref,
+        "date": _today(),
+        "by": role,
+        "from": requester,
+    }
+    _check_may_change(memory.read(path), requester_level, requester)
+    memory.write(path, options.text, source)
+    return f"Memory saved for everyone, citing {options.source.kind} {options.source.ref}."
+
+
+def _pending(
+    factory: FactoryRuntime, project: Project, save_id: str, user_id: str
+) -> dict[str, Any]:
+    doc = (
+        factory.beta.get_doc(project.id, MEMORY_SAVE_KIND, save_id)
+        if len(save_id) == 32 and all(c in "0123456789abcdef" for c in save_id)
+        else None
+    )
+    payload = doc.payload if doc is not None else {}
+    if payload.get("v") != 1 or payload.get("person") != user_id:
+        raise OmnigentError(SAVE_NOT_FOUND, code=ErrorCode.NOT_FOUND)
+    return payload
+
+
+def read_save(
+    factory: FactoryRuntime, project: Project, save_id: str, user_id: str
+) -> dict[str, Any]:
+    """A pending save, for the person it waits on; anyone else gets not found."""
+    payload = _pending(factory, project, save_id, user_id)
+    return {"id": save_id, "path": payload["path"], "text": payload["text"]}
+
+
+def decide_save(
+    factory: FactoryRuntime,
+    project: Project,
+    save_id: str,
+    user_id: str,
+    choice: Literal["everyone", "mine"],
+) -> dict[str, Any]:
+    """Save a pending entry for everyone, citing its person, or keep it in their memory."""
+    payload = _pending(factory, project, save_id, user_id)
+    path, text = payload["path"], payload["text"]
+    memory = ProjectMemory(factory.beta, project.id)
+    level = factory.project_level(project, user_id)
+    if choice == SAVE_FOR_EVERYONE:
+        if (level or 0) < LEVEL_EDIT:
+            raise OmnigentError(SAVE_NOT_FOUND, code=ErrorCode.NOT_FOUND)
+        _check_may_change(memory.read(path), level, user_id)
+    # Claim the save before applying it, so two answers can't both land.
+    if not factory.beta.delete_doc(project.id, MEMORY_SAVE_KIND, save_id):
+        raise OmnigentError(SAVE_NOT_FOUND, code=ErrorCode.NOT_FOUND)
+    if choice == SAVE_FOR_EVERYONE:
+        memory.write(path, text, person_source(user_id))
+        saved_at = path
+    else:
+        saved_at = personal_path(project.id, path)
+        save_personal(factory, user_id, saved_at, text)
+    return {"id": save_id, "choice": choice, "path": saved_at}

@@ -18,7 +18,7 @@ import re
 import unicodedata
 from collections.abc import Callable, Iterable, Mapping
 from functools import partial
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -193,6 +193,18 @@ class MemorySizeError(BetaCapError):
         self.args = (f"Memory {limit} is at most {cap:,} bytes",)
 
 
+class MemorySource(BaseModel):
+    """Where a shared fact came from: something everyone with access can already see."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+    kind: Literal["file", "ci_run", "doc", "pr", "ticket", "work_result"]
+    ref: str = Field(
+        min_length=1,
+        max_length=500,
+        description="The file path, run, doc, PR, ticket number or result that shows the fact.",
+    )
+
+
 class MemoryWrite(BaseModel):
     """The path and replacement text of a memory entry."""
 
@@ -204,6 +216,13 @@ class MemoryWrite(BaseModel):
             "16,383 bytes, including encryption overhead. A write that exceeds either limit "
             "is refused and keeps the previous entry. Never save secrets."
         )
+    )
+    source: MemorySource | None = Field(
+        default=None,
+        description=(
+            "On an Omni Agent's board, what a /project/ entry cites. Only things everyone "
+            "with access can already see count. Ignored elsewhere."
+        ),
     )
 
 
@@ -278,7 +297,7 @@ def memory_key(path: str) -> str:
     return hashlib.sha256(path.encode("utf-8")).hexdigest()[:32]
 
 
-def _entry(doc: Doc) -> dict[str, str] | None:
+def _entry(doc: Doc) -> dict[str, Any] | None:
     payload = doc.payload
     if payload.get("v") != 1:
         return None
@@ -291,7 +310,14 @@ def _entry(doc: Doc) -> dict[str, str] | None:
             return None
     except (BetaStoreError, UnicodeError):
         return None
-    return {"path": path, "text": text}
+    entry: dict[str, Any] = {"path": path, "text": text}
+    source = payload.get("source")
+    if isinstance(source, dict) and all(
+        isinstance(key, str) and (value is None or isinstance(value, str))
+        for key, value in source.items()
+    ):
+        entry["source"] = source
+    return entry
 
 
 def _filter_digest(*filters: str) -> str:
@@ -327,7 +353,14 @@ class ProjectMemory:
         self.store = store
         self.project_id = project_id
 
-    def write(self, path: str, text: str) -> dict[str, str]:
+    def write(
+        self, path: str, text: str, source: Mapping[str, str | None] | None = None
+    ) -> dict[str, Any]:
+        """Save *text* at *path*, replacing any entry there.
+
+        :param source: What the entry cites and who it came from; stored with the
+            text and returned by reads and listings.
+        """
         validate_path(path)
         try:
             size = len(text.encode("utf-8"))
@@ -336,9 +369,10 @@ class ProjectMemory:
         if size > MAX_TEXT_BYTES:
             raise MemorySizeError("text", MAX_TEXT_BYTES)
         try:
-            saved = self.store.put_doc(
-                self.project_id, "memory", memory_key(path), {"v": 1, "path": path, "text": text}
-            )
+            payload: dict[str, Any] = {"v": 1, "path": path, "text": text}
+            if source is not None:
+                payload["source"] = dict(source)
+            saved = self.store.put_doc(self.project_id, "memory", memory_key(path), payload)
         except BetaValueTooLargeError as exc:
             # The stored envelope also has a limit, including encryption overhead.
             raise MemorySizeError(
@@ -346,9 +380,9 @@ class ProjectMemory:
             ) from exc
         if not saved:
             raise BetaStoreError("Memory is unavailable for this project")
-        return {"path": path, "text": text}
+        return {key: value for key, value in payload.items() if key != "v"}
 
-    def read(self, path: str) -> dict[str, str] | None:
+    def read(self, path: str) -> dict[str, Any] | None:
         validate_path(path)
         doc = self.store.get_doc(self.project_id, "memory", memory_key(path))
         return _entry(doc) if doc is not None else None
@@ -364,10 +398,13 @@ class ProjectMemory:
         """
         prefix = validate_path(options.path_prefix, prefix=True)
 
-        def pick(entry: dict[str, str]) -> dict[str, str] | None:
+        def pick(entry: dict[str, Any]) -> dict[str, Any] | None:
             if not in_prefix(entry["path"], prefix):
                 return None
-            return {"path": entry["path"], "snippet": _list_snippet(entry["text"])}
+            listed = {"path": entry["path"], "snippet": _list_snippet(entry["text"])}
+            if "source" in entry:
+                listed["source"] = entry["source"]
+            return listed
 
         entries, token = self._scan(
             _filter_digest("list", prefix), options.page_token, options.page_size, pick
@@ -383,7 +420,7 @@ class ProjectMemory:
         prefix = validate_path(options.path_prefix, prefix=True)
         query = options.query.casefold()
 
-        def pick(entry: dict[str, str]) -> dict[str, str] | None:
+        def pick(entry: dict[str, Any]) -> dict[str, Any] | None:
             if not in_prefix(entry["path"], prefix):
                 return None
             folded = entry["text"].casefold()
@@ -402,8 +439,8 @@ class ProjectMemory:
         digest: str,
         token: str | None,
         size: int,
-        pick: Callable[[dict[str, str]], dict[str, str] | None],
-    ) -> tuple[list[dict[str, str]], str | None]:
+        pick: Callable[[dict[str, Any]], dict[str, Any] | None],
+    ) -> tuple[list[dict[str, Any]], str | None]:
         """Read entries in key order after *token*, at most ``size * SCAN_FACTOR`` rows.
 
         :param digest: The digest of the request's filters, from :func:`_filter_digest`.
@@ -423,7 +460,7 @@ class ProjectMemory:
             if parsed[1] != digest:
                 raise BetaStoreError("This memory page token was issued for other filters")
             after = parsed[2]
-        results: list[dict[str, str]] = []
+        results: list[dict[str, Any]] = []
         budget = size * SCAN_FACTOR
         while True:
             # The store reads one row past the limit to see whether another page follows,
