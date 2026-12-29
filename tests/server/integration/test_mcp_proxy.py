@@ -440,6 +440,48 @@ async def test_the_pi_ask_path_runs_a_bridged_tool_only_after_its_guard_asks(
     )
 
 
+@pytest.mark.parametrize("tool", ["sys_scheduled_task_create", "sys_scheduled_task_update"])
+@pytest.mark.parametrize("mode", ["skip", "queue"])
+async def test_a_task_change_with_an_overlap_mode_the_server_refuses_fails_at_once(
+    client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch, tool: str, mode: str
+) -> None:
+    """An ``overlap_mode`` the server won't save fails before review, naming the field.
+
+    Asking first would leave the call waiting on a person for a task the server then
+    refuses.
+    """
+    session_id = (await create_test_session(client, name="overlap"))["id"]
+    executions: list[httpx.Request] = []
+
+    def runner(request: httpx.Request) -> httpx.Response:
+        executions.append(request)
+        return httpx.Response(200, json={"result": {"output": "saved"}})
+
+    arguments = {**_VALID_TASK, "overlap_mode": mode}
+    if tool == "sys_scheduled_task_update":
+        arguments["scheduled_task_id"] = "sched_0123456789abcdef"
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(runner), base_url="http://runner.test"
+    ) as runner_client:
+        monkeypatch.setattr(
+            sessions_routes, "_get_runner_client", AsyncMock(return_value=runner_client)
+        )
+        response = await _post_mcp(
+            client,
+            session_id,
+            _jsonrpc("tools/call", params={"name": tool, "arguments": arguments}),
+        )
+    result = response.json()["result"]
+    assert result.get("resultType") != "input_required", result
+    assert result["isError"] is True
+    [content] = result["content"]
+    assert json.loads(content["text"]) == {
+        "error": f"{tool}: overlap_mode {mode!r} isn't available on this server. Leave "
+        "overlap_mode out: each scheduled run starts even if the previous one is still going."
+    }
+    assert executions == []
+
+
 async def test_the_pi_ask_path_runs_a_scheduled_task_change_only_where_the_review_asks(
     client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
