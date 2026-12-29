@@ -1167,9 +1167,9 @@ def test_create_tool_schema_makes_workspace_and_host_optional() -> None:
     assert "host_id" not in schema["required"]
     # workflow_id can stand in for prompt, and trigger_config can stand in for rrule.
     assert "trigger_config" in properties
+    # agent_id can be left out: the task then runs as the calling agent.
     assert set(schema["required"]) == {
         "name",
-        "agent_id",
         "permission_mode",
     }
 

@@ -815,6 +815,7 @@ def test_create_approval_names_the_default_project(
                 "arguments": {
                     "name": "nightly triage",
                     "prompt": "Triage new issues.",
+                    "agent_id": "ag_triage",
                     "permission_mode": None,
                     "rrule": "FREQ=DAILY;BYHOUR=9",
                     **extra,
@@ -1705,3 +1706,42 @@ def test_block_skills_alias_matching_does_not_over_block() -> None:
     assert policy(tc("load_skill", {"name": "deployer"}))["result"] == "ALLOW"
     assert policy(tc("load_skill", {"name": "myplugin:other"}))["result"] == "ALLOW"
     assert policy(tc("load_skill", {"name": "otherplugin:deploy"}))["result"] == "ALLOW"
+
+
+@pytest.mark.parametrize(
+    ("extra", "target_line"),
+    [
+        (
+            {},
+            "Runs as: this session's agent. From a chat with an Omni Agent, it runs as "
+            "that Omni Agent, on the agent's board in place of any default project.",
+        ),
+        ({"agent_id": "ag_debby"}, "Runs as: agent ag_debby"),
+    ],
+    ids=["calling-agent", "named-agent"],
+)
+def test_create_approval_names_the_target_agent(
+    extra: dict[str, object], target_line: str
+) -> None:
+    """The approver sees which agent each run starts and the full prompt."""
+    from omnigent.policies.builtins.safety import ask_on_scheduled_task_change
+
+    result = ask_on_scheduled_task_change(
+        {
+            "type": "tool_call",
+            "target": "sys_scheduled_task_create",
+            "data": {
+                "arguments": {
+                    "name": "staging pages",
+                    "prompt": "Summarize the triggering incident and reply in its thread.",
+                    "permission_mode": None,
+                    "trigger_config": {"provider": "omnigent", "events": ["ticket.created"]},
+                    **extra,
+                }
+            },
+        }
+    )
+    assert result["result"] == "ASK"
+    reason = result["reason"]
+    assert target_line in reason.splitlines()
+    assert "Summarize the triggering incident and reply in its thread." in reason
