@@ -502,6 +502,7 @@ def list_tasks(
             if agent_block(projects[ticket.project_id][0].config) is not None
         },
     )
+    receiver_of: dict[tuple[str, str], tuple[str, str]] = {}
     for ticket in tickets:
         project, level = projects[ticket.project_id]
         row = _task_row(
@@ -517,11 +518,15 @@ def list_tasks(
             (ticket.project_id, ticket.id) in staffed,
         )
         row["via"] = via.get(ticket.project_id)
+        receiver = None if row["state"] == "done" else linked_receiver(factory, ticket)
         hand_off = (
             None
             if row["state"] == "done"
-            else hand_off_view(ticket, sessions, now, receiver=linked_receiver(factory, ticket))
+            else hand_off_view(ticket, sessions, now, receiver=receiver)
         )
+        if receiver is not None:
+            # Re-sent or re-recorded hand-offs of one request link to one receiving ticket.
+            receiver_of[(ticket.project_id, ticket.id)] = (receiver.project_id, receiver.id)
         row["hand_off"] = hand_off
         if hand_off is not None and hand_off["started"]:
             # The agent it was handed to is working it, so the row mustn't say otherwise.
@@ -608,6 +613,7 @@ def list_tasks(
         if (ticket.project_id, ticket.id) not in children and shown(ticket)
     }
     rows = []
+    claimed: set[tuple[str, str]] = set()
     for ticket in tickets:
         key = (ticket.project_id, ticket.id)
         if key in children:
@@ -618,6 +624,12 @@ def list_tasks(
                 continue
         elif key not in emitted:
             continue
+        # One row per request: hand-offs whose receiving ticket another row shows are one task.
+        target = receiver_of.get(key)
+        if target is not None:
+            if target in claimed:
+                continue
+            claimed.add(target)
         rows.append(built[key])
     listed = [
         (project, level)

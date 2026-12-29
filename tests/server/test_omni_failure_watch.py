@@ -642,6 +642,7 @@ async def test_a_hand_off_that_never_starts_is_flagged_to_the_chat_and_cleared_o
         "started": False,
         "acknowledged": False,
         "their_task": None,
+        "asking": None,
         "since": ticket.created_at,
         "stalled": False,
     }
