@@ -5398,6 +5398,16 @@ def register_core_routes(
             session_id,
             body.expected_model_override,
         )
+        if reset:
+            from omnigent.server.routes._sessions.helpers import repin_retired_agent_pick
+
+            # An agent's session must not stay on whatever its provider defaults to.
+            await repin_retired_agent_pick(
+                conv,
+                conversation_store,
+                getattr(request.app.state, "host_registry", None),
+                body.expected_model_override,
+            )
         return ResetSessionModelOverrideResponse(reset=reset)
 
     @router.patch(
