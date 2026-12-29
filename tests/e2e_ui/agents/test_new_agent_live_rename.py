@@ -71,10 +71,12 @@ def _unnamed_agent_with_thread(base_url: str) -> tuple[dict[str, object], str]:
     return agent, thread_id
 
 
-def _introduce(base_url: str, db_uri: str, thread_id: str, name: str) -> None:
+def _introduce(base_url: str, db_uri: str, thread_id: str, name: str, icon: str) -> None:
     """Call the naming tool as the agent's chat does, through its harness's gateway."""
     token = f"runner-{uuid.uuid4().hex}"
-    SqlAlchemyConversationStore(db_uri).set_runner_id(thread_id, token_bound_runner_id(token))
+    assert SqlAlchemyConversationStore(db_uri).set_runner_id(
+        thread_id, token_bound_runner_id(token)
+    )
     response = httpx.post(
         f"{base_url}/v1/factory/mcp",
         headers={"X-Omnigent-Session-Id": thread_id, RUNNER_TUNNEL_TOKEN_HEADER: token},
@@ -84,7 +86,7 @@ def _introduce(base_url: str, db_uri: str, thread_id: str, name: str) -> None:
             "method": "tools/call",
             "params": {
                 "name": "omni_agent_introduce",
-                "arguments": {"name": name, "icon": "orbit", "description": "Triages alerts."},
+                "arguments": {"name": name, "icon": icon, "description": "Triages alerts."},
             },
         },
         timeout=30.0,
@@ -124,13 +126,17 @@ def test_naming_itself_updates_the_header_and_nav_without_a_reload(
     row = page.get_by_test_id("sidebar-agents").get_by_test_id(f"sidebar-agent-{agent['id']}")
     if not phone:
         expect(row).to_have_text(re.compile("New agent"))
+    expect(_avatar(header)).to_be_visible()
     unnamed_seed = _avatar_seed(header)
+    assert unnamed_seed is not None
     _screenshot(page, f"new-agent-before-naming-{'phone' if phone else 'desktop'}")
     page.evaluate("window.__sameLoad = true")
 
     # Names are unique per owner, and the cases share one server.
     name = f"Alert Triage {'Phone' if phone else 'Desktop'}"
-    _introduce(base_url, db_uri, thread_id, name)
+    # Creation already picked an icon; asking for that same one would leave the avatar unchanged.
+    icon = "orbit" if agent["icon"] != "orbit" else "pip"
+    _introduce(base_url, db_uri, thread_id, name, icon)
 
     expect(header).to_contain_text(name, timeout=15_000)
     expect(_avatar(header)).to_be_visible()
