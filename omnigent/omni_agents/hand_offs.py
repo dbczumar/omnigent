@@ -33,6 +33,9 @@ HAND_OFF_THREAD_LABEL = "omni-via-thread"
 HAND_OFF_CHAT_LABEL = "omni-via-chat"
 #: On a task flagged Stuck because work it waits on is: that ticket, as ``project:ticket``.
 STUCK_VIA_LABEL = "stuck-via"
+#: On an Urgent task asked about on its worker's first failure: that restart cycle's key.
+#: Unlike a Stuck flag, it keeps the task watched, so the ask clears when the worker is back.
+URGENT_ASK_LABEL = "stuck-urgent"
 #: On a task one agent's thread recorded for another agent's chat: that asking chat.
 ASKED_BY_LABEL = "omni-asked-by"
 #: A hand-off whose agent hasn't taken a turn on it this long after it was sent is stalled.

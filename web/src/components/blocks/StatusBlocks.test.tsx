@@ -1592,6 +1592,25 @@ describe("ErrorBanner — info level", () => {
     expect(screen.getByRole("button", { name: "Dismiss notice" })).toBeInTheDocument();
   });
 
+  it("shows the instructions-preview notice as information with no action button", () => {
+    render(
+      <ErrorBanner
+        message="Start a new chat to give Claude the whole new instructions from the start."
+        title="Claude may not see all of the updated instructions"
+        source="harness"
+        code="instructions_update_preview_only"
+        level="info"
+        onRetry={vi.fn()}
+      />,
+    );
+    expect(screen.getByTestId("error-pill")).toHaveAttribute("data-level", "info");
+    expect(screen.getByTestId("error-headline")).toHaveTextContent(
+      "Claude may not see all of the updated instructions",
+    );
+    expect(screen.queryByRole("button", { name: "Resume session" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+  });
+
   it("keeps the destructive pill as the default level", () => {
     render(<ErrorBanner message="boom" source="execution" code="runner_error" />);
     expect(screen.getByTestId("error-pill")).toHaveAttribute("data-level", "error");

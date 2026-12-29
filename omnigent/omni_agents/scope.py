@@ -475,7 +475,7 @@ def acting_for(
         return ActingFor(None, None)
     levels = {person: agent_level(factory, project, person) for person in people}
     least = min(
-        sorted(people), key=lambda person: -1 if levels[person] is None else levels[person]
+        sorted(people), key=lambda person: -1 if (level := levels[person]) is None else level
     )
     return ActingFor(least, levels[least])
 

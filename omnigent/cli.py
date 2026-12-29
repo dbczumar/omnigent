@@ -5490,6 +5490,7 @@ def server(
         account_store = SqlAlchemyAccountStore(db_uri, **schema_kwargs)
 
     from omnigent.process_logging import configure_process_logging, quiet_http_client_loggers
+    from omnigent.server.activity_measures import measure_log_observer_from_env
 
     server_log_path = configure_process_logging(
         "server",
@@ -5532,6 +5533,7 @@ def server(
         databricks_config=databricks_config,
         databricks_store=databricks_store,
         server_config=server_config,
+        activity_observer=measure_log_observer_from_env(),
     )
 
     click.echo(f"Starting omnigent server on {host}:{port}")

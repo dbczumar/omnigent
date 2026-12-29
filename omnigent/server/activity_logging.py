@@ -77,6 +77,24 @@ new session still finishes.
     when cleared), ``clear_model`` and ``deferred`` (it takes effect at the next turn),
     with ``conversation`` the session as it was before.
 
+``ticket.*``
+    ``ticket.filed``, ``ticket.finished``, ``ticket.reopened``, ``ticket.ask_raised`` and
+    ``ticket.ask_answered``: a committed ticket write recorded it (see
+    :mod:`omnigent.server.activity_measures`), with no ``request``, ``body`` or
+    ``conversation``. Each carries ``project_id``, ``ticket_id``, ``event_id``, ``actor``
+    (``"agent"``, ``"person"`` or ``"system"``), ``agent_id``, ``actor_session_id`` and
+    ``at`` (epoch seconds). A ticket finishes on a move into an end stage and reopens on
+    a move out of one: ``stage_id``, and on a finish ``outcome`` (``"done"`` or
+    ``"cancelled"``). An ask of a person carries ``reason`` and ``responders`` (how many
+    people it's routed to) when raised, and ``cleared_by`` (``"comment"``, ``"merge"``
+    or the sign-off) when answered. Removing ``needs-human`` without an answer isn't
+    logged.
+``session.prompt_raised``, ``session.prompt_resolved``
+    A session's approval or question prompt opened, or was resolved, on the session that
+    asked. ``elicitation_id`` and ``at`` (epoch seconds); ``mode`` when raised; and when
+    resolved, ``action`` (``"accept"``, ``"decline"``, ``"cancel"`` or ``None``),
+    ``answered`` (``False`` only when it closed unanswered) and ``wait_ms``.
+
 With no observer passed, nothing is logged.
 
 The observer is process-wide, since the relay logs with no request or app to hand:
@@ -156,6 +174,11 @@ def install_server_activity_observer(observer: ServerActivityObserver | None) ->
     """Install *observer* process-wide; with ``None``, nothing is logged."""
     global _observer
     _observer = observer
+
+
+def has_server_activity_observer() -> bool:
+    """Whether an observer is installed, so a caller can skip building a log."""
+    return _observer is not None
 
 
 @contextlib.contextmanager

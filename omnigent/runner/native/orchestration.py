@@ -1306,6 +1306,9 @@ _LAUNCH_CONFIG_RETRYABLE_STATUS = frozenset({500, 502, 503, 504})
 # this long in all, across the timeout/5xx retries. The server gives the runner 10 s
 # to answer a terminal ensure, and the launch after the read takes a few more seconds.
 _LAUNCH_CONFIG_RATE_LIMIT_BUDGET_S = 5.0
+# The standing-approvals read waits less: it follows the metadata read, which may have
+# used that whole budget, and a launch without the rules only prompts as usual.
+_STANDING_APPROVALS_RATE_LIMIT_BUDGET_S = 2.0
 # The read's clock for that budget; tests replace it to step time.
 _launch_config_clock = time.monotonic
 
@@ -10640,9 +10643,13 @@ async def _standing_approvals_for_launch(
     if server_client is None or not ask:
         return []
     try:
-        response = await server_client.get(
-            f"/v1/sessions/{urllib.parse.quote(session_id, safe='')}/standing-approvals",
-            timeout=_LAUNCH_CONFIG_FETCH_TIMEOUT_S,
+        response = await wait_out_rate_limits(
+            functools.partial(
+                server_client.get,
+                f"/v1/sessions/{urllib.parse.quote(session_id, safe='')}/standing-approvals",
+                timeout=_LAUNCH_CONFIG_FETCH_TIMEOUT_S,
+            ),
+            budget_s=_STANDING_APPROVALS_RATE_LIMIT_BUDGET_S,
         )
         data = response.json().get("data") if response.status_code == 200 else None
     except (httpx.HTTPError, ValueError, AttributeError):
@@ -12403,7 +12410,7 @@ async def _auto_create_claude_terminal(
             await asyncio.to_thread(ClaudeDebugLogFollower(bridge_dir).close, session_id)
         raise
     # Recorded before the barrier await, so a cancelled launch keeps its record.
-    remember_given_instructions(session_id, given_project_instructions)
+    remember_given_instructions(session_id, given_project_instructions, launch=True)
     # Older in-flight publications to this bridge are skipped, so none can land after the launch.
     await to_thread_joined(
         advance_publication_barrier,

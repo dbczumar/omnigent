@@ -74,6 +74,7 @@ from omnigent.stores.conversation_store import (
     CODEX_NATIVE_COLLABORATION_MODE_LABEL_KEY,
     RUNNER_LIVENESS_TTL_S,
 )
+from omnigent.turn_source import TURN_PERSON_STARTED_LABEL_KEY
 
 # Pinned to the historical module path so log records keep landing on the
 # ``omnigent.server.routes.sessions`` logger after the split into this package.
@@ -971,6 +972,8 @@ _pending_policy_ask_writes: WorkspaceScopedCache[str, _PendingPolicyAskWrites] =
 
 
 _TURN_ACTOR_LABEL = "omnigent.turn_actor"
+# Whether a person's own message started the live turn; see omnigent.turn_source.
+_TURN_PERSON_STARTED_LABEL = TURN_PERSON_STARTED_LABEL_KEY
 
 
 # Sessions whose in-flight turn's assistant output a PHASE_LLM_RESPONSE
@@ -1434,6 +1437,7 @@ __all__ = [
     "_TERMINAL_RESPONSE_EVENT_TYPES",
     "_TURN_ACTOR_LABEL",
     "_TURN_LEVEL_CAP_LABEL",
+    "_TURN_PERSON_STARTED_LABEL",
     "_UI_ADDED_AGENT_TITLE_PREFIX",
     "_UPLOAD_READ_CHUNK_BYTES",
     "_WATCHER_TASKS",
