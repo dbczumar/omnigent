@@ -2626,6 +2626,60 @@ async def test_offline_connected_host_records_failed_without_session() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("seconds_since_start", [10, 600])
+async def test_run_due_while_hosts_reconnect_after_a_server_start_waits_for_its_host(
+    seconds_since_start: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A deploy restarts the server before its hosts reconnect; a run due then starts
+    once its host is back, while one long after the start still fails at once."""
+    store = FakeScheduledTaskStore(
+        rows={"task_1": _task(user_id="alice@example.com", workspace=None)}
+    )
+    registry = FakeHostRegistry(online=set())
+    launched: list[Any] = []
+    resolve_default_workspace = fire_mod._resolve_default_workspace
+
+    # The home-dir stat needs a live tunnel; keep the real host_offline check in front of it.
+    async def _resolve_home(deps: Any, host_id: str) -> str:
+        if deps.host_registry.get(host_id) is None:
+            return await resolve_default_workspace(deps, host_id)
+        return "/home/alice"
+
+    monkeypatch.setattr(fire_mod, "_resolve_default_workspace", _resolve_home)
+
+    async def _launch(conv: Any, task: Any) -> None:
+        launched.append(task)
+
+    on_fire = build_on_fire(
+        replace(
+            _deps(
+                store,
+                host_store=FakeHostStore({"host_1": _FakeHost("host_1", "alice@example.com")}),
+                host_registry=registry,
+            ),
+            host_reconnect_grace_s=180,
+            server_started_at=time.time() - seconds_since_start,
+        ),
+        launch_dispatch=_launch,
+    )
+    await on_fire(0, "task_1")
+    if seconds_since_start < 180:
+        # The run is parked in the wait, not failed, until the host reconnects.
+        await asyncio.sleep(0.2)
+        assert store.runs == [] or store.runs[0]["status"] not in ("failed", "skipped")
+        registry.online.add("host_1")
+    await asyncio.wait_for(_drain(), timeout=30)
+
+    (run,) = store.runs
+    if seconds_since_start < 180:
+        assert run["status"] == "running"
+        assert [task.host_id for task in launched] == ["host_1"]
+    else:
+        assert (run["status"], run["error_code"]) == ("failed", "host_offline")
+        assert launched == []
+
+
+@pytest.mark.asyncio
 async def test_managed_sandbox_without_config_records_failed() -> None:
     """A managed-sandbox task on a server with no sandbox config fails cleanly."""
     store = FakeScheduledTaskStore(rows={"task_1": _task(execution_target="managed_sandbox")})

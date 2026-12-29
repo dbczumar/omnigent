@@ -414,6 +414,9 @@ class FireDeps:
     single_user_owner: str | None = RESERVED_USER_LOCAL
     # Embedders may retain immediate failure; the app supplies the configured grace.
     host_reconnect_grace_s: float = 0.0
+    # When this server process started, as a Unix time. Within the grace of it, hosts
+    # are still reconnecting, so a run waits for its host even without serving capacity.
+    server_started_at: float | None = None
 
 
 @dataclass
@@ -2617,13 +2620,19 @@ def _online_owner_hosts(deps: FireDeps, task: ScheduledTask) -> list[str]:
 
 async def _await_host_reconnect(deps: FireDeps, task: ScheduledTask) -> str | None:
     """Wait briefly for an eligible host and return its reusable selection."""
-    flags = getattr(deps.app_state, "feature_flags", None)
-    if flags is None or not flags.enabled(Feature.SERVING_CAPACITY):
-        return None
     registry, store = deps.host_registry, deps.host_store
     grace_s = deps.host_reconnect_grace_s
     if registry is None or store is None or grace_s <= 0:
         return None
+    flags = getattr(deps.app_state, "feature_flags", None)
+    if flags is None or not flags.enabled(Feature.SERVING_CAPACITY):
+        # A deploy restarts the server before its hosts reconnect, so a run due then
+        # would fail host_offline for every host. Wait only for what is left of that window.
+        if deps.server_started_at is None:
+            return None
+        grace_s = min(grace_s, deps.server_started_at + grace_s - time.time())
+        if grace_s <= 0:
+            return None
 
     async def available_host() -> str | None:
         if task.host_id is not None:

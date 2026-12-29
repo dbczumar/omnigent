@@ -877,7 +877,10 @@ deployment:
   idle runner stays on the host.
 - `host_offline` means the host is not connected to this server. With several
   replicas, this relies on `owned_hosts` sending the run to the server that holds
-  the host's connection.
+  the host's connection. Within `host_reconnect_grace_seconds` of a server start,
+  while hosts are still reconnecting after a deploy, a run waits for the rest of
+  that window for its host before failing `host_offline`. With `serving_capacity`
+  on, it waits the full grace at any time.
 - An interrupted occurrence is not retried. Recovery records `failed`, and the
   task waits for its next scheduled time.
 - Each poll reads one page of pending Run now requests, so on a server with many
