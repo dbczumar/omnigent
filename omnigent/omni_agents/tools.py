@@ -67,8 +67,10 @@ from omnigent.omni_agents.mandate_edits import (
     MANDATE_TARGET_TOKENS,
     MandateEdit,
     apply_mandate_edit,
+    level_role,
     mandate_size,
     over_target_note,
+    task_mandate_refusal,
 )
 from omnigent.omni_agents.memory import PREFERENCES_LEAF, SHARE_REVIEWED_FLAG
 from omnigent.omni_agents.notice import record_first_task_notice
@@ -193,7 +195,9 @@ _MANDATE_SCHEMA = {
         f"only, in about {MANDATE_TARGET_TOKENS:,} tokens. Returns its new size, and a "
         "`note` when it's over that target, and `saved`: false when it was proposed for "
         "a person to accept instead. Managers see each change in the mandate's history "
-        "and can undo it. Only works in an Omni Agent's sessions."
+        "and can undo it. Only a Manager can change it: in a person's chat, that person; "
+        "on a task, the person it's for. Otherwise it's refused. Only works in an Omni "
+        "Agent's sessions."
     ),
     "inputSchema": MandateEdit.model_json_schema(),
 }
@@ -460,20 +464,22 @@ MANAGERS_ONLY_MANDATE = (
 def _mandate_refusal(
     factory: FactoryRuntime, conversation: Conversation, project: Project
 ) -> str | None:
-    """Why *conversation* may not edit the agent's rules, or ``None`` when it may."""
-    from omnigent.factory.access import LEVEL_NAMES
+    """Why *conversation* may not edit the agent's rules, or ``None`` when it may.
+
+    A person's chat is held to its own person; a worker on a task to the task's
+    requester, so the owner's Manager rights never carry it. Other role sessions keep
+    Factory's path.
+    """
     from omnigent.omni_agents.automations import agent_level
 
     scope = front_lead_scope(factory, conversation)
     if scope is None:
-        return None
+        reason = task_mandate_refusal(factory, conversation, project)
+        return None if reason is None else f"Refused: {reason}"
     level = agent_level(factory, project, scope.person) if scope.person else None
     if level is not None and level >= LEVEL_MANAGE:
         return None
-    role = {"Editor": "an Editor", "Viewer": "a Viewer"}.get(
-        LEVEL_NAMES.get(level, "") if level is not None else "", "not a Manager"
-    )
-    return MANAGERS_ONLY_MANDATE.format(role=role)
+    return MANAGERS_ONLY_MANDATE.format(role=level_role(level))
 
 
 class OmniTaskTools:
@@ -1354,8 +1360,9 @@ class OmniTaskTools:
         project = await to_thread_joined(self._factory.project, project_id, refresh_gate=False)
         if project is None or agent_block(project.config) is None:
             return _error(f"{MANDATE_TOOL_NAME} only works in an Omni Agent's sessions")
-        # In a person's chat the agent's rules change only for its Managers. Role
-        # sessions keep Factory's path, where a write below Manager is a proposal.
+        # The agent's rules change only for a Manager: in a person's chat, or on a task
+        # for its requester. Factory's own check reads the session owner's level, which
+        # would let the agent's rights through, so it's not the gate here.
         refusal = await to_thread_joined(_mandate_refusal, self._factory, conversation, project)
         if refusal is not None:
             return _error(refusal)

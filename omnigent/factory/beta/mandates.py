@@ -281,8 +281,14 @@ def propose_tool(call: "BetaToolCall") -> str:
     The write needs a Manager's level, which the agent's own sessions hold; an Editor, or
     a turn capped for forwarded input, still proposes. Elsewhere there is deliberately no
     tool that accepts a mandate."""
-    if keeps_history(call.project) and call.level is not None and call.level >= LEVEL_MANAGE:
-        return _write_own_mandate(call)
+    if keeps_history(call.project):
+        from omnigent.omni_agents.mandate_edits import task_mandate_refusal
+
+        refusal = task_mandate_refusal(call.runtime, call.conversation, call.project)
+        if refusal is not None:
+            raise OmnigentError(refusal, code=ErrorCode.FORBIDDEN)
+        if call.level is not None and call.level >= LEVEL_MANAGE:
+            return _write_own_mandate(call)
     doc = propose(
         call.runtime,
         call.project.id,

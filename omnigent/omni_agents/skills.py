@@ -10,7 +10,9 @@ Who writes:
 
 - The agent's own sessions, through :mod:`.skill_tools`, with no approval. A person's
   chat with the agent is private, though, and skills are shared with everyone who uses
-  the agent, so a write from one waits for that person's OK (:func:`ask_person`).
+  the agent, so a write from one waits for that person's OK (:func:`ask_person`). A
+  worker on a task acts for the task's requester: its write is shared at once only when
+  it cites a source everyone can see, and otherwise waits for the requester's OK.
 - The agent's Managers, through :mod:`.skill_routes`. Editors and Viewers only read.
 
 Delivery into running sessions reads :func:`read_skills` and listens with
@@ -34,6 +36,7 @@ from typing import TYPE_CHECKING, Any
 from omnigent.errors import ErrorCode, OmnigentError
 from omnigent.factory.skill_docs import is_revision_conflict, is_store_error, skill_max_bytes
 from omnigent.omni_agents import agent_block
+from omnigent.server.auth import LEVEL_EDIT, LEVEL_MANAGE
 
 if TYPE_CHECKING:
     from omnigent.factory.runtime import FactoryRuntime
@@ -285,6 +288,24 @@ def agent_project_active(factory: FactoryRuntime, project_id: str) -> bool:
     )
 
 
+#: What a person who may not replace a shared skill is told.
+NOT_YOURS_SKILL = (
+    "Only a Manager, or the person who last changed this skill, can replace or delete it. "
+    "A new skill needs a new name."
+)
+
+
+def may_replace(current: AgentSkill | None, level: int | None, person: str | None) -> bool:
+    """Whether *person*, at *level*, may replace or delete *current* on the shared board.
+
+    As for shared memory: a Manager may change any skill, and anyone else only one they
+    last wrote. A new skill is anyone's to add.
+    """
+    if current is None or (level or 0) >= LEVEL_MANAGE:
+        return True
+    return person is not None and current.updated_by == person
+
+
 def _store_error(error: ValueError) -> OmnigentError:
     _logger.info("Skill write refused by the store: %s", type(error).__name__)
     return _invalid(f"Couldn't save the skill: {error}")
@@ -480,15 +501,25 @@ def read_save(factory: FactoryRuntime, project_id: str, save_id: str) -> Pending
 
 
 def decide_save(
-    factory: FactoryRuntime, project_id: str, save_id: str, *, person: str | None, choice: str
+    factory: FactoryRuntime,
+    project_id: str,
+    save_id: str,
+    *,
+    person: str | None,
+    choice: str,
+    level: int | None,
 ) -> tuple[str, AgentSkill | None]:
     """*person*'s answer: ``"everyone"`` applies the change, ``"discard"`` drops it.
 
-    The pending save is removed only once the change is applied, so a refused
-    write leaves it for the person to try again or discard.
+    Sharing needs *person* to be an Editor, and to be allowed to replace the skill
+    (:func:`may_replace`), as for shared memory. The pending save is removed only once
+    the change is applied, so a refused write leaves it for the person to try again or
+    discard.
 
+    :param level: *person*'s level on the agent.
     :returns: ``"saved"`` with the skill, or ``"deleted"`` or ``"discarded"`` with ``None``.
-    :raises OmnigentError: ``NOT_FOUND`` for a missing save or someone else's.
+    :raises OmnigentError: ``NOT_FOUND`` for a missing save or someone else's;
+        ``FORBIDDEN`` when *person* may not share this change.
     """
     if choice not in CHOICES:
         raise _invalid(f"choice is one of {', '.join(CHOICES)}")
@@ -498,6 +529,14 @@ def decide_save(
     skill: AgentSkill | None = None
     status = "discarded"
     if choice == "everyone":
+        if (level or 0) < LEVEL_EDIT:
+            raise OmnigentError(
+                "Only an Editor of this agent can save a skill for everyone",
+                code=ErrorCode.FORBIDDEN,
+            )
+        current = read_skill(factory, project_id, pending.change.name)
+        if not may_replace(current, level, person):
+            raise OmnigentError(NOT_YOURS_SKILL, code=ErrorCode.FORBIDDEN)
         if pending.delete:
             delete_skill(factory, project_id, pending.change.name)
             status = "deleted"
@@ -533,8 +572,9 @@ follow this checklist") or when you notice you repeat one. Write it with \
 `omni_skill_write`; change or remove it the same way, or with `omni_skill_delete`.
 - **Use them:** below are each skill's name and description. When one is relevant, \
 read it in full with `omni_skill_read` and follow it.
-- In a person's private chat, a new or changed skill waits for their OK, since \
-everyone will use it. Tell them so in one line.
+- In a person's private chat, or on a task someone asked for, a new or changed skill \
+waits for that person's OK, since everyone will use it, unless it cites a `source` \
+everyone with access can see. Tell them so in one line.
 - A person's own procedures that aren't for everyone stay as their saved workflows."""
 )
 

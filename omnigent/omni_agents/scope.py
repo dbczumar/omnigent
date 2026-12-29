@@ -434,6 +434,20 @@ def task_requester(
     return next(iter(people)) if len(people) == 1 else None
 
 
+def is_task_worker(factory: FactoryRuntime, project_id: str, conversation: Conversation) -> bool:
+    """Whether *conversation* (or its root) is linked to a ticket on the project.
+
+    Such a session works on someone's task, so it acts with that task's requester's
+    rights. A linked session with no single requester must be refused, not treated as
+    an unrestricted role. A server without permissions has one person, so nothing here.
+    """
+    if not factory.authenticated:
+        return False
+    root = _root(factory, conversation)
+    candidates = sorted({conversation.id} | ({root.id} if root is not None else set()))
+    return bool(factory.tickets.tickets_linked_to_sessions(project_id, candidates, limit=1))
+
+
 def message_refusal(
     factory: FactoryRuntime, source: Conversation, target: Conversation
 ) -> str | None:
