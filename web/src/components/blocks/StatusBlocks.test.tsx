@@ -1652,6 +1652,32 @@ describe("HarnessSwitchMarker", () => {
     );
   });
 
+  it("shows the new harness's glyph in a pill on dashed rules", () => {
+    render(<HarnessSwitchMarker from="Claude Code" to="Codex" />);
+
+    const divider = screen.getByTestId("harness-switch-divider");
+    const pill = divider.querySelector(".rounded-full");
+    expect(pill).not.toBeNull();
+    expect(pill?.querySelector("svg, img")).not.toBeNull();
+    expect(divider.querySelectorAll(".border-dashed")).toHaveLength(2);
+  });
+
+  it("finds the glyph from an agent name when the item has no label", () => {
+    render(<HarnessSwitchMarker from="claude-native-ui" to="codex-native-ui" />);
+
+    const pill = screen.getByTestId("harness-switch-divider").querySelector(".rounded-full");
+    expect(pill).not.toBeNull();
+    expect(pill?.querySelector("svg, img")).not.toBeNull();
+  });
+
+  it("leaves the glyph out for a harness it doesn't know", () => {
+    render(<HarnessSwitchMarker from="Claude Code" to="Mystery" />);
+
+    const pill = screen.getByTestId("harness-switch-divider").querySelector(".rounded-full");
+    expect(pill).not.toBeNull();
+    expect(pill?.querySelector("svg, img")).toBeNull();
+  });
+
   it("says so when the new harness starts without the thread", () => {
     render(<HarnessSwitchMarker from="Claude Code" to="Cursor" carried={false} />);
 
