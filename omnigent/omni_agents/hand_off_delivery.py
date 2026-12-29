@@ -55,7 +55,7 @@ def note_delivery(
 
     :returns: Whether a note was written.
     """
-    from omnigent.factory.ticket_store import EventActor
+    from omnigent.planes.project_records import EventActor
 
     event = factory.tickets.append_event(
         project.id,
