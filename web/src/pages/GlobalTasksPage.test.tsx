@@ -249,6 +249,32 @@ describe("GlobalTasksPage", () => {
     );
   });
 
+  it("lists a task nobody has picked up under Not started, never as in progress", async () => {
+    renderPage({
+      list: {
+        ...listing,
+        data: [
+          task({
+            id: "t-waiting",
+            title: "Ask me red or green",
+            stage: { id: "open", name: "To do", is_complete: false, outcome: null },
+            started: false,
+          }),
+        ],
+      },
+    });
+    const waiting = await screen.findByTestId("global-task-t-waiting");
+    expect(screen.getByRole("heading", { name: /^Not started/ })).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: /^In progress/ })).toBeNull();
+    expect(within(waiting).getByLabelText("Not started")).toBeTruthy();
+    expect(within(waiting).queryByLabelText("In progress")).toBeNull();
+    // Grouped by project, the row names its state itself.
+    const user = userEvent.setup();
+    await user.click(screen.getByTestId("global-tasks-display"));
+    await user.click(await screen.findByRole("menuitemradio", { name: "Project" }));
+    expect(screen.getByTestId("task-row-state-t-waiting")).toHaveTextContent("Not started");
+  });
+
   it("gives every row one phone block: title on two lines, then its agent and date", async () => {
     renderPage({
       list: {

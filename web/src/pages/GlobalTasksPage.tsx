@@ -5,6 +5,7 @@ import {
   CircleAlertIcon,
   CircleCheckIcon,
   CircleDotIcon,
+  CircleIcon,
   CircleXIcon,
   FilterIcon,
   FolderIcon,
@@ -409,6 +410,8 @@ function StateIcon({ task }: { task: GlobalTask }) {
       <CircleCheckIcon className="size-4 text-violet-600" aria-label="Done" />
     );
   }
+  if (task.started === false)
+    return <CircleIcon className="size-4 text-muted-foreground" aria-label="Not started" />;
   return <CircleDotIcon className="size-4 text-amber-500" aria-label="In progress" />;
 }
 

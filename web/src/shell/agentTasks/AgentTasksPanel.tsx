@@ -527,7 +527,9 @@ function ProjectLink({
 function StateChip({ task }: { task: GlobalTask }) {
   const listed = listedTaskState(task);
   const state: TaskState | typeof PAUSED_BUDGET_LABEL =
-    listed === "In progress" && task.paused === "budget" ? PAUSED_BUDGET_LABEL : listed;
+    (listed === "In progress" || listed === "Not started") && task.paused === "budget"
+      ? PAUSED_BUDGET_LABEL
+      : listed;
   const tone =
     state === "Waiting on you"
       ? "bg-amber-100 text-amber-800 dark:bg-amber-950/40 dark:text-amber-300"
@@ -555,7 +557,7 @@ function StateChip({ task }: { task: GlobalTask }) {
         </span>
       ) : (
         task.stuck &&
-        state === "In progress" && (
+        (state === "In progress" || state === "Not started") && (
           <span className="rounded bg-red-50 px-1.5 py-0.5 font-medium text-red-700 dark:bg-red-950/40 dark:text-red-300">
             Stuck {stuckDays(task)}d
           </span>
