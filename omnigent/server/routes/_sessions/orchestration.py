@@ -493,6 +493,7 @@ from omnigent.server.routes._sessions.helpers import (
     _wait_for_runner_client,
     cost_display_hidden,
     deferred_wake_actor_enforced,
+    move_agent_legacy_auto_pick,
     reconcile_orphaned_running_status,
 )
 from omnigent.server.runner_session_init import RunnerSessionInitializer, complete_session_init
@@ -11999,6 +12000,11 @@ async def _dispatch_session_event_to_runner_impl(
     """
     from omnigent.server.session_journal import require_current_workflow_run
 
+    # An agent session pinned to a model its host names no default moves first,
+    # so this message already runs on the model it moved to.
+    moved_model = await move_agent_legacy_auto_pick(conv, conversation_store, host_registry)
+    if moved_model is not None:
+        conv = replace(conv, model_override=moved_model)
     # A delivery's notice needs a current runner, its own project and an open beta gate.
     if connection_delivery is not None and not (
         conv.runner_id is not None
@@ -12360,7 +12366,7 @@ async def _dispatch_session_event_to_runner_impl(
                 # The executor speaks the pane's own vocabulary, so it takes the
                 # routed id; ``None`` when the pane has no spelling for it.
                 model_override=(
-                    _native_routed_model if _native_applied_model is not None else None
+                    _native_routed_model if _native_applied_model is not None else moved_model
                 ),
                 input_delivery=input_delivery,
                 agent_revision=agent_revision,
