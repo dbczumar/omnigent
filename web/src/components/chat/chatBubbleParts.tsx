@@ -1937,6 +1937,8 @@ function AssistantBubble({
   const conversationId = scopedConversationId ?? activeConversationId;
   const rootSessionStatus = useChatStore((s) => s.sessionStatus);
   const rootHasPendingElicitation = useChatStore((s) => hasPendingElicitationBlock(s.blocks));
+  // When this tab saw the latest turn end; its reply can still be on the way.
+  const rootTurnEndedAt = useChatStore((s) => s.activeResponse?.completedAt ?? null);
   const sessionStatus = scopedConversationId ? scopedState.sessionStatus : rootSessionStatus;
   // A pending blocking elicitation means the turn is parked awaiting the user — still in
   // flight even when its lifecycle or the session status reads settled.
@@ -2078,6 +2080,11 @@ function AssistantBubble({
   // A bubble carrying an error but no prose stands alone as a thread-level
   // element — the hover footer belongs to assistant text, not to the error.
   const errorOnly = hasError && !markdownText;
+  // Mid-turn, a bubble with no prose yet would show a row of actions and a time with nothing
+  // to act on. Background work alone doesn't count: its turn is over.
+  const liveWithoutProse =
+    !markdownText &&
+    (bubble.lifecycle === "streaming" || (isLastAssistant && sessionStatus === "running"));
   // A bubble whose items are all errors (e.g. an undelivered-message notice) is a
   // thread-level card, not an assistant reply, so it takes the "error" role; a
   // failed turn that still produced tool or reasoning output keeps the assistant role.
@@ -2150,23 +2157,25 @@ function AssistantBubble({
             onContinue={recoveryDisabled ? undefined : () => continueTurn()}
           />
         )}
-        {conversationOnly && isLastAssistant && !bubble.continued && !stoppedEarly && (
-          <TurnQuietNotice
-            items={mainItems}
-            lifecycle={bubble.lifecycle}
-            // A turn parked on the person's answer isn't stuck, so it gets no quiet line.
-            live={
-              !hasPendingElicitation &&
-              isTurnPossiblyLive({
+        {/* A turn parked on the person's answer is neither stuck nor over, so it gets no line. */}
+        {conversationOnly &&
+          isLastAssistant &&
+          !bubble.continued &&
+          !stoppedEarly &&
+          !hasPendingElicitation && (
+            <TurnQuietNotice
+              items={mainItems}
+              lifecycle={bubble.lifecycle}
+              endedAt={scopedConversationId ? null : rootTurnEndedAt}
+              live={isTurnPossiblyLive({
                 sessionStatus,
                 turnLifecycle: bubble.lifecycle,
                 isLastAssistant,
                 hasPendingElicitation,
                 showsWorking,
-              })
-            }
-          />
-        )}
+              })}
+            />
+          )}
         {bubble.lifecycle === "cancelled" && (
           <p
             className="mt-1 flex items-center gap-1 text-sm text-muted-foreground"
@@ -2176,8 +2185,8 @@ function AssistantBubble({
             <span>Interrupted</span>
           </p>
         )}
-        {/* Skip fold-only and error-only bubbles. Order: actions, then timestamp. */}
-        {!foldOnly && !errorOnly && (
+        {/* Skip fold-only, error-only and live prose-less bubbles. Order: actions, then timestamp. */}
+        {!foldOnly && !errorOnly && !liveWithoutProse && (
           <>
             {visibilityToggle}
             <div
@@ -2246,9 +2255,9 @@ function AssistantBubble({
             <SideChatAnchorLink links={sideChatLinks} />
           </>
         )}
-        {/* Fold-only and error-only bubbles have no action row; their model and
-            effort still need a home once the receipts leave the body. */}
-        {(foldOnly || errorOnly) && turnSettings && (
+        {/* Fold-only, error-only and live prose-less bubbles have no action row; their
+            model and effort still need a home once the receipts leave the body. */}
+        {(foldOnly || errorOnly || liveWithoutProse) && turnSettings && (
           <div className="flex items-center" data-testid="message-info-row">
             <TurnSettingsInfo settings={turnSettings} />
           </div>

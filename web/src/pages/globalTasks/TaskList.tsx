@@ -31,6 +31,7 @@ import {
   hasProject,
   isOverdue,
   NOT_STARTED_GROUP,
+  STUCK_GROUP,
   type TaskGroups,
 } from "@/pages/globalTasks/taskGrouping";
 import { briefForViewer, questionForViewer } from "@/projectHome/factoryTicketLabels";
@@ -132,6 +133,8 @@ export function TaskList({
           icon={
             grouping === "project" ? (
               <FolderIcon className="size-4 text-muted-foreground" />
+            ) : group.key === STUCK_GROUP ? (
+              <CircleAlertIcon className="size-4 text-red-600" />
             ) : group.key === NOT_STARTED_GROUP ? (
               <CircleIcon className="size-4 text-muted-foreground" />
             ) : (
@@ -234,6 +237,7 @@ function StateIcon({ task }: { task: GlobalTask }) {
       <CircleCheckIcon className="size-4 text-violet-600" aria-label="Done" />
     );
   }
+  if (task.stuck) return <CircleAlertIcon className="size-4 text-red-600" aria-label="Stuck" />;
   if (task.started === false)
     return <CircleIcon className="size-4 text-muted-foreground" aria-label="Not started" />;
   return <CircleDotIcon className="size-4 text-amber-500" aria-label="In progress" />;
@@ -294,9 +298,8 @@ export function TaskRow({
         address: task.ask != null,
       });
   const overdue = isOverdue(task);
-  const handOff = handOffStatus(task);
-  // These name an agent or a reason, so they run long; Paused and Overdue are short.
-  const flagsBelow = handOff != null || task.stuck;
+  // A reason runs long; Paused and Overdue are short.
+  const flagsBelow = task.stuck;
   // The row's icon carries its state, whatever the grouping, so only Canceled (which
   // shares Done's section) is spelled out; Stuck and Paused have their own flags.
   const state = listedTaskState(task);
@@ -313,7 +316,9 @@ export function TaskRow({
     task.via ? `via ${task.via}` : null,
     requester ? `requested by ${requester}` : null,
   ].filter(Boolean);
-  const hasDetails = details.length > 0 || task.task_project != null || extra != null;
+  const handOff = handOffStatus(task);
+  const hasDetails =
+    details.length > 0 || handOff != null || task.task_project != null || extra != null;
   return (
     <div
       role="button"
@@ -369,6 +374,12 @@ export function TaskRow({
             data-testid={`task-row-details-${task.id}`}
           >
             {details.length > 0 && <span className="min-w-0 truncate">{details.join(" · ")}</span>}
+            {handOff && details.length > 0 && <span aria-hidden="true">·</span>}
+            {handOff && (
+              <span className="min-w-0 truncate" data-testid={`task-row-hand-off-${task.id}`}>
+                {handOff}
+              </span>
+            )}
             {task.task_project && <ProjectLink task={task} project={task.task_project} />}
             {extra != null && (
               <span className="min-w-0 truncate" data-testid={`task-row-extra-${task.id}`}>
@@ -416,14 +427,6 @@ export function TaskRow({
             data-testid={`task-row-paused-${task.id}`}
           >
             {PAUSED_BUDGET_LABEL}
-          </span>
-        )}
-        {handOff && (
-          <span
-            className={cn(FLAG_CLASS, "bg-muted text-muted-foreground")}
-            data-testid={`task-row-hand-off-${task.id}`}
-          >
-            {handOff}
           </span>
         )}
         {task.stuck && (

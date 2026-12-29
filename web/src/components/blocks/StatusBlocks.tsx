@@ -29,7 +29,8 @@ import {
   XIcon,
   type LucideIcon,
 } from "lucide-react";
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { QueryClient, QueryClientContext, useQuery } from "@tanstack/react-query";
+import { useContext, useEffect, useId, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { CodeBlock, CodeBlockHeader, CodeBlockTitle } from "@/components/ai-elements/code-block";
 import { ComposerAgentIcon } from "@/components/ComposerAgentIcon";
@@ -42,6 +43,8 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { shortModelName } from "@/components/CostRoutingControl";
 import { DisabledActionTooltip } from "@/components/DisabledActionTooltip";
 import { useScopedConversationId } from "@/components/chat/conversationScope";
+import { sessionQueryOptions } from "@/hooks/useSession";
+import { OMNI_AGENT_THREAD_LABEL } from "@/lib/omniAgentsApi";
 import { copyText } from "@/lib/clipboard";
 import { splitTaskReferences } from "@/lib/taskNotice";
 import { NATIVE_CODING_AGENTS } from "@/lib/nativeCodingAgents";
@@ -55,7 +58,7 @@ import {
   subagentScopeLabel,
 } from "@/lib/routingDecision";
 import { cn } from "@/lib/utils";
-import { FactoryTicketLink } from "./FactoryTicketLink";
+import { AgentTaskLink, FactoryTicketLink, useFactoryTicketLinks } from "./FactoryTicketLink";
 import { TOOL_SURFACE_WIDTH_CLASS } from "./toolSurface";
 
 interface ErrorBannerProps {
@@ -1085,11 +1088,38 @@ export function HarnessSwitchMarker({
   );
 }
 
+// Read by isolated renders with no QueryClientProvider; it never fetches.
+const NOTICE_QUERY_CLIENT = new QueryClient();
+
 /**
  * One-time note in an Omni Agent's thread, shown on a person's first task: what
  * they put in tasks is visible to the agent's Managers.
  */
 export function TaskNotice({ text }: { text: string }) {
+  const scope = useFactoryTicketLinks();
+  const conversationId = useScopedConversationId();
+  // The chat's own project, from the cached session (no fetch): a notice names the
+  // chat's own tasks, so they link even before the chat's link scope has loaded.
+  const queryClient = useContext(QueryClientContext) ?? NOTICE_QUERY_CLIENT;
+  const session = useQuery({ ...sessionQueryOptions(conversationId), enabled: false }, queryClient);
+  // Only an agent's thread shows its Tasks panel, so only there can a task open in it.
+  const projectId = session.data?.labels?.[OMNI_AGENT_THREAD_LABEL]
+    ? (session.data.projectId ?? null)
+    : null;
+  const link = (reference: string, at: number) => {
+    if (scope?.agentSessionId || !conversationId || !projectId)
+      return <FactoryTicketLink key={at} reference={reference} />;
+    return (
+      <AgentTaskLink
+        key={at}
+        conversationId={conversationId}
+        projectId={projectId}
+        ticket={{ reference }}
+      >
+        {reference}
+      </AgentTaskLink>
+    );
+  };
   return (
     <div
       className="not-prose flex w-full items-start gap-2 rounded-md border border-border bg-muted/40 px-3 py-2 text-xs text-muted-foreground"
@@ -1099,11 +1129,7 @@ export function TaskNotice({ text }: { text: string }) {
       <EyeIcon aria-hidden="true" className="mt-0.5 size-3.5 shrink-0" />
       <span className="min-w-0 break-words">
         {splitTaskReferences(text).map((part) =>
-          typeof part === "string" ? (
-            part
-          ) : (
-            <FactoryTicketLink key={part.at} reference={part.reference} />
-          ),
+          typeof part === "string" ? part : link(part.reference, part.at),
         )}
       </span>
     </div>

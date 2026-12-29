@@ -13773,16 +13773,26 @@ describe("Composer Stop for queued messages", () => {
 
   it("offers Stop on an idle session whose messages wait on the server", () => {
     useChatStore.setState({
-      pendingUserMessages: [{ tempId: "pin_1", content: "From Omni: tidy it", replayed: true }],
+      pendingUserMessages: [
+        {
+          tempId: "pin_1",
+          content: [{ type: "input_text", text: "From Omni: tidy it" }],
+          replayed: true,
+        },
+      ],
     });
     vi.useFakeTimers();
-    onTestFinished(() => vi.useRealTimers());
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
     const props = composerProps({ status: "idle" });
     render(<Composer {...props} />);
 
     // A native agent may still be picking the message up.
     expect(screen.queryByRole("button", { name: "Stop" })).not.toBeInTheDocument();
-    act(() => vi.advanceTimersByTime(3_000));
+    act(() => {
+      vi.advanceTimersByTime(3_000);
+    });
     fireEvent.click(screen.getByRole("button", { name: "Stop" }));
     expect(props.onStop).toHaveBeenCalledTimes(1);
 
@@ -13792,11 +13802,17 @@ describe("Composer Stop for queued messages", () => {
   });
 
   it("keeps Send for an idle session with only an unsaved local message", () => {
-    useChatStore.setState({ pendingUserMessages: [{ tempId: "tmp_1", content: "hi" }] });
+    useChatStore.setState({
+      pendingUserMessages: [{ tempId: "tmp_1", content: [{ type: "input_text", text: "hi" }] }],
+    });
     vi.useFakeTimers();
-    onTestFinished(() => vi.useRealTimers());
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
     render(<Composer {...composerProps({ status: "idle" })} />);
-    act(() => vi.advanceTimersByTime(3_000));
+    act(() => {
+      vi.advanceTimersByTime(3_000);
+    });
     expect(screen.queryByRole("button", { name: "Stop" })).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Send" })).toBeInTheDocument();
   });

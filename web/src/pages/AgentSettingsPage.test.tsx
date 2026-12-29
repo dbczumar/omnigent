@@ -60,8 +60,8 @@ vi.mock("@/projectHome/FactoryShareDialog", () => ({
 }));
 
 vi.mock("@/shell/AgentShareDialog", () => ({
-  AgentShareDialog: ({ agent }: { agent: OmniAgent }) => (
-    <div data-testid="agent-share-dialog">{agent.project_id}</div>
+  AgentShareDialog: ({ agent: shared }: { agent: OmniAgent }) => (
+    <div data-testid="agent-share-dialog">{shared.project_id}</div>
   ),
 }));
 

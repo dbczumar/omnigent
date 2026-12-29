@@ -130,7 +130,7 @@ async def test_omni_schedules_an_automation_its_owner_asks_for_without_a_card(
     assert evaluated.status_code == 200, evaluated.text
     assert evaluated.json()["result"] == "POLICY_ACTION_ALLOW"
     listed_sessions = await client.get(
-        "/v1/sessions", params={"project": omni["name"]}, headers=HEADERS
+        "/v1/sessions", params={"project": omni["name"], "visibility": "all"}, headers=HEADERS
     )
     assert listed_sessions.status_code == 200, listed_sessions.text
     row = next(r for r in listed_sessions.json()["data"] if r["id"] == session_id)
