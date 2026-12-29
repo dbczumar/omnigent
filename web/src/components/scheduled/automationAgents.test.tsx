@@ -79,6 +79,13 @@ describe("an automation's row", () => {
     expect(screen.getByTestId("task-agent")).toHaveAttribute("data-agent-id", "proj_omni");
   });
 
+  it("keeps the agent out of the text that shortens on a narrow row", () => {
+    renderRow(task({ omniAgentId: OMNI.id, omniAgent: OMNI, nextRunAt: "2026-03-10T16:00:30Z" }));
+    const text = screen.getByTestId("task-schedule-text");
+    expect(text).toHaveTextContent("Every day at 9:00 AM · Next run in 4 hours");
+    expect(text).not.toContainElement(screen.getByTestId("task-agent"));
+  });
+
   it("marks a created agent with the sidebar's bot, not a letter", () => {
     renderRow(task({ omniAgentId: SHARED.id, omniAgent: SHARED }));
     const agent = screen.getByTestId("task-agent");

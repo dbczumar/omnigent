@@ -208,6 +208,23 @@ The tagger needs their own login, their own chat with the agent, and Editor
 access or more; anyone else gets the agent's refusal in the thread. A tag on
 someone else's built-in Omni gets "This is <owner>'s chief of staff."
 
+#### Its own app ("Add to Slack")
+
+An agent's owner or Managers can give it its own Slack app, and so its own
+@-handle, from the Slack row on the agent's settings page. The server creates
+the app from a manifest named after the agent, then shows "Waiting for a Slack
+admin to approve" with an install link to send an admin. Once the admin
+installs it, the row reads "In Slack as @<handle>". The server needs:
+
+- `OMNIGENT_SLACK_APP_CONFIG_TOKEN`: an app configuration token from a Slack
+  workspace admin, which `apps.manifest.create` takes.
+- A credential cipher (`OMNIGENT_CREDENTIAL_CIPHER` and its key), since each
+  app's client secret and bot token are kept in the encrypted credential store.
+- Optionally `OMNIGENT_SLACK_APP_REDIRECT_URL`, the public URL of
+  `/v1/omni-agents/slack/oauth/callback`, when the server can't tell its own.
+
+Without the token or the cipher, the row says the server isn't set up for it.
+
 ## Authentication
 
 The Slack integration supports accounts, OIDC, and Databricks Apps deployments

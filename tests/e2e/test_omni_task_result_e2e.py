@@ -201,6 +201,58 @@ async def test_one_created_agent_hears_how_a_task_it_handed_another_created_agen
     assert heard == [f"{asked['reference']} is done: Shipped build 42."]
 
 
+async def test_a_chat_that_handed_a_task_over_hears_when_that_task_is_stuck(
+    factory_server: tuple[httpx.AsyncClient, str],  # noqa: F811
+) -> None:
+    client, db_uri = factory_server
+    omni_id = _agent_project(db_uri)
+    activated = await client.post(f"/v1/omni-agents/{omni_id}/activate", headers=HEADERS)
+    assert activated.status_code == 200, activated.text
+    omni_chat = _session(db_uri, omni_id, ALICE)
+    omni_chat_id = omni_chat[ORCHESTRATION_SOURCE_HEADER]
+    failed, made = await _call(
+        client, omni_chat, "omni_agent_create", name="Deploys", description="Ships builds"
+    )
+    assert not failed, made
+    failed, picked = await _call(client, omni_chat, "agent_list", agent_id=made["id"])
+    assert not failed, picked
+    thread_id = picked["data"][0]["session_id"]
+    SqlAlchemyConversationStore(db_uri).set_host_id(
+        thread_id, uuid.uuid4().hex, workspace="/work/deploys"
+    )
+    failed, asked = await _call(
+        client, omni_chat, "omni_task_record", title="Ship it", handed_to=made["id"]
+    )
+    assert not failed, asked
+    token = f"runner-{uuid.uuid4().hex}"
+    SqlAlchemyConversationStore(db_uri).set_runner_id(thread_id, token_bound_runner_id(token))
+    thread = {
+        "X-Forwarded-Email": ALICE,
+        ORCHESTRATION_SOURCE_HEADER: thread_id,
+        RUNNER_TUNNEL_TOKEN_HEADER: token,
+    }
+    failed, task = await _call(
+        client, thread, "omni_task_record", title="Ship it", asked_by_session=omni_chat_id
+    )
+    assert not failed, task
+
+    # The task can't go on; Omni's chat hears why under its own number, not "filed it".
+    failed, flagged = await _call(
+        client,
+        thread,
+        "ticket_update",
+        ticket_id=task["id"],
+        add_labels=[{"key": "stuck", "value": "no host is available to run it"}],
+    )
+    assert not failed, flagged
+    deadline = asyncio.get_running_loop().time() + 30
+    heard = await _outcome_lines(client, omni_chat_id)
+    while not heard and asyncio.get_running_loop().time() < deadline:
+        await asyncio.sleep(0.2)
+        heard = await _outcome_lines(client, omni_chat_id)
+    assert heard == [f"{asked['reference']} is stuck: no host is available to run it."]
+
+
 async def test_with_two_tasks_handed_over_the_line_goes_to_the_one_the_agent_named(
     factory_server: tuple[httpx.AsyncClient, str],  # noqa: F811
 ) -> None:

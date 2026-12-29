@@ -71,15 +71,21 @@ export function FactorySessionIdentity({
   );
 }
 
-/** The confirmed Lead of the current session, centered on the header edge. */
+/**
+ * Who the current session talks to, centered on the header edge: its confirmed Lead
+ * (Otto), or the agent whose thread it is.
+ */
 export function FactoryLeadPortrait({
   name,
   agentName,
   harness,
+  avatar,
 }: {
   name: string;
   agentName?: string | null;
   harness?: string | null;
+  /** Drawn at 32px in place of Otto. */
+  avatar?: ReactNode;
 }) {
   return (
     <div
@@ -91,7 +97,9 @@ export function FactoryLeadPortrait({
         aria-label={`${name} agent`}
         className="relative grid size-12 place-items-center rounded-xl border border-border/70 bg-background"
       >
-        <PixelOmni avatar={otto} size={32} scene="default" background={false} decorative />
+        {avatar ?? (
+          <PixelOmni avatar={otto} size={32} scene="default" background={false} decorative />
+        )}
         <span className="absolute -right-1 -bottom-1 grid size-5 place-items-center rounded-full border border-border/70 bg-background shadow-xs">
           <ComposerAgentIcon
             agent={{ name: agentName ?? "", harness: harness ?? null }}

@@ -1,15 +1,20 @@
 import { useQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
 
+import { SquareTerminalIcon } from "lucide-react";
+
 import {
   PendingApprovalCard,
   useApprovalVerdicts,
   usePendingApprovalItems,
 } from "@/components/approvals/pendingApprovals";
+import { Button } from "@/components/ui/button";
 import type { Conversation } from "@/hooks/useConversations";
 import type { GlobalTask } from "@/lib/globalTasksApi";
 import { authenticatedFetch } from "@/lib/identity";
+import { TERMINAL_PROMPT_BLOCKED_ON } from "@/lib/events";
 import type { InboxItem } from "@/lib/inbox";
+import { useNavigate } from "@/lib/routing";
 import { sessionRoutingHostId, setSessionHost, setSessionParent } from "@/lib/sessionHost";
 import { type SessionListWireItem, nullsToUndefined } from "@/lib/sessionListCache";
 import { apiErrorFromResponse } from "@/lib/sessionsApi";
@@ -67,25 +72,83 @@ export function useAgentSessionApprovals(projectId: string | null, tasks: Global
     );
     return shown.size === 0 ? allItems : allItems.filter((item) => !shown.has(item.row.id));
   }, [allItems, tasks]);
+  // A prompt with a card is listed above; one only the terminal can answer has none to show.
+  const terminalWaits = useMemo(
+    () =>
+      rows.filter(
+        (row) =>
+          row.status === "running" && !!row.blocked_on && !(row.pending_elicitations_count ?? 0),
+      ),
+    [rows],
+  );
   const snapshotVersionKey = snapshotQueries.map((query) => query.dataUpdatedAt ?? 0).join(",");
   const verdicts = useApprovalVerdicts(items, snapshotVersionKey);
-  return { items, ...verdicts };
+  return { items, terminalWaits, count: items.length + terminalWaits.length, ...verdicts };
 }
 
-/** The agent's waiting approvals, each answerable in place with the session's own card. */
+/**
+ * What a session parked in its terminal waits for, in the chat's words.
+ *
+ * @param row - A session whose agent is parked on a terminal prompt.
+ * @returns e.g. `"Waiting for you in the agent's terminal (approve Write: notes.py)."`
+ */
+export function terminalWaitText(row: Conversation): string {
+  if (row.blocked_on === TERMINAL_PROMPT_BLOCKED_ON) {
+    // Inferred from the terminal's screen, so the wording stays tentative.
+    return "Something in the agent's terminal may need your input.";
+  }
+  if (row.blocked_on === "permission prompt") {
+    return "Waiting for your approval in the agent's terminal.";
+  }
+  return `Waiting for you in the agent's terminal (${row.blocked_on}).`;
+}
+
+function TerminalWaitCard({ row }: { row: Conversation }) {
+  const navigate = useNavigate();
+  return (
+    <div
+      className="flex flex-col gap-2 rounded-md border border-border bg-background p-3"
+      data-testid={`agent-terminal-wait-${row.id}`}
+    >
+      <div className="flex items-start gap-2">
+        <SquareTerminalIcon aria-hidden className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
+        <div className="min-w-0">
+          {row.title && <p className="truncate text-sm font-medium">{row.title}</p>}
+          <p className="text-sm text-muted-foreground">{terminalWaitText(row)}</p>
+        </div>
+      </div>
+      <Button
+        size="xs"
+        className="self-end"
+        componentId="agent-tasks.open-terminal-wait"
+        onClick={() => navigate(`/c/${encodeURIComponent(row.id)}?view=terminal`)}
+      >
+        Open Terminal view
+      </Button>
+    </div>
+  );
+}
+
+/**
+ * The agent's waiting approvals, each answerable in place with the session's own card, then
+ * the sessions parked on a prompt only their terminal can answer, each opening that terminal.
+ */
 export function AgentSessionApprovalCards({
   approvals,
 }: {
   approvals: ReturnType<typeof useAgentSessionApprovals>;
 }) {
-  const { items, verdictFor, failureFor, makeSubmit } = approvals;
-  return items.map((item: InboxItem) => (
-    <PendingApprovalCard
-      key={`${item.row.id}:${item.elicitation.elicitationId}`}
-      item={item}
-      verdict={verdictFor(item)}
-      sendFailure={failureFor(item)}
-      onSubmit={makeSubmit(item)}
-    />
-  ));
+  const { items, terminalWaits, verdictFor, failureFor, makeSubmit } = approvals;
+  return [
+    ...items.map((item: InboxItem) => (
+      <PendingApprovalCard
+        key={`${item.row.id}:${item.elicitation.elicitationId}`}
+        item={item}
+        verdict={verdictFor(item)}
+        sendFailure={failureFor(item)}
+        onSubmit={makeSubmit(item)}
+      />
+    )),
+    ...terminalWaits.map((row) => <TerminalWaitCard key={`terminal:${row.id}`} row={row} />),
+  ];
 }

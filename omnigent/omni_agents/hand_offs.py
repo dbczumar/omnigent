@@ -31,6 +31,8 @@ _logger = logging.getLogger(__name__)
 HAND_OFF_THREAD_LABEL = "omni-via-thread"
 #: The chat that handed it off, which hears when it doesn't start.
 HAND_OFF_CHAT_LABEL = "omni-via-chat"
+#: On a task flagged Stuck because work it waits on is: that ticket, as ``project:ticket``.
+STUCK_VIA_LABEL = "stuck-via"
 #: On a task one agent's thread recorded for another agent's chat: that asking chat.
 ASKED_BY_LABEL = "omni-asked-by"
 #: A hand-off whose agent hasn't taken a turn on it this long after it was sent is stalled.
@@ -58,6 +60,10 @@ def own_work_stall_reason(waited_seconds: float) -> str:
 
 #: How long a started worker may go without writing anything while its task hasn't moved.
 OWN_WORK_QUIET_SECONDS = 2 * HAND_OFF_STALL_SECONDS
+
+
+#: Why a task whose worker never got a host is flagged Stuck, in the person's words.
+OWN_WORK_NO_HOST_REASON = "No host is available to run it"
 
 
 def own_work_quiet_reason(quiet_seconds: float) -> str:

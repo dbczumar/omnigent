@@ -58,7 +58,7 @@ function WorkflowAutomationRow({ automation, now }: { automation: ScheduledTask;
   const triggerMode = automation.sessionMode === "continue" && isTriggerPrompt(automation.prompt);
   const nextRun =
     triggerMode || automation.triggerConfig ? null : formatNextRunAt(automation.nextRunAt, now);
-  const lastRun = formatRunTimestamp(automation.lastRunAt, now);
+  const lastRun = formatRunTimestamp(automation.lastRunAt, now, automation.timezone);
   return (
     <li
       className="relative rounded-lg px-2 py-2.5 transition-colors hover:bg-muted/60 has-[a:focus-visible]:bg-muted/60"
