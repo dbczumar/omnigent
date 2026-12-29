@@ -20891,6 +20891,8 @@ def test_each_sandboxed_session_keeps_its_own_root_pin(
     assert first is not None and second is not None
     assert _read_items(transcript, first) == []
     assert [item.item_type for item in _read_items(transcript, second)] == ["message"]
+
+
 def test_a_budget_api_error_reads_as_one_plain_line() -> None:
     from omnigent.harnesses.claude_native.bridge import _display_text
 

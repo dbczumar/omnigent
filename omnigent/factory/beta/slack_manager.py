@@ -74,7 +74,6 @@ from omnigent.server.routes.scheduled_task_permissions import (
     owns_scheduled_task,
     scheduled_task_owner_id,
 )
-from omnigent.server.scheduled.trigger_templates import trigger_fingerprint
 
 if TYPE_CHECKING:
     from omnigent.entities import Conversation, Project, ScheduledTask
