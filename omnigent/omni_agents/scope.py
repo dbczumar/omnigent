@@ -49,7 +49,7 @@ from omnigent.stores.conversation_store import PROJECT_IDENTITY_LABEL_KEY
 _logger = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
-    from omnigent.entities import Conversation
+    from omnigent.entities import Conversation, Project
     from omnigent.factory.runtime import FactoryRuntime
 
 #: The label every recorded task carries, so task lists and scope checks can find them.
@@ -394,12 +394,13 @@ def filter_result(factory: FactoryRuntime, scope: PersonScope, tool: str, payloa
     return {**payload, "data": kept}
 
 
-def task_requester(
-    factory: FactoryRuntime, project_id: str, conversation: Conversation, *, strict: bool = False
-) -> str | None:
-    """The one person whose tasks the session (or its root) is linked to, else ``None``.
+def _linked_requesters(
+    factory: FactoryRuntime, project_id: str, conversation: Conversation, *, strict: bool
+) -> set[str] | None:
+    """The people whose tasks the session (or its root) is linked to.
 
-    With *strict*, also ``None`` when any linked ticket belongs to no person's task.
+    ``None`` when that can't be read in full: too many links, or with *strict* a linked
+    ticket that belongs to no person's task.
     """
     root = _root(factory, conversation)
     candidates = sorted({conversation.id} | ({root.id} if root is not None else set()))
@@ -426,12 +427,71 @@ def task_requester(
                 return None
             people |= requesters
         if len(linked) < LINKED_READ_PAGE:
-            break
+            return people
         after = linked[-1]
-    else:
-        # Too many links to read them all: another person's task may be among the rest.
+    # Too many links to read them all: another person's task may be among the rest.
+    return None
+
+
+def task_requester(
+    factory: FactoryRuntime, project_id: str, conversation: Conversation, *, strict: bool = False
+) -> str | None:
+    """The one person whose tasks the session (or its root) is linked to, else ``None``.
+
+    With *strict*, also ``None`` when any linked ticket belongs to no person's task.
+    """
+    people = _linked_requesters(factory, project_id, conversation, strict=strict)
+    return next(iter(people)) if people and len(people) == 1 else None
+
+
+@dataclass(frozen=True)
+class ActingFor:
+    """Whose rights a worker's write uses: the least-privileged person it works for.
+
+    :param person: That person's id, or ``None`` when no single person's tasks are read.
+    :param level: Their level on the agent, or ``None`` when they have no access.
+    """
+
+    person: str | None
+    level: int | None
+
+
+def acting_for(
+    factory: FactoryRuntime, project: Project, conversation: Conversation
+) -> ActingFor | None:
+    """Whose rights a worker acts with, or ``None`` for a session linked to no ticket.
+
+    A session linked to one person's tasks acts with that person's rights. One linked to
+    several acts with the least: if any of them lacks a right, so does the write. That
+    makes a Manager's session edit the mandate only when every person it works for is a
+    Manager.
+    """
+    from omnigent.omni_agents.automations import agent_level
+
+    if not is_task_worker(factory, project.id, conversation):
         return None
-    return next(iter(people)) if len(people) == 1 else None
+    people = _linked_requesters(factory, project.id, conversation, strict=True)
+    if not people:
+        return ActingFor(None, None)
+    levels = {person: agent_level(factory, project, person) for person in people}
+    least = min(
+        sorted(people), key=lambda person: -1 if (level := levels[person]) is None else level
+    )
+    return ActingFor(least, levels[least])
+
+
+def is_task_worker(factory: FactoryRuntime, project_id: str, conversation: Conversation) -> bool:
+    """Whether *conversation* (or its root) is linked to a ticket on the project.
+
+    Such a session works on someone's task, so it acts with that task's requester's
+    rights. A linked session with no single requester must be refused, not treated as
+    an unrestricted role. A server without permissions has one person, so nothing here.
+    """
+    if not factory.authenticated:
+        return False
+    root = _root(factory, conversation)
+    candidates = sorted({conversation.id} | ({root.id} if root is not None else set()))
+    return bool(factory.tickets.tickets_linked_to_sessions(project_id, candidates, limit=1))
 
 
 def message_refusal(

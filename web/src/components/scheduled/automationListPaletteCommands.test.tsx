@@ -103,14 +103,14 @@ describe("automationListPaletteCommands", () => {
     ]);
   });
 
-  it("offers Resume for a paused automation, and no Run now for a trigger automation", () => {
+  it("offers Resume for a paused automation, and Run now for a trigger automation", () => {
     const paused = labels(commandsFor({ tasks: [task({ state: "paused" })] }));
     expect(paused).toContain("Resume “Daily digest”");
     expect(paused).not.toContain("Pause “Daily digest”");
     const trigger = labels(
       commandsFor({ tasks: [task({ sessionMode: "continue", prompt: "[trigger] Slack" })] }),
     );
-    expect(trigger).not.toContain("Run “Daily digest” now");
+    expect(trigger).toContain("Run “Daily digest” now");
   });
 
   it("follows the row's Share and Clone rules", () => {

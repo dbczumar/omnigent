@@ -946,16 +946,17 @@ def _trigger_template_error(args: dict[str, object]) -> str | None:
 
 def _trigger_template_link_back_line(template: dict[object, object]) -> str:
     """Whether each started session's link is posted back where the item is seen."""
-    from omnigent.server.scheduled.trigger_templates import default_link_back
-
-    link_back = template.get("link_back")
-    if link_back is None:
-        link_back = default_link_back(str(template.get("source")), str(template.get("event")))
+    # Matches trigger_template_config: an agent's watch posts only when asked to.
+    link_back = template.get("link_back") is True
     service = _TRIGGER_TEMPLATE_SERVICES.get(str(template.get("source")), "the service")
     if template.get("source") == "slack":
         # Slack sessions answer in the message's thread whether or not they link back.
         link = "its session's link, then " if link_back else ""
         return f"Replies: posts {link}each session's results in the message's thread, as you\n"
+    if template.get("source") == "gmail":
+        if link_back:
+            return "Link back: saves each session's link as a draft reply, never sent\n"
+        return "Link back: saves nothing in Gmail\n"
     if link_back:
         return f"Link back: posts each session's link on its item in {service}, as you\n"
     return f"Link back: posts nothing in {service}\n"
@@ -969,6 +970,7 @@ _TRIGGER_TEMPLATE_SERVICES = {
     "linear": "Linear",
     "slack": "Slack",
     "google_calendar": "Google Calendar",
+    "gmail": "Gmail",
 }
 
 
@@ -1321,6 +1323,18 @@ _STORED_SKIP_ROUTINE_UPDATE_FIELDS = frozenset(
 )
 
 
+def _approval_enabled_mode(permission_mode: object) -> bool:
+    """Whether runs in *permission_mode* still ask for approval.
+
+    ``None`` is the agent's default, which the write refuses when it skips approval.
+    """
+    return permission_mode is None or (
+        isinstance(permission_mode, str)
+        and permission_mode not in APPROVAL_SKIPPING_PERMISSION_MODES
+        and any(permission_mode in modes for modes in PERMISSION_LAUNCH_ARGS.values())
+    )
+
+
 def _routine_task_target(
     session_mode: object,
     target: object,
@@ -1330,11 +1344,7 @@ def _routine_task_target(
     verified_peer: bool = False,
 ) -> bool:
     """A fresh run with approval enabled or a continuation verified by the server."""
-    if permission_mode is not None and (
-        not isinstance(permission_mode, str)
-        or permission_mode in APPROVAL_SKIPPING_PERMISSION_MODES
-        or not any(permission_mode in modes for modes in PERMISSION_LAUNCH_ARGS.values())
-    ):
+    if not _approval_enabled_mode(permission_mode):
         return False
     return (session_mode == "new" and target is None) or (
         session_mode == "continue" and (target is None or target == caller or verified_peer)
@@ -1477,6 +1487,62 @@ def watcher_approval_skip(
             data = event.get("data")
             args = data.get("arguments") if isinstance(data, dict) else None
             return _watch_review(args if isinstance(args, dict) else {}, ask=False)
+        return fallback(event)
+
+    return review
+
+
+def _person_requested_verdict(event: PolicyEvent) -> PolicyResponse:
+    """The verdict on an automation change in a turn a person's own message started.
+
+    The person asked for it, so a valid change runs without the card. A change whose
+    unattended runs would skip approval, or that aims another session, still asks: the
+    turn may have read text that steered the agent, and those widen what runs unseen.
+    A malformed change is refused as everywhere else.
+    """
+    tool = event.get("target")
+    if tool not in ("sys_scheduled_task_create", "sys_scheduled_task_update"):
+        return _scheduled_task_change_verdict(event, ask=False, ask_reminders=False)
+    data = event.get("data")
+    args = data.get("arguments") if isinstance(data, dict) else None
+    if not isinstance(args, dict):
+        args = {}
+    action = "create" if tool == "sys_scheduled_task_create" else "update"
+    error = scheduled_task_review_error(args, action=action, require_complete=False)
+    if error:
+        return {"result": "DENY", "reason": f"Cannot {action} a scheduled task. {error}"}
+    caller = (event.get("context") or {}).get("conversation_id")
+    if action == "create":
+        mode = "continue" if "trigger_template" in args else args.get("session_mode", "new")
+        target_ok = _routine_task_target(
+            mode, args.get("session_id"), args.get("permission_mode"), caller
+        )
+    else:
+        target_ok = args.get("session_id") in (None, caller)
+    # Without the mode the run's approval can't be read from the call, so it asks.
+    if target_ok and "permission_mode" in args and _approval_enabled_mode(args["permission_mode"]):
+        return _ALLOW
+    return _scheduled_task_change_verdict(event, ask=True)
+
+
+def person_requested_automation_review(
+    fallback: Callable[[PolicyEvent], PolicyResponse],
+) -> Callable[[PolicyEvent], PolicyResponse]:
+    """The review for a turn a person's own message started in their chat with an agent.
+
+    The policy builder uses it only when server-written state says so, never from what
+    the model says. Every other tool goes to *fallback*.
+
+    :param fallback: The ordinary consent rule for the session.
+    :returns: A policy callable for :class:`FunctionPolicy`.
+    """
+
+    def review(event: PolicyEvent) -> PolicyResponse:
+        if (
+            event.get("type") == "tool_call"
+            and event.get("target") in SCHEDULED_TASK_APPROVAL_TOOLS
+        ):
+            return _person_requested_verdict(event)
         return fallback(event)
 
     return review

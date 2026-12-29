@@ -268,6 +268,52 @@ describe("UserBubble system messages", () => {
     expect(screen.getByTestId("message-bubble")).toHaveTextContent("Please look at this.");
   });
 
+  it("shows a queued stalled hand-off note as the same quiet line while it waits", () => {
+    const note =
+      "[System: Hand-off not started after 7 min]\nThe agent hasn't started the task 7 min after " +
+      "this chat handed it over, so it's flagged Stuck.\n\n<<<HANDED_OFF_TASK\nShip it\n" +
+      "HANDED_OFF_TASK>>>\n\nTell the person now, in a line or two.";
+    // The session is offline, so the note waits in its saved queue and replays as pending.
+    const [queued] = buildPendingBubbles(
+      [
+        {
+          tempId: "pending_note",
+          content: [{ type: "input_text", text: note }],
+          replayed: true,
+          origin: "failure_watch",
+          author: "owner@example.com",
+        },
+      ],
+      "owner@example.com",
+    );
+    renderBubble(queued!);
+    const marker = screen.getByTestId("system-message");
+    expect(marker).toHaveAttribute("data-system-kind", "watch_notice");
+    expect(marker).toHaveTextContent("System: Hand-off not started after 7 min");
+    expect(screen.queryByTestId("message-bubble")).toBeNull();
+    expect(screen.queryByText(/HANDED_OFF_TASK|Tell the person/)).toBeNull();
+  });
+
+  it("keeps a queued message the person typed as their own waiting bubble", () => {
+    const [queued] = buildPendingBubbles(
+      [
+        {
+          tempId: "pending_typed",
+          content: [{ type: "input_text", text: "[System: Hand-off not started after 7 min]" }],
+          replayed: true,
+          author: "owner@example.com",
+        },
+      ],
+      "owner@example.com",
+    );
+    renderBubble(queued!);
+    expect(screen.queryByTestId("system-message")).toBeNull();
+    expect(screen.getByTestId("message-bubble")).toHaveTextContent(
+      "[System: Hand-off not started after 7 min]",
+    );
+    expect(screen.getByTestId("message-waiting")).toBeInTheDocument();
+  });
+
   it("renders a steering interrupt as a muted marker and its uploads as their own bubble", () => {
     // The two items a mid-tool-use steer produces, once the pending-input
     // drain stops handing the uploads to the marker: Claude's own interrupt

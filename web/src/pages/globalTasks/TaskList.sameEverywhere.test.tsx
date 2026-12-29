@@ -169,15 +169,16 @@ describe("one task list everywhere", () => {
     );
     // The shared row carries every flag in both places.
     const stuck = screen.getByTestId("task-row-stuck-t-stuck");
-    expect(stuck).toHaveTextContent(/^Stuck$/);
+    expect(stuck).toHaveTextContent(/^Stuck 1m$/);
     expect(stuck).toHaveAttribute("title", "its thread has no machine to run on");
+    // The hand-off leads the gray line; the stuck reason stays on the pill.
     expect(screen.getByTestId("task-row-subtitle-t-stuck")).toHaveTextContent(
-      "its thread has no machine to run on",
+      /^Handed to Tester · started · /,
     );
     expect(screen.getByTestId("task-row-overdue-t-late")).toHaveTextContent("Overdue");
-    expect(screen.getByTestId("task-row-details-t-stuck")).toHaveTextContent(
-      "1/3 done · via Tester",
-    );
+    // One gray line per row: the hand-off, the via and the date, never a progress count.
+    expect(screen.getByTestId("task-row-subtitle-t-stuck")).toHaveTextContent("via Tester");
+    expect(screen.getByTestId("global-task-t-stuck")).not.toHaveTextContent("1/3 done");
     expect(screen.getByTestId("task-row-subtitle-t-ask")).toHaveTextContent("CSV or JSON?");
     expect(screen.getByTestId("task-row-subtitle-t-ask")).not.toHaveTextContent("@me");
   });
