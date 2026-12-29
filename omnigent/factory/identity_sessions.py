@@ -209,7 +209,7 @@ async def _ticket_worktree_branch(
         return None
     registry = getattr(request.app.state, "host_registry", None)
     conn = registry.get(host_id) if registry is not None else None
-    if conn is None:
+    if registry is None or conn is None:
         return ticket.branch_name
     from omnigent.server.routes._host_worktree import (
         WorktreeHostUnavailableError,

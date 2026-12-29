@@ -225,7 +225,7 @@ def agent_sender_role(factory: FactoryRuntime, project_id: str, user_id: str) ->
     try:
         with background_scope(current_workspace_id()):
             project = factory.project(project_id, refresh_gate=False)
-            if not is_agent_project(project):
+            if project is None or not is_agent_project(project):
                 return None
             level = agent_level(factory, project, user_id)
     except Exception:  # The role is context; a failed read leaves it out.

@@ -231,7 +231,12 @@ class AgentDeletion:
             self._conversations.update_conversation(conversation_id, archived=False)
         for task_id in record.get("paused_task_ids") or []:
             task = self._tasks.get(task_id) if self._tasks is not None else None
-            if task is not None and task.project_id == agent.id and task.state == "paused":
+            if (
+                self._tasks is not None
+                and task is not None
+                and task.project_id == agent.id
+                and task.state == "paused"
+            ):
                 self._tasks.update(task_id, state="active")
         restored = self._service.set_deleted(owner_id, agent, None)
         factory = self._factory

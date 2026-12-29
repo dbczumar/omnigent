@@ -101,7 +101,7 @@ def test_omni_first_then_created_agent_with_one_thread(env: _Env) -> None:
     assert client.get(thread_url).json()["conversation_id"] is None
 
     first = _start_chat(env, agent["project_id"], {_THREAD_LABEL: agent["id"]})
-    time.sleep(1.1)  # created_at has one-second resolution on SQLite
+    time.sleep(1.1)  # custom-lint: disable=sleep-then-assert -- SQLite created_at is per-second
     second = _start_chat(env, agent["project_id"], {_THREAD_LABEL: agent["id"]})
 
     thread = client.get(thread_url)

@@ -265,7 +265,11 @@ class ProjectLeadTools:
     ) -> Project:
         """The project *conversation* leads: its live Lead or router session, uncapped."""
         factory = self._factory
-        project = factory.project(conversation.project_id, refresh_gate=False)
+        project = (
+            factory.project(conversation.project_id, refresh_gate=False)
+            if conversation.project_id
+            else None
+        )
         current = factory.session_conversation(conversation.id)
         if (
             project is None
@@ -279,7 +283,10 @@ class ProjectLeadTools:
             raise _refused(message)
         factory.require_coordination(current.id, "Working with another project's lead")
         identity_id = factory.session_identity(current.id, project.id)
-        if identity_id not in {LEAD_IDENTITY_UUID, router_identity(factory, project)}:
+        if identity_id is None or identity_id not in {
+            LEAD_IDENTITY_UUID,
+            router_identity(factory, project),
+        }:
             raise _refused(message)
         role = factory.identities.get_identity(project.id, identity_id)
         live = factory.live_identity_session(project, role, read_only=True) if role else None
@@ -308,7 +315,9 @@ class ProjectLeadTools:
         from omnigent.server.omni_agents import OmniAgent
 
         # The owner's own agents, then the ones others share with them.
-        agents = [(agent, None) for agent in self._agent_service().list(own.user_id)]
+        agents: list[tuple[OmniAgent, int | None]] = [
+            (agent, None) for agent in self._agent_service().list(own.user_id)
+        ]
         after = None
         for _ in range(_SHARED_PAGES):
             page, cursor = factory.shared_projects_page(own.user_id, after=after)
@@ -402,7 +411,11 @@ class ProjectLeadTools:
         # Re-read the session: a cached tool conversation may predate an archive or cap.
         current = factory.session_conversation(conversation.id)
         scope = front_lead_scope(factory, current) if current is not None else None
-        omni = factory.project(conversation.project_id, refresh_gate=False)
+        omni = (
+            factory.project(conversation.project_id, refresh_gate=False)
+            if conversation.project_id
+            else None
+        )
         block = agent_block(omni.config) if omni is not None else None
         if (
             _capped(actor)

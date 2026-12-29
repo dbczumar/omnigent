@@ -480,7 +480,7 @@ def read_save(factory: FactoryRuntime, project_id: str, save_id: str) -> Pending
 
 
 def decide_save(
-    factory: FactoryRuntime, project_id: str, save_id: str, *, person: str, choice: str
+    factory: FactoryRuntime, project_id: str, save_id: str, *, person: str | None, choice: str
 ) -> tuple[str, AgentSkill | None]:
     """*person*'s answer: ``"everyone"`` applies the change, ``"discard"`` drops it.
 
