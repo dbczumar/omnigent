@@ -16543,6 +16543,11 @@ describe("NewChatLandingScreen agent landing", () => {
     fireEvent.click(cards[0]);
     const { body } = await readCreateBody();
     expect(body.terminal_launch_args).toEqual(["--permission-mode", "auto"]);
+    // The agent chat's own Auto doesn't replace the Manual other chats start in.
+    await waitFor(() => expect(setPendingInitialPromptMock).toHaveBeenCalled());
+    expect(
+      JSON.parse(localStorage.getItem("omnigent:last-mode-by-harness") ?? "{}")["claude-native"],
+    ).toMatchObject({ mode: "default", modeChosen: "1" });
   });
 
   it("shows the agent's Tasks beside the greeting before its thread exists", async () => {

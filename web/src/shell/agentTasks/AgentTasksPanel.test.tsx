@@ -216,6 +216,47 @@ describe("AgentTasksPanel", () => {
     expect(screen.queryByTestId("agent-tasks-empty")).toBeNull();
   });
 
+  it("lists a prompt once when the task it holds up already shows it", async () => {
+    agentSessions = [
+      {
+        row: {
+          id: "conv_worker",
+          title: "Release notes",
+          created_at: now - 60,
+          updated_at: now - 5,
+          project_id: "p-agent",
+          pending_elicitations_count: 1,
+          pending_elicitations_revision: 1,
+          permission_level: 3,
+        },
+        pending: [
+          {
+            elicitation_id: "eli_write",
+            params: { message: "Write test_release_notes.py?", mode: "form", requested_schema: {} },
+          },
+        ],
+      },
+    ];
+    renderPanel([
+      task({
+        id: "t-work",
+        title: "Timer wake-ups are never lost",
+        needs_you: true,
+        approval: { session_id: "conv_worker", action: "approve Write" },
+      }),
+    ]);
+    const waiting = await screen.findByTestId("global-tasks-needs-you");
+    expect(within(waiting).getByText("Timer wake-ups are never lost")).toBeInTheDocument();
+    // The worker's snapshot loads, yet its prompt stays the task's, not a second entry.
+    await waitFor(() =>
+      expect(fetchMock.mock.calls.some(([url]) => String(url) === "/v1/sessions/conv_worker")).toBe(
+        true,
+      ),
+    );
+    expect(within(waiting).queryByText("Write test_release_notes.py?")).toBeNull();
+    expect(within(waiting).getByText("1")).toBeInTheDocument();
+  });
+
   it("lists Waiting on you and its tasks Urgent first, marking Urgent red", async () => {
     const ask = { reason: "question", question: "Go ahead?" };
     renderPanel([

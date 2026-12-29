@@ -7875,7 +7875,21 @@ function NewChatLandingContent({
           costControlMode,
         });
         if (launchedOptions !== null) {
-          writeHarnessOption(permissionHarness, launchedOptions);
+          // An agent chat's own Auto start isn't a pick, so it mustn't become the mode other
+          // chats start in. A mode picked during this visit is remembered as usual.
+          const modePickedThisVisit =
+            pickerEdits?.agentId === effectiveAgentId &&
+            pickerEdits.harness === permissionHarness &&
+            pickerEdits.options.mode != null;
+          const remembered =
+            omniAgentAutoMode !== null && !modePickedThisVisit
+              ? Object.fromEntries(
+                  Object.entries(launchedOptions).filter(
+                    ([key]) => key !== "mode" && key !== PERMISSION_MODE_CHOSEN_KEY,
+                  ),
+                )
+              : launchedOptions;
+          writeHarnessOption(permissionHarness, remembered);
         }
       }
       const launchProjectId = createProjectId;
