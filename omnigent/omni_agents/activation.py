@@ -17,6 +17,7 @@ from omnigent.errors import ErrorCode, OmnigentError
 from omnigent.factory.project_settings import factory_enabled, factory_settings
 from omnigent.factory.role_agents import mint_lead_agent
 from omnigent.omni_agents import agent_block
+from omnigent.omni_agents.back_office import ensure_back_office
 
 if TYPE_CHECKING:
     from omnigent.entities import Project
@@ -117,6 +118,8 @@ def ensure_agent_active(
             project = _seed_mandate(factory, project, owner_user_id)
         _logger.info("Turned Factory on for Omni Agent project %s", project.id)
         break
+    # Also on every later visit, so an agent made before the back office gets one.
+    ensure_back_office(factory, project)
     factory.refresh_project_gate(project.id, project)
     return project
 
