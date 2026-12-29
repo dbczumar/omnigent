@@ -9880,25 +9880,29 @@ function NewChatLandingContent({
     </div>
   );
   // An agent's page reads beside its Tasks, as its thread does, before the thread exists.
-  if (landingAgent === null || isMobileViewport) return landing;
+  // The wrapper stays in place whether or not the Tasks show: swapping the root element
+  // once the agent list loads would remount the landing and drop what was typed into it.
+  const showAgentTasks = landingAgent !== null && !isMobileViewport;
   return (
-    <div className="flex min-h-0 flex-1">
+    <div className={showAgentTasks ? "flex min-h-0 flex-1" : "contents"}>
       {landing}
-      <aside
-        aria-label="Tasks"
-        data-testid="agent-landing-tasks"
-        className="flex w-[360px] shrink-0 flex-col border-l border-border"
-      >
-        <div className="flex h-12 shrink-0 items-center gap-1.5 border-b border-border px-4 text-ui font-medium">
-          <ListChecksIcon className="ui-icon" aria-hidden />
-          Tasks
-        </div>
-        <div className="min-h-0 flex-1 overflow-y-auto">
-          <Suspense fallback={null}>
-            <AgentTasksPanel projectId={landingAgent.project_id} conversationId={null} />
-          </Suspense>
-        </div>
-      </aside>
+      {showAgentTasks && (
+        <aside
+          aria-label="Tasks"
+          data-testid="agent-landing-tasks"
+          className="flex w-[360px] shrink-0 flex-col border-l border-border"
+        >
+          <div className="flex h-12 shrink-0 items-center gap-1.5 border-b border-border px-4 text-ui font-medium">
+            <ListChecksIcon className="ui-icon" aria-hidden />
+            Tasks
+          </div>
+          <div className="min-h-0 flex-1 overflow-y-auto">
+            <Suspense fallback={null}>
+              <AgentTasksPanel projectId={landingAgent.project_id} conversationId={null} />
+            </Suspense>
+          </div>
+        </aside>
+      )}
     </div>
   );
 }
