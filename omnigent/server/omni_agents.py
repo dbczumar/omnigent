@@ -1,3 +1,4 @@
+# Before editing the agent prompt text here, read omnigent/omni_agents/CLAUDE.md.
 """Omni Agents: long-lived agents you chat with, each backed by a hidden project.
 
 An agent is stored on its own project row, with no table of its own: the project's
@@ -41,7 +42,7 @@ from omnigent.server.auth import LEVEL_EDIT, LEVEL_MANAGE, LEVEL_READ
 from omnigent.server.routes._auth_helpers import get_session_owner_id
 from omnigent.stores.conversation_store import ConversationStore
 from omnigent.stores.permission_store import PermissionStore
-from omnigent.stores.project_store import ProjectStore
+from omnigent.stores.project_store import ProjectStore, apply_project_order
 
 _logger = logging.getLogger(__name__)
 
@@ -82,8 +83,6 @@ SHARED_AGENT_PAGES = 5
 SHARED_ACCESS = {LEVEL_MANAGE: "manager", LEVEL_EDIT: "editor", LEVEL_READ: "viewer"}
 #: Highest monthly spend limit, in micro-dollars ($1,000,000).
 MONTHLY_LIMIT_MAX_MICROS = 1_000_000 * 1_000_000
-#: How long a deleted agent can be restored.
-RESTORE_WINDOW_S = 30 * 24 * 3600
 #: The ``omni_agent`` block key of a transfer waiting for its recipient.
 TRANSFER_KEY = "transfer"
 #: The ``omni_agent`` block key of the agent's finished transfers.
@@ -206,11 +205,6 @@ class OmniAgent:
         return parent if isinstance(parent, str) else None
 
     @property
-    def restore_until(self) -> int | None:
-        at = self.deleted_at
-        return None if at is None else at + RESTORE_WINDOW_S
-
-    @property
     def parent_id(self) -> str | None:
         """The agent it nests under in the nav, or ``None`` at the top level."""
         return None if self.promoted else self.created_by
@@ -279,7 +273,6 @@ class OmniAgent:
             "shared": self.shared,
             "monthly_limit_micros": self.monthly_limit_micros,
             "deleted_at": self.deleted_at,
-            "restore_until": self.restore_until,
             "transfer": self.transfer,
             "transfers": list(self.transfers),
             "icon": self.icon,
@@ -413,6 +406,10 @@ class OmniAgentService:
 
     def __init__(self, project_store: ProjectStore) -> None:
         self._projects = project_store
+
+    @property
+    def projects(self) -> ProjectStore:
+        return self._projects
 
     # ── Agents ────────────────────────────────────────────────────
 
@@ -577,15 +574,13 @@ class OmniAgentService:
             if (agent := OmniAgent.from_project(project)) is not None and agent.deleted is None
         ]
 
-    def list_deleted(self, user_id: str | None, *, now: int) -> builtins.list[OmniAgent]:
-        """Deleted agents that can still be restored; those deleted with their creator
-        come back with it, so they aren't listed."""
+    def list_deleted(self, user_id: str | None) -> builtins.list[OmniAgent]:
+        """Archived agents; those archived with their creator come back with it, so
+        they aren't listed."""
         return [
             agent
             for agent in self.owned(user_id)
-            if agent.deleted is not None
-            and agent.deleted_with is None
-            and (agent.restore_until or 0) > now
+            if agent.deleted is not None and agent.deleted_with is None
         ]
 
     def set_deleted(
@@ -700,9 +695,10 @@ class OmniAgentService:
         return OmnigentError(message, code=ErrorCode.ALREADY_EXISTS)
 
     def list(self, user_id: str | None) -> list[OmniAgent]:
-        """The caller's agents: Omni first, then the rest by creation.
+        """The caller's agents: Omni first, then the rest in their saved order.
 
-        An agent whose creator is gone shows at the top level.
+        Agents the saved order doesn't rank follow in the store's order. An agent
+        whose creator is gone shows at the top level.
         """
         omni = self.ensure_omni(user_id)
         agents = [
@@ -713,6 +709,10 @@ class OmniAgentService:
             and agent.deleted is None
         ]
         agents = self._store_missing_icons(user_id, agents)
+        if (order := self._projects.get_agent_order(user_id=user_id)) is not None:
+            agents = apply_project_order(
+                agents, order, project_id=lambda agent: agent.id, project_name=lambda a: a.name
+            )
         listed = {omni.id, *(agent.id for agent in agents)}
         return [
             omni,
@@ -723,6 +723,14 @@ class OmniAgentService:
                 for agent in agents
             ),
         ]
+
+    def save_order(self, user_id: str | None, agent_ids: builtins.list[str]) -> None:
+        """Save the order of *user_id*'s own agents; Omni is always first, so it isn't ranked."""
+        omni = self.ensure_omni(user_id)
+        own = {agent.id for agent in self.list(user_id)} - {omni.id}
+        if len(set(agent_ids)) != len(agent_ids) or not set(agent_ids) <= own:
+            raise OmnigentError("Invalid agent order", code=ErrorCode.INVALID_INPUT)
+        self._projects.save_agent_order(agent_ids, user_id=user_id)
 
     def _store_missing_icons(
         self, user_id: str | None, agents: builtins.list[OmniAgent]

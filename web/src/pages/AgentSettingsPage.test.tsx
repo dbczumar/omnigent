@@ -23,8 +23,8 @@ const api = vi.hoisted(() => ({
   getOmniAgentSources: vi.fn(),
   readFactorySettings: vi.fn(),
   updateMandate: vi.fn(),
-  getOmniAgentDeletion: vi.fn(),
   deleteOmniAgent: vi.fn(),
+  purgeOmniAgent: vi.fn(),
   getWorkerHarness: vi.fn(),
   setWorkerHarness: vi.fn(),
   getOmniAgentSlackApp: vi.fn(),
@@ -45,8 +45,8 @@ vi.mock("@/lib/omniAgentsApi", async (importOriginal) => ({
   getOmniAgentThread: api.getOmniAgentThread,
   getOmniAgentSpend: api.getOmniAgentSpend,
   getOmniAgentSources: api.getOmniAgentSources,
-  getOmniAgentDeletion: api.getOmniAgentDeletion,
   deleteOmniAgent: api.deleteOmniAgent,
+  purgeOmniAgent: api.purgeOmniAgent,
   getWorkerHarness: api.getWorkerHarness,
   setWorkerHarness: api.setWorkerHarness,
   getOmniAgentSlackApp: api.getOmniAgentSlackApp,
@@ -427,23 +427,39 @@ describe("AgentSettingsPage", () => {
     expect(screen.queryByRole("button", { name: /delete/i })).not.toBeInTheDocument();
   });
 
-  it("deletes the agent after confirming what goes with it, then leaves the page", async () => {
+  it("deletes the agent for good after confirming, then leaves the page", async () => {
     api.getOmniAgent.mockResolvedValue(agent());
-    api.getOmniAgentDeletion.mockResolvedValue({
-      object: "omni_agent.deletion",
-      sessions: 2,
-      automations: 0,
-      agents: [],
-    });
-    api.deleteOmniAgent.mockResolvedValue(agent());
+    api.purgeOmniAgent.mockResolvedValue(undefined);
     renderPage();
 
     fireEvent.click(await screen.findByTestId("agent-settings-delete"));
     const summary = await screen.findByTestId("delete-agent-summary");
-    await waitFor(() => expect(summary.textContent).toContain("2 sessions, 0 automations"));
+    expect(summary.textContent).toContain("This cannot be undone.");
     fireEvent.click(screen.getByTestId("delete-agent-confirm"));
-    await waitFor(() => expect(api.deleteOmniAgent).toHaveBeenCalledWith("a1"));
+    await waitFor(() => expect(api.purgeOmniAgent).toHaveBeenCalledWith("a1"));
+    expect(api.deleteOmniAgent).not.toHaveBeenCalled();
     expect(await screen.findByTestId("home-page")).toBeInTheDocument();
+  });
+
+  it("archives the agent, then leaves the page", async () => {
+    api.getOmniAgent.mockResolvedValue(agent());
+    api.deleteOmniAgent.mockResolvedValue(agent());
+    renderPage();
+
+    fireEvent.click(await screen.findByTestId("agent-settings-archive"));
+    await waitFor(() => expect(api.deleteOmniAgent).toHaveBeenCalledWith("a1"));
+    expect(api.purgeOmniAgent).not.toHaveBeenCalled();
+    expect(await screen.findByTestId("home-page")).toBeInTheDocument();
+  });
+
+  it("lets a Manager archive but only the owner delete", async () => {
+    api.getOmniAgent.mockResolvedValue(
+      agent({ owner: "alice@example.com", access: "manager", shared: true }),
+    );
+    renderPage();
+
+    expect(await screen.findByTestId("agent-settings-archive")).toBeInTheDocument();
+    expect(screen.queryByTestId("agent-settings-delete")).not.toBeInTheDocument();
   });
 
   it("gives Omni no sharing and Reset instead of Delete", async () => {

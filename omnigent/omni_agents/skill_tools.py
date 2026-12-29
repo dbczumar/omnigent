@@ -1,3 +1,4 @@
+# Before editing, read CLAUDE.md in this directory.
 """Skill tools for an Omni Agent's sessions, and the skill index in their startup text.
 
 :class:`OmniSkillTools` is a Factory tool provider, served next to the board tools.

@@ -10,6 +10,7 @@ from __future__ import annotations
 import time
 import uuid
 from dataclasses import replace
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import patch
@@ -27,10 +28,11 @@ from omnigent.factory.identity_store import (
 from omnigent.factory.priority import PRIORITY_NONE, PRIORITY_URGENT
 from omnigent.factory.project_settings import factory_settings
 from omnigent.factory.stages import project_stages
-from omnigent.factory.stall import HANDED_OFF_LABEL
+from omnigent.factory.stall import HANDED_OFF_LABEL, WAITING_LABEL
 from omnigent.factory.ticket_store import (
     EventActor,
     SqlAlchemyProjectTicketStore,
+    TicketChange,
     TicketEvent,
     TicketRef,
 )
@@ -554,6 +556,59 @@ async def test_a_stalled_worker_that_only_runs_again_still_reaches_stuck(
         for event in _watch_events(tickets, project_id, ticket.id)
     ]
     assert kinds == [*["restart"] * MAX_RESTARTS, "stuck"]
+
+
+@pytest.mark.asyncio
+async def test_a_stalled_urgent_worker_that_only_runs_again_still_reaches_stuck(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client = client_for("factory")
+    factory = client._transport.app.state.factory
+    project_id = _agent_project(db_uri)
+    activated = await client.post(f"/v1/omni-agents/{project_id}/activate", headers=HEADERS)
+    assert activated.status_code == 200, activated.text
+    conversations = SqlAlchemyConversationStore(db_uri)
+    builder = SqlAlchemyProjectIdentityStore(db_uri).create_identity(
+        project_id, actor_user_id=ALICE, name="Builder", agent_id=IDENTITY_AGENT_ID
+    )
+    project = SqlAlchemyProjectStore(db_uri).get(project_id, user_id=ALICE)
+    assert project is not None
+    roles = project_roles(factory.identities, project)
+    assert roles.router is not None
+    _role_session(db_uri, project_id, roles.router)
+    building = project_stages(factory_settings(project.config)).stages[1]
+    tickets = SqlAlchemyProjectTicketStore(db_uri)
+    ticket = tickets.create_ticket(
+        project_id,
+        title="Write the urgent runbook",
+        description="",
+        actor=EventActor(user_id=ALICE),
+        stage_id=building.id,
+        labels=[{"key": "assignee", "value": identity_assignee(builder.id)}],
+        priority=PRIORITY_URGENT,
+    )
+    worker = _ticket_worker(db_uri, project_id, ticket.id, builder.id)
+    # Two stall thresholds with nothing done on the ticket: an Urgent stall counts as one.
+    clock = [time.time() + 2 * 30 * 60 + 1]
+    delivery = _RecordingDelivery()
+    watch = FailureWatch(factory, conversations, delivery, clock=lambda: clock[0])
+    await watch.check_once()
+    assert conversations.set_runner_id(worker, "runner-1")
+    for _ in range(URGENT_MAX_RESTARTS + 2):
+        # Each restart runs a turn that does nothing for the ticket, then goes idle.
+        conversations.set_session_live_status(worker, "running")
+        conversations.touch_runner_liveness(["runner-1"], int(clock[0]))
+        await watch.check_once()
+        conversations.set_session_live_status(worker, "idle")
+        clock[0] += RESTART_COOLDOWN_S + 1
+        await watch.check_once()
+    kinds = [
+        event.payload[MARKER_KEY]["kind"]
+        for event in _watch_events(tickets, project_id, ticket.id)
+    ]
+    assert kinds[0] == "urgent_asked"
+    assert kinds[-1] == "stuck"
 
 
 def _first_stage(db_uri: str, project_id: str) -> str:
@@ -2477,3 +2532,322 @@ async def test_a_board_flag_clears_itself_once_the_role_runs_again_and_leaves_ot
     assert STUCK_LABEL not in keys and "needs-human" not in keys
     lines = _watch_events(board.tickets, board.project_id, board.ticket.id)
     assert lines[-1].payload["text"] == "The coordinator is running again."
+
+
+def _finish(
+    tickets: SqlAlchemyProjectTicketStore, project_id: str, ticket_id: str, stage: str
+) -> None:
+    """Move a ticket into *stage*, as a person's stage move does."""
+    tickets.edit_ticket(
+        project_id,
+        ticket_id,
+        actor=EventActor(user_id=ALICE),
+        edit=lambda _project, _locked, _latest: TicketChange(stage_id=stage),
+    )
+
+
+def _on_ticket_wait(
+    tickets: SqlAlchemyProjectTicketStore, project_id: str, stage: str, assignee: str, title: str
+) -> tuple[Any, Any]:
+    """A blocker ticket and a ticket waiting on it: (blocker, waiting)."""
+    blocker = tickets.create_ticket(
+        project_id,
+        title=f"{title} blocker",
+        description="",
+        actor=EventActor(user_id=ALICE),
+        stage_id=stage,
+    )
+    number = tickets.get_ticket(project_id, blocker.id)
+    assert number is not None and number.number is not None
+    waiting = tickets.create_ticket(
+        project_id,
+        title=title,
+        description="",
+        actor=EventActor(user_id=ALICE),
+        stage_id=stage,
+        labels=[
+            {"key": "assignee", "value": identity_assignee(assignee)},
+            {"key": WAITING_LABEL, "value": f"on T-{number.number}"},
+        ],
+    )
+    return blocker, waiting
+
+
+@pytest.mark.asyncio
+async def test_a_waiting_ticket_is_not_restarted_for_silence_and_restarts_once_its_wait_ends(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client = client_for("factory")
+    factory = client._transport.app.state.factory
+    project_id = _agent_project(db_uri)
+    activated = await client.post(f"/v1/omni-agents/{project_id}/activate", headers=HEADERS)
+    assert activated.status_code == 200, activated.text
+
+    conversations = SqlAlchemyConversationStore(db_uri)
+    builder = SqlAlchemyProjectIdentityStore(db_uri).create_identity(
+        project_id, actor_user_id=ALICE, name="Builder", agent_id=IDENTITY_AGENT_ID
+    )
+    project = SqlAlchemyProjectStore(db_uri).get(project_id, user_id=ALICE)
+    assert project is not None
+    roles = project_roles(factory.identities, project)
+    assert roles.router is not None
+    lead_session = _role_session(db_uri, project_id, roles.router)
+    stages = project_stages(factory_settings(project.config)).stages
+    building = stages[1]
+    done = next(stage for stage in stages if stage.is_complete)
+    tickets = SqlAlchemyProjectTicketStore(db_uri)
+    blocker, waiting = _on_ticket_wait(
+        tickets, project_id, building.id, builder.id, "Wait for the signing key"
+    )
+    worker = _ticket_worker(db_uri, project_id, waiting.id, builder.id)
+    # The same silence on work that isn't waiting is a stall, so it is restarted.
+    unwaited = tickets.create_ticket(
+        project_id,
+        title="Renew the build cache",
+        description="",
+        actor=EventActor(user_id=ALICE),
+        stage_id=building.id,
+        labels=[{"key": "assignee", "value": identity_assignee(builder.id)}],
+    )
+    unwaited_worker = _ticket_worker(db_uri, project_id, unwaited.id, builder.id)
+
+    clock = [time.time()]
+    delivery = _RecordingDelivery()
+    watch = FailureWatch(factory, conversations, delivery, clock=lambda: clock[0])
+
+    # Silent for hours while waiting: the watch asks for no restart.
+    clock[0] += 3 * 3600
+    await watch.check_once()
+    assert all(worker not in request.text for _, request in delivery.sent)
+    assert any(unwaited_worker in request.text for _, request in delivery.sent)
+    assert _watch_events(tickets, project_id, waiting.id) == []
+
+    # Its worker dies during the wait: it is recorded, not restarted.
+    conversations.set_labels(worker, {LATEST_ACTIVITY_ERROR_LABEL_KEY: "error"})
+    await watch.check_once()
+    assert all(worker not in request.text for _, request in delivery.sent)
+    [down] = _watch_events(tickets, project_id, waiting.id)
+    assert down.payload[MARKER_KEY]["kind"] == "waiting-down"
+    assert "It restarts once the wait ends." in down.payload["text"]
+
+    # The blocker is done: the wait clears, and the worker is restarted with why.
+    sent_before = len(delivery.sent)
+    _finish(tickets, project_id, blocker.id, done.id)
+    await watch.check_once()
+    stored = tickets.get_ticket(project_id, waiting.id)
+    assert stored is not None
+    assert WAITING_LABEL not in [label["key"] for label in stored.labels]
+    # The unwaited ticket's stall may be retried in the same pass, so pick out this worker's ask.
+    asks = [
+        (target, request)
+        for target, request in delivery.sent[sent_before:]
+        if worker in request.text
+    ]
+    assert [target for target, _ in asks] == [lead_session]
+    assert "Its wait ended: T-" in asks[0][1].text and "is done" in asks[0][1].text
+    kinds = [
+        event.payload[MARKER_KEY]["kind"]
+        for event in _watch_events(tickets, project_id, waiting.id)
+    ]
+    assert kinds == ["waiting-down", "restart"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("passes", [2, 3])
+async def test_a_waiting_ticket_whose_worker_stays_down_writes_one_waiting_down_line(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    passes: int,
+) -> None:
+    client = client_for("factory")
+    factory = client._transport.app.state.factory
+    project_id = _agent_project(db_uri)
+    activated = await client.post(f"/v1/omni-agents/{project_id}/activate", headers=HEADERS)
+    assert activated.status_code == 200, activated.text
+
+    conversations = SqlAlchemyConversationStore(db_uri)
+    builder = SqlAlchemyProjectIdentityStore(db_uri).create_identity(
+        project_id, actor_user_id=ALICE, name="Builder", agent_id=IDENTITY_AGENT_ID
+    )
+    project = SqlAlchemyProjectStore(db_uri).get(project_id, user_id=ALICE)
+    assert project is not None
+    roles = project_roles(factory.identities, project)
+    assert roles.router is not None
+    _role_session(db_uri, project_id, roles.router)
+    building = project_stages(factory_settings(project.config)).stages[1]
+    tickets = SqlAlchemyProjectTicketStore(db_uri)
+    _, waiting = _on_ticket_wait(
+        tickets, project_id, building.id, builder.id, "Wait for the vendor reply"
+    )
+    worker = _ticket_worker(db_uri, project_id, waiting.id, builder.id)
+    conversations.set_labels(worker, {LATEST_ACTIVITY_ERROR_LABEL_KEY: "error"})
+
+    clock = [time.time()]
+    delivery = _RecordingDelivery()
+    watch = FailureWatch(factory, conversations, delivery, clock=lambda: clock[0])
+    for _ in range(passes):
+        clock[0] += 60
+        await watch.check_once()
+    lines = _watch_events(tickets, project_id, waiting.id)
+    assert [event.payload[MARKER_KEY]["kind"] for event in lines] == ["waiting-down"]
+    assert all(worker not in request.text for _, request in delivery.sent)
+
+
+@pytest.mark.asyncio
+async def test_a_timed_wait_on_a_dead_worker_is_left_to_the_board_scan(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client = client_for("factory")
+    factory = client._transport.app.state.factory
+    project_id = _agent_project(db_uri)
+    activated = await client.post(f"/v1/omni-agents/{project_id}/activate", headers=HEADERS)
+    assert activated.status_code == 200, activated.text
+
+    conversations = SqlAlchemyConversationStore(db_uri)
+    builder = SqlAlchemyProjectIdentityStore(db_uri).create_identity(
+        project_id, actor_user_id=ALICE, name="Builder", agent_id=IDENTITY_AGENT_ID
+    )
+    project = SqlAlchemyProjectStore(db_uri).get(project_id, user_id=ALICE)
+    assert project is not None
+    roles = project_roles(factory.identities, project)
+    assert roles.router is not None
+    _role_session(db_uri, project_id, roles.router)
+    building = project_stages(factory_settings(project.config)).stages[1]
+    tickets = SqlAlchemyProjectTicketStore(db_uri)
+    now = time.time()
+    until = datetime.fromtimestamp(now + 6 * 3600, UTC)
+    timed = tickets.create_ticket(
+        project_id,
+        title="Wait for the signing window",
+        description="",
+        actor=EventActor(user_id=ALICE),
+        stage_id=building.id,
+        labels=[
+            {"key": "assignee", "value": identity_assignee(builder.id)},
+            {"key": WAITING_LABEL, "value": f"{until.isoformat()} Signing window"},
+        ],
+    )
+    worker = _ticket_worker(db_uri, project_id, timed.id, builder.id)
+    conversations.set_labels(worker, {LATEST_ACTIVITY_ERROR_LABEL_KEY: "error"})
+
+    clock = [now]
+    delivery = _RecordingDelivery()
+    watch = FailureWatch(factory, conversations, delivery, clock=lambda: clock[0])
+    await watch.check_once()
+    # Once its time passes the watch neither clears the wait nor restarts the worker: the
+    # board scan reminds the setter, who replaces the label.
+    clock[0] = until.timestamp() + 1
+    await watch.check_once()
+    stored = tickets.get_ticket(project_id, timed.id)
+    assert stored is not None
+    assert WAITING_LABEL in [label["key"] for label in stored.labels]
+    assert all(worker not in request.text for _, request in delivery.sent)
+
+
+@pytest.mark.asyncio
+async def test_a_dead_worker_on_a_question_wait_is_restarted_now_and_the_wait_is_left(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    board = await _board_with_work(client_for, db_uri)
+    asked = board.tickets.create_ticket(
+        board.project_id,
+        title="Pick the rollout window",
+        description="",
+        actor=EventActor(user_id=ALICE),
+        stage_id=board.ticket.stage_id,
+        labels=[
+            {"key": "assignee", "value": identity_assignee(board.builder)},
+            {"key": WAITING_LABEL, "value": "question"},
+        ],
+    )
+    worker = _ticket_worker(db_uri, board.project_id, asked.id, board.builder)
+    board.conversations.set_labels(worker, {LATEST_ACTIVITY_ERROR_LABEL_KEY: "error"})
+    delivery = _RecordingDelivery()
+    watch = FailureWatch(
+        board.factory,
+        board.conversations,
+        delivery,
+        start_role=_RoleStarts(db_uri),
+        clock=lambda: time.time(),
+    )
+
+    await watch.check_once()
+    restarts = [request for target, request in delivery.sent if worker in request.text]
+    assert restarts and "identity_session" in restarts[0].text
+    stored = board.tickets.get_ticket(board.project_id, asked.id)
+    assert stored is not None
+    keys = [label["key"] for label in stored.labels]
+    assert WAITING_LABEL in keys and STUCK_LABEL not in keys
+
+
+@pytest.mark.asyncio
+async def test_a_dead_worker_with_no_coordinator_that_cannot_be_revived_is_flagged_stuck(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    board = await _board_with_work(client_for, db_uri)
+    board.conversations.set_labels(board.worker, {LATEST_ACTIVITY_ERROR_LABEL_KEY: "error"})
+    board.conversations.archive_conversation_if_project(
+        board.coordinator, expected_project_id=board.project_id
+    )
+    starts = _RoleStarts(db_uri)
+    starts.fail = True
+    delivery = _RecordingDelivery()
+    watch = FailureWatch(
+        board.factory,
+        board.conversations,
+        delivery,
+        start_role=starts,
+        clock=lambda: time.time(),
+    )
+
+    # Nobody can restart the worker: the ticket says so and a person is asked, not silence.
+    await watch.check_once()
+    assert starts.calls == [board.roles.router]
+    assert not [request for _, request in delivery.sent if "identity_session" in request.text]
+    stored = board.tickets.get_ticket(board.project_id, board.ticket.id)
+    assert stored is not None
+    assert STUCK_LABEL in [label["key"] for label in stored.labels]
+
+
+@pytest.mark.asyncio
+async def test_a_dead_worker_on_an_open_question_is_restarted_and_the_ask_is_left_alone(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    board = await _board_with_work(client_for, db_uri)
+    asked = board.tickets.create_ticket(
+        board.project_id,
+        title="Pick the rollout window",
+        description="",
+        actor=EventActor(user_id=ALICE),
+        stage_id=board.ticket.stage_id,
+        labels=[
+            {"key": "assignee", "value": identity_assignee(board.builder)},
+            {"key": "needs-human", "value": "Which window should we use?"},
+        ],
+    )
+    worker = _ticket_worker(db_uri, board.project_id, asked.id, board.builder)
+    board.conversations.set_labels(worker, {LATEST_ACTIVITY_ERROR_LABEL_KEY: "error"})
+    delivery = _RecordingDelivery()
+    watch = FailureWatch(
+        board.factory,
+        board.conversations,
+        delivery,
+        start_role=_RoleStarts(db_uri),
+        clock=lambda: time.time(),
+    )
+
+    await watch.check_once()
+    restarts = [request for target, request in delivery.sent if worker in request.text]
+    assert restarts and "identity_session" in restarts[0].text
+    stored = board.tickets.get_ticket(board.project_id, asked.id)
+    assert stored is not None
+    keys = [label["key"] for label in stored.labels]
+    assert "needs-human" in keys and STUCK_LABEL not in keys
+    assert [label["value"] for label in stored.labels if label["key"] == "needs-human"] == [
+        "Which window should we use?"
+    ]

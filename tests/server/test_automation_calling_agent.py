@@ -96,28 +96,35 @@ async def test_omni_chat_create_swaps_the_default_project_for_the_omni_agent(
     assert response.json()["omni_agent_id"] == omni_id
 
 
-async def test_omni_chat_still_cannot_delete_the_agents_automations(
+async def test_omni_chat_can_delete_an_automation_that_runs_as_its_agent(
     client_for: Any,  # noqa: F811
     db_uri: str,
 ) -> None:
-    """Creating and changing one that runs as the chat's agent are let through, not deleting."""
+    """Asked in chat to delete it, the Omni Agent's delete goes through."""
     client = _client(client_for, db_uri)
-    omni_id = _agent_project(db_uri)
-    activated = await client.post(f"/v1/omni-agents/{omni_id}/activate", headers=HEADERS)
-    assert activated.status_code == 200, activated.text
-    made = await client.post(
-        "/v1/scheduled-tasks",
-        json=_body(
-            agent_id=IDENTITY_AGENT_ID,
-            omni_agent_id=omni_id,
-            trigger_config={**TRIGGER, "project_ids": [omni_id]},
-        ),
-        headers=HEADERS,
-    )
-    assert made.status_code == 200, made.text
+    task_id, omni_id = await _omni_agent_automation(client, db_uri)
     chat = _agent_in(db_uri, omni_id)
-    deleted = await client.delete(f"/v1/scheduled-tasks/{made.json()['id']}", headers=chat)
+    deleted = await client.delete(f"/v1/scheduled-tasks/{task_id}", headers=chat)
+    assert deleted.status_code == 200, deleted.text
+    shown = await client.get(f"/v1/scheduled-tasks/{task_id}", headers=HEADERS)
+    assert shown.status_code == 404, shown.text
+
+
+async def test_other_chats_cannot_delete_an_omni_agents_automation(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    """Another Omni Agent's chat may not delete it."""
+    client = _client(client_for, db_uri)
+    task_id, _ = await _omni_agent_automation(client, db_uri)
+    other_omni = _agent_project(db_uri, name="Scout", builtin=None)
+    activated = await client.post(f"/v1/omni-agents/{other_omni}/activate", headers=HEADERS)
+    assert activated.status_code == 200, activated.text
+    chat = _agent_in(db_uri, other_omni)
+    deleted = await client.delete(f"/v1/scheduled-tasks/{task_id}", headers=chat)
     assert deleted.status_code == 403, deleted.text
+    shown = await client.get(f"/v1/scheduled-tasks/{task_id}", headers=HEADERS)
+    assert shown.status_code == 200, shown.text
 
 
 async def _omni_agent_automation(client: Any, db_uri: str) -> tuple[str, str]:

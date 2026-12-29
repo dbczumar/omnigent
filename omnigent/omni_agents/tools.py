@@ -1,3 +1,4 @@
+# Before editing, read CLAUDE.md in this directory.
 """An Omni Agent's own tools: record a task, make another agent, edit its mandate and
 manage its budget.
 
@@ -244,8 +245,7 @@ def hand_off_request(
         f"{title}\n\n"
         + (f"{details}\n\n" if details else "")
         + (f"Priority: {level}. File it with that priority.\n\n" if level else "")
-        + "File it on your board and reply to this session with your task number only, "
-        "not whether work has started. Reply again when it's done or waiting."
+        + hand_off_ask(number)
     )
 
 
@@ -532,6 +532,23 @@ _MANAGER_PAGES = 10
 _SHARE_PAGE = 100
 
 
+def hand_off_ask(number: int | str) -> str:
+    """What a handed-off request, the chat's task *number*, asks of the receiving agent.
+
+    A job filed as one task never finishes and gathers every later find as a sub-task, so
+    a job goes in the mandate. A reply naming only ``T-<number>`` still acknowledges the
+    hand-off, so a job with no first piece is acknowledged without a task.
+    """
+    return (
+        "File it on your board as one task and reply to this session with your task number "
+        "only, not whether work has started. If it's an ongoing job rather than a piece of "
+        f"work, add the job to your mandate with `{MANDATE_TOOL_NAME}` instead and file only "
+        "its first concrete piece; what later passes find are tasks of their own. If it has "
+        f'no concrete first piece, file nothing and reply "T-{number}: taken on as a job, '
+        "no task\". Reply again when it's done or waiting."
+    )
+
+
 def hand_off_line(
     title: str,
     *,
@@ -650,6 +667,13 @@ DESCRIPTION_NEEDS_EDITOR = (
 )
 
 
+#: Why the built-in Omni's description, once set, isn't changed by its chats.
+OMNI_DESCRIPTION_KEPT = (
+    "Refused: Omni keeps its general description. Leave it as it is; a job goes in the "
+    f"mandate with `{MANDATE_TOOL_NAME}`."
+)
+
+
 def description_refusal(
     factory: FactoryRuntime, conversation: Conversation, project: Project
 ) -> str | None:
@@ -660,7 +684,13 @@ def description_refusal(
     turn's own cap is checked by the tool, which resolves it.
     """
     from omnigent.omni_agents.automations import agent_level
+    from omnigent.server.omni_agents import OMNI_BUILTIN
 
+    block = agent_block(project.config) or {}
+    kept = block.get("description")
+    # Each job it takes on would otherwise replace what it's for with that one job.
+    if block.get("builtin") == OMNI_BUILTIN and isinstance(kept, str) and kept.strip():
+        return OMNI_DESCRIPTION_KEPT
     scope = front_lead_scope(factory, conversation)
     if scope is None:
         acting = acting_for(factory, project, conversation)
