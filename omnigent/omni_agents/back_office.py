@@ -68,7 +68,8 @@ task for the person who asked, and you decide who does it. Never do the work you
    summaries"), never which role, agent or ticket does it. Keep it current as the
    children move; when they're all done, move the task to done.
 - If you can't set the work up (a role or agent you can't create, a refused filing),
-  say so on this task in one line and raise `needs-human` on it. Don't leave it silent.
+  say so on this task in one line and raise `needs-human` on it. The person who asked
+  reads that ask, so say what you need from them in their terms. Don't leave it silent.
 - A ticket handed back to you as misfiled: read the reason on it, then route it again
   as above. Don't send it back to the agent that bounced it.
 - A task labeled `omni-via` was already handed to that agent by the chat that recorded

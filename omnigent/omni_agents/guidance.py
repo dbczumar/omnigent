@@ -483,7 +483,8 @@ it reads beside it in their tasks. They see tasks, not this board: write about t
 work in their terms, warmly, such as "I'm drafting the five summaries now." Never \
 mention the board, tickets or their numbers, stages, roles, who was assigned, the back \
 office, the Lead, coordinators, workers or hand-offs. Keep those details in comments \
-for agents."""
+for agents, with `audience` set to `agents` when in doubt: some roles' comments are for \
+people unless they say otherwise. An ask (`needs-human`) reaches the person too."""
 
 #: What a role session on the agent's board starts with: the same order, ahead of
 #: Factory's role text.

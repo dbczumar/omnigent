@@ -262,6 +262,9 @@ def test_a_role_writes_what_the_requester_reads_in_their_terms() -> None:
         "Never mention the board, tickets or their numbers, stages, roles, who was assigned, "
         "the back office, the Lead, coordinators, workers or hand-offs"
     ) in text
+    # The coordinator's comments default to people, so the guidance names the audience.
+    assert "with `audience` set to `agents` when in doubt" in text
+    assert "An ask (`needs-human`) reaches the person too." in text
     assert PERSON_FACING_UPDATES_GUIDANCE not in OMNI_GUIDANCE
 
 
@@ -272,3 +275,4 @@ def test_the_back_office_tells_the_requester_what_is_happening_not_who_does_it()
     # Who does what is the board's business; a comment for people shows beside the task.
     assert "for agents (the default audience), saying who is doing what" in text
     assert "never which role, agent or ticket does it" in text
+    assert "reads that ask, so say what you need from them in their terms" in text
