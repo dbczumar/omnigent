@@ -262,27 +262,31 @@ def _with_progress(
     or stall counts as the task's."""
     row["progress"] = progress_view(progress)
     row["waiting_on"] = None
+    row["waiting_on_all"] = []
     if progress is None:
         return
     # Its milestones are planned work, so the task is under way.
     row["started"] = True
     if row["state"] != "done":
-        waiting = next(
-            (milestone for milestone in milestones if milestone_needs(milestone, user_id, levels)),
-            None,
-        )
-        if waiting is not None and waiting.ticket is not None:
+        # Every waiting milestone, in the task's own order, so each question keeps its place.
+        waiting = [
+            {
+                **milestone.ref.view(),
+                "number": milestone.ticket.number,
+                "title": milestone.ticket.title,
+                "ask": milestone.ask.view(owner=milestone.project.user_id)
+                if milestone.ask is not None and milestone.project is not None
+                else None,
+                "needs_human": needs_human(milestone.ticket.labels),
+            }
+            for milestone in milestones
+            if milestone.ticket is not None and milestone_needs(milestone, user_id, levels)
+        ]
+        if waiting:
             row["needs_you"] = True
             row["mine"] = True
-            row["waiting_on"] = {
-                **waiting.ref.view(),
-                "number": waiting.ticket.number,
-                "title": waiting.ticket.title,
-                "ask": waiting.ask.view(owner=waiting.project.user_id)
-                if waiting.ask is not None and waiting.project is not None
-                else None,
-                "needs_human": needs_human(waiting.ticket.labels),
-            }
+            row["waiting_on"] = waiting[0]
+            row["waiting_on_all"] = waiting
         if progress.state == "stuck":
             row["stuck"] = True
 
