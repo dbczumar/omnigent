@@ -242,7 +242,14 @@ def _approval(session_id: str, event: dict[str, Any], *, through_agent: bool) ->
         "native_delivery_action": pinned if pinned in ("accept", "decline") else None,
         # What "Don't ask again" would keep allowing, when the prompt offers it.
         "remember": _remember_label(params),
+        # Sent back with "Don't ask again", so the rule saved is the one shown.
+        "remember_fingerprint": _remember_fingerprint(params),
     }
+
+
+def _remember_fingerprint(params: Any) -> str | None:
+    fingerprint = params.get("approval_request_fingerprint") if isinstance(params, dict) else None
+    return fingerprint if isinstance(fingerprint, str) and fingerprint else None
 
 
 def _remember_label(params: Any) -> str | None:

@@ -140,10 +140,14 @@ def test_remember_content_needs_an_offered_rule_and_carries_codexs_fingerprint()
 
     assert remember_content(body(), CLAUDE_BASH_CARD) is None
     assert remember_content(body(remember=True), CLAUDE_BASH_CARD) == {"remember": True}
-    assert remember_content(body(remember=True), CODEX_CARD) == {
+    assert remember_content(body(remember=True, request_fingerprint="fp-1"), CODEX_CARD) == {
         "remember": True,
         "request_fingerprint": "fp-1",
     }
+    # A Codex rule is kept only for the request the person saw, not one that replaced it.
+    for seen in (None, "fp-0"):
+        with pytest.raises(OmnigentError, match="changed"):
+            remember_content(body(remember=True, request_fingerprint=seen), CODEX_CARD)
     with pytest.raises(OmnigentError):
         remember_content(body(remember=True), {"params": {}})
     declined = AnswerTaskPromptRequest(elicitation_id="e", action="decline", remember=True)
@@ -195,6 +199,36 @@ def test_codex_rules_go_in_a_private_rules_folder_beside_the_persons_own(tmp_pat
     write_codex_standing_rules(private, source, ())
     assert not ours.exists()
     assert (rules / "default.rules").is_symlink()
+    assert sorted(os.listdir(source / "rules")) == ["default.rules"]
+
+
+def test_a_minimal_config_session_gets_only_the_standing_rules(tmp_path: Path) -> None:
+    source, private = _homes(tmp_path)
+    assert write_codex_standing_rules(private, source, (("make",),), minimal_config=True)
+    assert sorted(os.listdir(private / "rules")) == [CODEX_STANDING_RULES_FILENAME]
+
+
+def test_a_planted_staging_link_is_never_written_through(tmp_path: Path) -> None:
+    source, private = _homes(tmp_path)
+    precious = source / "rules" / ".omnigent-standing-approvals.rules.tmp"
+    precious.write_text("keep me\n")
+    os.chmod(precious, 0o644)
+    assert write_codex_standing_rules(private, source, (("make",),))
+    assert precious.read_text() == "keep me\n"
+    assert stat.S_IMODE(precious.stat().st_mode) == 0o644
+
+
+def test_a_filesystem_error_launches_without_the_rules(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source, private = _homes(tmp_path)
+
+    def refuse(*_args: Any, **_kwargs: Any) -> None:
+        raise PermissionError("no symlinks here")
+
+    monkeypatch.setattr(Path, "symlink_to", refuse)
+    assert not write_codex_standing_rules(private, source, (("make",),))
+    assert not (private / "rules" / CODEX_STANDING_RULES_FILENAME).exists()
     assert sorted(os.listdir(source / "rules")) == ["default.rules"]
 
 

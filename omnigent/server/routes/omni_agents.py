@@ -118,6 +118,8 @@ class AnswerTaskPromptRequest(BaseModel):
     #: "Don't ask again": approve and save the rule the prompt offered for the person's
     #: later workers on this agent. Only with ``accept``, and only when one was offered.
     remember: bool = False
+    #: The row's ``remember_fingerprint``, when it had one: the exact request shown.
+    request_fingerprint: str | None = Field(default=None, max_length=256)
 
 
 def remember_content(
@@ -133,10 +135,16 @@ def remember_content(
         raise OmnigentError("This prompt has no rule to remember", code=ErrorCode.INVALID_INPUT)
     assert isinstance(params, dict)  # offered_rule read it
     content: dict[str, Any] = {"remember": True}
-    # Codex binds a remembered rule to the exact request the person saw.
+    # Codex binds a remembered rule to the exact request the person saw, so the
+    # fingerprint must come from what they saw, not from the card as it is now.
     fingerprint = params.get("approval_request_fingerprint")
-    if isinstance(fingerprint, str):
-        content["request_fingerprint"] = fingerprint
+    if isinstance(fingerprint, str) and fingerprint:
+        if body.request_fingerprint != fingerprint:
+            raise OmnigentError(
+                "This prompt changed. Refresh it before remembering a rule.",
+                code=ErrorCode.CONFLICT,
+            )
+        content["request_fingerprint"] = body.request_fingerprint
     return content
 
 
@@ -926,7 +934,7 @@ def create_omni_agents_router(
                 and not check_session_access(
                     user_id,
                     session_id,
-                    LEVEL_READ,
+                    LEVEL_EDIT,
                     permission_store,
                     conversation_store,
                     conversation,

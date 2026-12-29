@@ -2945,6 +2945,7 @@ class CodexNativeAppServer:
             self.codex_home,
             config_source,
             self.standing_prefix_rules,
+            minimal_config=minimal_config,
         )
         compose_profile_instructions = _materialize_codex_profile_for_start(
             self.codex_home,
@@ -4848,49 +4849,74 @@ CODEX_STANDING_RULES_FILENAME = "omnigent-standing-approvals.rules"
 
 
 def write_codex_standing_rules(
-    codex_home: Path, source_home: Path, prefixes: Sequence[Sequence[str]]
-) -> None:
+    codex_home: Path,
+    source_home: Path,
+    prefixes: Sequence[Sequence[str]],
+    *,
+    minimal_config: bool = False,
+) -> bool:
     """Write *prefixes* as execpolicy ``prefix_rule`` allows in *codex_home*'s ``rules/``.
 
     The private home normally links ``rules/`` to the person's own home. With rules to
     write, it becomes a private folder that links each of their own files instead, so
     the session still sees them and nothing is written into their home. With none, a
-    file an earlier launch wrote is removed, so a revoked rule doesn't come back.
+    file an earlier launch wrote is removed, so a revoked rule doesn't come back. A
+    filesystem error launches without them, so the session asks as it would have.
 
     :param codex_home: The session's private ``CODEX_HOME``.
     :param source_home: The ``CODEX_HOME`` it was populated from.
     :param prefixes: Command prefixes, e.g. ``[("git", "status")]``.
+    :param minimal_config: The session leaves out the person's own rules, as
+        ``_populate_codex_home_config`` does, so none are linked.
+    :returns: Whether the rules were written.
     """
     rules_dir = codex_home / "rules"
     target = rules_dir / CODEX_STANDING_RULES_FILENAME
-    if not prefixes:
-        if rules_dir.is_dir() and not rules_dir.is_symlink():
-            target.unlink(missing_ok=True)
-        return
-    if rules_dir.is_symlink():
-        rules_dir.unlink()
-    rules_dir.mkdir(mode=0o700, exist_ok=True)
-    source_rules = source_home / "rules"
-    if source_rules.is_dir():
-        for entry in sorted(source_rules.iterdir()):
-            link = rules_dir / entry.name
-            if entry.name != CODEX_STANDING_RULES_FILENAME and not (
-                link.exists() or link.is_symlink()
-            ):
-                link.symlink_to(entry.resolve())
-    lines = [
-        "# Written by Omnigent at launch: standing approvals for this session's task.",
-        *(
-            "prefix_rule(pattern=["
-            + ", ".join(json.dumps(part, ensure_ascii=False) for part in prefix)
-            + '], decision="allow")'
-            for prefix in prefixes
-        ),
-    ]
     staged = target.with_name(f".{target.name}.tmp")
-    staged.write_text("\n".join(lines) + "\n", encoding="utf-8")
-    os.chmod(staged, 0o600)
-    os.replace(staged, target)
+    try:
+        if not prefixes:
+            if rules_dir.is_dir() and not rules_dir.is_symlink():
+                target.unlink(missing_ok=True)
+            return False
+        if rules_dir.is_symlink():
+            rules_dir.unlink()
+        rules_dir.mkdir(mode=0o700, exist_ok=True)
+        source_rules = source_home / "rules"
+        if not minimal_config and source_rules.is_dir():
+            for entry in sorted(source_rules.iterdir()):
+                link = rules_dir / entry.name
+                if entry.name not in (target.name, staged.name) and not (
+                    link.exists() or link.is_symlink()
+                ):
+                    link.symlink_to(entry.resolve())
+        lines = [
+            "# Written by Omnigent at launch: standing approvals for this session's task.",
+            *(
+                "prefix_rule(pattern=["
+                + ", ".join(json.dumps(part, ensure_ascii=False) for part in prefix)
+                + '], decision="allow")'
+                for prefix in prefixes
+            ),
+        ]
+        # Never write through a link an earlier launch or anyone else left there.
+        staged.unlink(missing_ok=True)
+        fd = os.open(staged, os.O_WRONLY | os.O_CREAT | os.O_EXCL | _O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write("\n".join(lines) + "\n")
+        os.replace(staged, target)
+        return True
+    except OSError:
+        _logger.warning(
+            "Couldn't write standing approvals into the Codex home; it will ask as usual",
+            exc_info=True,
+        )
+        for leftover in (staged, target):
+            with contextlib.suppress(OSError):
+                leftover.unlink(missing_ok=True)
+        return False
+
+
+_O_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
 
 
 @dataclass(frozen=True)

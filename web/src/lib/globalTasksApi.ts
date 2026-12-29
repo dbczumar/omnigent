@@ -87,6 +87,8 @@ export interface TaskApproval {
   native_delivery_action?: "accept" | "decline" | null;
   /** What "Don't ask again" would keep allowing on the person's later workers, if offered. */
   remember?: string | null;
+  /** Sent back with "Don't ask again", so the rule saved is the request shown. */
+  remember_fingerprint?: string | null;
 }
 
 /** Approve or deny a task's prompt through its agent, for someone who can't open the worker. */
@@ -110,7 +112,9 @@ export async function answerTaskPrompt(
         elicitation_id: approval.elicitation_id,
         action,
         native_delivery_attempt: approval.native_delivery_attempt ?? null,
-        ...(remember ? { remember: true } : {}),
+        ...(remember
+          ? { remember: true, request_fingerprint: approval.remember_fingerprint ?? null }
+          : {}),
       }),
     },
   );
