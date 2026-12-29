@@ -302,7 +302,7 @@ describe("GlobalTasksPage", () => {
     const paused = await screen.findByTestId("global-task-t-paused");
     expect(within(paused).getByText("Paused · budget")).toBeTruthy();
     // The flag sits beside a long title; it stays on one line rather than wrapping.
-    expect(screen.getByTestId("global-task-paused-t-paused")).toHaveClass(
+    expect(screen.getByTestId("task-row-paused-t-paused")).toHaveClass(
       "shrink-0",
       "whitespace-nowrap",
     );
@@ -351,10 +351,7 @@ describe("GlobalTasksPage", () => {
     expect(row).toHaveClass("flex-wrap");
     expect(within(row).getByTestId("answer-t-long")).toHaveClass("shrink-0");
     // The columns wrap as one unit, kept to the right under the other rows'.
-    expect(within(row).getByTestId("global-task-columns-t-long")).toHaveClass(
-      "ml-auto",
-      "shrink-0",
-    );
+    expect(within(row).getByTestId("task-row-columns-t-long")).toHaveClass("ml-auto", "shrink-0");
     // A row with no question keeps truncating its title in place.
     const plain = screen.getByTestId("global-task-t-plain");
     expect(within(plain).getByText("Write the changelog").closest("div.flex-1")).toHaveClass(

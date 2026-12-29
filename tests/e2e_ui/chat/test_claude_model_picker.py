@@ -599,9 +599,10 @@ def test_claude_native_unpinned_gateway_catalog_offers_only_the_routable_default
 
     page.goto(f"{base_url}/c/{session_id}")
 
-    # Visible labels omit the catalog prefix; routing keeps the full model id.
+    # This fork's trigger names a full Claude model id by its family; routing keeps the
+    # full model id.
     expect(page.get_by_test_id("composer-agent-config-value")).to_have_text(
-        "claude-sonnet-4-5", timeout=15_000
+        "Sonnet", timeout=15_000
     )
     _screenshot(page, "unpinned-gateway-composer")
 
