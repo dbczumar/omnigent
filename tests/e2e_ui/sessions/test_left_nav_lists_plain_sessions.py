@@ -65,16 +65,22 @@ def test_sessions_lists_plain_sessions_from_the_command_line_and_the_web(
     from_cli = f"Reply confirmation {unique}"
     from_web = f"Arithmetic check {unique}"
     cli_id = _session(agents_server, from_cli, client="cli")
-    _session(agents_server, from_web, client="web")
-    stored = httpx.get(f"{agents_server}/v1/sessions/{cli_id}", timeout=10.0).json()
-    assert stored.get("project_id") is None, stored
+    web_id = _session(agents_server, from_web, client="web")
+    for session_id in (cli_id, web_id):
+        stored = httpx.get(f"{agents_server}/v1/sessions/{session_id}", timeout=10.0).json()
+        assert stored.get("project_id") is None, stored
 
     page.goto(f"{agents_server}/")
     sidebar = page.get_by_role("complementary", name="Conversations")
-    expect(sidebar.get_by_role("button", name="Sessions", exact=True)).to_be_visible(
-        timeout=60_000
+    sessions_header = sidebar.get_by_role("button", name="Sessions", exact=True)
+    expect(sessions_header).to_be_visible(timeout=60_000)
+    # Scoped to the Sessions section: a row under an agent or project group doesn't count.
+    sessions = sidebar.locator("section").filter(
+        has=page.get_by_role("button", name="Sessions", exact=True)
     )
-    for title in (from_cli, from_web):
-        expect(sidebar.get_by_text(title, exact=True)).to_be_visible(timeout=30_000)
+    for session_id, title in ((cli_id, from_cli), (web_id, from_web)):
+        row = sessions.locator(f'a[href="/c/{session_id}"]')
+        expect(row).to_be_visible(timeout=30_000)
+        expect(row).to_contain_text(title)
     if shots := os.environ.get("LEFT_NAV_SCREENSHOT_DIR"):
         page.screenshot(path=str(Path(shots) / "left-nav-plain-sessions.png"))
