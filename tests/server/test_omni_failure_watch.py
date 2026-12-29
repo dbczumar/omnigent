@@ -40,6 +40,7 @@ from omnigent.omni_agents.failure_watch import (
     MAX_RESTARTS,
     RESTART_COOLDOWN_S,
     STUCK_LABEL,
+    URGENT_MAX_RESTARTS,
     FailureWatch,
     assess_worker,
     lasting_failure,
@@ -307,7 +308,7 @@ async def test_a_killed_worker_is_restarted_and_a_repeatedly_killed_one_shows_st
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("urgent", [True, False])
-async def test_an_urgent_workers_first_failure_is_flagged_at_once_and_restarted(
+async def test_an_urgent_worker_is_restarted_once_then_flagged_for_a_person(
     client_for: Any,  # noqa: F811
     db_uri: str,
     urgent: bool,
@@ -344,19 +345,32 @@ async def test_an_urgent_workers_first_failure_is_flagged_at_once_and_restarted(
     delivery = _RecordingDelivery()
     watch = FailureWatch(factory, conversations, delivery, clock=lambda: clock[0])
 
-    # The first failure: an Urgent ticket is flagged for a person at once; any other is
-    # only restarted, and flagged after its retries.
+    # The first failure: every worker is restarted, and nothing reads Stuck yet.
     conversations.set_labels(worker, {LATEST_ACTIVITY_ERROR_LABEL_KEY: "error"})
     await watch.check_once()
     assert [target for target, _ in delivery.sent] == [lead_session]
+    limit = URGENT_MAX_RESTARTS if urgent else MAX_RESTARTS
+    assert f"try 1 of {limit};" in delivery.sent[0][1].text
+    stored = tickets.get_ticket(project_id, ticket.id)
+    assert stored is not None
+    assert STUCK_LABEL not in [label["key"] for label in stored.labels]
+    lines = [event.payload["text"] for event in _watch_events(tickets, project_id, ticket.id)]
+    restart = f"Restarting the worker because its session failed. Try 1 of {limit}."
+    if urgent:
+        restart += " It's Urgent, so a person is asked if this doesn't bring it back."
+    assert lines == [restart]
+
+    # Still down after the cooldown: Urgent work goes to a person now; other work retries.
+    clock[0] += RESTART_COOLDOWN_S + 1
+    await watch.check_once()
     stored = tickets.get_ticket(project_id, ticket.id)
     assert stored is not None
     keys = [label["key"] for label in stored.labels]
     assert (STUCK_LABEL in keys and "needs-human" in keys) is urgent
     lines = [event.payload["text"] for event in _watch_events(tickets, project_id, ticket.id)]
-    restart = f"Restarting the worker because its session failed. Try 1 of {MAX_RESTARTS}."
-    assert restart in lines
-    assert ("Flagged Stuck: urgent, and its session failed." in lines) is urgent
+    flagged = "Flagged Stuck: urgent, and 1 restart didn't help: its session failed."
+    assert (flagged in lines) is urgent
+    assert ("Restarting the worker because its session failed. Try 2 of 3." in lines) is not urgent
 
 
 @pytest.mark.asyncio

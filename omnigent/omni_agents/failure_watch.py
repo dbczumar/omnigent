@@ -11,9 +11,9 @@ it into one of four states:
   so the board scan's own reminder at one threshold has already gone unanswered.
 
 A prompt gets one activity line, so the person who can answer sees why work paused.
-A dead or stalled worker is restarted, at most :data:`MAX_RESTARTS` times and
-:data:`RESTART_COOLDOWN_S` apart. A worker with no live session is started again through
-the per-ticket worker path. Otherwise the project's coordinator
+A dead or stalled worker is restarted, at most :data:`MAX_RESTARTS` times (Urgent work
+:data:`URGENT_MAX_RESTARTS`) and :data:`RESTART_COOLDOWN_S` apart. A worker with no live
+session is started again through the per-ticket worker path. Otherwise the project's coordinator
 (the router, usually the Lead) is asked to restart it with its own authority. When the
 worker is the coordinator itself, the request goes to that session, which resumes it.
 If the worker still isn't healthy after the last try, the ticket gets a ``stuck`` label
@@ -111,6 +111,8 @@ _logger = logging.getLogger(__name__)
 
 STUCK_LABEL = "stuck"
 MAX_RESTARTS = 3
+#: Urgent work gets one restart before a person is asked, not the full set.
+URGENT_MAX_RESTARTS = 1
 RESTART_COOLDOWN_S = 5 * 60
 #: A worker counts as stalled after this many stall thresholds without progress.
 STALL_FACTOR = 2
@@ -319,6 +321,12 @@ def watch_notice_header(what: str, waited: float | None = None) -> str:
     """
     after = "" if waited is None else f" after {_minutes(waited)} min"
     return f"[System: {what}{after}]"
+
+
+def _restart_limit(ticket: Ticket) -> int:
+    return (
+        URGENT_MAX_RESTARTS if is_urgent_ticket(ticket.labels, ticket.priority) else MAX_RESTARTS
+    )
 
 
 def _reference(ticket: Ticket) -> str:
@@ -1307,23 +1315,12 @@ class FailureWatch:
                 marker={"kind": "stuck", "cycle": cycle.key, "cause": cause},
             )
             return
-        if not cycle.tries and is_urgent_ticket(ticket.labels, ticket.priority):
-            # Urgent work doesn't wait out the retries: the first failure is flagged for a
-            # person now, and the worker is still restarted below.
-            reference = _reference(ticket)
-            await self._flag_stuck(
-                project,
-                ticket,
-                actor,
-                reason=f"urgent, and {found.reason}",
-                question=(
-                    f"Urgent work on {reference} failed: {found.reason}. It is being "
-                    "restarted; check its session, then remove the stuck label once it's sorted."
-                ),
-                marker={"kind": "stuck", "cycle": cycle.key, "urgent": True},
-            )
-        if cycle.tries >= MAX_RESTARTS:
+        urgent = is_urgent_ticket(ticket.labels, ticket.priority)
+        limit = _restart_limit(ticket)
+        if cycle.tries >= limit:
             reason = f"{_tries(cycle.tries)} didn't help: {found.reason}"
+            if urgent:
+                reason = f"urgent, and {reason}"
             await self._flag_stuck(
                 project,
                 ticket,
@@ -1342,7 +1339,12 @@ class FailureWatch:
             ticket,
             cycle,
             f"restart:{attempt}",
-            f"Restarting the worker because {found.reason}. Try {attempt} of {MAX_RESTARTS}.",
+            f"Restarting the worker because {found.reason}. Try {attempt} of {limit}."
+            + (
+                " It's Urgent, so a person is asked if this doesn't bring it back."
+                if urgent
+                else ""
+            ),
             actor,
             session_id=worker.id if worker is not None else None,
         ):
@@ -1393,7 +1395,7 @@ class FailureWatch:
                 f"{found.reason}. Role id: `{role}`.\n\n{details}\n\n"
                 f"Restart it now with {FACTORY_MCP_SERVICE}__identity_session {how}, then "
                 f"tell it to pick {reference} back up. This is try {attempt} of "
-                f"{MAX_RESTARTS}; after that the task is flagged Stuck for a person."
+                f"{_restart_limit(ticket)}; after that the task is flagged Stuck for a person."
             )
         else:
             _logger.warning("Failure watch found no coordinator for %s", project.id)
@@ -1442,7 +1444,6 @@ class FailureWatch:
         question: str,
         marker: dict[str, Any],
     ) -> None:
-
         def edit(_project: Any, locked: Ticket, _latest: Any) -> TicketChange:
             # Under the ticket's lock, so concurrent passes flag it once.
             if has_label(locked, STUCK_LABEL) or has_label(locked, NEEDS_HUMAN_LABEL):
