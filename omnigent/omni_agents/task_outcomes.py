@@ -27,6 +27,7 @@ from omnigent.omni_agents.hand_offs import (
     ASKED_BY_LABEL,
     HAND_OFF_CHAT_LABEL,
     HAND_OFF_THREAD_LABEL,
+    STUCK_VIA_LABEL,
     hand_off_acknowledgement,
     open_hand_offs,
 )
@@ -465,6 +466,10 @@ def post_stuck(factory: FactoryRuntime, project: Project, ticket_id: str) -> Non
 
 def _post_stuck(factory: FactoryRuntime, project: Project, ticket: Ticket) -> None:
     stuck = _label(ticket, STUCK_LABEL)
+    via = _label(ticket, STUCK_VIA_LABEL)
+    if via is not None and via.startswith(f"{project.id}:"):
+        # A sub-task on the same board flagged it: that one's line already told this chat.
+        return
     chat = _chat_for(factory, project, ticket, direct_only=False) if stuck else None
     if stuck is None or chat is None:
         return
