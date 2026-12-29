@@ -103,11 +103,11 @@ CHECK_BEFORE_CLOSING_GUIDANCE = """### Check before calling it not needed
 upstream", "nothing to change"), reproduce what was reported: on the running app, or with \
 a test that would fail if the problem were still there. Reading or comparing the code \
 isn't a check.
-- If it reproduces, fix it. If it doesn't, say what you ran and what you saw, so anyone \
-can run it again.
+- If it reproduces, fix it, or hand the fix off where your role says to. If it doesn't, \
+say what you ran and what you saw, so anyone can run it again.
 - If you can't run a check, for example you can't reach the app, say "couldn't confirm", \
-name what you tried and what you'd need, and leave the work open. Never close it as not \
-needed."""
+name what you tried and what you'd need, and leave the work open. Don't close it as not \
+needed unless the person who asked tells you to."""
 
 #: The agent's own fixed text. Nobody edits it, so it isn't defused.
 OMNI_GUIDANCE = f"""## Omni Agent
