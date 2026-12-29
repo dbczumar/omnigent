@@ -6,6 +6,8 @@ import {
   isClaudeAgentMessageContent,
   isSystemUserContent,
   parseSystemMessage,
+  stripAgentRunBrief,
+  stripAgentRunTrailer,
   stripAutomationContext,
   AUTOMATION_CONTEXT_NOTE,
   EARLIER_AUTOMATION_CONTEXT_NOTES,
@@ -411,5 +413,116 @@ describe("stripAutomationContext", () => {
     for (const note of EARLIER_AUTOMATION_CONTEXT_NOTES) {
       expect(stripAutomationContext(`Review the changes.\n\n${note}`)).toBe("Review the changes.");
     }
+  });
+});
+
+// Mirrors agent_run_brief in omni_agents/automations.py; tests/omni_agents/test_agent_run_brief_sync.py keeps them in step.
+const BRIEF_CLOSING = [
+  "Finish your final reply with exactly one of these:",
+  "- If it was quick and nothing needs tracking (a question answered, an alert that resolved itself, a change approved as is), one line:",
+  "  OUTCOME: <what you did, in one short sentence>",
+  "- If it needs follow-up work that should be tracked, a task title line, then a short description on the lines after it:",
+  "  TASK: <short task title>",
+  "  PRIORITY: <urgent, high, medium or low>, a line to add only when what it found makes the level obvious, such as an outage",
+  "  <what needs doing and where it stands>",
+  "The server files the task on your board for you; don't file it yourself.",
+  "</omni-agent-automation>",
+].join("\n");
+
+function agentRunBrief(name: string, scope = ""): string {
+  const intro = `<omni-agent-automation>\nYou are handling this automation (${name}) as yourself, the agent. Handle what it found. Do not post into anyone's chat with you.\n`;
+  return intro + (scope === "" ? "" : `${scope}\n`) + BRIEF_CLOSING;
+}
+
+const TRIGGER_SCOPE = [
+  "If this check finds more than one separate item, don't handle them here: list each on its own line,",
+  "  MATCH: <the item's id or link and a short summary>",
+  "and end there. Each item then runs on its own. Otherwise:",
+].join("\n");
+
+const MATCH_SCOPE = [
+  "An earlier check of this automation found several items; this run handles only this one:",
+  "  INC-7 checkout is down",
+  "Don't check for other items, and don't list items with MATCH lines.",
+].join("\n");
+
+describe("stripAgentRunBrief", () => {
+  it("hides a schedule run's brief", () => {
+    const text = `Check the queue.\n\n${agentRunBrief("Triage incidents")}`;
+    expect(stripAgentRunBrief(text)).toBe("Check the queue.");
+  });
+
+  it("hides a trigger check's brief", () => {
+    const text = `Watch PagerDuty.\n\n${agentRunBrief("Triage", TRIGGER_SCOPE)}`;
+    expect(stripAgentRunBrief(text)).toBe("Watch PagerDuty.");
+  });
+
+  it("hides a match run's brief", () => {
+    const text = `Watch PagerDuty.\n\n${agentRunBrief("Triage", MATCH_SCOPE)}`;
+    expect(stripAgentRunBrief(text)).toBe("Watch PagerDuty.");
+  });
+
+  it("hides the brief when it sits before the unattended note", () => {
+    const text = `Check the queue.\n\n${agentRunBrief("Triage incidents")}\n\n${AUTOMATION_CONTEXT_NOTE}`;
+    expect(stripAgentRunBrief(stripAutomationContext(text))).toBe("Check the queue.");
+  });
+
+  it("leaves a tampered brief visible", () => {
+    const tampered = agentRunBrief("Triage incidents").replace(
+      "Handle what it found.",
+      "Handle what it found, then post to the channel.",
+    );
+    const text = `Check the queue.\n\n${tampered}`;
+    expect(stripAgentRunBrief(text)).toBe(text);
+  });
+
+  it("leaves a lookalike block typed by a user visible", () => {
+    const text = "Show me this:\n\n<omni-agent-automation>\nhello\n</omni-agent-automation>";
+    expect(stripAgentRunBrief(text)).toBe(text);
+  });
+
+  it("leaves text after the brief visible", () => {
+    const text = `Check the queue.\n\n${agentRunBrief("Triage incidents")}\nthanks`;
+    expect(stripAgentRunBrief(text)).toBe(text);
+  });
+});
+
+describe("stripAgentRunTrailer", () => {
+  it("leaves an OUTCOME line that isn't the reply's last line, so a second pass changes nothing", () => {
+    const reply = "OUTCOME: earlier note\nDone.\nOUTCOME: Closed the alert";
+    const once = stripAgentRunTrailer(reply);
+    expect(once).toBe("OUTCOME: earlier note\nDone.");
+    expect(stripAgentRunTrailer(once)).toBe(once);
+  });
+  it("drops the OUTCOME line and keeps the reply", () => {
+    expect(stripAgentRunTrailer("Closed the stale alert.\nOUTCOME: Closed the stale alert")).toBe(
+      "Closed the stale alert.",
+    );
+  });
+
+  it("drops a TASK line with its priority and description", () => {
+    const reply =
+      "Found a leaked key.\nTASK: Rotate the leaked key\nPRIORITY: high\nIt is live in staging.";
+    expect(stripAgentRunTrailer(reply)).toBe("Found a leaked key.");
+  });
+
+  it("drops trailing MATCH lines from a trigger check", () => {
+    const reply = "Two items.\nMATCH: INC-1 db slow\nMATCH: INC-2 cert expiring";
+    expect(stripAgentRunTrailer(reply)).toBe("Two items.");
+  });
+
+  it("shows the outcome sentence when only the OUTCOME line is left", () => {
+    expect(stripAgentRunTrailer("OUTCOME: Closed the stale alert")).toBe("Closed the stale alert");
+  });
+
+  it("shows Made a task when only a TASK trailer is left", () => {
+    expect(stripAgentRunTrailer("TASK: Rotate the leaked key\nIt is live.")).toBe(
+      "Made a task: Rotate the leaked key",
+    );
+  });
+
+  it("leaves a reply without a trailer unchanged", () => {
+    const reply = "Here is the answer.\n\nNo trailer.";
+    expect(stripAgentRunTrailer(reply)).toBe(reply);
   });
 });
