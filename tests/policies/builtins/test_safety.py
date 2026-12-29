@@ -1276,7 +1276,7 @@ def test_a_create_with_a_null_workflow_id_is_an_ordinary_create() -> None:
     [
         (
             {"provider": "pagerduty", "events": ["incident.triggered"]},
-            "New automation on the Automations page",
+            "create the automation with trigger_template",
         ),
         ({"events": ["session.created"]}, "add it and retry"),
     ],
@@ -1338,6 +1338,160 @@ def test_an_update_to_an_outside_trigger_is_refused(
     assert result["result"] == verdict
     if verdict == "DENY":
         assert "Nothing was changed" in result["reason"]
+
+
+_PAGERDUTY_TEMPLATE = {
+    "source": "pagerduty",
+    "event": "triggered",
+    "scope": "Omnigent",
+    "scope_operator": "contains",
+    "conditions": [{"field": "urgency", "operator": "is", "value": "high"}],
+    "instructions": "Investigate the incident and post what you find.",
+}
+
+
+def _ask_to_create(arguments: dict[str, object]) -> dict[str, object]:
+    from omnigent.policies.builtins.safety import ask_on_scheduled_task_change
+
+    return ask_on_scheduled_task_change(
+        {
+            "type": "tool_call",
+            "target": "sys_scheduled_task_create",
+            "data": {"name": "sys_scheduled_task_create", "arguments": arguments},
+        }
+    )
+
+
+def test_a_create_that_watches_a_service_asks_with_what_it_watches() -> None:
+    """The server writes the prompt, so the card says what it watches and what each run does."""
+    result = _ask_to_create(
+        {
+            "name": "Omnigent incidents",
+            "permission_mode": None,
+            "trigger_template": _PAGERDUTY_TEMPLATE,
+        }
+    )
+    assert result["result"] == "ASK", result
+    reason = str(result["reason"])
+    assert (
+        "When: checks PagerDuty every few minutes for new 'triggered' items on anything whose "
+        "name contains 'Omnigent' where urgency is high, and starts a session for each one"
+    ) in reason
+    assert reason.endswith(
+        "Instructions:\nThe server writes the prompt from the PagerDuty template. Each "
+        "started session is told:\nInvestigate the incident and post what you find."
+    )
+    assert "trigger_template=" not in reason
+    assert "Each run continues one session, started by the first run" in reason
+    assert "Link back: posts each session's link on its item in PagerDuty, as you" in reason
+
+
+def test_a_watch_that_posts_nothing_back_says_so() -> None:
+    result = _ask_to_create(
+        {
+            "name": "Omnigent incidents",
+            "permission_mode": None,
+            "trigger_template": {**_PAGERDUTY_TEMPLATE, "link_back": False},
+        }
+    )
+    assert "Link back: posts nothing in PagerDuty" in str(result["reason"])
+
+
+def test_a_watch_asks_where_a_continue_task_with_no_target_would() -> None:
+    """The server continues one session for a template, so it's checked as one."""
+    from omnigent.policies.builtins.safety import check_scheduled_task_change
+
+    result = check_scheduled_task_change(
+        {
+            "type": "tool_call",
+            "target": "sys_scheduled_task_create",
+            "data": {
+                "name": "sys_scheduled_task_create",
+                "arguments": {
+                    "name": "Omnigent incidents",
+                    "permission_mode": "default",
+                    "session_mode": "new",
+                    "trigger_template": _PAGERDUTY_TEMPLATE,
+                },
+            },
+            "context": {"conversation_id": "conv_1"},
+        }
+    )
+    assert result["result"] == "DENY", result
+    assert "leave out session_mode" in str(result["reason"])
+    result = check_scheduled_task_change(
+        {
+            "type": "tool_call",
+            "target": "sys_scheduled_task_create",
+            "data": {
+                "name": "sys_scheduled_task_create",
+                "arguments": {
+                    "name": "Omnigent incidents",
+                    "permission_mode": "default",
+                    "trigger_template": _PAGERDUTY_TEMPLATE,
+                },
+            },
+            "context": {"conversation_id": "conv_1"},
+        }
+    )
+    assert result["result"] == "ASK", result
+
+
+@pytest.mark.parametrize(
+    ("extra", "reason"),
+    [
+        ({"prompt": "Check PagerDuty."}, "Leave out prompt with trigger_template"),
+        ({"rrule": "FREQ=HOURLY"}, "Leave out rrule with trigger_template"),
+        (
+            {"trigger_template": {**_PAGERDUTY_TEMPLATE, "instructions": " "}},
+            "trigger_template needs instructions",
+        ),
+        ({"trigger_template": "pagerduty"}, "trigger_template must be an object"),
+        (
+            {"trigger_template": {**_PAGERDUTY_TEMPLATE, "event": "resolved"}},
+            "event must be one of: triggered",
+        ),
+        (
+            {"trigger_template": {**_PAGERDUTY_TEMPLATE, "source": "jira"}},
+            "only pagerduty",
+        ),
+        (
+            {
+                "trigger_template": {
+                    **_PAGERDUTY_TEMPLATE,
+                    "conditions": [{"field": "urgency", "operator": "empty", "value": ""}],
+                }
+            },
+            "urgency takes operators",
+        ),
+        ({"session_id": "conv_9"}, "leave out session_mode and session_id"),
+        ({"kind": "reminder"}, "no first run or kind"),
+    ],
+    ids=[
+        "prompt",
+        "rrule",
+        "no-instructions",
+        "not-an-object",
+        "unknown-event",
+        "other-source",
+        "bad-operator",
+        "session",
+        "reminder",
+    ],
+)
+def test_a_create_that_watches_a_service_is_refused_when_it_cant_be_written(
+    extra: dict[str, object], reason: str
+) -> None:
+    result = _ask_to_create(
+        {
+            "name": "Omnigent incidents",
+            "permission_mode": None,
+            "trigger_template": _PAGERDUTY_TEMPLATE,
+            **extra,
+        }
+    )
+    assert result["result"] == "DENY", result
+    assert reason in str(result["reason"])
 
 
 def test_a_create_on_omnigent_events_still_asks() -> None:

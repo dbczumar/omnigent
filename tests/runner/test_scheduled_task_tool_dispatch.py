@@ -168,6 +168,42 @@ async def test_create_posts_payload() -> None:
 
 
 @pytest.mark.asyncio
+async def test_create_forwards_a_trigger_template_without_a_prompt() -> None:
+    """The server writes a watched service's prompt and schedule, so neither is sent."""
+    template = {
+        "source": "pagerduty",
+        "event": "triggered",
+        "scope": "Omnigent",
+        "instructions": "Investigate the incident.",
+    }
+    client = _RecordingClient(_Resp(body={"id": "t1", "name": "incidents"}))
+    out = await execute_tool(
+        tool_name="sys_scheduled_task_create",
+        arguments=json.dumps(
+            {
+                "name": "incidents",
+                "permission_mode": None,
+                "agent_id": "ag_1",
+                "project_id": "proj_1",
+                "trigger_template": template,
+            }
+        ),
+        server_client=client,
+        conversation_id="conv_source",
+    )
+    verb, url, body = client.calls[-1]
+    assert (verb, url) == ("POST", "/v1/scheduled-tasks")
+    assert body == {
+        "name": "incidents",
+        "permission_mode": None,
+        "agent_id": "ag_1",
+        "project_id": "proj_1",
+        "trigger_template": template,
+    }
+    assert json.loads(out)["id"] == "t1"
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("tool_name", ["sys_scheduled_task_create", "sys_scheduled_task_update"])
 @pytest.mark.parametrize("missing_field", ["prompt", "permission_mode"])
 async def test_current_runner_refuses_incomplete_review_before_dispatch(
