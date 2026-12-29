@@ -2740,6 +2740,21 @@ describe("AssistantBubble in an Omni Agent thread", () => {
     );
     expect(screen.queryByText("This turn ended without a reply.") !== null).toBe(noticeShown);
   });
+
+  it("says nothing about a reply-less turn while an approval waits on the person", () => {
+    useChatStore.setState({ sessionStatus: "idle", blocks: [questionCard()] });
+    const client = new QueryClient();
+    client.setQueryData(["session", "conv_retry"], {
+      projectId: null,
+      labels: { omni_agent_thread: "agent_1" },
+    });
+    render(
+      <QueryClientProvider client={client}>
+        <BubbleView bubble={{ ...bubble, items: [bubble.items[1]!] }} isLastAssistant />
+      </QueryClientProvider>,
+    );
+    expect(screen.queryByTestId("turn-quiet-notice")).toBeNull();
+  });
 });
 
 it("shows a comment on an agent's task as one line in the agent's chat", async () => {

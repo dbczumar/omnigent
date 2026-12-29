@@ -10,6 +10,11 @@ import type { ActiveResponse } from "@/store/types";
 /** A live turn with nothing new for this long gets a line saying so. */
 export const TURN_QUIET_AFTER_S = 30;
 const TICK_MS = 5_000;
+/**
+ * How long after a turn ends in this tab its last items may still arrive. A native
+ * harness reports the turn's end before its transcript forwarder posts the reply.
+ */
+export const LATE_REPLY_GRACE_MS = 10_000;
 
 /** What the line says, or null for none. `quietForS` is how long nothing has changed. */
 export function turnQuietNoticeText({
@@ -17,11 +22,14 @@ export function turnQuietNoticeText({
   live,
   lifecycle,
   quietForS,
+  endedAgoMs = null,
 }: {
   items: RenderItem[];
   live: boolean;
   lifecycle: ActiveResponse["state"] | undefined;
   quietForS: number;
+  /** How long ago this tab saw the turn end, or null when it was loaded already ended. */
+  endedAgoMs?: number | null;
 }): string | null {
   if (live) {
     if (quietForS < TURN_QUIET_AFTER_S) return null;
@@ -46,7 +54,29 @@ export function turnQuietNoticeText({
       item.kind === "policy_denied" ||
       item.kind === "elicitation",
   );
-  return explained ? null : "This turn ended without a reply.";
+  if (explained) return null;
+  // Until its last items can have arrived, a turn isn't known to have no reply.
+  if (endedAgoMs !== null && endedAgoMs < LATE_REPLY_GRACE_MS) return null;
+  return "This turn ended without a reply.";
+}
+
+/** How long ago `endedAt` was, re-read until the late-reply grace has run out. */
+function useEndedAgoMs(endedAt: number | null): number | null {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (endedAt === null) return undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    // A timer can fire a little before the wall clock reaches its mark, so check again then.
+    const check = () => {
+      const current = Date.now();
+      setNow(current);
+      const remaining = endedAt + LATE_REPLY_GRACE_MS - current;
+      if (remaining > 0) timer = setTimeout(check, remaining);
+    };
+    check();
+    return () => clearTimeout(timer);
+  }, [endedAt]);
+  return endedAt === null ? null : Math.max(0, now - endedAt);
 }
 
 /** How much of the last item has arrived, so text still streaming in counts as new. */
@@ -79,13 +109,17 @@ export function TurnQuietNotice({
   items,
   live,
   lifecycle,
+  endedAt = null,
 }: {
   items: RenderItem[];
   live: boolean;
   lifecycle: ActiveResponse["state"] | undefined;
+  /** Epoch ms at which this tab saw the turn end; null when it loaded already ended. */
+  endedAt?: number | null;
 }) {
   const quietForS = useQuietForS(items, live);
-  const text = turnQuietNoticeText({ items, live, lifecycle, quietForS });
+  const endedAgoMs = useEndedAgoMs(endedAt);
+  const text = turnQuietNoticeText({ items, live, lifecycle, quietForS, endedAgoMs });
   if (text === null) return null;
   return (
     <p className="mt-1 text-sm text-muted-foreground" data-testid="turn-quiet-notice" role="status">
