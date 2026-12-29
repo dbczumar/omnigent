@@ -7,6 +7,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { XIcon } from "lucide-react";
 import { useNavigate } from "@/lib/routing";
 import { useIsMobileViewport } from "@/hooks/useIsMobileViewport";
+import { useTouchClient } from "@/hooks/useTouchClient";
 import { closingDialogFocus } from "@/lib/automaticFocus";
 import { useDialogOpeningKey } from "@/lib/dialogOpenings";
 import { cn } from "@/lib/utils";
@@ -105,6 +106,7 @@ export function CommandPalette({
 }: CommandPaletteProps) {
   const navigate = useNavigate();
   const isMobile = useIsMobileViewport();
+  const touch = useTouchClient();
   const {
     placeholder,
     query,
@@ -236,7 +238,8 @@ export function CommandPalette({
           Archived
         </Badge>
       )}
-      <span className="ml-2 shrink-0 text-sm text-muted-foreground">{s.agent}</span>
+      {/* Every row names the same few agents, so on a phone the title gets the room. */}
+      {!isMobile && <span className="ml-2 shrink-0 text-sm text-muted-foreground">{s.agent}</span>}
     </CommandItem>
   );
 
@@ -325,7 +328,8 @@ export function CommandPalette({
                 <CommandInput
                   value={query}
                   onValueChange={setQuery}
-                  placeholder={placeholder}
+                  // The desktop hint doesn't fit beside the close button.
+                  placeholder={sessionsOnly ? "Search sessions" : "Search"}
                   data-testid="command-palette-input"
                 />
               </div>
@@ -420,7 +424,7 @@ export function CommandPalette({
                     <CommandItem key={a.id} value={`action:${a.id}`} onSelect={() => runAction(a)}>
                       <Icon />
                       <span className="flex-1 truncate text-left">{a.label}</span>
-                      {a.shortcut && <CompactShortcutKeys keys={a.shortcut} />}
+                      {a.shortcut && !touch && <CompactShortcutKeys keys={a.shortcut} />}
                     </CommandItem>
                   );
                 })}
@@ -442,7 +446,7 @@ export function CommandPalette({
                         {row.disabledReason}
                       </span>
                     )}
-                    {row.shortcut && <CompactShortcutKeys keys={row.shortcut} />}
+                    {row.shortcut && !touch && <CompactShortcutKeys keys={row.shortcut} />}
                   </CommandItem>
                 ))}
               </CommandGroup>
