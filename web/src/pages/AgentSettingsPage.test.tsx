@@ -639,12 +639,15 @@ describe("AgentSettingsPage", () => {
     expect(screen.queryByTestId("agent-settings-near-limit")).not.toBeInTheDocument();
   });
 
-  it("says spend isn't tracked before the board is on", async () => {
+  it("says spend shows after the first chat, without naming the board", async () => {
     api.getOmniAgent.mockResolvedValue(agent());
     api.getOmniAgentSpend.mockResolvedValue(spend({ tracked: false, spent_micros: 0 }));
     renderPage();
 
-    expect(await screen.findByTestId("agent-settings-spend")).toHaveTextContent("Not tracked");
+    const spent = await screen.findByTestId("agent-settings-spend");
+    expect(spent).toHaveTextContent("Nothing yet");
+    expect(spent).toHaveTextContent("Spend shows after the agent's first chat or task.");
+    expect(spent).not.toHaveTextContent(/board/i);
   });
   it("lets a Manager pick the workers' harness from those on the agent's host", async () => {
     api.getOmniAgent.mockResolvedValue(

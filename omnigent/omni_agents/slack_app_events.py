@@ -5,7 +5,9 @@ secret, which the route checks against the credential store before reading the
 body. A message is then filed the way a tag of the shared bot is (see
 :mod:`omnigent.omni_agents.slack_tags`), as the person who sent it: their Slack
 email names their Omnigent account, which only header-auth servers key accounts
-by. The bot answers in the thread with the task's link or why it won't take it.
+by. The bot answers in the thread with the task's link or why it won't take it,
+and later posts the task's questions and result there (see
+:mod:`omnigent.omni_agents.slack_app_follows`).
 """
 
 from __future__ import annotations
@@ -26,6 +28,9 @@ EMPTY = "Tell me what you need after the @-mention, and I'll take it on."
 FAILED = ":warning: I couldn't file that. Please try again."
 #: How many delivered event ids are remembered, so Slack's retries file once.
 SEEN_EVENTS_MAX = 2048
+#: Slack's recommended cap on a message's text.
+SLACK_MESSAGE_MAX_CHARS = 4000
+_TRUNCATED = "\n\n[truncated]"
 
 _MENTION = re.compile(r"<@[A-Z0-9]+>")
 _SPACES = re.compile(r"[ \t]{2,}")
@@ -84,6 +89,24 @@ def filed_text(title: str, url: str) -> str:
     return f"On it: {escape(title)} → {url}"
 
 
+def question_text(question: str, url: str) -> str:
+    """A question the task needs answered, with where to answer it."""
+    return f":question: {escape(question)}\nAnswer it in the task: {url}"
+
+
+def answer_in_task_text(url: str) -> str:
+    """The reply to a DM under a followed task: answers go to the task, not the thread."""
+    return f"Answer it in the task: {url}"
+
+
+def result_text(result: str) -> str:
+    """The task's result, escaped so it can't ping the channel or anyone in it."""
+    text = escape(result)
+    if len(text) <= SLACK_MESSAGE_MAX_CHARS:
+        return text
+    return text[: SLACK_MESSAGE_MAX_CHARS - len(_TRUNCATED)].rstrip() + _TRUNCATED
+
+
 class SeenEvents:
     """The event ids already taken, oldest dropped first."""
 
@@ -107,9 +130,13 @@ __all__ = [
     "FAILED",
     "NO_ACCOUNT",
     "NO_MATCHING",
+    "SLACK_MESSAGE_MAX_CHARS",
     "AppMessage",
     "SeenEvents",
+    "answer_in_task_text",
     "escape",
     "filed_text",
     "message_from",
+    "question_text",
+    "result_text",
 ]

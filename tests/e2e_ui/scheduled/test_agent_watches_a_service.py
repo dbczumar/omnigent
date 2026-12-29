@@ -1,4 +1,4 @@
-"""An agent asked to watch PagerDuty makes the automation itself.
+"""An agent asked to watch an outside service makes the automation itself.
 
 Through the real server, runner and chat: the agent's ``sys_scheduled_task_create`` call
 with ``trigger_template`` shows an approval card saying what it watches. Once approved,
@@ -32,8 +32,19 @@ _SOURCES = {
             "instructions": "Investigate the incident and post what you find.",
         },
         "ask": "Investigate every Omnigent PagerDuty alert.",
-        "watches": "checks PagerDuty every few minutes for new 'triggered' items on anything "
-        "whose name contains 'Omnigent'",
+        "watches": 'Watches: new PagerDuty incidents on services whose name contains "Omnigent"',
+    },
+    "jira": {
+        "template": {
+            "source": "jira",
+            "event": "created",
+            "scope": "OPS",
+            "conditions": [{"field": "priority", "operator": "is", "value": "High"}],
+            "instructions": "Triage the ticket and comment with a first diagnosis.",
+        },
+        "ask": "Triage every new high-priority OPS ticket in Jira.",
+        "watches": 'Watches: new Jira tickets matching this JQL: project = "OPS" AND '
+        'priority = "High"',
     },
 }
 

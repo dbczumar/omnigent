@@ -2855,6 +2855,17 @@ class ConversationStore(ABC):
         """
         ...
 
+    def get_session_live_status(self, conversation_id: str) -> str | None:
+        """
+        Read the stored turn status of one session, as any replica last wrote it.
+
+        :param conversation_id: Session/conversation identifier.
+        :returns: ``idle`` / ``running`` / ``waiting`` / ``failed``, or ``None`` when
+            none is stored or the session is unknown.
+        """
+        conversation = self.get_conversation(conversation_id)
+        return conversation.live_status if conversation is not None else None
+
     @abstractmethod
     def settle_intentionally_stopped_session(self, conversation_id: str, runner_id: str) -> bool:
         """Set idle only while this runner still owns a non-failed session.
