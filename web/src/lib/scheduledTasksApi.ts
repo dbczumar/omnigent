@@ -112,6 +112,8 @@ export interface ScheduledTaskOmniAgent {
 
 /** The task an agent's run filed on its board. */
 export interface ScheduledTaskRunAgentTicket {
+  /** Whether the run added to this open task, as a repeat of its thread, rather than making it. */
+  added: boolean;
   id: string;
   number: number;
   title: string;
@@ -220,7 +222,7 @@ export interface ScheduledTask {
 export interface ScheduledTaskRun {
   /** What an agent's run did, e.g. "Answered … in the thread. No task"; `null` otherwise. */
   agentOutcome?: string | null;
-  /** The task the agent's run filed, when the match needed tracking. */
+  /** The task the agent's run filed, or the open one a repeat added to. */
   agentTicket?: ScheduledTaskRunAgentTicket | null;
   /** Current cumulative session cost; null when not reported (not a per-run delta). */
   sessionCostUsd: number | null;
@@ -458,6 +460,7 @@ interface ScheduledTaskRunWire {
   agent_outcome?: string | null;
   // A task deleted or unreadable since the run reports a null number and title.
   agent_ticket?: {
+    added?: boolean;
     id: string;
     number: number | null;
     title: string | null;
@@ -585,6 +588,7 @@ function runFromWire(wire: ScheduledTaskRunWire): ScheduledTaskRun {
     agentTicket:
       wire.agent_ticket && wire.agent_ticket.number !== null
         ? {
+            added: wire.agent_ticket.added === true,
             id: wire.agent_ticket.id,
             number: wire.agent_ticket.number,
             title: wire.agent_ticket.title || `T-${wire.agent_ticket.number}`,

@@ -2718,6 +2718,18 @@ describe("aimed at an agent", () => {
         id: "run_tracked",
         agentOutcome: "Made a task: Fix the export crash",
         agentTicket: {
+          added: false,
+          id: "tk_1",
+          number: 7,
+          title: "Fix the export crash",
+          projectId: "proj_omni",
+        },
+      }),
+      run({
+        id: "run_repeat",
+        agentOutcome: "Added to Fix the export crash",
+        agentTicket: {
+          added: true,
           id: "tk_1",
           number: 7,
           title: "Fix the export crash",
@@ -2728,13 +2740,16 @@ describe("aimed at an agent", () => {
     renderPage();
 
     expect(screen.getByTestId("task-detail-schedule")).toHaveTextContent("· Omni");
-    const [quick, tracked] = screen.getAllByTestId("run-agent-outcome");
+    const [quick, tracked, repeat] = screen.getAllByTestId("run-agent-outcome");
     expect(quick).toHaveTextContent("Answered “How do I reset?” in the thread. No task");
     expect(tracked).toHaveTextContent(/^Made a task: Fix the export crash$/);
-    expect(within(tracked).getByTestId("run-agent-ticket")).toHaveAttribute(
-      "href",
-      "/projects/proj_omni/T-7",
-    );
+    expect(repeat).toHaveTextContent(/^Added to Fix the export crash$/);
+    for (const line of [tracked, repeat]) {
+      expect(within(line).getByTestId("run-agent-ticket")).toHaveAttribute(
+        "href",
+        "/projects/proj_omni/T-7",
+      );
+    }
   });
 
   it("disables the controls that change it for a viewer who doesn't manage the agent", () => {

@@ -1441,8 +1441,8 @@ function RunRow({
 
 /**
  * What an agent's run did with its match: a quick one says so and made no task; one
- * worth tracking links the task it made. Sits outside the row's session link, so the
- * task link isn't nested in it.
+ * worth tracking links the task it made, and a repeat links the open task it added to.
+ * Sits outside the row's session link, so the task link isn't nested in it.
  */
 function RunAgentOutcome({ run }: { run: ScheduledTaskRun }) {
   const outcome = run.agentOutcome?.trim() || null;
@@ -1456,7 +1456,7 @@ function RunAgentOutcome({ run }: { run: ScheduledTaskRun }) {
     >
       {ticket ? (
         <>
-          Made a task:{" "}
+          {ticket.added ? "Added to" : "Made a task:"}{" "}
           <Link
             to={factoryTicketPath(ticket.projectId, `T-${ticket.number}`)}
             className="text-primary hover:underline"
