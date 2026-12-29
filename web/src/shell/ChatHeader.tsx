@@ -22,6 +22,7 @@ import {
   PanelRightIcon,
   SearchIcon,
   ShareIcon,
+  Settings2Icon,
   SquareKanbanIcon,
   TerminalIcon,
   UserPlusIcon,
@@ -830,6 +831,24 @@ export function ChatHeader({
           isMobile && agentChat && "gap-1",
         )}
       >
+        {/* Settings lives in the actions menu; a viewer without that menu keeps this link. */}
+        {!pending &&
+          conversationId &&
+          !isChildSession &&
+          agentSettingsTo &&
+          !isMobile &&
+          !conversationMenu && (
+            <MobileHeaderLink
+              to={agentSettingsTo}
+              variant="ghost"
+              size="icon-xs"
+              aria-label="Agent settings"
+              title="Agent settings"
+              className="shrink-0"
+            >
+              <Settings2Icon aria-hidden className="size-4" />
+            </MobileHeaderLink>
+          )}
         {!pending && conversationId && !isChildSession && factoryEnabled && projectLinkTo && (
           <MobileHeaderLink
             to={projectLinkTo}

@@ -650,6 +650,18 @@ describe("ChatHeader — conversation breadcrumb", () => {
     expect(screen.getByText("Chat with Omni")).toBeInTheDocument();
   });
 
+  it("keeps an agent thread's Settings link in the bar when there's no actions menu", () => {
+    renderHeader({
+      sidebarOpen: true,
+      conversationId: "thread-1",
+      conversationTitle: "Chat with Omni",
+      agentSettingsTo: "/agents/a1",
+    });
+    expect(screen.queryByRole("button", { name: "Conversation actions" })).toBeNull();
+    fireEvent.click(screen.getByRole("link", { name: "Agent settings" }));
+    expect(screen.getByLabelText("Current URL")).toHaveTextContent("/agents/a1");
+  });
+
   it("shows no agent settings link on an ordinary chat", () => {
     renderHeader({ sidebarOpen: true, conversationId: "c1", conversationTitle: "Plain" });
     expect(screen.queryByRole("link", { name: "Agent settings" })).toBeNull();
