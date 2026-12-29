@@ -152,3 +152,84 @@ async def test_items_expected_here_are_left_to_their_own_request(
         await published.wait_for(1)
         await _settle()
     assert [item.id for item in published.items] == [other.id]
+
+
+class _Statuses:
+    """This instance's status cache, plus the edges the tail applied to it."""
+
+    def __init__(self) -> None:
+        self.local: dict[str, str] = {}
+        self.applied: list[str] = []
+
+    def apply(self, conversation_id: str, status: str) -> None:
+        self.applied.append(status)
+        self.local[conversation_id] = status
+        # Publishing goes through the stream, which reports the status edge back.
+        session_stream_tail.observe_published(
+            conversation_id, {"type": "session.status", "status": status}
+        )
+
+    def sync(self, store: SqlAlchemyConversationStore) -> session_stream_tail.StatusSync:
+        return session_stream_tail.StatusSync(
+            read_stored=store.get_session_live_status,
+            read_local=self.local.get,
+            apply=self.apply,
+        )
+
+    async def wait_for(self, count: int) -> None:
+        async with asyncio.timeout(5):
+            while len(self.applied) < count:
+                await asyncio.sleep(_INTERVAL_S)
+
+
+async def test_a_status_stored_elsewhere_is_applied_once(
+    store: SqlAlchemyConversationStore,
+) -> None:
+    conv = store.create_conversation(kind="default", title="t")
+    statuses = _Statuses()
+    async with session_stream_tail.tailing(
+        conv.id, store, _Published(), interval_s=_INTERVAL_S, status_sync=statuses.sync(store)
+    ):
+        await _settle()
+        store.set_session_live_status(conv.id, "running")
+        await statuses.wait_for(1)
+        await _settle()
+        store.set_session_live_status(conv.id, "idle")
+        await statuses.wait_for(2)
+        await _settle()
+    assert statuses.applied == ["running", "idle"]
+
+
+async def test_a_status_matching_this_instance_is_left_alone(
+    store: SqlAlchemyConversationStore,
+) -> None:
+    conv = store.create_conversation(kind="default", title="t")
+    store.set_session_live_status(conv.id, "idle")
+    statuses = _Statuses()
+    async with session_stream_tail.tailing(
+        conv.id, store, _Published(), interval_s=_INTERVAL_S, status_sync=statuses.sync(store)
+    ):
+        await _settle()
+    assert statuses.applied == []
+
+
+async def test_a_status_edge_taken_here_holds_off_the_stored_one(
+    store: SqlAlchemyConversationStore,
+) -> None:
+    """The stored row lags this instance's own edge until its write lands."""
+    conv = store.create_conversation(kind="default", title="t")
+    store.set_session_live_status(conv.id, "idle")
+    statuses = _Statuses()
+    async with session_stream_tail.tailing(
+        conv.id, store, _Published(), interval_s=_INTERVAL_S, status_sync=statuses.sync(store)
+    ):
+        statuses.local[conv.id] = "running"
+        for _ in range(10):
+            session_stream_tail.observe_published(
+                conv.id, {"type": "session.status", "status": "running"}
+            )
+            await asyncio.sleep(_INTERVAL_S / 2)
+        assert statuses.applied == []
+        # Had the write been lost, the stored status wins once this instance is quiet.
+        await statuses.wait_for(1)
+    assert statuses.applied == ["idle"]

@@ -9105,6 +9105,30 @@ class SqlAlchemyConversationStore(ConversationStore):
         if status != "running":
             self._clear_stuck_tool_call_labels(conversation_id)
 
+    def get_session_live_status(self, conversation_id: str) -> str | None:
+        """
+        Read the stored turn status of one session; see the abstract method.
+
+        One column of ``omnigent_conversation_metadata``, so it's cheap to poll.
+
+        :param conversation_id: Session/conversation identifier.
+        :returns: The decoded status, or ``None`` when none is stored or it is unknown.
+        """
+        with self._session("get_session_live_status") as session:
+            encoded = session.execute(
+                select(SqlConversationMetadata.live_status).where(
+                    SqlConversationMetadata.workspace_id == current_workspace_id(),
+                    SqlConversationMetadata.id == conversation_id,
+                )
+            ).scalar_one_or_none()
+        if encoded is None:
+            return None
+        try:
+            return decode_session_live_status(encoded)
+        except ValueError:
+            # A newer replica's status reads as none rather than failing the caller.
+            return None
+
     def settle_intentionally_stopped_session(self, conversation_id: str, runner_id: str) -> bool:
         """Settle stop intent without overwriting a replacement runner or failure."""
 
