@@ -470,6 +470,15 @@ export function TaskRow({
           </span>
         )}
         <UrgentMark priority={task.priority} />
+        {task.category && (
+          <span
+            className={cn(PILL_CLASS, MUTED_PILL_CLASS, "max-w-40 truncate")}
+            title={task.category}
+            data-testid={`task-row-category-${task.id}`}
+          >
+            {task.category}
+          </span>
+        )}
         <span className="contents" data-testid={`task-row-flags-${task.id}`}>
           {pill && (
             <span

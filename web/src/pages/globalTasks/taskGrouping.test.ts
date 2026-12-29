@@ -7,6 +7,7 @@ import {
   filterOptions,
   groupTasks,
   isOverdue,
+  NO_CATEGORY,
   NO_PROJECT,
   needsYouItemCount,
 } from "@/pages/globalTasks/taskGrouping";
@@ -229,6 +230,43 @@ describe("taskGrouping", () => {
       agent: ["agent:p-omni"],
     });
     expect(onlyOmni.map((t) => t.id)).toEqual(["o"]);
+  });
+
+  it("filters by category, ignoring case, and by a ticket label", () => {
+    const tasks = [
+      task("a", {
+        category: "Incidents",
+        labels: [
+          { key: "category", value: "Incidents" },
+          { key: "area", value: "billing" },
+        ],
+      }),
+      task("b", { category: "incidents", labels: [{ key: "assignee", value: "x" }] }),
+      task("c", { category: "Releases", labels: [{ key: "area", value: "billing" }] }),
+      task("d"),
+    ];
+    const options = filterOptions(tasks, { doneOpen: false });
+    expect(options.category).toEqual([
+      { value: "incidents", label: "Incidents", count: 2 },
+      { value: "releases", label: "Releases", count: 1 },
+      { value: NO_CATEGORY, label: "No category", count: 1 },
+    ]);
+    // The category and assignee labels have their own facets, so Label offers only the rest.
+    expect(options.label.map((option) => option.value)).toEqual(["area=billing"]);
+    expect(options.label[0].count).toBe(2);
+    const incidents = applyTaskFilters(tasks, { ...EMPTY_TASK_FILTERS, category: ["incidents"] });
+    expect(incidents.map((t) => t.id)).toEqual(["a", "b"]);
+    const billingIncidents = applyTaskFilters(tasks, {
+      ...EMPTY_TASK_FILTERS,
+      category: ["incidents"],
+      label: ["area=billing"],
+    });
+    expect(billingIncidents.map((t) => t.id)).toEqual(["a"]);
+    const uncategorized = applyTaskFilters(tasks, {
+      ...EMPTY_TASK_FILTERS,
+      category: [NO_CATEGORY],
+    });
+    expect(uncategorized.map((t) => t.id)).toEqual(["d"]);
   });
 
   it("flags only unfinished tasks whose target date has passed", () => {

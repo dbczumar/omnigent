@@ -21,7 +21,16 @@ import { cn } from "@/lib/utils";
 import { useViewerId } from "@/hooks/useViewerId";
 import { openAgentTaskChat, openGlobalTask } from "@/pages/globalTasks/openGlobalTask";
 import { TaskList, useTaskList } from "@/pages/globalTasks/TaskList";
-import { groupTasks, needsYouItemCount } from "@/pages/globalTasks/taskGrouping";
+import { TaskFilterChips, TaskFilterMenu } from "@/pages/globalTasks/TaskFilterMenu";
+import {
+  applyTaskFilters,
+  EMPTY_TASK_FILTERS,
+  type FilterKey,
+  filterOptions,
+  groupTasks,
+  needsYouItemCount,
+  type TaskFilters,
+} from "@/pages/globalTasks/taskGrouping";
 import { personName } from "@/projectHome/factoryTicketLabels";
 import {
   hideTaskDetail,
@@ -34,6 +43,9 @@ import { TaskDetail } from "./TaskDetail";
 import { AgentSessionApprovalCards, useAgentSessionApprovals } from "./AgentSessionApprovals";
 import { useBoardAgent } from "./useBoardAgent";
 import { retryTransientErrors } from "@/lib/queryRetry";
+
+/** The Filter menu's facets here: the list is already one agent's, under Mine or All. */
+const AGENT_PANEL_FILTER_KEYS: FilterKey[] = ["category", "label"];
 
 /** Refetched with the tasks so a task cost catches up after its snapshot is rebuilt. */
 const AGENT_SPEND_REFETCH_MS = 30_000;
@@ -105,6 +117,7 @@ export function AgentTasksPanel({
   const detailShown = useTaskDetailShown(conversationId);
   // Kept here, above the list, so the filter survives opening a task and coming back.
   const [picked, setPicked] = useState<AgentTaskFilter>("mine");
+  const [taskFilters, setTaskFilters] = useState<TaskFilters>(EMPTY_TASK_FILTERS);
   if (conversationId && focused && detailShown) {
     return (
       <div
@@ -127,6 +140,8 @@ export function AgentTasksPanel({
       conversationId={conversationId}
       picked={picked}
       onPick={setPicked}
+      taskFilters={taskFilters}
+      onTaskFilters={setTaskFilters}
     />
   );
 }
@@ -136,11 +151,15 @@ function AgentTaskList({
   conversationId,
   picked,
   onPick,
+  taskFilters,
+  onTaskFilters,
 }: {
   projectId: string;
   conversationId: string | null;
   picked: AgentTaskFilter;
   onPick: (filter: AgentTaskFilter) => void;
+  taskFilters: TaskFilters;
+  onTaskFilters: (filters: TaskFilters) => void;
 }) {
   const navigate = useNavigate();
   const agent = useBoardAgent(projectId) ?? null;
@@ -158,9 +177,11 @@ function AgentTaskList({
     return task.requested_by === viewerId ? "you" : personName(task.requested_by);
   };
   const rows = useMemo(() => data?.data ?? [], [data]);
+  const options = useMemo(() => filterOptions(rows, { doneOpen: true }), [rows]);
+  const filtered = useMemo(() => applyTaskFilters(rows, taskFilters), [rows, taskFilters]);
   const groups = useMemo(
-    () => groupTasks(rows, "state", data?.recovery_asks),
-    [rows, data?.recovery_asks],
+    () => groupTasks(filtered, "state", data?.recovery_asks),
+    [filtered, data?.recovery_asks],
   );
   // A tool approval in the agent's own sessions waits on the viewer just like a question.
   const approvals = useAgentSessionApprovals(projectId, rows);
@@ -205,12 +226,12 @@ function AgentTaskList({
     }
   };
 
-  const filterBar =
+  const showBar =
     filters.length > 0 ? (
       <div
         role="group"
         aria-label="Show tasks"
-        className="mb-3 flex gap-1"
+        className="flex gap-1"
         data-testid="agent-task-filters"
       >
         {filters.map((option) => (
@@ -233,6 +254,29 @@ function AgentTaskList({
         ))}
       </div>
     ) : null;
+  const filterBar = (
+    <div className="mb-3 flex flex-wrap items-center gap-2">
+      {showBar}
+      {rows.length > 0 && (
+        <>
+          <TaskFilterChips
+            keys={AGENT_PANEL_FILTER_KEYS}
+            filters={taskFilters}
+            options={options}
+            onChange={onTaskFilters}
+            idPrefix="agent-tasks"
+          />
+          <TaskFilterMenu
+            keys={AGENT_PANEL_FILTER_KEYS}
+            filters={taskFilters}
+            options={options}
+            onChange={onTaskFilters}
+            idPrefix="agent-tasks"
+          />
+        </>
+      )}
+    </div>
+  );
 
   if (isLoading) {
     return (
@@ -281,6 +325,10 @@ function AgentTaskList({
             </p>
           )}
         </div>
+      ) : filtered.length === 0 && approvals.count === 0 ? (
+        <p className="text-sm text-muted-foreground" data-testid="agent-tasks-none-match">
+          No tasks match these filters
+        </p>
       ) : (
         <TaskList
           groups={groups}

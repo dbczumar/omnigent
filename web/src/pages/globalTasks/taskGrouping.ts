@@ -1,7 +1,8 @@
 import type { GlobalTask, RecoveryAsk, RecoveryTaskRef } from "@/lib/globalTasksApi";
 import { priorityRank } from "@/lib/ticketPriority";
+import { ASSIGNEE_LABEL, labelText } from "@/projectHome/factoryTicketLabels";
 
-export type FilterKey = "project" | "agent" | "state" | "requestedBy";
+export type FilterKey = "project" | "agent" | "state" | "requestedBy" | "category" | "label";
 export type TaskFilters = Record<FilterKey, string[]>;
 export type GroupBy = "state" | "project" | "agent";
 
@@ -10,7 +11,23 @@ export const EMPTY_TASK_FILTERS: TaskFilters = {
   agent: [],
   state: [],
   requestedBy: [],
+  category: [],
+  label: [],
 };
+
+/** Every filter, in the Filter menu's order. */
+export const FILTER_KEYS: FilterKey[] = [
+  "project",
+  "agent",
+  "state",
+  "requestedBy",
+  "category",
+  "label",
+];
+
+/** The task's category label; the Category filter has it, so the Label filter leaves it out. */
+export const CATEGORY_LABEL = "category";
+export const NO_CATEGORY = "__no_category__";
 
 /** The Project filter's value for tasks on no project's board (reserved for agent boards). */
 export const NO_PROJECT = "__no_project__";
@@ -35,7 +52,34 @@ export function hasProject(task: GlobalTask): boolean {
 /** The Group by Project heading for agent tasks, which have no project. */
 export const NO_PROJECT_GROUP_TITLE = "No project (agent tasks)";
 
-function filterValue(task: GlobalTask, key: FilterKey): string {
+/** Labels the Label filter offers: the Agent and Category filters already cover theirs. */
+function filterableLabels(task: GlobalTask) {
+  return (task.labels ?? []).filter(
+    (label) => label.key !== CATEGORY_LABEL && label.key !== ASSIGNEE_LABEL,
+  );
+}
+
+/** A task's values under *key*: one for most filters, one per label under Label. */
+function filterValues(task: GlobalTask, key: FilterKey): { value: string; label: string }[] {
+  if (key === "label") {
+    return filterableLabels(task).map((label) => ({
+      value: `${label.key}=${label.value}`,
+      label: labelText(label),
+    }));
+  }
+  if (key === "category") {
+    const category = task.category?.trim();
+    // Categories that differ only in case or spacing are one, as the server matches them.
+    return [
+      category
+        ? { value: category.split(/\s+/).join(" ").toLowerCase(), label: category }
+        : { value: NO_CATEGORY, label: "No category" },
+    ];
+  }
+  return [{ value: filterValue(task, key), label: filterLabel(task, key) }];
+}
+
+function filterValue(task: GlobalTask, key: Exclude<FilterKey, "category" | "label">): string {
   switch (key) {
     case "project":
       return (!task.agent_id && task.project_id) || NO_PROJECT;
@@ -52,7 +96,7 @@ function filterValue(task: GlobalTask, key: FilterKey): string {
   }
 }
 
-function filterLabel(task: GlobalTask, key: FilterKey): string {
+function filterLabel(task: GlobalTask, key: Exclude<FilterKey, "category" | "label">): string {
   switch (key) {
     case "project":
       return (!task.agent_id && task.project_name) || "No project";
@@ -81,21 +125,23 @@ export function filterOptions(
   { doneOpen }: { doneOpen: boolean },
 ): Record<FilterKey, FilterOption[]> {
   const result = {} as Record<FilterKey, FilterOption[]>;
-  for (const key of ["project", "agent", "state", "requestedBy"] as FilterKey[]) {
+  for (const key of FILTER_KEYS) {
     const seen = new Map<string, FilterOption>();
     for (const task of tasks) {
-      const value = filterValue(task, key);
-      const option = seen.get(value) ?? { value, label: filterLabel(task, key), count: 0 };
-      if (doneOpen || key === "state" || !inDoneSection(task)) option.count += 1;
-      seen.set(value, option);
+      for (const { value, label } of filterValues(task, key)) {
+        const option = seen.get(value) ?? { value, label, count: 0 };
+        if (doneOpen || key === "state" || !inDoneSection(task)) option.count += 1;
+        seen.set(value, option);
+      }
     }
     if (key === "project" && !seen.has(NO_PROJECT)) {
       seen.set(NO_PROJECT, { value: NO_PROJECT, label: "No project", count: 0 });
     }
+    // "No project" and "No category" come last.
+    const last = (option: FilterOption) =>
+      Number(option.value === NO_PROJECT || option.value === NO_CATEGORY);
     result[key] = [...seen.values()].sort(
-      (a, b) =>
-        Number(a.value === NO_PROJECT) - Number(b.value === NO_PROJECT) ||
-        a.label.localeCompare(b.label),
+      (a, b) => last(a) - last(b) || a.label.localeCompare(b.label),
     );
   }
   return result;
@@ -105,7 +151,9 @@ export function filterOptions(
 export function applyTaskFilters(tasks: GlobalTask[], filters: TaskFilters): GlobalTask[] {
   const active = (Object.keys(filters) as FilterKey[]).filter((key) => filters[key].length > 0);
   return tasks.filter((task) =>
-    active.every((key) => filters[key].includes(filterValue(task, key))),
+    active.every((key) =>
+      filterValues(task, key).some(({ value }) => filters[key].includes(value)),
+    ),
   );
 }
 
