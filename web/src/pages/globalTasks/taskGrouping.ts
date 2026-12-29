@@ -135,7 +135,7 @@ export const TASK_SORT_OPTIONS: { value: TaskSort; label: string; detail?: strin
   {
     value: "default",
     label: "Default",
-    detail: "What waits on you, then priority, then latest change",
+    detail: "Needs you first, then priority, then latest change",
   },
   { value: "priority", label: "Priority" },
   { value: "updated", label: "Last updated" },

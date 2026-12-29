@@ -25,7 +25,7 @@ it("offers each order, checks the current one and keeps the choice across a relo
   await user.click(screen.getByRole("button", { name: "Sort" }));
   const items = await screen.findAllByRole("menuitemradio");
   expect(items.map((item) => item.textContent)).toEqual([
-    "DefaultWhat waits on you, then priority, then latest change",
+    "DefaultNeeds you first, then priority, then latest change",
     "Priority",
     "Last updated",
     "Date created",
