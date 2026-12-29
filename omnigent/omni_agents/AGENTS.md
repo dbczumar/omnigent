@@ -10,7 +10,7 @@ Fix it in the first place that works:
 A fix that adds to (4) removes as much from it elsewhere.
 
 ## Budgets
-- Always-loaded guidance: 6,000 characters or less in total. `test_always_loaded_guidance_fits_budget` in `tests/omni_agents/test_guidance_budget.py` fails past that.
+- Always-loaded guidance: 6,000 characters or less in total. `test_always_loaded_guidance_fits_budget` in `tests/omni_agents/test_guidance_budget.py`, which lands with the guidance split into skills, fails past that.
 - An agent's default mandate: about 1,500 tokens.
 - Keep sections small, under `###` headings, so a live update ships just the changed section (under 9,000 characters).
 - Skill descriptions: one line each. They count against the startup budget.
@@ -32,4 +32,4 @@ The same rules apply to what an agent writes about itself:
 - procedures in skills;
 - facts in memory;
 - one person's style in their preferences.
-Fix the part that caused a miss instead of adding a rule on top, and stay within the budgets. The self-update system skill teaches agents this at runtime; keep it in step with this file.
+Fix the part that caused a miss instead of adding a rule on top, and stay within the budgets. Once agents get a self-update system skill that teaches this at runtime, keep it in step with this file.
