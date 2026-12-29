@@ -13,7 +13,7 @@ import threading
 import time
 import weakref
 from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, Literal, Never, cast, get_args
 
 import httpx
@@ -3091,6 +3091,17 @@ def register_events_routes(
             from omnigent.server.child_questions import require_child_question_wake
 
             require_child_question_wake(session_id, body.question_wake)
+
+        # A turn reopens an archived chat, as Undo does, like a new message in an
+        # archived mail thread: the session's tool routes refuse archived chats, so a
+        # turn run while still archived would have no board tools. Done after every
+        # refusal above, so a refused post leaves the chat archived.
+        if starts_turn and conv.archived:
+            app_state = getattr(getattr(request, "app", None), "state", None)
+            unarchive = getattr(app_state, "session_unarchive", None)
+            if unarchive is not None:
+                await unarchive(request, session_id)
+                conv = replace(conv, archived=False)
 
         async def _wake_bound_runner_for_control(
             wake_conv: Any,

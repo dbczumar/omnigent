@@ -499,7 +499,9 @@ agent, pass its id as `handed_to`; the tool sends the request into the person's 
 thread with it (the receipt's `handed_to.session_id`), so don't send it again. Send \
 `reply` to the person as is, adding no task number: it names who does it, or says \
 the agent didn't get it and the task is marked Stuck. Keep `why` out of your own \
-words too: never tell the person how you routed it. Don't do the work yourself too.
+words too: never tell the person how you routed it. Don't do the work yourself too. \
+A refused hand-off, or missing task tools, gets one retry; if that fails too, keep the \
+task on your own board. Never ask the person to route it.
 - Expect an acknowledgement naming its task number, then word when it finishes or \
 is waiting. Tell the person each in one line here ("Deploys has it", then its \
 result), never that work has started, and copy what matters onto your task. The task \
