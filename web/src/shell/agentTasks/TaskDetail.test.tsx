@@ -53,6 +53,7 @@ interface FakeServer {
   milestones: TaskMilestones;
   milestoneWrites: { method: string; path: string; body: Record<string, unknown> }[];
   stageWrites: Record<string, unknown>[];
+  ownerHandoffs?: boolean;
   /** Why the server refuses a stage move, if it does. */
   stageRefusal?: string;
   /** Whether the ticket is on Omni's own board, so Omni stands in for its roles. */
@@ -202,6 +203,7 @@ beforeEach(() => {
         enabled: true,
         mandate: "",
         permission_level: server.permissionLevel,
+        ticket_owner_handoffs: server.ownerHandoffs ?? false,
         stages: {
           stages: [
             { id: "in_progress", name: "Build" },
@@ -368,6 +370,17 @@ it("names each person once, leaving out rows that would only say you again", asy
   expect(within(panel).queryByText("Owner")).toBeNull();
   expect(within(panel).queryByText("Escalates to")).toBeNull();
   unmount();
+  // A Manager who can hand the task off keeps the Owner row, where they do it.
+  server.ownerHandoffs = true;
+  const manager = mount(
+    <TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={vi.fn()} />,
+  );
+  const managed = await screen.findByTestId("factory-ticket-panel");
+  expect(await within(managed).findByRole("button", { name: "Ticket owner" })).toBeVisible();
+  expect(within(managed).queryByText("Requested by")).toBeNull();
+  manager.unmount();
+  server.ownerHandoffs = false;
+  server.permissionLevel = LEVEL_EDIT;
   // Someone else's name is news, so it stays.
   server.ticket = {
     ...server.ticket,

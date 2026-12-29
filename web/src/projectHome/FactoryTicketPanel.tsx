@@ -760,7 +760,9 @@ function FactoryTicketPanelBody({
               </dd>
             </div>
           )}
-          {!isViewerOnTask(ticket.owner_id) && (
+          {/* A Manager keeps the row: it's where they hand the task to someone else. */}
+          {(!isViewerOnTask(ticket.owner_id) ||
+            (canManageShares(permissionLevel ?? 0) && ownerHandoffsAvailable)) && (
             <div className="flex w-full min-w-0 items-center gap-2 group-data-[columns=2]/ticket:contents">
               <FactoryTicketOwner
                 projectId={projectId}
