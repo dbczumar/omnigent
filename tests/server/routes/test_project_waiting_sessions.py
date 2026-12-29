@@ -184,3 +184,18 @@ def test_an_agent_parked_on_a_terminal_only_prompt_is_listed_with_its_reason(
     assert [row["id"] for row in rows] == [parked]
     assert rows[0]["pending_elicitations_count"] == 0
     assert rows[0]["blocked_on"] == "approve Write: notes.py"
+
+
+def test_a_terminal_block_is_dropped_when_the_session_loses_its_runner(db_uri: str) -> None:
+    seed = _Seed(db_uri)
+    released = seed.session()
+    seed.conversations.set_runner_id(released, "runner_old")
+    seed.conversations.set_blocked_on(released, "approve Write: notes.py")
+    seed.conversations.clear_runner_id(released)
+    moved = seed.session()
+    seed.conversations.set_runner_id(moved, "runner_old")
+    seed.conversations.set_blocked_on(moved, "approve Write: notes.py")
+    seed.conversations.replace_runner_id(moved, "runner_new")
+    client = _client(db_uri)
+
+    assert _waiting(client, ALICE) == []

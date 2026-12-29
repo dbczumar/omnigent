@@ -240,8 +240,10 @@ _BLOCKED_PART_SEPARATOR = " · "
 _FAILED_HOOK_PART = re.compile(r"\bhook\b.*\bfail", re.IGNORECASE)
 # A path starts at a word boundary, so "and/or" is left alone.
 _HOST_PATH = re.compile(r"(?<![\w.])(?:~|\.\.?|…)?(?:/[^\s/:·]+)*/([^\s/:·]+)")
-# A URL names a public place, not the host's layout, so it is kept whole.
-_URL = re.compile(r"\b[a-zA-Z][a-zA-Z0-9+.-]*://\S+")
+# A web URL names a public place, not the host's layout, so it is kept whole. Other
+# schemes such as file:// do name the host's layout, and a URL ends where quoting or
+# punctuation could glue a host path onto it.
+_URL = re.compile(r"\b(?:https?|wss?)://[^\s\"'<>,()\[\]]+")
 
 
 def _without_host_paths(part: str) -> str:
