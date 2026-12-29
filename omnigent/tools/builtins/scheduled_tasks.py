@@ -164,7 +164,11 @@ class SysScheduledTaskCreateTool(Tool):
                                 "session.created, session.renamed, session.archived, "
                                 "session.unarchived, turn.completed, "
                                 "turn.failed, input.requested, input.resolved, comment.created, "
-                                "ticket.created, ticket.updated, ticket.ask, ticket.comment."
+                                "ticket.created, ticket.updated, ticket.ask, ticket.comment. "
+                                "'omnigent' is the only provider: for an outside service "
+                                "such as PagerDuty, Jira or Slack, don't call this tool; "
+                                "tell the user to use that service's template under New "
+                                "automation on the Automations page."
                             ),
                         },
                         "agent_id": {
