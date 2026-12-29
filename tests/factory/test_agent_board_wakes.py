@@ -14,9 +14,10 @@ from dataclasses import replace
 import pytest
 
 from omnigent.entities import Project
-from omnigent.factory import tickets
+from omnigent.factory import notifications, tickets
 from omnigent.factory.assignees import ASSIGNEE_LABEL, identity_assignee
 from omnigent.factory.identity_store import LEAD_IDENTITY_UUID
+from omnigent.factory.notifications import FactoryNotifications
 from omnigent.factory.project_settings import factory_settings
 from omnigent.factory.responder import ASSIGNEE
 from omnigent.factory.stages import project_stages
@@ -184,6 +185,42 @@ async def test_a_comment_mentioning_the_coordinator_still_goes_to_it(board: _Boa
         )
     )
     assert worker not in board.sent.to()
+
+
+async def test_an_agents_mention_of_another_role_still_reaches_that_role(board: _Board) -> None:
+    board.worker = FactoryNotifications(
+        board.factory,
+        board.sent,
+        batch_writes_enabled=lambda: True,
+        agent_role_mentions_enabled=lambda: True,
+    )
+    project = _agent_board(board)
+    ticket, worker, _ = _assigned(board, project)
+    designer = board.role(project, "Designer")
+    front_desk = board.session(project)
+    await board.worker.after_write(
+        _written(lambda: board.comment(project, ticket, "@Designer please look", front_desk))
+    )
+    await board.worker.run_pass()
+    sent = board.sent.to()
+    assert designer.active_session_id in sent
+    assert worker not in sent
+
+
+async def test_comment_wakes_share_the_tickets_relay_budget(
+    board: _Board, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(notifications, "RELAY_LIMIT", 2)
+    project = _agent_board(board)
+    ticket, worker, _ = _assigned(board, project)
+    front_desk = board.session(project)
+    for text in ("First scope change", "Second scope change", "Third scope change"):
+        await board.worker.after_write(
+            _written(lambda text=text: board.comment(project, ticket, text, front_desk))
+        )
+    texts = [turn.text for turn in board.sent.turns if turn.session_id == worker]
+    assert len(texts) == 2
+    assert "Third scope change" not in "".join(texts)
 
 
 async def test_a_finished_ticket_wakes_the_coordinator_at_once(board: _Board) -> None:

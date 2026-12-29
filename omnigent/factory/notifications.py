@@ -2734,7 +2734,11 @@ class FactoryNotifications:
             return self._person_comment(project, ticket, event, decision)
         load_roles = load_roles or self._pass_roles_for(project)
         plan = self._review(project, ticket, event, load_roles, decision)
-        if isinstance(plan, int) and plan == NOTIFICATION_DIGEST_PENDING:
+        if (
+            isinstance(plan, int)
+            and plan == NOTIFICATION_DIGEST_PENDING
+            and decision.reason != "relay_limit"
+        ):
             to_worker = self._agent_comment_to_worker(project, ticket, event, load_roles)
             if to_worker is not None:
                 return to_worker
@@ -2753,15 +2757,21 @@ class FactoryNotifications:
         """On an agent's board, another session's comment wakes the ticket's worker at once.
 
         Scope changes and answers the front lead copies onto a ticket must reach a worker
-        that's already running. Final updates, asks and mentions of the router keep the
-        router's digest.
+        that's already running. Final updates, asks and comments that @mention a role keep
+        their own paths. These wakes share the ticket's relay budget, so two workers
+        commenting on each other's tickets can't loop.
         """
         if event.kind != "comment" or not _agent_authored(event) or not is_agent_board(project):
             return None
         payload = event.payload
         if payload.get("final") is True or payload.get("ask"):
             return None
-        if self._mentions_router(project, event, load_roles):
+        text = str(payload.get("text") or "")
+        if "@" in text and mentioned_roles(
+            text, {role.id: role.name for role in load_roles().values()}, strict=True
+        ):
+            return None
+        if not self._relay_allowed(event):
             return None
         worker_id = self._assignee_session(project, ticket, load_roles())
         if worker_id is None or worker_id == event.actor.session_id:
@@ -2770,8 +2780,8 @@ class FactoryNotifications:
         if worker is None:
             return None
         author = f"Session `{event.actor.session_id}`"
-        turn = comment_turn(ticket, author, str(payload.get("text") or ""), ASSIGNEE)
-        return _Plan([[_Delivery(worker, turn)]])
+        turn = comment_turn(ticket, author, text, ASSIGNEE)
+        return _Plan([[_Delivery(worker, turn)]], relay=True)
 
     def _routine_agent_event(
         self, project: Project, event: TicketEvent, load_roles: _HopRoles
