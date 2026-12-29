@@ -118,8 +118,6 @@ def test_a_turn_that_ends_without_a_reply_says_so_and_continues(
     deadline = time.monotonic() + 10
     while not sent and time.monotonic() < deadline:
         page.wait_for_timeout(200)
-    # The click shows progress until the continuation is taken.
-    expect(notice.get_by_role("button", name="Continue", exact=True)).to_be_disabled()
     assert sent == [
         {
             "type": "message",

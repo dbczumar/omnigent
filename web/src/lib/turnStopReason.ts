@@ -22,6 +22,9 @@ export const TURN_STOP_REASONS: Record<TurnStopCause, { reason: string; short: s
 /** Failures that cut a turn off mid-work: the chat offers to reconnect and continue. */
 export const TURN_CUT_OFF_ERROR_CODES = new Set(["runner_disconnected"]);
 
+/** How soon after a turn's last work a restart must come to be blamed for stopping it. */
+const RESTART_CUTOFF_WINDOW_S = 10 * 60;
+
 export function turnStoppedHeadline(agentName?: string | null): string {
   return `${agentName?.trim() || "The agent"} stopped before finishing`;
 }
@@ -55,9 +58,11 @@ export function turnStopCause({
   serverStartedAtS: number | null;
   errorCode?: string | null;
 }): TurnStopCause {
-  // A restart after the turn's last work, and before now, is what cut it off.
-  if (lastActivityS !== null && serverStartedAtS !== null && serverStartedAtS > lastActivityS) {
-    return "app_restarted";
+  if (lastActivityS !== null && serverStartedAtS !== null) {
+    // Item stamps are whole seconds. A restart long after the turn's last work
+    // (the next day's deploy) says nothing about why it stopped.
+    const restartGapS = Math.floor(serverStartedAtS) - lastActivityS;
+    if (restartGapS > 0 && restartGapS <= RESTART_CUTOFF_WINDOW_S) return "app_restarted";
   }
   if (errorCode && TURN_CUT_OFF_ERROR_CODES.has(errorCode)) return "host_offline";
   return "no_reply";

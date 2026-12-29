@@ -48,6 +48,14 @@ describe("turnStopCause", () => {
     expect(turnStopCause({ lastActivityS: 100, serverStartedAtS: 160 })).toBe("app_restarted");
   });
 
+  it("does not blame a restart long after the turn's last work", () => {
+    expect(turnStopCause({ lastActivityS: 100, serverStartedAtS: 100 + 11 * 60 })).toBe("no_reply");
+  });
+
+  it("does not blame a restart in the same second as the last work", () => {
+    expect(turnStopCause({ lastActivityS: 100, serverStartedAtS: 100.4 })).toBe("no_reply");
+  });
+
   it("does not blame a restart from before the turn", () => {
     expect(turnStopCause({ lastActivityS: 100, serverStartedAtS: 40 })).toBe("no_reply");
     expect(turnStopCause({ lastActivityS: null, serverStartedAtS: 160 })).toBe("no_reply");

@@ -1872,6 +1872,13 @@ function AssistantBubble({
         throw new Error("The selected session has changed");
       }
       if (!isLastAssistant) throw new Error("Only the latest failed turn can be retried");
+      // The reconnected runner picked the turn back up on its own.
+      if (
+        afterReconnect &&
+        (current.sessionStatus === "running" || current.sessionStatus === "waiting")
+      ) {
+        return;
+      }
       if (
         current.status === "streaming" ||
         // A reconnect just relaunched the runner; the session queues the continuation.
