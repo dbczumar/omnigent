@@ -9198,7 +9198,7 @@ class SqlAlchemyConversationStore(ConversationStore):
 
     def list_stored_waiting_session_ids(self, project_id: str, limit: int = 500) -> list[str]:
         """
-        Return runner-bound sessions of a project whose stored pending count is above zero.
+        Return runner-bound sessions of a project with a stored prompt or terminal block.
 
         See the abstract method. Served by the project index.
 
@@ -9212,8 +9212,15 @@ class SqlAlchemyConversationStore(ConversationStore):
                 .where(
                     SqlConversationMetadata.workspace_id == current_workspace_id(),
                     SqlConversationMetadata.project_id == project_id,
-                    SqlConversationMetadata.pending_elicitation_count > 0,
-                    SqlConversationMetadata.runner_id.is_not(None),
+                    or_(
+                        and_(
+                            SqlConversationMetadata.pending_elicitation_count > 0,
+                            SqlConversationMetadata.runner_id.is_not(None),
+                        ),
+                        # A prompt only the agent's terminal can answer has no card to
+                        # count. The row builder drops it once the runner is gone.
+                        SqlConversationMetadata.blocked_on.is_not(None),
+                    ),
                 )
                 .limit(limit)
             ).all()

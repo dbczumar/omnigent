@@ -240,6 +240,14 @@ _BLOCKED_PART_SEPARATOR = " · "
 _FAILED_HOOK_PART = re.compile(r"\bhook\b.*\bfail", re.IGNORECASE)
 # A path starts at a word boundary, so "and/or" is left alone.
 _HOST_PATH = re.compile(r"(?<![\w.])(?:~|\.\.?|…)?(?:/[^\s/:·]+)*/([^\s/:·]+)")
+# A URL names a public place, not the host's layout, so it is kept whole.
+_URL = re.compile(r"\b[a-zA-Z][a-zA-Z0-9+.-]*://\S+")
+
+
+def _without_host_paths(part: str) -> str:
+    kept = _URL.findall(part)
+    pieces = [_HOST_PATH.sub(r"\1", piece) for piece in _URL.split(part)]
+    return "".join(piece + url for piece, url in zip(pieces, [*kept, ""], strict=True))
 
 
 def plain_blocked_reason(text: str) -> str:
@@ -252,7 +260,7 @@ def plain_blocked_reason(text: str) -> str:
     :returns: e.g. ``"approve Write: a.py"``; ``"input needed"`` when nothing is left.
     """
     parts = [
-        _HOST_PATH.sub(r"\1", part).strip()
+        _without_host_paths(part).strip()
         for part in text.split(_BLOCKED_PART_SEPARATOR)
         if not _FAILED_HOOK_PART.search(part)
     ]

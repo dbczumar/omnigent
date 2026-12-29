@@ -166,3 +166,21 @@ def test_a_prompt_parked_on_another_replica_is_listed_from_the_stored_count(
     rows = _waiting(client, ALICE)
     assert [row["id"] for row in rows] == [elsewhere]
     assert rows[0]["pending_elicitations_count"] == 1
+
+
+def test_an_agent_parked_on_a_terminal_only_prompt_is_listed_with_its_reason(
+    db_uri: str,
+) -> None:
+    seed = _Seed(db_uri)
+    parked = seed.session()
+    seed.conversations.set_runner_id(parked, "runner_on_another_replica")
+    seed.conversations.set_blocked_on(parked, "approve Write: notes.py")
+    unblocked = seed.session()
+    seed.conversations.set_runner_id(unblocked, "runner_on_another_replica")
+    seed.conversations.set_blocked_on(unblocked, None)
+    client = _client(db_uri)
+
+    rows = _waiting(client, ALICE)
+    assert [row["id"] for row in rows] == [parked]
+    assert rows[0]["pending_elicitations_count"] == 0
+    assert rows[0]["blocked_on"] == "approve Write: notes.py"
