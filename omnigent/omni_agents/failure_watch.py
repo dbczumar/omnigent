@@ -70,6 +70,7 @@ from omnigent.omni_agents.hand_offs import (
     OWN_WORK_NO_HOST_REASON,
     OWN_WORK_QUIET_SECONDS,
     OWN_WORK_RETRY_SECONDS,
+    STUCK_VIA_LABEL,
     hand_off_progress,
     hand_off_stall_reason,
     own_work_quiet_reason,
@@ -89,6 +90,7 @@ from omnigent.planes.project_records import (
     factory_settings,
     identity_key,
 )
+from omnigent.runner.launch_failure import classify_native_turn_error
 from omnigent.stores.conversation_store import (
     PROJECT_IDENTITY_LABEL_KEY,
     STARTUP_LABEL,
@@ -118,11 +120,27 @@ _PAUSED_TOLD_MAX = 10_000
 FAILURE_WATCH_AGENT_ID = uuid.uuid5(uuid.NAMESPACE_URL, "omnigent:omni-agents:failure-watch").hex
 #: The payload key whose value marks an event as this watcher's.
 MARKER_KEY = "failure_watch"
+_LAST_TASK_ERROR_CODE_LABEL_KEY = "omnigent.last_task_error_code"
+_LAST_TASK_ERROR_MESSAGE_LABEL_KEY = "omnigent.last_task_error_message"
 _SESSION_LABEL_KEYS = (
     CLOSED_LABEL_KEY,
     LATEST_ACTIVITY_ERROR_LABEL_KEY,
     PROJECT_IDENTITY_LABEL_KEY,
+    _LAST_TASK_ERROR_CODE_LABEL_KEY,
+    _LAST_TASK_ERROR_MESSAGE_LABEL_KEY,
 )
+#: Turn errors a restart only meets again, in the person's words.
+_LASTING_FAILURES = {
+    "budget_exhausted": "model error (budget)",
+    "model_endpoint_disabled": "model error (model unavailable)",
+    "context_length_exceeded": "model error (conversation too long)",
+    "output_limit_exceeded": "model error (output limit)",
+    "content_policy_refusal": "model error (request refused)",
+    "client_update_required": "the agent's client needs an update",
+    "codex_provider_auth_failed": "model error (sign-in)",
+}
+#: The children a task's roll-up reads, first in order.
+_ROLL_UP_CHILDREN = 20
 
 Health = Literal["ok", "prompt", "dead", "stalled"]
 #: Restarts the ticket's worker through the per-ticket worker path: (project id, ticket id).
@@ -175,6 +193,8 @@ class Cycle:
     :param last_try_at: When the latest of them was recorded, in epoch seconds.
     :param last_try_position: That event's position, which orders it against progress.
     :param prompt_session: The session the newest prompt line named, if it's still current.
+    :param after_lasting_failure: The previous cycle ended on a flag for a failure a restart
+        wouldn't fix, which a person has since cleared to have it tried again.
     """
 
     key: str
@@ -182,6 +202,7 @@ class Cycle:
     last_try_at: int = 0
     last_try_position: int = -1
     prompt_session: str | None = None
+    after_lasting_failure: bool = False
 
 
 def read_cycle(events: Sequence[TicketEvent]) -> Cycle:
@@ -198,6 +219,7 @@ def read_cycle(events: Sequence[TicketEvent]) -> Cycle:
     key = None
     prompt_session = None
     genuine_since = False
+    after_lasting_failure = False
     for event in ordered:
         marker = event.payload.get(MARKER_KEY) if isinstance(event.payload, dict) else None
         if not isinstance(marker, dict):
@@ -206,6 +228,7 @@ def read_cycle(events: Sequence[TicketEvent]) -> Cycle:
             continue
         kind = marker.get("kind")
         if kind in ("recovered", "stuck"):
+            after_lasting_failure = kind == "stuck" and bool(marker.get("cause"))
             break
         if kind == "restart":
             tries += 1
@@ -216,7 +239,41 @@ def read_cycle(events: Sequence[TicketEvent]) -> Cycle:
             prompt_session = marker.get("session_id")
     if key is None:
         key = f"at{ordered[0].position + 1 if ordered else 0}"
-    return Cycle(key, tries, last_try_at, last_try_position, prompt_session)
+    return Cycle(key, tries, last_try_at, last_try_position, prompt_session, after_lasting_failure)
+
+
+def lasting_failure(session: Conversation | None, *, now: float) -> str | None:
+    """Why *session* failed, when a restart would only fail the same way.
+
+    Only a session that failed counts: a closed or archived one keeps its last turn's error,
+    but a fresh worker started in its place doesn't carry, say, an overlong conversation.
+    """
+    if session is None or _agent_state(session, int(now)) not in ("error", "failed"):
+        return None
+    if is_session_closed(session.labels, session.title, conversation_id=session.id):
+        return None
+    code = session.labels.get(_LAST_TASK_ERROR_CODE_LABEL_KEY)
+    message = session.labels.get(_LAST_TASK_ERROR_MESSAGE_LABEL_KEY)
+    if not code or not message:
+        return None
+    return _LASTING_FAILURES.get(classify_native_turn_error(code, message))
+
+
+def _lower_first(text: str) -> str:
+    return text[:1].lower() + text[1:]
+
+
+def _their_reason(agent: str, theirs: Ticket, reason: str) -> str:
+    """A hand-off's Stuck reason for the receiving *agent*'s task *theirs*, stuck for *reason*."""
+    return f"{agent}'s {_reference(theirs)} is stuck: {_lower_first(reason)}"
+
+
+def _sub_task_reason(reference: str, reason: str) -> str:
+    """A task's Stuck reason for its sub-task *reference* stuck for *reason*."""
+    own = "Work on it "
+    if reason.startswith(own):
+        return f"Work on {reference} {reason[len(own) :]}"
+    return f"{reference} is stuck: {_lower_first(reason)}"
 
 
 def has_label(ticket: Ticket, key: str) -> bool:
@@ -415,6 +472,8 @@ class FailureWatch:
                 try:
                     if label_value(ticket, HANDED_OFF_LABEL) is not None:
                         await self._hand_off(workspace, project, ticket, open_stages)
+                    elif await self._sub_tasks(project, ticket):
+                        continue
                     elif _own_work(ticket):
                         await self._own_work(
                             workspace, project, ticket, open_stages, initial, budget
@@ -433,6 +492,20 @@ class FailureWatch:
         waited = self._clock() - ticket.created_at
         if thread_id is None or waited < OWN_WORK_RETRY_SECONDS:
             return
+        via = label_value(ticket, STUCK_VIA_LABEL)
+        if via is not None:
+            # Flagged for the agent's own task being stuck: clear it once that one isn't.
+            theirs = await asyncio.to_thread(self._ticket_at, via)
+            their_stuck = (
+                await asyncio.to_thread(self._open_stuck, theirs) if theirs is not None else None
+            )
+            if theirs is None or their_stuck is None:
+                await self._roll_up(project, ticket, None, f"{agent} is moving on it again.")
+            else:
+                await self._roll_up(
+                    project, ticket, via, _their_reason(agent, theirs, their_stuck)
+                )
+            return
         flag_prefix = hand_off_stall_reason(agent, 0).rsplit(" after ", 1)[0]
         stuck = label_value(ticket, STUCK_LABEL)
         ours = stuck is not None and stuck.startswith(flag_prefix)
@@ -441,6 +514,22 @@ class FailureWatch:
         started, acknowledged = await asyncio.to_thread(
             hand_off_progress, self._conversations, ticket
         )
+        theirs = (
+            await asyncio.to_thread(self._their_task, agent, thread_id, acknowledged)
+            if started is True and acknowledged and not ours
+            else None
+        )
+        their_stuck = (
+            await asyncio.to_thread(self._open_stuck, theirs) if theirs is not None else None
+        )
+        if theirs is not None and their_stuck is not None:
+            await self._roll_up(
+                project,
+                ticket,
+                f"{theirs.project_id}:{theirs.id}",
+                _their_reason(agent, theirs, their_stuck),
+            )
+            return
         # Once flagged Stuck, the person decides whether to send it again.
         if started is not True and not ours and self._resume_inputs is not None:
             await self._resume_thread(thread_id)
@@ -495,6 +584,122 @@ class FailureWatch:
             ),
             seed="omni-hand-off-stalled",
         )
+
+    async def _sub_tasks(self, project: Project, ticket: Ticket) -> bool:
+        """Flag *ticket* Stuck while a sub-task of it is, and clear that flag once none is.
+
+        A stuck sub-task otherwise leaves the task it belongs to reading In progress.
+
+        :returns: Whether *ticket* carries that flag now, so nothing else is said about it.
+        """
+        via = label_value(ticket, STUCK_VIA_LABEL)
+        if via is None and has_label(ticket, STUCK_LABEL):
+            return False
+        family = await asyncio.to_thread(self._factory.tickets.get_family, project.id, ticket.id)
+        children = family.children[:_ROLL_UP_CHILDREN] if family is not None else []
+        if not children and via is None:
+            return False
+        for ref in children:
+            child = await asyncio.to_thread(
+                self._factory.tickets.get_ticket, ref.project_id, ref.ticket_id
+            )
+            reason = (
+                await asyncio.to_thread(self._open_stuck, child) if child is not None else None
+            )
+            if child is None or reason is None:
+                continue
+            if label_value(child, STUCK_VIA_LABEL) is None:
+                reason = _sub_task_reason(_reference(child), reason)
+            await self._roll_up(project, ticket, f"{child.project_id}:{child.id}", reason)
+            return True
+        if via is not None:
+            await self._roll_up(project, ticket, None, "Its sub-tasks are moving again.")
+        return False
+
+    def _open_stuck(self, ticket: Ticket) -> str | None:
+        """*ticket*'s Stuck reason while it's still open: closing it doesn't drop the label."""
+        reason = label_value(ticket, STUCK_LABEL)
+        if reason is None:
+            return None
+        board = self._factory.project(ticket.project_id, refresh_gate=False)
+        stage = (
+            project_stages(factory_settings(board.config)).get(ticket.stage_id) if board else None
+        )
+        return reason if stage is not None and not stage.is_complete else None
+
+    def _ticket_at(self, via: str) -> Ticket | None:
+        project_id, _, ticket_id = via.partition(":")
+        return self._factory.tickets.get_ticket(project_id, ticket_id) if ticket_id else None
+
+    def _their_task(self, agent_name: str, thread_id: str, acknowledged: str) -> Ticket | None:
+        """The task the agent filed for a hand-off, by the number its acknowledgement names."""
+        thread = self._conversations.get_conversation(thread_id)
+        if thread is None or not thread.project_id:
+            return None
+        agent = self._factory.project(thread.project_id, refresh_gate=False)
+        # The labels are board-writable: only the agent the hand-off names counts.
+        if agent is None or agent.name != agent_name:
+            return None
+        found = self._factory.tickets.get_ticket_by_number(agent.id, int(acknowledged[2:]))
+        # Only one its thread filed: an acknowledgement can name any number.
+        if found is None or label_value(found, HAND_OFF_CHAT_LABEL) != thread_id:
+            return None
+        return found
+
+    async def _roll_up(self, project: Project, ticket: Ticket, via: str | None, text: str) -> None:
+        """Flag *ticket* Stuck for the stuck work at *via*, or with ``None`` clear that flag.
+
+        *text* is the flag's reason, or the line that says it's clear. The flag's own event
+        tells the chat that recorded the task, unless a sub-task's line already has.
+        """
+        actor = EventActor(user_id=project.user_id, agent_id=FAILURE_WATCH_AGENT_ID)
+
+        def edit(_project: Any, locked: Ticket, _latest: Any) -> TicketChange:
+            # Under the ticket's lock, so concurrent passes write it once.
+            if via is None:
+                if label_value(locked, STUCK_VIA_LABEL) is None:
+                    return TicketChange()
+                return TicketChange(
+                    labels=[
+                        label
+                        for label in locked.labels
+                        if label.get("key") not in (STUCK_LABEL, STUCK_VIA_LABEL)
+                    ],
+                    payload={
+                        "text": text,
+                        "system_actor": SYSTEM_ACTOR_NAME,
+                        MARKER_KEY: {"kind": "roll_up_cleared"},
+                    },
+                )
+            current = label_value(locked, STUCK_VIA_LABEL)
+            if has_label(locked, STUCK_LABEL) and (
+                current is None
+                or (current == via and label_value(locked, STUCK_LABEL) == text[:200])
+            ):
+                # Its own flag stays; one for the same stuck work is already there.
+                return TicketChange()
+            return TicketChange(
+                labels=[
+                    *(
+                        label
+                        for label in locked.labels
+                        if label.get("key") not in (STUCK_LABEL, STUCK_VIA_LABEL)
+                    ),
+                    {"key": STUCK_LABEL, "value": text[:200]},
+                    {"key": STUCK_VIA_LABEL, "value": via},
+                ],
+                payload={
+                    "text": f"Flagged Stuck: {text}.",
+                    "system_actor": SYSTEM_ACTOR_NAME,
+                    MARKER_KEY: {"kind": "roll_up", "via": via},
+                },
+            )
+
+        written = await asyncio.to_thread(
+            self._factory.tickets.edit_ticket, project.id, ticket.id, actor=actor, edit=edit
+        )
+        if written is not None and written[1]:
+            self._factory.ticket_events_written(written[0], written[1])
 
     async def _resume_thread(self, thread_id: str) -> None:
         """Send a hand-off thread's saved request on, starting its runner if it's gone.
@@ -926,8 +1131,37 @@ class FailureWatch:
             return
         if cycle.tries and now - cycle.last_try_at < RESTART_COOLDOWN_S:
             return
+        cause = lasting_failure(worker, now=now) if found.health == "dead" else None
+        if cause is not None and (cycle.tries or not cycle.after_lasting_failure):
+            # A restart meets the same error: say what it is now. Once a person clears the
+            # flag, the worker gets one restart before this applies again.
+            reference = _reference(ticket)
+            await self._flag_stuck(
+                project,
+                ticket,
+                actor,
+                reason=f"Work on it stopped: {cause}",
+                question=(
+                    f"Work on {reference} stopped: {cause}. Retry once that's fixed: remove "
+                    "the stuck label and it starts again."
+                ),
+                marker={"kind": "stuck", "cycle": cycle.key, "cause": cause},
+            )
+            return
         if cycle.tries >= MAX_RESTARTS:
-            await self._flag_stuck(project, ticket, cycle, found, actor)
+            reason = f"{_tries(cycle.tries)} didn't help: {found.reason}"
+            await self._flag_stuck(
+                project,
+                ticket,
+                actor,
+                reason=reason,
+                question=(
+                    f"The worker on {_reference(ticket)} is still down after "
+                    f"{_tries(cycle.tries)}. Check its session, then remove the stuck label "
+                    "to let it be retried."
+                ),
+                marker={"kind": "stuck", "cycle": cycle.key, "tries": cycle.tries},
+            )
             return
         attempt = cycle.tries + 1
         if not await self._record(
@@ -1028,16 +1262,12 @@ class FailureWatch:
         self,
         project: Project,
         ticket: Ticket,
-        cycle: Cycle,
-        found: Assessment,
         actor: EventActor,
+        *,
+        reason: str,
+        question: str,
+        marker: dict[str, Any],
     ) -> None:
-        reason = f"{_tries(cycle.tries)} didn't help: {found.reason}"
-        question = (
-            f"The worker on {_reference(ticket)} is still down after {_tries(cycle.tries)}. "
-            "Check its session, then remove the stuck label to let it be retried."
-        )
-        marker = {"kind": "stuck", "cycle": cycle.key, "tries": cycle.tries}
 
         def edit(_project: Any, locked: Ticket, _latest: Any) -> TicketChange:
             # Under the ticket's lock, so concurrent passes flag it once.
