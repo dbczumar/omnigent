@@ -11,6 +11,7 @@ import { ApiError, apiErrorFromResponse } from "./sessionsApi";
 import type { Comment } from "@/hooks/useComments";
 import { observeFactoryRoleResource } from "./factoryRoleAccess";
 import { partitionProposals } from "./mandateProposals";
+import type { TicketPriority } from "@/lib/ticketPriority";
 
 /**
  * Whether the caller's `permission_level` may file, edit, comment on and move tickets:
@@ -366,6 +367,8 @@ export interface Ticket {
   parent?: TicketLink | null;
   /** Single-ticket reads: its child tickets, on any project, in its chosen order. */
   children?: TicketLink[];
+  /** Omitted by older servers, which read as no priority. */
+  priority?: TicketPriority;
 }
 
 /** A parent or child link; `ticket` is null where the caller can't read it. */
@@ -547,6 +550,8 @@ export interface TicketEdit {
   /** Labels to add, replacing same-key ones; the server guards sign-offs and caps the count. */
   add_labels?: TicketLabel[];
   remove_labels?: string[];
+  /** Only a Manager may change it, except to raise it to Urgent. */
+  priority?: TicketPriority;
 }
 
 /** Query keys: a project's board, and each ticket with its activity, refresh as a whole. */
@@ -1479,7 +1484,12 @@ export function getTicketPullRequestStatuses(
 /** File a ticket in the project's first stage. */
 export function createTicket(
   projectId: string,
-  ticket: { title: string; description: string; labels?: TicketLabel[] },
+  ticket: {
+    title: string;
+    description: string;
+    labels?: TicketLabel[];
+    priority?: TicketPriority;
+  },
 ): Promise<Ticket> {
   // A new ticket only adds, so one the rate limiter refused waits out the limit and is sent again.
   return send(projectPath(projectId, "/tickets"), "POST", ticket, false, {

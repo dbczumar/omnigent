@@ -2,6 +2,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { CalendarIcon, FolderIcon } from "lucide-react";
 import { useState } from "react";
 
+import { PrioritySelect } from "@/components/TicketPriority";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -23,6 +24,8 @@ import {
 } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { createGlobalTask, type GlobalTaskProject, globalTaskKeys } from "@/lib/globalTasksApi";
+import type { TicketPriority } from "@/lib/ticketPriority";
+import { requestUrgentNoticePermission } from "@/lib/urgentNotices";
 
 export interface NewTaskDialogProps {
   open: boolean;
@@ -32,7 +35,8 @@ export interface NewTaskDialogProps {
 }
 
 /**
- * "New task": a name, who it's assigned to, an optional target date and what done looks like.
+ * "New task": a name, who it's assigned to, a priority, an optional target date and what done
+ * looks like.
  * Mount it only while open, so each opening starts blank.
  */
 export function NewTaskDialog({ open, onOpenChange, projects }: NewTaskDialogProps) {
@@ -42,6 +46,7 @@ export function NewTaskDialog({ open, onOpenChange, projects }: NewTaskDialogPro
   const [assignee, setAssignee] = useState<string>(fileable[0]?.id ?? "");
   const [targetDate, setTargetDate] = useState("");
   const [description, setDescription] = useState("");
+  const [priority, setPriority] = useState<TicketPriority>("none");
 
   const create = useMutation({
     mutationFn: () =>
@@ -50,6 +55,7 @@ export function NewTaskDialog({ open, onOpenChange, projects }: NewTaskDialogPro
         title: title.trim(),
         description: description.trim(),
         targetDate: targetDate || null,
+        priority,
       }),
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: globalTaskKeys.all });
@@ -112,6 +118,15 @@ export function NewTaskDialog({ open, onOpenChange, projects }: NewTaskDialogPro
               onChange={(event) => setTargetDate(event.target.value)}
             />
           </label>
+          <PrioritySelect
+            value={priority}
+            data-testid="new-task-priority"
+            onChange={(next) => {
+              setPriority(next);
+              // Ask while the person is choosing Urgent, so its first question can notify them.
+              if (next === "urgent") requestUrgentNoticePermission();
+            }}
+          />
         </div>
         <Textarea
           value={description}

@@ -4,6 +4,7 @@ import { type FormEvent, type ReactNode, useState } from "react";
 import { Link } from "@/lib/routing";
 import { ChevronLeftIcon } from "lucide-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { TicketPriorityField } from "@/components/TicketPriority";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { useViewerId } from "@/hooks/useViewerId";
@@ -186,6 +187,9 @@ export function TaskDetail({
           ) : (
             <span data-testid="task-detail-state">{state}</span>
           )}
+        </DetailRow>
+        <DetailRow label="Priority">
+          <TicketPriorityField projectId={projectId} ticket={ticket} level={level} />
         </DetailRow>
         <DetailRow label="Assignee">
           {assignee ? (

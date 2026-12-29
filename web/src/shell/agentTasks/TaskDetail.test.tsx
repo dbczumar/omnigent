@@ -1,6 +1,6 @@
 // The task detail and the task tray through real hooks, with a fake server behind fetch.
 import type { ReactNode } from "react";
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, useLocation } from "react-router-dom";
@@ -9,7 +9,7 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { CapabilitiesProvider } from "@/lib/CapabilitiesContext";
 import { FALLBACK_SERVER_INFO } from "@/lib/capabilities";
 import type { FactoryStage, Ticket, TicketEvent } from "@/lib/factoryApi";
-import { LEVEL_EDIT, LEVEL_MANAGE } from "@/lib/permissionsApi";
+import { LEVEL_EDIT, LEVEL_MANAGE, LEVEL_READ } from "@/lib/permissionsApi";
 import { OMNI_AGENT_THREAD_LABEL } from "@/lib/omniAgentsApi";
 import { useSessionTasksActions } from "@/store/sessionTasksActions";
 import {
@@ -153,6 +153,13 @@ beforeEach(() => {
       server.events.push(entry);
       server.ticket = { ...server.ticket, last_position: entry.position };
       return json({ ticket: server.ticket, comment: entry });
+    }
+    if (path === TICKET && method === "PATCH" && body.priority) {
+      // The server's rule: only a Manager changes priority, except raising it to Urgent.
+      if (server.permissionLevel < LEVEL_MANAGE && body.priority !== "urgent")
+        return json({ detail: "Only a Manager can change a task's priority." }, 403);
+      server.ticket = { ...server.ticket, priority: body.priority };
+      return json(server.ticket);
     }
     return json({ detail: `Unexpected ${method} ${path}` }, 404);
   });
@@ -401,3 +408,39 @@ it("drops a link to a task the viewer can't read without focusing", async () => 
   await waitFor(() => expect(screen.getByLabelText("Search")).toHaveTextContent(/^$/));
   expect(getFocusedTask("conv_1")).toBeNull();
 });
+
+it("sets the priority from the detail, and an Editor may only raise it to Urgent", async () => {
+  mount(<TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={vi.fn()} />);
+  const picker = await screen.findByLabelText("Priority");
+  expect(picker).toHaveTextContent("No priority");
+  await userEvent.click(picker);
+  await userEvent.click(await screen.findByRole("option", { name: "High" }));
+  await waitFor(() => expect(server.ticket.priority).toBe("high"));
+  await waitFor(() => expect(screen.getByLabelText("Priority")).toHaveTextContent("High"));
+
+  server.permissionLevel = LEVEL_EDIT;
+  server.ticket = { ...server.ticket, priority: "none" };
+  cleanupAndRemount();
+  await userEvent.click(await screen.findByLabelText("Priority"));
+  await userEvent.click(await screen.findByRole("option", { name: "Low" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("Only a Manager");
+  expect(server.ticket.priority).toBe("none");
+  await userEvent.click(screen.getByLabelText("Priority"));
+  await userEvent.click(await screen.findByRole("option", { name: "Urgent" }));
+  await waitFor(() => expect(server.ticket.priority).toBe("urgent"));
+});
+
+it("shows a reader the priority without a picker", async () => {
+  server.permissionLevel = LEVEL_READ;
+  server.ticket = { ...server.ticket, priority: "urgent" };
+  mount(<TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={vi.fn()} />);
+  const field = await screen.findByTestId("ticket-priority");
+  await waitFor(() => expect(field).toHaveTextContent("Urgent"));
+  expect(screen.queryByLabelText("Priority")).toBeNull();
+  expect(within(field).getByTestId("urgent-mark")).toBeInTheDocument();
+});
+
+function cleanupAndRemount() {
+  cleanup();
+  mount(<TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={vi.fn()} />);
+}

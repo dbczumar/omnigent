@@ -16,6 +16,7 @@ from omnigent.db.utils import now_epoch
 from omnigent.entities import Project
 from omnigent.factory.access import FactoryAccess, FactoryCaller, available_factory
 from omnigent.factory.asks import answers, needs_human, open_ask
+from omnigent.factory.priority import priority_name
 from omnigent.factory.project_settings import factory_settings
 from omnigent.factory.runtime import FactoryRuntime
 from omnigent.factory.stages import CANCELLED, Stages, project_stages
@@ -93,6 +94,7 @@ def _task_row(
         "owner_id": ticket.owner_id,
         "agent": _label(ticket, ASSIGNEE_LABEL),
         "target_date": _label(ticket, TARGET_DATE_LABEL),
+        "priority": priority_name(ticket.priority),
         "created_at": ticket.created_at,
         "updated_at": ticket.updated_at,
         "ask": ask.view(owner=project.user_id) if ask is not None else None,

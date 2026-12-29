@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
 
+import { UrgentMark } from "@/components/TicketPriority";
 import { agentTaskKeys, type GlobalTask, listAgentTasks } from "@/lib/globalTasksApi";
 import { useNavigate } from "@/lib/routing";
 import { cn } from "@/lib/utils";
@@ -36,7 +37,7 @@ export function useAgentTasksWaitingCount(projectId: string | null): number {
   return useMemo(() => (data ?? []).filter((task) => task.needs_you).length, [data]);
 }
 
-/** Splits a board into Waiting on you and the rest, each in blocking, then date, then age order. */
+/** Splits a board into Waiting on you and the rest, each in blocking, priority, date, then age order. */
 export function splitAgentTasks(tasks: GlobalTask[]): {
   waiting: GlobalTask[];
   open: GlobalTask[];
@@ -189,8 +190,11 @@ function WaitingCard({ task, onOpen }: { task: GlobalTask; onOpen: (task: Global
         if (event.key === "Enter") onOpen(task);
       }}
     >
-      <div className="text-sm font-semibold">
-        {task.ask?.question ?? task.needs_human ?? task.title}
+      <div className="flex items-start gap-2 text-sm font-semibold">
+        <span className="min-w-0 flex-1">
+          {task.ask?.question ?? task.needs_human ?? task.title}
+        </span>
+        <UrgentMark priority={task.priority} />
       </div>
       <div className="mt-0.5 truncate text-xs text-muted-foreground">
         {[task.title, task.via ? `via ${task.via}` : null, target ? `due ${target}` : null]
@@ -215,7 +219,10 @@ function TaskItem({ task, onOpen }: { task: GlobalTask; onOpen: (task: GlobalTas
         if (event.key === "Enter") onOpen(task);
       }}
     >
-      <div className="truncate text-sm font-semibold">{task.title}</div>
+      <div className="flex items-center gap-2">
+        <span className="min-w-0 flex-1 truncate text-sm font-semibold">{task.title}</span>
+        <UrgentMark priority={task.priority} />
+      </div>
       {task.latest_update && (
         <div className="truncate text-xs text-muted-foreground">{task.latest_update}</div>
       )}

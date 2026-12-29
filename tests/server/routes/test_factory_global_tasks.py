@@ -128,3 +128,23 @@ async def test_tasks_list_narrows_to_one_board(server: Any, db_uri: str) -> None
     )
     assert hidden.status_code == 200, hidden.text
     assert hidden.json()["data"] == []
+
+
+@pytest.mark.asyncio
+async def test_tasks_list_carries_each_tickets_priority(server: Any, db_uri: str) -> None:  # noqa: F811
+    """The Tasks lists sort and mark by priority, so each row names its level."""
+    client, _provider, _app = await server("factory")
+    project = await _project(client, db_uri)
+    urgent = await client.post(
+        f"/v1/projects/{project}/tickets",
+        json={"title": "Checkout is down", "priority": "urgent"},
+        headers=AS_ALICE,
+    )
+    assert urgent.status_code == 200, urgent.text
+    plain = await _file(client, project, "Tidy the docs", AS_ALICE)
+
+    listed = await client.get("/v1/factory/tasks", params={"show": "all"}, headers=AS_ALICE)
+    assert listed.status_code == 200, listed.text
+    rows = {row["id"]: row for row in listed.json()["data"]}
+    assert rows[urgent.json()["id"]]["priority"] == "urgent"
+    assert rows[plain]["priority"] == "none"

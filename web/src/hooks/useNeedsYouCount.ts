@@ -1,6 +1,30 @@
 import { useQuery } from "@tanstack/react-query";
+import { useEffect } from "react";
 
-import { globalTaskKeys, listGlobalTasks } from "@/lib/globalTasksApi";
+import { type GlobalTask, globalTaskKeys, listGlobalTasks } from "@/lib/globalTasksApi";
+import { useNavigate } from "@/lib/routing";
+import { isUrgent } from "@/lib/ticketPriority";
+import { showUrgentNotice, takeNewUrgentAsks } from "@/lib/urgentNotices";
+
+const NEEDS_YOU_REFETCH_MS = 30_000;
+/** While Urgent work is open, its question should reach the person in seconds. */
+export const URGENT_REFETCH_MS = 5_000;
+
+function hasOpenUrgent(tasks: readonly GlobalTask[] | undefined): boolean {
+  return (tasks ?? []).some((task) => task.state !== "done" && isUrgent(task.priority));
+}
+
+/** The viewer's default Tasks list, read faster while any of it is open and Urgent. */
+function useMyTasks(enabled: boolean): GlobalTask[] | undefined {
+  const query = useQuery({
+    queryKey: globalTaskKeys.list("mine", 7),
+    queryFn: ({ signal }) => listGlobalTasks("mine", 7, signal),
+    refetchInterval: (current) =>
+      hasOpenUrgent(current.state.data?.data) ? URGENT_REFETCH_MS : NEEDS_YOU_REFETCH_MS,
+    enabled,
+  });
+  return enabled ? query.data?.data : undefined;
+}
 
 /**
  * How many tasks wait on the viewer, as the Tasks page's "Needs you" group counts them.
@@ -10,12 +34,21 @@ import { globalTaskKeys, listGlobalTasks } from "@/lib/globalTasksApi";
  * Every ask the viewer answers is in "mine", so the default list holds them all.
  */
 export function useNeedsYouCount(enabled: boolean): number {
-  const query = useQuery({
-    queryKey: globalTaskKeys.list("mine", 7),
-    queryFn: ({ signal }) => listGlobalTasks("mine", 7, signal),
-    refetchInterval: 30_000,
-    enabled,
-  });
-  if (!enabled) return 0;
-  return query.data?.data.filter((task) => task.needs_you).length ?? 0;
+  return useMyTasks(enabled)?.filter((task) => task.needs_you).length ?? 0;
+}
+
+/** One immediate notice for each Urgent question waiting on the viewer, from the same list. */
+export function useUrgentNotices(enabled: boolean): void {
+  const navigate = useNavigate();
+  const tasks = useMyTasks(enabled);
+  useEffect(() => {
+    if (!tasks) return;
+    for (const task of takeNewUrgentAsks(tasks)) {
+      showUrgentNotice(task, (opened) => {
+        navigate(
+          opened.number != null ? `/projects/${opened.project_id}/T-${opened.number}` : "/tasks",
+        );
+      });
+    }
+  }, [tasks, navigate]);
 }

@@ -131,6 +131,36 @@ describe("splitAgentTasks", () => {
 });
 
 describe("AgentTasksPanel", () => {
+  it("lists Waiting on you and its tasks Urgent first, marking Urgent red", async () => {
+    const ask = { reason: "question", question: "Go ahead?" };
+    renderPanel([
+      task({ id: "t-low", title: "Low work", priority: "low" }),
+      task({ id: "t-urgent", title: "Urgent work", priority: "urgent" }),
+      task({ id: "t-plain", title: "Plain work" }),
+      task({ id: "w-high", title: "High ask", priority: "high", needs_you: true, ask }),
+      task({ id: "w-urgent", title: "Urgent ask", priority: "urgent", needs_you: true, ask }),
+    ]);
+    const waiting = await screen.findByTestId("agent-tasks-waiting");
+    const ids = (root: HTMLElement, prefix: string) =>
+      [...root.querySelectorAll<HTMLElement>(`[data-testid^="${prefix}"]`)].map((row) =>
+        row.dataset.testid?.slice(prefix.length),
+      );
+    expect(ids(waiting, "agent-task-waiting-")).toEqual(["w-urgent", "w-high"]);
+    expect(ids(screen.getByTestId("agent-tasks-open"), "agent-task-t-")).toEqual([
+      "urgent",
+      "low",
+      "plain",
+    ]);
+    expect(
+      within(screen.getByTestId("agent-task-waiting-w-urgent")).getByTestId("urgent-mark"),
+    ).toBeInTheDocument();
+    expect(
+      within(screen.getByTestId("agent-task-t-urgent")).getByTestId("urgent-mark"),
+    ).toHaveTextContent("Urgent");
+    // The Urgent question's card, its row among the tasks, and the Urgent task.
+    expect(screen.getAllByTestId("urgent-mark")).toHaveLength(3);
+  });
+
   it("marks a task an agent it made is doing with that agent's name", async () => {
     renderPanel([
       task({ id: "t-own", title: "Answer the release question" }),
