@@ -381,6 +381,19 @@ def create_factory_router(access: FactoryAccess) -> APIRouter:
         if project is None:
             raise not_found()
         if "mandate" in changes:
+            # Imported here so loading the server app doesn't load the beta package.
+            from omnigent.factory.beta.text_history import mandate_of, record_change
+
+            # The gate's read is the mandate this edit replaced, barring a write between.
+            await asyncio.to_thread(
+                record_change,
+                factory,
+                project,
+                mandate_of(caller.project),
+                mandate_of(project),
+                via="person",
+                user_id=caller.user_id,
+            )
             refresh_after_project_text_edit(request.app, project)
         return await asyncio.to_thread(_settings_response, factory, project, caller)
 
