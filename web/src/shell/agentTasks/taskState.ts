@@ -2,7 +2,8 @@ import type { FactoryStage, Ticket } from "@/lib/factoryApi";
 import type { GlobalTask, TaskMilestones as TaskMilestonesData } from "@/lib/globalTasksApi";
 
 /** What a requester sees a task as: never a board stage, which is the agents' own workflow. */
-export type TaskState = "In progress" | "Done" | "Canceled" | "Waiting on you" | "Stuck";
+export type TaskState =
+  "Not started" | "In progress" | "Done" | "Canceled" | "Waiting on you" | "Stuck";
 
 /**
  * A task's state. A task with milestones also reads from them: a question on one that's
@@ -27,9 +28,14 @@ export function taskState(
 
 /**
  * A listed task's state, the same words its detail uses. The list already answered "is
- * the viewer asked?", so only its stage is left to read; Stuck shows as a flag beside it.
+ * the viewer asked?", so only its stage and whether it has started are left to read;
+ * Stuck shows as a flag beside it.
  */
-export function listedTaskState(task: Pick<GlobalTask, "needs_you" | "stage">): TaskState {
+export function listedTaskState(
+  task: Pick<GlobalTask, "needs_you" | "stage" | "started">,
+): TaskState {
   if (task.needs_you) return "Waiting on you";
-  return taskState({ ask: null, completed_at: null }, task.stage, null);
+  const state = taskState({ ask: null, completed_at: null }, task.stage, null);
+  // Nobody has picked it up yet, so it mustn't read as work under way.
+  return state === "In progress" && task.started === false ? "Not started" : state;
 }

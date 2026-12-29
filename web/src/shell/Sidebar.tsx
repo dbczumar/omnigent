@@ -1317,8 +1317,8 @@ function SidebarImpl({
   // a no-op rather than widening the child's contract. Stable so the memoized
   // header actions skip the sidebar's re-renders.
   const toggleSidebar = useStableCallback(() => (peek ? onOpen?.() : onClose()));
-  // A search result that opens its row closes the phone's menu, as a section link does.
-  const onSearchNavigate = useStableCallback(() => {
+  // A search result or agent that opens a page closes the phone's menu, as a section link does.
+  const closeOnPhone = useStableCallback(() => {
     if (isMobileViewport() && !isSideBySideSidebarViewport()) onClose();
   });
 
@@ -1991,7 +1991,7 @@ function SidebarImpl({
             onNavClick={onNavClick}
             onCollapse={sideBySide ? onClose : undefined}
             harnessesOffered={offersAnyHarness(curatedOutHarnesses)}
-            onNavigate={onSearchNavigate}
+            onNavigate={closeOnPhone}
           />
         ) : (
           <>
@@ -2019,7 +2019,7 @@ function SidebarImpl({
                   }
                   aria-label={omniLink ? "Omni" : mainSessionLink ? "Main session" : undefined}
                   title={omniLink ? "Omni" : mainSessionLink ? "Main session" : undefined}
-                  className="sidebar-brand rounded-none transition-opacity duration-200 ease-[var(--ease-otto)] hover:opacity-70"
+                  className="sidebar-brand mobile-touch-target max-md:inline-flex max-md:items-center rounded-none transition-opacity duration-200 ease-[var(--ease-otto)] hover:opacity-70"
                 >
                   {branding.app_name ? (
                     <span className="text-[15px] font-semibold tracking-tight">
@@ -2282,6 +2282,7 @@ function SidebarImpl({
                       projectHomeName={projectHomeName}
                       onOpenProjectHome={projectKanban ? openProjectHome : undefined}
                       onOpenCreatedLead={openCreatedLead}
+                      onAgentNavigate={closeOnPhone}
                       activeTab={availableTab}
                       onShowMine={showMine}
                       ownerFilter={ownerFilter}
@@ -3151,6 +3152,8 @@ interface ConversationListProps {
   /** Opens a project's home; when set, clicking a project row opens it instead of toggling. */
   onOpenProjectHome?: (projectName: string, projectId?: string) => void;
   onOpenCreatedLead: (name: string, created: CreatedProject) => void;
+  /** After an Agents row opens a page; closes the phone's drawer. */
+  onAgentNavigate: () => void;
   activeTab: SidebarTab;
   onShowMine: () => void;
   ownerFilter: SidebarOwnerFilter;
@@ -3203,6 +3206,7 @@ function ConversationList({
   projectHomeName,
   onOpenProjectHome,
   onOpenCreatedLead,
+  onAgentNavigate,
   activeTab,
   onShowMine,
   ownerFilter,
@@ -5051,7 +5055,7 @@ function ConversationList({
                   {/* Projects: one collapsible folder per project. With sidebar_grouping_ui on
               it holds the one filter menu; Shared and grouped views hide it, and the
               first list section takes its place. */}
-                  {activeTab !== "archived" && <AgentsSection />}
+                  {activeTab !== "archived" && <AgentsSection onNavigate={onAgentNavigate} />}
                   {!grouped && hasProjects && (
                     <SectionGroup
                       title="Projects"
@@ -5628,16 +5632,15 @@ function SectionHeader({
       {/* Project folder names sit heavier than their session rows. */}
       <span className={cn("min-w-0 truncate", icon && "font-medium")}>{title}</span>
       {/* Trailing chevron, rotating on expand. Headers without a leading icon
-            reveal it on desktop hover/focus; icon headers show it only on mobile
-            (no hover) since desktop swaps the folder for the chevron above. */}
+            always show it, so a collapsed section reads as closed rather than
+            empty; icon headers show it only on mobile (no hover) since desktop
+            swaps the folder for the chevron above. */}
       <ChevronRightIcon
         data-section-toggle
         className={cn(
-          "size-3.5 shrink-0 cursor-default transition-[transform,opacity]",
+          "size-3.5 shrink-0 cursor-default transition-transform",
           !collapsed && "rotate-90",
-          icon
-            ? "md:hidden"
-            : "md:opacity-0 md:group-hover:opacity-100 md:group-focus-visible:opacity-100",
+          icon && "md:hidden",
         )}
       />
       {/* A hidden row inside this collapsed section carries a marker — surface
