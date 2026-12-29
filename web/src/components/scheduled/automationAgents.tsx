@@ -3,6 +3,7 @@
 // a shared agent's automations.
 
 import { useQuery } from "@tanstack/react-query";
+import { BotIcon } from "lucide-react";
 import starfishIcon from "@/assets/omnigent-starfish-icon.png";
 import { listOmniAgents, OMNI_AGENTS_QUERY_KEY } from "@/lib/omniAgentsApi";
 import type { ScheduledTask } from "@/lib/scheduledTasksApi";
@@ -33,27 +34,23 @@ export function useAutomationAgents(enabled: boolean) {
   });
 }
 
-/** The agent's mark: Omni's starfish, else its initial. */
+/** The agent's mark, as in the sidebar: Omni's starfish, else a plain bot. */
 export function AutomationAgentIcon({
   agent,
   className,
 }: {
-  agent: Pick<AutomationAgent, "name" | "builtin">;
+  agent: Pick<AutomationAgent, "builtin">;
   className?: string;
 }) {
   if (agent.builtin === "omni") {
     return <img src={starfishIcon} alt="" className={cn("size-3.5 shrink-0", className)} />;
   }
   return (
-    <span
+    <BotIcon
       aria-hidden="true"
-      className={cn(
-        "inline-flex size-3.5 shrink-0 items-center justify-center rounded-[3px] bg-sky-600 text-[9px] font-semibold text-white",
-        className,
-      )}
-    >
-      {agent.name.trim().charAt(0).toUpperCase() || "A"}
-    </span>
+      data-testid="automation-agent-bot"
+      className={cn("size-3.5 shrink-0 text-muted-foreground", className)}
+    />
   );
 }
 

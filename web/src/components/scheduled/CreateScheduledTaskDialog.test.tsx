@@ -10078,6 +10078,19 @@ describe("aimed at an agent", () => {
     expect(screen.queryByTestId("task-host-trigger")).toBeNull();
     expect(screen.queryByTestId("task-agent-picker")).toBeNull();
     expect(screen.queryByTestId("task-permission-trigger")).toBeNull();
+    // The picker says what it picks, and the note says where repeats go.
+    expect(screen.getByTestId("task-omni-agent-label")).toHaveTextContent("Agent");
+    expect(screen.getByTestId("task-omni-agent-trigger")).toHaveTextContent(/^Agent\s*Omni$/);
+    expect(screen.getByTestId("task-omni-agent-note")).toHaveTextContent(
+      "Omni gets each run, as its own identity, on its own host. Anything worth tracking " +
+        "becomes a task; a repeat joins its open task.",
+    );
+  });
+
+  it("starts on the agent whose page opened it", () => {
+    automationAgents.current = [OMNI, REVIEWER];
+    render(<CreateScheduledTaskDialog open onOpenChange={vi.fn()} initialAgentId={REVIEWER.id} />);
+    expect(screen.getByTestId("task-omni-agent-trigger")).toHaveTextContent("Reviewer");
   });
 
   it("creates the automation aimed at the picked agent, with no host or launch overrides", async () => {

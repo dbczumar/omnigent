@@ -356,6 +356,7 @@ function TaskDetailContent({
   const sandboxLabel = sandboxOptionLabel(info !== "loading" ? info.sandbox_provider : null);
   const agent = agents?.find((candidate) => candidate.id === task?.agentId);
   const agentLabel = agent?.display_name ?? task?.agentId ?? "";
+  const aimedAgent = task?.omniAgent ?? null;
   const agentHarness = nativeCodingAgentForAvailableAgent(agent)?.harness ?? agent?.harness;
   const harness = agentHarness ? canonicalNativeHarness(agentHarness) : null;
   const hostLabel = useMemo(() => {
@@ -786,27 +787,41 @@ function TaskDetailContent({
         </h2>
         <CollapsibleContent>
           <dl className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-            <ConfigField label="Agent" value={agentLabel} testId="task-detail-agent" />
-            <ConfigField label="Host" value={hostLabel} testId="task-detail-host" />
+            {/* An agent runs where it runs, with its own settings: it replaces the
+                harness, host and launch settings. */}
             <ConfigField
-              label="Model"
-              value={
-                CLAUDE_NATIVE_MODELS.find((model) => model.id === task.modelOverride)?.label ??
-                formatStatusModelLabel(task.modelOverride) ??
-                "Agent default"
-              }
-              testId="task-detail-model"
+              label="Agent"
+              value={aimedAgent?.name ?? agentLabel}
+              testId="task-detail-agent"
             />
-            <ConfigField
-              label="Effort"
-              value={formatStatusEffortLabel(task.reasoningEffort) ?? "Agent default"}
-              testId="task-detail-effort"
-            />
-            <ConfigField
-              label="Permission mode"
-              value={permissionLabel}
-              testId="task-detail-permission"
-            />
+            {aimedAgent === null && (
+              <ConfigField label="Host" value={hostLabel} testId="task-detail-host" />
+            )}
+            {aimedAgent === null && (
+              <ConfigField
+                label="Model"
+                value={
+                  CLAUDE_NATIVE_MODELS.find((model) => model.id === task.modelOverride)?.label ??
+                  formatStatusModelLabel(task.modelOverride) ??
+                  "Agent default"
+                }
+                testId="task-detail-model"
+              />
+            )}
+            {aimedAgent === null && (
+              <ConfigField
+                label="Effort"
+                value={formatStatusEffortLabel(task.reasoningEffort) ?? "Agent default"}
+                testId="task-detail-effort"
+              />
+            )}
+            {aimedAgent === null && (
+              <ConfigField
+                label="Permission mode"
+                value={permissionLabel}
+                testId="task-detail-permission"
+              />
+            )}
             <ConfigField
               label="Session"
               value={
@@ -816,18 +831,22 @@ function TaskDetailContent({
               }
               testId="task-detail-session-mode"
             />
-            <ConfigField
-              label="Workspace"
-              value={
-                task.workspace ??
-                (task.executionTarget === "managed_sandbox"
-                  ? "Sandbox default"
-                  : "Host home directory")
-              }
-              testId="task-detail-workspace"
-            />
-            {/* The project is the owner's, so a viewer has no name for it. */}
-            {!readOnly &&
+            {aimedAgent === null && (
+              <ConfigField
+                label="Workspace"
+                value={
+                  task.workspace ??
+                  (task.executionTarget === "managed_sandbox"
+                    ? "Sandbox default"
+                    : "Host home directory")
+                }
+                testId="task-detail-workspace"
+              />
+            )}
+            {/* The project is the owner's, so a viewer has no name for it. An agent's
+                automation runs in the agent's own project. */}
+            {aimedAgent === null &&
+              !readOnly &&
               (task.projectId != null || (info !== "loading" && info.scheduled_task_projects)) && (
                 <ConfigField
                   label="Project"
@@ -860,7 +879,7 @@ function TaskDetailContent({
               />
             )}
           </dl>
-          {task.sessionMode === "continue" && task.sessionId && (
+          {aimedAgent === null && task.sessionMode === "continue" && task.sessionId && (
             <p className="mt-3 text-xs text-muted-foreground">
               Model, effort, and permission mode are the saved launch settings. The continued
               session may have changed settings since it started.
