@@ -143,7 +143,7 @@ def _board_candidates(
 
 
 def _named_number(acknowledged: str) -> int | None:
-    """The task number an acknowledgement names, such as 3 for ``"T-3"``; ``None`` otherwise."""
+    """The task number an acknowledgement names, such as 3 when it names task 3; ``None`` otherwise."""
     if acknowledged.startswith("T-") and acknowledged[2:].isdigit():
         return int(acknowledged[2:])
     return None
