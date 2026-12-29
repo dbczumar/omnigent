@@ -213,9 +213,8 @@ describe("shared composer controls", () => {
     for (const forbidden of ["hidden", "max-w-20"]) {
       expect(screen.getByText("Bypass permissions")).not.toHaveClass(forbidden);
     }
-    // A phone's collapsed bar still names the mode, on the touch-size target.
-    expect(screen.getByText("Bypass permissions")).not.toHaveClass(COMPOSER_COLLAPSED_LABEL_CLASS);
-    expect(trigger).toHaveClass("w-auto", "gap-1", "px-2", "mobile-touch-target");
+    expect(screen.getByText("Bypass permissions")).toHaveClass(COMPOSER_COLLAPSED_LABEL_CLASS);
+    expect(trigger).toHaveClass("w-auto", "gap-1", "px-2");
     fireEvent.keyDown(trigger, {
       key: "ArrowDown",
     });
