@@ -116,6 +116,21 @@ describe("shortQuestion", () => {
     );
   });
 
+  it("keeps an abbreviation, a URL's query and code periods inside the question", () => {
+    expect(shortQuestion("Should I pin a version, e.g. Lodash 1.4?")).toBe(
+      "Should I pin a version, e.g. Lodash 1.4?",
+    );
+    expect(shortQuestion("Can you check https://x.io/s?q=1 and confirm?")).toBe(
+      "Can you check https://x.io/s?q=1 and confirm?",
+    );
+    expect(shortQuestion("Run `a. B` then ship?")).toBe("Run `a. B` then ship?");
+    expect(shortQuestion("Deploy plan: ship tonight?")).toBe("Deploy plan: ship tonight?");
+  });
+
+  it("leaves the question's own casing", () => {
+    expect(shortQuestion("npm or yarn?")).toBe("npm or yarn?");
+  });
+
   it("returns the text, flattened, when it asks nothing", () => {
     expect(shortQuestion("  Drafted\n the   notes.  ")).toBe("Drafted the notes.");
   });

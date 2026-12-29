@@ -237,26 +237,35 @@ function stuckLabel(updatedAt: number): string {
 /** An ask's question alone: the sentence that asks it, without the lead-up or what follows. */
 export function shortQuestion(text: string): string {
   const flat = text.replace(/\s+/g, " ").trim();
-  // A "?" inside code is part of the code, not the end of the question.
+  // Inside code, "?" and "." belong to the code, not the sentence.
   let ticks = 0;
-  let end = -1;
+  let start = 0;
   for (let i = 0; i < flat.length; i += 1) {
-    if (flat[i] === "`") ticks += 1;
-    else if (flat[i] === "?" && ticks % 2 === 0) {
-      end = i;
-      break;
+    const char = flat[i];
+    if (char === "`") {
+      ticks += 1;
+      continue;
+    }
+    if (ticks % 2 === 1) continue;
+    const next = flat[i + 1];
+    // A "?" mid-word, as in a URL's query, doesn't end the question.
+    if (char === "?" && (next === undefined || /[\s)"'\]]/.test(next))) {
+      return flat.slice(start, i + 1).trim();
+    }
+    if (
+      (char === "." || char === "!") &&
+      next === " " &&
+      /[A-Z]/.test(flat[i + 2] ?? "") &&
+      !ABBREVIATION_END.test(flat.slice(Math.max(0, i - 4), i + 1))
+    ) {
+      start = i + 2;
     }
   }
-  if (end < 0) return flat;
-  const before = flat.slice(0, end);
-  const sentenceStart = Math.max(
-    before.lastIndexOf(". "),
-    before.lastIndexOf("! "),
-    before.lastIndexOf(": "),
-  );
-  const asked = flat.slice(sentenceStart < 0 ? 0 : sentenceStart + 2, end + 1).trim();
-  return asked.charAt(0).toUpperCase() + asked.slice(1);
+  return flat;
 }
+
+// "e.g. Lodash" or "vs. Yarn" doesn't end a sentence.
+const ABBREVIATION_END = /(\b[a-z]\.[a-z]\.|\b(?:etc|vs|cf|approx)\.)$/i;
 
 /** A task realized through a project links to its page; the nav calls it a project. */
 function ProjectLink({
@@ -427,7 +436,7 @@ export function TaskRow({
           )}
         </span>
       </div>
-      {(line.length > 0 || extra != null || task.task_project != null) && (
+      {(line.length > 0 || extra != null || (task.task_project != null && !question)) && (
         <div
           className="flex min-w-0 items-center gap-1.5 text-ui text-muted-foreground/80"
           data-testid={`task-row-subtitle-${task.id}`}
@@ -438,7 +447,9 @@ export function TaskRow({
           >
             {line.join(" · ")}
           </span>
-          {task.task_project && <ProjectLink task={task} project={task.task_project} />}
+          {task.task_project && !question && (
+            <ProjectLink task={task} project={task.task_project} />
+          )}
           {extra != null && (
             <span className="shrink-0" data-testid={`task-row-extra-${task.id}`}>
               {line.length > 0 && <span aria-hidden="true">· </span>}
