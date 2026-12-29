@@ -13,7 +13,7 @@ from tests.server.routes.test_factory_routes import (  # noqa: F401 -- shared fi
     _project,
     server,
 )
-from tests.server.routes.test_task_milestones_reopen import _agent_board, _place, _ticket
+from tests.server.routes.test_task_sub_tasks_reopen import _agent_board, _place, _ticket
 
 pytestmark = pytest.mark.asyncio
 
@@ -26,7 +26,7 @@ async def _events(client: httpx.AsyncClient, project_id: str, ticket_id: str) ->
     return read.json()["data"]
 
 
-async def test_a_task_its_milestones_close_reads_as_an_automatic_move(
+async def test_a_task_its_sub_tasks_close_reads_as_an_automatic_move(
     server: Any,  # noqa: F811
     db_uri: str,
 ) -> None:

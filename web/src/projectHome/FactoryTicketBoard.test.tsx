@@ -380,7 +380,7 @@ function serve({
         ];
       if (rest === "/events") return [200, list(id === TICKET_ID ? events : [])];
       if (rest === "/sessions") return [200, list([])];
-      if (rest === "/milestones" && method === "GET")
+      if (rest === "/sub-tasks" && method === "GET")
         return [200, { task_id: id, progress: null, data: [] }];
       if (rest === "/attachments") return [200, list([])];
       if (rest === "/seen") return [200, { ticket_id: id, seen_position: 1 }];
