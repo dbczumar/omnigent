@@ -584,12 +584,17 @@ describe("AgentTasksPanel", () => {
     expect(within(tasks).getByTestId("task-row-subtitle-t-work")).toHaveTextContent(
       /^Both PRs in review\./,
     );
-    expect(within(tasks).getAllByTestId(/^global-task-/)).toHaveLength(1);
-    const stuck = screen.getByTestId("global-tasks-group-stuck");
-    expect(within(stuck).getByTestId("task-row-stuck-t-stuck")).toHaveTextContent("Stuck");
+    // An older server's stuck task is in progress here too: there's no Stuck group.
+    expect(
+      within(tasks)
+        .getAllByTestId(/^global-task-/)
+        .map((row) => row.dataset.testid),
+    ).toEqual(["global-task-t-work", "global-task-t-stuck"]);
+    expect(screen.queryByTestId("global-tasks-group-stuck")).toBeNull();
+    expect(screen.queryByTestId("task-row-stuck-t-stuck")).toBeNull();
   });
 
-  it("says why a task is Stuck on its gray line, and for how long on its pill", async () => {
+  it("says why an older server flagged a task on its gray line, with no Stuck pill", async () => {
     renderPanel([
       task({
         id: "t-handed",
@@ -599,13 +604,11 @@ describe("AgentTasksPanel", () => {
         stuck_reason: "its thread has no machine to run on",
       }),
     ]);
-    const handed = await screen.findByTestId("task-row-stuck-t-handed");
-    expect(handed).toHaveTextContent(/^Stuck 1m$/);
-    expect(handed).toHaveAttribute("title", "its thread has no machine to run on");
-    expect(screen.getByTestId("task-row-subtitle-t-handed")).toHaveTextContent(
+    expect(await screen.findByTestId("task-row-subtitle-t-handed")).toHaveTextContent(
       /^its thread has no machine to run on/,
     );
-    expect(screen.getByTestId("global-task-t-handed")).not.toHaveTextContent(/Stuck \d+d/);
+    expect(screen.queryByTestId("task-row-stuck-t-handed")).toBeNull();
+    expect(screen.getByTestId("global-task-t-handed")).not.toHaveTextContent(/Stuck/);
   });
 
   it("shows who a handed-off task went to and whether it has started", async () => {
@@ -638,11 +641,8 @@ describe("AgentTasksPanel", () => {
     expect(screen.getByTestId("task-row-subtitle-t-started")).toHaveTextContent(
       /^Handed to Builder · started · /,
     );
-    expect(screen.getByTestId("task-row-stuck-t-stalled")).toHaveAttribute(
-      "title",
-      "Builder hasn't started it after 6 min",
-    );
-    // The hand-off status leads the gray line; why it's stuck stays on the pill.
+    expect(screen.queryByTestId("task-row-stuck-t-stalled")).toBeNull();
+    // The hand-off status leads the gray line.
     expect(screen.getByTestId("task-row-subtitle-t-stalled")).toHaveTextContent(
       /^Handed to Builder · waiting to start · /,
     );
@@ -708,12 +708,10 @@ describe("AgentTasksPanel", () => {
     expect(
       within(screen.getByTestId("global-tasks-needs-you")).getByTestId("global-task-t-merge"),
     ).toBeInTheDocument();
-    // A flagged task reads as Stuck, in its own group.
-    const stuck = within(screen.getByTestId("global-tasks-group-stuck")).getByTestId(
-      "global-task-t-stuck",
-    );
-    // It last moved three days ago.
-    expect(within(stuck).getByTestId("task-row-stuck-t-stuck")).toHaveTextContent(/^Stuck 3d$/);
+    // An older server's flagged task has no state of its own: it's in progress, unpilled.
+    const stuck = within(progress).getByTestId("global-task-t-stuck");
+    expect(stuck).not.toHaveTextContent(/Stuck/);
+    expect(screen.queryByTestId("global-tasks-group-stuck")).toBeNull();
     // An older server doesn't say whether a task has started, so it reads as in progress.
     const open = within(progress).getByTestId("global-task-t-open");
     expect(open).not.toHaveTextContent("To do");
