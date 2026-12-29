@@ -16556,4 +16556,47 @@ describe("NewChatLandingScreen agent landing", () => {
     await screen.findByTestId("new-chat-landing-submit");
     expect(screen.queryByTestId("agent-landing")).toBeNull();
   });
+
+  it("starts a chat on an agent shared with the viewer in its owner's project", async () => {
+    const shared = {
+      ...OMNI_AGENT,
+      id: "desk_proj",
+      project_id: "desk_proj",
+      name: "Release desk",
+      builtin: null,
+      icon: null,
+      owner: "alice@example.com",
+      access: "editor",
+      shared: true,
+    };
+    const fallback = authenticatedFetchMock.getMockImplementation();
+    authenticatedFetchMock.mockImplementation(((input: RequestInfo | URL, init?: RequestInit) =>
+      String(input) === "/v1/omni-agents"
+        ? Promise.resolve({
+            ok: true,
+            json: async () => ({ data: [OMNI_AGENT, shared] }),
+          } as Response)
+        : fallback!(input, init)) as typeof authenticatedFetch);
+    // The viewer also owns a project of that name; the link's agent id wins.
+    useProjectsMock.mockReturnValue({
+      ...SUCCESS_QUERY_STATE,
+      data: [{ id: "my_desk", name: "Release desk" }],
+    });
+    renderLanding({}, "/?project=Release%20desk&agent=desk_proj");
+
+    const input = await screen.findByTestId("new-chat-landing-input");
+    fireEvent.change(input, { target: { value: "What's shipping today?" } });
+    await waitFor(() => expect(screen.getByTestId("new-chat-landing-submit")).toBeEnabled());
+    fireEvent.click(screen.getByTestId("new-chat-landing-submit"));
+    const { body } = await readCreateBody();
+    expect(body.project_id).toBe("desk_proj");
+    expect(body.labels).toMatchObject({ omni_agent_thread: "desk_proj" });
+    // Neither their own project nor a new one.
+    expect(
+      authenticatedFetchMock.mock.calls.some(
+        ([url, init]) =>
+          url === "/v1/projects" && (init as RequestInit | undefined)?.method === "POST",
+      ),
+    ).toBe(false);
+  });
 });

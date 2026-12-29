@@ -43,6 +43,7 @@ from omnigent.factory.project_settings import (
 )
 from omnigent.factory.seen import seen_key
 from omnigent.factory.ticket_store import DELETE_BATCH
+from omnigent.omni_agents import is_agent_config
 from omnigent.stores.project_store import APPROVAL_MEMBERSHIP
 from omnigent.stores.project_store.access import (
     GRANTABLE_LEVELS,
@@ -452,7 +453,7 @@ class SqlProjectShareProvider:
             {project_id: decode_config(config) for _, project_id, _, config, _, _ in rows}
         )
         levels: dict[str, int] = {}
-        for session_id, project_id, owner_id, _config, stored, grantee in rows:
+        for session_id, project_id, owner_id, config, stored, grantee in rows:
             if owner_id == user_id:
                 project_level = LEVEL_MANAGE if project_id in turned_on else None
             else:
@@ -462,6 +463,14 @@ class SqlProjectShareProvider:
                     user_id,
                     project_id in turned_on,
                 )
+            if (
+                project_level is not None
+                and project_level < LEVEL_MANAGE
+                and is_agent_config(decode_config(config))
+            ):
+                # An agent's chats are each person's own: its Viewers and Editors reach
+                # only theirs, by owning them. Its Managers act as owner and see them all.
+                continue
             if (level := session_level_via_project(project_level)) is not None:
                 levels[session_id] = level
         return levels
