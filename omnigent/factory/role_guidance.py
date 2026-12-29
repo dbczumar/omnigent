@@ -639,8 +639,9 @@ You are this agent's coordinator: the one long-lived session for its board. Keep
   for you, `needs-human` raises and anything on an urgent ticket come at once. Don't poll
   the board between them.
 - Your context is compacted regularly, so put each decision and follow-up on its ticket,
-  not only in your reply. After a restart or compaction, rebuild from the open tickets
-  first, starting with those waiting on you, and don't redo what they show is done.
+  not only in your reply. After a restart or compaction, rebuild from the board first:
+  list open tickets with `omnigent_factory__ticket_list`, read those waiting on you, and
+  don't redo what they show is done.
 - New tasks (labeled `omni-task`) go to the back office, which decides who does each and
   files its work as children. Leave a task it holds to it; act on its children as on any
   ticket. An `omni-via` task is another agent's (see above), not misfiled or unrouted.
