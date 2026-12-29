@@ -5,6 +5,7 @@ import type { RenderItem } from "@/lib/renderItems";
 import { FileViewerContext } from "@/shell/FileViewerContext";
 import { BlockRenderer } from "./BlockRenderer";
 import { createdAutomation } from "./AutomationChip";
+import { encodeTriggerPrompt } from "@/components/scheduled/triggerTemplates";
 
 afterEach(cleanup);
 
@@ -53,6 +54,31 @@ describe("createdAutomation", () => {
       JSON.stringify([{ type: "text", text: JSON.stringify(TASK) }]),
     );
     expect(wrapped).toEqual(plain);
+  });
+
+  it("says a watched service's automation runs when new items match", () => {
+    const prompt = encodeTriggerPrompt(
+      {
+        source: "pagerduty",
+        event: "triggered",
+        scope: "Checkout API",
+        conditions: [],
+        instructions: "Investigate the incident.",
+        linkBack: true,
+        worker: { placement: "same_host", agentId: null, model: "", effort: "" },
+      },
+      { sessionLink: "https://omnigent.example.com/c/CONVERSATION_ID" },
+    );
+    const watcher = { ...TASK, rrule: "FREQ=MINUTELY;INTERVAL=10", prompt };
+    expect(createdAutomation(JSON.stringify({ ...watcher, session_mode: "continue" }))).toEqual({
+      id: "task_1",
+      name: "Find work for me",
+      schedule: "Runs when new items match",
+    });
+    // Only a continued session polls; a plain schedule keeps its own words.
+    expect(createdAutomation(JSON.stringify(watcher))?.schedule).not.toBe(
+      "Runs when new items match",
+    );
   });
 
   it("is null for a failed call", () => {

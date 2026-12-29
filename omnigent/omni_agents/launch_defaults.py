@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import logging
 import re
+import time
 from collections.abc import Callable, Iterable, Mapping
 from typing import TYPE_CHECKING, Any, TypedDict
 
@@ -158,16 +159,61 @@ def _names_a_default(row: Mapping[str, Any]) -> bool:
     )
 
 
-def pick_default_model(harness: str, rows: Iterable[Any]) -> str | None:
+#: The out-of-budget model a session already fell back from, so it falls back once.
+BUDGET_FALLBACK_LABEL_KEY = "omni_agent.budget_fallback"
+
+#: How long a model whose budget ran out is passed over on its host.
+BUDGET_EXHAUSTED_SKIP_S = 6 * 60 * 60
+# (host id, harness, lowercased model) -> monotonic time it was seen out of budget.
+_budget_exhausted: dict[tuple[str, str, str], float] = {}
+
+
+def note_budget_exhausted(host_id: str | None, harness: str | None, model: str | None) -> None:
+    """Remember that *model*'s budget ran out on *host_id*, so sessions there skip it."""
+    if host_id and harness and model:
+        _budget_exhausted[(host_id, harness, model.lower())] = time.monotonic()
+
+
+def budget_exhausted_models(host_id: str | None, harness: str | None) -> frozenset[str]:
+    """The models of *harness* recently seen out of budget on *host_id*, lowercased."""
+    if not host_id or not harness:
+        return frozenset()
+    cutoff = time.monotonic() - BUDGET_EXHAUSTED_SKIP_S
+    for key in [key for key, seen in _budget_exhausted.items() if seen < cutoff]:
+        del _budget_exhausted[key]
+    return frozenset(
+        model for host, kind, model in _budget_exhausted if host == host_id and kind == harness
+    )
+
+
+def is_budget_exhausted(host_id: str | None, harness: str | None, model: str | None) -> bool:
+    """Whether *model* was recently seen out of budget on *host_id* for *harness*."""
+    return bool(model) and model.lower() in budget_exhausted_models(host_id, harness)
+
+
+def _is_exhausted(row: Mapping[str, Any], skip: frozenset[str]) -> bool:
+    # A family alias such as "opus" runs its concrete model, so either name counts.
+    return any(str(row.get(key) or "").lower() in skip for key in ("id", "model"))
+
+
+def pick_default_model(
+    harness: str, rows: Iterable[Any], *, skip: frozenset[str] = frozenset()
+) -> str | None:
     """The model an agent's session of *harness* starts on, from the host's rows.
 
     :param harness: E.g. ``"claude-native"``.
     :param rows: The host's model-options rows for *harness*.
+    :param skip: Lowercased models to pass over, such as ones out of budget.
     :returns: The row id, or ``None`` to leave the harness on its own default.
     """
-    usable = [row for row in rows if isinstance(row, Mapping)]
+    rows = [row for row in rows if isinstance(row, Mapping)]
+    usable = [row for row in rows if not _is_exhausted(row, skip)]
     if harness.startswith("claude"):
-        usable = [row for row in usable if _names_a_default(row)]
+        named = [row for row in usable if _names_a_default(row)]
+        # With every named default out of budget, the harness's own default would
+        # be one of them, so the strongest model left runs instead.
+        if named or not any(_names_a_default(row) for row in rows if row not in usable):
+            usable = named
     return strongest_model(usable)
 
 
@@ -184,13 +230,20 @@ async def _usable_rows(harness: str, model_options: Callable[[str], Any]) -> lis
     return [row for row in await model_options(harness) or () if usable(row)]
 
 
-async def default_model(harness: str, model_options: Callable[[str], Any]) -> str | None:
+async def default_model(
+    harness: str, model_options: Callable[[str], Any], *, host_id: str | None = None
+) -> str | None:
     """The strongest launchable model the host lists for *harness*, or ``None``.
 
     :param model_options: Awaitable factory returning the host's rows for a harness.
+    :param host_id: The host, so a model recently out of budget there is skipped.
     """
     try:
-        return pick_default_model(harness, await _usable_rows(harness, model_options))
+        return pick_default_model(
+            harness,
+            await _usable_rows(harness, model_options),
+            skip=budget_exhausted_models(host_id, harness),
+        )
     except Exception:
         _logger.debug("model options unavailable for %s", harness, exc_info=True)
         return None
@@ -241,7 +294,9 @@ async def _apply(
     if not await asyncio.to_thread(_is_agent_session, conv):
         return
     model = (
-        None if conv.model_override is not None else await default_model(harness, model_options)
+        None
+        if conv.model_override is not None
+        else await default_model(harness, model_options, host_id=conv.host_id)
     )
     effort = default_effort(harness)
 
@@ -346,3 +401,221 @@ async def _move_legacy_pick(
             extra={"session_id": conv.id, "model_override": moved},
         )
     return moved
+
+
+BUDGET_MOVED_MODEL_LABEL_KEY = "omni_agent.budget_moved_model"
+"""A model the session was moved to while its pane may still run the old one.
+
+The next message hands it to the pane in-band, then clears it.
+"""
+BUDGET_MOVED_FROM_LABEL_KEY = "omni_agent.budget_moved_from"
+"""The model, out of budget, that a session was moved off. Kept as a record."""
+
+
+def _move_off(
+    conversation_store: ConversationStore,
+    session_id: str,
+    failed: str,
+    target: str,
+    *,
+    pane_may_lag: bool,
+) -> bool:
+    # Re-read: a pick made while the host listed its models wins.
+    fresh = conversation_store.get_conversation(session_id)
+    if fresh is None or fresh.model_override != failed:
+        return False
+    conversation_store.update_conversation_with_changes(session_id, model_override=target)
+    labels = {BUDGET_MOVED_FROM_LABEL_KEY: failed}
+    if pane_may_lag:
+        labels[BUDGET_MOVED_MODEL_LABEL_KEY] = target
+    conversation_store.set_labels(session_id, labels)
+    return True
+
+
+async def repin_off_budget_exhausted_model(
+    conv: Conversation,
+    conversation_store: ConversationStore,
+    harness: str | None,
+    model_options: Callable[[str], Any],
+) -> str | None:
+    """Move a session whose last turn ran out of budget onto its harness's default.
+
+    The model a session is pinned to can bill to a budget that's used up; every
+    turn on it then fails, whoever picked it. The session moves to the model
+    :func:`pick_default_model` picks from the host's list, so its next message
+    runs. Never raises.
+
+    :param conv: A session whose last turn failed with ``budget_exhausted``.
+    :param harness: The harness it runs, e.g. ``"claude-native"``.
+    :param model_options: Awaitable factory returning the host's rows for a harness.
+    :returns: The model the session moved to, or ``None`` when it didn't move.
+    """
+    import asyncio
+
+    failed = conv.model_override
+    if harness is None or failed is None:
+        return None
+    # The harness's own default never moves, so a session already on it
+    # stays put while the error from its earlier model is still shown.
+    target = await default_model(harness, model_options, host_id=conv.host_id)
+    if target is None or target.lower() == failed.lower():
+        return None
+    try:
+        # The caller sends this turn on the new model, so the pane can't lag.
+        moved = await asyncio.to_thread(
+            _move_off, conversation_store, conv.id, failed, target, pane_may_lag=False
+        )
+    except Exception:
+        _logger.warning("Couldn't move a session off a model out of budget", exc_info=True)
+        return None
+    if not moved:
+        return None
+    _logger.info(
+        "Session moved off a model whose budget is used up",
+        extra={"session_id": conv.id, "model_override": target},
+    )
+    return target
+
+
+async def move_sessions_off_budget_exhausted_models(
+    sessions: Iterable[Conversation],
+    exhausted: Iterable[str],
+    conversation_store: ConversationStore,
+    harness_of: Callable[[Conversation], str | None],
+    model_options: Callable[[str], Any],
+) -> tuple[int, bool]:
+    """Move every session pinned to an out-of-budget model onto its harness's default.
+
+    Idle and running sessions alike move now, so none waits for its next turn
+    to fail first. A running pane keeps its model until its next message, which
+    switches it (see :data:`BUDGET_MOVED_MODEL_LABEL_KEY`). No turn is resent.
+    A harness whose default is itself out of budget leaves its sessions put.
+    Never raises.
+
+    :param sessions: Candidate sessions, e.g. every session on one host.
+    :param exhausted: Model ids whose budget is used up, in any case.
+    :param harness_of: Blocking lookup of a session's harness.
+    :param model_options: Awaitable factory returning the host's rows for a harness.
+    :returns: How many sessions moved, and whether every harness's default was read.
+    """
+    import asyncio
+
+    spent = {model.lower() for model in exhausted}
+    targets: dict[str, str | None] = {}
+    moved = 0
+    read_every_default = True
+    for conv in sessions:
+        failed = conv.model_override
+        if failed is None or failed.lower() not in spent:
+            continue
+        try:
+            harness = await asyncio.to_thread(harness_of, conv)
+            if harness is None:
+                continue
+            if harness not in targets:
+                targets[harness] = await default_model(harness, model_options)
+            target = targets[harness]
+            if target is None or target.lower() in spent:
+                read_every_default = read_every_default and target is not None
+                continue
+            if await asyncio.to_thread(
+                _move_off, conversation_store, conv.id, failed, target, pane_may_lag=True
+            ):
+                moved += 1
+        except Exception:
+            _logger.warning(
+                "Couldn't move session %s off a model out of budget", conv.id, exc_info=True
+            )
+            read_every_default = False
+    return moved, read_every_default
+
+
+# Sessions whose budget fallback is in progress in this process.
+_falling_back: set[str] = set()
+
+
+async def fall_back_from_exhausted_budget(
+    conv: Conversation,
+    conversation_store: ConversationStore,
+    harness: str | None,
+    model_options: Callable[[str], Any],
+) -> str | None:
+    """Move a session whose model ran out of budget to the harness's next default.
+
+    The out-of-budget model is recorded for the host either way, so later picks skip
+    it. A session moves once; a second refusal leaves the choice to the person. Its
+    next message hands the pane the new model (see :data:`BUDGET_MOVED_MODEL_LABEL_KEY`).
+    Never raises.
+
+    :param conv: The session whose turn the gateway refused.
+    :param harness: The harness it runs, e.g. ``"claude-native"``.
+    :param model_options: Awaitable factory returning the host's rows for a harness.
+    :returns: The model the session moved to, or ``None`` when it didn't move.
+    """
+    try:
+        return await _fall_back(conv, conversation_store, harness, model_options)
+    except Exception:
+        _logger.warning("Couldn't move an agent session off a model out of budget", exc_info=True)
+        return None
+
+
+async def _fall_back(
+    conv: Conversation,
+    conversation_store: ConversationStore,
+    harness: str | None,
+    model_options: Callable[[str], Any],
+) -> str | None:
+    failed = conv.model_override
+    if harness is None or failed is None:
+        return None
+    note_budget_exhausted(conv.host_id, harness, failed)
+    if BUDGET_FALLBACK_LABEL_KEY in conv.labels or conv.id in _falling_back:
+        return None
+    # Two refusals reported together must not both move and continue the session.
+    _falling_back.add(conv.id)
+    try:
+        return await _move(conv, conversation_store, harness, model_options, failed)
+    finally:
+        _falling_back.discard(conv.id)
+
+
+async def _move(
+    conv: Conversation,
+    conversation_store: ConversationStore,
+    harness: str,
+    model_options: Callable[[str], Any],
+    failed: str,
+) -> str | None:
+    import asyncio
+
+    target = await default_model(harness, model_options, host_id=conv.host_id)
+    if target is None or target.lower() == failed.lower():
+        return None
+
+    def write() -> bool:
+        fresh = conversation_store.get_conversation(conv.id)
+        # Re-read: a pick made meanwhile, or a fallback already taken, wins.
+        if (
+            fresh is None
+            or fresh.model_override != failed
+            or BUDGET_FALLBACK_LABEL_KEY in fresh.labels
+        ):
+            return False
+        conversation_store.update_conversation_with_changes(
+            conv.id,
+            model_override=target,
+            label_updates={
+                BUDGET_FALLBACK_LABEL_KEY: failed,
+                BUDGET_MOVED_FROM_LABEL_KEY: failed,
+                BUDGET_MOVED_MODEL_LABEL_KEY: target,
+            },
+        )
+        return True
+
+    if not await asyncio.to_thread(write):
+        return None
+    _logger.info(
+        "Agent session moved off a model out of budget",
+        extra={"session_id": conv.id, "from_model": failed, "model_override": target},
+    )
+    return target

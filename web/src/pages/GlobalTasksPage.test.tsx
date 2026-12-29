@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ProjectSummary } from "@/hooks/useConversations";
 import { authenticatedFetch } from "@/lib/identity";
 import * as sessionsApi from "@/lib/sessionsApi";
-import type { GlobalTask, GlobalTaskList } from "@/lib/globalTasksApi";
+import type { GlobalTask, GlobalTaskList, TaskApproval } from "@/lib/globalTasksApi";
 import type { OmniAgent } from "@/lib/omniAgentsApi";
 import { GlobalTasksPage } from "@/pages/GlobalTasksPage";
 import { useSessionTasksActions } from "@/store/sessionTasksActions";
@@ -665,6 +665,65 @@ describe("GlobalTasksPage", () => {
     expect(within(needs).queryByRole("button", { name: "Reply" })).toBeNull();
     await userEvent.click(within(needs).getByRole("button", { name: "Review" }));
     expect(screen.getByTestId("location")).toHaveTextContent("/c/c-worker");
+  });
+
+  function agentGatedTask(approval: Partial<TaskApproval> = {}): GlobalTask {
+    return gatedTask({
+      approval: {
+        session_id: "c-worker",
+        action: "approve git push",
+        elicitation_id: "elicit_1",
+        project_id: "p-agent",
+        ticket_id: "t-step",
+        through_agent: true,
+        yes_no: true,
+        native_delivery_attempt: "att-1",
+        ...approval,
+      },
+    });
+  }
+
+  it("answers an agent task's prompt through the agent, without reading the worker", async () => {
+    let answered = false;
+    renderPage({ list: () => ({ ...listing, data: answered ? [] : [agentGatedTask()] }) });
+    const row = await screen.findByTestId("global-task-t-gated");
+    expect(within(row).getByText("Waiting on you · approve git push")).toBeInTheDocument();
+    // The worker's session runs as the agent, so there's nothing for the person to open.
+    expect(within(row).queryByRole("button", { name: "Review" })).toBeNull();
+    fetchMock.mockClear();
+    const posted = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation(async (path, init) => {
+      if (String(path).endsWith("/prompt")) answered = true;
+      return posted(path, init);
+    });
+    await userEvent.click(within(row).getByRole("button", { name: "Approve" }));
+    const call = fetchMock.mock.calls.find(([path]) => String(path).endsWith("/prompt"));
+    expect(call?.[0]).toBe("/v1/omni-agents/p-agent/tasks/t-step/prompt");
+    expect(JSON.parse(String(call?.[1]?.body))).toEqual({
+      elicitation_id: "elicit_1",
+      action: "accept",
+      native_delivery_attempt: "att-1",
+    });
+    expect(sessionsApi.getSession).not.toHaveBeenCalled();
+    expect(sessionsApi.approve).not.toHaveBeenCalled();
+    await waitFor(() => expect(screen.queryByTestId("global-task-t-gated")).toBeNull());
+  });
+
+  it("offers no approve or deny for an agent task's prompt that asks for more", async () => {
+    renderPage({ list: { ...listing, data: [agentGatedTask({ yes_no: false })] } });
+    const row = await screen.findByTestId("global-task-t-gated");
+    expect(within(row).getByText("Needs more than approve or deny")).toBeInTheDocument();
+    expect(within(row).queryByRole("button", { name: "Approve" })).toBeNull();
+    expect(within(row).queryByRole("button", { name: "Deny" })).toBeNull();
+  });
+
+  it("offers only the answer an unconfirmed delivery must repeat", async () => {
+    renderPage({
+      list: { ...listing, data: [agentGatedTask({ native_delivery_action: "accept" })] },
+    });
+    const row = await screen.findByTestId("global-task-t-gated");
+    expect(within(row).getByRole("button", { name: "Approve" })).toBeInTheDocument();
+    expect(within(row).queryByRole("button", { name: "Deny" })).toBeNull();
   });
 
   it.each([

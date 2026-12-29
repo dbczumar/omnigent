@@ -1,6 +1,7 @@
 import { CalendarClockIcon } from "lucide-react";
 import { Link } from "@/lib/routing";
 import { describeSchedule } from "@/lib/scheduleText";
+import { isTriggerPrompt } from "@/components/scheduled/triggerTemplates";
 
 /** The tool an agent calls to make an automation, under each harness's naming. */
 export const SCHEDULED_TASK_CREATE_NAMES = new Set([
@@ -40,13 +41,20 @@ export function createdAutomation(output: string | null): CreatedAutomation | nu
   if (typeof value !== "object" || value === null) return null;
   const task = value as Record<string, unknown>;
   if (typeof task.id !== "string" || typeof task.name !== "string" || "error" in task) return null;
+  // A watched service's checks run on a schedule the person never set, as the row shows.
+  const watchesService =
+    task.session_mode === "continue" &&
+    typeof task.prompt === "string" &&
+    isTriggerPrompt(task.prompt);
   return {
     id: task.id,
     name: task.name,
-    schedule: describeSchedule(
-      typeof task.rrule === "string" ? task.rrule : null,
-      typeof task.timezone === "string" ? task.timezone : undefined,
-    ),
+    schedule: watchesService
+      ? "Runs when new items match"
+      : describeSchedule(
+          typeof task.rrule === "string" ? task.rrule : null,
+          typeof task.timezone === "string" ? task.timezone : undefined,
+        ),
   };
 }
 

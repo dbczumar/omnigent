@@ -191,6 +191,13 @@ async def test_a_hand_off_to_a_new_agent_starts_a_turn_in_its_thread(
             ticket = owner.get(f"/v1/projects/{omni['id']}/tickets/{task['id']}")
             assert ticket.status_code == 200, ticket.text
             assert STUCK_LABEL not in {label["key"] for label in ticket.json()["labels"]}
+            # The task's activity says where the request went.
+            events = owner.get(
+                f"/v1/projects/{omni['id']}/tickets/{task['id']}/events", params={"limit": 100}
+            )
+            assert events.status_code == 200, events.text
+            lines = [event["payload"].get("text", "") for event in events.json()["data"]]
+            assert any(line.startswith("Sent to Builder's thread: ") for line in lines), lines
             # Omni's Tasks tab says who has it, and that they've started.
             listed = owner.get("/v1/factory/tasks", params={"project": omni["id"]})
             assert listed.status_code == 200, listed.text

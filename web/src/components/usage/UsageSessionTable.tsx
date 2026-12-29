@@ -3,6 +3,7 @@ import { Link } from "@/lib/routing";
 import { ArrowDownIcon, ArrowUpIcon } from "lucide-react";
 import type { SessionUsage } from "@/lib/usageApi";
 import { formatSessionCostUsd } from "@/lib/formatCost";
+import { cn } from "@/lib/utils";
 
 interface Props {
   sessions: SessionUsage[];
@@ -12,9 +13,10 @@ interface Props {
 type SortKey = "title" | "harness" | "costUsd" | "updatedAt";
 type SortDir = "asc" | "desc";
 
-const COLUMNS: { key: SortKey; label: string; align?: "right" }[] = [
+// A phone has no room for a Harness column, so it reads on a line under the title there.
+const COLUMNS: { key: SortKey; label: string; align?: "right"; hideOnPhone?: boolean }[] = [
   { key: "title", label: "Session" },
-  { key: "harness", label: "Harness" },
+  { key: "harness", label: "Harness", hideOnPhone: true },
   { key: "costUsd", label: "Cost", align: "right" },
   { key: "updatedAt", label: "Last active", align: "right" },
 ];
@@ -54,6 +56,22 @@ function compareSessions(a: SessionUsage, b: SessionUsage, key: SortKey, dir: So
   return dir === "asc" ? cmp : -cmp;
 }
 
+function HarnessLabel({ session }: { session: SessionUsage }) {
+  return (
+    <>
+      {session.harness ?? "—"}
+      {session.otherHarnesses && session.otherHarnesses.length > 0 && (
+        <span
+          className="ml-1.5 inline-flex items-center rounded-full bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground"
+          title={session.otherHarnesses.join(", ")}
+        >
+          +{session.otherHarnesses.length}
+        </span>
+      )}
+    </>
+  );
+}
+
 export function UsageSessionTable({ sessions, now }: Props) {
   const currentTime = now ?? new Date();
   const [sortKey, setSortKey] = useState<SortKey>("updatedAt");
@@ -86,12 +104,14 @@ export function UsageSessionTable({ sessions, now }: Props) {
       <table className="w-full text-sm">
         <thead>
           <tr className="border-b border-border bg-muted/50">
-            {COLUMNS.map(({ key, label, align }) => (
+            {COLUMNS.map(({ key, label, align, hideOnPhone }) => (
               <th
                 key={key}
-                className={`cursor-pointer select-none px-3 py-2 font-medium text-muted-foreground ${
-                  align === "right" ? "text-right" : "text-left"
-                }`}
+                className={cn(
+                  "cursor-pointer select-none whitespace-nowrap px-3 py-2 font-medium text-muted-foreground",
+                  align === "right" ? "text-right" : "text-left",
+                  hideOnPhone && "max-md:hidden",
+                )}
                 onClick={() => handleSort(key)}
               >
                 <span className="inline-flex items-center gap-1">
@@ -110,12 +130,12 @@ export function UsageSessionTable({ sessions, now }: Props) {
         <tbody>
           {sorted.map((s) => (
             <tr key={s.id} className="border-b border-border last:border-b-0 hover:bg-muted/30">
-              <td className="max-w-xs truncate px-3 py-2">
+              <td className="max-w-xs truncate px-3 py-2 max-md:w-full max-md:max-w-none max-md:whitespace-normal max-md:wrap-anywhere">
                 <Link to={`/c/${s.id}`} className="text-foreground hover:underline">
                   {s.title ?? "Untitled"}
                 </Link>
                 {primaryModel(s.models) && (
-                  <span className="ml-2 text-xs text-muted-foreground">
+                  <span className="ml-2 text-xs text-muted-foreground max-md:ml-0 max-md:mt-0.5 max-md:block">
                     {primaryModel(s.models)}
                     {Object.keys(s.models).length > 1 && (
                       <span
@@ -131,17 +151,14 @@ export function UsageSessionTable({ sessions, now }: Props) {
                     )}
                   </span>
                 )}
-              </td>
-              <td className="px-3 py-2 text-muted-foreground">
-                {s.harness ?? "—"}
-                {s.otherHarnesses && s.otherHarnesses.length > 0 && (
-                  <span
-                    className="ml-1.5 inline-flex items-center rounded-full bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground"
-                    title={s.otherHarnesses.join(", ")}
-                  >
-                    +{s.otherHarnesses.length}
+                {(s.harness || !!s.otherHarnesses?.length) && (
+                  <span className="mt-0.5 block text-xs text-muted-foreground md:hidden">
+                    <HarnessLabel session={s} />
                   </span>
                 )}
+              </td>
+              <td className="px-3 py-2 text-muted-foreground max-md:hidden">
+                <HarnessLabel session={s} />
               </td>
               <td className="px-3 py-2 text-right tabular-nums">
                 {formatSessionCostUsd(s.costUsd)}

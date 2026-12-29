@@ -4017,6 +4017,8 @@ def create_app(
             and conversation_store is not None
             else None
         )
+        # A hand-off's chat tells it about the request it just sent.
+        app.state.failure_watch = failure_watch
         if failure_watch is not None:
             failure_watch.start()
         # Startup is done; uvicorn starts serving once this lifespan yields.
@@ -4331,6 +4333,8 @@ def create_app(
     app.state.sidebar_owner_filter_all_default = sidebar_owner_filter_all_default
     app.state.mcp_disabled_servers = app_mcp_disabled_servers
     app.state.automations = True if automations is None else automations
+    # How often a trigger template's automation polls its service, for one an agent creates.
+    app.state.automation_trigger_poll_minutes = trigger_poll_minutes
     app.state.policy_modules = list(policy_modules or [])
 
     def automations_available() -> bool:
@@ -7894,11 +7898,26 @@ def create_app(
             if factory_inputs is not None:
                 factory_inputs.host_changed(app, _host_id)
 
+        _budget_sweeps: set[asyncio.Task[int]] = set()
+
         async def _on_host_connected(host_id: str, owner: str | None) -> None:
             await _on_hosts_changed(host_id, owner)
             connection = host_registry.get(host_id)
             if connection is not None and host_session_recoverer is not None:
                 host_session_recoverer.schedule_retirement(connection)
+            from omnigent.server.routes._sessions.helpers import (
+                move_host_sessions_off_budget_exhausted_models,
+            )
+
+            # Off the connect path: it lists every session on the host's owner's hosts.
+            sweep = asyncio.create_task(
+                move_host_sessions_off_budget_exhausted_models(
+                    host_id, owner, conversation_store, host_store, host_registry
+                ),
+                name=f"budget-sweep-{host_id}",
+            )
+            _budget_sweeps.add(sweep)
+            sweep.add_done_callback(_budget_sweeps.discard)
 
         app.include_router(
             create_host_tunnel_router(
