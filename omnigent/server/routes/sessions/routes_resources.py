@@ -1877,6 +1877,9 @@ def register_resources_routes(
             is_unknown_op = exc.status == 400 and exc.message.startswith("unknown fs op")
             if exc.status == 404 or is_unknown_op:
                 raise OmnigentError(exc.message, code=ErrorCode.NOT_FOUND) from exc
+            if exc.code == ErrorCode.RUNNER_UNAVAILABLE:
+                # Only the runner can read the workspace's repositories; a send starts it.
+                raise OmnigentError(exc.message, code=ErrorCode.RUNNER_UNAVAILABLE) from exc
             if exc.status == 400:
                 # Invalid path is a client error; surface it verbatim like the
                 # runner's 400 rather than collapsing it to a 502.

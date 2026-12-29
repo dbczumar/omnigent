@@ -108,3 +108,18 @@ class SlackTurn:
     workspace: str | None = None
     host_id: str | None = None
     host_type: HostType = "external"
+
+
+@dataclass(frozen=True, slots=True)
+class TagFollow:
+    """A task filed by tagging an Omni Agent, whose question and result go to its thread."""
+
+    key: ThreadKey
+    ticket_id: str
+    #: The Slack user who tagged it; the task is read back as them.
+    user_id: str
+    agent_id: str
+    task_url: str
+    #: The last question posted, so each one is posted once.
+    question_key: str | None
+    created_at: int

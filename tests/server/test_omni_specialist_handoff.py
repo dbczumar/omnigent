@@ -39,7 +39,7 @@ from tests.server.test_omni_agent_sessions import _register
 
 def test_reply_names_who_does_it_in_plain_words_in_one_line() -> None:
     assert hand_off_line("T-3", "Fix the export.") == (
-        "I've started on T-3: Fix the export. Follow along in the tray."
+        "I've recorded T-3: Fix the export. Follow along in the tray."
     )
     line = hand_off_line("T-3", "Fix the export", via="Authoring PRs")
     assert line == (

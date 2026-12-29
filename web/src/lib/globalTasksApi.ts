@@ -67,6 +67,8 @@ export interface TaskApproval {
   session_id: string;
   /** e.g. "approve git checkout". */
   action: string;
+  /** The prompt this names; older servers omit it, and the row then only opens the session. */
+  elicitation_id?: string;
 }
 
 /** "Waiting on you · approve git checkout" for a task only a permission prompt holds up. */

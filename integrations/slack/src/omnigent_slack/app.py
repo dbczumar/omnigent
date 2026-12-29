@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 import sys
 from typing import Any
@@ -22,6 +23,7 @@ from omnigent_slack.omnigent import OmnigentClientPool
 from omnigent_slack.service import SlackOmnigentService
 from omnigent_slack.setup import SetupFlow
 from omnigent_slack.store import SQLiteStore
+from omnigent_slack.tags import AgentTags
 from omnigent_slack.tokens import EncryptedTokenStore, InMemoryTokenStore, TokenStore
 from omnigent_slack.webauth import WebAuthServer
 
@@ -134,11 +136,23 @@ async def run() -> None:
         default_agent_id=settings.default_agent_id,
         default_host_type=settings.default_host_type,
     )
+    tags = (
+        AgentTags(
+            store=store,
+            pool=pool,
+            setup=setup,
+            server_url=settings.server_url,
+            agent_id=settings.omni_agent_id,
+        )
+        if settings.omni_agent_id
+        else None
+    )
     service = SlackOmnigentService(
         store=store,
         pool=pool,
         setup=setup,
         server_url=settings.server_url,
+        tags=tags,
     )
 
     app = AsyncApp(token=settings.slack_bot_token)
@@ -147,11 +161,14 @@ async def run() -> None:
     _register_error_handler(app, logger)
 
     handler = AsyncSocketModeHandler(app, settings.slack_app_token)
+    follower: asyncio.Task[None] | None = None
     try:
         # Inside the try so a webauth-start failure still runs the finally cleanup
         # (store/pool/auth_manager close, webauth.stop is idempotent).
         if webauth is not None:
             await webauth.start()
+        if tags is not None:
+            follower = asyncio.create_task(tags.run(app.client))
         logger.info("Connecting to Slack Socket Mode")
         await handler.start_async()  # type: ignore[no-untyped-call]
     except Exception:
@@ -163,6 +180,9 @@ async def run() -> None:
         raise
     finally:
         logger.info("Shutting down Omnigent Slack bot")
+        if follower is not None:
+            follower.cancel()
+            await asyncio.gather(follower, return_exceptions=True)
         await service.shutdown()
         # Cancel any in-flight login/enrollment poll tasks (and their httpx
         # clients) so they aren't abandoned mid-poll.

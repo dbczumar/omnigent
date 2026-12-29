@@ -174,8 +174,9 @@ _SCHEMA = {
     "description": (
         "Record a task someone gave this Omni Agent, as one ticket on the agent's board. "
         "Returns the ticket's id, number and title, and `reply`: the one hand-off line to "
-        "send back. On the person's first task, `notice` is the privacy note the chat "
-        "already shows them. With `handed_to`, the task is labeled for that agent and "
+        "send back. On the person's first task, if someone else manages the agent, `notice` "
+        "is the privacy note the chat already shows them. With `handed_to`, the task is "
+        "labeled for that agent and "
         "the request is sent into the person's thread with it (`handed_to.session_id`), "
         "starting a turn there; `delivered` is false, and `reply` says why, when it "
         "couldn't be, and the task is marked Stuck. "
@@ -397,7 +398,8 @@ def hand_off_line(
                 f"I've recorded {reference}: {title}. It's paused for budget, "
                 "so no work starts yet."
             )
-        return f"I've started on {reference}: {title}. Follow along in the tray."
+        # Recorded isn't started: whether work runs is the tray's to show, as it happens.
+        return f"I've recorded {reference}: {title}. Follow along in the tray."
     if failure is not None:
         return f"I couldn't hand {reference} ({title}) to {via}: {failure}. It's marked Stuck."
     if paused:
@@ -675,7 +677,7 @@ class OmniTaskTools:
                     via=handed["name"] if handed else None,
                     paused=True,
                 )
-        # The first task a person records tells them the agent's Managers can see it.
+        # A person's first task tells them who else manages the agent and so sees it.
         notice = await to_thread_joined(
             record_first_task_notice, self._factory, conversation, receipt["id"]
         )
@@ -795,8 +797,8 @@ class OmniTaskTools:
             f"{project.name} recorded this as T-{ticket['number']} and handed it to you.\n\n"
             f"{ticket.get('title', record.title)}\n\n"
             + (f"{details}\n\n" if details else "")
-            + "File it on your board, reply to this session with your task number, and again "
-            "when it's done or waiting."
+            + "File it on your board and reply to this session with your task number only, "
+            "not whether work has started. Reply again when it's done or waiting."
         )
         stable_id = hand_off_item_id(str(ticket.get("id")), thread.id)
         try:

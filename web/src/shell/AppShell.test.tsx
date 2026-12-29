@@ -3612,7 +3612,7 @@ describe("Sidebar across the md breakpoint", () => {
     fireEvent.click(screen.getByTestId("nav-settings"));
 
     fireEvent.keyDown(document, { key: "k", code: "KeyK", ctrlKey: true });
-    fireEvent.click(await screen.findByRole("option", { name: "Go to Inbox" }));
+    fireEvent.click(await screen.findByRole("option", { name: "Go to Tasks" }));
     expect(screen.getByTestId("url-pathname")).toHaveTextContent("/inbox");
     expect(screen.getByTestId("sidebar")).toHaveAttribute("data-open", "false");
   });

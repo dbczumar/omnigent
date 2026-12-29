@@ -1,7 +1,20 @@
-import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { type Query, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useEffect, useMemo, useState } from "react";
 
+import {
+  pendingSnapshotRefetchDelayMs,
+  useApprovalVerdicts,
+} from "@/components/approvals/pendingApprovals";
+import {
+  isBinaryApprovalPrompt,
+  withNativeDeliveryAttempt,
+} from "@/components/blocks/ApprovalCard";
 import { Button } from "@/components/ui/button";
+import type { Conversation } from "@/hooks/useConversations";
+import { collectInboxItems } from "@/lib/inbox";
+import { isEditorLevel } from "@/lib/permissionsApi";
+import { getSession } from "@/lib/sessionsApi";
+import type { Session } from "@/lib/types";
 import { useNavigate } from "@/lib/routing";
 import { cn } from "@/lib/utils";
 import {
@@ -10,35 +23,157 @@ import {
   globalTaskKeys,
   holdTask,
   replyToTask,
+  type TaskApproval,
 } from "@/lib/globalTasksApi";
 
-/** Opens the session stopped on a task's permission prompt, where its card answers it. */
-function ReviewApproval({
+// The row isn't in a session list the updates stream patches, so its prompt is re-read.
+const WAITING_PROMPT_REFETCH_MS = 15_000;
+// Once answered, the row should clear as soon as the session lets the prompt go.
+const ANSWERED_PROMPT_REFETCH_MS = 1_000;
+const NO_ROW_FIELDS = { title: null, created_at: 0, updated_at: 0, labels: {} } as const;
+
+/**
+ * The waiting session's first pending prompt, read as the Inbox reads it so an answer here
+ * and one on the session's own card update each other.
+ */
+function useWaitingPrompt(sessionId: string, promptKey: string, answered: boolean) {
+  const snapshot = useQuery({
+    queryKey: ["inbox-elicitations", sessionId, "task-row", promptKey],
+    queryFn: () => getSession(sessionId),
+    retry: 1,
+    gcTime: 0,
+    // A native harness takes the answer after the POST, so keep reading until it has.
+    refetchInterval: (query: Query<Session>) =>
+      answered
+        ? ANSWERED_PROMPT_REFETCH_MS
+        : query.state.data?.pendingElicitations?.some((event) => {
+              const params = event.params as Record<string, unknown> | undefined;
+              return params?.native_delivery !== undefined;
+            })
+          ? pendingSnapshotRefetchDelayMs(query.state.dataUpdateCount)
+          : WAITING_PROMPT_REFETCH_MS,
+  });
+  const items = useMemo(() => {
+    const data = snapshot.data;
+    if (!data) return [];
+    const row: Conversation = {
+      ...NO_ROW_FIELDS,
+      id: sessionId,
+      permission_level: data.permissionLevel ?? null,
+    };
+    return collectInboxItems([{ row, pendingElicitations: data.pendingElicitations ?? [] }]);
+  }, [sessionId, snapshot.data]);
+  return { items, loaded: snapshot.data != null, version: snapshot.dataUpdatedAt };
+}
+
+/**
+ * Approve and Deny for a task's permission prompt, delivered as the session's own card
+ * delivers them. A prompt that needs more than yes or no opens the session instead.
+ */
+function AnswerApproval({
   taskId,
-  sessionId,
+  approval,
   inline,
 }: {
   taskId: string;
-  sessionId: string;
+  approval: TaskApproval;
   inline: boolean;
 }) {
   const navigate = useNavigate();
+  const queryClient = useQueryClient();
+  const [answered, setAnswered] = useState(false);
+  const { items, loaded, version } = useWaitingPrompt(
+    approval.session_id,
+    approval.elicitation_id ?? approval.action,
+    answered,
+  );
+  // Only the prompt the row names: a newer one in the session needs its own look first.
+  const item = items.find(
+    (candidate) => candidate.elicitation.elicitationId === approval.elicitation_id,
+  );
+  const { verdictFor, failureFor, makeSubmit } = useApprovalVerdicts(
+    items,
+    `${approval.session_id}:${version}`,
+  );
+  // The prompt the row names is gone from the session, so the row and the nav count follow.
+  const cleared = loaded && (approval.elicitation_id ? item == null : items.length === 0);
+  useEffect(() => {
+    if (cleared) void queryClient.invalidateQueries({ queryKey: globalTaskKeys.all });
+  }, [cleared, version, queryClient]);
+
+  const verdict = item ? verdictFor(item) : undefined;
+  const delivery = item?.elicitation.nativeDelivery;
+  const sending = verdict != null || delivery?.state === "sending";
+  const failure = item ? failureFor(item) : null;
+  useEffect(() => {
+    if (failure) setAnswered(false);
+  }, [failure]);
+  // As on the card: edit access answers, and an unconfirmed native delivery is retried there.
+  const answerable =
+    item != null &&
+    isBinaryApprovalPrompt(item.elicitation) &&
+    isEditorLevel(item.row.permission_level) &&
+    failure?.reason !== "forbidden" &&
+    (verdict != null || delivery?.state !== "unconfirmed");
+  const answer = (action: "accept" | "decline") => {
+    if (!item) return;
+    setAnswered(true);
+    const { elicitationId, nativeDelivery } = item.elicitation;
+    makeSubmit(item)(elicitationId, action, undefined, withNativeDeliveryAttempt(nativeDelivery));
+  };
   const stop = (event: { stopPropagation: () => void }) => event.stopPropagation();
+  const review = (
+    <Button
+      size="xs"
+      variant={answerable ? "outline" : "default"}
+      className={answerable ? undefined : "bg-pink-600 text-white hover:bg-pink-700"}
+      componentId="global-tasks.review-approval"
+      onClick={() => navigate(`/c/${encodeURIComponent(approval.session_id)}`)}
+    >
+      Review
+    </Button>
+  );
   return (
     <div
-      className={cn("flex items-center gap-2", inline ? "shrink-0 justify-end" : "mt-1.5")}
+      className={cn(
+        "flex flex-wrap items-center gap-2",
+        inline ? "shrink-0 justify-end" : "mt-1.5",
+      )}
       data-testid={`answer-${taskId}`}
+      data-prompt-read={loaded || undefined}
       onClick={stop}
       onKeyDown={stop}
     >
-      <Button
-        size="xs"
-        className="bg-pink-600 text-white hover:bg-pink-700"
-        componentId="global-tasks.review-approval"
-        onClick={() => navigate(`/c/${encodeURIComponent(sessionId)}`)}
-      >
-        Review
-      </Button>
+      {failure && failure.reason !== "forbidden" && !sending && answerable && (
+        <span className="text-xs text-destructive" data-testid={`answer-failure-${taskId}`}>
+          {failure.reason === "offline" ? "Not sent. You're offline." : "Not sent."}
+        </span>
+      )}
+      {answerable && sending ? (
+        <span className="text-xs text-muted-foreground" data-testid={`answer-sending-${taskId}`}>
+          {(verdict?.action ?? delivery?.action) === "accept" ? "Approving…" : "Denying…"}
+        </span>
+      ) : answerable ? (
+        <>
+          <Button
+            size="xs"
+            className="bg-pink-600 text-white hover:bg-pink-700"
+            componentId="global-tasks.approve-approval"
+            onClick={() => answer("accept")}
+          >
+            Approve
+          </Button>
+          <Button
+            size="xs"
+            variant="outline"
+            componentId="global-tasks.deny-approval"
+            onClick={() => answer("decline")}
+          >
+            Deny
+          </Button>
+        </>
+      ) : null}
+      {review}
     </div>
   );
 }
@@ -46,7 +181,7 @@ function ReviewApproval({
 /** Approve, Hold or Reply, written to the task's ticket without leaving the list. */
 export function AnswerInPlace({ task, inline = false }: { task: GlobalTask; inline?: boolean }) {
   if (task.ask == null && task.approval)
-    return <ReviewApproval taskId={task.id} sessionId={task.approval.session_id} inline={inline} />;
+    return <AnswerApproval taskId={task.id} approval={task.approval} inline={inline} />;
   return <AnswerOnTicket task={task} inline={inline} />;
 }
 
