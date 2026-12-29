@@ -287,11 +287,11 @@ def _prompt(session_id: str, command: str) -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_milestones_approval_waits_on_its_task_unless_an_ask_comes_first(
+async def test_a_sub_tasks_approval_waits_on_its_task_unless_an_ask_comes_first(
     server: Any,  # noqa: F811
     db_uri: str,
 ) -> None:
-    """A prompt in a milestone's worker stops the task it belongs to as well, and a
+    """A prompt in a sub-task's worker stops the task it belongs to as well, and a
     question on the ticket is shown before the prompt."""
     from omnigent.runtime import pending_elicitations
 
@@ -340,7 +340,7 @@ async def test_a_milestones_approval_waits_on_its_task_unless_an_ask_comes_first
         "remember_fingerprint": None,
         "tool_name": None,
     }
-    # The list shows the task, not its milestones.
+    # The list shows the task, not its sub-tasks.
     assert step not in rows
     assert rows[task]["approval"] == expected
     assert rows[task]["needs_you"] is True
@@ -366,7 +366,7 @@ async def _place(client: Any, task_board: str, task: str, board: str, child: str
 
 @pytest.mark.asyncio
 async def test_agent_task_filters_scope_rows_to_the_caller(server: Any, db_uri: str) -> None:  # noqa: F811
-    """Mine is what the caller requested, From my projects is milestones of tasks on
+    """Mine is what the caller requested, From my projects is sub-tasks of tasks on
     boards they're on, and All is every task, for Managers only."""
     client, _provider, _app = await server("factory")
     board = await _project(client, db_uri)
@@ -417,3 +417,80 @@ async def test_agent_task_filters_scope_rows_to_the_caller(server: Any, db_uri: 
     # A filter is for one board.
     unscoped = await client.get("/v1/factory/tasks", params={"filter": "mine"}, headers=AS_BOB)
     assert unscoped.status_code == 400, unscoped.text
+
+
+@pytest.mark.asyncio
+async def test_a_task_lists_its_sub_tasks_in_order_with_their_own_state(
+    server: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    """A task's row carries its sub-tasks as rows, in the task's order, while the list
+    keeps them out of its top level. A sub-task on a board the viewer can't read is
+    counted but not shown."""
+    client, _provider, _app = await server("factory")
+    board = await _project(client, db_uri)
+    other = await _project(client, db_uri)
+    _share(db_uri, board, LEVEL_EDIT)
+    task = await _file(client, board, "Ship the release", AS_ALICE)
+    steps = [await _file(client, board, title, AS_ALICE) for title in ("Tag", "Build", "Post")]
+    private = await _file(client, other, "Tell the press", AS_ALICE)
+    for step in steps:
+        await _place(client, board, task, board, step)
+    await _place(client, board, task, other, private)
+    finished = await client.patch(
+        f"/v1/projects/{board}/tickets/{steps[0]}", json={"stage_id": "done"}, headers=AS_ALICE
+    )
+    assert finished.status_code == 200, finished.text
+    asked = await client.patch(
+        f"/v1/projects/{board}/tickets/{steps[1]}",
+        json={
+            "add_labels": [{"key": "needs-human", "value": "Which build?"}],
+            "comment": "@" + ALICE + " Which build?",
+        },
+        headers=AS_BOB,
+    )
+    assert asked.status_code == 200, asked.text
+    # A sub-task with its own sub-task waiting on Alice reads as waiting on her too.
+    nested = await _file(client, board, "Pick the venue", AS_ALICE)
+    await _place(client, board, steps[2], board, nested)
+    nested_ask = await client.patch(
+        f"/v1/projects/{board}/tickets/{nested}",
+        json={
+            "add_labels": [{"key": "needs-human", "value": "Which venue?"}],
+            "comment": "@" + ALICE + " Which venue?",
+        },
+        headers=AS_BOB,
+    )
+    assert nested_ask.status_code == 200, nested_ask.text
+
+    async def task_row(headers: dict[str, str], **params: str) -> dict[str, Any]:
+        listed = await client.get(
+            "/v1/factory/tasks", params={"show": "all", **params}, headers=headers
+        )
+        assert listed.status_code == 200, listed.text
+        rows = {row["id"]: row for row in listed.json()["data"]}
+        # Sub-tasks show under their task, not as tasks of their own.
+        assert not {*steps, private} & rows.keys()
+        return rows[task]
+
+    row = await task_row(AS_ALICE)
+    assert row["progress"]["done"] == 1 and row["progress"]["total"] == 4
+    subs = row["sub_tasks"]
+    assert [sub["id"] for sub in subs] == [*steps, private]
+    assert [sub["state"] for sub in subs] == ["done", "in_progress", "in_progress", "in_progress"]
+    assert [sub["needs_you"] for sub in subs] == [False, True, True, False]
+    assert subs[2]["waiting_on"]["ticket_id"] == nested
+    assert subs[1]["ask"]["question"]
+    # Each is a full row: the same columns as a task's.
+    assert {"project_name", "agent", "updated_at", "title"} <= subs[3].keys()
+    assert all("sub_tasks" not in sub for sub in subs)
+
+    # One board's list still shows a sub-task on another board the viewer can read.
+    narrowed = await task_row(AS_ALICE, project=board)
+    assert [sub["id"] for sub in narrowed["sub_tasks"]] == [*steps, private]
+    assert narrowed["sub_tasks"][3]["project_id"] == other
+
+    # Bob can't read the other board, so its sub-task is counted but not shown.
+    bob = await task_row(AS_BOB)
+    assert bob["progress"]["total"] == 4
+    assert [sub["id"] for sub in bob["sub_tasks"]] == steps

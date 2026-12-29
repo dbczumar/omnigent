@@ -22,7 +22,8 @@ export interface GlobalTask {
   title: string;
   latest_update: string;
   stage: { id: string; name: string; is_complete: boolean; outcome: "done" | "cancelled" | null };
-  state: "in_progress" | "done";
+  /** Older servers send only in_progress and done, and tell Needs you by `needs_you`. */
+  state: "needs_you" | "in_progress" | "done";
   /** False while it waits in its board's first stage with no update; older servers omit it. */
   started?: boolean;
   canceled: boolean;
@@ -43,11 +44,17 @@ export interface GlobalTask {
   updated_at: number;
   ask: TicketAsk | null;
   needs_you: boolean;
+  /**
+   * Whether the viewer answers the task's own ask or prompt; `needs_you` also counts its
+   * sub-tasks' questions. Omitted by older servers.
+   */
+  ask_needs_you?: boolean;
   /** The ticket's `needs-human` label value, while its ask is open. */
   needs_human: string | null;
   mine: boolean;
-  stuck: boolean;
-  /** Why it was flagged Stuck, e.g. a hand-off that never reached its agent; omitted by older servers. */
+  /** Older servers' flag for a stalled task; a stall is now a recovery ask under Needs you. */
+  stuck?: boolean;
+  /** Why an older server flagged it, e.g. a hand-off that never reached its agent. */
   stuck_reason?: string | null;
   /** `"budget"` while the agent doing it is at its monthly spend limit. */
   paused?: "budget" | null;
@@ -57,10 +64,18 @@ export interface GlobalTask {
   via?: string | null;
   /** The project this task is realized through, when the viewer can open it. */
   task_project?: { id: string; name: string } | null;
-  /** Its milestones' count and the state they give it; null for a task without any. */
+  /** Its sub-tasks' count and the state they give it; null for a task without any. */
   progress?: TaskProgress | null;
-  /** The milestone whose question is waiting on the viewer, when one is. */
-  waiting_on?: WaitingMilestone | null;
+  /**
+   * Its sub-tasks as rows, in the task's order: only those the viewer can read, so
+   * `progress` may count more. Older servers omit it.
+   */
+  sub_tasks?: GlobalTask[];
+  /** The sub-task whose question is waiting on the viewer, when one is. */
+  waiting_on?: WaitingSubtask | null;
+  /** Every sub-task whose question is waiting on the viewer, in the task's order; older
+   * servers send only `waiting_on`. */
+  waiting_on_all?: WaitingSubtask[];
   /** A permission prompt a session working it is stopped on; older servers omit it. */
   approval?: TaskApproval | null;
 }
@@ -74,7 +89,7 @@ export interface TaskApproval {
   tool_name?: string | null;
   /** The prompt this names; older servers omit it, and the row then only opens the session. */
   elicitation_id?: string;
-  /** The board and ticket the prompt is on: a milestone's shows on its task's row. */
+  /** The board and ticket the prompt is on: a sub-task's shows on its task's row. */
   project_id?: string;
   ticket_id?: string;
   /**
@@ -159,7 +174,7 @@ export function handOffStatus(task: GlobalTask): string | null {
   return `Handed to ${handOff.agent}`;
 }
 
-/** A task's state, read from its milestones' stages and asks; never stored. */
+/** A task's state, read from its sub-tasks' stages and asks; never stored. */
 export type TaskProgressState = "in_progress" | "waiting" | "stuck" | "done";
 
 export interface TaskProgress {
@@ -168,7 +183,7 @@ export interface TaskProgress {
   state: TaskProgressState;
 }
 
-export interface WaitingMilestone {
+export interface WaitingSubtask {
   project_id: string;
   ticket_id: string;
   number: number | null;
@@ -177,16 +192,16 @@ export interface WaitingMilestone {
   needs_human: string | null;
 }
 
-export type MilestoneStatus =
+export type SubtaskStatus =
   "not_started" | "in_progress" | "waiting" | "stuck" | "done" | "dropped";
 
 /** One of a task's ordered child tickets. A null status is a ticket that's gone. */
-export interface Milestone {
+export interface Subtask {
   project_id: string;
   ticket_id: string;
   number: number | null;
   title: string | null;
-  status: MilestoneStatus | null;
+  status: SubtaskStatus | null;
   target_date: string | null;
   question: string | null;
   needs_you: boolean;
@@ -198,23 +213,39 @@ export interface Milestone {
   updated_at: number | null;
 }
 
-export interface TaskMilestones {
+export interface TaskSubtasks {
   task_id: string;
   progress: TaskProgress | null;
-  data: Milestone[];
+  data: Subtask[];
 }
 
-/** The task a milestone's question is on, so answering it in place writes to the milestone. */
-export function waitingMilestoneTask(task: GlobalTask): GlobalTask {
-  const milestone = task.waiting_on;
-  if (!milestone) return task;
-  return {
-    ...task,
-    project_id: milestone.project_id,
-    id: milestone.ticket_id,
-    ask: milestone.ask,
-    needs_human: milestone.needs_human,
-  };
+/**
+ * Each open question on a task, as the ticket that asks it: the task's own first, then
+ * its sub-tasks' in the task's order. Keyed by that ticket, each keeps its place while
+ * the others come and go.
+ */
+export function taskAsks(task: GlobalTask): GlobalTask[] {
+  const subtasks = task.waiting_on_all ?? (task.waiting_on ? [task.waiting_on] : []);
+  // The server sends the task's own ask whoever answers it; older servers don't say whose.
+  const own =
+    subtasks.length === 0 || (task.ask_needs_you ?? (task.ask != null || task.approval != null));
+  return [
+    ...(own ? [task] : []),
+    // Answering writes to the sub-task. The task's own prompt stays on the task's entry.
+    ...subtasks.map((subtask) => ({
+      ...task,
+      project_id: subtask.project_id,
+      id: subtask.ticket_id,
+      ask: subtask.ask,
+      needs_human: subtask.needs_human,
+      approval: null,
+    })),
+  ];
+}
+
+/** The key of the ticket a question is asked on. */
+export function askKey(asked: Pick<GlobalTask, "project_id" | "id">): string {
+  return `${asked.project_id}:${asked.id}`;
 }
 
 /** What a task waiting for its agent's monthly limit to free up shows. */
@@ -239,6 +270,54 @@ export interface GlobalTaskList {
   projects: GlobalTaskProject[];
   agents?: GlobalTaskAgent[];
   truncated: boolean;
+  /** One question per cause of stalled tasks; older servers omit it. */
+  recovery_asks?: RecoveryAsk[];
+}
+
+/** One of a recovery ask's answers, run by the server for every task it covers. */
+export interface RecoveryOption {
+  id: string;
+  label: string;
+}
+
+/** A task a recovery ask covers; older entries are the bare ticket id. */
+export type RecoveryTaskRef = string | { project_id: string; ticket_id: string };
+
+/** Why tasks stalled, as the server groups them: one ask per kind and agent, host or model. */
+export interface RecoveryCause {
+  kind: string;
+  agent?: string | null;
+  agent_id?: string | null;
+  host?: string | null;
+}
+
+/** What a stall asks the requester: one short question, a few answers, and the tasks it covers. */
+export interface RecoveryAsk {
+  id: string;
+  question: string;
+  options: RecoveryOption[];
+  ticket_ids: RecoveryTaskRef[];
+  raised_at: number;
+  cause: RecoveryCause;
+}
+
+/** Answer a recovery ask; one already answered counts as done, since the first answer runs. */
+/** Answer a recovery ask; someone else may have answered it first. */
+export async function answerRecoveryAsk(
+  id: string,
+  option: string,
+): Promise<{ alreadyAnswered: boolean }> {
+  const res = await authenticatedFetch(
+    `/v1/omni-agents/recovery-asks/${encodeURIComponent(id)}/answer`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ option }),
+    },
+  );
+  if (res.status === 409) return { alreadyAnswered: true };
+  if (!res.ok) throw await apiErrorFromResponse(res);
+  return { alreadyAnswered: false };
 }
 
 export type TaskShow = "mine" | "all";
@@ -384,21 +463,21 @@ export async function holdTask(task: GlobalTask): Promise<unknown> {
   return res.json();
 }
 
-export const taskMilestoneKeys = {
+export const taskSubtaskKeys = {
   task: (projectId: string, ticketId: string) =>
-    ["global-tasks", "milestones", projectId, ticketId] as const,
+    ["global-tasks", "sub-tasks", projectId, ticketId] as const,
 };
 
-function milestonesPath(projectId: string, ticketId: string): string {
-  return `/v1/projects/${encodeURIComponent(projectId)}/tickets/${encodeURIComponent(ticketId)}/milestones`;
+function subtasksPath(projectId: string, ticketId: string): string {
+  return `/v1/projects/${encodeURIComponent(projectId)}/tickets/${encodeURIComponent(ticketId)}/sub-tasks`;
 }
 
-async function milestoneRequest(
+async function subtaskRequest(
   path: string,
   method: string,
   body?: Record<string, unknown>,
   signal?: AbortSignal,
-): Promise<TaskMilestones> {
+): Promise<TaskSubtasks> {
   const res = await authenticatedFetch(path, {
     method,
     signal,
@@ -407,68 +486,68 @@ async function milestoneRequest(
       : {}),
   });
   if (!res.ok) throw await apiErrorFromResponse(res);
-  return (await res.json()) as TaskMilestones;
+  return (await res.json()) as TaskSubtasks;
 }
 
-/** A task's milestones in order, with the progress and state they give it. */
-export function getTaskMilestones(
+/** A task's sub-tasks in order, with the progress and state they give it. */
+export function getTaskSubtasks(
   projectId: string,
   ticketId: string,
   signal?: AbortSignal,
-): Promise<TaskMilestones> {
-  return milestoneRequest(milestonesPath(projectId, ticketId), "GET", undefined, signal);
+): Promise<TaskSubtasks> {
+  return subtaskRequest(subtasksPath(projectId, ticketId), "GET", undefined, signal);
 }
 
-/** Which milestone an edit is for. */
-export interface MilestoneTarget {
+/** Which sub-task an edit is for. */
+export interface SubtaskTarget {
   child_ticket_id: string;
   child_project_id: string;
 }
 
-export function milestoneTarget(milestone: Milestone): MilestoneTarget {
-  return { child_ticket_id: milestone.ticket_id, child_project_id: milestone.project_id };
+export function subtaskTarget(subtask: Subtask): SubtaskTarget {
+  return { child_ticket_id: subtask.ticket_id, child_project_id: subtask.project_id };
 }
 
-/** Add a milestone; it's filed on the task's board, and the agent's team decides who does it. */
-export function addMilestone(
+/** Add a sub-task; it's filed on the task's board, and the agent's team decides who does it. */
+export function addSubtask(
   projectId: string,
   ticketId: string,
-  milestone: { title: string; position?: number; target_date?: string },
-): Promise<TaskMilestones> {
-  return milestoneRequest(milestonesPath(projectId, ticketId), "POST", milestone);
+  subtask: { title: string; position?: number; target_date?: string },
+): Promise<TaskSubtasks> {
+  return subtaskRequest(subtasksPath(projectId, ticketId), "POST", subtask);
 }
 
-/** Rename a milestone, or set or clear (`""`) its target date. */
-export function editMilestone(
+/** Rename a sub-task, or set or clear (`""`) its target date. */
+export function editSubtask(
   projectId: string,
   ticketId: string,
-  target: MilestoneTarget,
+  target: SubtaskTarget,
   edit: { title?: string; target_date?: string },
-): Promise<TaskMilestones> {
-  return milestoneRequest(milestonesPath(projectId, ticketId), "PATCH", { ...target, ...edit });
+): Promise<TaskSubtasks> {
+  return subtaskRequest(subtasksPath(projectId, ticketId), "PATCH", { ...target, ...edit });
 }
 
-/** Drop a milestone with a reason. Its ticket is kept, out of the task's count. */
-export function dropMilestone(
+/** Drop a sub-task with a reason. Its ticket is kept, out of the task's count. */
+export function dropSubtask(
   projectId: string,
   ticketId: string,
-  target: MilestoneTarget,
+  target: SubtaskTarget,
   reason: string,
-): Promise<TaskMilestones> {
-  return milestoneRequest(`${milestonesPath(projectId, ticketId)}/drop`, "POST", {
+): Promise<TaskSubtasks> {
+  return subtaskRequest(`${subtasksPath(projectId, ticketId)}/drop`, "POST", {
     ...target,
     reason,
   });
 }
 
-/** Move a milestone to a position, counting from 0, in the task's order. */
-export function moveMilestone(
+/** Move a sub-task to a position, counting from 0, in the task's order. */
+export function moveSubtask(
   projectId: string,
   ticketId: string,
-  target: MilestoneTarget,
+  target: SubtaskTarget,
   position: number,
-): Promise<TaskMilestones> {
-  return milestoneRequest(`${milestonesPath(projectId, ticketId)}/move`, "POST", {
+): Promise<TaskSubtasks> {
+  return subtaskRequest(`${subtasksPath(projectId, ticketId)}/move`, "POST", {
     ...target,
     position,
   });

@@ -1486,18 +1486,18 @@ def update_ticket(
     asked = next((event for event in events if event.kind == ASK_EVENT), None)
     cascade = _agent_task_cancel_change(caller, events)
     if cascade is not None:
-        from omnigent.factory.milestones import (
-            cancel_open_milestones,
-            restore_cancelled_milestones,
+        from omnigent.factory.sub_tasks import (
+            cancel_open_sub_tasks,
+            restore_cancelled_sub_tasks,
         )
 
         # Before the task's own events go out, so its chat line counts these. The task's
         # move is already written, so a failure here mustn't stop its events.
         try:
             if cascade == "cancelled":
-                cancel_open_milestones(factory, caller, ticket)
+                cancel_open_sub_tasks(factory, caller, ticket)
             else:
-                restore_cancelled_milestones(factory, caller, ticket)
+                restore_cancelled_sub_tasks(factory, caller, ticket)
         except Exception:
             logger.warning("Couldn't update the sub-tasks of %s", ticket.id, exc_info=True)
     factory.ticket_events_written(ticket, events)

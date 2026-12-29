@@ -79,7 +79,7 @@ _DEFAULT_STAGES = {
     ),
     "in_progress": (
         "In progress",
-        "The assignee is working on it. Comment at milestones and move the ticket on "
+        "The assignee is working on it. Comment at key points and move the ticket on "
         "when the work is ready for review.",
     ),
     "review": (

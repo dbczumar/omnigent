@@ -699,6 +699,9 @@ _session_last_running_intake: WorkspaceScopedCache[str, int] = WorkspaceScopedCa
 _session_turn_end_notifications: WorkspaceScopedCache[str, tuple[int, deque[str]]] = (
     WorkspaceScopedCache()
 )
+# Turn ends recorded for host recovery, per session, so a prompt mirror still being
+# written when its turn ended can tell it no longer opens that turn.
+_session_recovery_turn_ends: WorkspaceScopedCache[str, int] = WorkspaceScopedCache()
 # Intake of the latest failure-label write, and a lock per session while one runs, so a
 # delayed failure record can't restore labels a newer status edge already cleared.
 _session_error_label_intake: WorkspaceScopedCache[str, int] = WorkspaceScopedCache()
@@ -1484,6 +1487,7 @@ __all__ = [
     "_session_forwarded_input_ids",
     "_session_last_applied_intake",
     "_session_mcp_startup_cache",
+    "_session_recovery_turn_ends",
     "_session_response_opener_cache",
     "_session_sandbox_status_cache",
     "_session_status_cache",

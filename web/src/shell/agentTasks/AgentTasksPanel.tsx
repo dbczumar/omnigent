@@ -19,9 +19,9 @@ import {
 import { useNavigate } from "@/lib/routing";
 import { cn } from "@/lib/utils";
 import { useViewerId } from "@/hooks/useViewerId";
-import { openGlobalTask } from "@/pages/globalTasks/openGlobalTask";
+import { openAgentTaskChat, openGlobalTask } from "@/pages/globalTasks/openGlobalTask";
 import { TaskList, useTaskList } from "@/pages/globalTasks/TaskList";
-import { groupTasks } from "@/pages/globalTasks/taskGrouping";
+import { groupTasks, needsYouItemCount } from "@/pages/globalTasks/taskGrouping";
 import { personName } from "@/projectHome/factoryTicketLabels";
 import {
   hideTaskDetail,
@@ -80,10 +80,8 @@ export function agentTaskFilters(agent: OmniAgent | null): AgentTaskFilter[] {
 export function useAgentTasksWaitingCount(projectId: string | null): number {
   const { data } = useAgentTasks(projectId);
   const approvals = useAgentSessionApprovals(projectId, data?.data);
-  const questions = useMemo(
-    () => (data?.data ?? []).filter((task) => task.needs_you).length,
-    [data],
-  );
+  // Stalled tasks are Needs you rows too, as the panel lists them.
+  const questions = useMemo(() => needsYouItemCount(data?.data ?? [], data?.recovery_asks), [data]);
   return questions + approvals.count;
 }
 
@@ -160,7 +158,10 @@ function AgentTaskList({
     return task.requested_by === viewerId ? "you" : personName(task.requested_by);
   };
   const rows = useMemo(() => data?.data ?? [], [data]);
-  const groups = useMemo(() => groupTasks(rows, "state"), [rows]);
+  const groups = useMemo(
+    () => groupTasks(rows, "state", data?.recovery_asks),
+    [rows, data?.recovery_asks],
+  );
   // A tool approval in the agent's own sessions waits on the viewer just like a question.
   const approvals = useAgentSessionApprovals(projectId, rows);
   // Only the agent's own tasks have a cost here; a task from another agent's board is its own,
@@ -178,13 +179,23 @@ function AgentTaskList({
       // Another agent owns it, so it opens in the viewer's thread with that agent.
       void openGlobalTask(task, navigate);
     } else if (conversationId) {
-      focusTask(conversationId, {
+      const ref = {
         projectId: task.project_id,
         ticketId: task.id,
         number: task.number ?? null,
         title: task.title,
+      };
+      // The agent's own task opens in the viewer's chat about it. One they can't chat about,
+      // such as another person's task a Manager sees under All, opens here.
+      openAgentTaskChat(
+        { id: task.project_id, name: agentName },
+        ref,
+        navigate,
+        conversationId,
+      ).catch(() => {
+        focusTask(conversationId, ref);
+        showTaskDetail(conversationId);
       });
-      showTaskDetail(conversationId);
     } else if (agent && task.project_id === projectId) {
       // Before the viewer's thread with the agent exists, its board stays internal: the new
       // chat with the agent starts focused on the task, as from the Tasks page.

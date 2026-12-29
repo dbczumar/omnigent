@@ -162,12 +162,12 @@ async def _open_picker(page) -> None:
 def test_hide_unconfigured_harnesses_filters_the_picker(
     live_server: str,
 ) -> None:
-    """Off shows every harness; flipping the setting hides host-unconfigured ones.
+    """The new-session picker leaves out a harness the host can't run, setting or not.
 
-    1. **default (off)** — the picker lists both Claude Code and Goose, even
-       though the host reports Goose unconfigured (it's badged, not hidden).
+    1. **default (off)** — Claude Code lists; Goose, which the host reports
+       unconfigured, isn't offered (the picker only offers what the host can run).
     2. **toggle on** — flipping the real Settings → Appearance Switch persists
-       the preference; the picker now drops the Goose row while keeping Claude.
+       the preference, and the picker still drops Goose while keeping Claude.
     """
     base_url = live_server
     _run_in_fresh_loop(_drive(base_url))
@@ -189,8 +189,7 @@ async def _drive(base_url: str) -> None:
             )
 
             # 1. Default (toggle off): Claude lists inline; Goose is unconfigured
-            #    on the host, so it folds into the "More" submenu (badged "needs
-            #    setup") but is still reachable/selectable.
+            #    on the host, so the picker doesn't offer it at all.
             await page.goto(f"{base_url}/")
             await page.get_by_test_id("new-chat-landing-input").wait_for(
                 state="visible", timeout=30_000
@@ -199,14 +198,11 @@ async def _drive(base_url: str) -> None:
             await expect(
                 page.get_by_test_id(f"new-chat-landing-agent-{_CLAUDE_AGENT_ID}")
             ).to_be_visible(timeout=30_000)
-            # Goose isn't inline — drill into "More" to reveal it.
             await expect(
                 page.get_by_test_id(f"new-chat-landing-agent-{_GOOSE_AGENT_ID}")
             ).to_have_count(0)
-            await page.get_by_test_id("new-chat-landing-harness-more").click()
-            await expect(
-                page.get_by_test_id(f"new-chat-landing-agent-{_GOOSE_AGENT_ID}")
-            ).to_be_visible()
+            # Nothing else is left to fold away, so there's no "Other..." row either.
+            await expect(page.get_by_test_id("new-chat-landing-harness-more")).to_have_count(0)
 
             # 2. Flip the real Settings → Appearance Switch on and confirm it
             #    persists to localStorage.

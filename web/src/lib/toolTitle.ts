@@ -3,6 +3,7 @@
 // the MCP server as a tag and the raw name in the tooltip.
 
 import type { ShellOutputFormat } from "@/lib/shellToolOutput";
+import { describeSchedule } from "@/lib/scheduleText";
 import { identifierWords, ownValue, sentenceCase } from "@/lib/toolValue";
 
 /**
@@ -122,6 +123,12 @@ const FORMATTERS: Record<string, ArgFormatter> = {
     const seconds = asNumber(args.delay_seconds);
     return seconds === null ? verbOnly(verb.replace(/:$/, "")) : { verb, body: `in ${seconds}s` };
   },
+
+  // Automations: the schedule reads in words, as on the automation's chip and card.
+  sys_scheduled_task_create: (args) => automationTitle("Create automation", args),
+  sys_scheduled_task_update: (args) => automationTitle("Update automation", args),
+  // Its only argument is an internal id.
+  sys_scheduled_task_delete: () => verbOnly("Delete automation"),
 
   // Terminal multiplexer.
   sys_terminal_launch: (args) => terminalTitle("Launch terminal", args),
@@ -708,6 +715,20 @@ function shellTitle(command: string | null): ToolTitle | null {
 
 function verbOnly(verb: string): ToolTitle {
   return { verb, body: "" };
+}
+
+const RAW_RULE_RE = /FREQ=|RRULE:/i;
+
+function automationTitle(verb: string, args: Record<string, unknown>): ToolTitle {
+  const rrule = asString(args.rrule);
+  const timezone = asString(args.timezone) ?? undefined;
+  const schedule = rrule === null ? null : describeSchedule(rrule, timezone);
+  // describeSchedule hands back the rule as written when it can't phrase it; a row shows no raw rule.
+  const parts = [
+    asString(args.name),
+    schedule !== null && RAW_RULE_RE.test(schedule) ? null : schedule,
+  ];
+  return { verb, body: parts.filter((part) => part !== null && part !== "").join(" · ") };
 }
 
 function firstString(...values: unknown[]): string | null {

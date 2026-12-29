@@ -11,7 +11,7 @@ from __future__ import annotations
 import httpx
 
 from tests.e2e.test_omni_agent_person_scope_e2e import factory_server  # noqa: F401
-from tests.e2e.test_omni_task_scale_up_e2e import BOB, _task_with_milestones
+from tests.e2e.test_omni_task_scale_up_e2e import BOB, _task_with_sub_tasks
 from tests.server.routes.test_factory_identity_sessions import ALICE, HEADERS
 from tests.server.test_factory_tools import _call
 from tests.server.test_omni_agent_scope import _session
@@ -33,7 +33,7 @@ async def test_a_project_lists_its_tickets_and_the_task_it_realizes_once(
     activated = await client.post(f"/v1/omni-agents/{omni_id}/activate", headers=HEADERS)
     assert activated.status_code == 200, activated.text
     chat = _session(db_uri, omni_id, ALICE)
-    task_id, milestones = await _task_with_milestones(
+    task_id, sub_tasks = await _task_with_sub_tasks(
         client, chat, "Move the team to the new build system", ["Pilot", "Rollout"]
     )
     failed, scaled = await _call(client, chat, "omni_task_scale_up", task_id=task_id)
@@ -50,13 +50,13 @@ async def test_a_project_lists_its_tickets_and_the_task_it_realizes_once(
     project_scope = {"show": "all", "project": project_id, "done_days": "7"}
     rows = await _listed(client, project_scope)
     ids = [row["id"] for row in rows]
-    # The task shows once, with its milestones inside it rather than beside it.
+    # The task shows once, with its sub-tasks inside it rather than beside it.
     assert sorted(ids) == sorted([task_id, ticket_id])
     task_row = next(row for row in rows if row["id"] == task_id)
     assert task_row["project_id"] == omni_id
     assert task_row["task_project"]["id"] == project_id
-    assert task_row["progress"]["total"] == len(milestones)
-    assert not set(milestones) & set(ids)
+    assert task_row["progress"]["total"] == len(sub_tasks)
+    assert not set(sub_tasks) & set(ids)
     # The project's own board is the one it can file on; the agent's isn't listed.
     listed_projects = await client.get("/v1/factory/tasks", params=project_scope, headers=HEADERS)
     assert [entry["id"] for entry in listed_projects.json()["projects"]] == [project_id]
@@ -92,7 +92,7 @@ async def test_a_shared_project_hides_a_task_on_a_board_the_viewer_cant_see(
     activated = await client.post(f"/v1/omni-agents/{omni_id}/activate", headers=HEADERS)
     assert activated.status_code == 200, activated.text
     chat = _session(db_uri, omni_id, ALICE)
-    task_id, _ = await _task_with_milestones(client, chat, "Plan the offsite", ["Venue"])
+    task_id, _ = await _task_with_sub_tasks(client, chat, "Plan the offsite", ["Venue"])
     shared = await client.post(
         f"/v1/omni-agents/{omni_id}/tasks/{task_id}/share",
         headers=HEADERS,
