@@ -442,7 +442,11 @@ export function TaskRow({
           data-testid={`task-row-subtitle-${task.id}`}
         >
           <span
-            className="line-clamp-2 min-w-0 break-words @2xl:line-clamp-none @2xl:truncate"
+            // What's waiting on the viewer wraps rather than being cut off on a wide list.
+            className={cn(
+              "line-clamp-2 min-w-0 break-words",
+              !question && "@2xl:line-clamp-none @2xl:truncate",
+            )}
             title={line.join(" · ")}
           >
             {line.join(" · ")}

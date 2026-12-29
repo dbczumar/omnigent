@@ -11,6 +11,7 @@ from omnigent.factory.global_tasks import prompts_go_to
 from omnigent.factory.stall import HANDED_OFF_LABEL
 from omnigent.factory.task_approvals import (
     ACTION_MAX_CHARS,
+    _approval,
     _thread,
     approval_action,
     plain_yes_no,
@@ -75,6 +76,23 @@ def _event(**params: Any) -> dict[str, Any]:
 )
 def test_approval_action_names_what_the_prompt_asks(params: dict[str, Any], action: str) -> None:
     assert approval_action(_event(**params)) == action
+
+
+@pytest.mark.parametrize(
+    ("params", "tool_name"),
+    [
+        (
+            {"tool_name": "mcp__omnigent_factory__ticket_update"},
+            "mcp__omnigent_factory__ticket_update",
+        ),
+        ({"tool_name": "Bash", "tool_input": {"command": "git push"}}, None),
+        ({"message": "Allow the release?"}, None),
+    ],
+)
+def test_an_approval_names_its_tool_only_when_the_action_is_just_that_name(
+    params: dict[str, Any], tool_name: str | None
+) -> None:
+    assert _approval("s", _event(**params), through_agent=False)["tool_name"] == tool_name
 
 
 def test_a_long_action_is_shortened() -> None:

@@ -230,9 +230,19 @@ def _approval(session_id: str, event: dict[str, Any], *, through_agent: bool) ->
         if isinstance(delivery, dict) and delivery.get("state") == "unconfirmed"
         else None
     )
+    action = _named(event)
+    tool = params.get("tool_name") if isinstance(params, dict) else None
     return {
         "session_id": session_id,
-        "action": _named(event),
+        "action": action,
+        # Set when the action is only the tool's name, so the list can word it as the chat does.
+        "tool_name": (
+            tool.strip()
+            if isinstance(tool, str)
+            and tool.strip()
+            and action == _shortened(f"approve {tool.strip()}")
+            else None
+        ),
         # The prompt this names, so an answer on the row can't reach a newer one.
         "elicitation_id": str(event.get("elicitation_id") or ""),
         # Answered through the agent's API, as the person can't open the worker's session.
@@ -313,7 +323,7 @@ def pending_approvals(
     :returns: For each such ticket, keyed ``(project_id, ticket_id)``, the session
         waiting, what it asks and the prompt's id, e.g. ``{"project_id": "p1",
         "ticket_id": "t1", "session_id": "conv_1",
-        "action": "approve git checkout", "elicitation_id": "elicit_1",
+        "action": "approve git checkout", "tool_name": None, "elicitation_id": "elicit_1",
         "through_agent": False, "yes_no": True, "native_delivery_attempt": None,
         "native_delivery_action": None, "remember": None}``.
     """
