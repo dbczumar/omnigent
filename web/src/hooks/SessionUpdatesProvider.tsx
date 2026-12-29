@@ -35,6 +35,7 @@ import {
 import { hashKey, type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { reducedUiPollingEnabled, subscribeServerInfo } from "@/lib/capabilities";
 import { getCurrentUserId } from "@/lib/identity";
+import { OMNI_AGENTS_QUERY_KEY } from "@/lib/omniAgentsApi";
 import { useActiveConversationId } from "@/hooks/useActiveConversationId";
 import { useReducedUiPolling } from "@/hooks/useReducedUiPolling";
 import {
@@ -706,6 +707,8 @@ export function SessionUpdatesProvider({ children }: { children: ReactNode }) {
           projectsDirty = true;
           refreshProjects();
           void queryClient.invalidateQueries({ queryKey: ["project-config"] });
+          // An agent renaming itself on its first turn also changes its project's name.
+          void queryClient.invalidateQueries({ queryKey: OMNI_AGENTS_QUERY_KEY });
           return;
         case "access_changed":
           // The server decides whether the session now belongs in Shared.

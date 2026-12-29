@@ -321,3 +321,74 @@ async def test_a_created_agents_watch_is_its_own_chats_and_not_a_relayed_message
     else:
         assert response.status_code == 200, response.text
         assert response.json()["omni_agent_id"] == agent_id
+
+
+async def test_omni_chat_aims_recurring_work_at_the_agent_it_just_made(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    """Recurring work with its own process: a new agent under Omni, and its automation."""
+    from tests.server.test_factory_tools import _call
+    from tests.server.test_omni_agent_sessions import _register
+
+    client = _client(client_for, db_uri)
+    unregister = _register(client)
+    try:
+        omni_id = _agent_project(db_uri)
+        activated = await client.post(f"/v1/omni-agents/{omni_id}/activate", headers=HEADERS)
+        assert activated.status_code == 200, activated.text
+        chat = _agent_in(db_uri, omni_id)
+        failed, made = await _call(
+            client,
+            chat,
+            "omni_agent_create",
+            name="Security advisories",
+            instructions="Triage each open security advisory and file fixes for real ones.",
+        )
+        assert not failed, made
+        assert made["parent_id"] == omni_id
+        response = await client.post(
+            "/v1/scheduled-tasks",
+            json={
+                "name": "Weekly security advisory triage",
+                "prompt": "Triage the open security advisories and file fixes.",
+                "rrule": "FREQ=WEEKLY;BYDAY=MO;BYHOUR=10;BYMINUTE=0",
+                "permission_mode": None,
+                "project_id": made["id"],
+            },
+            headers=chat,
+        )
+        assert response.status_code == 200, response.text
+        task = response.json()
+        assert (task["omni_agent_id"], task["project_id"]) == (made["id"], made["id"])
+        # Nothing was made to run as Omni.
+        stored = SqlAlchemyScheduledTaskStore(db_uri).list()
+        assert [t.project_id for t in stored] == [made["id"]]
+    finally:
+        for undo in unregister:
+            undo()
+
+
+async def test_omni_chat_cannot_aim_an_automation_at_an_agent_it_didnt_make(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client = _client(client_for, db_uri)
+    omni_id = _agent_project(db_uri)
+    other_id = _agent_project(db_uri, name="Deploys", builtin=None)
+    for agent in (omni_id, other_id):
+        activated = await client.post(f"/v1/omni-agents/{agent}/activate", headers=HEADERS)
+        assert activated.status_code == 200, activated.text
+    response = await client.post(
+        "/v1/scheduled-tasks",
+        json={
+            "name": "Weekly deploy check",
+            "prompt": "Check the deploys.",
+            "rrule": "FREQ=WEEKLY;BYDAY=MO;BYHOUR=10;BYMINUTE=0",
+            "permission_mode": None,
+            "project_id": other_id,
+        },
+        headers=_agent_in(db_uri, omni_id),
+    )
+    assert response.status_code == 403, response.text
+    assert SqlAlchemyScheduledTaskStore(db_uri).list() == []

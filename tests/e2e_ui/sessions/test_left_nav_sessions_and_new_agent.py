@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import os
 import re
-import uuid
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -76,20 +75,14 @@ def test_sessions_header_offers_new_session(page: Page, fresh_server: str) -> No
 
 @_DESKTOP
 @pytest.mark.timeout(300)
-def test_new_agent_row_is_current_on_its_page(page: Page, fresh_server: str) -> None:
-    name = f"Helper {uuid.uuid4().hex[:6]}"
+def test_agents_plus_opens_an_empty_agent_chat(page: Page, fresh_server: str) -> None:
     page.goto(f"{fresh_server}/")
     sidebar = page.get_by_role("complementary", name="Conversations")
     sidebar.get_by_test_id("sidebar-agents-new").click()
-    # The dialog asks only for a name and shows the model: no owner choice to make.
-    dialog = page.get_by_role("dialog", name="New agent")
-    expect(dialog.get_by_test_id("new-agent-model")).to_be_visible()
-    expect(dialog.get_by_role("radiogroup")).to_have_count(0)
-    expect(dialog.get_by_text(re.compile("owner|service principal", re.I))).to_have_count(0)
-    expect(dialog.get_by_role("button", name="Cancel", exact=True)).to_be_visible()
-    page.get_by_placeholder("Name", exact=True).fill(name)
-    page.get_by_role("button", name="Create", exact=True).click()
-    page.wait_for_url("**/?project=*")
-    row = sidebar.get_by_role("button", name=name, exact=True)
-    expect(row).to_have_attribute("aria-current", "page", timeout=15_000)
+    # No dialog: the agent is made by its first message, in an empty chat.
+    expect(page).to_have_url(re.compile(r"/\?new-agent=1$"))
+    expect(page.get_by_role("dialog")).to_have_count(0)
+    expect(page.get_by_test_id("new-chat-landing-input")).to_have_attribute(
+        "placeholder", "What should this agent do?"
+    )
     _shot(page, "left-nav-new-agent.png")
