@@ -198,18 +198,26 @@ def _recording_chat(
     such as the back office filing work under the task. Its host and folder are where the
     task's workers start when nothing saves one.
     """
+    from omnigent.omni_agents import agent_block
     from omnigent.omni_agents.hand_offs import HAND_OFF_CHAT_LABEL
 
     sessions = factory._sessions
-    if sessions is None:
+    if sessions is None or agent_block(project.config) is None:
         return None
 
     def on_board(session_id: str | None) -> Conversation | None:
         if not session_id:
             return None
         session = sessions.get_conversation(session_id)
-        placed = session is not None and session.project_id == project.id and session.host_id
-        return session if placed else None
+        if session is None or session.project_id != project.id or not session.host_id:
+            return None
+        # Only the owner's sessions: the label is board-writable, and a collaborator's
+        # host isn't the owner's to start on.
+        if factory._session_owner is not None and not factory.works_for_project(
+            project, factory._session_owner(session), session
+        ):
+            return None
+        return session
 
     current: Ticket | None = ticket
     for _ in range(_CHAT_ANCESTORS):
@@ -236,6 +244,38 @@ def _recording_chat(
             return None
         current = factory.tickets.get_ticket(project.id, parent.ticket_id)
     return None
+
+
+#: How old a session with no host and no runner must be before it counts as stranded,
+#: so a start still placing itself is left alone.
+STRANDED_AFTER_SECONDS = 120
+
+
+def _stranded_placement(
+    app: Any, project: Project, session: Conversation, chat: Conversation | None
+) -> bool:
+    """Whether *session* never got a host and *chat*'s host can take its place.
+
+    Such a session can't run, so it's replaced by one on the chat's host: only on a board
+    that saves no host, once the session has had time to place itself.
+    """
+    import time
+
+    from omnigent.factory.session_overlay import uses_sandbox_placement
+
+    hosts = getattr(app.state, "host_store", None)
+    return (
+        chat is not None
+        and chat.host_id is not None
+        and not session.archived
+        and session.host_id is None
+        and session.runner_id is None
+        and time.time() - session.created_at >= STRANDED_AFTER_SECONDS
+        and not project.config.get("host_id")
+        and not uses_sandbox_placement({}, project.config)
+        and hosts is not None
+        and hosts.is_online(chat.host_id)
+    )
 
 
 def _assigned_role(ticket: Ticket) -> str | None:
@@ -535,6 +575,19 @@ class TicketWorkers:
                 )
             # A reviewer hears again when the ticket next moves into review.
             return worker.id
+        chat = (
+            await asyncio.to_thread(_recording_chat, self._factory, project, ticket)
+            if worker.host_id is None and worker.runner_id is None
+            else None
+        )
+        if _stranded_placement(self._app, project, worker, chat):
+            _logger.info("Replacing hostless worker %s for %s", worker.id, ticket.id)
+            await self._archive(project, ticket, worker, involvement)
+            return (
+                await self._start(project, ticket, role_id, review=review is not None)
+                if start
+                else None
+            )
         if (
             await asyncio.to_thread(self._factory.eligible_project_session, project, worker)
             is not None
@@ -614,11 +667,6 @@ class TicketWorkers:
                     role.active_session_id,
                     label_keys=(PROJECT_IDENTITY_LABEL_KEY,),
                 )
-                if (
-                    session is not None
-                    and session.labels.get(PROJECT_IDENTITY_LABEL_KEY) == role.id
-                ):
-                    return None
                 chat = None
                 if ticket_id is not None:
                     ticket = await asyncio.to_thread(
@@ -626,6 +674,19 @@ class TicketWorkers:
                     )
                     if ticket is not None:
                         chat = await asyncio.to_thread(_recording_chat, factory, project, ticket)
+                if (
+                    session is not None
+                    and session.labels.get(PROJECT_IDENTITY_LABEL_KEY) == role.id
+                ):
+                    archive = getattr(self._app.state, "session_archive", None)
+                    if (
+                        archive is None
+                        or project.user_id is None
+                        or not _stranded_placement(self._app, project, session, chat)
+                    ):
+                        return None
+                    _logger.info("Replacing hostless coordinator %s", session.id)
+                    await archive(_background_request(self._app), project.user_id, session.id)
                 started = await start_identity_session(
                     _background_request(self._app),
                     factory,

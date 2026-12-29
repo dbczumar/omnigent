@@ -351,7 +351,8 @@ async def test_a_task_from_a_placed_chat_starts_its_workers_on_the_chats_host(
             factory, project, receipt["id"], BACK_OFFICE_IDENTITY_UUID
         )
         assert back_office is not None
-        assert (back_office.host_id, back_office.workspace) == (host, "/work/agent")
+        # The folder the agent saves is kept; only the host comes from the chat.
+        assert (back_office.host_id, back_office.workspace) == (host, "/work/omni")
         # So does the agent's coordinator, which that write started.
         lead = next(
             role
@@ -403,5 +404,60 @@ async def test_a_task_from_a_placed_chat_starts_its_workers_on_the_chats_host(
             factory, factory.project(project_id), second["id"], BACK_OFFICE_IDENTITY_UUID
         )
         assert later is not None and later.host_id == saved
+    finally:
+        await _stop(stops)
+
+
+async def test_a_worker_and_coordinator_that_never_got_a_host_are_replaced_on_the_chats_host(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from omnigent.factory import ticket_workers
+    from tests.server.routes.test_factory_identity_sessions import _online_host
+
+    client = client_for("factory")
+    app = client._transport.app
+    project_id, workers, _turns, stops = await _activated(client, db_uri)
+    factory = app.state.factory
+    conversations = SqlAlchemyConversationStore(db_uri)
+    try:
+        host = _online_host(app, monkeypatch)
+        front = _agent_in(db_uri, project_id, host_id=host)
+        # As before the chat's host was used: the task's sessions start with no host.
+        recording_chat = ticket_workers._recording_chat
+        monkeypatch.setattr(ticket_workers, "_recording_chat", lambda *_: None)
+        failed, receipt = await _call(client, front, "omni_task_record", title="Rotate the keys")
+        assert not failed, receipt
+        await _settled(workers)
+        project = factory.project(project_id)
+        stranded = open_ticket_worker(factory, project, receipt["id"], BACK_OFFICE_IDENTITY_UUID)
+        assert stranded is not None and stranded.host_id is None
+        lead = next(
+            role
+            for role in SqlAlchemyProjectIdentityStore(db_uri)
+            .list_identities(project_id, limit=50)
+            .items
+            if role.name == "Lead"
+        )
+        assert lead.active_session_id is not None
+        stranded_lead = lead.active_session_id
+        assert conversations.get_conversation(stranded_lead).host_id is None
+
+        # Once they've had time to place themselves, the next pass starts both again there.
+        monkeypatch.setattr(ticket_workers, "_recording_chat", recording_chat)
+        monkeypatch.setattr(ticket_workers, "STRANDED_AFTER_SECONDS", 0)
+        await workers.reconcile(project_id, receipt["id"])
+        await _settled(workers)
+        # Read the links directly: both were linked within a second, so their order ties.
+        links = factory.tickets.ticket_sessions(project_id, receipt["id"], limit=50).items
+        linked = [conversations.get_conversation(link.session_id) for link in links]
+        live = [session for session in linked if session is not None and not session.archived]
+        assert [session.host_id for session in live] == [host]
+        assert live[0].id != stranded.id
+        assert conversations.get_conversation(stranded.id).archived
+        lead = SqlAlchemyProjectIdentityStore(db_uri).get_identity(project_id, lead.id)
+        assert lead is not None and lead.active_session_id != stranded_lead
+        assert conversations.get_conversation(lead.active_session_id).host_id == host
     finally:
         await _stop(stops)

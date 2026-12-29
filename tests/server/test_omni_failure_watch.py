@@ -8,6 +8,7 @@ turn; what matters here is which session the watcher asks and what it says.
 from __future__ import annotations
 
 import time
+import uuid
 from dataclasses import replace
 from typing import Any
 from unittest.mock import patch
@@ -543,6 +544,7 @@ async def test_own_work_no_worker_starts_is_retried_then_flagged_to_the_chat_and
 
     # A worker that only has its kickoff hasn't started.
     worker = _ticket_worker(db_uri, project_id, ticket.id, BACK_OFFICE_IDENTITY_UUID)
+    conversations.set_runner_id(worker, f"runner-{uuid.uuid4().hex}")
     _say(conversations, worker, "user")
     await watch.check_once()
     stored = tickets.get_ticket(project_id, ticket.id)

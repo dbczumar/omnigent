@@ -54,7 +54,11 @@ from omnigent.factory.stall import (
     stall_rules,
 )
 from omnigent.factory.ticket_card_status import _agent_state
-from omnigent.factory.ticket_workers import open_ticket_worker, ticket_workers_on
+from omnigent.factory.ticket_workers import (
+    open_ticket_worker,
+    ticket_worker_id,
+    ticket_workers_on,
+)
 from omnigent.mcp_selection import FACTORY_MCP_SERVICE
 from omnigent.omni_agents import agent_block
 from omnigent.omni_agents.hand_offs import (
@@ -448,14 +452,17 @@ class FailureWatch:
             # The back office moved it on: it's under way.
             started: bool | None = True
         else:
+            role = assignee_role(ticket.labels)
             worker = await asyncio.to_thread(
-                open_ticket_worker,
-                self._factory,
-                project,
-                ticket.id,
-                assignee_role(ticket.labels),
+                open_ticket_worker, self._factory, project, ticket.id, role
             )
-            if worker is None:
+            if worker is None and await asyncio.to_thread(
+                ticket_worker_id, self._factory, project, ticket.id, role
+            ):
+                # Its worker ran and was closed: that's not a start that never happened.
+                return
+            if worker is None or (worker.host_id is None and worker.runner_id is None):
+                # No worker, or one that never got a host, which the retry replaces.
                 started = False
                 # A start that failed is only logged; try it again rather than wait.
                 if self._reconcile is not None:
@@ -815,7 +822,6 @@ def _own_work(ticket: Ticket) -> bool:
     """A task an Omni chat recorded for this agent's own workers, which its back office has."""
     return (
         has_label(ticket, TASK_LABEL_KEY)
-        and has_label(ticket, HAND_OFF_CHAT_LABEL)
         and not has_label(ticket, HANDED_OFF_LABEL)
         and (role := assignee_role(ticket.labels)) != ""
         and identity_key(role) == BACK_OFFICE_IDENTITY_UUID

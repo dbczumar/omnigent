@@ -1136,7 +1136,16 @@ async def _start_identity_session(
             or uses_sandbox_placement(identity.session_overrides, project.config)
         ):
             return None
-        return placement
+        host_id, workspace = placement
+        # An offline chat host leaves the start to the owner's other hosts, as before.
+        hosts = request.app.state.host_store
+        if hosts is None or not hosts.is_online(host_id):
+            return None
+        # A folder the role or board saves is kept; only the host comes from the chat.
+        saved_workspace = identity.session_overrides.get("workspace") or project.config.get(
+            "workspace"
+        )
+        return host_id, None if saved_workspace else workspace
 
     def host_native_agent(identity: ProjectIdentity, *, keep_on_miss: bool) -> Agent | None:
         """The native default the identity's host resolves.
