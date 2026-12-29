@@ -22,6 +22,7 @@ import {
 } from "@/store/taskFocus";
 import { TaskComposerTray, useTaskFocusLink } from "./TaskComposerTray";
 import { TARGET_DATE_LABEL } from "@/projectHome/factoryTicketLabels";
+import { TICKET_SECTION_HEADING_CLASS } from "@/projectHome/factoryBoardStyles";
 import { formatTargetDate, TaskDetail, taskState } from "./TaskDetail";
 
 const VIEWER = "ada@example.com";
@@ -311,6 +312,35 @@ it("leaves the task's progress posts out of its activity, showing it as the late
   expect(screen.getByTestId("factory-ticket-latest-update")).toHaveTextContent(progress);
   expect(screen.getAllByText(progress)).toHaveLength(1);
   expect(screen.queryByText("Work update")).toBeNull();
+});
+
+it("rewords a progress brief stored before sub-tasks had their name", async () => {
+  server.ticket = {
+    ...server.ticket,
+    ask: null,
+    latest_update: "0 of 2 milestones done. Next: “Fix merged”.",
+  };
+  mount(<TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={() => undefined} />);
+  expect(await screen.findByTestId("factory-ticket-latest-update")).toHaveTextContent(
+    "0 of 2 sub-tasks done. Next: “Fix merged”.",
+  );
+  expect(document.body).not.toHaveTextContent(/milestone/i);
+});
+
+it("names the task by its title alone, with every section headed alike", async () => {
+  server.permissionLevel = LEVEL_EDIT;
+  mount(<TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={() => undefined} />);
+  const panel = await screen.findByTestId("factory-ticket-panel");
+  const subtasks = await within(panel).findByRole("region", { name: "Sub-tasks" });
+  expect(await within(subtasks).findByTestId("task-subtasks-empty")).toHaveTextContent(
+    "No sub-tasks yet.",
+  );
+  expect(within(panel).queryByTestId("factory-ticket-number")).toBeNull();
+  const headings = within(panel).getAllByRole("heading", { level: 3 });
+  expect(headings.map((heading) => heading.textContent)).toEqual(
+    expect.arrayContaining(["Description", "Sub-tasks", "Activity"]),
+  );
+  for (const heading of headings) expect(heading).toHaveClass(TICKET_SECTION_HEADING_CLASS);
 });
 
 it("skips the target date row for a task without one", async () => {

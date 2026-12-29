@@ -59,6 +59,7 @@ import {
   NOT_STARTED_GROUP,
   type TaskFilters,
 } from "@/pages/globalTasks/taskGrouping";
+import { currentBriefWording } from "@/shell/agentTasks/taskBriefWording";
 
 const FILTER_NAMES: Record<FilterKey, string> = {
   project: "Project",
@@ -428,7 +429,9 @@ function TaskRow({
   groupTitle?: string;
   onOpen: (task: GlobalTask) => void;
 }) {
-  const subtitle = task.needs_you ? (task.ask?.question ?? "Waiting on you") : task.latest_update;
+  const subtitle = task.needs_you
+    ? (task.ask?.question ?? "Waiting on you")
+    : task.latest_update && currentBriefWording(task.latest_update);
   const overdue = isOverdue(task);
   // The words the task's detail and its agent's Tasks panel use, never the board's stage;
   // a paused task's badge stands in for it, as on the panel.

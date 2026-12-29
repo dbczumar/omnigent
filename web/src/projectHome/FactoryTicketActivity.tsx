@@ -59,6 +59,7 @@ import { useKeepPlaceWhenEarlierLoads } from "./useKeepPlaceWhenEarlierLoads";
 import { FactoryTicketUnreadDivider } from "./FactoryTicketUnreadDivider";
 import type { RoleMentionForm } from "@/lib/mentionPills";
 import { identityRoleMentions, payloadPersonMentions } from "./factoryPersonMentions";
+import { TICKET_SECTION_HEADING_CLASS } from "./factoryBoardStyles";
 
 interface ProgrammaticScroll {
   scroller: HTMLElement | Window;
@@ -380,7 +381,7 @@ export function FactoryTicketActivity({
   }, [shownTarget, target, targetPlacement, entries, scrollRequest]);
   return (
     <section ref={regionRef} aria-label="Ticket activity" className="flex flex-col gap-3">
-      <h3 className="text-sm font-medium text-muted-foreground">Activity</h3>
+      <h3 className={TICKET_SECTION_HEADING_CLASS}>Activity</h3>
       {query.isPending && <Spinner aria-label="Loading activity" />}
       {query.isLoadError && (
         <p role="alert" className="text-sm text-muted-foreground">

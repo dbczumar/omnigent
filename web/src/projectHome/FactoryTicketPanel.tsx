@@ -151,6 +151,7 @@ import { LEVEL_EDIT, LEVEL_READ } from "@/lib/permissionsApi";
 
 import { ticketMediaEditorText, replaceTicketMediaText } from "./factoryTicketMediaFormat";
 import { FactoryTicketNumberCopy, factoryTicketNumberWithFallback } from "./FactoryTicketNumber";
+import { currentBriefWording } from "@/shell/agentTasks/taskBriefWording";
 
 const NO_RELATED: string[] = [];
 const NO_ROLES: ProjectIdentity[] = [];
@@ -765,11 +766,14 @@ function FactoryTicketPanelBody({
       }
       heading={
         <div className="flex w-full min-w-0 flex-col gap-2">
-          <FactoryTicketNumberCopy
-            number={ticket.number}
-            ticketId={ticketId}
-            projectId={projectId}
-          />
+          {/* In an agent's chat a task is named by its title alone. */}
+          {!agent && (
+            <FactoryTicketNumberCopy
+              number={ticket.number}
+              ticketId={ticketId}
+              projectId={projectId}
+            />
+          )}
           <FactoryTicketTitle
             title={ticket.title}
             value={title}
@@ -786,7 +790,9 @@ function FactoryTicketPanelBody({
           />
           {agent && ticket.latest_update && (
             <p data-testid="factory-ticket-latest-update" className="text-sm text-muted-foreground">
-              {questionForViewer(ticket.latest_update, viewerId, { address: ticket.ask != null })}
+              {questionForViewer(currentBriefWording(ticket.latest_update), viewerId, {
+                address: ticket.ask != null,
+              })}
             </p>
           )}
           <div className="flex w-full flex-col gap-2 empty:hidden">

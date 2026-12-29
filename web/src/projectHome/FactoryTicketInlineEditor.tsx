@@ -13,6 +13,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { isImeCompositionKeyEvent } from "@/lib/ime";
 import { INLINE_RENAME_FIELD_PROPS } from "@/lib/inlineRename";
 import { TicketMarkdown } from "./FactoryTicketMarkdown";
+import { TICKET_SECTION_HEADING_CLASS } from "./factoryBoardStyles";
 
 export type TicketEditField = "title" | "description";
 
@@ -209,7 +210,7 @@ export function FactoryTicketDescription({
   return (
     <section aria-label="Description" className="flex min-w-0 flex-col gap-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h3 className="text-base font-semibold">Description</h3>
+        <h3 className={TICKET_SECTION_HEADING_CLASS}>Description</h3>
         {canEdit && !editing && !empty && (
           <Button
             ref={triggerRef}

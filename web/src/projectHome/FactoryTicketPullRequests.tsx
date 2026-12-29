@@ -23,6 +23,8 @@ import { ApiError } from "@/lib/sessionsApi";
 import { TicketPullRequestLink } from "./TicketPullRequestLink";
 import { FactoryTicketPullRequestInput } from "./FactoryTicketPullRequestInput";
 import { useFactoryDraft } from "./factoryTicketDrafts";
+import { cn } from "@/lib/utils";
+import { TICKET_SECTION_HEADING_CLASS } from "./factoryBoardStyles";
 
 // A glance, not a feed: nothing polls it, and reopening within a minute reuses the last read.
 const PULL_REQUEST_STATUS_STALE_MS = 60_000;
@@ -189,9 +191,7 @@ export function FactoryTicketPullRequests({
       className="flex flex-col gap-1.5 group-data-[columns=2]/ticket:gap-3"
     >
       <div className="flex min-w-0 items-center gap-2">
-        <h3 className="min-w-0 flex-1 text-sm font-medium text-muted-foreground group-data-[columns=2]/ticket:text-base group-data-[columns=2]/ticket:font-semibold group-data-[columns=2]/ticket:text-foreground">
-          Pull requests
-        </h3>
+        <h3 className={cn("min-w-0 flex-1", TICKET_SECTION_HEADING_CLASS)}>Pull requests</h3>
         {canAttach && (
           <Button
             ref={attachButton}
