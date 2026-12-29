@@ -1,12 +1,7 @@
-import { BotIcon } from "lucide-react";
-import starfishIcon from "@/assets/omnigent-starfish-icon.png";
+import { AgentAvatar } from "@/components/omniAgents/AgentAvatar";
 import type { OmniAgent } from "@/lib/omniAgentsApi";
 
-/** An agent's mark at greeting size: Omni's starfish, or a plain bot for other agents. */
-export function AgentIcon({ agent }: { agent: Pick<OmniAgent, "icon"> }) {
-  return agent.icon === "starfish" ? (
-    <img src={starfishIcon} alt="" className="size-12" />
-  ) : (
-    <BotIcon className="size-11 text-muted-foreground" aria-hidden="true" />
-  );
+/** An agent's mark at greeting size: Omni's starfish, or the agent's own avatar. */
+export function AgentIcon({ agent }: { agent: Pick<OmniAgent, "icon" | "builtin"> }) {
+  return <AgentAvatar icon={agent.icon} builtin={agent.builtin} size={48} className="size-12" />;
 }

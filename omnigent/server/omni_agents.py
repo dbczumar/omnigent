@@ -35,6 +35,7 @@ from omnigent.entities import Conversation, Project
 from omnigent.errors import ErrorCode, OmnigentError
 from omnigent.omni_agents import EARLIER_IDENTITIES_KEY, agent_name
 from omnigent.omni_agents.folders import agent_folder
+from omnigent.omni_agents.slack_app import SLACK_APP_KEY
 from omnigent.planes.project_records import factory_enabled, factory_settings
 from omnigent.server.auth import LEVEL_EDIT, LEVEL_MANAGE, LEVEL_READ
 from omnigent.server.routes._auth_helpers import get_session_owner_id
@@ -157,6 +158,8 @@ class OmniAgent:
     transfer: dict[str, Any] | None = None
     #: Finished transfers, oldest first: ``from``, ``to``, ``by``, ``at`` and ``identity_set_at``.
     transfers: tuple[dict[str, Any], ...] = ()
+    #: Its own Slack app's public state; see :mod:`omnigent.omni_agents.slack_app`.
+    slack_app: dict[str, Any] | None = None
     #: The icon stored for it, once it has one; see :attr:`icon`.
     stored_icon: str | None = None
 
@@ -232,6 +235,7 @@ class OmniAgent:
             )
             if isinstance(block.get(TRANSFERS_KEY), list)
             else (),
+            slack_app=app if isinstance(app := block.get(SLACK_APP_KEY), dict) else None,
             stored_icon=icon if isinstance(icon := block.get("icon"), str) else None,
         )
 
@@ -873,6 +877,29 @@ class OmniAgentService:
             config={**agent.project.config, OMNI_AGENT_CONFIG_KEY: block},
         )
         return OmniAgent.from_project(project) if project is not None else None
+
+    def set_slack_app(
+        self, owner: str | None, agent_id: str, app: dict[str, Any] | None
+    ) -> OmniAgent | None:
+        """Record the agent's Slack app state, or forget it with ``None``."""
+        agent = self.get(owner, agent_id)
+        if agent is None:
+            return None
+        block = {**(agent_block(agent.project) or {}), SLACK_APP_KEY: app}
+        if app is None:
+            block.pop(SLACK_APP_KEY)
+        project = self._projects.update(
+            agent.id,
+            user_id=owner,
+            config={**agent.project.config, OMNI_AGENT_CONFIG_KEY: block},
+        )
+        return OmniAgent.from_project(project) if project is not None else None
+
+    def find(self, agent_id: str) -> OmniAgent | None:
+        """The live agent with *agent_id*, whoever owns it; check access before showing it."""
+        project = self._projects.get_for_access([agent_id]).get(agent_id)
+        agent = OmniAgent.from_project(project) if project is not None else None
+        return agent if agent is not None and agent.deleted is None else None
 
     def reset_omni(self, user_id: str | None, threads: OmniAgentThreads) -> OmniAgent:
         """Archive *user_id*'s Omni threads and restore Omni's defaults."""

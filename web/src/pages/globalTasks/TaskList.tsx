@@ -424,7 +424,7 @@ export function TaskRow({
           className="mt-0.5 flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground @2xl:hidden"
           data-testid={`task-row-meta-${task.id}`}
         >
-          {task.agent_id && <AgentMark builtin={task.agent_builtin} />}
+          {task.agent_id && <AgentMark icon={task.agent_icon} builtin={task.agent_builtin} />}
           {owner && <span className="truncate">{owner}</span>}
           {owner && date && <span aria-hidden="true">·</span>}
           {date && (
@@ -506,7 +506,7 @@ export function TaskRow({
           className="flex w-52 items-center gap-1.5 text-xs"
           data-testid={`task-row-agent-${task.id}`}
         >
-          {task.agent_id && <AgentMark builtin={task.agent_builtin} />}
+          {task.agent_id && <AgentMark icon={task.agent_icon} builtin={task.agent_builtin} />}
           <span className="truncate" title={task.agent ?? undefined}>
             {task.agent ?? ""}
           </span>

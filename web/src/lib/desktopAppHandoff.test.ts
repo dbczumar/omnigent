@@ -73,7 +73,12 @@ function browserPermission(state: PermissionState | null) {
 function offer() {
   const call = vi.mocked(toast).mock.calls.find(([message]) => String(message).includes("?"));
   return call?.[1] as
-    { description: string; action: { label: string; onClick: () => void } } | undefined;
+    | {
+        description: string;
+        action: { label: string; onClick: () => void };
+        cancel: { label: string; onClick: () => void };
+      }
+    | undefined;
 }
 
 beforeEach(() => {
@@ -377,6 +382,35 @@ describe("handOffToDesktopApp", () => {
     expect(
       vi.mocked(toast).mock.calls.filter(([message]) => String(message).includes("?")),
     ).toHaveLength(2);
+  });
+
+  it.each([
+    ["has made no choice yet", undefined],
+    // The browser's own permission is still to ask, so the offer would show on every visit.
+    ["had accepted before", true],
+  ])("isn't offered again after Not now when the user %s", async (_label, preference) => {
+    if (preference !== undefined) writeOpenInDesktopApp(preference);
+    browserPermission("prompt");
+    const fetchMock = appOn(DESKTOP_OPEN_PORTS[0]);
+    await handOffToDesktopApp(CONVERSATION_ID);
+    expect(offer()?.cancel.label).toBe("Not now");
+    offer()?.cancel.onClick();
+    expect(readOpenInDesktopApp()).toBe(false);
+
+    // A reload starts the page's code afresh; a new tab also has no session storage.
+    vi.mocked(toast).mockReset();
+    sessionStorage.clear();
+    vi.resetModules();
+    const reloaded = await import("@/lib/desktopAppHandoff");
+    await reloaded.handOffToDesktopApp(CONVERSATION_ID);
+
+    expect(toast).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    // Turning it back on in Settings brings the offer back.
+    reloaded.writeOpenInDesktopApp(true);
+    await reloaded.handOffToDesktopApp(CONVERSATION_ID);
+    expect(offer()).toBeDefined();
   });
 
   it.each([
