@@ -2,6 +2,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 
 import { Button } from "@/components/ui/button";
+import { useNavigate } from "@/lib/routing";
 import { cn } from "@/lib/utils";
 import {
   approveTask,
@@ -11,8 +12,45 @@ import {
   replyToTask,
 } from "@/lib/globalTasksApi";
 
+/** Opens the session stopped on a task's permission prompt, where its card answers it. */
+function ReviewApproval({
+  taskId,
+  sessionId,
+  inline,
+}: {
+  taskId: string;
+  sessionId: string;
+  inline: boolean;
+}) {
+  const navigate = useNavigate();
+  const stop = (event: { stopPropagation: () => void }) => event.stopPropagation();
+  return (
+    <div
+      className={cn("flex items-center gap-2", inline ? "shrink-0 justify-end" : "mt-1.5")}
+      data-testid={`answer-${taskId}`}
+      onClick={stop}
+      onKeyDown={stop}
+    >
+      <Button
+        size="xs"
+        className="bg-pink-600 text-white hover:bg-pink-700"
+        componentId="global-tasks.review-approval"
+        onClick={() => navigate(`/c/${encodeURIComponent(sessionId)}`)}
+      >
+        Review
+      </Button>
+    </div>
+  );
+}
+
 /** Approve, Hold or Reply, written to the task's ticket without leaving the list. */
 export function AnswerInPlace({ task, inline = false }: { task: GlobalTask; inline?: boolean }) {
+  if (task.ask == null && task.approval)
+    return <ReviewApproval taskId={task.id} sessionId={task.approval.session_id} inline={inline} />;
+  return <AnswerOnTicket task={task} inline={inline} />;
+}
+
+function AnswerOnTicket({ task, inline }: { task: GlobalTask; inline: boolean }) {
   const queryClient = useQueryClient();
   const [replying, setReplying] = useState(false);
   const [text, setText] = useState("");

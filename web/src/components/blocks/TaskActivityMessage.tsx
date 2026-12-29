@@ -13,7 +13,7 @@ import { cn } from "@/lib/utils";
 import { useServerInfo } from "@/lib/CapabilitiesContext";
 import { isFeatureEnabled } from "@/lib/capabilities";
 import { useChatStore } from "@/store/chatStore";
-import { openTasksTab } from "@/store/sessionTasksActions";
+import { openPlanTab } from "@/store/sessionTasksActions";
 import { SubagentActivityMessage } from "./SubagentActivityMessage";
 
 /** The chat's session and its current tasks, which a marker links to while they last. */
@@ -52,7 +52,7 @@ export function TaskActivityMessage({ activity }: { activity: TaskActivity }) {
   if (activity.kind === "plan") {
     const text = planChangeText(activity);
     content = markers ? (
-      <button type="button" className={LINK} onClick={() => openTasksTab(markers.conversationId)}>
+      <button type="button" className={LINK} onClick={() => openPlanTab(markers.conversationId)}>
         {text}
       </button>
     ) : (
@@ -67,7 +67,7 @@ export function TaskActivityMessage({ activity }: { activity: TaskActivity }) {
         <button
           type="button"
           className={LINK}
-          onClick={() => openTasksTab(markers.conversationId, activity.stepId)}
+          onClick={() => openPlanTab(markers.conversationId, activity.stepId)}
         >
           {activity.name}
         </button>

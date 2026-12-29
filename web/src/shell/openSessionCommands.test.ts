@@ -55,6 +55,10 @@ describe("openSessionCommands", () => {
     ).toEqual(["export", "rename", "archive", "delete"]);
   });
 
+  it("offers no rename in an agent chat, which is named after its agent", () => {
+    expect(ids({ ...OWNER_FACTS, canRename: false })).not.toContain("rename");
+  });
+
   it("offers the opposite toggle for a pinned or archived session", () => {
     const commands = openSessionCommands({ ...OWNER_FACTS, pinned: true, archived: true });
     expect(commands.map((command) => command.label)).toEqual(

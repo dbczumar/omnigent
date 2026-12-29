@@ -222,7 +222,7 @@ import { sendVerdictFromServer, snapshotRefusesSend } from "@/lib/userInputDeliv
 import type { ActiveResponse, UploadFailure } from "./types";
 import { supportsEffortControl } from "@/lib/sessionCapabilities";
 import { fetchHarnessCatalog, type HarnessCatalog } from "@/lib/agentLabels";
-import { claudePermissionModeFromSession } from "@/lib/claudePermissionMode";
+import { claudeAutoUnavailable, claudePermissionModeFromSession } from "@/lib/claudePermissionMode";
 import { codexApprovalModeFromSession } from "@/lib/codexApprovalMode";
 import { codexPlanModeFromSession, isCodexNativeSession } from "@/lib/codexPlanMode";
 import {
@@ -1061,6 +1061,8 @@ export interface ConversationState {
    * composer hides the picker rather than showing a guessed mode.
    */
   claudePermissionMode: string;
+  /** Whether Claude Code runs this chat in Manual after refusing the Auto it launched with. */
+  claudeAutoUnavailable: boolean;
   /**
    * Approval mode of a running codex-native session, one of
    * ``"ask-for-approval"``, ``"approve-for-me"``, ``"full-access"``,
@@ -2795,6 +2797,7 @@ export const useChatStore = create<ChatState>((_rootSet, get) => ({
   subagentRoutingOverride: null,
   codexPlanMode: false,
   claudePermissionMode: "",
+  claudeAutoUnavailable: false,
   codexApprovalMode: "",
   hasMoreHistory: false,
   loadingMoreHistory: false,
@@ -5184,7 +5187,7 @@ export const useChatStore = create<ChatState>((_rootSet, get) => ({
     const patchSet = setterFor(conversationId);
     // Optimistic, then reconciled against the mode the server confirms the
     // pane landed on — which may differ from what was asked.
-    patchSet({ claudePermissionMode: mode });
+    patchSet({ claudePermissionMode: mode, claudeAutoUnavailable: false });
     try {
       const session = await updateSession(conversationId, { claudePermissionMode: mode });
       patchSet({ claudePermissionMode: claudePermissionModeFromSession(session) ?? "" });
@@ -6711,6 +6714,7 @@ function sessionBindingPatch(
   | "subagentRoutingOverride"
   | "codexPlanMode"
   | "claudePermissionMode"
+  | "claudeAutoUnavailable"
   | "codexApprovalMode"
   | "contextWindow"
   | "gitBranch"
@@ -6747,6 +6751,9 @@ function sessionBindingPatch(
     claudePermissionMode: isNativeTerminalSessionFn(session)
       ? (claudePermissionModeFromSession(session) ?? "")
       : "",
+    claudeAutoUnavailable:
+      isNativeTerminalSessionFn(session) &&
+      claudeAutoUnavailable(session, claudePermissionModeFromSession(session) ?? ""),
     codexApprovalMode: isCodexNativeSession(session)
       ? (codexApprovalModeFromSession(session) ?? "")
       : "",
@@ -11094,6 +11101,7 @@ export function handleSessionEvent(event: StreamEvent, streamConversationId?: st
       // unreadable-footer debounce) maps to the unavailable state a reload shows.
       applyToNamedConversation(event.conversationId, {
         claudePermissionMode: event.permissionMode === "unknown" ? "" : event.permissionMode,
+        claudeAutoUnavailable: event.autoUnavailable === true,
       });
       return;
     case "session_collaboration_mode":

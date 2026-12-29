@@ -1,0 +1,69 @@
+import type { RenderItem } from "./renderItems";
+
+/** Why a turn ended before the agent replied. */
+export type TurnStopCause =
+  "app_restarted" | "host_offline" | "turn_limit" | "blocked_step" | "no_reply";
+
+/** Plain-words reasons, shared by the chat notice and the plan pill. */
+export const TURN_STOP_REASONS: Record<TurnStopCause, { reason: string; short: string }> = {
+  app_restarted: { reason: "The app restarted while it was working.", short: "app restarted" },
+  host_offline: {
+    reason: "Its computer went offline.",
+    short: "computer offline",
+  },
+  turn_limit: { reason: "It reached its turn limit.", short: "turn limit" },
+  blocked_step: {
+    reason: "A step was waiting for an answer in the terminal.",
+    short: "waiting in terminal",
+  },
+  no_reply: { reason: "Its turn ended without a reply.", short: "no reply" },
+};
+
+/** Failures that cut a turn off mid-work: the chat offers to reconnect and continue. */
+export const TURN_CUT_OFF_ERROR_CODES = new Set(["runner_disconnected"]);
+
+/** How soon after a turn's last work a restart must come to be blamed for stopping it. */
+const RESTART_CUTOFF_WINDOW_S = 10 * 60;
+
+export function turnStoppedHeadline(agentName?: string | null): string {
+  return `${agentName?.trim() || "The agent"} stopped before finishing`;
+}
+
+/**
+ * Whether a settled turn's work ends on a tool call that never returned, with no
+ * reply after it: the turn was cut off rather than finished.
+ */
+export function turnEndedWithoutReply(items: readonly RenderItem[]): boolean {
+  for (let i = items.length - 1; i >= 0; i -= 1) {
+    const item = items[i]!;
+    if (item.kind === "reasoning" || item.kind === "subagent_activity") continue;
+    return item.kind === "tool" && item.state === "no-output";
+  }
+  return false;
+}
+
+/**
+ * The likeliest cause of a turn that stopped early.
+ *
+ * @param lastActivityS - Epoch seconds of the turn's last recorded work.
+ * @param serverStartedAtS - Epoch seconds the app server last started, when known.
+ * @param errorCode - The turn's failure code, if it recorded one.
+ */
+export function turnStopCause({
+  lastActivityS,
+  serverStartedAtS,
+  errorCode,
+}: {
+  lastActivityS: number | null;
+  serverStartedAtS: number | null;
+  errorCode?: string | null;
+}): TurnStopCause {
+  if (lastActivityS !== null && serverStartedAtS !== null) {
+    // Item stamps are whole seconds. A restart long after the turn's last work
+    // (the next day's deploy) says nothing about why it stopped.
+    const restartGapS = Math.floor(serverStartedAtS) - lastActivityS;
+    if (restartGapS > 0 && restartGapS <= RESTART_CUTOFF_WINDOW_S) return "app_restarted";
+  }
+  if (errorCode && TURN_CUT_OFF_ERROR_CODES.has(errorCode)) return "host_offline";
+  return "no_reply";
+}

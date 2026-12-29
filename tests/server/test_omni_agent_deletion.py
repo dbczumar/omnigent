@@ -305,3 +305,98 @@ async def test_unknown_agent_is_not_found(client: httpx.AsyncClient) -> None:  #
     assert (await client.delete(f"/v1/omni-agents/{missing}", headers=AS_ALICE)).status_code == 404
     restore = await client.post(f"/v1/omni-agents/{missing}/restore", headers=AS_ALICE)
     assert restore.status_code == 404
+
+
+async def test_a_deleted_agents_name_can_be_reused_and_restore_keeps_both(
+    client: httpx.AsyncClient,  # noqa: F811
+) -> None:
+    old = await _agent(client, "Release desk")
+    deleted = _ok(await client.delete(f"/v1/omni-agents/{old['id']}", headers=AS_ALICE))
+    assert deleted["name"] == "Release desk"
+    listed = _ok(await client.get("/v1/omni-agents/deleted", headers=AS_ALICE))["data"]
+    assert [agent["name"] for agent in listed] == ["Release desk"]
+
+    new = await _agent(client, "Release desk")
+    assert new["name"] == "Release desk"
+
+    restored = _ok(await client.post(f"/v1/omni-agents/{old['id']}/restore", headers=AS_ALICE))
+    assert restored["name"] == "Release desk (restored)"
+    names = {
+        agent["id"]: agent["name"]
+        for agent in _ok(await client.get("/v1/omni-agents", headers=AS_ALICE))["data"]
+    }
+    assert names[new["id"]] == "Release desk"
+    assert names[old["id"]] == "Release desk (restored)"
+
+
+async def test_restore_takes_its_name_back_when_its_free(
+    client: httpx.AsyncClient,  # noqa: F811
+) -> None:
+    agent = await _agent(client, "Release desk")
+    _ok(await client.delete(f"/v1/omni-agents/{agent['id']}", headers=AS_ALICE))
+    restored = _ok(await client.post(f"/v1/omni-agents/{agent['id']}/restore", headers=AS_ALICE))
+    assert restored["name"] == "Release desk"
+
+
+async def test_an_agent_deleted_while_it_kept_its_name_frees_it(
+    client: httpx.AsyncClient,  # noqa: F811
+    db_uri: str,
+) -> None:
+    old = await _agent(client, "Release desk")
+    _ok(await client.delete(f"/v1/omni-agents/{old['id']}", headers=AS_ALICE))
+    # Agents deleted before deletes freed the name still hold it.
+    store = SqlAlchemyProjectStore(db_uri)
+    project = store.get(old["id"], user_id=ALICE)
+    assert project is not None
+    block = dict(project.config["omni_agent"])
+    block["deleted"] = {k: v for k, v in block["deleted"].items() if k != "name"}
+    store.update(
+        old["id"],
+        user_id=ALICE,
+        name="Release desk",
+        config={**project.config, "omni_agent": block},
+    )
+
+    new = await _agent(client, "Release desk")
+    assert new["name"] == "Release desk"
+    listed = _ok(await client.get("/v1/omni-agents/deleted", headers=AS_ALICE))["data"]
+    assert [agent["name"] for agent in listed] == ["Release desk"]
+
+
+async def test_a_taken_name_is_refused_in_agent_words(
+    client: httpx.AsyncClient,  # noqa: F811
+) -> None:
+    await _agent(client, "Release desk")
+    other = await _agent(client, "Docs")
+    taken = await client.post("/v1/omni-agents", json={"name": "Release desk"}, headers=AS_ALICE)
+    assert taken.status_code == 409, taken.text
+    assert "You already have an agent named 'Release desk'" in taken.text
+    assert "project" not in taken.text.lower()
+    renamed = await client.patch(
+        f"/v1/omni-agents/{other['id']}", json={"name": "Release desk"}, headers=AS_ALICE
+    )
+    assert renamed.status_code == 409, renamed.text
+    assert "project" not in renamed.text.lower()
+
+
+async def test_restore_finds_a_free_name_when_every_variant_is_taken(
+    client: httpx.AsyncClient,  # noqa: F811
+) -> None:
+    old = await _agent(client, "Desk")
+    _ok(await client.delete(f"/v1/omni-agents/{old['id']}", headers=AS_ALICE))
+    for name in ["Desk", "Desk (restored)", *(f"Desk (restored {n})" for n in range(2, 10))]:
+        _ok(await client.post("/v1/omni-agents", json={"name": name}, headers=AS_ALICE))
+    restored = _ok(await client.post(f"/v1/omni-agents/{old['id']}/restore", headers=AS_ALICE))
+    assert restored["name"] == f"Desk ({old['id']})"
+    assert restored["deleted_at"] is None
+
+
+async def test_a_deleted_agents_paused_automation_shows_its_name(
+    client: httpx.AsyncClient,  # noqa: F811
+    db_uri: str,
+) -> None:
+    agent = await _agent(client, "Release desk")
+    task_id = await _automation(client, db_uri, agent["id"])
+    _ok(await client.delete(f"/v1/omni-agents/{agent['id']}", headers=AS_ALICE))
+    task = _ok(await client.get(f"/v1/scheduled-tasks/{task_id}", headers=AS_ALICE))
+    assert task["omni_agent"]["name"] == "Release desk"

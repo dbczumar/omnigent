@@ -8723,12 +8723,16 @@ def set_permission_mode(
                 "the current mode is unknown."
             )
         current = settled
+        if current == seen[0] and current != mode:
+            # A full lap without *mode*: stop on the mode the pane started in, not
+            # wherever the remaining presses would land.
+            break
         seen.append(current)
     if current == mode:
         return current
     raise RuntimeError(
         f"Could not switch Claude Code to {mode!r} mode: cycled shift+tab "
-        f"{_MODE_CYCLE_MAX_PRESSES} times and only reached {sorted(set(seen))}. "
+        f"and only reached {sorted(set(seen))}. "
         "The mode is not available in this session's cycle."
     )
 

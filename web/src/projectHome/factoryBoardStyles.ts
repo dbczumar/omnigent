@@ -9,3 +9,10 @@ export const BOARD_MENU_TRIGGER_ON_CLASS = "bg-accent text-foreground ring-foreg
 /** A board menu button left at its default. */
 export const BOARD_MENU_TRIGGER_OFF_CLASS =
   "text-muted-foreground ring-border hover:bg-accent hover:text-foreground";
+
+/**
+ * Every section heading in a ticket's panel: muted in one column (a chat's side panel, a
+ * phone), stronger beside the properties in two.
+ */
+export const TICKET_SECTION_HEADING_CLASS =
+  "text-sm font-medium text-muted-foreground group-data-[columns=2]/ticket:text-base group-data-[columns=2]/ticket:font-semibold group-data-[columns=2]/ticket:text-foreground";

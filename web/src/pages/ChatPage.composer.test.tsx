@@ -13739,3 +13739,21 @@ describe("Composer reply quotes in the CodeMirror editor", () => {
     expect(editor().selectionStart).toBe(2);
   });
 });
+
+describe("Composer when Claude Code refuses Auto", () => {
+  afterEach(cleanup);
+
+  it.each([true, false])("shows the notice only while the store flags it (%s)", (flagged) => {
+    useChatStore.setState({
+      conversationId: "conv_auto",
+      sessionHarness: "claude-native",
+      claudePermissionMode: "default",
+      claudeAutoUnavailable: flagged,
+      blocks: [],
+    });
+    renderWithTooltips(<Composer {...composerProps({ showClaudePermissionMode: true })} />);
+    const notice = screen.queryByTestId("composer-auto-unavailable");
+    if (flagged) expect(notice).toHaveTextContent("didn't start Auto in this chat");
+    else expect(notice).toBeNull();
+  });
+});

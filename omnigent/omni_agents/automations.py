@@ -26,7 +26,7 @@ from typing import TYPE_CHECKING, Any
 
 from omnigent.errors import ErrorCode, OmnigentError
 from omnigent.factory.priority import priority_level, priority_name
-from omnigent.omni_agents import agent_block
+from omnigent.omni_agents import agent_block, agent_name
 from omnigent.server.scheduled.schedule import (
     is_trigger_automation,
     original_trigger_key,
@@ -792,7 +792,7 @@ def task_agent_fields(
         "omni_agent_id": agent_project.id,
         "omni_agent": {
             "id": agent_project.id,
-            "name": agent_project.name,
+            "name": agent_name(agent_project.name, agent_project.config),
             "builtin": block.get("builtin"),
             "can_manage": can_manage_agent(factory, agent_project, viewer),
         },

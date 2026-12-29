@@ -1,0 +1,209 @@
+"""The model and effort an agent's sessions start on when nobody picked one.
+
+Omni, the agents people create, their task workers and their automation runs
+all belong to an agent's project. Left alone, such a session runs whatever its
+harness falls back to, which can be an older, lighter model with no effort set.
+So the first time one launches on a host, it is pinned to the strongest model
+that host's harness offers, at Medium effort. Both land on the session itself,
+so the composer shows them, and a person can still pick anything else.
+
+The strongest model comes from the host's own model list, ranked by what the
+rows say about capability (family and version), never by a fixed id, so a
+newer model wins as soon as the host offers it.
+"""
+
+from __future__ import annotations
+
+import logging
+import re
+from collections.abc import Callable, Iterable, Mapping
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from omnigent.stores.conversation_store import Conversation, ConversationStore
+    from omnigent.stores.project_store import Project
+
+_logger = logging.getLogger(__name__)
+
+#: The effort an agent's session starts on when none was picked.
+DEFAULT_AGENT_EFFORT = "medium"
+#: Marks a session whose defaults were applied, so they're applied only once.
+DEFAULTS_APPLIED_LABEL_KEY = "omni_agent.launch_defaults"
+
+# Lighter variants never win over a full model, whatever their version.
+_LIGHTWEIGHT_TOKENS = frozenset({"haiku", "mini", "nano", "lite", "flash", "small", "spark"})
+# Claude families from strongest. Fable stays opt-in, as in the Claude launch
+# defaults, so it is only chosen when the host offers nothing else.
+_FAMILY_RANK = {"opus": 3, "sonnet": 2, "haiku": 1, "fable": 0}
+_UNKNOWN_FAMILY_RANK = 2
+
+_project_reader: Callable[[str], Project | None] | None = None
+
+
+def register_project_reader(reader: Callable[[str], Project | None] | None) -> None:
+    """Let the launch path read a session's project, whoever owns it.
+
+    :param reader: Returns the project with an id, or ``None``; ``None`` turns
+        the defaults off, as when Factory isn't configured.
+    """
+    global _project_reader
+    _project_reader = reader
+
+
+def _tokens(text: str) -> list[str]:
+    return [token for token in re.split(r"[^a-z0-9.]+", text.lower()) if token]
+
+
+def _version(tokens: Iterable[str]) -> tuple[int, ...]:
+    """The model's version, e.g. ``(5, 5)`` for ``claude-opus-5-5`` or ``gpt-5.5``."""
+    numbers: list[int] = []
+    for token in tokens:
+        for part in token.split("."):
+            if part.isdigit() and len(part) < 6:  # skip date stamps like 20251001
+                numbers.append(int(part))
+    return tuple(numbers)
+
+
+def _rank(row: Mapping[str, Any]) -> tuple[bool, int, tuple[int, ...], bool, bool]:
+    name = " ".join(
+        str(row.get(key) or "") for key in ("id", "model", "displayName") if row.get(key)
+    )
+    tokens = _tokens(name)
+    family = next((_FAMILY_RANK[token] for token in tokens if token in _FAMILY_RANK), None)
+    concrete = _tokens(str(row.get("model") or row.get("id") or ""))
+    return (
+        not any(token in _LIGHTWEIGHT_TOKENS for token in tokens),
+        _UNKNOWN_FAMILY_RANK if family is None else family,
+        _version(concrete),
+        # A concrete row over its 1M-context or "follow the default" alias.
+        not (str(row.get("id")).lower().endswith("[1m]") or row.get("id") == "default"),
+        row.get("isDefault") is True,
+    )
+
+
+def strongest_model(options: Iterable[Any]) -> str | None:
+    """The id of the strongest model in a host's model-options rows.
+
+    Full models beat lighter variants, then the stronger family, then the newer
+    version; the harness's own default breaks a tie.
+
+    :param options: Rows as ``GET /v1/hosts/{id}/harnesses/{h}/model-options``
+        returns them, e.g. ``{"id": "opus", "model": "claude-opus-5-5"}``.
+    :returns: The winning row's ``id`` (what the model picker stores), or
+        ``None`` when there are no usable rows.
+    """
+    rows = [
+        row
+        for row in options
+        if isinstance(row, Mapping) and isinstance(row.get("id"), str) and row["id"]
+    ]
+    if not rows:
+        return None
+    return str(max(rows, key=_rank)["id"])
+
+
+def _is_agent_session(conv: Conversation) -> bool:
+    from omnigent.omni_agents.automations import is_agent_project
+
+    if conv.project_id is None or conv.parent_conversation_id is not None:
+        return False
+    reader = _project_reader
+    if reader is None:
+        return False
+    try:
+        return is_agent_project(reader(conv.project_id))
+    except Exception:
+        _logger.debug("project read failed for %s", conv.project_id, exc_info=True)
+        return False
+
+
+async def apply_agent_launch_defaults(
+    conv: Conversation,
+    conversation_store: ConversationStore,
+    harness: str | None,
+    model_options: Callable[[str], Any],
+    *,
+    after_harness_switch: bool = False,
+) -> None:
+    """Pin an agent's session to the strongest model at Medium, once.
+
+    Only fills what is unset, so a model or effort someone picked stays. Once
+    a model is settled the session is marked, so a later "Default" pick
+    survives relaunches; a host that couldn't list its models in time is asked
+    again on the next launch. Never raises, so it can't fail a launch.
+
+    :param conv: The session about to launch.
+    :param conversation_store: Where the pinned values are saved.
+    :param harness: The harness the session runs, e.g. ``"claude-native"``.
+    :param model_options: Awaitable factory returning the host's rows for a harness.
+    :param after_harness_switch: The switch dropped the old harness's model and
+        effort, so pin again whatever the mark says.
+    """
+    try:
+        await _apply(conv, conversation_store, harness, model_options, after_harness_switch)
+    except Exception:
+        _logger.warning("Couldn't apply an agent session's defaults", exc_info=True)
+
+
+async def _apply(
+    conv: Conversation,
+    conversation_store: ConversationStore,
+    harness: str | None,
+    model_options: Callable[[str], Any],
+    after_harness_switch: bool,
+) -> None:
+    import asyncio
+
+    from omnigent.models.model_override import validate_model_override
+    from omnigent.util.reasoning_effort import efforts_for_harness
+
+    if harness is None or (not after_harness_switch and DEFAULTS_APPLIED_LABEL_KEY in conv.labels):
+        return
+    if not await asyncio.to_thread(_is_agent_session, conv):
+        return
+    model: str | None = None
+    if conv.model_override is None:
+
+        def usable(row: Any) -> bool:
+            try:
+                validate_model_override(str(row.get("id") or ""))
+            except (AttributeError, ValueError):
+                return False
+            return True
+
+        try:
+            model = strongest_model(filter(usable, await model_options(harness) or ()))
+        except Exception:
+            _logger.debug("model options unavailable for %s", conv.id, exc_info=True)
+    effort = (
+        DEFAULT_AGENT_EFFORT
+        if DEFAULT_AGENT_EFFORT in (efforts_for_harness(harness) or ())
+        else None
+    )
+
+    def write() -> dict[str, str]:
+        # Re-read: a pick made while the host listed its models wins.
+        fresh = conversation_store.get_conversation(conv.id)
+        if fresh is None:
+            return {}
+        updates: dict[str, str] = {}
+        if fresh.reasoning_effort is None and effort is not None:
+            updates["reasoning_effort"] = effort
+        if fresh.model_override is None and model is not None:
+            updates["model_override"] = model
+        settled = fresh.model_override is not None or model is not None
+        if not updates and not settled:
+            return {}
+        conversation_store.update_conversation_with_changes(
+            conv.id,
+            **updates,
+            label_updates={DEFAULTS_APPLIED_LABEL_KEY: "1"} if settled else None,
+        )
+        return updates
+
+    updates = await asyncio.to_thread(write)
+    if updates:
+        _logger.info(
+            "Agent session starts on its default model and effort",
+            extra={"session_id": conv.id, **updates},
+        )

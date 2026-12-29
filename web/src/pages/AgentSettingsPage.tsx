@@ -25,10 +25,12 @@ import {
   OMNI_AGENTS_QUERY_KEY,
   canEditOmniAgent,
   getOmniAgent,
+  getOmniAgentSources,
   getOmniAgentSpend,
   getOmniAgentThread,
   getWorkerHarness,
   limitStatus,
+  omniAgentSourcesQueryKey,
   omniAgentSpendQueryKey,
   parseUsdInput,
   resetOmni,
@@ -391,6 +393,8 @@ function AgentSettings({ agent }: { agent: OmniAgent }) {
 
       <WorkerHarnessSettings agent={agent} canManage={canEdit} />
 
+      {isOmni && isOwner && <SourcesSettings agentId={agent.id} />}
+
       <BudgetSettings
         agent={agent}
         canEdit={canEdit}
@@ -688,6 +692,42 @@ function WorkerHarnessSettings({ agent, canManage }: { agent: OmniAgent; canMana
           </p>
         )}
       </Row>
+    </SettingsGroup>
+  );
+}
+
+/** What Omni checks when asked what's on its owner's plate, and how to connect the rest. */
+function SourcesSettings({ agentId }: { agentId: string }) {
+  const sources = useQuery({
+    queryKey: omniAgentSourcesQueryKey(agentId),
+    queryFn: ({ signal }) => getOmniAgentSources(agentId, signal),
+    retry: retryTransientErrors,
+  });
+  return (
+    <SettingsGroup title="Sources" testId="agent-settings-sources">
+      {sources.isError ? (
+        <p className="text-ui text-muted-foreground">Couldn't load the sources. Try again later.</p>
+      ) : !sources.data ? (
+        <p className="text-ui text-muted-foreground">Loading…</p>
+      ) : (
+        <div className="flex flex-col gap-3">
+          <p className="text-sm text-muted-foreground">
+            Checked when you ask what's on your plate, and in the daily check-in.
+          </p>
+          {sources.data.map((source) => (
+            <Row key={source.id} label={source.name}>
+              <div className="flex flex-col gap-0.5" data-testid={`agent-source-${source.id}`}>
+                <span>{source.connected ? "Connected" : "Not connected"}</span>
+                <span className="text-sm text-muted-foreground">
+                  {source.connected
+                    ? `Looks for ${source.looks_for}, through ${source.via}.`
+                    : (source.error ?? source.how_to_connect)}
+                </span>
+              </div>
+            </Row>
+          ))}
+        </div>
+      )}
     </SettingsGroup>
   );
 }

@@ -371,6 +371,16 @@ def register_harness_switch_routes(
                     f"Session not found: {session_id!r}", code=ErrorCode.NOT_FOUND
                 ) from exc
 
+            if not copy_model_settings:
+                from omnigent.server.routes._sessions.helpers import (
+                    apply_agent_defaults_after_harness_switch,
+                )
+
+                await apply_agent_defaults_after_harness_switch(
+                    session_id,
+                    conversation_store,
+                    getattr(request.app.state, "host_registry", None),
+                )
             _invalidate_runner_backed_snapshot_state(
                 session_id, cancel_inflight=True, drop_model_options=True
             )

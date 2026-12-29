@@ -282,6 +282,13 @@ describe("AgentTasksPanel", () => {
     expect(screen.queryByTestId("agent-task-cost-t-own")).not.toBeInTheDocument();
   });
 
+  it("wraps a long title to two lines on a phone, as the Tasks page does", async () => {
+    renderPanel([task({ id: "t-long", title: "Move the nightly export onto the new scheduler" })]);
+    const title = await screen.findByTestId("agent-task-title-t-long");
+    expect(title).toHaveClass("line-clamp-2", "break-words", "md:truncate");
+    expect(title).not.toHaveClass("truncate");
+  });
+
   it("shows Paused · budget on tasks its agent's monthly limit holds back", async () => {
     renderPanel([
       task({ id: "t-paused", title: "Ship the spring release", paused: "budget" }),
@@ -416,6 +423,13 @@ describe("AgentTasksPanel", () => {
         title: "Draft the sharing note",
         stage: { id: "open", name: "To do", is_complete: false, outcome: null },
       }),
+      task({
+        id: "t-waiting",
+        number: 7,
+        title: "Nobody has picked this up",
+        stage: { id: "open", name: "To do", is_complete: false, outcome: null },
+        started: false,
+      }),
     ]);
     const work = await screen.findByTestId("agent-task-t-work");
     expect(work).toHaveTextContent("In progress");
@@ -427,10 +441,14 @@ describe("AgentTasksPanel", () => {
     const done = await screen.findByTestId("agent-task-t-done");
     expect(done).toHaveTextContent("Done");
     expect(done).not.toHaveTextContent("Released");
-    // Not started yet isn't a state: an open task in the board's first stage is in progress.
+    // An older server doesn't say whether a task has started, so it reads as in progress.
     const open = screen.getByTestId("agent-task-t-open");
     expect(open).toHaveTextContent("In progress");
     expect(open).not.toHaveTextContent("To do");
+    // A task nobody has picked up says so rather than claiming work is under way.
+    const waiting = screen.getByTestId("agent-task-t-waiting");
+    expect(waiting).toHaveTextContent("Not started");
+    expect(waiting).not.toHaveTextContent("In progress");
   });
 
   it("asks the person to give Omni its first task when its board is empty", async () => {
@@ -483,6 +501,21 @@ describe("AgentTasksPanel", () => {
         ),
       ).toBe(true),
     );
+  });
+
+  it("lists a task stopped on a permission prompt under Waiting on you, naming it", async () => {
+    renderPanel([
+      task({
+        id: "t-gated",
+        title: "Move the buttons",
+        needs_you: true,
+        approval: { session_id: "c-worker", action: "approve git checkout" },
+      }),
+    ]);
+    const card = await screen.findByTestId("agent-task-waiting-t-gated");
+    expect(within(card).getByText("Waiting on you · approve git checkout")).toBeInTheDocument();
+    await userEvent.click(within(card).getByRole("button", { name: "Review" }));
+    expect(screen.getByLabelText("Location")).toHaveTextContent("/c/c-worker");
   });
 
   it("answers a question with choices by picking one, never offering Approve", async () => {
@@ -583,6 +616,8 @@ describe("AgentTasksPanel", () => {
     expect(await screen.findByTestId("agent-task-t-mine")).toBeInTheDocument();
     expect(screen.queryByTestId("agent-task-t-theirs")).not.toBeInTheDocument();
     expect(screen.getByTestId("agent-task-filter-mine")).toHaveAttribute("aria-pressed", "true");
+    // Each tab is a 44px tap target on a phone.
+    expect(screen.getByTestId("agent-task-filter-mine")).toHaveClass("min-h-11", "md:min-h-0");
     expect(screen.queryByTestId("agent-task-requester-t-mine")).not.toBeInTheDocument();
 
     await user.click(screen.getByTestId("agent-task-filter-all"));

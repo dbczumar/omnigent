@@ -102,7 +102,6 @@ import {
   useSurfaceFrontmost,
 } from "@/hooks/useNativeServerSwitcher";
 import { isIOSShell, onNativeSidebarDrag, setNativeServerSwitcherHidden } from "@/lib/nativeBridge";
-import { OMNI_AGENT_THREAD_LABEL } from "@/lib/omniAgentsApi";
 import { type Agent, useSessionAgent, useAgents } from "@/hooks/useAgents";
 import { useSessionFileMentions } from "@/hooks/useSessionFileMentions";
 import { useCanStartSideChat } from "@/hooks/usePermissions";
@@ -391,7 +390,7 @@ import {
   type NativeModelPickerKind,
 } from "@/lib/composerCapabilities";
 
-import { isClaudeNativeSession } from "@/lib/claudePermissionMode";
+import { CLAUDE_AUTO_UNAVAILABLE_NOTICE, isClaudeNativeSession } from "@/lib/claudePermissionMode";
 import { isCodexNativeSession } from "@/lib/codexPlanMode";
 import {
   isPermissionModeCycleKey,
@@ -3139,6 +3138,7 @@ function ComposerImpl(
     label: permissionLabel,
     value: selectedPermissionMode,
   } = permissionChip(permissionKind, claudePermissionMode, codexApprovalMode);
+  const autoUnavailable = useChatStore((s) => s.claudeAutoUnavailable) && showClaudePermissionMode;
   const permissionControlInteractive =
     (showClaudePermissionMode || showCodexApprovalMode) &&
     !isReadOnly &&
@@ -5559,6 +5559,7 @@ function ComposerImpl(
           hasMentions ||
           attachmentError !== null ||
           commandError !== null ||
+          autoUnavailable ||
           Boolean(btwSidechat)
         }
         keyboard={{ submitWithModEnter, preventsKeyboardSubmit }}
@@ -5816,6 +5817,11 @@ function ComposerImpl(
                   Escape, so page-wide Escape shortcuts leave it the key. */}
               {commandError !== null && (
                 <ComposerFeedbackRow data-escape-owner="">{commandError}</ComposerFeedbackRow>
+              )}
+              {autoUnavailable && (
+                <ComposerFeedbackRow data-testid="composer-auto-unavailable">
+                  {CLAUDE_AUTO_UNAVAILABLE_NOTICE}
+                </ComposerFeedbackRow>
               )}
             </>
           ),
@@ -6427,14 +6433,6 @@ export function shouldShowCodexPlanModeControl(
   return isCodexNativeSession(conv);
 }
 
-// An agent's thread is a chat with the agent, not a coding session, so its composer has
-// no permission or approval mode.
-function isOmniAgentThreadConv(
-  conv: { labels?: Record<string, string | null> | null } | null | undefined,
-): boolean {
-  return Boolean(conv?.labels?.[OMNI_AGENT_THREAD_LABEL]);
-}
-
 /**
  * True when the claude-native permission-mode picker should be visible.
  *
@@ -6448,7 +6446,6 @@ function isOmniAgentThreadConv(
 export function shouldShowPermissionModeControl(
   conv: { labels?: Record<string, string | null> | null } | null | undefined,
 ): boolean {
-  if (isOmniAgentThreadConv(conv)) return false;
   // Devin cycles its own rungs with Shift+Tab, which the runner drives, so it
   // gets the same control — with its own vocabulary (see `permissionOptions`).
   return isClaudeNativeSession(conv) || modelPickerKindForConv(conv) === "devin";
@@ -6467,7 +6464,7 @@ export function shouldShowPermissionModeControl(
 export function shouldShowCodexApprovalModeControl(
   conv: { labels?: Record<string, string | null> | null } | null | undefined,
 ): boolean {
-  return !isOmniAgentThreadConv(conv) && isCodexNativeSession(conv);
+  return isCodexNativeSession(conv);
 }
 
 /**

@@ -7,7 +7,7 @@
 // truth without a circular import.
 
 import { CLAUDE_NATIVE_MODELS } from "@/lib/claudeNativeModels";
-import { findNativeModelOption } from "@/lib/codexNativeModels";
+import { comparableModelId, findNativeModelOption } from "@/lib/codexNativeModels";
 import { fusionModelLabel, isFusionModelUid } from "@/lib/devinFusion";
 import type { NativeModelOption } from "@/lib/types";
 
@@ -83,13 +83,33 @@ export function findModelLabelOption(
     options.find((option) => option.id === raw) ?? options.find((option) => option.model === raw);
   if (exact) return exact;
   const extendedContext = raw.toLowerCase().endsWith("[1m]");
-  return findNativeModelOption(
-    options.filter(
-      (option) =>
-        (option.model ?? option.id ?? "").toLowerCase().endsWith("[1m]") === extendedContext,
-    ),
-    raw,
+  const sameContext = options.filter(
+    (option) =>
+      (option.model ?? option.id ?? "").toLowerCase().endsWith("[1m]") === extendedContext,
   );
+  return findNativeModelOption(sameContext, raw) ?? catalogNamesake(sameContext, raw);
+}
+
+/**
+ * The bare row a workspace catalog id names: Claude Code reports
+ * `<catalog>.<schema>.claude-opus-5-5` for the session's `claude-opus-5-5` row.
+ */
+function catalogNamesake(
+  options: readonly NativeModelOption[],
+  raw: string,
+): NativeModelOption | null {
+  const parts = raw.split(".");
+  if (parts.length !== 3 || parts.some((part) => !part.trim())) return null;
+  const bare = comparableModelId(parts[2]);
+  const matches = options.filter((option) =>
+    [option.id, option.model].some(
+      (value) =>
+        typeof value === "string" &&
+        value.split(".").length !== 3 &&
+        comparableModelId(value) === bare,
+    ),
+  );
+  return matches.length === 1 ? matches[0] : null;
 }
 
 export function formatStatusModelLabel(

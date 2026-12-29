@@ -59,8 +59,10 @@ import { SessionMessageLabel } from "@/components/blocks/SessionMessageCard";
 import {
   BlockRenderer,
   FilePathAwareMessageResponse,
+  isTurnPossiblyLive,
   rendersOnlyWorkedFold,
 } from "@/components/blocks/BlockRenderer";
+import { TurnQuietNotice } from "./TurnQuietNotice";
 import {
   CompactionMarker,
   CONTINUE_TURN_ERROR_CODES,
@@ -131,6 +133,8 @@ import {
 } from "@/store/chatStore";
 import { conversationRegistry } from "@/store/conversationRegistry";
 import { supersedePlanStop } from "@/store/planStops";
+import { TURN_CUT_OFF_ERROR_CODES, turnEndedWithoutReply } from "@/lib/turnStopReason";
+import { TurnStoppedNotice } from "./TurnStoppedNotice";
 import { useConversationEntryState } from "@/hooks/useConversationEntryState";
 import {
   ConversationScopeContext,
@@ -153,7 +157,7 @@ import { codexAsyncQuestionReplyText } from "@/lib/codexAsyncQuestionReply";
 import { showToast } from "@/components/ui/toast";
 import { useIsMobileViewport } from "@/hooks/useIsMobileViewport";
 import { useFoldAssistantNarration } from "@/lib/foldNarrationPreferences";
-import { useIsOmniAgentThread } from "@/hooks/useIsOmniAgentThread";
+import { useIsOmniAgentThread, useOmniAgentName } from "@/hooks/useIsOmniAgentThread";
 import { useServerInfo } from "@/lib/CapabilitiesContext";
 import { isFeatureEnabled } from "@/lib/capabilities";
 import { usePeerSessionMessageDisplay } from "@/lib/peerSessionMessagePreferences";
@@ -1921,40 +1925,58 @@ function AssistantBubble({
       ? (sideChatAnchors?.linksByResponse.get(bubble.responseId) ?? [])
       : [];
   const queryClient = useContext(QueryClientContext);
+  // Posts a continuation for the latest turn, which ended early.
+  const continueTurn = useCallback(
+    async (afterReconnect = false) => {
+      if (!conversationId) throw new Error("Session is not available");
+      // Read a FRESH snapshot of the target conversation at click time: the
+      // scoped child's own entry in a side chat, else the root store. The
+      // child tab is fixed, so only the main chat guards against the user
+      // switching the active conversation out from under a queued retry.
+      const current = scopedConversationId
+        ? conversationRegistry.peek(scopedConversationId)?.getState()
+        : useChatStore.getState();
+      if (!current) throw new Error("The selected session has changed");
+      if (!scopedConversationId && useChatStore.getState().conversationId !== conversationId) {
+        throw new Error("The selected session has changed");
+      }
+      if (!isLastAssistant) throw new Error("Only the latest failed turn can be retried");
+      // The reconnected runner picked the turn back up on its own.
+      if (
+        afterReconnect &&
+        (current.sessionStatus === "running" || current.sessionStatus === "waiting")
+      ) {
+        return;
+      }
+      if (
+        current.status === "streaming" ||
+        // A reconnect just relaunched the runner; the session queues the continuation.
+        (current.sessionStatus === "launching" && !afterReconnect) ||
+        current.sessionStatus === "running" ||
+        current.sessionStatus === "waiting" ||
+        current.pendingUserMessages.length > 0 ||
+        current.blocks.some(isPendingBlockingElicitation)
+      ) {
+        throw new Error("Wait for the current turn to finish before retrying");
+      }
+      const endPlanStop = supersedePlanStop(conversationId);
+      await continueFailedTurn(conversationId);
+      endPlanStop();
+    },
+    [conversationId, scopedConversationId, isLastAssistant],
+  );
   const handleRetryError = useCallback(
     async (item: Extract<RenderItem, { kind: "error" }>) => {
       if (!conversationId) throw new Error("Session is not available");
       if (CONTINUE_TURN_ERROR_CODES.has(item.code)) {
-        // Read a FRESH snapshot of the target conversation at click time: the
-        // scoped child's own entry in a side chat, else the root store. The
-        // child tab is fixed, so only the main chat guards against the user
-        // switching the active conversation out from under a queued retry.
-        const current = scopedConversationId
-          ? conversationRegistry.peek(scopedConversationId)?.getState()
-          : useChatStore.getState();
-        if (!current) throw new Error("The selected session has changed");
-        if (!scopedConversationId && useChatStore.getState().conversationId !== conversationId) {
-          throw new Error("The selected session has changed");
-        }
-        if (!isLastAssistant) throw new Error("Only the latest failed turn can be retried");
-        if (
-          current.status === "streaming" ||
-          current.sessionStatus === "launching" ||
-          current.sessionStatus === "running" ||
-          current.sessionStatus === "waiting" ||
-          current.pendingUserMessages.length > 0 ||
-          current.blocks.some(isPendingBlockingElicitation)
-        ) {
-          throw new Error("Wait for the current turn to finish before retrying");
-        }
-        const endPlanStop = supersedePlanStop(conversationId);
-        await continueFailedTurn(conversationId);
-        endPlanStop();
+        await continueTurn();
         return;
       }
+      const cutOff = TURN_CUT_OFF_ERROR_CODES.has(item.code) && isLastAssistant;
       try {
         const result = await retrySession(conversationId);
-        if (!result.recovered) {
+        // A turn cut off mid-work continues on a runner that is already back.
+        if (!result.recovered && !cutOff) {
           throw new Error("The session is already connected; no recovery was performed");
         }
       } catch (error) {
@@ -1964,9 +1986,12 @@ function AssistantBubble({
         }
         throw error;
       }
+      // Resume picks the interrupted work back up, so no follow-up has to be typed.
+      if (cutOff) await continueTurn(true);
     },
-    [conversationId, scopedConversationId, isLastAssistant, queryClient],
+    [conversationId, continueTurn, isLastAssistant, queryClient],
   );
+  const agentName = useOmniAgentName(conversationId);
 
   if (items.length === 0 && !turnSettings) return null;
 
@@ -1988,6 +2013,19 @@ function AssistantBubble({
     conversationOnly,
     workflowsEnabled,
   });
+
+  // The latest turn settled on a tool call that never returned, with no reply
+  // and no recorded failure: say why where the reply would be, and offer to continue.
+  const stoppedEarly =
+    isLastAssistant &&
+    !showsWorking &&
+    !hasPendingElicitation &&
+    (bubble.lifecycle === "completed" || bubble.lifecycle === "incomplete") &&
+    sessionStatus !== "running" &&
+    sessionStatus !== "launching" &&
+    sessionStatus !== "waiting" &&
+    !items.some((item) => item.kind === "error") &&
+    turnEndedWithoutReply(items);
 
   // Elicitation cards want full chat-column width to match the composer.
   const hasElicitation = items.some((it) => it.kind === "elicitation");
@@ -2064,6 +2102,30 @@ function AssistantBubble({
               onRetryError={recoveryDisabled ? undefined : handleRetryError}
             />
           </MessageContent>
+        )}
+        {stoppedEarly && (
+          <TurnStoppedNotice
+            agentName={agentName}
+            lastActivityS={bubble.lastActivityAtS ?? null}
+            onContinue={recoveryDisabled ? undefined : () => continueTurn()}
+          />
+        )}
+        {conversationOnly && isLastAssistant && !bubble.continued && !stoppedEarly && (
+          <TurnQuietNotice
+            items={mainItems}
+            lifecycle={bubble.lifecycle}
+            // A turn parked on the person's answer isn't stuck, so it gets no quiet line.
+            live={
+              !hasPendingElicitation &&
+              isTurnPossiblyLive({
+                sessionStatus,
+                turnLifecycle: bubble.lifecycle,
+                isLastAssistant,
+                hasPendingElicitation,
+                showsWorking,
+              })
+            }
+          />
         )}
         {bubble.lifecycle === "cancelled" && (
           <p

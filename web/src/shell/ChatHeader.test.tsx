@@ -315,6 +315,17 @@ describe("ChatHeader — workspace pane alignment", () => {
   });
 });
 
+describe("ChatHeader — phone page bar", () => {
+  it("marks a page's header so phones can make it a solid bar, and leaves sessions alone", () => {
+    const page = renderHeader({ sidebarOpen: false });
+    expect(page.container.querySelector("header")).toHaveAttribute("data-page-header");
+    page.unmount();
+
+    const session = renderHeader({ sidebarOpen: false, conversationId: "conv-1" });
+    expect(session.container.querySelector("header")).not.toHaveAttribute("data-page-header");
+  });
+});
+
 describe("ChatHeader — workspace pane shortcut", () => {
   it.each([
     { rightPanelOpen: false, label: "Expand right panel" },
@@ -1676,8 +1687,31 @@ describe("ChatHeader — an agent chat's menu and Share", () => {
       expect(items).not.toContain(name);
     }
     expect(items.some((item) => item.startsWith("Agents"))).toBe(false);
-    expect(items).toContain("Rename");
+    // The chat is named after its agent, so it has no title of its own to rename.
+    expect(items).not.toContain("Rename");
     expect(items.slice(-2)).toEqual(["Archive", "Delete"]);
+  });
+
+  it("heads an agent chat's phone menu with the agent, not the session's title", () => {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    queryClient.setQueryData(OMNI_AGENTS_QUERY_KEY, [omniAgent({ id: "omni-id", name: "Omni" })]);
+    isMobileMock.mockReturnValue(true);
+    const generated = { ...thread, title: "UX Test Capital Query" };
+    renderHeader({
+      queryClient,
+      sidebarOpen: false,
+      conversationId: generated.id,
+      conversationTitle: generated.title,
+      actionConversation: generated,
+      agentThreadId: "omni-id",
+      mobileMenu: phoneMenu,
+    });
+    fireEvent.pointerDown(screen.getByRole("button", { name: "Conversation actions" }), {
+      button: 0,
+    });
+    const menu = screen.getByRole("menu");
+    expect(menu).toHaveTextContent("Omni");
+    expect(menu).not.toHaveTextContent("UX Test Capital Query");
   });
 
   it("keeps a plain session's phone menu", () => {

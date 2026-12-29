@@ -43,7 +43,7 @@ import { getShareableAppLink } from "@/lib/shareLink";
 import { cn } from "@/lib/utils";
 
 import { copyLinkWithToast } from "./copyLinkWithToast";
-import { SIDEBAR_HOVER_HIGHLIGHT, SIDEBAR_ROW } from "./sidebarStyles";
+import { SIDEBAR_HOVER_HIGHLIGHT, SIDEBAR_PHONE_MENU, SIDEBAR_ROW } from "./sidebarStyles";
 
 const EDIT_SIDEBAR_LABEL = "Edit sidebar…";
 // Holds each promoted row's ID, so focus can find the row again after it was re-created.
@@ -236,6 +236,7 @@ function MoreNavRow({
       </PromotedNavItemMenu>
       <DropdownMenuContent
         align="start"
+        className={SIDEBAR_PHONE_MENU}
         data-testid="sidebar-more-nav-menu"
         onCloseAutoFocus={(event) => {
           if (openedDialogRef.current) event.preventDefault();

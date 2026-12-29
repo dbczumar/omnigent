@@ -651,6 +651,7 @@ function TranscriptImpl({
               measureRef={spacerMeasureRef}
               remeasureNonce={spacerMeasureNonce}
             />
+            <div aria-hidden className="chat-composer-clearance" />
           </ConversationContent>
           {/* After the content, so the scroll element's ref is attached when its layout effect runs. */}
           <ConversationScrollRefBridge onScroller={setScroller} />
@@ -659,13 +660,7 @@ function TranscriptImpl({
             bubbles={display.streamBubbles}
             messageNav={nav}
           />
-          <ConversationScrollButton
-            className={
-              isMobileViewport
-                ? "bottom-[calc(var(--session-composer-height,0px)+1rem)]"
-                : undefined
-            }
-          />
+          <ConversationScrollButton docked={isMobileViewport} />
         </Conversation>
         {/* Constant-height scrollbar. Sibling of Conversation so it escapes the
         chat-scroll-fade mask. */}

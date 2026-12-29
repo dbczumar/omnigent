@@ -36,6 +36,7 @@ def _claude_session(
         },
     )
     store.set_external_session_id(conv.id, "claude-session-uuid")
+    store.update_conversation(conv.id, reported_model="claude-opus-4-8[1m]")
     store.append(
         conv.id,
         [
@@ -72,6 +73,8 @@ def test_switch_rebinds_in_place_and_clears_the_old_harness_state(
     # Model ids are provider-bound, so a cross-provider switch resets them.
     assert updated.model_override is None
     assert updated.reasoning_effort is None
+    # The old harness's report never names the new harness's model.
+    assert updated.reported_model is None
     assert updated.labels[WRAPPER_LABEL_KEY] == "codex-native-ui"
     assert updated.labels[FORK_CARRY_HISTORY_LABEL_KEY] == "1"
     assert _PERMISSION_LABEL not in updated.labels
@@ -98,5 +101,6 @@ def test_same_provider_switch_keeps_model_settings_and_can_clear_carry(
     assert updated.agent_id == _CODEX_AGENT
     assert updated.model_override == "claude-opus-4-8"
     assert updated.reasoning_effort == "high"
+    assert updated.reported_model is None
     assert FORK_CARRY_HISTORY_LABEL_KEY not in updated.labels
     assert WRAPPER_LABEL_KEY not in updated.labels

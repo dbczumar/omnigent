@@ -219,6 +219,7 @@ from omnigent.server.routes._sessions.common import (
     _lift_interrupt_fence,
     _logger,
     _next_status_intake,
+    _pending_policy_ask_writes,
     _pushed_model_options_cache,
     _session_active_response_cache,
     _session_last_applied_intake,
@@ -292,6 +293,7 @@ from omnigent.server.routes._sessions.helpers import (
     _require_filesystem_attachment_harness,
     _resolve_harness,
     _response_agent_name_from_store,
+    _restore_refused_auto_after_model_change,
     _RunnerForwardResult,
     _session_status_from_cache,
     _set_background_tasks,
@@ -515,6 +517,87 @@ def _rejected_reply(item_id: str, reason: str) -> dict[str, Any]:
     ran: it is queued, with its item, and ``rejected`` with the reason, so a sender that
     needs the prompt to run (the composer's /loop first run) doesn't count it as sent."""
     return {"queued": True, "item_id": item_id, "rejected": True, "reason": reason}
+
+
+def _turn_bound_elicitation_ids(session_id: str) -> list[str]:
+    """
+    Open prompts that only the current turn is waiting on, so a Stop strands them.
+
+    Those are a hook or native ASK gate parked on a server future, and an MCP-gate ASK, which
+    has no waiter once its tool call returned "pending". Runner-held prompts are left out: the
+    runner settles them on interrupt itself, and some (workflow questions) are meant to outlive
+    the turn. So are a child's prompts mirrored here and ones a terminal answers natively.
+    """
+    ids: list[str] = []
+    for event in pending_elicitations.snapshot_for(session_id):
+        elicitation_id = event.get("elicitation_id")
+        params = event.get("params")
+        if not isinstance(elicitation_id, str) or not isinstance(params, dict):
+            continue
+        if params.get("target_session_id") not in (None, session_id) or params.get(
+            "native_delivery"
+        ):
+            continue
+        future = _harness_elicitation_registry.get(elicitation_id)
+        parked_here = (
+            future is not None
+            and not future.done()
+            and _harness_elicitation_owners.get(elicitation_id) == session_id
+        )
+        ask = _pending_policy_ask_writes.get(elicitation_id)
+        if parked_here or (ask is not None and ask.from_mcp):
+            ids.append(elicitation_id)
+    return ids
+
+
+# Long enough for the resolver to settle one prompt; Stop has already been delivered.
+_INTERRUPT_ELICITATION_CANCEL_TIMEOUT_S = 5.0
+
+
+async def _cancel_elicitations_for_interrupt(
+    session_id: str,
+    elicitation_ids: list[str],
+    conv: Conversation,
+    runner_router: RunnerRouter | None,
+    conversation_store: ConversationStore,
+    agent_store: AgentStore,
+    resolved_by: str | None,
+) -> None:
+    """
+    Cancel the prompts a stopped turn stranded, so each card settles and the composer unlocks.
+
+    Each goes through the same resolver as Reject, so a concurrent answer keeps its claim and
+    whatever was waiting reads the cancel as a denial.
+    """
+
+    async def cancel(elicitation_id: str) -> None:
+        if pending_elicitations.identity_for(session_id, elicitation_id) is None:
+            return  # Answered meanwhile.
+        data = {"elicitation_id": elicitation_id, "action": "cancel"}
+        try:
+            resolution = await asyncio.wait_for(
+                _resolve_elicitation(
+                    session_id,
+                    data,
+                    runner_router,
+                    conversation_store,
+                    resolved_by=resolved_by,
+                ),
+                timeout=_INTERRUPT_ELICITATION_CANCEL_TIMEOUT_S,
+            )
+            if resolution not in ("in_flight", "stale", "expired"):
+                await _apply_pending_policy_ask_writes(
+                    session_id, conv, conversation_store, agent_store, data
+                )
+        except Exception:  # The Stop itself already succeeded.
+            _logger.warning(
+                "Cancelling prompt %r on interrupt failed for %r",
+                elicitation_id,
+                session_id,
+                exc_info=True,
+            )
+
+    await asyncio.gather(*(cancel(elicitation_id) for elicitation_id in elicitation_ids))
 
 
 _PARENT_HAS_NO_RUNNER = "parent_has_no_runner"
@@ -3040,6 +3123,8 @@ def register_events_routes(
             interrupt_payload: dict[str, Any] = {"type": "interrupt"}
             response_id = None
             queued_pending_ids: list[str] = []
+            # Prompts open before the forward; one a later turn raises isn't this Stop's.
+            stopped_elicitation_ids: list[str] = []
             # The turn this Stop targets, named on ``session.interrupted`` so a
             # client can tell a late ack for it from a newer turn's events.
             stopped_turn_id: str | None = None
@@ -3089,6 +3174,7 @@ def register_events_routes(
                 # Read before the forward so a message sent after Stop stays live;
                 # marked only if the interrupt lands, else the turn may still run them.
                 queued_pending_ids = pending_inputs.pending_ids(session_id)
+                stopped_elicitation_ids = _turn_bound_elicitation_ids(session_id)
                 # Captured before the forward: by the time the runner answers, a
                 # newer turn may own the session's active response id.
                 stopped_turn_id = _session_active_response_cache.get(session_id)
@@ -3166,6 +3252,16 @@ def register_events_routes(
                 # Fence left as is: it was set for this Stop and nothing has lifted it.
                 _publish_interrupted(session_id, response_id=stopped_turn_id)
                 pending_inputs.mark_interrupted(session_id, queued_pending_ids)
+            if not codex_child and not superseded and stopped_elicitation_ids:
+                await _cancel_elicitations_for_interrupt(
+                    session_id,
+                    stopped_elicitation_ids,
+                    conv,
+                    runner_router,
+                    conversation_store,
+                    agent_store,
+                    created_by,
+                )
             if stop_codex_side_chat:
                 await asyncio.to_thread(
                     conversation_store.set_labels,
@@ -4326,12 +4422,13 @@ def register_events_routes(
             )
             return {"queued": False}
         if body.type == _EXTERNAL_MODEL_CHANGE_TYPE:
-            await _persist_external_model_change(
+            if await _persist_external_model_change(
                 session_id,
                 conv,
                 body,
                 conversation_store,
-            )
+            ):
+                _restore_refused_auto_after_model_change(session_id, conv)
             return {"queued": False}
         if body.type == _EXTERNAL_PERMISSION_MODE_CHANGE_TYPE:
             await _persist_external_permission_mode_change(

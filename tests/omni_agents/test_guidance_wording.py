@@ -7,6 +7,8 @@ import re
 import pytest
 
 from omnigent.omni_agents.guidance import (
+    CHECK_BEFORE_CLOSING_GUIDANCE,
+    KEEP_GOING_GUIDANCE,
     OMNI_GUIDANCE,
     REQUESTER_STEPS_GUIDANCE,
     ROLE_OMNI_GUIDANCE,
@@ -29,3 +31,55 @@ def test_a_clear_hand_off_starts_in_the_same_turn_with_its_assumptions() -> None
     assert "list those assumptions in `details`" in text
     assert "goes on the task's ticket as its ask once the task is recorded" in text
     assert "Never answer a hand-off with a list of questions in the chat." in text
+
+
+@pytest.mark.parametrize(
+    "guidance", [OMNI_GUIDANCE, ROLE_OMNI_GUIDANCE], ids=["front-desk", "role"]
+)
+def test_every_session_takes_the_clear_next_step_instead_of_offering_it(guidance: str) -> None:
+    assert KEEP_GOING_GUIDANCE in guidance
+    text = " ".join(KEEP_GOING_GUIDANCE.split())
+    assert "When the next step is clear, take it and say in one line what you did." in text
+    assert "retrying once or twice a step that failed for a passing reason" in text
+    assert "within your rules and the rest of this guidance" in text
+    assert 'Don\'t end a turn with "Should I…?" or "Do you want me to…?"' in text
+    # A refusal is a decision, not a failure to retry or route around.
+    assert "a declined approval, a denied permission or a blocked call" in text
+    assert "Don't retry it, and don't get the same result another way." in text
+    # Consistent with the front desk's "try another way" for its own board's edits.
+    assert "A comment on the ticket in place of a refused board edit is fine" in text
+    assert "Ask only when the answer would change the result" in text
+    assert "the question goes on its ticket as its ask" in text
+
+
+def test_a_job_with_several_steps_is_handed_off_not_run_in_the_chat() -> None:
+    # Only a recorded task shows in the agent's Tasks tab and on the Tasks page.
+    _, _, modes = OMNI_GUIDANCE.partition("### Pick a mode for every request")
+    hand_off = " ".join(modes.partition("- **Hand off:**")[2].partition("\n- ")[0].split())
+    assert "that has several steps" in hand_off
+    assert "never planned or worked through in this chat" in hand_off
+
+
+def test_guidance_answers_and_edits_from_the_board() -> None:
+    _, _, board = OMNI_GUIDANCE.partition("### Working from the board")
+    board = " ".join(board.partition("###")[0].split())
+    assert "Look it up" in board and "never say you can't see it without trying" in board
+    assert "Never point the person to the Tasks tab" in board
+    assert "never name tools, ids, labels" in board
+    assert "you make yourself on its ticket" in board
+    _, _, never_block = OMNI_GUIDANCE.partition("### Never block the chat")
+    never_block = " ".join(never_block.partition("###")[0].split())
+    assert "Lookups and edits on your own board" in never_block
+    assert "try another way" in never_block
+    assert "Never hand the edit back to the person" in never_block
+
+
+@pytest.mark.parametrize(
+    "guidance", [OMNI_GUIDANCE, ROLE_OMNI_GUIDANCE], ids=["front-desk", "role"]
+)
+def test_every_session_reproduces_before_closing_a_fix_as_not_needed(guidance: str) -> None:
+    assert CHECK_BEFORE_CLOSING_GUIDANCE in guidance
+    text = " ".join(CHECK_BEFORE_CLOSING_GUIDANCE.split())
+    assert "Reading or comparing the code isn't a check." in text
+    assert 'say "couldn\'t confirm"' in text
+    assert "leave the work open" in text

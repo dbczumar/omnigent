@@ -104,3 +104,28 @@ export function claudePermissionModeFromSession(
   if (flagIndex >= 0 && flagIndex + 1 < args.length) return args[flagIndex + 1];
   return null;
 }
+
+/** Shown while Claude Code runs a chat that asked for Auto in Manual. */
+export const CLAUDE_AUTO_UNAVAILABLE_NOTICE =
+  "Claude Code didn't start Auto in this chat, so it asks before edits and commands. " +
+  "Auto isn't offered on every model; Sonnet and Opus have it.";
+
+/**
+ * Whether Claude Code refused the Auto a chat launched with, as it does on a model
+ * without Auto. The stored launch mode stays Auto, so a relaunch on another model
+ * asks for it again.
+ */
+export function claudeAutoUnavailable(
+  session: { terminalLaunchArgs?: string[] | null } | null | undefined,
+  runningMode: string,
+): boolean {
+  if (runningMode !== CLAUDE_NATIVE_DEFAULT_PERMISSION_MODE) return false;
+  const args = session?.terminalLaunchArgs ?? [];
+  let launched: string | null = null;
+  // Options end at `--`; the last selector wins, as in Claude Code's parser.
+  for (let i = 0; i < args.length && args[i] !== "--"; i++) {
+    if (args[i] === "--permission-mode") launched = args[i + 1] ?? null;
+    else if (args[i]!.startsWith("--permission-mode=")) launched = args[i]!.slice(18);
+  }
+  return launched === "auto";
+}

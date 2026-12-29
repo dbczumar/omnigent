@@ -245,11 +245,13 @@ function renderDesktopPicker({
   hosts,
   harnessLabel = "Claude Code",
   modelPickerKind = "claude",
+  options = OPTIONS,
 }: {
   hostId?: string | null;
   hosts?: Host[];
   harnessLabel?: string;
-  modelPickerKind?: "claude" | null;
+  modelPickerKind?: "claude" | "codex" | "cursor" | null;
+  options?: typeof OPTIONS;
 } = {}) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   // The shared host list every useHosts consumer reads.
@@ -268,8 +270,8 @@ function renderDesktopPicker({
           effortLevels={["low", "medium", "high", "xhigh", "max"]}
           modelPickerKind={modelPickerKind}
           supportsModelReset={false}
-          codexModelOptions={OPTIONS}
-          modelLabelOptions={OPTIONS}
+          codexModelOptions={options}
+          modelLabelOptions={options}
           modelLabelHostId={hostId}
           costRoutingEligible={false}
           modelPickWakesSession={false}
@@ -367,6 +369,34 @@ it("picks a model in one click and an effort from the model's flyout", async () 
   fireEvent.click(await screen.findByTestId("composer-agent-effort-max"));
   await waitFor(() => expect(setEffort).toHaveBeenCalledWith("max"));
   expect(setModel).toHaveBeenCalledTimes(1);
+});
+
+it("an effort under the current model reported by its catalog id changes only the effort", async () => {
+  // Claude Code reports a workspace catalog id for the bare row the session picked.
+  useChatStore.setState({
+    conversationId: "active",
+    sessionHarness: "claude-native",
+    llmModel: "workspace.default.claude-opus-5-5",
+    sessionModelOverride: "claude-opus-5-5",
+    sessionReasoningEffort: null,
+  });
+  const store = useChatStore.getState();
+  const setModel = vi.spyOn(store, "setModel").mockResolvedValue(true);
+  const setEffort = vi.spyOn(store, "setEffort").mockResolvedValue();
+  renderDesktopPicker({
+    options: [
+      { id: "claude-opus-5-5", displayName: "Claude Opus 5.5" },
+      { id: "claude-sonnet-4-6", displayName: "Claude Sonnet 4.6" },
+    ],
+  });
+  fireEvent.keyDown(screen.getByTestId("composer-config-gear"), { key: "ArrowDown" });
+
+  const current = await screen.findByTestId("composer-agent-model-claude-opus-5-5");
+  expect(current.getAttribute("aria-checked")).toBe("true");
+  fireEvent.keyDown(current, { key: "ArrowRight" });
+  fireEvent.click(await screen.findByTestId("composer-agent-effort-medium"));
+  await waitFor(() => expect(setEffort).toHaveBeenCalledWith("medium"));
+  expect(setModel).not.toHaveBeenCalled();
 });
 
 it("an effort under another model switches to that model at that effort", async () => {
@@ -694,6 +724,54 @@ it("gates by an offline host's last readiness report", async () => {
     expect(screen.getByTestId("composer-harness-codex")).not.toHaveAttribute("data-disabled"),
   );
   expect(screen.queryByTestId("composer-harness-pi")).toBeNull();
+});
+
+it.each([
+  ["desktop", false],
+  ["phone", true],
+])(
+  "right after a switch to Codex, names its default model with the effort on %s",
+  async (_, mobile) => {
+    viewport.mobile = mobile;
+    // A switched session has no report from Codex yet, and its model list is still empty.
+    useChatStore.setState({
+      conversationId: "active",
+      sessionHarness: "codex-native",
+      llmModel: null,
+      sessionReasoningEffort: "high",
+    });
+    renderDesktopPicker({ harnessLabel: "Codex", modelPickerKind: "codex", options: [] });
+    const gear = screen.getByTestId("composer-config-gear");
+    expect(gear).toHaveTextContent("Default·High");
+    expect(screen.queryByTestId("composer-model-loading")).toBeNull();
+    fireEvent.keyDown(gear, { key: "ArrowDown" });
+    const menu = await screen.findByTestId("composer-agent-menu");
+    expect(menu).not.toHaveTextContent(/Loading model|Model name unavailable/);
+  },
+);
+
+it("doesn't call a kept model request the default after a switch", () => {
+  useChatStore.setState({
+    conversationId: "active",
+    sessionHarness: "codex-native",
+    llmModel: null,
+    sessionModelOverride: "gpt-5.5",
+    sessionReasoningEffort: "high",
+  });
+  renderDesktopPicker({ harnessLabel: "Codex", modelPickerKind: "codex", options: [] });
+  expect(screen.getByTestId("composer-config-gear")).not.toHaveTextContent("Default");
+});
+
+it("doesn't call a vendor-owned model the default before it is reported", () => {
+  useChatStore.setState({
+    conversationId: "active",
+    sessionHarness: "cursor-native",
+    llmModel: null,
+    nativeVendorOwnsModel: true,
+    sessionReasoningEffort: "high",
+  });
+  renderDesktopPicker({ harnessLabel: "Cursor", modelPickerKind: "cursor", options: [] });
+  expect(screen.getByTestId("composer-config-gear")).not.toHaveTextContent("Default");
 });
 
 it("names a Claude model id by its family next to the effort", () => {
