@@ -4,6 +4,7 @@ import {
   removeNestedSessionDraft,
 } from "@/lib/nestedSessionDrafts";
 import {
+  canChatWithOmniAgent,
   listOmniAgents,
   OMNI_AGENT_THREAD_LABEL,
   OMNI_AGENTS_QUERY_KEY,
@@ -444,7 +445,7 @@ import {
 } from "@/hooks/useHostWorktrees";
 import { useNativeServerSwitcherForMainSurface } from "@/hooks/useNativeServerSwitcher";
 import type { WorkspaceFile } from "@/hooks/useWorkspaceChangedFiles";
-import type { Conversation } from "@/hooks/useConversations";
+import type { Conversation, ProjectSummary } from "@/hooks/useConversations";
 import type { NativeModelOption } from "@/lib/types";
 import { codexEffortLevelsForModel } from "@/lib/codexNativeModels";
 import {
@@ -2695,7 +2696,27 @@ function NewChatLandingContent({
       !projectList.some((project) => project.id === retained.id);
     if (retained.name !== projectParam || removed) draftState.createdProject = undefined;
   }, [draftState, projectParam, projectList, projectsUpdatedAt]);
-  const resolvedProject = useProjectNameResolution(projectParam, projectList);
+  const ownedProject = useProjectNameResolution(projectParam, projectList);
+  // An agent shared with the viewer isn't one of their projects, so its link names it
+  // by id (`?agent=`): the chat files into it as their thread, never into a same-named
+  // project of their own or a new one.
+  const sharedAgentId = projectParam !== "" ? (searchParams.get("agent") ?? "") : "";
+  const lookUpSharedAgent = sharedAgentId !== "";
+  const { data: listedAgents, isPending: listedAgentsPending } = useQuery({
+    queryKey: OMNI_AGENTS_QUERY_KEY,
+    queryFn: ({ signal }) => listOmniAgents(signal),
+    enabled: lookUpSharedAgent,
+  });
+  const sharedAgent = lookUpSharedAgent
+    ? listedAgents?.find(
+        (agent) =>
+          agent.shared === true && agent.id === sharedAgentId && canChatWithOmniAgent(agent),
+      )
+    : undefined;
+  const sharedAgentPending = lookUpSharedAgent && listedAgentsPending;
+  const resolvedProject: ProjectSummary | undefined = sharedAgent
+    ? { id: sharedAgent.project_id, name: sharedAgent.name, omni_agent_id: sharedAgent.id }
+    : ownedProject;
   const configProjectId = projectParam !== "" ? (resolvedProject?.id ?? null) : null;
   const { data: storedProjectConfig, isLoading: projectConfigLoading } =
     useProjectConfig(configProjectId);
@@ -7361,6 +7382,9 @@ function NewChatLandingContent({
       };
       // File atomically into the selected project.
       let createProjectId = selectedProject !== "" ? configProjectId : null;
+      if (selectedProject && createProjectId === null && sharedAgentPending) {
+        throw new Error("Still loading this agent; try again in a moment.");
+      }
       if (selectedProject && createProjectId === null) {
         const project =
           draftState.createdProject?.name === selectedProject
@@ -7394,7 +7418,11 @@ function NewChatLandingContent({
       const createLabels: Record<string, string> = { ...baseLabels, ...composerContextLabels };
       // A new chat in an agent's project becomes the viewer's thread with it; the
       // server keeps the oldest if one already existed. Sibling/nested sessions aren't threads.
-      if (!siblingSource && resolvedProject?.omni_agent_id && createProjectId === resolvedProject.id)
+      if (
+        !siblingSource &&
+        resolvedProject?.omni_agent_id &&
+        createProjectId === resolvedProject.id
+      )
         createLabels[OMNI_AGENT_THREAD_LABEL] = resolvedProject.omni_agent_id;
 
       if (siblingSource) createLabels[CLIENT_CREATE_TOKEN_LABEL] = nestedProvisional.token;

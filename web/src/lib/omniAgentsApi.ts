@@ -19,8 +19,10 @@ export interface OmniAgent {
   owner: string | null;
   /** Whose credentials the agent's work runs as; defaults to the owner, who alone sets it. */
   identity?: string | null;
-  /** The caller's access: `"owner"`, `"manager"` or `"editor"`. */
+  /** The caller's access: `"owner"`, or `"manager"`, `"editor"` or `"viewer"` when shared. */
   access?: string;
+  /** Another person's agent, shared with the caller. */
+  shared?: boolean;
   icon: "starfish" | null;
   /** Harness the agent's workers run on, when one is set. */
   worker_harness: string | null;
@@ -53,7 +55,7 @@ async function json<T>(res: Response): Promise<T> {
   return (await res.json()) as T;
 }
 
-/** Omni first, then the caller's own agents. */
+/** Omni first, then the caller's own agents, then the agents shared with them. */
 export async function listOmniAgents(signal?: AbortSignal): Promise<OmniAgent[]> {
   const body = await json<{ data: OmniAgent[] }>(await authenticatedFetch(BASE, { signal }));
   return body.data;
@@ -128,6 +130,11 @@ export async function resetOmni(): Promise<OmniAgent> {
 /** The agent's Settings page. */
 export function omniAgentSettingsPath(agentId: string): string {
   return `/agents/${encodeURIComponent(agentId)}`;
+}
+
+/** Whether the caller may chat with the agent: anyone but a Viewer of a shared one. */
+export function canChatWithOmniAgent(agent: Pick<OmniAgent, "access">): boolean {
+  return agent.access !== "viewer";
 }
 
 /** Whether the caller may change the agent's settings: its owner and Managers. */

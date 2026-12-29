@@ -34,9 +34,11 @@ import { useNavigate } from "@/lib/routing";
 import { cn } from "@/lib/utils";
 import {
   OMNI_AGENTS_QUERY_KEY,
+  canChatWithOmniAgent,
   createOmniAgent,
   getOmniAgentThread,
   listOmniAgents,
+  omniAgentSettingsPath,
   promoteOmniAgent,
   type OmniAgent,
 } from "@/lib/omniAgentsApi";
@@ -45,9 +47,10 @@ import { SIDEBAR_HOVER_HIGHLIGHT, SIDEBAR_ROW } from "./sidebarStyles";
 
 /** Where a click on an agent goes: its thread, or a new chat in its project. */
 export function agentDestination(agent: OmniAgent, conversationId: string | null): string {
-  return conversationId
-    ? `/c/${encodeURIComponent(conversationId)}`
-    : `/?project=${encodeURIComponent(agent.name)}`;
+  if (conversationId) return `/c/${encodeURIComponent(conversationId)}`;
+  const project = `/?project=${encodeURIComponent(agent.name)}`;
+  // Someone else's agent isn't among the viewer's projects, so name it by id.
+  return agent.shared ? `${project}&agent=${encodeURIComponent(agent.id)}` : project;
 }
 
 function AgentIcon({ agent }: { agent: OmniAgent }) {
@@ -84,7 +87,10 @@ export function nestAgents(agents: OmniAgent[]): { agent: OmniAgent; children: O
   return roots.map((agent) => ({ agent, children: children.get(agent.id) ?? [] }));
 }
 
-/** Omni first, then the viewer's agents; a click opens the viewer's one thread. */
+/**
+ * Omni first, then the viewer's agents, then those shared with them; a click opens
+ * the viewer's own thread with the agent.
+ */
 export function AgentsSection() {
   const navigate = useNavigate();
   const [collapsed, setCollapsed] = useState(false);
@@ -107,6 +113,11 @@ export function AgentsSection() {
       // No thread to show; a new chat in the agent's project starts one.
     }
     if (agent.is_new) void queryClient.invalidateQueries({ queryKey: OMNI_AGENTS_QUERY_KEY });
+    // A Viewer can't start a chat with it, so without a thread they get its page.
+    if (conversationId === null && !canChatWithOmniAgent(agent)) {
+      navigate(omniAgentSettingsPath(agent.id));
+      return;
+    }
     navigate(agentDestination(agent, conversationId));
   };
 
@@ -115,7 +126,8 @@ export function AgentsSection() {
     await queryClient.invalidateQueries({ queryKey: OMNI_AGENTS_QUERY_KEY });
   };
 
-  const tree = nestAgents(agents);
+  const tree = nestAgents(agents.filter((agent) => !agent.shared));
+  const shared = agents.filter((agent) => agent.shared);
 
   return (
     <section data-testid="sidebar-agents">
@@ -185,6 +197,20 @@ export function AgentsSection() {
               </li>
             );
           })}
+          {shared.length > 0 && (
+            <li data-testid="sidebar-agents-shared">
+              <div className="px-2 pt-2 pb-1 text-xs text-muted-foreground max-md:px-4">
+                Shared with me
+              </div>
+              <ul className="flex flex-col">
+                {shared.map((agent) => (
+                  <li key={agent.id}>
+                    <AgentRow agent={agent} onOpen={() => void open(agent)} />
+                  </li>
+                ))}
+              </ul>
+            </li>
+          )}
         </ul>
       )}
       <NewAgentDialog
@@ -240,7 +266,9 @@ function AgentRow({
         <Button
           variant="ghost"
           size="icon"
-          aria-label={caret.open ? `Hide agents ${agent.name} made` : `Show agents ${agent.name} made`}
+          aria-label={
+            caret.open ? `Hide agents ${agent.name} made` : `Show agents ${agent.name} made`
+          }
           aria-expanded={caret.open}
           data-testid={`${testId}-caret`}
           className="absolute top-1/2 right-1 size-6 -translate-y-1/2"

@@ -127,3 +127,43 @@ it("offers the agent row actions and Promote moves the agent to the top level", 
   expect(rows).toEqual(["sidebar-agent-omni", "sidebar-agent-deploys"]);
   expect(screen.queryByTestId("sidebar-agent-deploys-menu")).toBeNull();
 });
+
+it("lists agents shared with the viewer under their own heading, with no row menu", async () => {
+  const shared = agent("desk", {
+    name: "Release desk",
+    owner: "alice@example.com",
+    access: "editor",
+    shared: true,
+  });
+  api.listOmniAgents.mockResolvedValue([omni, agent("authoring"), shared]);
+  api.getOmniAgentThread.mockResolvedValue({ agent_id: "desk", conversation_id: null });
+  renderSection();
+
+  const group = await screen.findByTestId("sidebar-agents-shared");
+  expect(group.textContent).toContain("Shared with me");
+  expect(group.querySelector('[data-testid="sidebar-agent-desk"]')).toBeTruthy();
+  expect(group.querySelector('[data-testid="sidebar-agent-authoring"]')).toBeNull();
+  expect(screen.queryByTestId("sidebar-agent-desk-menu")).toBeNull();
+
+  // An Editor without a thread yet starts one from the composer.
+  fireEvent.click(screen.getByTestId("sidebar-agent-desk"));
+  await waitFor(() => expect(navigate).toHaveBeenCalledWith("/?project=Release%20desk&agent=desk"));
+});
+
+it("sends a Viewer with no thread to the shared agent's page", async () => {
+  const shared = agent("desk", { owner: "alice@example.com", access: "viewer", shared: true });
+  api.listOmniAgents.mockResolvedValue([omni, shared]);
+  api.getOmniAgentThread.mockResolvedValue({ agent_id: "desk", conversation_id: null });
+  renderSection();
+
+  fireEvent.click(await screen.findByTestId("sidebar-agent-desk"));
+  await waitFor(() => expect(navigate).toHaveBeenCalledWith("/agents/desk"));
+});
+
+it("leaves the shared heading out when nothing is shared", async () => {
+  api.listOmniAgents.mockResolvedValue([omni, agent("authoring")]);
+  renderSection();
+
+  expect(await screen.findByTestId("sidebar-agent-authoring")).toBeTruthy();
+  expect(screen.queryByTestId("sidebar-agents-shared")).toBeNull();
+});
