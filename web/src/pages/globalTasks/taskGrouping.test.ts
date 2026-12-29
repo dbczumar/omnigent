@@ -84,7 +84,7 @@ describe("taskGrouping", () => {
       ["In progress", ["working", "older-server"]],
       ["Not started", ["waiting"]],
     ]);
-    const options = filterOptions(tasks).state;
+    const options = filterOptions(tasks, { doneOpen: false }).state;
     expect(options.map((option) => [option.label, option.count])).toEqual([
       ["Canceled", 1],
       ["Done", 1],
@@ -101,15 +101,40 @@ describe("taskGrouping", () => {
   });
 
   it("always offers No project and counts each choice", () => {
-    const options = filterOptions([
-      task("a"),
-      task("b"),
-      task("c", { project_id: "p-b", project_name: "Beta" }),
-    ]);
+    const options = filterOptions(
+      [task("a"), task("b"), task("c", { project_id: "p-b", project_name: "Beta" })],
+      { doneOpen: false },
+    );
     expect(options.project).toEqual([
       { value: "p-a", label: "Alpha", count: 2 },
       { value: "p-b", label: "Beta", count: 1 },
       { value: NO_PROJECT, label: "No project", count: 0 },
+    ]);
+  });
+
+  it("counts done tasks only while Done is unfolded, but always offers their choices", () => {
+    const tasks = [
+      task("a", { agent: "Reviewer" }),
+      task("b", { agent: "Reviewer", state: "done" }),
+      task("c", { agent: "Tester", state: "done", canceled: true }),
+      // Still waiting on the viewer, so it's listed under Needs you rather than folded.
+      task("d", { agent: "Reviewer", state: "done", needs_you: true }),
+    ];
+    const counts = (doneOpen: boolean) => {
+      const { agent, project } = filterOptions(tasks, { doneOpen });
+      return [...agent, ...project].map(({ label, count }) => [label, count]);
+    };
+    expect(counts(false)).toEqual([
+      ["Reviewer", 2],
+      ["Tester", 0],
+      ["Alpha", 2],
+      ["No project", 0],
+    ]);
+    expect(counts(true)).toEqual([
+      ["Reviewer", 3],
+      ["Tester", 1],
+      ["Alpha", 4],
+      ["No project", 0],
     ]);
   });
 
@@ -121,7 +146,9 @@ describe("taskGrouping", () => {
       agent_id: "p-omni",
       agent_builtin: "omni",
     });
-    const options = filterOptions([omni, task("r", { agent: "Reviewer" }), task("u")]);
+    const options = filterOptions([omni, task("r", { agent: "Reviewer" }), task("u")], {
+      doneOpen: false,
+    });
     expect(options.project).toEqual([
       { value: "p-a", label: "Alpha", count: 2 },
       { value: NO_PROJECT, label: "No project", count: 1 },

@@ -506,6 +506,35 @@ describe("GlobalTasksPage", () => {
     expect(late).toHaveClass("text-red-700");
   });
 
+  it("counts in the filter menus the rows the list shows, as Done folds and unfolds", async () => {
+    renderPage();
+    const user = userEvent.setup();
+    const done = await screen.findByTestId("global-tasks-done");
+    const unassigned = async () => {
+      await user.click(screen.getByTestId("global-tasks-filter"));
+      await user.click(await screen.findByTestId("global-tasks-filter-agent"));
+      const item = await screen.findByRole("menuitemcheckbox", { name: /Unassigned/ });
+      const text = item.textContent;
+      await user.keyboard("{Escape}{Escape}");
+      return text;
+    };
+    expect(await unassigned()).toBe("Unassigned2");
+    await user.click(within(done).getByRole("button", { name: /Done this week/ }));
+    expect(await unassigned()).toBe("Unassigned4");
+    await user.click(within(done).getByRole("button", { name: /Done this week/ }));
+    expect(await unassigned()).toBe("Unassigned2");
+  });
+
+  it("opens New task with a tall brief box and one calendar icon", async () => {
+    renderPage();
+    await userEvent.click(screen.getByTestId("global-tasks-new"));
+    expect(await screen.findByTestId("new-task-description")).toHaveClass("min-h-30");
+    const date = screen.getByTestId("new-task-target-date");
+    // The browser's button is see-through and covers our icon.
+    expect(date).toHaveClass("[&::-webkit-calendar-picker-indicator]:bg-none");
+    expect(date.closest("label")!.querySelectorAll("svg")).toHaveLength(1);
+  });
+
   it("makes the toolbar's controls full tap targets on a phone", async () => {
     renderPage();
     await screen.findByTestId("global-tasks-list");

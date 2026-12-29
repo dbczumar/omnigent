@@ -252,8 +252,9 @@ export function NewTaskDialog({
               </Command>
             </PopoverContent>
           </Popover>
-          <label className="relative flex h-9 items-center gap-2 rounded-md border border-input px-3 text-sm max-md:h-11">
-            <CalendarIcon className="size-4 text-muted-foreground" />
+          <label className="relative flex h-9 items-center rounded-md border border-input px-3 text-sm max-md:h-11">
+            {/* Desktop Firefox draws its own icon, which can't be restyled, so ours gives way. */}
+            <CalendarIcon className="size-4 shrink-0 text-muted-foreground md:supports-[-moz-appearance:none]:hidden" />
             {/* An empty date field shows the browser's "mm/dd/yyyy"; it reads as the field's name
                 instead until it's focused or filled. */}
             <input
@@ -262,7 +263,9 @@ export function NewTaskDialog({
               aria-label="Target date (optional)"
               data-testid="new-task-target-date"
               className={cn(
-                "peer min-w-0 flex-1 bg-transparent outline-none",
+                "peer absolute inset-0 size-full min-w-0 rounded-md bg-transparent pr-3 pl-9 outline-none md:supports-[-moz-appearance:none]:pl-3",
+                // The browser's picker button lies unseen over our icon, so one icon opens it.
+                "[&::-webkit-calendar-picker-indicator]:absolute [&::-webkit-calendar-picker-indicator]:inset-y-0 [&::-webkit-calendar-picker-indicator]:left-0 [&::-webkit-calendar-picker-indicator]:m-0 [&::-webkit-calendar-picker-indicator]:h-full [&::-webkit-calendar-picker-indicator]:w-9 [&::-webkit-calendar-picker-indicator]:cursor-pointer [&::-webkit-calendar-picker-indicator]:rounded-md [&::-webkit-calendar-picker-indicator]:bg-none [&::-webkit-calendar-picker-indicator]:p-0",
                 !targetDate && !targetDatePartial && "text-transparent focus:text-foreground",
               )}
               onChange={(event) => {
@@ -275,7 +278,7 @@ export function NewTaskDialog({
             {!targetDate && !targetDatePartial && (
               <span
                 aria-hidden
-                className="pointer-events-none absolute right-3 left-9 truncate whitespace-nowrap text-muted-foreground peer-focus:hidden"
+                className="pointer-events-none absolute right-3 left-9 truncate whitespace-nowrap text-muted-foreground peer-focus:hidden md:supports-[-moz-appearance:none]:right-9 md:supports-[-moz-appearance:none]:left-3"
               >
                 Target date (optional)
               </span>
@@ -295,7 +298,8 @@ export function NewTaskDialog({
         </div>
         <Textarea
           value={description}
-          rows={5}
+          // Grows with the brief, then scrolls, so Create task stays on screen.
+          className="max-h-[40dvh] min-h-30"
           aria-label="What done looks like"
           data-testid="new-task-description"
           placeholder="What does done look like? Add any context the agent needs."
