@@ -556,8 +556,9 @@ def trigger_template_config(
         "instructions": template.get("instructions"),
         # The form starts some events checked, where the person sees and can clear it; an
         # agent posts on the person's behalf only when they asked it to.
-        "linkBack": link_back is True,
-        **({"linkBackTouched": True} if link_back is not None else {}),
+        # A non-bool is kept so trigger_config_error refuses it, not read as off.
+        "linkBack": False if link_back is None else link_back,
+        "linkBackTouched": True,
         "worker": {
             "placement": "managed" if managed else "same_host",
             "agentId": None,

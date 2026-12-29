@@ -408,3 +408,22 @@ def test_an_agents_watch_posts_nothing_unless_asked() -> None:
     }
     assert trigger_template_config(template)["linkBack"] is False
     assert trigger_template_config({**template, "link_back": True})["linkBack"] is True
+
+
+@pytest.mark.parametrize("link_back", ["true", 1])
+def test_an_agents_watch_with_a_non_boolean_link_back_is_refused(link_back: object) -> None:
+    """Read as off, it would pass the card as posting nothing, then post once parsed."""
+    from omnigent.server.scheduled.trigger_templates import (
+        trigger_template_config,
+        trigger_template_error,
+    )
+
+    template = {
+        "source": "pagerduty",
+        "event": "triggered",
+        "scope": "Omnigent",
+        "scope_operator": "contains",
+        "instructions": "Investigate the incident.",
+        "link_back": link_back,
+    }
+    assert "linkBack" in (trigger_template_error(trigger_template_config(template)) or "")

@@ -76,6 +76,7 @@ async def test_a_trigger_template_saves_what_its_form_would(
         "conditions": [{"field": "urgency", "operator": "is", "value": "high"}],
         "instructions": "Investigate the incident and post what you find.",
         "linkBack": False,
+        "linkBackTouched": True,
         "worker": {"placement": "same_host", "agentId": None, "model": "", "effort": ""},
     }
     assert "Investigate the incident and post what you find." in body
