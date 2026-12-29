@@ -610,7 +610,6 @@ export function ChatHeader({
       </>
     ) : null;
   const showShare = !pending && canShare;
-  const paneViewToggleShown = !viewToggleHidden && viewToggleHost != null;
   // Session actions (pin/share/rename/project/archive/delete). Desktop hangs
   // them off the breadcrumb title; mobile puts the kebab in the right-hand
   // control cluster instead — the native iOS/Android shells hide the
@@ -632,8 +631,7 @@ export function ChatHeader({
         onFork={onFork}
         hasAgentInfo={isMobile && hasAgentInfo}
         onAgentInfo={onAgentInfo}
-        // A switch already showing in the agent pane's strip isn't repeated here.
-        viewItems={isMobile && !paneViewToggleShown ? <ViewModeMenuItems /> : null}
+        viewItems={isMobile ? <ViewModeMenuItems /> : null}
         workspaceItems={isMobile ? workspaceItems : null}
         agentChat={agentChat}
       />

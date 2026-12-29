@@ -131,7 +131,12 @@ def test_omni_chat_header_has_no_share_and_a_short_menu(page: Page, agent_server
     expect(title).to_contain_text("private to you", timeout=60_000)
     expect(page.get_by_role("button", name="Share session")).to_have_count(0)
     # The scope line reads in full rather than being cut off by the header's buttons.
-    assert title.evaluate("el => el.scrollWidth <= el.clientWidth + 1")
+    page.wait_for_function(
+        """() => {
+            const el = document.querySelector('[data-testid="agent-chat-title"]');
+            return el !== null && el.scrollWidth <= el.clientWidth + 1;
+        }"""
+    )
 
     items = _menu_items(page)
     _assert_no_session_tools(items)

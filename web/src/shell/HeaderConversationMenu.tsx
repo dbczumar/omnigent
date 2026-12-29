@@ -123,7 +123,7 @@ interface HeaderConversationMenuProps {
   /**
    * A person's thread with an agent. It keeps the actions that fit a standing chat with
    * one agent and drops the session-tool ones (nested agents, pin, fork, export, unread,
-   * move), which its sidebar row and the command palette still offer.
+   * move); its sidebar row still offers them.
    */
   agentChat?: boolean;
 }
