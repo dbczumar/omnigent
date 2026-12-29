@@ -10422,9 +10422,13 @@ async def _standing_approvals_for_launch(
     if server_client is None or not ask:
         return []
     try:
-        response = await server_client.get(
-            f"/v1/sessions/{urllib.parse.quote(session_id, safe='')}/standing-approvals",
-            timeout=_LAUNCH_CONFIG_FETCH_TIMEOUT_S,
+        response = await wait_out_rate_limits(
+            functools.partial(
+                server_client.get,
+                f"/v1/sessions/{urllib.parse.quote(session_id, safe='')}/standing-approvals",
+                timeout=_LAUNCH_CONFIG_FETCH_TIMEOUT_S,
+            ),
+            budget_s=_LAUNCH_CONFIG_RATE_LIMIT_BUDGET_S,
         )
         data = response.json().get("data") if response.status_code == 200 else None
     except (httpx.HTTPError, ValueError, AttributeError):

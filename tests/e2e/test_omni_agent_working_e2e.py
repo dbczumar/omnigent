@@ -65,7 +65,8 @@ async def test_an_agents_running_worker_spins_its_agent_and_task_for_who_watches
 
     idle = {"agents": [], "tasks": []}
     for headers in (AS_ALICE, AS_BOB, AS_CAROL):
-        assert {k: v for k, v in (await _working(client, headers)).items() if k != "object"} == idle
+        working = await _working(client, headers)
+        assert {k: v for k, v in working.items() if k != "object"} == idle
 
     session = store.get_conversation(worker)
     assert session is not None and session.runner_id is not None

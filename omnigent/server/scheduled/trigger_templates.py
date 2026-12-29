@@ -470,7 +470,7 @@ def _placeholder_scope_error(config: dict[str, Any]) -> str | None:
     template = TRIGGER_TEMPLATES[source]
     event = _event(source, config["event"])
     prefix = _scope_prefix(event)
-    label = "person" if prefix == "@" else event.get("scope_label", template["scope_label"])
+    label = "person" if prefix == "@" else str(event.get("scope_label", template["scope_label"]))
     plural = "people" if label == "person" else f"{label}s"
     words_refused = config.get("scopeOperator") != "contains"
     bare_word = "?" if source == "pagerduty" else ""
