@@ -38,17 +38,16 @@ from tests.server.test_omni_agent_sessions import _register
 
 
 def test_reply_names_who_does_it_in_plain_words_in_one_line() -> None:
-    assert hand_off_line("T-3", "Fix the export.") == (
-        "I've recorded T-3: Fix the export. Follow along in the tray."
+    assert hand_off_line("Fix the export.") == (
+        'I\'ve added "Fix the export" to your tasks. Follow along in the tray.'
     )
-    line = hand_off_line("T-3", "Fix the export", via="Authoring PRs")
-    assert line == (
-        "I've handed T-3 (Fix the export) to Authoring PRs. I'll pass on what it says here."
-    )
-    assert "\n" not in line
-    failed = hand_off_line("T-3", "Fix", via="A", failure="its thread has no machine to run on")
-    assert failed == (
-        "I couldn't hand T-3 (Fix) to A: its thread has no machine to run on. It's marked Stuck."
+    # Every hand-off reads the same: no board number, no echo of the request.
+    line = hand_off_line("Fix the export", via="Authoring PRs")
+    assert line == "Handed to Authoring PRs."
+    failed = hand_off_line("Fix", via="A", failure="its thread has no machine to run on")
+    assert (
+        failed
+        == "I couldn't hand this to A: its thread has no machine to run on. It's marked Stuck."
     )
 
 
