@@ -4,10 +4,14 @@ The server sends ``POST /v1/sessions/{session_id}/instructions`` with
 ``{"session_instructions": text}`` to runners that advertise the project-instruction
 refresh capability. The request stops here, so no process or terminal launch can
 follow it. A session's launch reads the saved text at its next launch.
+
+The body may also carry ``agent_skills``, an Omni Agent's current skills, which are
+saved and written at once into the skill folders the session's harness watches.
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 from typing import Any
@@ -15,6 +19,7 @@ from urllib.parse import unquote
 
 from starlette.types import ASGIApp, Receive, Scope, Send
 
+from omnigent.runner.agent_skills import remember_agent_skills
 from omnigent.runner.session_instructions import remember_session_instructions
 
 _PATH = re.compile(r"^/v1/sessions/([^/]+)/instructions$")
@@ -66,6 +71,8 @@ def refresh_only(app: ASGIApp) -> ASGIApp:
             await _respond(send, 400, {"error": "invalid_request"})
             return
         remember_session_instructions(session_id, text)
+        if isinstance(body.get("agent_skills"), list):
+            await asyncio.to_thread(remember_agent_skills, session_id, body["agent_skills"])
         await _respond(send, 200, {"session_id": session_id, "saved": True})
 
     return asgi

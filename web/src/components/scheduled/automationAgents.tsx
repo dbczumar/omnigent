@@ -1,0 +1,87 @@
+// The agents an automation can be aimed at: the list the New automation picker offers,
+// the agent's name and icon on automation rows and pages, and the Manager-only lock on
+// a shared agent's automations.
+
+import { useQuery } from "@tanstack/react-query";
+import starfishIcon from "@/assets/omnigent-starfish-icon.png";
+import { listOmniAgents, OMNI_AGENTS_QUERY_KEY } from "@/lib/omniAgentsApi";
+import type { ScheduledTask } from "@/lib/scheduledTasksApi";
+import { cn } from "@/lib/utils";
+
+export interface AutomationAgent {
+  id: string;
+  name: string;
+  builtin: string | null;
+}
+
+/**
+ * Omni first, then the viewer's agents. A server without agents fails the read (no
+ * retry), which leaves `data` undefined and the modal on today's pickers.
+ */
+export function useAutomationAgents(enabled: boolean) {
+  return useQuery({
+    queryKey: OMNI_AGENTS_QUERY_KEY,
+    queryFn: ({ signal }) => listOmniAgents(signal),
+    // Only an agent's owner and Managers can aim automations at it.
+    select: (agents): AutomationAgent[] =>
+      agents
+        .filter((agent) => agent.access !== "editor")
+        .map((agent) => ({ id: agent.id, name: agent.name, builtin: agent.builtin })),
+    enabled,
+    staleTime: 30_000,
+    retry: false,
+  });
+}
+
+/** The agent's mark: Omni's starfish, else its initial. */
+export function AutomationAgentIcon({
+  agent,
+  className,
+}: {
+  agent: Pick<AutomationAgent, "name" | "builtin">;
+  className?: string;
+}) {
+  if (agent.builtin === "omni") {
+    return <img src={starfishIcon} alt="" className={cn("size-3.5 shrink-0", className)} />;
+  }
+  return (
+    <span
+      aria-hidden="true"
+      className={cn(
+        "inline-flex size-3.5 shrink-0 items-center justify-center rounded-[3px] bg-sky-600 text-[9px] font-semibold text-white",
+        className,
+      )}
+    >
+      {agent.name.trim().charAt(0).toUpperCase() || "A"}
+    </span>
+  );
+}
+
+/** "· <icon> Omni" after an automation's schedule line; nothing for other automations. */
+export function AutomationAgentSuffix({ task }: { task: Pick<ScheduledTask, "omniAgent"> }) {
+  const agent = task.omniAgent;
+  if (!agent) return null;
+  return (
+    <>
+      {" · "}
+      <span
+        className="inline-flex items-center gap-1 align-middle"
+        data-testid="task-agent"
+        data-agent-id={agent.id}
+      >
+        <AutomationAgentIcon agent={agent} />
+        {agent.name}
+      </span>
+    </>
+  );
+}
+
+/**
+ * Why the viewer can't change this automation: it belongs to a shared agent they don't
+ * manage. `null` when nothing locks it this way.
+ */
+export function agentManagerLock(task: Pick<ScheduledTask, "omniAgent">): string | null {
+  const agent = task.omniAgent;
+  if (!agent || agent.canManage) return null;
+  return "Only the agent's Managers can change its automations.";
+}

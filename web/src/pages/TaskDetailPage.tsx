@@ -31,6 +31,7 @@ import {
   TriangleAlertIcon,
 } from "lucide-react";
 import { Link, useNavigate, useParams, useRebasePath, useSearchParams } from "@/lib/routing";
+import { factoryTicketPath } from "@/lib/factoryTicketReferences";
 import { getShareableSessionLink } from "@/lib/shareLink";
 import { PageScroll } from "@/components/PageScroll";
 import { NotFoundPage } from "@/pages/NotFoundPage";
@@ -51,6 +52,7 @@ import {
   automationDetailActions,
   automationAction,
 } from "@/components/scheduled/automationDetailActions";
+import { AutomationAgentSuffix, agentManagerLock } from "@/components/scheduled/automationAgents";
 import {
   automationOwnerName,
   isSharedWithViewer,
@@ -436,6 +438,7 @@ function TaskDetailContent({
     ? describeOmnigentEventTrigger(task.triggerConfig)
     : describeSchedule(task.rrule, task.timezone);
   const readOnly = isSharedWithViewer(task);
+  const agentLock = agentManagerLock(task);
   const canShare = canShareAutomation(info, viewerId, task.ownerUserId);
   // As for sessions, a reason such as sharing off disables Share rather than hiding it.
   const shareDisabledReason = automationShareDisabledReason(info, task);
@@ -453,6 +456,7 @@ function TaskDetailContent({
     canShare,
     shareDisabledReason,
     watcherLock: watcher.lock,
+    agentLock,
   });
   const actionAvailable = (id: AutomationDetailActionId) =>
     automationDetailActionAvailable(actions, id);
@@ -575,7 +579,7 @@ function TaskDetailContent({
           )}
         </div>
         <div className="flex shrink-0 items-center gap-2">
-          {(watcher.lock || readOnly) &&
+          {(watcher.lock || readOnly || agentLock) &&
           !shareAvailability.available &&
           isCommandListed(shareAvailability) ? (
             <FactoryWatcherAction
@@ -631,10 +635,10 @@ function TaskDetailContent({
             ))
           )}
           <OwnerOnly
-            readOnly={readOnly}
+            readOnly={readOnly || agentLock !== null}
             watcherRestricted={watcher.restricted}
             label="Edit automation"
-            reason={OWNER_ONLY_REASONS.edit}
+            reason={agentLock ?? OWNER_ONLY_REASONS.edit}
           >
             <Button
               variant="ghost"
@@ -648,10 +652,10 @@ function TaskDetailContent({
             </Button>
           </OwnerOnly>
           <OwnerOnly
-            readOnly={readOnly}
+            readOnly={readOnly || agentLock !== null}
             watcherRestricted={watcher.restricted}
             label="Delete automation"
-            reason={OWNER_ONLY_REASONS.delete}
+            reason={agentLock ?? OWNER_ONLY_REASONS.delete}
           >
             <Button
               variant="ghost"
@@ -666,11 +670,11 @@ function TaskDetailContent({
           </OwnerOnly>
           {isCommandListed(automationAction(actions, "run-now").availability) && (
             <OwnerOnly
-              readOnly={readOnly}
+              readOnly={readOnly || agentLock !== null}
               watcherRestricted={watcher.restricted && !watcher.canRun}
               watcherReason={watcher.runBlockedReason}
               label="Run now"
-              reason={OWNER_ONLY_REASONS.runNow}
+              reason={agentLock ?? OWNER_ONLY_REASONS.runNow}
             >
               <Button
                 data-testid="task-detail-run-now"
@@ -699,10 +703,10 @@ function TaskDetailContent({
       <div className="mt-3 flex flex-wrap items-center gap-2 text-sm">
         {/* ON = active. handlePauseToggle derives the next state from `paused`. */}
         <OwnerOnly
-          readOnly={readOnly}
+          readOnly={readOnly || agentLock !== null}
           watcherRestricted={watcher.restricted}
           label={paused ? "Resume automation" : "Pause automation"}
-          reason={paused ? OWNER_ONLY_REASONS.resume : OWNER_ONLY_REASONS.pause}
+          reason={agentLock ?? (paused ? OWNER_ONLY_REASONS.resume : OWNER_ONLY_REASONS.pause)}
         >
           <Switch
             aria-label={paused ? "Resume automation" : "Pause automation"}
@@ -726,6 +730,7 @@ function TaskDetailContent({
         <span className="text-muted-foreground" data-testid="task-detail-schedule">
           {triggerMode && !task.triggerConfig ? "Runs when new items match" : scheduleSummary}
           {!triggerMode && !task.triggerConfig && nextRun && ` · Next run ${nextRun}`}
+          <AutomationAgentSuffix task={task} />
         </span>
       </div>
 
@@ -911,7 +916,7 @@ function TaskDetailContent({
         </>
       )}
 
-      {!watcher.lock && !readOnly && (
+      {!watcher.lock && !readOnly && !agentLock && (
         <CreateScheduledTaskDialog
           open={editOpen}
           onOpenChange={setEditOpen}
@@ -1317,6 +1322,7 @@ function RunRow({
       ) : (
         <div className={commonClassName}>{body}</div>
       )}
+      <RunAgentOutcome run={run} />
       {showTasks && (
         <RunTimeline
           sessionId={sessionId}
@@ -1371,6 +1377,39 @@ function RunRow({
         />
       )}
     </li>
+  );
+}
+
+/**
+ * What an agent's run did with its match: a quick one says so and made no task; one
+ * worth tracking links the task it made. Sits outside the row's session link, so the
+ * task link isn't nested in it.
+ */
+function RunAgentOutcome({ run }: { run: ScheduledTaskRun }) {
+  const outcome = run.agentOutcome?.trim() || null;
+  const ticket = run.agentTicket ?? null;
+  if (!outcome && !ticket) return null;
+  return (
+    <p
+      className="-mt-1.5 min-w-0 truncate pr-3 pb-2 pl-10 text-xs text-muted-foreground"
+      data-testid="run-agent-outcome"
+      title={outcome ?? undefined}
+    >
+      {ticket ? (
+        <>
+          Made a task:{" "}
+          <Link
+            to={factoryTicketPath(ticket.projectId, `T-${ticket.number}`)}
+            className="text-primary hover:underline"
+            data-testid="run-agent-ticket"
+          >
+            {ticket.title}
+          </Link>
+        </>
+      ) : (
+        outcome
+      )}
+    </p>
   );
 }
 

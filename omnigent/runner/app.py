@@ -110,6 +110,7 @@ from omnigent.runner.acp_subagent_sessions import (
     _mint_acp_subagent_child,
     _post_acp_subagent_tool_call,
 )
+from omnigent.runner.agent_skills import forget_agent_skills, remember_agent_skills
 from omnigent.runner.app_support import (
     SpecResolver,
     _client_safe_error_detail,
@@ -3731,6 +3732,8 @@ def create_runner_app(
             agent_id=agent_id,
             factory_role_automation=body.get(FACTORY_ROLE_AUTOMATION_KEY) is True,
         )
+        # Writes skill folders, so off the event loop.
+        await asyncio.to_thread(remember_agent_skills, session_id, envelope.agent_skills)
         from omnigent.runner.chrome_browser_agent_routing import (
             apply_host_chrome_answer,
             record_chrome_browser_answer,
@@ -5016,6 +5019,7 @@ def create_runner_app(
                 session_instructions=envelope.session_instructions,
             )
             remember_session_skills(session_id, envelope.session_skills)
+            await asyncio.to_thread(remember_agent_skills, session_id, envelope.agent_skills)
         return JSONResponse(
             status_code=response.status_code,
             content=json.loads(bytes(response.body)),
@@ -5303,6 +5307,7 @@ def create_runner_app(
 
         forget_spawn_family(session_id)
         forget_session_instructions(session_id)
+        forget_agent_skills(session_id)
         await host_restart_notices.forget(session_id)
 
         # Increment before clearing caches so in-flight fills see a changed

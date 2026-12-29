@@ -23,6 +23,7 @@ from pydantic import ValidationError
 from omnigent.db.account_authority import current_account_user
 from omnigent.errors import OmnigentError
 from omnigent.factory.access import agent_caller
+from omnigent.factory.beta.agent_memory import agent_memory_change
 from omnigent.factory.beta.kpi_models import SetProjectKpis
 from omnigent.factory.beta.kpi_values import (
     AttributionOptions,
@@ -66,6 +67,7 @@ from omnigent.factory.memory_layout import (
     PROJECT_MEMORY_LAYOUT_HELP,
 )
 from omnigent.factory.notifications import tool_turn
+from omnigent.omni_agents import agent_block
 from omnigent.server.auth import LEVEL_EDIT, LEVEL_MANAGE, LEVEL_READ
 from omnigent.server.project_text_refresh import refresh_after_project_text_edit
 from omnigent.stores.conversation_store import PROJECT_IDENTITY_LABEL_KEY
@@ -86,6 +88,7 @@ class BetaToolCall:
     :param project: Its project, a Factory project.
     :param arguments: The tool's arguments.
     :param actor: The caller policies see (``{"run_as": ...}``), when known.
+    :param user_id: The person the call acts for, when known.
     """
 
     runtime: FactoryRuntime
@@ -96,6 +99,7 @@ class BetaToolCall:
     level: int | None = None
     #: Projects whose mandate or personas the tool changed, for their live sessions.
     edited: list[Project] = field(default_factory=list)
+    user_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -208,7 +212,14 @@ TOOLS: dict[str, BetaTool] = {
         "Managers can undo. Needs Editor access.",
         {
             "type": "object",
-            "properties": {"text": {"type": "string"}},
+            "properties": {
+                "text": {"type": "string"},
+                "expected_mandate": {
+                    "type": "string",
+                    "description": "The mandate the text was written from. In an Omni "
+                    "Agent's project, nothing is written if the mandate changed since.",
+                },
+            },
             "required": ["text"],
             "additionalProperties": False,
         },
@@ -311,7 +322,15 @@ class BetaToolProvider:
         if caller.level < tool.min_level:
             return _result("You need more access to the project for this tool", error=True)
         try:
-            call = BetaToolCall(runtime, conversation, project, arguments, actor, caller.level)
+            call = BetaToolCall(
+                runtime,
+                conversation,
+                project,
+                arguments,
+                actor,
+                caller.level,
+                user_id=turn.user_id,
+            )
             try:
                 output = tool.run(call)
             finally:
@@ -385,6 +404,12 @@ def _memory_run(operation: str, call: BetaToolCall) -> str:
         return _memory_output(memory.search(options))
     writing = operation in {"write", "delete"}
     role = _memory_role(call, writing=writing)
+    if writing and agent_block(call.project.config) is not None:
+        # An agent's board keeps each fact with its audience (see beta.agent_memory).
+        assert isinstance(options, (MemoryWrite, MemoryRead))
+        changed = agent_memory_change(call, options, role)
+        if changed is not None:
+            return changed
     if writing and role is None:
         raise BetaStoreError("Only the current session of a project role can change memory.")
     path = _memory_path(options.path, role)
@@ -411,6 +436,8 @@ def _memory_run(operation: str, call: BetaToolCall) -> str:
 
 _PATH_HELP = (
     "Only the Lead writes under /project/; other roles send the Lead a suggestion. "
+    "On an Omni Agent's board, any role writes /project/ by citing a `source` everyone "
+    "can see; uncited, it is saved only for the person the task is for. "
     "Each role's notes are under /identities/<role>/. "
     "A path under neither is taken to be in your role's own area."
     " Save a checkpoint at working-state to restore it in your role's next session."

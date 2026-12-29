@@ -56,6 +56,7 @@ import { cn } from "@/lib/utils";
 import { describeSchedule, formatNextRunAt } from "@/lib/scheduleText";
 import { describeOmnigentEventTrigger } from "@/lib/omnigentEventTriggers";
 import { isTriggerPrompt } from "./triggerTemplates";
+import { AutomationAgentSuffix } from "./automationAgents";
 import { automationOwnerName, isSharedWithViewer, OWNER_ONLY_REASONS } from "./ownerOnlyActions";
 import { useOmnigentAnalytics } from "@/lib/analytics";
 import { automationTaskFacts, FactoryWatcherProvider } from "@/hooks/useFactoryWatcher";
@@ -187,6 +188,7 @@ function ScheduledTaskRowContent({
             <span data-testid="task-next-run">Next run {nextRun}</span>
           </>
         )}
+        <AutomationAgentSuffix task={task} />
       </span>
     </>
   );

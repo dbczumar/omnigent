@@ -19,6 +19,8 @@ export interface AutomationDetailFacts {
   /** Shared with the viewer, who may only read it. */
   readOnly: boolean;
   watcherLock?: { message: string; runBlockedReason: string | null } | null;
+  /** Why only the agent's Managers may change it, on a shared agent the viewer doesn't manage. */
+  agentLock?: string | null;
   /** One of its writes is in flight; the actions wait for it. */
   busy: boolean;
   /** It runs when its trigger fires, so there's no Run now. */
@@ -47,6 +49,7 @@ export function automationOwnerAction(
 ): CommandAvailability {
   const watcherReason = run ? facts.watcherLock?.runBlockedReason : facts.watcherLock?.message;
   if (watcherReason) return unavailableBecause(watcherReason);
+  if (facts.agentLock) return unavailableBecause(facts.agentLock);
   if (facts.readOnly) return unavailableBecause(reason);
   if (facts.busy) return unavailableBecause(AUTOMATION_SAVING);
   if (blocked) return unavailableBecause(blocked);
@@ -104,6 +107,7 @@ export function automationDetailActions(facts: AutomationDetailFacts): Automatio
 
 function shareAvailability(facts: AutomationDetailFacts): CommandAvailability {
   if (facts.readOnly) return unavailableBecause(OWNER_ONLY_REASONS.share);
+  if (facts.agentLock && facts.canShare) return unavailableBecause(facts.agentLock);
   if (!facts.canShare) return HIDDEN;
   if (facts.watcherLock) return unavailableBecause(facts.watcherLock.message);
   if (facts.shareDisabledReason) return unavailableBecause(facts.shareDisabledReason);

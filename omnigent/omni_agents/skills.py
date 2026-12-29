@@ -1,0 +1,559 @@
+"""An Omni Agent's skills, kept in its project: whole folders, latest version only.
+
+A skill is a folder: ``SKILL.md`` (front matter with the skill's name and description,
+then its instructions) plus any scripts and reference files, all UTF-8 text. Each
+skill is one beta document on the agent's project, so the project is the source of
+truth, a write replaces the folder in one transaction, and a deleted skill is gone.
+There is no history.
+
+Who writes:
+
+- The agent's own sessions, through :mod:`.skill_tools`, with no approval. A person's
+  chat with the agent is private, though, and skills are shared with everyone who uses
+  the agent, so a write from one waits for that person's OK (:func:`ask_person`).
+- The agent's Managers, through :mod:`.skill_routes`. Editors and Viewers only read.
+
+Delivery into running sessions reads :func:`read_skills` and listens with
+:func:`add_skills_listener`.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+import re
+import threading
+import unicodedata
+import uuid
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
+from pathlib import PurePosixPath
+from typing import TYPE_CHECKING, Any
+
+from omnigent.errors import ErrorCode, OmnigentError
+from omnigent.factory.skill_docs import is_revision_conflict, is_store_error, skill_max_bytes
+from omnigent.omni_agents import agent_block
+
+if TYPE_CHECKING:
+    from omnigent.factory.runtime import FactoryRuntime
+
+_logger = logging.getLogger(__name__)
+
+SKILL_KIND = "agent_skill"
+SAVE_KIND = "agent_skill_save"
+SKILL_FILE = "SKILL.md"
+#: Claude Code's rule for a skill's name, so a folder can be delivered as-is.
+SKILL_NAME_MAX_CHARS = 64
+SKILL_NAME_PATTERN = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
+DESCRIPTION_MAX_CHARS = 1024
+SKILL_FILES_MAX = 64
+SKILL_PATH_MAX_CHARS = 255
+SKILLS_MAX = 100
+_PAGE = 50
+_VERSION = 1
+
+
+def _invalid(message: str) -> OmnigentError:
+    return OmnigentError(message, code=ErrorCode.INVALID_INPUT)
+
+
+@dataclass(frozen=True)
+class AgentSkill:
+    """One skill's latest folder.
+
+    :param files: Relative POSIX path to UTF-8 text, ``SKILL.md`` included.
+    :param updated_by: Who wrote it last: a person's id, or ``session:<id>`` for the agent.
+    """
+
+    name: str
+    description: str
+    files: dict[str, str]
+    updated_at: int
+    updated_by: str | None
+
+    @property
+    def instructions(self) -> str:
+        """``SKILL.md`` after its front matter."""
+        return _body(self.files.get(SKILL_FILE, ""))
+
+
+def skill_name(raw: object) -> str:
+    """*raw* as a skill name: lowercase letters, digits and single hyphens."""
+    if not isinstance(raw, str):
+        raise _invalid("A skill name must be text")
+    name = raw.strip()
+    if len(name) > SKILL_NAME_MAX_CHARS or not SKILL_NAME_PATTERN.fullmatch(name):
+        raise _invalid(
+            f"A skill name uses lowercase letters, digits and hyphens, at most "
+            f"{SKILL_NAME_MAX_CHARS} characters, e.g. 'review-migrations'"
+        )
+    return name
+
+
+def _description(raw: object) -> str:
+    if not isinstance(raw, str):
+        raise _invalid("A skill description must be text")
+    text = " ".join(raw.split())
+    if not text:
+        raise _invalid("A skill needs a description: what it's for and when to use it")
+    if len(text) > DESCRIPTION_MAX_CHARS:
+        raise _invalid(f"A skill description is at most {DESCRIPTION_MAX_CHARS} characters")
+    return text
+
+
+def _path(raw: object) -> str:
+    if not isinstance(raw, str) or not raw.strip():
+        raise _invalid("A skill file needs a path, e.g. 'scripts/check.sh'")
+    text = unicodedata.normalize("NFC", raw.strip())
+    if "\\" in text or "\x00" in text or text.startswith("/") or len(text) > SKILL_PATH_MAX_CHARS:
+        raise _invalid(f"{raw!r} isn't a relative path inside the skill's folder")
+    parts = PurePosixPath(text).parts
+    if not parts or any(part in ("", ".", "..") for part in parts):
+        raise _invalid(f"{raw!r} isn't a relative path inside the skill's folder")
+    path = "/".join(parts)
+    # Case variants too: on a case-insensitive disk they'd replace the generated SKILL.md.
+    if path.casefold() == SKILL_FILE.casefold():
+        raise _invalid(f"Give {SKILL_FILE} as the skill's instructions, not as a file")
+    return path
+
+
+def _text(raw: object, what: str) -> str:
+    if not isinstance(raw, str):
+        raise _invalid(f"{what} must be text")
+    return raw
+
+
+def _front_matter(name: str, description: str) -> str:
+    # A JSON string is a YAML double-quoted scalar, so any description parses.
+    return f"---\nname: {name}\ndescription: {json.dumps(description, ensure_ascii=False)}\n---\n"
+
+
+def _body(skill_md: str) -> str:
+    if skill_md.startswith("---\n"):
+        end = skill_md.find("\n---\n", 4)
+        if end != -1:
+            return skill_md[end + 5 :].lstrip("\n")
+    return skill_md
+
+
+def _key(name: str) -> str:
+    return hashlib.sha256(name.encode("utf-8")).hexdigest()[:32]
+
+
+@dataclass(frozen=True)
+class SkillChange:
+    """A requested write: a new skill needs *description* and *instructions*.
+
+    :param files: Paths to write, and ``None`` for each path to remove.
+    """
+
+    name: str
+    description: str | None = None
+    instructions: str | None = None
+    files: Mapping[str, str | None] | None = None
+
+    @classmethod
+    def parse(cls, arguments: Mapping[str, Any]) -> SkillChange:
+        """Check a write's arguments: ``name``, ``description``, ``instructions``, ``files``."""
+        name = skill_name(arguments.get("name"))
+        description = arguments.get("description")
+        instructions = arguments.get("instructions")
+        raw_files = arguments.get("files")
+        files: dict[str, str | None] | None = None
+        if raw_files is not None:
+            if not isinstance(raw_files, Mapping):
+                raise _invalid("files maps each path to its text, or to null to remove it")
+            files = {}
+            for path, text in raw_files.items():
+                files[_path(path)] = None if text is None else _text(text, f"File {path!r}")
+        return cls(
+            name=name,
+            description=None if description is None else _description(description),
+            instructions=None if instructions is None else _text(instructions, "instructions"),
+            files=files,
+        )
+
+    def as_arguments(self) -> dict[str, Any]:
+        stored: dict[str, Any] = {"name": self.name}
+        for field in ("description", "instructions", "files"):
+            value = getattr(self, field)
+            if value is not None:
+                stored[field] = dict(value) if field == "files" else value
+        return stored
+
+    def applied(self, current: Mapping[str, Any] | None, *, by: str | None) -> dict[str, Any]:
+        """The stored payload after this change, from *current* or from nothing."""
+        if current is None and (self.description is None or self.instructions is None):
+            raise _invalid(
+                f"There's no skill named {self.name!r} yet; a new skill needs a "
+                "description and instructions"
+            )
+        files = dict(current.get("files") or {}) if current is not None else {}
+        for path, text in (self.files or {}).items():
+            if text is None:
+                files.pop(path, None)
+            else:
+                files[path] = text
+        if len(files) + 1 > SKILL_FILES_MAX:
+            raise _invalid(f"A skill holds at most {SKILL_FILES_MAX} files, {SKILL_FILE} included")
+        payload = {
+            "v": _VERSION,
+            "name": self.name,
+            "description": (
+                self.description if self.description is not None else current["description"]  # type: ignore[index]
+            ),
+            "instructions": (
+                self.instructions if self.instructions is not None else current["instructions"]  # type: ignore[index]
+            ),
+            "files": files,
+            "updated_by": by,
+        }
+        _require_fits(payload)
+        return payload
+
+
+def _require_fits(payload: Mapping[str, Any]) -> None:
+    size = len(json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8"))
+    if size > (limit := skill_max_bytes()):
+        raise _invalid(
+            f"A skill holds at most {limit // 1024} KiB of text; "
+            "move long reference material out or split the skill"
+        )
+
+
+def _skill(payload: Mapping[str, Any], updated_at: int) -> AgentSkill | None:
+    try:
+        name = payload["name"]
+        description = payload["description"]
+        files = dict(payload.get("files") or {})
+        skill_md = _front_matter(name, description) + "\n" + payload["instructions"]
+    except (KeyError, TypeError):
+        return None
+    return AgentSkill(
+        name=name,
+        description=description,
+        files={SKILL_FILE: skill_md, **files},
+        updated_at=updated_at,
+        updated_by=payload.get("updated_by"),
+    )
+
+
+# ── Listeners ──────────────────────────────────────────────────────────────
+
+_listeners: list[Callable[[str], None]] = []
+_listeners_lock = threading.Lock()
+
+
+def add_skills_listener(callback: Callable[[str], None]) -> Callable[[], None]:
+    """Call *callback* with the project id after each committed skill change.
+
+    :returns: A function that removes it.
+    """
+    with _listeners_lock:
+        _listeners.append(callback)
+
+    def remove() -> None:
+        with _listeners_lock:
+            if callback in _listeners:
+                _listeners.remove(callback)
+
+    return remove
+
+
+def _changed(project_id: str) -> None:
+    with _listeners_lock:
+        listeners = tuple(_listeners)
+    for callback in listeners:
+        try:
+            callback(project_id)
+        except Exception:  # noqa: BLE001 - a listener must not undo a saved change
+            # The change is saved; a failed push only waits for the next launch.
+            _logger.warning("A skills listener failed", exc_info=True)
+
+
+# ── Store ──────────────────────────────────────────────────────────────────
+
+
+def agent_project_active(factory: FactoryRuntime, project_id: str) -> bool:
+    """Whether *project_id* is an agent's project with Factory on, so it keeps skills."""
+    project = factory.project(project_id, refresh_gate=False)
+    return (
+        project is not None
+        and agent_block(project.config) is not None
+        and factory.project_active(project)
+    )
+
+
+def _store_error(error: ValueError) -> OmnigentError:
+    _logger.info("Skill write refused by the store: %s", type(error).__name__)
+    return _invalid(f"Couldn't save the skill: {error}")
+
+
+def read_skills(factory: FactoryRuntime, project_id: str) -> list[AgentSkill]:
+    """Every skill on the agent's project, latest folders, sorted by name.
+
+    No access check: callers decide who may read. ``[]`` for any other project.
+    """
+    if not agent_project_active(factory, project_id):
+        return []
+    found: list[AgentSkill] = []
+    after: str | None = None
+    while True:
+        page = factory.beta.list_docs(project_id, SKILL_KIND, after=after, limit=_PAGE)
+        for doc in page.items:
+            skill = _skill(doc.payload, doc.updated_at)
+            if skill is not None:
+                found.append(skill)
+        if page.next_cursor is None or len(found) >= SKILLS_MAX:
+            break
+        after = page.next_cursor
+    return sorted(found, key=lambda skill: skill.name)
+
+
+def read_skill(factory: FactoryRuntime, project_id: str, name: str) -> AgentSkill | None:
+    """One skill's latest folder, or ``None``."""
+    name = skill_name(name)
+    if not agent_project_active(factory, project_id):
+        return None
+    doc = factory.beta.get_doc(project_id, SKILL_KIND, _key(name))
+    if doc is None or doc.payload.get("name") != name:
+        return None
+    return _skill(doc.payload, doc.updated_at)
+
+
+def write_skill(
+    factory: FactoryRuntime, project_id: str, change: SkillChange, *, by: str | None
+) -> tuple[AgentSkill, bool]:
+    """Apply *change*, creating the skill if it's new. No access check.
+
+    :returns: The saved skill, and whether it was created.
+    """
+    if not agent_project_active(factory, project_id):
+        raise OmnigentError("Agent not found", code=ErrorCode.NOT_FOUND)
+    key = _key(change.name)
+    created = False
+    try:
+        for _attempt in range(2):
+            refusal: list[OmnigentError] = []
+
+            def edit(
+                current: dict[str, Any], refusal: list[OmnigentError] = refusal
+            ) -> dict[str, Any] | None:
+                try:
+                    return change.applied(current, by=by)
+                except OmnigentError as error:
+                    refusal.append(error)
+                    return None
+
+            if factory.beta.update_doc(project_id, SKILL_KIND, key, edit):
+                break
+            if refusal:
+                raise refusal[0]
+            payload = change.applied(None, by=by)
+            try:
+                factory.beta.put_doc(
+                    project_id,
+                    SKILL_KIND,
+                    key,
+                    payload,
+                    insert_only=True,
+                    conflict_message="The skill was created meanwhile",
+                )
+            except ValueError as error:
+                if not is_revision_conflict(error):
+                    raise
+                continue  # Created meanwhile: apply the change to it instead.
+            created = True
+            break
+        else:
+            raise OmnigentError("The skill is changing; try again", code=ErrorCode.CONFLICT)
+    except ValueError as error:
+        if is_store_error(error):
+            raise _store_error(error) from error
+        # The column refuses a payload that won't compress into its stored limit.
+        raise _invalid(
+            "The skill is too large to store; move long reference material out or split it"
+        ) from error
+    saved = read_skill(factory, project_id, change.name)
+    if saved is None:
+        raise OmnigentError("The skill was deleted meanwhile", code=ErrorCode.CONFLICT)
+    _changed(project_id)
+    return saved, created
+
+
+def delete_skill(factory: FactoryRuntime, project_id: str, name: str) -> bool:
+    """Delete a skill; whether it existed. No access check."""
+    name = skill_name(name)
+    if not agent_project_active(factory, project_id):
+        raise OmnigentError("Agent not found", code=ErrorCode.NOT_FOUND)
+    deleted = factory.beta.delete_doc(project_id, SKILL_KIND, _key(name))
+    if deleted:
+        _changed(project_id)
+    return deleted
+
+
+# ── A person's OK for a write from their private chat ──────────────────────
+#
+# Stands in for the "Save for everyone" ask of per-person memory until it can be shared:
+# a pending record the agent can't approve, decided only by that person in person.
+
+SAVE_BLOCK = "omni-skill-save"
+CHOICES = ("everyone", "discard")
+
+
+@dataclass(frozen=True)
+class PendingSave:
+    id: str
+    person: str
+    session_id: str
+    change: SkillChange
+    created_at: int
+    #: The person is asked to delete the skill rather than save *change*.
+    delete: bool = False
+
+
+def ask_person(
+    factory: FactoryRuntime,
+    project_id: str,
+    change: SkillChange,
+    *,
+    person: str,
+    session_id: str,
+    delete: bool = False,
+) -> PendingSave:
+    """Hold *change*, or the skill's deletion, until *person* says to apply it for everyone.
+
+    The change is checked now against the current skill, and applied again when
+    approved, so edits made meanwhile are kept.
+    """
+    current = factory.beta.get_doc(project_id, SKILL_KIND, _key(change.name))
+    if delete:
+        if current is None:
+            raise OmnigentError(f"No skill named {change.name!r}", code=ErrorCode.NOT_FOUND)
+    else:
+        change.applied(current.payload if current is not None else None, by=person)
+    save_id = uuid.uuid4().hex
+    payload: dict[str, Any] = {
+        "v": _VERSION,
+        "person": person,
+        "session_id": session_id,
+        "change": change.as_arguments(),
+    }
+    if delete:
+        payload["delete"] = True
+    _require_fits(payload)
+    try:
+        factory.beta.put_doc(project_id, SAVE_KIND, save_id, payload)
+    except ValueError as error:
+        if is_store_error(error):
+            raise _store_error(error) from error
+        raise _invalid(
+            "The skill is too large to store; move long reference material out or split it"
+        ) from error
+    return PendingSave(save_id, person, session_id, change, int(factory.beta.now()), delete)
+
+
+def save_block(project_id: str, save_id: str) -> str:
+    """The fenced block a chat shows as the ask, naming the agent and the pending save."""
+    return f"```{SAVE_BLOCK}\n{json.dumps({'agent': project_id, 'save': save_id})}\n```"
+
+
+def read_save(factory: FactoryRuntime, project_id: str, save_id: str) -> PendingSave | None:
+    if not re.fullmatch(r"[0-9a-f]{32}", save_id or ""):
+        return None
+    doc = factory.beta.get_doc(project_id, SAVE_KIND, save_id)
+    if doc is None:
+        return None
+    try:
+        change = SkillChange.parse(doc.payload["change"])
+        return PendingSave(
+            save_id,
+            doc.payload["person"],
+            doc.payload["session_id"],
+            change,
+            doc.updated_at,
+            bool(doc.payload.get("delete")),
+        )
+    except (KeyError, TypeError, OmnigentError):
+        return None
+
+
+def decide_save(
+    factory: FactoryRuntime, project_id: str, save_id: str, *, person: str, choice: str
+) -> tuple[str, AgentSkill | None]:
+    """*person*'s answer: ``"everyone"`` applies the change, ``"discard"`` drops it.
+
+    The pending save is removed only once the change is applied, so a refused
+    write leaves it for the person to try again or discard.
+
+    :returns: ``"saved"`` with the skill, or ``"deleted"`` or ``"discarded"`` with ``None``.
+    :raises OmnigentError: ``NOT_FOUND`` for a missing save or someone else's.
+    """
+    if choice not in CHOICES:
+        raise _invalid(f"choice is one of {', '.join(CHOICES)}")
+    pending = read_save(factory, project_id, save_id)
+    if pending is None or pending.person != person:
+        raise OmnigentError("Save not found", code=ErrorCode.NOT_FOUND)
+    skill: AgentSkill | None = None
+    status = "discarded"
+    if choice == "everyone":
+        if pending.delete:
+            delete_skill(factory, project_id, pending.change.name)
+            status = "deleted"
+        else:
+            skill, _created = write_skill(factory, project_id, pending.change, by=person)
+            status = "saved"
+    if not factory.beta.delete_doc(project_id, SAVE_KIND, save_id) and choice == "discard":
+        # Answered meanwhile; a second "everyone" re-applies the same change harmlessly.
+        raise OmnigentError("Save not found", code=ErrorCode.NOT_FOUND)
+    return status, skill
+
+
+# ── Startup text ───────────────────────────────────────────────────────────
+
+#: Most bytes of skill lines in the startup text; it counts against the startup budget.
+SKILL_INDEX_MAX_BYTES = 2048
+INDEX_DESCRIPTION_MAX_CHARS = 200
+
+SKILLS_GUIDANCE = """## Skills
+Skills are this agent's reusable procedures and reference material, shared with \
+everyone who uses it. Each is a folder: SKILL.md (what it's for, then the steps) plus \
+any scripts or reference files.
+- **Where things go:** standing behavior goes in the mandate, a reusable procedure \
+or reference goes in a skill, and facts go in memory. One correction can update all \
+three.
+- **Make a skill** when someone teaches you a procedure ("when reviewing migrations, \
+follow this checklist") or when you notice you repeat one. Write it with \
+`omni_skill_write`; change or remove it the same way, or with `omni_skill_delete`.
+- **Use them:** below are each skill's name and description. When one is relevant, \
+read it in full with `omni_skill_read` and follow it.
+- In a person's private chat, a new or changed skill waits for their OK, since \
+everyone will use it. Tell them so in one line.
+- A person's own procedures that aren't for everyone stay as their saved workflows."""
+
+
+def skills_index(skills: list[AgentSkill]) -> str:
+    """One line per skill, within :data:`SKILL_INDEX_MAX_BYTES`."""
+    if not skills:
+        return "This agent has no skills yet."
+    lines: list[str] = []
+    used = 0
+    for position, skill in enumerate(skills):
+        description = skill.description
+        if len(description) > INDEX_DESCRIPTION_MAX_CHARS:
+            description = description[: INDEX_DESCRIPTION_MAX_CHARS - 1].rstrip() + "…"
+        line = f"- `{skill.name}`: {description}"
+        size = len(line.encode("utf-8")) + 1
+        left = len(skills) - position - 1
+        trailer = len(_more_line(left).encode("utf-8")) + 1 if left else 0
+        if used + size + trailer > SKILL_INDEX_MAX_BYTES:
+            lines.append(_more_line(len(skills) - position))
+            break
+        lines.append(line)
+        used += size
+    return "\n".join(lines)
+
+
+def _more_line(count: int) -> str:
+    return f"- …and {count} more: call `omni_skill_list`."
