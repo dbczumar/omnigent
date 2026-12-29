@@ -1,7 +1,8 @@
 """The global Tasks list: Factory tickets across every project a person can see.
 
 A task is a ticket. Its state is read from the board it's on: Done in an end stage
-(cancelled ones are labeled so), In progress in any active stage. An open ask the
+(cancelled ones are labeled so), In progress in any active stage, though one still in
+the board's first stage with no session on it and no milestones hasn't started. An open ask the
 caller can answer puts it in "Needs you", and an open task on an agent at its monthly
 limit is paused for the budget. A task's child tickets are its milestones
 (:mod:`omnigent.factory.milestones`): they show in it rather than as tasks, its
@@ -12,6 +13,7 @@ Nothing new is stored.
 from __future__ import annotations
 
 import asyncio
+import logging
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Query, Request
@@ -42,10 +44,12 @@ from omnigent.factory.priority import priority_name
 from omnigent.factory.project_settings import factory_settings
 from omnigent.factory.runtime import FactoryRuntime
 from omnigent.factory.stages import CANCELLED, Stages, project_stages
-from omnigent.factory.ticket_store import Ticket, TicketFamily
+from omnigent.factory.ticket_store import TICKET_PAGE_MAX, Ticket, TicketFamily
 from omnigent.omni_agents import agent_block
 from omnigent.server.auth import LEVEL_EDIT, LEVEL_MANAGE
 from omnigent.server.routes._auth_helpers import require_user
+
+_logger = logging.getLogger(__name__)
 
 #: Most tickets the list reads, newest update first, in one statement.
 TASKS_READ_MAX = 500
@@ -93,6 +97,7 @@ def _task_row(
     user_id: str | None,
     now: int,
     roles: Roles | None,
+    staffed: bool,
 ) -> dict[str, Any]:
     stage = _stage_view(stages, ticket.stage_id)
     done = bool(stage["is_complete"])
@@ -123,6 +128,10 @@ def _task_row(
         "latest_update": ticket.latest_update,
         "stage": stage,
         "state": "done" if done else "in_progress",
+        # A task in the board's first stage ("waiting to be picked up") hasn't started
+        # until it's moved on or a session works it. Its latest update doesn't say: an edit
+        # such as a new priority writes one too.
+        "started": done or staffed or ticket.stage_id != stages.initial.id,
         "canceled": done and stage["outcome"] == CANCELLED,
         "requested_by": ticket.requested_by,
         "owner_id": ticket.owner_id,
@@ -198,6 +207,29 @@ def _task_progress(
     return progress, milestones, children
 
 
+def _staffed_tickets(
+    factory: FactoryRuntime, tickets: list[Ticket], stages: dict[str, Stages]
+) -> set[tuple[str, str]]:
+    """The open tickets in their board's first stage that a session is linked to."""
+    waiting: dict[str, list[str]] = {}
+    for ticket in tickets:
+        if ticket.stage_id == stages[ticket.project_id].initial.id:
+            waiting.setdefault(ticket.project_id, []).append(ticket.id)
+    staffed: set[tuple[str, str]] = set()
+    try:
+        for project_id, ticket_ids in waiting.items():
+            for start in range(0, len(ticket_ids), TICKET_PAGE_MAX):
+                totals = factory.tickets.card_session_totals(
+                    project_id, ticket_ids[start : start + TICKET_PAGE_MAX]
+                )
+                staffed.update((project_id, key) for key, total in totals.items() if total)
+    except Exception as exc:  # noqa: BLE001 -- Wrappers can carry private cipher diagnostics.
+        # Without the links every waiting task reads as in progress, as it did before.
+        _logger.warning("Could not read task session links (%s)", type(exc).__name__)
+        return {(project_id, key) for project_id, keys in waiting.items() for key in keys}
+    return staffed
+
+
 def _with_progress(
     row: dict[str, Any],
     progress: TaskProgress | None,
@@ -211,6 +243,8 @@ def _with_progress(
     row["waiting_on"] = None
     if progress is None:
         return
+    # Its milestones are planned work, so the task is under way.
+    row["started"] = True
     if row["state"] != "done":
         waiting = next(
             (milestone for milestone in milestones if milestone_needs(milestone, user_id, levels)),
@@ -367,6 +401,7 @@ def list_tasks(
     for project_id, ticket_ids in asked.items():
         for ticket_id, event in factory.tickets.card_asks(project_id, ticket_ids).items():
             asks[(project_id, ticket_id)] = event
+    staffed = _staffed_tickets(factory, tickets, stages)
     progress, milestones, children = _task_progress(
         factory, projects, tickets, families, settings, asks
     )
@@ -398,10 +433,14 @@ def list_tasks(
             user_id,
             now,
             roles.get(ticket.project_id),
+            (ticket.project_id, ticket.id) in staffed,
         )
         row["via"] = via.get(ticket.project_id)
         hand_off = None if row["state"] == "done" else hand_off_view(ticket, sessions, now)
         row["hand_off"] = hand_off
+        if hand_off is not None and hand_off["started"]:
+            # The agent it was handed to is working it, so the row mustn't say otherwise.
+            row["started"] = True
         if hand_off is not None and hand_off["stalled"] and row["stuck_reason"] is None:
             # The failure watch labels it within a pass; the list says so already.
             row["stuck"] = True

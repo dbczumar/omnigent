@@ -71,6 +71,29 @@ describe("taskGrouping", () => {
     ]);
   });
 
+  it("sets tasks nobody has picked up apart from those in progress", () => {
+    const tasks = [
+      task("working"),
+      task("waiting", { started: false }),
+      task("older-server"),
+      task("finished", { state: "done", started: true }),
+    ];
+    const groups = groupTasks(tasks, "state");
+    expect(groups.active.map((g) => [g.title, g.tasks.map((t) => t.id)])).toEqual([
+      ["In progress", ["working", "older-server"]],
+      ["Not started", ["waiting"]],
+    ]);
+    const options = filterOptions(tasks).state;
+    expect(options.map((option) => [option.label, option.count])).toEqual([
+      ["Done", 1],
+      ["In progress", 2],
+      ["Not started", 1],
+    ]);
+    const notStarted = options.find((option) => option.label === "Not started")!.value;
+    const filtered = applyTaskFilters(tasks, { ...EMPTY_TASK_FILTERS, state: [notStarted] });
+    expect(filtered.map((t) => t.id)).toEqual(["waiting"]);
+  });
+
   it("always offers No project and counts each choice", () => {
     const options = filterOptions([
       task("a"),

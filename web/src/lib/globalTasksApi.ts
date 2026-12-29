@@ -22,6 +22,8 @@ export interface GlobalTask {
   latest_update: string;
   stage: { id: string; name: string; is_complete: boolean; outcome: "done" | "cancelled" | null };
   state: "in_progress" | "done";
+  /** False while it waits in its board's first stage with no update; older servers omit it. */
+  started?: boolean;
   canceled: boolean;
   requested_by: string | null;
   owner_id: string | null;

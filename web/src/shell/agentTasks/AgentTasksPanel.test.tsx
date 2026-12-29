@@ -416,6 +416,13 @@ describe("AgentTasksPanel", () => {
         title: "Draft the sharing note",
         stage: { id: "open", name: "To do", is_complete: false, outcome: null },
       }),
+      task({
+        id: "t-waiting",
+        number: 7,
+        title: "Nobody has picked this up",
+        stage: { id: "open", name: "To do", is_complete: false, outcome: null },
+        started: false,
+      }),
     ]);
     const work = await screen.findByTestId("agent-task-t-work");
     expect(work).toHaveTextContent("In progress");
@@ -427,10 +434,14 @@ describe("AgentTasksPanel", () => {
     const done = await screen.findByTestId("agent-task-t-done");
     expect(done).toHaveTextContent("Done");
     expect(done).not.toHaveTextContent("Released");
-    // Not started yet isn't a state: an open task in the board's first stage is in progress.
+    // An older server doesn't say whether a task has started, so it reads as in progress.
     const open = screen.getByTestId("agent-task-t-open");
     expect(open).toHaveTextContent("In progress");
     expect(open).not.toHaveTextContent("To do");
+    // A task nobody has picked up says so rather than claiming work is under way.
+    const waiting = screen.getByTestId("agent-task-t-waiting");
+    expect(waiting).toHaveTextContent("Not started");
+    expect(waiting).not.toHaveTextContent("In progress");
   });
 
   it("asks the person to give Omni its first task when its board is empty", async () => {
