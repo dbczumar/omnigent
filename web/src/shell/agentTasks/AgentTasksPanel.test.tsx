@@ -391,6 +391,28 @@ describe("AgentTasksPanel", () => {
     expect(screen.queryByTestId("agent-tasks-open")).toBeNull();
   });
 
+  it("shows a question addressed to the viewer as a sentence, not an @address", async () => {
+    const question = "@me@example.com Which color should @me@example.com pick?";
+    renderPanel([
+      task({
+        id: "t-color",
+        title: "Pick the demo color",
+        latest_update: question,
+        needs_you: true,
+        needs_human: question,
+        ask: { reason: "question", question, responders: ["me@example.com"] },
+      }),
+      task({ id: "t-row", title: "Ship the demo", latest_update: "@me@example.com approved it." }),
+    ]);
+    const card = await screen.findByTestId("agent-task-waiting-t-color");
+    expect(card).toHaveTextContent("Which color should you pick?");
+    expect(card).not.toHaveTextContent("@me@example.com");
+    // A status line's leading mention is who did something, not who's asked.
+    const row = screen.getByTestId("agent-task-t-row");
+    expect(row).toHaveTextContent("You approved it.");
+    expect(row).not.toHaveTextContent("@me@example.com");
+  });
+
   it("answers a question in place by commenting on its ticket", async () => {
     renderPanel();
     const card = await screen.findByTestId("agent-task-waiting-t-merge");

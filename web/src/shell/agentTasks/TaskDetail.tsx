@@ -30,6 +30,7 @@ import {
   assigneeIsRole,
   personLabel,
   personName,
+  questionForViewer,
   TARGET_DATE_LABEL,
   ticketAssignee,
 } from "@/projectHome/factoryTicketLabels";
@@ -224,7 +225,8 @@ export function TaskDetail({
           )}
           {ticket.latest_update && (
             <p data-testid="task-detail-now">
-              <strong className="font-semibold">Now:</strong> {ticket.latest_update}
+              <strong className="font-semibold">Now:</strong>{" "}
+              {questionForViewer(ticket.latest_update, viewerId, { address: ticket.ask != null })}
               {formatDay(ticket.updated_at) && (
                 <span className="text-muted-foreground"> · {formatDay(ticket.updated_at)}</span>
               )}

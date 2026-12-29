@@ -49,7 +49,7 @@ import {
   namedChildTicket,
   ticketEventFoldKeys,
 } from "./factoryTicketEvents";
-import { apiRoleId, personLabel, personName } from "./factoryTicketLabels";
+import { apiRoleId, personLabel, personName, questionForViewer } from "./factoryTicketLabels";
 import { useFactoryTicketActivity } from "./useFactoryTicketActivity";
 import { FactoryTicketOutputLink } from "./FactoryTicketOutputLink";
 import { useKeepPlaceWhenEarlierLoads } from "./useKeepPlaceWhenEarlierLoads";
@@ -569,7 +569,12 @@ function ActivityEntry({
   since?: number;
   children?: ReactNode;
 }) {
-  const body = eventBody(event);
+  const rawBody = eventBody(event);
+  // A question reads as a sentence to the person it's for, not as an @address to them.
+  const body =
+    rawBody !== null && (ask || event.kind === "ask")
+      ? questionForViewer(rawBody, viewerId)
+      : rawBody;
   const tag = eventTag(event);
   const actor = useEntryActor(event, roles, viewerId);
   const onBehalfOf =
