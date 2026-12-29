@@ -15673,8 +15673,13 @@ def _display_text(text: str, *, is_api_error: bool) -> str:
     if is_api_error and _OUTPUT_TOKEN_LIMIT_RE.match(stripped):
         return _OUTPUT_TOKEN_LIMIT_REPLACEMENT
     if is_api_error:
-        from omnigent.runner.launch_failure import is_model_endpoint_disabled_error
+        from omnigent.runner.launch_failure import (
+            is_model_endpoint_disabled_error,
+            plain_budget_api_error,
+        )
 
+        if (plain := plain_budget_api_error(stripped)) is not None:
+            return plain
         if is_model_endpoint_disabled_error(stripped):
             return f"{text.rstrip()}\n\n{_MODEL_ENDPOINT_DISABLED_GUIDANCE}"
     if is_api_error and _LOGIN_COMMAND_RE.search(stripped):

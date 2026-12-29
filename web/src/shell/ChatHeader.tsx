@@ -69,6 +69,7 @@ import { useServerInfo } from "@/lib/CapabilitiesContext";
 import { useFactoryFeature } from "@/projectHome/useFactoryProject";
 import { activeUiFeatureOverrides } from "@/lib/uiFeatureOverrides";
 import { openFeatureFlagsPicker } from "@/store/featureFlagsPicker";
+import { PHONE_SOLID_SURFACE } from "@/lib/phoneSolidSurface";
 import { cn } from "@/lib/utils";
 import { MOBILE_GLASS_SURFACE } from "./mobileGlass";
 import { PLAN_TAB_LABEL, TAB_BADGE_BASE } from "./railTabs";
@@ -81,7 +82,12 @@ import {
   MobileHeaderButtonGroup,
   MobileHeaderLink,
 } from "./MobileHeaderButton";
-import { MobileHeaderControlsSlot, MobileHeaderTitleSlot } from "./MobileHeaderControlsSlot";
+import {
+  MobileHeaderActionsSlot,
+  MobileHeaderControlsSlot,
+  MobileHeaderTitleSlot,
+} from "./MobileHeaderControlsSlot";
+import { MobileAgentTasksButton } from "./agentTasks/MobileAgentTasksButton";
 import { SessionMenuHeader } from "./SessionMenuHeader";
 
 /**
@@ -715,9 +721,10 @@ export function ChatHeader({
       }
       className={cn(
         // Desktop sessions fade scrolling content behind the header.
-        // Mobile keeps only the individual glass button surfaces.
+        // Mobile keeps only the individual button surfaces, solid over the chat's text.
         "chat-header group/project-header absolute inset-x-0 top-0 z-30 flex h-[76px] md:h-12 items-center justify-between px-4 py-4 md:py-3 md:right-[var(--workspace-panel-offset,0px)]",
         (conversationId || hasPageTitle) && !isMobile && "session-header-glass",
+        conversationId && PHONE_SOLID_SURFACE,
         // Other desktop page titles sit below the sidebar controls.
         hasPageTitle &&
           "md:h-26 md:translate-y-[var(--project-board-header-offset,0px)] md:pt-8 md:pb-0",
@@ -1098,30 +1105,9 @@ export function ChatHeader({
         )}
         {!conversationId && pageActions}
         {isMobile && conversationId && !pending && onOpenAgentTasks && (
-          <Button
-            type="button"
-            variant="ghost"
-            aria-label={
-              rightPanelWaiting > 0 ? `Tasks, ${rightPanelWaiting} waiting on you` : "Tasks"
-            }
-            onClick={onOpenAgentTasks}
-            componentId="chat.header.mobile_agent_tasks"
-            data-testid="mobile-agent-tasks-button"
-            className="h-11 shrink-0 gap-1.5 rounded-full border-none bg-transparent px-2 text-ui font-medium shadow-none hover:bg-transparent"
-          >
-            <ListChecksIcon className="size-5" />
-            {/* A count leaves the agent's name no room beside the word; the label carries it. */}
-            {rightPanelWaiting === 0 && "Tasks"}
-            {rightPanelWaiting > 0 && (
-              <span
-                data-testid="mobile-agent-tasks-waiting"
-                className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-pink-600 px-1 text-[9px] font-semibold leading-none text-white tabular-nums"
-              >
-                {rightPanelWaiting}
-              </span>
-            )}
-          </Button>
+          <MobileAgentTasksButton waiting={rightPanelWaiting} onClick={onOpenAgentTasks} />
         )}
+        {isMobile && !conversationId && <MobileHeaderActionsSlot />}
         {/* Mobile-only session-actions kebab, rightmost in the cluster. Same
             menu the desktop breadcrumb hangs off its title. */}
         {isMobile && conversationMenu}

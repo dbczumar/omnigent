@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, cleanup, render } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { ServerInfo } from "@/lib/capabilities";
@@ -217,5 +217,43 @@ describe("AppShellOverlays extension slot", () => {
     expect(getByTestId("import-review-gate").nextElementSibling).toBe(
       getByTestId("extension-overlays"),
     );
+  });
+});
+
+describe("AppShellOverlays desktop app offer", () => {
+  it("opens below the chat header, apart from other toasts, and closes on Not now", async () => {
+    localStorage.clear();
+    vi.stubGlobal("fetch", vi.fn());
+    vi.stubGlobal("navigator", {
+      userAgent: "Mozilla/5.0 (X11; Linux x86_64) Chrome/140",
+      permissions: { query: async () => ({ state: "prompt" }) },
+    });
+    vi.stubGlobal("location", { ...window.location, hostname: "omnigent.example.com" });
+    try {
+      const view = await renderOverlays({});
+      const { toast } = await import("sonner");
+      const { handOffToDesktopApp, readOpenInDesktopApp } = await import("@/lib/desktopAppHandoff");
+      await act(async () => {
+        toast("Session archived", { testId: "ordinary-toast" });
+        await handOffToDesktopApp("c1");
+      });
+
+      const card = await view.findByTestId("desktop-app-handoff-offer");
+      const toaster = card.closest<HTMLElement>("[data-sonner-toaster]");
+      expect(toaster).toHaveAttribute("data-y-position", "top");
+      for (const side of ["--offset-top", "--mobile-offset-top"]) {
+        expect(toaster?.style.getPropertyValue(side)).toContain("var(--omnigent-header-height)");
+      }
+      expect(toaster).not.toContainElement(view.getByTestId("ordinary-toast"));
+
+      fireEvent.click(view.getByRole("button", { name: "Not now" }));
+      await waitFor(() => expect(view.queryByTestId("desktop-app-handoff-offer")).toBeNull());
+      expect(localStorage.getItem("omnigent:open-in-desktop-app")).toBe("false");
+      expect(readOpenInDesktopApp()).toBe(false);
+      expect(view.getByTestId("ordinary-toast")).toBeInTheDocument();
+    } finally {
+      vi.unstubAllGlobals();
+      localStorage.clear();
+    }
   });
 });

@@ -767,6 +767,9 @@ def _scheduled_task_when_line(
     """
     from omnigent.server.scheduled.schedule_words import describe_schedule
 
+    template = args.get("trigger_template")
+    if action == "create" and isinstance(template, dict):
+        return f"When: {_trigger_template_words(template)}\n"
     trigger = args.get("trigger_config")
     if isinstance(trigger, dict):
         events = trigger.get("events")
@@ -807,6 +810,7 @@ _SCHEDULED_TASK_CARD_FIELDS = frozenset(
         "omni_agent_id",
         "rrule",
         "trigger_config",
+        "trigger_template",
         "timezone",
         "permission_mode",
         "session_mode",
@@ -821,11 +825,13 @@ def scheduled_task_review_error(
     args: dict[str, object], *, action: str, require_complete: bool = True
 ) -> str | None:
     """Validate supplied values and require a full prompt and mode for reviewed calls."""
-    # The server writes the prompt of a task created to run a saved workflow.
+    # The server writes the prompt of a task created to run a saved workflow or to
+    # watch an outside service.
     runs_workflow = action == "create" and args.get("workflow_id") is not None
+    watches_service = action == "create" and "trigger_template" in args
     required = (
         _SCHEDULED_TASK_REVIEW_FIELDS - {"prompt"}
-        if runs_workflow
+        if runs_workflow or watches_service
         else _SCHEDULED_TASK_REVIEW_FIELDS
     )
     missing = sorted(required.difference(args))
@@ -835,7 +841,7 @@ def scheduled_task_review_error(
                 "Get the task with sys_scheduled_task_list and its scheduled_task_id, then "
                 "retry with its full prompt and permission_mode."
             )
-        elif runs_workflow:
+        elif runs_workflow or watches_service:
             hint = f"Retry with permission_mode: {_PERMISSION_MODE_VALUES}."
         else:
             hint = f"Retry with prompt and permission_mode: {_PERMISSION_MODE_VALUES}."
@@ -849,6 +855,10 @@ def scheduled_task_review_error(
                 "Leave out prompt with workflow_id: the server writes the prompt that runs "
                 "the workflow. Give this run's specifics as workflow_details."
             )
+    elif watches_service:
+        problem = _trigger_template_error(args)
+        if problem is not None:
+            return problem
     elif "prompt" in args or action == "create":
         prompt = args.get("prompt")
         if not isinstance(prompt, str) or not prompt.strip():
@@ -882,12 +892,119 @@ def _trigger_provider_error(trigger_config: object, *, action: str) -> str | Non
         return f"trigger_config needs provider {SESSION_TRIGGER_PROVIDER!r}; add it and retry."
     outcome = "created" if action == "create" else "changed"
     return (
-        f"Automations can't start on {_clip(str(provider))} events: trigger_config takes "
-        f"only provider {SESSION_TRIGGER_PROVIDER!r} (Omnigent session and Factory events). "
-        f"Nothing was {outcome}. Tell the person, and offer the template for that service "
-        "under New automation on the Automations page, which checks it on a schedule "
-        "(it needs that service's tools, such as its MCP server). Don't retry with "
-        "another trigger_config."
+        f"trigger_config takes only provider {SESSION_TRIGGER_PROVIDER!r} (Omnigent session "
+        f"and Factory events). Nothing was {outcome}. To watch {_clip(str(provider))}, "
+        "create the automation with trigger_template in place of trigger_config, prompt "
+        "and rrule."
+    )
+
+
+def _trigger_template_error(args: dict[str, object]) -> str | None:
+    """Refuse a trigger_template the server would refuse, before anyone approves it."""
+    template = args.get("trigger_template")
+    if not isinstance(template, dict):
+        return "trigger_template must be an object with source, event, scope and instructions."
+    clashing = sorted(
+        field
+        for field in ("prompt", "rrule", "trigger_config", "workflow_id", "workflow_details")
+        if field in args
+    )
+    if clashing:
+        return (
+            f"Leave out {', '.join(clashing)} with trigger_template: the server writes the "
+            "prompt and polling schedule from it."
+        )
+    instructions = template.get("instructions")
+    if not isinstance(instructions, str) or not instructions.strip():
+        return "trigger_template needs instructions: what each started session does."
+    if args.get("session_mode", "continue") != "continue" or any(
+        args.get(field) is not None for field in ("session_id", "source_session_id")
+    ):
+        return (
+            "trigger_template continues the session its first run starts; leave out "
+            "session_mode and session_id."
+        )
+    if args.get("first_run_at") is not None or args.get("kind", "automation") != "automation":
+        return "trigger_template makes an automation with no first run or kind."
+    from omnigent.server.scheduled.trigger_templates import (
+        trigger_template_config,
+        trigger_template_error,
+    )
+
+    if any(not isinstance(key, str) for key in template):
+        return "trigger_template must be an object with source, event, scope and instructions."
+    problem = trigger_template_error(trigger_template_config(template))
+    return None if problem is None else f"trigger_template: {problem}"
+
+
+def _trigger_template_link_back_line(template: dict[object, object]) -> str:
+    """Whether each started session's link is posted back where the item is seen."""
+    from omnigent.server.scheduled.trigger_templates import default_link_back
+
+    link_back = template.get("link_back")
+    if link_back is None:
+        link_back = default_link_back(str(template.get("source")), str(template.get("event")))
+    service = _TRIGGER_TEMPLATE_SERVICES.get(str(template.get("source")), "the service")
+    if template.get("source") == "slack":
+        # Slack sessions answer in the message's thread whether or not they link back.
+        link = "its session's link, then " if link_back else ""
+        return f"Replies: posts {link}each session's results in the message's thread, as you\n"
+    if link_back:
+        return f"Link back: posts each session's link on its item in {service}, as you\n"
+    return f"Link back: posts nothing in {service}\n"
+
+
+# Services' names as their template forms show them.
+_TRIGGER_TEMPLATE_SERVICES = {
+    "pagerduty": "PagerDuty",
+    "jira": "Jira",
+    "github": "GitHub",
+    "linear": "Linear",
+    "slack": "Slack",
+    "google_calendar": "Google Calendar",
+}
+
+
+def _trigger_template_words(template: dict[object, object]) -> str:
+    """What a trigger_template watches, in its prompt's words when it is one the server takes."""
+    source = str(template.get("source", ""))
+    service = _TRIGGER_TEMPLATE_SERVICES.get(source, _clip(source))
+    from omnigent.server.scheduled.trigger_templates import (
+        trigger_template_config,
+        trigger_template_error,
+        trigger_watch_text,
+    )
+
+    config = trigger_template_config({str(key): value for key, value in template.items()})
+    if trigger_template_error(config) is None:
+        watch = trigger_watch_text(config).removeprefix("Watch: ")
+        return (
+            f"checks {service} every few minutes and starts a session for each new item. "
+            f"Watches: {watch}"
+        )
+    event = _clip(str(template.get("event", "")))
+    scope = _clip(str(template.get("scope", "")))
+    operator = template.get("scope_operator")
+    scope_words = f"anything whose name contains {scope!r}" if operator == "contains" else scope
+    conditions = template.get("conditions")
+    filters = (
+        ", ".join(
+            _clip(
+                " ".join(
+                    str(condition.get(key, ""))
+                    for key in ("name", "field", "operator", "value")
+                    if condition.get(key)
+                )
+            )
+            for condition in conditions
+            if isinstance(condition, dict)
+        )
+        if isinstance(conditions, list)
+        else ""
+    )
+    return (
+        f"checks {service} every few minutes for new '{event}' items on {scope_words}"
+        f"{f' where {filters}' if filters else ''}, and starts a session for each one"
     )
 
 
@@ -907,8 +1024,16 @@ def _scheduled_task_review(
     """
     workflow_id = args.get("workflow_id")
     supplied = args.get("prompt", "(unchanged; not supplied by legacy caller)")
-    if action == "create" and "prompt" not in args and workflow_id is not None:
-        prompt: object = f"Runs the saved workflow {workflow_id}"
+    template = args.get("trigger_template")
+    if action == "create" and "prompt" not in args and isinstance(template, dict):
+        prompt: object = (
+            "The server writes the prompt from the "
+            f"{_TRIGGER_TEMPLATE_SERVICES.get(str(template.get('source')), 'service')} "
+            "template. Each started session is told:\n"
+            f"{template.get('instructions', '')}"
+        )
+    elif action == "create" and "prompt" not in args and workflow_id is not None:
+        prompt = f"Runs the saved workflow {workflow_id}"
     elif action == "update" and (workflow_id or "workflow_details" in args):
         # Read as the server reads the task's prompt: its specifics stay only if it runs a
         # saved workflow.
@@ -978,6 +1103,11 @@ def _scheduled_task_review(
     session_line = ""
     # An update that names no mode keeps the task's, when it was read.
     mode = args.get("session_mode") or (current_session_mode if action == "update" else None)
+    link_back_line = ""
+    if action == "create" and isinstance(template, dict):
+        # The server continues one session for these whatever the args say.
+        mode = "continue"
+        link_back_line = _trigger_template_link_back_line(template)
     target = args.get("session_id")
     if mode == "new":
         if action == "update":
@@ -1008,6 +1138,7 @@ def _scheduled_task_review(
         f"{_scheduled_task_when_line(args, action=action, current_zone=current_zone)}"
         f"{_scheduled_task_target_line(args, action=action, runs_as=runs_as)}"
         f"{session_line}"
+        f"{link_back_line}"
         f"{project_line}"
         f"{f'Permissions: {permission_mode}' + chr(10) if permission_mode else ''}"
         f"{f'Other settings: {settings}' + chr(10) if settings else ''}"
@@ -1265,7 +1396,8 @@ def _scheduled_task_change_verdict(
         return {"result": "DENY", "reason": f"Cannot {action} a scheduled task. {error}"}
     if not ask and action == "create" and "permission_mode" in args:
         # A continue task without a target starts its own session on first fire.
-        mode = args.get("session_mode", "new")
+        # The server continues one session for a template, whatever the args say.
+        mode = "continue" if "trigger_template" in args else args.get("session_mode", "new")
         target = args.get("session_id")
         if (
             allow_routine_changes or mode != "continue" or target is not None

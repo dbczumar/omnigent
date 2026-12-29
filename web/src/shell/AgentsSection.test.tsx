@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, Route, Routes, useNavigate as useRouterNavigate } from "react-router-dom";
 import { toast } from "sonner";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -39,7 +39,7 @@ function agent(id: string, extra: Partial<OmniAgent> = {}): OmniAgent {
     instructions: "",
     builtin: null,
     owner: "me@example.com",
-    icon: null,
+    icon: "",
     worker_harness: null,
     created_by: null,
     promoted: false,
@@ -130,6 +130,24 @@ it("collapses a creator by default once its agents aren't new", async () => {
   fireEvent.click(caret);
   expect(screen.getByTestId("sidebar-agent-deploys")).toBeTruthy();
   expect(screen.queryByTestId("sidebar-agent-deploys-new")).toBeNull();
+});
+
+it("gives an agent row's actions phone-size tap targets side by side", async () => {
+  const deploys = agent("deploys");
+  api.listOmniAgents.mockResolvedValue([
+    omni,
+    deploys,
+    agent("builder", { created_by: deploys.id, parent_id: deploys.id }),
+  ]);
+  renderSection();
+
+  const menu = await screen.findByTestId("sidebar-agent-deploys-menu");
+  const caret = screen.getByTestId("sidebar-agent-deploys-caret");
+  for (const button of [menu, caret]) expect(button).toHaveClass("mobile-touch-target");
+  // Each is 44px wide on a phone: the caret sits at the edge and the menu one target in.
+  expect(caret).toHaveClass("max-md:right-0");
+  expect(menu).toHaveClass("max-md:right-11");
+  expect(screen.getByTestId("sidebar-agent-deploys")).toHaveClass("max-md:pr-[5.5rem]");
 });
 
 it("offers the agent row actions and Promote moves the agent to the top level", async () => {
@@ -263,14 +281,17 @@ it("highlights a shared agent on its page by id, not a same-named agent of the v
   expect(screen.getByTestId("sidebar-agent-desk-mine").getAttribute("aria-current")).toBeNull();
 });
 
-it("asks for the new agent's owner, which is you until service principals are supported", async () => {
+it("asks only for the new agent's name, then shows its model", async () => {
   api.listOmniAgents.mockResolvedValue([omni]);
   api.createOmniAgent.mockResolvedValue(agent("deploys"));
   renderSection();
 
   fireEvent.click(await screen.findByTestId("sidebar-agents-new"));
   fireEvent.change(await screen.findByLabelText("Name"), { target: { value: "Deploys" } });
-  expect(screen.getByRole("radiogroup", { name: "Owner" })).toBeTruthy();
+  // Nothing else to choose: no owner picker or service-principal option.
+  const dialog = screen.getByRole("dialog");
+  expect(within(dialog).queryByRole("radiogroup")).toBeNull();
+  expect(within(dialog).queryByText(/owner|service principal/i)).toBeNull();
   // A purpose and instructions are set later, in Agent settings.
   expect(screen.queryByLabelText("Description")).toBeNull();
   expect(screen.queryByLabelText("Instructions")).toBeNull();
@@ -278,11 +299,6 @@ it("asks for the new agent's owner, which is you until service principals are su
   expect(screen.getByTestId("new-agent-model").textContent).toContain(
     "Strongest available · Medium effort",
   );
-  expect(screen.getByTestId("new-agent-owner-me").getAttribute("aria-checked")).toBe("true");
-  const servicePrincipal = screen.getByTestId("new-agent-owner-service-principal");
-  expect(servicePrincipal.hasAttribute("disabled")).toBe(true);
-  fireEvent.click(servicePrincipal);
-  expect(screen.getByTestId("new-agent-owner-me").getAttribute("aria-checked")).toBe("true");
 
   fireEvent.click(screen.getByRole("button", { name: "Create" }));
   await waitFor(() => expect(api.createOmniAgent).toHaveBeenCalledWith({ name: "Deploys" }));

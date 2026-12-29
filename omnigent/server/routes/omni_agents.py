@@ -14,13 +14,16 @@ its identity.
 from __future__ import annotations
 
 import asyncio
+import collections
+import json
 import logging
 import time
 from dataclasses import replace
 from typing import Any, Literal
 
 from fastapi import APIRouter, Request
-from pydantic import BaseModel, Field
+from fastapi.responses import RedirectResponse
+from pydantic import BaseModel, Field, field_validator
 
 from omnigent.entities import ScheduledTask
 from omnigent.errors import ErrorCode, OmnigentError
@@ -29,11 +32,15 @@ from omnigent.factory.access import LEVEL_MANAGE
 from omnigent.factory.mandate_write import replace_mandate
 from omnigent.omni_agents import budget as omni_budget
 from omnigent.omni_agents import check_in as omni_check_in
+from omnigent.omni_agents import slack_app as agent_slack_app
+from omnigent.omni_agents import slack_app_events, slack_tags
 from omnigent.omni_agents import sources as omni_sources
 from omnigent.omni_agents.activation import ensure_agent_active
 from omnigent.omni_agents.automations import agent_level
 from omnigent.omni_agents.deletion import AgentDeletion
 from omnigent.omni_agents.entries import entry_details
+from omnigent.omni_agents.person_time import remember_timezone
+from omnigent.omni_agents.slack_app_follows import new_follow
 from omnigent.planes.project_records import factory_enabled, validate_mandate
 from omnigent.server.auth import LEVEL_EDIT, LEVEL_READ, AuthProvider
 from omnigent.server.omni_agents import (
@@ -50,7 +57,10 @@ from omnigent.server.omni_agents import (
 )
 from omnigent.server.proactive_agent import TIMEZONE_HEADER, request_timezone
 from omnigent.server.routes._auth_helpers import get_session_owner_id, require_user
-from omnigent.server.routes.scheduled_task_permissions import request_from_agent
+from omnigent.server.routes.scheduled_task_permissions import (
+    display_names_or_ids,
+    request_from_agent,
+)
 from omnigent.server.routes.sessions import announce_projects_changed
 from omnigent.stores.conversation_store import ConversationStore
 from omnigent.stores.permission_store import PermissionStore
@@ -85,6 +95,28 @@ class ClaimThreadRequest(BaseModel):
     conversation_id: str = Field(min_length=1, max_length=64)
 
 
+class SlackTagRequest(BaseModel):
+    #: The tag's text, without the bot's own mention.
+    text: str = Field(min_length=1, max_length=slack_tags.TAG_MAX_CHARS)
+    #: The thread's permalink, kept on the task so people can find where it came from.
+    thread_url: str | None = Field(default=None, max_length=slack_tags.THREAD_URL_MAX_CHARS)
+
+    @field_validator("text")
+    @classmethod
+    def _has_words(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("A tag needs words after the mention")
+        return value
+
+
+class AnswerTaskPromptRequest(BaseModel):
+    #: The prompt the person saw, so an answer never reaches a newer one.
+    elicitation_id: str = Field(min_length=1, max_length=128)
+    action: Literal["accept", "decline"]
+    #: A native harness's delivery attempt the person saw, as the chat's card sends it.
+    native_delivery_attempt: str | None = Field(default=None, max_length=128)
+
+
 def _not_found() -> OmnigentError:
     return OmnigentError("Agent not found", code=ErrorCode.NOT_FOUND)
 
@@ -99,6 +131,7 @@ def create_omni_agents_router(
     auth_provider: AuthProvider | None,
     conversation_store: ConversationStore,
     permission_store: PermissionStore | None,
+    slack_apps: agent_slack_app.SlackApps | None = None,
 ) -> APIRouter:
     """Build the ``/omni-agents`` router; mount it under ``/v1``."""
     router = APIRouter(include_in_schema=False)
@@ -197,6 +230,7 @@ def create_omni_agents_router(
         user_id = require_user(request, auth_provider)
         previous: list[int | None] = []
         on_board: list[bool] = []
+        to_mandate: list[bool] = []
 
         def write() -> OmniAgent | None:
             # A Manager changes a shared agent the way its owner would.
@@ -204,7 +238,12 @@ def create_omni_agents_router(
             owner = current.project.user_id
             board = body.instructions is not None and board_is_on(request, current)
             on_board.append(board)
-            if board and (text := (body.instructions or "").strip()):
+            # Turning the board back on keeps the stored mandate, so it takes the edit too.
+            dormant = (
+                body.instructions is not None and not board and has_dormant_board(request, current)
+            )
+            to_mandate.append(dormant)
+            if (board or dormant) and (text := (body.instructions or "").strip()):
                 # Checked before anything is saved, since the mandate is written last.
                 validate_mandate(text)
             if "monthly_limit_micros" in body.model_fields_set:
@@ -227,6 +266,8 @@ def create_omni_agents_router(
             agent = await asyncio.to_thread(
                 require_agent, request, user_id, agent_id, min_level=LEVEL_MANAGE
             )
+        elif agent is not None and to_mandate and to_mandate[0]:
+            await write_mandate(request, user_id, agent, body.instructions or "")
         if agent is None:
             raise _not_found()
         watch = omni_budget.current()
@@ -463,6 +504,9 @@ def create_omni_agents_router(
         agent = await asyncio.to_thread(service.reset_omni, user_id, threads)
         if await write_board_instructions(request, user_id, agent, OMNI_INSTRUCTIONS):
             agent = await asyncio.to_thread(require_agent, request, user_id, agent.id)
+        elif await asyncio.to_thread(has_dormant_board, request, agent):
+            # Otherwise turning the board back on would bring back the old mandate.
+            await write_mandate(request, user_id, agent, OMNI_INSTRUCTIONS)
         return agent.to_response()
 
     def board_is_on(request: Request, agent: OmniAgent) -> bool:
@@ -478,6 +522,11 @@ def create_omni_agents_router(
             )
         return True
 
+    def has_dormant_board(request: Request, agent: OmniAgent) -> bool:
+        """Whether the agent's board is off but was on before, so it keeps a mandate."""
+        factory = getattr(request.app.state, "factory", None)
+        return factory is not None and factory.settings.lead_exists(agent.project.id)
+
     async def write_board_instructions(
         request: Request, user_id: str | None, agent: OmniAgent, instructions: str
     ) -> bool:
@@ -489,6 +538,12 @@ def create_omni_agents_router(
         """
         if not board_is_on(request, agent):
             return False
+        await write_mandate(request, user_id, agent, instructions)
+        return True
+
+    async def write_mandate(
+        request: Request, user_id: str | None, agent: OmniAgent, instructions: str
+    ) -> None:
         factory = request.app.state.factory
         level = await asyncio.to_thread(agent_level, factory, agent.project, user_id)
         project = await replace_mandate(
@@ -496,7 +551,6 @@ def create_omni_agents_router(
         )
         if project is None:
             raise _not_found()
-        return True
 
     def activate(request: Request, user_id: str | None, agent: OmniAgent) -> None:
         """Turn the agent's board on before its owner's thread chat is filed into it.
@@ -519,10 +573,16 @@ def create_omni_agents_router(
     def check_in(
         request: Request, user_id: str | None, agent: OmniAgent, thread_id: str
     ) -> ScheduledTask | None:
-        """Keep Omni's daily check-in in the owner's thread; never fails the request.
+        """Keep the person's time zone and Omni's daily check-in on the thread.
+
+        Never fails the request.
 
         :returns: A check-in just made, for :func:`arm_check_in` on the event loop.
         """
+        try:
+            remember_timezone(conversation_store, thread_id, request.headers.get(TIMEZONE_HEADER))
+        except Exception:
+            _logger.exception("Could not keep the time zone on thread %s", thread_id)
         if agent.builtin != OMNI_BUILTIN or agent.project.user_id != user_id:
             return None
         timezone = request_timezone(request.headers.get(TIMEZONE_HEADER))
@@ -595,6 +655,366 @@ def create_omni_agents_router(
         response = await asyncio.to_thread(claim)
         arm_check_in(request, made[0] if made else None)
         return response
+
+    def require_factory(request: Request) -> Any:
+        factory = getattr(request.app.state, "factory", None)
+        if factory is None:
+            raise OmnigentError(
+                "Tasks from Slack need Factory on this server", code=ErrorCode.INVALID_INPUT
+            )
+        return factory
+
+    def owner_name(user_id: str) -> str:
+        if permission_store is None:
+            return user_id
+        return display_names_or_ids(permission_store, [user_id]).get(user_id, user_id)
+
+    @router.post("/omni-agents/{agent_id}/slack/tags")
+    async def slack_tag(request: Request, agent_id: str, body: SlackTagRequest) -> dict[str, Any]:
+        """File a task from the caller's Slack tag, or say why the agent won't take it.
+
+        A refusal is a ``200`` with ``status: "refused"``, since the bot posts its
+        ``message`` in the thread as the agent's reply.
+        """
+        user_id = require_user(request, auth_provider)
+        factory = require_factory(request)
+        allowed = await asyncio.to_thread(
+            slack_tags.tag_access, factory, service, user_id, agent_id, owner_name
+        )
+        if isinstance(allowed, str):
+            return {"status": "refused", "message": allowed}
+        await asyncio.to_thread(activate, request, user_id, allowed)
+        return await slack_tags.record_tag(
+            factory,
+            threads,
+            allowed,
+            # pyrefly: ignore[bad-argument-type]  # no-auth servers tag the builtin Omni as None
+            user_id,
+            body.text,
+            body.thread_url,
+            request,
+        )
+
+    @router.get("/omni-agents/{agent_id}/slack/tasks/{ticket_id}")
+    async def slack_task(request: Request, agent_id: str, ticket_id: str) -> dict[str, Any]:
+        """The open question and the result of a task the caller filed by a Slack tag."""
+        user_id = require_user(request, auth_provider)
+        factory = require_factory(request)
+
+        def read() -> dict[str, Any]:
+            allowed = slack_tags.tag_access(factory, service, user_id, agent_id, owner_name)
+            if isinstance(allowed, str):
+                raise _not_found()
+            # pyrefly: ignore[bad-argument-type]  # no-auth servers tag the builtin Omni as None
+            return slack_tags.tag_status(factory, allowed, user_id, ticket_id)
+
+        return await asyncio.to_thread(read)
+
+    @router.post("/omni-agents/{agent_id}/tasks/{ticket_id}/prompt")
+    async def answer_task_prompt(
+        request: Request, agent_id: str, ticket_id: str, body: AnswerTaskPromptRequest
+    ) -> dict[str, bool]:
+        """Approve or deny the permission prompt a task's worker is stopped on.
+
+        The worker runs as the agent, so the person needn't be able to open its
+        session: the task's requester and the agent's Managers may answer, and nobody
+        else. The answer is delivered as the session's own approval card delivers it.
+        """
+        from omnigent.factory.global_tasks import prompts_go_to
+        from omnigent.factory.task_approvals import plain_yes_no, task_prompt
+        from omnigent.server.routes.sessions.routes_elicitations import answer_elicitation
+        from omnigent.server.schemas import ElicitationResult
+
+        user_id = require_user(request, auth_provider)
+        factory = require_factory(request)
+
+        def check() -> tuple[str, Any]:
+            agent = require_agent(request, user_id, agent_id, min_level=LEVEL_EDIT)
+            level = agent_level(factory, agent.project, user_id) or 0
+            ticket = factory.tickets.get_ticket(agent.project.id, ticket_id)
+            if ticket is None:
+                raise OmnigentError("Task not found", code=ErrorCode.NOT_FOUND)
+            if not prompts_go_to(agent.project, level, ticket, user_id):
+                raise OmnigentError(
+                    "Only the person who asked for this task, or the agent's Managers, "
+                    "can answer its prompts",
+                    code=ErrorCode.FORBIDDEN,
+                )
+            # Only the agent's own workers on this task: a session linked to it from
+            # elsewhere has prompts that aren't the agent's to answer.
+            found = task_prompt(factory, agent.project, ticket, body.elicitation_id)
+            if found is None:
+                raise OmnigentError(
+                    "This prompt was already answered or replaced", code=ErrorCode.CONFLICT
+                )
+            _working, asking, event = found
+            session = conversation_store.get_conversation(asking)
+            if session is None:
+                raise OmnigentError(
+                    "This prompt was already answered or replaced", code=ErrorCode.CONFLICT
+                )
+            if not plain_yes_no(event):
+                raise OmnigentError(
+                    "This prompt needs more than approve or deny", code=ErrorCode.INVALID_INPUT
+                )
+            return asking, session
+
+        session_id, session = await asyncio.to_thread(check)
+        meta = (
+            {"native_delivery_attempt": body.native_delivery_attempt}
+            if body.native_delivery_attempt
+            else None
+        )
+        return await answer_elicitation(
+            session_id,
+            body.elicitation_id,
+            ElicitationResult.model_validate({"action": body.action, "_meta": meta}),
+            session,
+            user_id=user_id,
+            runner_router=getattr(request.app.state, "runner_router", None),
+            conversation_store=conversation_store,
+            agent_store=request.app.state.agent_store,
+            permission_store=permission_store,
+        )
+
+    def slack_app_response(agent: OmniAgent) -> dict[str, Any]:
+        manager = agent.access in ("owner", SHARED_ACCESS[LEVEL_MANAGE])
+        reason = slack_apps.unavailable_reason() if slack_apps else "Slack apps are off"
+        return {
+            "object": "omni_agent.slack_app",
+            **agent_slack_app.public_state(agent.slack_app, manager=manager),
+            "available": reason is None,
+            "unavailable_reason": reason,
+            "can_add": manager,
+        }
+
+    @router.get("/omni-agents/{agent_id}/slack/app")
+    async def get_slack_app(request: Request, agent_id: str) -> dict[str, Any]:
+        """The agent's own Slack app: none yet, waiting for an admin, or installed."""
+        user_id = require_user(request, auth_provider)
+        agent = await asyncio.to_thread(require_agent, request, user_id, agent_id)
+        return slack_app_response(agent)
+
+    # One create at a time per agent, so a double-click can't make two apps.
+    slack_app_locks: collections.defaultdict[str, asyncio.Lock] = collections.defaultdict(
+        asyncio.Lock
+    )
+
+    @router.post("/omni-agents/{agent_id}/slack/app")
+    async def add_slack_app(request: Request, agent_id: str) -> dict[str, Any]:
+        """Create the agent's Slack app (Managers); an existing one is returned as it is."""
+        user_id = require_user(request, auth_provider)
+        agent = await asyncio.to_thread(
+            require_agent, request, user_id, agent_id, min_level=LEVEL_MANAGE
+        )
+        async with slack_app_locks[agent.id]:
+            # Re-read under the lock: a create that just finished is returned, not repeated.
+            agent = await asyncio.to_thread(
+                require_agent, request, user_id, agent_id, min_level=LEVEL_MANAGE
+            )
+            if agent_slack_app.public_state(agent.slack_app, manager=True)["state"] != "none":
+                return slack_app_response(agent)
+            if slack_apps is None:
+                raise OmnigentError("Slack apps are off", code=ErrorCode.CONFLICT)
+            owner = agent.project.user_id
+            app = await slack_apps.create(agent.id, agent.name, str(request.base_url))
+            updated = await asyncio.to_thread(service.set_slack_app, owner, agent.id, app)
+        if updated is None:
+            await asyncio.to_thread(slack_apps.forget, agent.id)
+            raise _not_found()
+        return slack_app_response(replace(updated, access=agent.access))
+
+    @router.delete("/omni-agents/{agent_id}/slack/app")
+    async def reset_slack_app(request: Request, agent_id: str) -> dict[str, Any]:
+        """Start over on an app still waiting for an admin (Managers)."""
+        user_id = require_user(request, auth_provider)
+        agent = await asyncio.to_thread(
+            require_agent, request, user_id, agent_id, min_level=LEVEL_MANAGE
+        )
+        if agent_slack_app.public_state(agent.slack_app, manager=True)["state"] == "installed":
+            raise OmnigentError(
+                "It's installed in Slack; remove the app there first", code=ErrorCode.CONFLICT
+            )
+        owner = agent.project.user_id
+        updated = await asyncio.to_thread(service.set_slack_app, owner, agent.id, None)
+        if slack_apps is not None:
+            await asyncio.to_thread(slack_apps.forget, agent.id)
+        if updated is None:
+            raise _not_found()
+        return slack_app_response(replace(updated, access=agent.access))
+
+    @router.get("/omni-agents/slack/oauth/callback")
+    async def slack_app_installed(
+        request: Request, code: str = "", state: str = "", error: str = ""
+    ) -> RedirectResponse:
+        """Where Slack returns the admin after an install; back to the agent's page.
+
+        The state names the agent and carries the single-use nonce stored with the
+        app's credentials, so the installing admin needn't have access to the agent.
+        """
+        require_user(request, auth_provider)
+        agent_id, _, nonce = state.partition(".")
+        agent = await asyncio.to_thread(service.find, agent_id) if agent_id else None
+        if agent is None:
+            return RedirectResponse("/agents?slack=failed", status_code=303)
+        page = f"/agents/{agent.id}"
+        failed = RedirectResponse(f"{page}?slack=failed", status_code=303)
+        block = agent.slack_app or {}
+        waiting = agent_slack_app.public_state(block, manager=True)["state"] == "waiting"
+        if error or not code or not nonce or not waiting or slack_apps is None:
+            return failed
+        owner = agent.project.user_id
+        try:
+            app, install = await slack_apps.exchange(
+                agent.id, block, code, nonce, str(request.base_url)
+            )
+            # The agent shows installed before the link goes single-use, so a failed
+            # write leaves the link working for another try.
+            if await asyncio.to_thread(service.set_slack_app, owner, agent.id, app) is None:
+                return failed
+            await asyncio.to_thread(
+                slack_apps.keep_install, agent.id, block.get("app_id"), install
+            )
+        except OmnigentError:
+            _logger.warning("Slack app install for agent %s failed", agent.id, exc_info=True)
+            return failed
+        return RedirectResponse(f"{page}?slack=installed", status_code=303)
+
+    seen_slack_events = slack_app_events.SeenEvents()
+    # Event handling outlives its request; held here so it isn't collected mid-run.
+    slack_event_tasks: set[asyncio.Task[None]] = set()
+
+    @router.post("/omni-agents/{agent_id}/slack/events", include_in_schema=False)
+    async def slack_app_event(request: Request, agent_id: str) -> dict[str, Any]:
+        """Slack's delivery of the agent app's events; signed, not signed in.
+
+        Answered at once, as Slack expects within seconds; the message is filed
+        after. Slack's retries of an event already taken are acknowledged only.
+        """
+        body = await request.body()
+        creds = await asyncio.to_thread(slack_apps.credentials, agent_id) if slack_apps else None
+        if creds is None or not agent_slack_app.verify_signature(
+            creds.signing_secret,
+            request.headers.get("x-slack-request-timestamp", ""),
+            body,
+            request.headers.get("x-slack-signature", ""),
+            now=time.time(),
+        ):
+            raise OmnigentError("Bad signature", code=ErrorCode.UNAUTHORIZED)
+        try:
+            payload = json.loads(body)
+        except ValueError:
+            raise OmnigentError("Bad event", code=ErrorCode.INVALID_INPUT) from None
+        if not isinstance(payload, dict) or payload.get("api_app_id") not in (None, creds.app_id):
+            raise OmnigentError("Bad signature", code=ErrorCode.UNAUTHORIZED)
+        if payload.get("type") == "url_verification":
+            return {"challenge": str(payload.get("challenge") or "")}
+        team_id = creds.team_id
+        if payload.get("type") != "event_callback" or not creds.bot_token or not team_id:
+            return {}
+        if payload.get("team_id") != team_id:
+            return {}
+        agent = await asyncio.to_thread(service.find, agent_id)
+        block = (agent.slack_app if agent else None) or {}
+        if agent is None or block.get("state") != "installed":
+            return {}
+        event = payload.get("event")
+        message = slack_app_events.message_from(event, block.get("bot_user_id"))
+        # A Slack Connect sender belongs to another workspace, whose admins set its emails.
+        if (
+            message is None
+            or not isinstance(event, dict)
+            or event.get("user_team") not in (None, team_id)
+        ):
+            return {}
+        # Marked only once it's handed off, so a retry after a failure above still files.
+        event_id = payload.get("event_id")
+        if not isinstance(event_id, str) or not seen_slack_events.first_time(
+            f"{agent_id}:{event_id}"
+        ):
+            return {}
+        task = asyncio.create_task(
+            answer_slack_message(request, agent_id, creds.bot_token, team_id, message)
+        )
+        slack_event_tasks.add(task)
+        task.add_done_callback(slack_event_tasks.discard)
+        return {}
+
+    async def answer_slack_message(
+        request: Request,
+        agent_id: str,
+        token: str,
+        team_id: str,
+        message: slack_app_events.AppMessage,
+    ) -> None:
+        assert slack_apps is not None
+        try:
+            reply = await slack_message_reply(request, agent_id, token, team_id, message)
+        except Exception:
+            _logger.exception("Couldn't file a Slack message for agent %s", agent_id)
+            reply = slack_app_events.FAILED
+        try:
+            await slack_apps.reply(token, message.channel, message.thread_ts, reply)
+        except agent_slack_app.SlackApiError:
+            _logger.warning("Couldn't answer a Slack message for agent %s", agent_id)
+
+    async def slack_message_reply(
+        request: Request,
+        agent_id: str,
+        token: str,
+        team_id: str,
+        message: slack_app_events.AppMessage,
+    ) -> str:
+        """File *message* as its sender's task; the line the bot answers with."""
+        assert slack_apps is not None
+        if not message.text:
+            return slack_app_events.EMPTY
+        factory = getattr(request.app.state, "factory", None)
+        # Slack can vouch only for an email, so only email-keyed accounts can be matched.
+        if factory is None or auth_provider is None or not auth_provider.keys_accounts_by_email:
+            return slack_app_events.NO_MATCHING
+        user_id = await slack_apps.member_email(token, message.user, team_id)
+        if user_id is None:
+            return slack_app_events.NO_ACCOUNT
+        if not message.in_channel and message.thread_ts != message.ts:
+            # In a DM every message reaches the bot, so a reply under a task's
+            # question is an answer meant for the task, not a new task.
+            followed = [
+                follow
+                for follow in await asyncio.to_thread(slack_apps.follows, agent_id)
+                if follow.get("channel") == message.channel
+                and follow.get("thread_ts") == message.thread_ts
+                and follow.get("user_id") == user_id
+            ]
+            if followed:
+                return slack_app_events.answer_in_task_text(str(followed[-1].get("task_url")))
+        allowed = await asyncio.to_thread(
+            slack_tags.tag_access, factory, service, user_id, agent_id, owner_name
+        )
+        if isinstance(allowed, str):
+            return slack_app_events.escape(allowed)
+        await asyncio.to_thread(activate, request, user_id, allowed)
+        thread_url = await slack_apps.permalink(token, message.channel, message.ts)
+        filed = await slack_tags.record_tag(
+            factory,
+            threads,
+            allowed,
+            user_id,
+            message.text[: slack_tags.TAG_MAX_CHARS],
+            thread_url[: slack_tags.THREAD_URL_MAX_CHARS] if thread_url else None,
+            request,
+        )
+        if filed["status"] == "refused":
+            return slack_app_events.escape(str(filed.get("message") or ""))
+        task = filed["task"]
+        url = str(request.base_url).rstrip("/") + task["path"]
+        follow = new_follow(task["id"], user_id, message.channel, message.thread_ts, url)
+        try:
+            await asyncio.to_thread(slack_apps.add_follow, agent_id, follow)
+        except Exception:
+            # The task is filed; its thread just won't hear its questions and result.
+            _logger.exception("Couldn't follow agent %s's Slack-filed task", agent_id)
+        return slack_app_events.filed_text(task["title"], url)
 
     return router
 

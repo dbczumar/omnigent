@@ -11,7 +11,7 @@ from __future__ import annotations
 import logging
 import re
 import shlex
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlparse
 
@@ -23,6 +23,7 @@ from omnigent.omni_agents.hand_offs import HAND_OFF_THREAD_LABEL
 from omnigent.runtime import pending_elicitations
 
 if TYPE_CHECKING:
+    from omnigent.entities import Project
     from omnigent.factory.runtime import FactoryRuntime
     from omnigent.factory.ticket_store import Ticket
 
@@ -177,18 +178,32 @@ def _named(event: dict[str, Any]) -> str:
         return "approve a request"
 
 
-def pending_approvals(
-    factory: FactoryRuntime, user_id: str | None, tickets: Iterable[Ticket]
-) -> dict[tuple[str, str], dict[str, str]]:
-    """The open *tickets* a working session is stopped on a prompt for, among the
-    sessions *user_id* can read, so the prompt is theirs to see and answer.
+def plain_yes_no(event: dict[str, Any]) -> bool:
+    """Whether a prompt is answered with a plain approve or deny, with nothing to fill in.
 
-    :param tickets: Only tickets on boards the caller manages, as prompts go to Managers.
-    :returns: For each such ticket, keyed ``(project_id, ticket_id)``, the session
-        waiting and what it asks, e.g. ``{"session_id": "conv_1", "action":
-        "approve git checkout"}``.
+    Questions, plans, forms, option lists and outside pages need the session's own card.
     """
-    tickets = list(tickets)
+    params = event.get("params")
+    if not isinstance(params, dict):
+        return False
+    if params.get("ask_user_question") or params.get("exit_plan_mode"):
+        return False
+    if params.get("phase") == "ask_user_question":
+        return False
+    url = params.get("url")
+    if isinstance(url, str) and url and not url.startswith("/approve/"):
+        return False
+    schema = params.get("requestedSchema")
+    properties = schema.get("properties") if isinstance(schema, dict) else None
+    return not properties
+
+
+def _waiting_prompts(
+    factory: FactoryRuntime, tickets: list[Ticket]
+) -> dict[tuple[str, str], list[tuple[str, str]]]:
+    """For each ticket, its working sessions that are stopped on a prompt, as
+    ``(working_session_id, asking_session_id)`` pairs; the asking one is a sub-agent's
+    when that's where the prompt is."""
     pending = pending_elicitations.pending_session_ids() if tickets else []
     if not pending:
         # The common case costs no link read.
@@ -197,18 +212,95 @@ def pending_approvals(
     waiting: dict[str, str] = {session_id: session_id for session_id in pending}
     for session_id, root in pending_elicitations.roots_for(pending).items():
         waiting.setdefault(root, session_id)
+    found: dict[tuple[str, str], list[tuple[str, str]]] = {}
+    for key, session_ids in _working_sessions(factory, tickets).items():
+        stopped = [(sid, waiting[sid]) for sid in session_ids if sid in waiting]
+        if stopped:
+            found[key] = stopped
+    return found
+
+
+def _approval(session_id: str, event: dict[str, Any], *, through_agent: bool) -> dict[str, Any]:
+    params = event.get("params")
+    delivery = params.get("native_delivery") if isinstance(params, dict) else None
+    attempt = delivery.get("attempt") if isinstance(delivery, dict) else None
+    # A retry after a send the worker may not have seen must repeat the same answer.
+    pinned = (
+        delivery.get("action")
+        if isinstance(delivery, dict) and delivery.get("state") == "unconfirmed"
+        else None
+    )
+    return {
+        "session_id": session_id,
+        "action": _named(event),
+        # The prompt this names, so an answer on the row can't reach a newer one.
+        "elicitation_id": str(event.get("elicitation_id") or ""),
+        # Answered through the agent's API, as the person can't open the worker's session.
+        "through_agent": through_agent,
+        "yes_no": plain_yes_no(event),
+        "native_delivery_attempt": attempt if isinstance(attempt, str) else None,
+        "native_delivery_action": pinned if pinned in ("accept", "decline") else None,
+    }
+
+
+def _agent_workers(factory: FactoryRuntime, project: Project, ticket_id: str) -> set[str]:
+    from omnigent.factory.ticket_workers import ticket_session_ids
+
+    return ticket_session_ids(factory, project, ticket_id)
+
+
+def task_prompt(
+    factory: FactoryRuntime, project: Project, ticket: Ticket, elicitation_id: str
+) -> tuple[str, str, dict[str, Any]] | None:
+    """The prompt *elicitation_id* that one of the agent's own workers on *ticket* is
+    stopped on: the working session, the session asking (a sub-agent's, or the same)
+    and its pending event. The caller checks who may answer.
+
+    Only a session the server started for this ticket counts, so linking someone
+    else's session to a ticket doesn't make its prompts the ticket's.
+    """
+    pairs = _waiting_prompts(factory, [ticket]).get((ticket.project_id, ticket.id), [])
+    if not pairs:
+        return None
+    workers = _agent_workers(factory, project, ticket.id)
+    for working, asking in pairs:
+        if working not in workers:
+            continue
+        for event in pending_elicitations.snapshot_for(asking):
+            if event.get("elicitation_id") == elicitation_id:
+                return working, asking, event
+    return None
+
+
+def pending_approvals(
+    factory: FactoryRuntime,
+    user_id: str | None,
+    tickets: Iterable[Ticket],
+    *,
+    theirs: Mapping[tuple[str, str], Project] | None = None,
+) -> dict[tuple[str, str], dict[str, Any]]:
+    """The open *tickets* a working session is stopped on a prompt for, so the prompt
+    is the caller's to see and answer.
+
+    :param tickets: Only tickets whose prompts go to the caller.
+    :param theirs: The agent, by ticket key ``(project_id, ticket_id)``, of the *tickets*
+        whose prompts the caller answers through the agent's API (their own task on an
+        agent, or one on an agent they manage). Only the agent's own workers on such a
+        ticket count, so the caller needn't be able to read them. Any other session
+        shows only when the caller can read it.
+    :returns: For each such ticket, keyed ``(project_id, ticket_id)``, the session
+        waiting, what it asks and the prompt's id, e.g. ``{"project_id": "p1",
+        "ticket_id": "t1", "session_id": "conv_1",
+        "action": "approve git checkout", "elicitation_id": "elicit_1",
+        "through_agent": False, "yes_no": True, "native_delivery_attempt": None,
+        "native_delivery_action": None}``.
+    """
+    tickets = list(tickets)
     try:
-        working = _working_sessions(factory, tickets)
-        blocked = {
-            session_id
-            for session_ids in working.values()
-            for session_id in session_ids
-            if session_id in waiting
-        }
-        if not blocked:
-            return {}
+        stopped = _waiting_prompts(factory, tickets)
+        blocked = {working for pairs in stopped.values() for working, _asking in pairs}
         store = factory.conversation_store
-        if store is None:
+        if not blocked or store is None:
             return {}
         sessions = store.get_conversations(sorted(blocked))
         access = FactoryAccess(
@@ -216,18 +308,28 @@ def pending_approvals(
             conversation_store=store,
             permission_store=factory.permission_store,
         )
-        readable = _readable(access, user_id, list(sessions.values()))
+        readable = set(_readable(access, user_id, list(sessions.values())))
+        theirs = theirs or {}
+        agent_workers = {
+            key: _agent_workers(factory, theirs[key], key[1]) for key in stopped if key in theirs
+        }
     except Exception as exc:  # noqa: BLE001 -- Wrappers can carry private cipher diagnostics.
         _logger.warning("Could not read task session links (%s)", type(exc).__name__)
         return {}
-    found: dict[tuple[str, str], dict[str, str]] = {}
-    for key, session_ids in working.items():
-        for session_id in session_ids:
-            if session_id not in readable:
+    found: dict[tuple[str, str], dict[str, Any]] = {}
+    for key, pairs in stopped.items():
+        workers = agent_workers.get(key, set())
+        for working, asking in pairs:
+            through_agent = working in workers
+            if not through_agent and working not in readable:
                 continue
-            asking = waiting[session_id]
             events = pending_elicitations.snapshot_for(asking)
             if events:
-                found[key] = {"session_id": session_id, "action": _named(events[0])}
+                found[key] = {
+                    # The ticket the prompt is on, as a milestone's shows on its task's row.
+                    "project_id": key[0],
+                    "ticket_id": key[1],
+                    **_approval(working, events[0], through_agent=through_agent),
+                }
                 break
     return found

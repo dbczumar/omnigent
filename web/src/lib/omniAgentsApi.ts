@@ -5,6 +5,7 @@
 
 import { authenticatedFetch } from "./identity";
 import { apiErrorFromResponse } from "./apiError";
+import { timezoneRequestHeaders } from "./timezones";
 
 /** This month's work from an agent's board (server: `agent_activity`). */
 export interface OmniAgentActivity {
@@ -38,7 +39,8 @@ export interface OmniAgent {
   access?: string;
   /** Another person's agent, shared with the caller. */
   shared?: boolean;
-  icon: "starfish" | null;
+  /** Pixel-avatar name: `"starfish"` for Omni, else one from the avatar pool. */
+  icon: string;
   /** Harness the agent's workers run on, when one is set. */
   worker_harness: string | null;
   /** The agent that made this one, when an agent did. */
@@ -122,7 +124,12 @@ export async function createOmniAgent(input: {
 }
 
 export async function getOmniAgentThread(agentId: string): Promise<OmniAgentThread> {
-  return json(await authenticatedFetch(`${BASE}/${encodeURIComponent(agentId)}/thread`));
+  // The time zone is kept on the thread, so the agent reads today's date as the person does.
+  return json(
+    await authenticatedFetch(`${BASE}/${encodeURIComponent(agentId)}/thread`, {
+      headers: timezoneRequestHeaders(),
+    }),
+  );
 }
 
 /**
@@ -137,7 +144,7 @@ export async function claimOmniAgentThread(
   return json(
     await authenticatedFetch(`${BASE}/${encodeURIComponent(agentId)}/thread`, {
       method: "PUT",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", ...timezoneRequestHeaders() },
       body: JSON.stringify({ conversation_id: conversationId }),
       retryRateLimited: true,
       replaces: `omni-agent:${agentId}:thread`,
@@ -498,4 +505,52 @@ export async function getOmniAgentSources(
     await authenticatedFetch(`${BASE}/${encodeURIComponent(agentId)}/sources`, { signal }),
   );
   return body.data;
+}
+
+/** An agent's own Slack app (server: `omnigent.omni_agents.slack_app`). */
+export interface OmniAgentSlackApp {
+  object: "omni_agent.slack_app";
+  /** `none` until it's added, `waiting` for a Slack admin to install it, then `installed`. */
+  state: "none" | "waiting" | "installed";
+  handle?: string | null;
+  team?: string | null;
+  /** The admin's install link; only the owner and Managers get it. */
+  install_url?: string | null;
+  /** Whether this server can make Slack apps at all. */
+  available: boolean;
+  unavailable_reason: string | null;
+  can_add: boolean;
+}
+
+export function omniAgentSlackAppQueryKey(agentId: string) {
+  return [...OMNI_AGENTS_QUERY_KEY, agentId, "slack-app"] as const;
+}
+
+export async function getOmniAgentSlackApp(
+  agentId: string,
+  signal?: AbortSignal,
+): Promise<OmniAgentSlackApp> {
+  return json(
+    await authenticatedFetch(`${BASE}/${encodeURIComponent(agentId)}/slack/app`, { signal }),
+  );
+}
+
+/** Create the agent's Slack app; it then waits for a Slack admin to install it. */
+export async function addOmniAgentToSlack(agentId: string): Promise<OmniAgentSlackApp> {
+  return json(
+    await authenticatedFetch(`${BASE}/${encodeURIComponent(agentId)}/slack/app`, {
+      method: "POST",
+      retryRateLimited: true,
+    }),
+  );
+}
+
+/** Drop an app still waiting for a Slack admin, so it can be added afresh. */
+export async function removeOmniAgentFromSlack(agentId: string): Promise<OmniAgentSlackApp> {
+  return json(
+    await authenticatedFetch(`${BASE}/${encodeURIComponent(agentId)}/slack/app`, {
+      method: "DELETE",
+      retryRateLimited: true,
+    }),
+  );
 }

@@ -148,6 +148,13 @@ class Settings(BaseSettings):
         default=None,
         validation_alias="OMNIGENT_SLACK_DEFAULT_AGENT_ID",
     )
+    # The Omni Agent this Slack app speaks for. Set, a mention or a DM files a
+    # task for that agent as the person who sent it, instead of starting a chat
+    # session; the thread hears back only the task's questions and result.
+    omni_agent_id: str | None = Field(
+        default=None,
+        validation_alias="OMNIGENT_SLACK_OMNI_AGENT_ID",
+    )
     # ``managed`` (see ``DefaultHostType``), or unset/blank for no default. Any
     # other non-blank value fails startup rather than silently doing nothing.
     default_host_type: DefaultHostType | None = Field(
@@ -225,7 +232,7 @@ class Settings(BaseSettings):
         validation_alias="OMNIGENT_SLACK_DATABRICKS_APP_URL",
     )
 
-    @field_validator("default_agent_id", "default_host_type", mode="before")
+    @field_validator("default_agent_id", "default_host_type", "omni_agent_id", mode="before")
     @classmethod
     def _blank_default_is_unset(cls, value: object) -> object:
         """Treat a blank setup default as unset rather than as a bad value.

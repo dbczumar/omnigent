@@ -18,7 +18,6 @@ import {
 } from "react";
 import {
   ArrowUpIcon,
-  BotIcon,
   CheckIcon,
   ChevronRightIcon,
   ChevronUpIcon,
@@ -85,6 +84,7 @@ import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { splitTurnSettings, type TurnSettings } from "./turnSettings";
 import { BrandLogo } from "@/components/BrandLogo";
+import { AgentAvatar } from "@/components/omniAgents/AgentAvatar";
 import { RunningDot } from "@/components/RunningDot";
 import { formatDuration, formatMessageTimestamp } from "@/lib/relativeTime";
 import { cn } from "@/lib/utils";
@@ -1014,13 +1014,14 @@ export function WorkingIndicator() {
           <div className="flex items-center gap-1.5 py-0.5">
             {threadAgent && threadAgent.icon !== "starfish" ? (
               // A created agent's chat shows that agent working, not Omni.
-              <BotIcon
-                data-testid="working-indicator-agent-icon"
-                className={cn(
-                  "size-4 shrink-0 text-muted-foreground",
-                  !blockedOn && "otto-working",
-                )}
-              />
+              <span data-testid="working-indicator-agent-icon" className="contents">
+                <AgentAvatar
+                  icon={threadAgent.icon}
+                  size={16}
+                  className="size-4"
+                  animated={!blockedOn}
+                />
+              </span>
             ) : (
               <BrandLogo
                 variant="icon"
@@ -1185,7 +1186,8 @@ export const BubbleView = memo(
     if (bubble.kind === "harness_switch") {
       return <HarnessSwitchMarker from={bubble.from} to={bubble.to} carried={bubble.carried} />;
     }
-    if (bubble.kind === "task_notice") return <TaskNotice text={bubble.text} />;
+    if (bubble.kind === "task_notice")
+      return <TaskNotice text={bubble.text} resolved={bubble.resolved} />;
     if (bubble.kind === "subagent_activity") {
       return <ActivityNotice data={bubble.data} />;
     }
@@ -2077,14 +2079,9 @@ function AssistantBubble({
     containsMermaidDiagram(items);
   // An error banner's dashed rule spans the full chat column.
   const hasError = items.some((it) => it.kind === "error");
-  // A bubble carrying an error but no prose stands alone as a thread-level
-  // element — the hover footer belongs to assistant text, not to the error.
-  const errorOnly = hasError && !markdownText;
-  // Mid-turn, a bubble with no prose yet would show a row of actions and a time with nothing
-  // to act on. Background work alone doesn't count: its turn is over.
-  const liveWithoutProse =
-    !markdownText &&
-    (bubble.lifecycle === "streaming" || (isLastAssistant && sessionStatus === "running"));
+  // Without prose the row is a menu and a time with nothing to act on. Its liveness can't
+  // decide it: a page on another instance may never hear that the turn is running.
+  const withoutProse = !markdownText;
   // A bubble whose items are all errors (e.g. an undelivered-message notice) is a
   // thread-level card, not an assistant reply, so it takes the "error" role; a
   // failed turn that still produced tool or reasoning output keeps the assistant role.
@@ -2185,8 +2182,8 @@ function AssistantBubble({
             <span>Interrupted</span>
           </p>
         )}
-        {/* Skip fold-only, error-only and live prose-less bubbles. Order: actions, then timestamp. */}
-        {!foldOnly && !errorOnly && !liveWithoutProse && (
+        {/* Skip fold-only, error-only and prose-less bubbles. Order: actions, then timestamp. */}
+        {!foldOnly && !withoutProse && (
           <>
             {visibilityToggle}
             <div
@@ -2255,9 +2252,11 @@ function AssistantBubble({
             <SideChatAnchorLink links={sideChatLinks} />
           </>
         )}
-        {/* Fold-only, error-only and live prose-less bubbles have no action row; their
+        {/* Side chats already started from a prose-less response keep their way in. */}
+        {!foldOnly && withoutProse && <SideChatAnchorLink links={sideChatLinks} />}
+        {/* Fold-only, error-only and prose-less bubbles have no action row; their
             model and effort still need a home once the receipts leave the body. */}
-        {(foldOnly || errorOnly || liveWithoutProse) && turnSettings && (
+        {(foldOnly || withoutProse) && turnSettings && (
           <div className="flex items-center" data-testid="message-info-row">
             <TurnSettingsInfo settings={turnSettings} />
           </div>

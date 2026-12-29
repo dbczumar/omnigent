@@ -10,6 +10,7 @@ from omnigent.runner.launch_failure import (
     GATEWAY_CLI_VERSION_CHECK_FAILED,
     HOST_PROCESS_LIMIT,
     FailureDiagnosis,
+    budget_exhausted_message,
     classify_native_turn_error,
     classify_terminal_failure,
     describe_failure_code,
@@ -19,6 +20,7 @@ from omnigent.runner.launch_failure import (
     diagnose_codex_provider_auth_failure,
     diagnose_content_policy_refusal,
     diagnose_model_unavailable,
+    plain_budget_api_error,
     turn_error_display_message,
 )
 
@@ -1344,3 +1346,43 @@ def test_describe_failure_code_known(code: str, expected_substring: str) -> None
 @pytest.mark.parametrize("code", [None, "", "some_unknown_code"])
 def test_describe_failure_code_unknown(code: str | None) -> None:
     assert describe_failure_code(code) is None
+
+
+_CLAUDE_BUDGET_API_ERROR = (
+    'API Error: 403 Budget "example" (00000000-0000-0000-0000-000000000000) '
+    "has reached its limit of $1000"
+)
+
+
+def test_a_budget_refusal_shows_one_plain_line_not_the_gateway_text() -> None:
+    shown = turn_error_display_message("budget_exhausted", _CLAUDE_BUDGET_API_ERROR)
+    assert shown == "This model's budget is used up. Pick another model to keep going."
+    # The plain line still reads as a budget refusal wherever it is classified again.
+    assert classify_native_turn_error("native_turn_error", shown) == "budget_exhausted"
+
+
+def test_the_budget_line_names_the_models_by_their_short_names() -> None:
+    assert budget_exhausted_message("cat.default.claude-opus-5-6", "claude-opus-5-5") == (
+        "claude-opus-5-6's budget is used up, so this chat switched to claude-opus-5-5 "
+        "and is continuing."
+    )
+    assert budget_exhausted_message("opus", None) == (
+        "opus's budget is used up. Pick another model to keep going."
+    )
+
+
+@pytest.mark.parametrize(
+    ("text", "plain"),
+    [
+        (
+            _CLAUDE_BUDGET_API_ERROR,
+            "claude-opus-5-6's budget is used up.",
+        ),
+        # Model prose about budgets, and other API errors, stay as written.
+        ("The project budget has reached its limit of $1000.", None),
+        ("API Error: 429 rate limit exceeded", None),
+        ("claude-opus-5-6's budget is used up. Pick another model to keep going.", None),
+    ],
+)
+def test_only_claudes_own_budget_api_error_is_rewritten(text: str, plain: str | None) -> None:
+    assert plain_budget_api_error(text, "claude-opus-5-6") == plain

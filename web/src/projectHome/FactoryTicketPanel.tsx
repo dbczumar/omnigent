@@ -70,7 +70,7 @@ import {
   type ProjectIdentity,
 } from "@/lib/factoryApi";
 import { isSupersededWrite } from "@/lib/supersededWrite";
-import { activeStages, endStages, isEndStage } from "@/lib/factoryStages";
+import { activeStages, endStages, isEndStage, stageOutcome } from "@/lib/factoryStages";
 import { isLastingRefusal } from "@/lib/queryRetry";
 import { ApiError } from "@/lib/sessionsApi";
 import { factoryUpdatesSocket } from "@/lib/sessionUpdatesSocket";
@@ -105,7 +105,7 @@ import { factoryTicketActivityOptions, useLoadedTicketEvents } from "./useFactor
 import { TaskSubtasks } from "@/shell/agentTasks/TaskSubtasks";
 import { AgentMark } from "@/pages/globalTasks/AgentMark";
 import type { OmniAgent } from "@/lib/omniAgentsApi";
-import type { Milestone, TaskHandOff } from "@/lib/globalTasksApi";
+import { globalTaskKeys, type Milestone, type TaskHandOff } from "@/lib/globalTasksApi";
 import type { FocusedTaskRef } from "@/lib/taskFocusHint";
 import { factoryTicketPath } from "@/lib/factoryTicketReferences";
 import { FactoryTicketSignOffs } from "./FactoryTicketSignOffs";
@@ -128,6 +128,7 @@ import {
   labelWithKindName,
   personLabel,
   personName,
+  slackSource,
   ticketAssignee,
 } from "./factoryTicketLabels";
 import { FactoryTicketLayout } from "./FactoryTicketLayout";
@@ -267,7 +268,7 @@ function FactoryTicketPanelBody({
     () =>
       agent && {
         name: agent.name,
-        avatar: <AgentMark builtin={agent.builtin} className="size-5" />,
+        avatar: <AgentMark icon={agent.icon} builtin={agent.builtin} className="size-5" />,
       },
     [agent],
   );
@@ -329,6 +330,18 @@ function FactoryTicketPanelBody({
   );
   const assigneeWrite = useTicketWrite(projectId, ticketId, (changes: TicketEdit) =>
     updateTicket(projectId, ticketId, changes),
+  );
+  // Canceling from a task's State is the requester's cancel, so its comment tells the
+  // workers to stop, and the panel's other stage moves wait for it as for the header's.
+  const cancelFromState = useTicketWrite(
+    projectId,
+    ticketId,
+    (stageId: string) =>
+      updateTicket(projectId, ticketId, {
+        stage_id: stageId,
+        comment: "Canceled by its requester.",
+      }),
+    { mutationKey: cancelTicketMutationKey(projectId, ticketId) },
   );
   const answer = useTicketWrite(projectId, ticketId, (text: string) =>
     commentOnTicket(projectId, ticketId, text),
@@ -489,6 +502,44 @@ function FactoryTicketPanelBody({
     canEdit && viewerId !== null && ticket.requested_by === viewerId && !isEndStage(stages, stage)
       ? endStages(stages).find((candidate) => candidate.outcome === "cancelled")
       : undefined;
+  const outcome = stageOutcome(stages, stage);
+  // A server without outcomes ends tickets in its last stage, which reads as finished too.
+  const ticketState = taskState(
+    ticket,
+    outcome === "done" && stage ? { ...stage, is_complete: true } : stage,
+    viewerId,
+    undefined,
+    undefined,
+    ticket.labels.some((label) => label.key === STUCK_LABEL),
+  );
+  // The Tasks list knows more (whether it started, whether it's asked), but the ticket's own
+  // stage wins once it's finished or reopened and the list hasn't caught up.
+  const listedFinished = listedState === "Done" || listedState === "Canceled";
+  const shownState =
+    listedState === undefined || outcome !== null || listedFinished ? ticketState : listedState;
+  const finishOptions = [
+    {
+      label: "Done",
+      stage:
+        outcome === "done"
+          ? undefined
+          : endStages(stages).find((candidate) => stageOutcome(stages, candidate) === "done"),
+    },
+    {
+      label: "Canceled",
+      // Only the requester cancels a task, as from its header.
+      stage:
+        outcome === "cancelled" || viewerId === null || ticket.requested_by !== viewerId
+          ? undefined
+          : endStages(stages).find((candidate) => stageOutcome(stages, candidate) === "cancelled"),
+    },
+  ].flatMap((option) => (option.stage ? [{ label: option.label, stageId: option.stage.id }] : []));
+  const stateReopenTo = outcome !== null ? reopenTo : undefined;
+  function moveFromState(stageId: string) {
+    if (finishOptions.some((option) => option.label === "Canceled" && option.stageId === stageId))
+      cancelFromState.mutate(stageId);
+    else changeStage.mutate(stageId);
+  }
   const { title, description } = editor.fields(ticket);
   const titleError = editor.error("title");
   const descriptionError = editor.error("description");
@@ -501,8 +552,12 @@ function FactoryTicketPanelBody({
   // The Assignee picker already shows who has the ticket, so the labels row leaves it out.
   const targetDate = ticket.labels.find((label) => label.key === TARGET_DATE_LABEL)?.value?.trim();
   const escalationPerson = ticket.escalation?.person;
+  // A task's detail names each person once: rows that would only say "you" again are left out.
+  const isViewerOnTask = (person: string | null | undefined) =>
+    Boolean(agent) && viewerId !== null && person === viewerId;
   // In its agent's chat, a task held by one of the agent's roles, or by no one, is the agent's.
   const assigneeLabel = ticketAssignee(ticket.labels);
+  const slack = slackSource(ticket.labels);
   const agentAssignee =
     agent &&
     (!assigneeLabel ||
@@ -548,16 +603,41 @@ function FactoryTicketPanelBody({
           {agent ? (
             <div className="flex min-w-0 items-center gap-2 group-data-[columns=2]/ticket:contents">
               <dt className="text-muted-foreground">State</dt>
-              <dd data-testid="factory-ticket-task-state">
-                {listedState ??
-                  taskState(
-                    ticket,
-                    stage,
-                    viewerId,
-                    undefined,
-                    undefined,
-                    ticket.labels.some((label) => label.key === STUCK_LABEL),
-                  )}
+              <dd data-testid="factory-ticket-task-state" className="flex min-w-0 items-center">
+                {canEdit && (finishOptions.length > 0 || stateReopenTo !== undefined) ? (
+                  // The person's only moves are to finish it or reopen it; the board's stages
+                  // are the agent's own workflow, so they never list here.
+                  <Select
+                    value={ticket.stage_id}
+                    disabled={writePending}
+                    onValueChange={moveFromState}
+                  >
+                    <SelectTrigger aria-label="State" size="sm" className="min-w-0 flex-1">
+                      <SelectValue>
+                        <span className="truncate">{shownState}</span>
+                      </SelectValue>
+                    </SelectTrigger>
+                    <SelectContent position="popper" side="bottom" align="start">
+                      {finishOptions.length > 0 && (
+                        <SelectGroup>
+                          <SelectLabel>Finish as</SelectLabel>
+                          {finishOptions.map((option) => (
+                            <SelectItem key={option.stageId} value={option.stageId}>
+                              {option.label}
+                            </SelectItem>
+                          ))}
+                        </SelectGroup>
+                      )}
+                      {stateReopenTo !== undefined && (
+                        <SelectGroup>
+                          <SelectItem value={stateReopenTo.id}>Reopen</SelectItem>
+                        </SelectGroup>
+                      )}
+                    </SelectContent>
+                  </Select>
+                ) : (
+                  shownState
+                )}
               </dd>
             </div>
           ) : (
@@ -662,7 +742,11 @@ function FactoryTicketPanelBody({
             <dd data-testid="factory-ticket-assignee" className="min-w-0">
               {agentAssignee ? (
                 <span className="flex min-w-0 items-center gap-1.5">
-                  <AgentMark builtin={agentAssignee.builtin} className="size-5" />
+                  <AgentMark
+                    icon={agentAssignee.icon}
+                    builtin={agentAssignee.builtin}
+                    className="size-5"
+                  />
                   <span data-testid="factory-ticket-agent-assignee" className="truncate">
                     {agentAssignee.name}
                   </span>
@@ -690,7 +774,7 @@ function FactoryTicketPanelBody({
               </dd>
             </div>
           )}
-          {ticket.escalation && escalationPerson && (
+          {ticket.escalation && escalationPerson && !isViewerOnTask(escalationPerson) && (
             <div className="flex min-w-0 items-center gap-2 group-data-[columns=2]/ticket:contents">
               <dt className="text-muted-foreground">Escalates to</dt>
               <dd
@@ -722,16 +806,21 @@ function FactoryTicketPanelBody({
               </dd>
             </div>
           )}
-          <div className="flex w-full min-w-0 items-center gap-2 group-data-[columns=2]/ticket:contents">
-            <FactoryTicketOwner
-              projectId={projectId}
-              ticket={ticket}
-              viewerId={viewerId}
-              canManage={canManageShares(permissionLevel ?? 0) && ownerHandoffsAvailable}
-              write={ownerWrite}
-            />
-          </div>
-          {ticket.requested_by && (
+          {/* A Manager keeps the row: it's where they hand the task to someone else. */}
+          {(!isViewerOnTask(ticket.owner_id) ||
+            (canManageShares(permissionLevel ?? 0) && ownerHandoffsAvailable)) && (
+            <div className="flex w-full min-w-0 items-center gap-2 group-data-[columns=2]/ticket:contents">
+              <FactoryTicketOwner
+                projectId={projectId}
+                ticket={ticket}
+                viewerId={viewerId}
+                canManage={canManageShares(permissionLevel ?? 0) && ownerHandoffsAvailable}
+                write={ownerWrite}
+              />
+            </div>
+          )}
+          {/* Where it came from is news even when it was the viewer who asked. */}
+          {ticket.requested_by && (!isViewerOnTask(ticket.requested_by) || slack) && (
             <div className="flex min-w-0 items-center gap-2 group-data-[columns=2]/ticket:contents">
               <dt className="text-muted-foreground">Requested by</dt>
               <dd
@@ -744,6 +833,23 @@ function FactoryTicketPanelBody({
                   className={PHONE_AVATAR_CLASS}
                 />
                 <span className="truncate">{personLabel(ticket.requested_by, viewerId)}</span>
+                {slack && (
+                  <span className="shrink-0 text-muted-foreground">
+                    via{" "}
+                    {slack.threadUrl ? (
+                      <a
+                        href={slack.threadUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="underline underline-offset-2 hover:text-foreground"
+                      >
+                        Slack
+                      </a>
+                    ) : (
+                      "Slack"
+                    )}
+                  </span>
+                )}
               </dd>
             </div>
           )}
@@ -1025,6 +1131,9 @@ function FactoryTicketPanelBody({
           {changeStage.isError && !isSupersededWrite(changeStage.error) && (
             <WriteError error={changeStage.error} />
           )}
+          {cancelFromState.isError && !isSupersededWrite(cancelFromState.error) && (
+            <WriteError error={cancelFromState.error} />
+          )}
           {!twoColumns && !agent && (
             <div ref={placeAttachments} className="w-full has-[>div:empty]:hidden" />
           )}
@@ -1108,6 +1217,8 @@ function useTicketWrite<TVariables>(
     onSuccess: (_result, variables) => {
       void queryClient.invalidateQueries({ queryKey: factoryKeys.ticket(projectId, ticketId) });
       void queryClient.invalidateQueries({ queryKey: factoryKeys.board(projectId) });
+      // A task's detail reads its state from the Tasks list, so that refreshes too.
+      void queryClient.invalidateQueries({ queryKey: globalTaskKeys.all });
       onDone?.(variables);
     },
   });

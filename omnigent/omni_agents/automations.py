@@ -113,6 +113,32 @@ def current_agent_brief() -> str | None:
     return slot[0] if slot else None
 
 
+AGENT_RUN_BRIEF_MARKER = "<omni-agent-automation>"
+# How far back to look for the turn's prompt past the agent's own messages.
+_RUN_TURN_SCAN_LIMIT = 50
+
+
+def is_agent_run_turn(conversation_store: ConversationStore, conversation_id: str) -> bool:
+    """Whether the session's current turn answers an automation run's prompt.
+
+    Read from the turn's prompt, which carries the agent brief: a run that continues a
+    session is marked finished once its prompt is delivered, so the run's status can't
+    tell, and a person's own message in the same session never carries the brief.
+    """
+    from omnigent.entities.conversation import MessageData
+    from omnigent.server.routes._sessions.helpers import _message_text
+
+    page = conversation_store.list_items(
+        conversation_id, limit=_RUN_TURN_SCAN_LIMIT, order="desc", type="message"
+    )
+    for item in page.data:
+        if not isinstance(item.data, MessageData) or item.data.is_meta:
+            continue
+        if item.data.role == "user":
+            return AGENT_RUN_BRIEF_MARKER in (_message_text(item.data.content) or "")
+    return False
+
+
 _OUTCOME_LINE = re.compile(r"^\s*OUTCOME:\s*(?P<text>.+?)\s*$", re.IGNORECASE)
 _TASK_LINE = re.compile(r"^\s*TASK:\s*(?P<text>.+?)\s*$", re.IGNORECASE)
 _PRIORITY_LINE = re.compile(r"^\s*PRIORITY:\s*(?P<level>\w+)\W*$", re.IGNORECASE)
@@ -307,7 +333,7 @@ def agent_run_brief(task: ScheduledTask, *, match: str | None = None) -> str:
     else:
         scope = ""
     return (
-        "<omni-agent-automation>\n"
+        f"{AGENT_RUN_BRIEF_MARKER}\n"
         f"You are handling this automation ({task.name!r}) as yourself, the agent. "
         "Handle what it found. Do not post into anyone's chat with you.\n"
         + scope

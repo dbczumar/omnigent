@@ -2,13 +2,14 @@
 
 Dark menu surfaces may be opaque or combine translucency with backdrop blur. Light mode is
 the opaque control. The leak is the share of panel pixels that change when the transcript
-text behind the panel is hidden.
+text behind the panel is hidden. On a phone the composer's session menu, a reply's menu and
+the floating header controls share one backing layer, which must be solid in both modes.
 """
 
 from __future__ import annotations
 
 import io
-from typing import Any
+from typing import Any, Literal
 
 import pytest
 from playwright.sync_api import Locator, Page, expect
@@ -17,11 +18,14 @@ from tests.browser_ui.chat._geometry_helpers import (
     DESKTOP,
     open_live,
     park_at_bottom,
+    scroll_to_distance_from_bottom,
     seed_long_transcript,
+    settled_geometry,
     tag_scroller,
 )
 from tests.browser_ui.chat.session_contract import ChatSessionContract, list_payload
 
+_PHONE = {"width": 390, "height": 844}
 _ASSISTANT = '[data-testid="message-bubble"][data-role="assistant"]'
 _MENUS = {
     "slash": ("/", "slash-command-menu", "[data-testid^='slash-menu-item-']"),
@@ -122,8 +126,13 @@ def _leak_fraction(reference: bytes, actual: bytes, box: tuple[int, int, int, in
     return sum(count for level, count in enumerate(histogram) if level > _LEAK_LEVELS) / total
 
 
-def _measure_transcript_leak(page: Page, panel: Locator, label: str) -> dict[str, Any]:
-    """Share of *panel* pixels that differ between hidden and shown transcript text."""
+def _measure_transcript_leak(
+    page: Page, panel: Locator, label: str, *, inset: int = 2
+) -> dict[str, Any]:
+    """Share of *panel* pixels that differ between hidden and shown transcript text.
+
+    *inset* crops the panel's edge, so text beside a rounded corner isn't counted.
+    """
     style = panel.evaluate(
         "el => { const s = getComputedStyle(el); return {backgroundColor: s.backgroundColor,"
         " backdropFilter: s.backdropFilter || s.webkitBackdropFilter}; }"
@@ -141,10 +150,10 @@ def _measure_transcript_leak(page: Page, panel: Locator, label: str) -> dict[str
     _set_transcript_text_visibility(page, "")
     actual = page.screenshot(animations="disabled")
     region = (
-        int(box["x"]) + 2,
-        int(box["y"]) + 2,
-        int(box["x"] + box["width"]) - 2,
-        int(box["y"] + box["height"]) - 2,
+        int(box["x"]) + inset,
+        int(box["y"]) + inset,
+        int(box["x"] + box["width"]) - inset,
+        int(box["y"] + box["height"]) - inset,
     )
     return {
         "label": label,
@@ -201,3 +210,86 @@ def test_composer_menu_hides_the_transcript_in_dark_mode(
         assert unblurred["leak_fraction"] > _MAX_LEAK_FRACTION, (
             f"the leak measurement cannot detect ghosting: {unblurred}"
         )
+
+
+# Clears the corners of the fully rounded 44px header controls as well as the menus'.
+_PHONE_INSET = 7
+_CLEAR_GLASS_CSS = """.omni-glass-surface {
+    background: transparent !important;
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
+}"""
+
+
+def _assert_phone_surface_is_solid(page: Page, surface: Locator, label: str) -> None:
+    expect(surface).to_be_visible()
+    # The opening animation scales the menu, which would misplace the measured box.
+    surface.evaluate("el => Promise.allSettled(el.getAnimations().map(a => a.finished))")
+    measured = _measure_transcript_leak(page, surface, label, inset=_PHONE_INSET)
+    assert measured["leak_fraction"] == 0, f"transcript text shows through: {measured}"
+
+    # Text really is behind the surface: with the glass cleared, it shows.
+    style = page.add_style_tag(content=_CLEAR_GLASS_CSS)
+    try:
+        cleared = _measure_transcript_leak(page, surface, f"{label}-cleared", inset=_PHONE_INSET)
+    finally:
+        style.evaluate("el => el.remove()")
+    assert cleared["leak_fraction"] > _MAX_LEAK_FRACTION, f"no text behind: {cleared}"
+
+
+@pytest.mark.parametrize("mode", ["light", "dark"])
+def test_phone_menus_and_header_controls_hide_the_transcript(
+    page: Page, chat_session_contract: ChatSessionContract, mode: Literal["light", "dark"]
+) -> None:
+    chat = chat_session_contract
+    chat.harness = "claude-native"
+    seed_long_transcript(chat, turns=2, paragraphs=40)
+    page.emulate_media(color_scheme=mode)
+    open_live(page, chat, _PHONE)
+    is_dark = page.evaluate("() => document.documentElement.classList.contains('dark')")
+    assert is_dark == (mode == "dark")
+    tag_scroller(page)
+    park_at_bottom(page)
+
+    gear = page.get_by_test_id("composer-config-gear")
+    gear.click()
+    menu = page.get_by_test_id("composer-agent-menu")
+    _assert_phone_surface_is_solid(page, menu, f"{mode}-session-menu")
+    for row, back in (
+        ("composer-agent-edit", "composer-agent-config-back"),
+        ("composer-harness-row", "composer-harness-back"),
+    ):
+        page.get_by_test_id(row).click()
+        expect(page.get_by_test_id(back)).to_be_visible()
+        _assert_phone_surface_is_solid(page, menu, f"{mode}-{row}")
+        page.get_by_test_id(back).click()
+    page.keyboard.press("Escape")
+    expect(menu).to_have_count(0)
+
+    # Just above the composer, the first reply's menu flips up over that reply's own text.
+    first_reply = page.locator(_ASSISTANT).first
+    more = first_reply.get_by_test_id("reply-actions-menu")
+    composer_box = page.locator("[data-composer-card]").bounding_box()
+    assert composer_box is not None
+    page.evaluate(
+        "([el, bottom]) => { document.querySelector('[data-pw-scroller]').scrollTop +="
+        " el.getBoundingClientRect().bottom - bottom; }",
+        [more.element_handle(), composer_box["y"] - 4],
+    )
+    # An earlier reply's actions show once it is tapped.
+    first_reply.locator("p").last.click()
+    more.click(timeout=5_000)
+    reply_menu = page.get_by_role("menu").filter(has_text="Copy link")
+    _assert_phone_surface_is_solid(page, reply_menu, f"{mode}-reply-menu")
+    page.keyboard.press("Escape")
+    expect(reply_menu).to_have_count(0)
+
+    scroll_to_distance_from_bottom(page, 400)
+    settled_geometry(page)
+    header = page.locator(".chat-header")
+    controls = (
+        header.get_by_role("button", name="Open sidebar"),
+        header.locator("[data-mobile-header-group]"),
+    )
+    for index, control in enumerate(controls):
+        _assert_phone_surface_is_solid(page, control, f"{mode}-header-{index}")

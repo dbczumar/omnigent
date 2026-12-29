@@ -102,6 +102,110 @@ _RRULE_DESC = (
 )
 
 
+# Mirrors the template forms under New automation, whose prompt the server writes.
+_TRIGGER_TEMPLATE_PROPERTY: dict[str, Any] = {
+    "type": "object",
+    "description": (
+        "Watch an outside service and start a session for each new item, in place of "
+        "prompt, rrule and trigger_config: the server writes the same prompt and polling "
+        "schedule as that service's template under New automation. Each check runs with the "
+        "MCP servers of the host it runs on, which reach the service. Per source, its events "
+        "(scope) and condition fields: "
+        "pagerduty: 'triggered' (services; scope_operator is, in or contains); urgency, "
+        "priority, status, assignee, title. "
+        "jira: 'created', 'assigned' (target: the assignee, 'me' when left out; no "
+        "assignee condition) (projects); label, issuetype, component, priority, assignee, "
+        "custom_field (with name), jql. "
+        "github: 'issue', 'pr', 'any', 'review' (target: the reviewer, 'me' when left out; "
+        "no assignee or reviewer condition) (owner/repo); label, author, assignee, "
+        "reviewer (pr only), qualifiers. "
+        "linear: 'created' (teams); label, status, priority, project, assignee, creator, text. "
+        "slack: 'posted' (#channels; also follows replies in their threads for a day), 'dm' "
+        "(@sender; no author condition), 'group_dm' (@people); text, topic, author. Slack "
+        "sessions always reply in the message's thread. "
+        "google_calendar: 'invited', 'ended' (calendars, e.g. 'primary'; scope_operator 'in' "
+        "only); title, organizer, attendee, external, topic. Its link back goes in the event's "
+        "description, which every guest sees. "
+        "Anything invalid is refused with what's valid, so retry with that."
+    ),
+    "properties": {
+        "source": {
+            "type": "string",
+            "enum": ["pagerduty", "jira", "github", "linear", "slack", "google_calendar"],
+        },
+        "event": {
+            "type": "string",
+            "description": "What fires it, e.g. 'triggered' or 'created'.",
+        },
+        "scope": {
+            "type": "string",
+            "description": "Comma-separated, e.g. 'Checkout API, Payments'.",
+        },
+        "scope_operator": {
+            "type": "string",
+            "enum": ["is", "in", "contains"],
+            "description": (
+                "Optional. 'in' for a list, 'is' for one value, 'contains' (PagerDuty) "
+                "for every service whose name contains the text."
+            ),
+        },
+        "conditions": {
+            "type": "array",
+            "description": (
+                "Optional extra filters, all of which must match, e.g. "
+                "[{'field': 'urgency', 'operator': 'is', 'value': 'high'}]."
+            ),
+            "items": {
+                "type": "object",
+                "properties": {
+                    "field": {"type": "string"},
+                    "operator": {
+                        "type": "string",
+                        "enum": [
+                            "is",
+                            "is_not",
+                            "contains",
+                            "not_contains",
+                            "about",
+                            "matches",
+                            "empty",
+                            "not_empty",
+                        ],
+                    },
+                    "value": {"type": "string"},
+                    "name": {
+                        "type": "string",
+                        "description": "A custom field's name, for field 'custom_field'.",
+                    },
+                },
+                "required": ["field", "operator"],
+                "additionalProperties": False,
+            },
+        },
+        "target": {
+            "type": "string",
+            "description": "The event's inline value, for events that name one.",
+        },
+        "instructions": {
+            "type": "string",
+            "description": (
+                "What each started session does with its item, written out in full, e.g. "
+                "'Investigate the incident: ...'."
+            ),
+        },
+        "link_back": {
+            "type": "boolean",
+            "description": (
+                "Optional. Post each session's link on its item. Left out, the event's "
+                "default applies."
+            ),
+        },
+    },
+    "required": ["source", "event", "scope", "instructions"],
+    "additionalProperties": False,
+}
+
+
 class SysScheduledTaskCreateTool(Tool):
     """Create a scheduled task. Runner-dispatched to ``POST /v1/scheduled-tasks``."""
 
@@ -117,7 +221,9 @@ class SysScheduledTaskCreateTool(Tool):
             "Create an automation: a saved prompt that runs an agent session on a "
             "recurring schedule (rrule) or on Omnigent events (trigger_config). "
             "Provide the prompt to send, the agent to run unless it's you, and either an rrule "
-            "or a trigger_config. The workspace is optional: a connected-host "
+            "or a trigger_config; or, to watch an outside service such as PagerDuty, Jira, "
+            "GitHub, Linear, Slack or Google Calendar, a trigger_template in place of "
+            "all three. The workspace is optional: a connected-host "
             "directory (defaulting to its home), or a repository URL for "
             "managed_sandbox (defaulting to the provider's repository). With "
             "connected_host, optionally pin a host and/or a workspace on it; with no "
@@ -147,7 +253,8 @@ class SysScheduledTaskCreateTool(Tool):
                                 "the work each run does, written out in full (what to "
                                 "check, what to do, what to report), never just the "
                                 "user's reply such as 'ok'. "
-                                "Required unless workflow_id names a saved workflow to run."
+                                "Required unless workflow_id names a saved workflow to run "
+                                "or trigger_template watches an outside service."
                             ),
                         },
                         "rrule": {"type": "string", "description": _RRULE_DESC},
@@ -165,12 +272,11 @@ class SysScheduledTaskCreateTool(Tool):
                                 "session.unarchived, turn.completed, "
                                 "turn.failed, input.requested, input.resolved, comment.created, "
                                 "ticket.created, ticket.updated, ticket.ask, ticket.comment. "
-                                "'omnigent' is the only provider: for an outside service "
-                                "such as PagerDuty, Jira or Slack, don't call this tool; "
-                                "tell the user to use that service's template under New "
-                                "automation on the Automations page."
+                                "'omnigent' is the only provider: to watch an outside "
+                                "service, use trigger_template."
                             ),
                         },
+                        "trigger_template": _TRIGGER_TEMPLATE_PROPERTY,
                         "agent_id": {
                             "type": "string",
                             "description": (

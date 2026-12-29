@@ -18,8 +18,8 @@ User journeys covered (the reporter's, on iOS web, plus the landing page):
    becomes the destructive Stop (Interrupt) square — the icon-only model
    trigger stays beside it, never beneath it,
 3. widen the window to desktop — the labels reappear,
-4. the landing composer starts compact, reveals an icon-only permission
-   control on focus, and keeps the model control in the mobile header.
+4. the landing composer starts compact with the permission chip and its
+   mode label showing, and keeps the model control in the mobile header.
 
 Harness notes:
 
@@ -462,10 +462,10 @@ def test_composer_plan_and_goal_actions_fit_mobile_and_desktop(
 def test_new_session_composer_collapses_labels_to_icons_on_mobile(
     seeded_session: tuple[str, str],
 ) -> None:
-    """The compact landing composer hides permissions until focused, then
-    shows an icon-only permission control. The model stays in the mobile
-    header. Both menus remain usable without losing the draft, and the
-    permission button and labels return at desktop width.
+    """The compact landing composer shows the permission chip with its mode
+    label, empty or focused. The model stays in the mobile header. Both menus
+    remain usable without losing the draft, and the permission button and labels
+    return at desktop width.
 
     :param seeded_session: ``(base_url, session_id)``; the landing page's
         create POST is stubbed to return this real session id.
@@ -520,10 +520,10 @@ async def _drive_landing_collapse(base_url: str, session_id: str) -> None:
             await async_expect(permission_text).not_to_be_empty()
             await async_expect(model_text).not_to_be_empty()
 
-            # The compact composer hides permissions; the model lives in the header.
+            # The compact composer shows the mode; the model lives in the header.
             await async_expect(composer).to_have_attribute("data-mobile-composer", "collapsed")
-            await async_expect(permission).to_be_hidden()
-            await async_expect(permission_text).to_be_hidden()
+            await async_expect(permission).to_be_visible()
+            await async_expect(permission_text).not_to_be_empty()
             await async_expect(model_text).to_have_class(re.compile(r"\bsr-only\b"))
             add_box = await page.get_by_test_id("new-chat-landing-attach").bounding_box()
             submit_box = await page.get_by_test_id("new-chat-landing-submit").bounding_box()
@@ -538,12 +538,12 @@ async def _drive_landing_collapse(base_url: str, session_id: str) -> None:
             if shot_dir:
                 await page.screenshot(path=str(Path(shot_dir) / "landing-composer-phone.png"))
 
-            # Focusing reveals the permission icon, while its label stays hidden.
+            # Typing keeps the permission chip and its label.
             await input_field.fill("Keep this draft")
             await async_expect(composer).to_have_attribute("data-mobile-composer", "expanded")
             await async_expect(permission).to_be_visible()
-            await async_expect(permission_text).to_be_hidden()
-            await async_expect(permission).to_have_accessible_name(re.compile(r": Manual$"))
+            await async_expect(permission_text).to_be_visible()
+            await async_expect(permission).to_have_accessible_name(re.compile(r": (Auto|Manual)$"))
             await permission.click()
             permission_menu = page.get_by_test_id("new-chat-landing-permission-menu")
             await async_expect(permission_menu).to_be_visible()
@@ -559,7 +559,7 @@ async def _drive_landing_collapse(base_url: str, session_id: str) -> None:
             await page.keyboard.press("Escape")
             await async_expect(page.get_by_role("menu")).to_be_hidden()
             await async_expect(input_field).to_have_value("Keep this draft")
-            await async_expect(permission_text).to_be_hidden()
+            await async_expect(permission_text).to_be_visible()
 
             # Wider layouts restore the permission and model controls with text.
             await page.set_viewport_size(_DESKTOP_VIEWPORT)

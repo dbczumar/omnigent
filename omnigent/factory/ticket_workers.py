@@ -110,6 +110,14 @@ def _workers(
     return workers
 
 
+def ticket_session_ids(factory: FactoryRuntime, project: Project, ticket_id: str) -> set[str]:
+    """Ids of the sessions the server started for this ticket, its workers and reviewers.
+
+    Unlike a ticket link or a hand-off label, nobody but the server can make one.
+    """
+    return {session.id for session, _involvement in _workers(factory, project, ticket_id)}
+
+
 def _reviews(involvement: str | None) -> bool:
     """Whether a link is a review session's rather than a worker's."""
     return involvement in _REVIEW_INVOLVEMENTS

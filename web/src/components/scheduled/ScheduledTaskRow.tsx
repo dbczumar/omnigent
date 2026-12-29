@@ -184,21 +184,31 @@ function ScheduledTaskRowContent({
           </span>
         )}
       </span>
-      <span className="truncate text-ui text-muted-foreground/80" data-testid="task-schedule-line">
-        {readOnly && (
-          <>
-            <span data-testid="task-owner">Shared by {automationOwnerName(task)}</span>
-            {" · "}
-          </>
+      {/* Only the schedule text shortens on a narrow row, so the agent stays in view. */}
+      <span
+        className="flex min-w-0 items-center text-ui text-muted-foreground/80"
+        data-testid="task-schedule-line"
+      >
+        <span className="min-w-0 truncate" data-testid="task-schedule-text">
+          {readOnly && (
+            <>
+              <span data-testid="task-owner">Shared by {automationOwnerName(task)}</span>
+              {" · "}
+            </>
+          )}
+          {triggerMode && !task.triggerConfig ? "Runs when new items match" : scheduleSummary}
+          {!triggerMode && !task.triggerConfig && nextRun && (
+            <>
+              {" · "}
+              <span data-testid="task-next-run">Next run {nextRun}</span>
+            </>
+          )}
+        </span>
+        {task.omniAgent && (
+          <span className="flex max-w-[60%] shrink-0 items-center whitespace-pre">
+            <AutomationAgentSuffix task={task} truncate />
+          </span>
         )}
-        {triggerMode && !task.triggerConfig ? "Runs when new items match" : scheduleSummary}
-        {!triggerMode && !task.triggerConfig && nextRun && (
-          <>
-            {" · "}
-            <span data-testid="task-next-run">Next run {nextRun}</span>
-          </>
-        )}
-        <AutomationAgentSuffix task={task} />
       </span>
     </>
   );

@@ -180,6 +180,7 @@ export function FactoryTicketActivity({
   const query = useFactoryTicketActivity(projectId, ticketId, target, lastPosition, openedAt);
   const linkedPullRequests = useLoadedTicketPullRequests(projectId, ticketId);
   const identities = useFactoryIdentities(projectId);
+  const boardAgent = useContext(ActivityAgentActorContext);
   const roles = useMemo(() => rolesBySession(identities.data), [identities.data]);
   const roleMentions = useMemo(
     () => identityRoleMentions(identities.isError ? undefined : identities.data),
@@ -462,7 +463,10 @@ export function FactoryTicketActivity({
             />,
           ];
           if (Array.isArray(group)) {
-            if (isAgentNote(firstEvent)) {
+            if (isAgentNote(firstEvent) && boardAgent) {
+              // In a task's detail the agent's notes read as its other updates do, with no fold.
+              rows.push(...group.map((note) => renderEntry(note, undefined, `note:${note.id}`)));
+            } else if (isAgentNote(firstEvent)) {
               rows.push(
                 <AgentNotesFold
                   key={`group:${groupKey}`}
@@ -554,7 +558,10 @@ function EventSummary({
   event: TicketEvent;
   labelsBefore: readonly TicketLabel[] | undefined;
 }) {
-  const text = eventSummary(event, labelsBefore);
+  // A task's detail says "the task", as the Tasks page does.
+  const boardAgent = useContext(ActivityAgentActorContext);
+  const text =
+    boardAgent && event.kind === "created" ? "created the task" : eventSummary(event, labelsBefore);
   const child = namedChildTicket(event);
   const at = child ? text.indexOf(child.text) : -1;
   if (!child || at < 0) return text;

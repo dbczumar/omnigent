@@ -31,7 +31,7 @@ function agent(overrides: Partial<OmniAgent> = {}): OmniAgent {
     owner: ME,
     identity: ME,
     access: "owner",
-    icon: null,
+    icon: "",
     worker_harness: null,
     created_at: 0,
     updated_at: 0,
@@ -56,7 +56,9 @@ describe("AgentTransfer", () => {
     const onChanged = show({ agent: agent(), isOwner: true, viewerId: ME });
 
     fireEvent.click(screen.getByTestId("agent-transfer-open"));
-    expect(screen.getByTestId("agent-transfer-to-service-principal")).toBeDisabled();
+    // A person is the only kind of recipient, so there's nothing to pick.
+    expect(screen.queryByRole("radiogroup")).toBeNull();
+    expect(screen.queryByText(/service principal/i)).toBeNull();
     expect(screen.getByTestId("agent-transfer-submit")).toBeDisabled();
     fireEvent.change(screen.getByTestId("agent-transfer-to"), { target: { value: ` ${CAROL} ` } });
     fireEvent.click(screen.getByTestId("agent-transfer-submit"));

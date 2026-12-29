@@ -181,7 +181,7 @@ export function NewTaskDialog({
                 className="flex h-9 min-w-0 items-center gap-2 rounded-md border border-input px-3 text-sm max-md:h-11"
               >
                 <span className="text-muted-foreground">Assign to</span>
-                {chosenAgent && <AgentMark builtin={chosenAgent.builtin} />}
+                {chosenAgent && <AgentMark icon={chosenAgent.icon} builtin={chosenAgent.builtin} />}
                 {chosenProject && <FolderIcon className="size-4 shrink-0 text-muted-foreground" />}
                 <span className="min-w-0 flex-1 truncate text-left">
                   {chosenAgent?.name ?? chosenProject?.name ?? "Pick an agent or project"}
@@ -207,7 +207,7 @@ export function NewTaskDialog({
                           data-checked={agent.id === assignee}
                           onSelect={() => choose(agent.id)}
                         >
-                          <AgentMark builtin={agent.builtin} />
+                          <AgentMark icon={agent.icon} builtin={agent.builtin} />
                           <span className="flex min-w-0 flex-col">
                             <span className="flex min-w-0 items-baseline gap-2">
                               <span className="shrink-0">{agent.name}</span>

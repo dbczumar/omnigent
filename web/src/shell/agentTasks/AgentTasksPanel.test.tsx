@@ -142,6 +142,9 @@ function renderPanel(
         status: 200,
       });
     }
+    if (url === "/v1/omni-agents/p-deploys/thread") {
+      return new Response(JSON.stringify({ conversation_id: "conv_deploys" }), { status: 200 });
+    }
     if (url === "/v1/projects/p-agent/waiting-sessions") {
       const data = agentSessions.map((entry) => entry.row);
       return new Response(JSON.stringify({ data }), { status: 200 });
@@ -175,7 +178,13 @@ function renderPanel(
 }
 
 function Location() {
-  return <output aria-label="Location">{useLocation().pathname}</output>;
+  const location = useLocation();
+  return (
+    <>
+      <output aria-label="Location">{location.pathname}</output>
+      <output aria-label="Search">{location.search}</output>
+    </>
+  );
 }
 
 // The agent's own sessions, each with the prompts its snapshot lists as waiting.
@@ -188,6 +197,83 @@ afterEach(() => {
 });
 
 describe("AgentTasksPanel", () => {
+  it("lists a session parked on a terminal-only prompt and opens its terminal", async () => {
+    agentSessions = [
+      {
+        row: {
+          id: "conv_parked",
+          title: "Release notes",
+          created_at: now - 60,
+          updated_at: now - 5,
+          project_id: "p-agent",
+          status: "running",
+          blocked_on: "approve Write: test_release_notes.py",
+          pending_elicitations_count: 0,
+          permission_level: 3,
+        },
+        pending: [],
+      },
+    ];
+    renderPanel([]);
+    const waiting = await screen.findByTestId("global-tasks-needs-you");
+    expect(
+      within(waiting).getByText(
+        "Waiting for you in the agent's terminal (approve Write: test_release_notes.py).",
+      ),
+    ).toBeInTheDocument();
+    expect(within(waiting).getByText("1")).toBeInTheDocument();
+    expect(screen.queryByTestId("agent-tasks-empty")).toBeNull();
+
+    await userEvent.click(within(waiting).getByRole("button", { name: "Open Terminal view" }));
+    expect(screen.getByLabelText("Location")).toHaveTextContent("/c/conv_parked");
+    expect(screen.getByLabelText("Search")).toHaveTextContent("?view=terminal");
+  });
+
+  it("leaves out a terminal block that already shows as a card, or a finished turn", async () => {
+    agentSessions = [
+      {
+        row: {
+          id: "conv_carded",
+          title: "Has a card",
+          created_at: now - 60,
+          updated_at: now - 5,
+          project_id: "p-agent",
+          status: "running",
+          blocked_on: "permission prompt",
+          pending_elicitations_count: 1,
+          pending_elicitations_revision: 1,
+          permission_level: 3,
+        },
+        pending: [
+          {
+            elicitation_id: "eli_write",
+            params: { message: "Write notes.py?", mode: "form", requested_schema: {} },
+          },
+        ],
+      },
+      {
+        row: {
+          id: "conv_idle",
+          title: "Finished",
+          created_at: now - 60,
+          updated_at: now - 5,
+          project_id: "p-agent",
+          status: "idle",
+          blocked_on: "approve Write: old.py",
+          pending_elicitations_count: 0,
+          permission_level: 3,
+        },
+        pending: [],
+      },
+    ];
+    renderPanel([]);
+    const waiting = await screen.findByTestId("global-tasks-needs-you");
+    expect(await within(waiting).findByText("Write notes.py?")).toBeInTheDocument();
+    expect(within(waiting).getByText("1")).toBeInTheDocument();
+    expect(screen.queryByTestId("agent-terminal-wait-conv_carded")).toBeNull();
+    expect(screen.queryByTestId("agent-terminal-wait-conv_idle")).toBeNull();
+  });
+
   it("lists a tool approval in the agent's own session under Waiting on you", async () => {
     agentSessions = [
       {
@@ -836,6 +922,22 @@ describe("AgentTasksPanel", () => {
     expect(screen.getByTestId("global-task-t-handed")).not.toHaveTextContent("requested by");
   });
 
+  it("opens a task another agent owns in the viewer's thread with that agent", async () => {
+    const handed = task({
+      id: "t-handed",
+      project_id: "p-deploys",
+      via: "Deploys",
+      agent: "Deploys",
+      agent_id: "p-deploys",
+    });
+    renderPanel([...board, handed], "conv_1", undefined, { access: "owner", builtin: "omni" });
+    const user = userEvent.setup();
+    await user.click(await screen.findByTestId("global-task-t-handed"));
+    await waitFor(() =>
+      expect(screen.getByLabelText("Location")).toHaveTextContent("/c/conv_deploys"),
+    );
+  });
+
   it("keeps the picked filter after opening a task and coming back", async () => {
     renderPanel(board, "conv_1", undefined, { access: "manager" });
     const user = userEvent.setup();
@@ -904,7 +1006,7 @@ describe("AgentTasksPanel", () => {
     });
     const section = await screen.findByTestId("agent-activity");
     expect(await within(section).findByTestId("agent-spend")).toHaveTextContent(
-      "Spend shows once this agent's board is on.",
+      "Spend shows after this agent's first chat or task.",
     );
     expect(within(section).queryByTestId("agent-spend-coordination")).not.toBeInTheDocument();
   });

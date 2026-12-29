@@ -576,6 +576,51 @@ describe("formatRunTimestamp", () => {
     expect(label).toContain("2025");
   });
 
+  describe("in the automation's timezone", () => {
+    // 12:30 PM UTC, which is 4:30 AM in Los Angeles.
+    const FIRED = Date.parse("2026-12-29T12:30:00Z") / 1000;
+    const LATER = new Date("2026-12-29T17:00:00Z");
+
+    function viewFrom(timeZone: string) {
+      const { resolvedOptions } = Intl.DateTimeFormat.prototype;
+      vi.spyOn(Intl.DateTimeFormat.prototype, "resolvedOptions").mockImplementation(function (
+        this: Intl.DateTimeFormat,
+      ) {
+        return { ...resolvedOptions.call(this), timeZone };
+      });
+    }
+
+    it("shows the time its session title has, naming the zone for a viewer elsewhere", () => {
+      viewFrom("UTC");
+      expect(formatRunTimestamp(FIRED, LATER, "America/Los_Angeles")).toBe("Today, 4:30 AM PST");
+      const daysLater = new Date("2027-01-02T17:00:00Z");
+      expect(formatRunTimestamp(FIRED, daysLater, "America/Los_Angeles")).toBe(
+        "Dec 29, 2026, 4:30 AM PST",
+      );
+    });
+
+    it("names no zone when the viewer's clock reads the same", () => {
+      viewFrom("America/Los_Angeles");
+      expect(formatRunTimestamp(FIRED, LATER, "America/Los_Angeles")).toBe("Today, 4:30 AM");
+      expect(formatRunTimestamp(FIRED, LATER, "America/Tijuana")).toBe("Today, 4:30 AM");
+    });
+
+    it("counts days on the automation's calendar", () => {
+      viewFrom("UTC");
+      // 6 AM on the 29th in UTC is still the 28th in Los Angeles.
+      const fired = Date.parse("2026-12-29T06:00:00Z") / 1000;
+      expect(formatRunTimestamp(fired, LATER, "America/Los_Angeles")).toBe(
+        "Yesterday, 10:00 PM PST",
+      );
+    });
+
+    it("reads a missing or unknown zone as UTC, as the server does", () => {
+      viewFrom("America/Los_Angeles");
+      expect(formatRunTimestamp(FIRED, LATER, "Not/AZone")).toBe("Today, 12:30 PM UTC");
+      expect(formatRunTimestamp(FIRED, LATER, "")).toBe("Today, 12:30 PM UTC");
+    });
+  });
+
   it("returns null for a null / non-finite timestamp", () => {
     expect(formatRunTimestamp(null, NOW)).toBeNull();
     expect(formatRunTimestamp(undefined, NOW)).toBeNull();

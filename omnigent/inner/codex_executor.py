@@ -766,6 +766,20 @@ async def _create_subprocess_exec(
     )
 
 
+#: Machine-managed Unity Gateway Codex config runs ``ug auth-token --browser-login``,
+#: which under a HOME with no login starts an interactive ``databricks auth login``.
+#: ug runs ``DATABRICKS_BEARER_COMMAND`` instead of signing in and fails closed, so an
+#: isolated test runtime sets it to this. By default only this exact value reaches
+#: Codex: a live host's real bearer command stays a host secret.
+ISOLATED_RUNTIME_SIGN_IN_MESSAGE = (
+    "isolated test runtime: Databricks sign-in is disabled; "
+    "pass DATABRICKS_BEARER in env to supply a token"
+)
+ISOLATED_RUNTIME_BEARER_COMMAND = (
+    f"sh -c 'echo \"{ISOLATED_RUNTIME_SIGN_IN_MESSAGE}\" >&2; exit 1'"
+)
+
+
 def _clean_codex_env(extra_allow: Iterable[str] = ()) -> dict[str, str]:
     """
     Build a filtered copy of ``os.environ`` for the codex subprocess.
@@ -809,6 +823,8 @@ def _clean_codex_env(extra_allow: Iterable[str] = ()) -> dict[str, str]:
         deny_exact=_CODEX_ENV_DENY_EXACT,
         extra_allowed=extra_allow,
     )
+    if os.environ.get("DATABRICKS_BEARER_COMMAND") == ISOLATED_RUNTIME_BEARER_COMMAND:
+        env["DATABRICKS_BEARER_COMMAND"] = ISOLATED_RUNTIME_BEARER_COMMAND
     resource_attributes = [
         attribute
         for attribute in env.get("OTEL_RESOURCE_ATTRIBUTES", "").split(",")

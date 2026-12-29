@@ -30,10 +30,18 @@ from omnigent.host.frames import (
     HostStatFrame,
     decode_host_frame,
 )
+from omnigent.omni_agents import launch_defaults
 from omnigent.omni_agents.launch_defaults import (
+    BUDGET_MOVED_FROM_LABEL_KEY,
+    BUDGET_MOVED_MODEL_LABEL_KEY,
     DEFAULT_AGENT_EFFORT,
+    DEFAULTS_APPLIED,
     DEFAULTS_APPLIED_LABEL_KEY,
     apply_agent_launch_defaults,
+    default_model,
+    move_legacy_auto_pick,
+    move_sessions_off_budget_exhausted_models,
+    pick_default_model,
     register_project_reader,
     strongest_model,
 )
@@ -55,6 +63,75 @@ CLAUDE_ROWS = [
     {"id": "sonnet", "model": "claude-sonnet-4-6", "displayName": "Sonnet 4.6"},
     {"id": "opus", "model": "claude-opus-5-5", "displayName": "Opus 5.5"},
 ]
+
+# What a host lists when the organization's managed picker names its models
+# outright: its default Opus, and a newer Opus it hasn't made a default.
+MANAGED_ROWS = [
+    {"id": "gw.claude-opus-5-5", "model": "gw.claude-opus-5-5", "isDefault": True},
+    {"id": "gw.claude-sonnet-5-5", "model": "gw.claude-sonnet-5-5"},
+    {"id": "gw.claude-opus-5-6", "model": "gw.claude-opus-5-6"},
+    {"id": "gw.claude-sonnet-5-6", "model": "gw.claude-sonnet-5-6"},
+]
+NEWER_OPUS, DEFAULT_OPUS = "gw.claude-opus-5-6", "gw.claude-opus-5-5"
+
+
+class TestPickDefaultModel:
+    def test_claude_takes_the_default_it_names_over_a_newer_listed_model(self) -> None:
+        assert pick_default_model("claude-native", MANAGED_ROWS) == DEFAULT_OPUS
+
+    def test_claude_takes_the_strongest_family_alias(self) -> None:
+        newer = {"id": "claude-opus-5-6", "model": "claude-opus-5-6"}
+        assert pick_default_model("claude-native", [*CLAUDE_ROWS, newer]) == "opus"
+
+    def test_claude_with_nothing_named_a_default_stays_on_its_own_default(self) -> None:
+        assert pick_default_model("claude-native", MANAGED_ROWS[1:]) is None
+
+    def test_other_harnesses_still_take_the_newest(self) -> None:
+        rows = [
+            {"id": "gpt-5.4", "model": "gpt-5.4", "isDefault": True},
+            {"id": "gpt-5.5", "model": "gpt-5.5"},
+        ]
+        assert pick_default_model("codex-native", rows) == "gpt-5.5"
+
+
+class TestBudgetExhaustedSkip:
+    @pytest.fixture(autouse=True)
+    def _forget(self) -> Any:
+        launch_defaults._budget_exhausted.clear()
+        yield
+        launch_defaults._budget_exhausted.clear()
+
+    def test_an_exhausted_newer_model_changes_nothing(self) -> None:
+        skip = frozenset({NEWER_OPUS})
+        assert pick_default_model("claude-native", MANAGED_ROWS, skip=skip) == DEFAULT_OPUS
+
+    def test_an_exhausted_default_gives_way_to_the_strongest_model_left(self) -> None:
+        skip = frozenset({DEFAULT_OPUS})
+        assert pick_default_model("claude-native", MANAGED_ROWS, skip=skip) == NEWER_OPUS
+
+    def test_a_family_alias_is_skipped_by_the_model_it_runs(self) -> None:
+        skip = frozenset({"claude-opus-5-5"})
+        assert pick_default_model("claude-native", CLAUDE_ROWS, skip=skip) == "sonnet"
+
+    def test_nothing_named_a_default_still_stays_on_the_harness_default(self) -> None:
+        skip = frozenset({"gw.claude-sonnet-5-6"})
+        assert pick_default_model("claude-native", MANAGED_ROWS[1:], skip=skip) is None
+
+    async def test_new_sessions_on_that_host_skip_it_until_it_expires(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        now = [1000.0]
+        monkeypatch.setattr(launch_defaults.time, "monotonic", lambda: now[0])
+
+        async def rows(_harness: str) -> list[dict[str, Any]]:
+            return MANAGED_ROWS
+
+        launch_defaults.note_budget_exhausted("host-a", "claude-native", DEFAULT_OPUS.upper())
+        assert await default_model("claude-native", rows, host_id="host-a") == NEWER_OPUS
+        # Another host has its own budgets.
+        assert await default_model("claude-native", rows, host_id="host-b") == DEFAULT_OPUS
+        now[0] += launch_defaults.BUDGET_EXHAUSTED_SKIP_S + 1
+        assert await default_model("claude-native", rows, host_id="host-a") == DEFAULT_OPUS
 
 
 class TestStrongestModel:
@@ -111,6 +188,7 @@ class _Conv:
         self.id = "conv"
         self.project_id = "agent"
         self.parent_conversation_id = None
+        self.host_id = "host"
         self.model_override = None
         self.reasoning_effort = None
         self.labels: dict[str, str] = {}
@@ -133,6 +211,9 @@ class _Store:
         self.updates.append(fields)
         self.conv.__dict__.update(fields)
         self.conv.labels.update(label_updates or {})
+
+    def set_labels(self, conversation_id: str, updates: dict[str, str]) -> None:
+        self.conv.labels.update(updates)
 
 
 class _Project:
@@ -222,6 +303,11 @@ class TestApplyDefaults:
         await _apply(store, bad)
         assert store.conv.model_override == "opus"
 
+    async def test_marks_the_session_under_the_current_rule(self) -> None:
+        store = _Store(_Conv())
+        await _apply(store)
+        assert store.conv.labels[DEFAULTS_APPLIED_LABEL_KEY] == DEFAULTS_APPLIED
+
     async def test_a_failing_store_never_fails_the_launch(self) -> None:
         store = _Store(_Conv())
 
@@ -232,9 +318,145 @@ class TestApplyDefaults:
         await _apply(store)
 
 
+async def _managed_rows(_harness: str) -> list[dict[str, Any]]:
+    return MANAGED_ROWS
+
+
+def _legacy(**fields: Any) -> _Conv:
+    return _Conv(labels={DEFAULTS_APPLIED_LABEL_KEY: "1"}, **fields)
+
+
+async def _move(store: _Store, rows: Any = _managed_rows) -> str | None:
+    return await move_legacy_auto_pick(store.conv, store, "claude-native", rows)  # type: ignore[arg-type]
+
+
+@pytest.mark.usefixtures("agent_projects")
+class TestMoveLegacyAutoPick:
+    async def test_the_newest_model_the_earlier_rule_pinned_moves_to_the_default(self) -> None:
+        store = _Store(_legacy(model_override=NEWER_OPUS, reasoning_effort="medium"))
+        assert await _move(store) == DEFAULT_OPUS
+        assert (store.conv.model_override, store.conv.reasoning_effort) == (
+            DEFAULT_OPUS,
+            "medium",
+        )
+        assert store.conv.labels[DEFAULTS_APPLIED_LABEL_KEY] == DEFAULTS_APPLIED
+
+    async def test_a_relaunch_moves_it_too(self) -> None:
+        store = _Store(_legacy(model_override=NEWER_OPUS, reasoning_effort="medium"))
+        await _apply(store, _managed_rows)
+        assert store.conv.model_override == DEFAULT_OPUS
+
+    async def test_any_other_model_or_default_stays(self) -> None:
+        for kept in ("gw.claude-sonnet-5-5", DEFAULT_OPUS, None):
+            store = _Store(_legacy(model_override=kept))
+            assert await _move(store) is None
+            assert store.conv.model_override == kept
+            assert store.conv.labels[DEFAULTS_APPLIED_LABEL_KEY] == DEFAULTS_APPLIED
+
+    async def test_runs_once(self) -> None:
+        asked: list[str] = []
+
+        async def rows(harness: str) -> list[dict[str, Any]]:
+            asked.append(harness)
+            return MANAGED_ROWS
+
+        store = _Store(_legacy(model_override="gw.claude-sonnet-5-5"))
+        await _move(store, rows)
+        store.conv.model_override = NEWER_OPUS  # A person's later pick.
+        assert await _move(store, rows) is None
+        await _apply(store, rows)
+        assert (asked, store.conv.model_override) == (["claude-native"], NEWER_OPUS)
+
+    async def test_a_host_that_cant_list_models_yet_is_asked_again(self) -> None:
+        async def cold(_harness: str) -> list[dict[str, Any]]:
+            raise TimeoutError
+
+        store = _Store(_legacy(model_override=NEWER_OPUS))
+        assert await _move(store, cold) is None
+        assert store.conv.labels[DEFAULTS_APPLIED_LABEL_KEY] == "1"
+        assert await _move(store) == DEFAULT_OPUS
+
+    async def test_a_pick_made_while_the_host_listed_models_wins(self) -> None:
+        store = _Store(_legacy(model_override=NEWER_OPUS))
+
+        async def slow(_harness: str) -> list[dict[str, Any]]:
+            store.conv.model_override = "gw.claude-sonnet-5-6"
+            return MANAGED_ROWS
+
+        assert await _move(store, slow) is None
+        assert store.conv.model_override == "gw.claude-sonnet-5-6"
+
+
+async def _sweep(
+    stores: list[_Store], exhausted: set[str], rows: Any = _managed_rows
+) -> tuple[int, bool]:
+    by_id = {}
+    for i, store in enumerate(stores):
+        store.conv.id = f"conv{i}"
+        by_id[store.conv.id] = store
+
+    class _Many:
+        def get_conversation(self, conversation_id: str) -> _Conv:
+            return by_id[conversation_id].conv
+
+        def update_conversation_with_changes(self, conversation_id: str, **fields: Any) -> None:
+            by_id[conversation_id].update_conversation_with_changes(conversation_id, **fields)
+
+        def set_labels(self, conversation_id: str, updates: dict[str, str]) -> None:
+            by_id[conversation_id].set_labels(conversation_id, updates)
+
+    return await move_sessions_off_budget_exhausted_models(
+        [store.conv for store in stores],  # type: ignore[misc]
+        exhausted,
+        _Many(),  # type: ignore[arg-type]
+        lambda _conv: "claude-native",
+        rows,
+    )
+
+
+class TestMoveSessionsOffBudgetExhaustedModels:
+    async def test_every_session_on_a_spent_model_moves_and_its_pane_is_told(self) -> None:
+        spent = [_Store(_Conv(model_override=NEWER_OPUS)) for _ in range(2)]
+        kept = [_Store(_Conv(model_override=m)) for m in ("gw.claude-sonnet-5-6", None)]
+        assert await _sweep([*spent, *kept], {NEWER_OPUS.upper()}) == (2, True)
+        for store in spent:
+            assert store.conv.model_override == DEFAULT_OPUS
+            assert store.conv.labels == {
+                BUDGET_MOVED_MODEL_LABEL_KEY: DEFAULT_OPUS,
+                BUDGET_MOVED_FROM_LABEL_KEY: NEWER_OPUS,
+            }
+        assert [store.conv.model_override for store in kept] == ["gw.claude-sonnet-5-6", None]
+        assert all(not store.conv.labels for store in kept)
+
+    async def test_the_host_is_asked_for_its_models_once(self) -> None:
+        asked: list[str] = []
+
+        async def rows(harness: str) -> list[dict[str, Any]]:
+            asked.append(harness)
+            return MANAGED_ROWS
+
+        stores = [_Store(_Conv(model_override=NEWER_OPUS)) for _ in range(3)]
+        assert await _sweep(stores, {NEWER_OPUS}, rows) == (3, True)
+        assert asked == ["claude-native"]
+
+    async def test_a_default_that_is_spent_too_moves_nothing(self) -> None:
+        store = _Store(_Conv(model_override=NEWER_OPUS))
+        assert await _sweep([store], {NEWER_OPUS, DEFAULT_OPUS}) == (0, True)
+        assert store.conv.model_override == NEWER_OPUS
+
+    async def test_a_host_that_cant_list_models_moves_nothing(self) -> None:
+        async def cold(_harness: str) -> list[dict[str, Any]]:
+            raise TimeoutError
+
+        store = _Store(_Conv(model_override=NEWER_OPUS))
+        # The host is swept again once it lists its models.
+        assert await _sweep([store], {NEWER_OPUS}, cold) == (0, False)
+        assert store.conv.model_override == NEWER_OPUS
+
+
 @contextlib.asynccontextmanager
 async def _claude_host(
-    app: Any, db_uri: str, owner: str = ALICE
+    app: Any, db_uri: str, owner: str = ALICE, rows: list[dict[str, Any]] | None = None
 ) -> AsyncIterator[tuple[str, list[str]]]:
     """A connected host of *owner*'s that lists Claude Code's models and launches runners."""
     host_id = uuid.uuid4().hex
@@ -262,7 +484,8 @@ async def _claude_host(
                 reply = {"status": "failed", "error": "not a git repository"}
             elif isinstance(frame, HostModelOptionsFrame):
                 pending = conn.pending_model_options
-                reply = {"status": "ok", "models": CLAUDE_ROWS, "routable_models": []}
+                models = CLAUDE_ROWS if rows is None else rows
+                reply = {"status": "ok", "models": models, "routable_models": []}
             elif isinstance(frame, HostLaunchRunnerFrame):
                 launched.append(frame.session_id or "")
                 pending, reply = conn.pending_launches, {"status": "launched", "error": None}
@@ -442,3 +665,414 @@ async def test_a_plain_chat_reads_the_strongest_model_at_medium_on_its_own_host(
         assert shown.json() == {"model": "opus", "effort": "medium"}
         refused = await client.get(url, headers={"X-Forwarded-Email": MALLORY})
         assert refused.status_code == 403
+
+
+async def test_an_agent_on_a_managed_picker_starts_on_its_default_and_old_pins_move(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    tmp_path: Path,
+) -> None:
+    from omnigent.server.routes._sessions.helpers import move_agent_legacy_auto_pick
+
+    client = client_for("factory")
+    app, project_id, _role_id, _turns = await _board(client, db_uri, agent=True)
+    workspace = tmp_path / "work"
+    workspace.mkdir()
+    store = SqlAlchemyConversationStore(db_uri)
+    async with _claude_host(app, db_uri, rows=MANAGED_ROWS) as (host_id, _launched):
+        alice = {"X-Forwarded-Email": ALICE}
+        for url, params in (
+            (
+                f"/v1/hosts/{host_id}/harnesses/claude-native/agent-defaults",
+                {"project_id": project_id},
+            ),
+            (f"/v1/hosts/{host_id}/harnesses/claude-native/chat-defaults", {}),
+        ):
+            shown = (await client.get(url, params=params, headers=alice)).json()
+            assert shown == {"model": DEFAULT_OPUS, "effort": "medium"}
+
+        def chat(model: str | None) -> str:
+            conv = store.create_conversation(
+                title="Chat",
+                agent_id=NATIVE_AGENT_ID,
+                host_id=host_id,
+                workspace=str(workspace),
+                project_id=project_id,
+            )
+            store.update_conversation_with_changes(
+                conv.id,
+                model_override=model,
+                reasoning_effort="medium",
+                label_updates={DEFAULTS_APPLIED_LABEL_KEY: "1"},
+            )
+            return conv.id
+
+        started = await _launch(
+            app,
+            db_uri,
+            store.create_conversation(
+                title="New",
+                agent_id=NATIVE_AGENT_ID,
+                host_id=host_id,
+                workspace=str(workspace),
+                project_id=project_id,
+            ).id,
+            host_id,
+        )
+        assert (started.model_override, started.reasoning_effort) == (DEFAULT_OPUS, "medium")
+
+        # Sessions the earlier rule pinned to the newer Opus move on their next
+        # message, or their next launch; a model a person picked stays.
+        sent, relaunched, picked = chat(NEWER_OPUS), chat(NEWER_OPUS), chat("gw.claude-sonnet-5-6")
+        for session_id in (sent, picked):
+            conv = store.get_conversation(session_id)
+            assert conv is not None
+            await move_agent_legacy_auto_pick(conv, store, app.state.host_registry)
+        # A host that can't list its models delays a session's messages once.
+        from omnigent.server.routes._sessions import helpers
+
+        assert {sent, picked} <= helpers._LEGACY_AUTO_PICK_TRIED
+        moved = await _launch(app, db_uri, relaunched, host_id)
+        assert moved.model_override == DEFAULT_OPUS
+        models = {
+            session_id: getattr(store.get_conversation(session_id), "model_override", None)
+            for session_id in (sent, picked)
+        }
+        assert models == {sent: DEFAULT_OPUS, picked: "gw.claude-sonnet-5-6"}
+
+
+_BUDGET_ERROR = {
+    "omnigent.last_task_error_code": "native_turn_error",
+    "omnigent.last_task_error_message": "API Error: 403 Budget has reached its limit.",
+}
+
+
+async def test_every_session_on_a_model_out_of_budget_moves_when_its_host_connects(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    tmp_path: Path,
+) -> None:
+    from omnigent.server.routes._sessions.helpers import (
+        budget_moved_model,
+        clear_budget_moved_model,
+        move_host_sessions_off_budget_exhausted_models,
+        repin_budget_exhausted_session,
+    )
+
+    client = client_for("factory")
+    app, project_id, _role_id, _turns = await _board(client, db_uri, agent=True)
+    workspace = tmp_path / "work"
+    workspace.mkdir()
+    store = SqlAlchemyConversationStore(db_uri)
+    other_host = uuid.uuid4().hex
+    HostStore(db_uri).upsert_on_connect(other_host, "other-host", ALICE)
+
+    def session(host_id: str, model: str, labels: dict[str, str] | None = None) -> str:
+        conv = store.create_conversation(
+            title="Chat",
+            agent_id=NATIVE_AGENT_ID,
+            host_id=host_id,
+            workspace=str(workspace),
+            project_id=project_id,
+        )
+        store.update_conversation_with_changes(
+            conv.id, model_override=model, label_updates=labels or None
+        )
+        return conv.id
+
+    async with _claude_host(app, db_uri, rows=MANAGED_ROWS) as (host_id, _launched):
+        failed = session(host_id, NEWER_OPUS, _BUDGET_ERROR)
+        idle = session(host_id, NEWER_OPUS)
+        # A failure on the owner's other host marks Sonnet 5.6 spent here too.
+        session(other_host, "gw.claude-sonnet-5-6", _BUDGET_ERROR)
+        sonnet = session(host_id, "gw.claude-sonnet-5-6")
+        kept = session(host_id, "gw.claude-sonnet-5-5")
+        sweep = (host_id, ALICE, store, HostStore(db_uri), app.state.host_registry)
+
+        assert await move_host_sessions_off_budget_exhausted_models(*sweep) == 3
+        assert await move_host_sessions_off_budget_exhausted_models(*sweep) == 0
+        models = {
+            session_id: getattr(store.get_conversation(session_id), "model_override", None)
+            for session_id in (failed, idle, sonnet, kept)
+        }
+        assert models == {
+            failed: DEFAULT_OPUS,
+            idle: DEFAULT_OPUS,
+            sonnet: DEFAULT_OPUS,
+            kept: "gw.claude-sonnet-5-5",
+        }
+
+        # The failed session's next message hands its pane the new model, and
+        # the error still shown from the model it left neither moves it again
+        # nor marks the new model spent.
+        conv = store.get_conversation(failed)
+        assert conv is not None
+        assert conv.labels[BUDGET_MOVED_FROM_LABEL_KEY] == NEWER_OPUS
+        assert budget_moved_model(conv) == DEFAULT_OPUS
+        assert await repin_budget_exhausted_session(conv, store, app.state.host_registry) is None
+        await clear_budget_moved_model(failed, store)
+        conv = store.get_conversation(failed)
+        assert conv is not None
+        assert budget_moved_model(conv) is None
+
+        # The owner's other host connects later: its session on the spent model
+        # still moves, to the default the first sweep moved sessions to.
+        async with _claude_host(app, db_uri, rows=MANAGED_ROWS) as (late_host, _late):
+            late = session(late_host, NEWER_OPUS)
+            assert (
+                await move_host_sessions_off_budget_exhausted_models(
+                    late_host, ALICE, store, HostStore(db_uri), app.state.host_registry
+                )
+                == 1
+            )
+            assert getattr(store.get_conversation(late), "model_override", None) == DEFAULT_OPUS
+
+        # A model picked after the sweep wins over the pending switch.
+        store.update_conversation_with_changes(idle, model_override="gw.claude-sonnet-5-5")
+        conv = store.get_conversation(idle)
+        assert conv is not None
+        assert budget_moved_model(conv) is None
+
+
+async def test_a_session_whose_turn_ran_out_of_budget_moves_before_its_next_message(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    tmp_path: Path,
+) -> None:
+    from omnigent.server.routes._sessions.helpers import repin_budget_exhausted_session
+
+    client = client_for("factory")
+    app, project_id, _role_id, _turns = await _board(client, db_uri, agent=True)
+    workspace = tmp_path / "work"
+    workspace.mkdir()
+    store = SqlAlchemyConversationStore(db_uri)
+    async with _claude_host(app, db_uri, rows=MANAGED_ROWS) as (host_id, _launched):
+        conv = store.create_conversation(
+            title="Chat",
+            agent_id=NATIVE_AGENT_ID,
+            host_id=host_id,
+            workspace=str(workspace),
+            project_id=project_id,
+        )
+        store.update_conversation_with_changes(
+            conv.id, model_override=NEWER_OPUS, label_updates=_BUDGET_ERROR
+        )
+        fresh = store.get_conversation(conv.id)
+        assert fresh is not None
+        assert (
+            await repin_budget_exhausted_session(fresh, store, app.state.host_registry)
+            == DEFAULT_OPUS
+        )
+        moved = store.get_conversation(conv.id)
+        assert moved is not None
+        assert moved.model_override == DEFAULT_OPUS
+        # This message carries the switch itself, so nothing is left pending.
+        assert BUDGET_MOVED_MODEL_LABEL_KEY not in moved.labels
+
+
+def _on(model: str | None, **labels: str) -> _Conv:
+    return _Conv(model_override=model, labels=dict(labels))
+
+
+async def _fall_back(store: _Store, rows: Any = _managed_rows) -> str | None:
+    return await launch_defaults.fall_back_from_exhausted_budget(
+        store.conv,
+        store,  # type: ignore[arg-type]
+        "claude-native",
+        rows,
+    )
+
+
+class TestBudgetFallback:
+    @pytest.fixture(autouse=True)
+    def _forget(self) -> Any:
+        launch_defaults._budget_exhausted.clear()
+        yield
+        launch_defaults._budget_exhausted.clear()
+
+    async def test_a_session_out_of_budget_moves_once_and_its_next_message_switches(
+        self,
+    ) -> None:
+        store = _Store(_on(DEFAULT_OPUS))
+        assert await _fall_back(store) == NEWER_OPUS
+        assert store.conv.model_override == NEWER_OPUS
+        assert store.conv.labels[launch_defaults.BUDGET_FALLBACK_LABEL_KEY] == DEFAULT_OPUS
+        assert launch_defaults.is_budget_exhausted("host", "claude-native", DEFAULT_OPUS)
+        assert not launch_defaults.is_budget_exhausted("host", "codex-native", DEFAULT_OPUS)
+        # The pane still runs the old model until the next message hands it the new one.
+        assert store.conv.labels[BUDGET_MOVED_MODEL_LABEL_KEY] == NEWER_OPUS
+        assert store.conv.labels[BUDGET_MOVED_FROM_LABEL_KEY] == DEFAULT_OPUS
+
+        # The fallback model out of budget too: the person picks next.
+        assert await _fall_back(store) is None
+        assert store.conv.model_override == NEWER_OPUS
+        assert launch_defaults.is_budget_exhausted("host", "claude-native", NEWER_OPUS)
+
+    async def test_a_persons_pick_out_of_budget_moves_too(self) -> None:
+        store = _Store(_on("gw.claude-sonnet-5-5"))
+        assert await _fall_back(store) == DEFAULT_OPUS
+
+    async def test_a_session_on_the_harness_default_has_no_model_to_skip(self) -> None:
+        store = _Store(_on(None))
+        assert await _fall_back(store) is None
+        assert store.updates == []
+        assert launch_defaults.budget_exhausted_models("host", "claude-native") == frozenset()
+
+    async def test_a_pick_made_meanwhile_wins(self) -> None:
+        store = _Store(_on(DEFAULT_OPUS))
+        stale = _on(DEFAULT_OPUS)
+        store.conv.model_override = "gw.claude-sonnet-5-5"
+        moved = await launch_defaults.fall_back_from_exhausted_budget(
+            stale,
+            store,  # type: ignore[arg-type]
+            "claude-native",
+            _managed_rows,
+        )
+        assert moved is None
+        assert store.conv.model_override == "gw.claude-sonnet-5-5"
+        assert BUDGET_MOVED_MODEL_LABEL_KEY not in store.conv.labels
+
+    async def test_a_pick_made_after_the_fallback_drops_its_pending_switch(self) -> None:
+        from omnigent.server.routes._sessions.helpers import budget_moved_model
+
+        store = _Store(_on(DEFAULT_OPUS))
+        assert await _fall_back(store) == NEWER_OPUS
+        assert budget_moved_model(store.conv) == NEWER_OPUS  # type: ignore[arg-type]
+        store.conv.model_override = "gw.claude-sonnet-5-5"
+        assert budget_moved_model(store.conv) is None  # type: ignore[arg-type]
+
+    async def test_two_refusals_reported_together_move_the_session_once(self) -> None:
+        import asyncio
+
+        store = _Store(_on(DEFAULT_OPUS))
+        moved = await asyncio.gather(_fall_back(store), _fall_back(store))
+        assert moved.count(NEWER_OPUS) == 1 and moved.count(None) == 1
+        assert len(store.updates) == 1
+
+    async def test_no_other_model_listed_leaves_the_session(self) -> None:
+        async def only_default(_harness: str) -> list[dict[str, Any]]:
+            return MANAGED_ROWS[:1]
+
+        store = _Store(_on(DEFAULT_OPUS))
+        assert await _fall_back(store, only_default) is None
+        assert store.updates == []
+
+    async def test_a_failing_host_never_raises(self) -> None:
+        async def broken(_harness: str) -> list[dict[str, Any]]:
+            raise RuntimeError("host went away")
+
+        store = _Store(_on(DEFAULT_OPUS))
+        assert await _fall_back(store, broken) is None
+        assert launch_defaults.is_budget_exhausted("host", "claude-native", DEFAULT_OPUS)
+
+
+_BUDGET_API_ERROR = (
+    'API Error: 403 Budget "example" (00000000-0000-0000-0000-000000000000) '
+    "has reached its limit of $1000"
+)
+
+
+async def test_a_budget_refusal_moves_the_chat_and_shows_one_plain_line(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from omnigent.server.auth import LEVEL_OWNER
+    from omnigent.server.routes.sessions import routes_events, session_stream
+    from omnigent.stores.permission_store.sqlalchemy_store import SqlAlchemyPermissionStore
+
+    launch_defaults._budget_exhausted.clear()
+    published: list[dict[str, Any]] = []
+    monkeypatch.setattr(session_stream, "publish", lambda _sid, event: published.append(event))
+    # The host here is a stub with no runner, so record the continuation the
+    # fallback sends instead of delivering it.
+    continued: list[str] = []
+
+    async def record_continuation(_app: Any, conv: Any, _store: Any) -> None:
+        continued.append(conv.id)
+
+    monkeypatch.setattr(routes_events, "continue_after_budget_fallback", record_continuation)
+
+    client = client_for("factory")
+    app, project_id, _role_id, _turns = await _board(client, db_uri, agent=True)
+    workspace = tmp_path / "work"
+    workspace.mkdir()
+    store = SqlAlchemyConversationStore(db_uri)
+    async with _claude_host(app, db_uri, rows=MANAGED_ROWS) as (host_id, _launched):
+        conv = store.create_conversation(
+            title="Chat",
+            agent_id=NATIVE_AGENT_ID,
+            host_id=host_id,
+            workspace=str(workspace),
+            project_id=project_id,
+        )
+        store.update_conversation_with_changes(conv.id, model_override=DEFAULT_OPUS)
+        SqlAlchemyPermissionStore(db_uri).grant(ALICE, conv.id, LEVEL_OWNER)
+        alice = {"X-Forwarded-Email": ALICE}
+
+        async def refuse(response_id: str) -> dict[str, Any]:
+            item = await client.post(
+                f"/v1/sessions/{conv.id}/events",
+                headers=alice,
+                json={
+                    "type": "external_conversation_item",
+                    "data": {
+                        "item_type": "message",
+                        "response_id": response_id,
+                        "source_id": f"src_{response_id}",
+                        "item_data": {
+                            "role": "assistant",
+                            "agent": "claude-code-native-ui",
+                            "content": [{"type": "output_text", "text": _BUDGET_API_ERROR}],
+                        },
+                    },
+                },
+            )
+            assert item.status_code == 202, item.text
+            status = await client.post(
+                f"/v1/sessions/{conv.id}/events",
+                headers=alice,
+                json={
+                    "type": "external_session_status",
+                    "data": {"status": "failed", "response_id": response_id},
+                },
+            )
+            assert status.status_code == 202, status.text
+            await asyncio.sleep(0)
+            failed = [event for event in published if event.get("status") == "failed"]
+            return failed[-1]["error"]
+
+        error = await refuse("resp_first")
+        line = (
+            "claude-opus-5-5's budget is used up, so this chat switched to "
+            "claude-opus-5-6 and is continuing."
+        )
+        assert (error["code"], error["message"], error["title"]) == (
+            "budget_exhausted",
+            line,
+            line,
+        )
+        moved = store.get_conversation(conv.id)
+        assert moved is not None and moved.model_override == NEWER_OPUS
+        assert continued == [conv.id]
+        assert moved.labels[BUDGET_MOVED_MODEL_LABEL_KEY] == NEWER_OPUS
+        # The gateway's raw text never reaches the chat.
+        texts = [
+            block.get("text")
+            for item in store.list_items(conv.id, limit=50, type="message").data
+            for block in (item.data.content if hasattr(item.data, "content") else [])
+            if isinstance(block, dict)
+        ]
+        assert _BUDGET_API_ERROR not in texts
+        assert "claude-opus-5-5's budget is used up." in texts
+
+        # The fallback model refused too: it says so plainly and stays put.
+        error = await refuse("resp_second")
+        assert error["message"] == (
+            "claude-opus-5-6's budget is used up. Pick another model to keep going."
+        )
+        assert continued == [conv.id]
+        again = store.get_conversation(conv.id)
+        assert again is not None and again.model_override == NEWER_OPUS
+    launch_defaults._budget_exhausted.clear()

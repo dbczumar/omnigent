@@ -339,6 +339,35 @@ class ScheduledTaskPolicyInput(BaseModel):
     factory_params: dict[str, Any] | None = None
 
 
+class TriggerTemplateConditionInput(BaseModel):
+    """One "and <field> <operator> <value>" row of an outside-service trigger."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    field: str = Field(min_length=1, max_length=64)
+    operator: str = Field(min_length=1, max_length=32)
+    value: str = Field(default="", max_length=2000)
+    # The field a custom-field row compares, e.g. a Jira custom field's name.
+    name: str | None = Field(default=None, max_length=200)
+
+
+class TriggerTemplateInput(BaseModel):
+    """An outside service to watch, filled in as that service's template form is."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    source: Literal["pagerduty", "jira", "github", "linear", "slack", "google_calendar"]
+    event: str = Field(min_length=1, max_length=64)
+    scope: str = Field(max_length=2000)
+    scope_operator: Literal["is", "in", "contains"] | None = None
+    conditions: list[TriggerTemplateConditionInput] = Field(default_factory=list, max_length=20)
+    # The event's inline value, e.g. the reviewer of a GitHub review request.
+    target: str | None = Field(default=None, max_length=200)
+    instructions: str
+    # Left out, the event's own default applies.
+    link_back: bool | None = None
+
+
 # 9999-12-31T23:59:59Z, the last second ``datetime`` can format.
 _MAX_FIRST_RUN_AT = 253402300799
 _RESERVED_PROMPT_MSG = (
@@ -430,12 +459,17 @@ class CreateScheduledTaskRequest(BaseModel):
     workflow_id: str | None = Field(default=None, min_length=1)
     # This run's specifics, sent after the workflow's run request; only with workflow_id.
     workflow_details: str | None = None
+    # An outside service to watch in place of prompt and rrule: the server writes the
+    # prompt and polling schedule that service's template under New automation writes.
+    trigger_template: TriggerTemplateInput | None = None
 
     @model_validator(mode="after")
     def _validate_create(self) -> CreateScheduledTaskRequest:
         if self.prompt is not None and reserves_event_trigger_header(self.prompt):
             raise ValueError(_RESERVED_PROMPT_MSG)
-        if self.trigger_config is not None:
+        if self.trigger_template is not None:
+            _validate_trigger_template_create(self)
+        elif self.trigger_config is not None:
             if self.rrule is not None and self.rrule != EVENT_TRIGGER_RULE:
                 raise ValueError(_TRIGGER_WITH_RRULE_MSG)
             if self.first_run_at is not None or self.kind != "automation":
@@ -444,7 +478,7 @@ class CreateScheduledTaskRequest(BaseModel):
         elif self.rrule is None:
             raise ValueError(_RRULE_OR_TRIGGER_MSG)
         if self.workflow_id is None:
-            if self.prompt is None:
+            if self.prompt is None and self.trigger_template is None:
                 raise ValueError(_PROMPT_OR_WORKFLOW_MSG)
             if self.workflow_details is not None:
                 raise ValueError(_DETAILS_WITHOUT_WORKFLOW_MSG)
@@ -459,7 +493,7 @@ class CreateScheduledTaskRequest(BaseModel):
         if self.source_session_id is not None and self.session_mode != "new":
             raise ValueError(_SOURCE_SESSION_CONTINUE_MSG)
         if self.kind == "reminder" and (
-            self.session_id is None or not is_one_time_rule(self.rrule)
+            self.session_id is None or self.rrule is None or not is_one_time_rule(self.rrule)
         ):
             raise ValueError(
                 "kind 'reminder' needs a one-time (COUNT=1) rule that continues a given session_id"
@@ -472,6 +506,145 @@ class CreateScheduledTaskRequest(BaseModel):
                 raise ValueError(_AGENT_WITH_PROJECT_MSG)
             self.project_id = self.omni_agent_id
         return self
+
+
+def _validate_trigger_template_create(body: CreateScheduledTaskRequest) -> None:
+    """Refuse fields that would fight the prompt and schedule the server writes."""
+    clashing = [
+        field
+        for field in ("prompt", "rrule", "trigger_config", "workflow_id", "workflow_details")
+        if getattr(body, field) is not None
+    ]
+    if clashing:
+        raise ValueError(
+            f"trigger_template takes no {', '.join(clashing)}: the server writes the "
+            "prompt and polling schedule from it"
+        )
+    if body.session_id is not None or body.source_session_id is not None:
+        raise ValueError(
+            "trigger_template continues the session its first run starts; leave out session_id"
+        )
+    if body.kind != "automation" or body.first_run_at is not None:
+        raise ValueError("trigger_template makes an automation with no first run or kind")
+
+
+# Workers' messages fit any polling host, as the form's budget does for a host it can't
+# check; the server can't tell which host an unpinned automation will run on.
+_TRIGGER_TEMPLATE_MESSAGE_MAX_CHARS = 8000
+
+
+# The handler of the registry's default Slack policy, which reads only the channels
+# an automation's trigger watches.
+_SLACK_POLICY_HANDLER = "omnigent.policies.builtins.slack.slack_policy"
+_TOOL_ALLOWLIST_HANDLER = "omnigent.policies.builtins.tool_allowlist.allow_only_tools"
+
+
+def _trigger_template_default_policies(
+    source: str, watched_slack_channels: list[str] | None, *, watches_slack_direct_messages: bool
+) -> list[ScheduledTaskPolicyInput]:
+    """The registry's automation defaults, as the template form starts a new automation with.
+
+    The Slack default reads the watched channels, and is left off for direct messages,
+    which no channel list can cover. The tool allowlist is kept only for Slack, the one
+    service whose tools a group lists: elsewhere it would deny the very tools each check
+    reads the service with, and chat has no way to edit it as the form does.
+    """
+    from omnigent.policies.registry import get_registry
+
+    defaults: list[ScheduledTaskPolicyInput] = []
+    for entry in get_registry():
+        declared = entry.automation_default
+        if entry.internal_only or declared is None:
+            continue
+        if entry.handler == _TOOL_ALLOWLIST_HANDLER and source != "slack":
+            continue
+        params = declared.get("factory_params")
+        factory_params = dict(params) if isinstance(params, dict) else None
+        if entry.handler == _SLACK_POLICY_HANDLER:
+            if watches_slack_direct_messages:
+                continue
+            if watched_slack_channels is not None:
+                factory_params = {
+                    **(factory_params or {}),
+                    "read_channels": watched_slack_channels,
+                }
+        defaults.append(
+            ScheduledTaskPolicyInput(
+                name=str(declared["name"]), handler=entry.handler, factory_params=factory_params
+            )
+        )
+    return defaults
+
+
+def _with_rendered_trigger_template(
+    request: Request, body: CreateScheduledTaskRequest, *, default_policies: bool
+) -> CreateScheduledTaskRequest:
+    """*body* with the prompt, schedule and, when *default_policies*, the default policies
+    the service's template form would save. The caller's policies follow the defaults; one
+    named like a default is refused as a repeat, so a default can't be swapped out.
+    """
+    from omnigent.server.scheduled.trigger_templates import (
+        encode_trigger_prompt,
+        slack_trigger_channels,
+        trigger_template_config,
+        trigger_template_error,
+    )
+    from omnigent.server.workflows import workflows_enabled
+
+    template = body.trigger_template
+    assert template is not None
+    config = trigger_template_config(
+        template.model_dump(),
+        managed=body.execution_target == "managed_sandbox",
+        model=body.model_override,
+        effort=body.reasoning_effort,
+        permission_mode=body.permission_mode,
+    )
+    problem = trigger_template_error(config)
+    if problem is not None:
+        raise OmnigentError(f"trigger_template: {problem}", code=ErrorCode.INVALID_INPUT)
+    poll_minutes = int(getattr(request.app.state, "automation_trigger_poll_minutes", 10))
+    base_url = str(request.base_url).rstrip("/")
+    prompt = encode_trigger_prompt(
+        config,
+        {
+            "sessionLink": f"{base_url}/c/CONVERSATION_ID",
+            "pollingIntervalMinutes": poll_minutes,
+            "taskSessionTitle": body.name.strip(),
+            "messageMaxChars": _TRIGGER_TEMPLATE_MESSAGE_MAX_CHARS,
+            "workflowIdSupported": workflows_enabled(request.app.state),
+        },
+    )
+    policies = list(body.policies)
+    if default_policies:
+        watched = slack_trigger_channels(config)
+        policies = [
+            *_trigger_template_default_policies(
+                str(config.get("source")),
+                watched,
+                watches_slack_direct_messages=config.get("source") == "slack" and watched is None,
+            ),
+            *policies,
+        ]
+        if len(policies) > MAX_SCHEDULED_TASK_POLICIES:
+            added = len(policies) - len(body.policies)
+            raise OmnigentError(
+                f"policies: a watch starts with {added} default policies, leaving room for "
+                f"{MAX_SCHEDULED_TASK_POLICIES - added} more",
+                code=ErrorCode.INVALID_INPUT,
+            )
+    return body.model_copy(
+        update={
+            "prompt": prompt,
+            "rrule": f"FREQ=MINUTELY;INTERVAL={poll_minutes}",
+            # Each check reads the last one's reply for where it left off.
+            "session_mode": "continue",
+            # A trigger polls again within minutes, which a retry would rarely beat.
+            "max_retries": 0 if body.max_retries is None else body.max_retries,
+            "trigger_template": None,
+            "policies": policies,
+        }
+    )
 
 
 class SetDefaultTimezoneRequest(BaseModel):
@@ -2552,6 +2725,12 @@ def create_scheduled_tasks_router(
         guarded: bool = False,
     ) -> dict[str, Any]:
         """Create a task from *body*; a clone may copy *cloned_from*'s source copy and pause."""
+        if body.trigger_template is not None:
+            body = _with_rendered_trigger_template(
+                request,
+                body,
+                default_policies=policy_store is not None and policies_supported(request),
+            )
         owner = _owner(request)
         agent_source_id = await asyncio.to_thread(
             require_agent_origin,

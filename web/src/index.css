@@ -596,9 +596,10 @@
   @apply mobile-touch-target;
 }
 
-/* Every control in a ticket's detail is a tap target on a phone. Pills and links inside
-   text (comments, descriptions) stay inline, so lines of prose keep their height. */
-.factory-ticket-touch
+/* Every control in a ticket's detail or an agent's settings is a tap target on a phone.
+   Pills and links inside text (comments, descriptions) stay inline, so lines of prose keep
+   their height. */
+:is(.factory-ticket-touch, .agent-settings-touch)
   :is(button, a[href], input:not([type="hidden"]), select, [role="button"], [role="combobox"]):not(
     :is(p, blockquote, h1, h2, h3, h4, h5, h6, [data-streamdown]) *,
     [data-streamdown]
@@ -712,7 +713,11 @@
 
     @media (prefers-reduced-motion: no-preference) {
       [data-composer-action-group="left"]
-        > :not([data-composer-action="add"], :has([data-composer-action="add"])),
+        > :not(
+          [data-composer-action="add"],
+          [data-composer-action="permission"],
+          :has([data-composer-action="add"], [data-composer-action="permission"])
+        ),
       [data-composer-action-group="right"]
         > :not(
           [data-composer-action="microphone"],
@@ -726,8 +731,7 @@
     [data-composer-action]:is(
       [data-composer-action="add"],
       [data-composer-action="microphone"],
-      [data-composer-action="send"],
-      [data-composer-action="permission"]
+      [data-composer-action="send"]
     ) {
       width: 44px;
       min-width: 44px;
@@ -736,13 +740,32 @@
       border-radius: 100%;
     }
 
+    /* The mode is read at a glance, so the chip keeps its label as a 44px pill. */
     [data-composer-action="permission"] {
-      gap: 0;
-      padding: 0;
+      width: auto;
+      min-width: 44px;
+      height: 44px;
+      min-height: 44px;
+      border-radius: 22px;
+      gap: 4px;
+      padding-inline: 10px 12px;
     }
 
-    [data-composer-permission-label],
     [data-composer-action="permission"] > svg:last-child {
+      display: none;
+    }
+
+    /* Leaves a small phone's collapsed input room beside the label. */
+    [data-composer-action="permission"] [data-composer-permission-label] {
+      max-width: 5.5rem;
+    }
+
+    &:has([data-composer-action="permission"]) {
+      --composer-compact-start: var(--composer-permission-compact-start, 56px);
+    }
+
+    /* Only the collapsed layout below places the hint; anywhere else the input shows its own. */
+    > [data-composer-input-area] > [data-composer-collapsed-hint] {
       display: none;
     }
 
@@ -751,9 +774,11 @@
       color: transparent;
     }
 
-    /* Add opens independently of the compact input layout. */
+    /* Add and the mode chip open their menus without leaving the compact layout. */
     &[data-mobile-composer="collapsed"]:not(
-        :has([data-state="open"]:not([data-composer-action="add"]))
+        :has(
+          [data-state="open"]:not([data-composer-action="add"], [data-composer-action="permission"])
+        )
       ) {
       border-radius: 30px;
 
@@ -777,7 +802,7 @@
         pointer-events: auto;
       }
 
-      > [data-composer-input-area] > :not([data-composer-engine]) {
+      > [data-composer-input-area] > :not([data-composer-engine], [data-composer-collapsed-hint]) {
         visibility: hidden;
       }
 
@@ -786,12 +811,35 @@
         color: var(--muted-foreground);
       }
 
+      /* The hint is drawn here instead, so a long one ends in an ellipsis beside the
+         mode chip rather than mid-letter (a textarea's placeholder can't). */
+      &:has([data-composer-collapsed-hint]) > [data-composer-input-area] > textarea::placeholder,
+      &:has([data-composer-collapsed-hint]) > [data-composer-input-area] .cm-placeholder {
+        color: transparent;
+      }
+
+      > [data-composer-input-area] > [data-composer-collapsed-hint] {
+        display: block;
+        position: absolute;
+        inset-inline: var(--composer-compact-start) var(--composer-compact-end);
+        top: calc((60px - 1lh) / 2);
+        overflow: hidden;
+        white-space: nowrap;
+        text-overflow: ellipsis;
+        color: var(--muted-foreground);
+        pointer-events: none;
+      }
+
       [data-composer-action-group="left"] {
         flex: none;
       }
 
       [data-composer-action-group="left"]
-        > :not([data-composer-action="add"], :has([data-composer-action="add"])) {
+        > :not(
+          [data-composer-action="add"],
+          [data-composer-action="permission"],
+          :has([data-composer-action="add"], [data-composer-action="permission"])
+        ) {
         display: none;
       }
 
@@ -1273,6 +1321,38 @@ html:not(.dark) .conversations-sidebar:not(.is-peek) {
   @variant md {
     translate: 0 34px;
   }
+}
+
+/* An agent's round orb sits wholly below the header: the thread, its task banner and its
+   navigation start under it. A chat pane has its own strip under the header, so it shows no orb. */
+.chat-header:has(> [data-factory-lead-avatar="round"])
+  ~ main[data-session-id]
+  .chat-conversation-content[data-clears-header]:not([data-chat-pane-body-host] *) {
+  @variant md {
+    padding-top: 9.5rem;
+  }
+}
+
+.chat-header:has(> [data-factory-lead-avatar="round"])
+  ~ main[data-session-id]
+  .chat-tasks-banner:not([data-chat-pane-body-host] *) {
+  @variant md {
+    margin-top: 9rem;
+  }
+}
+
+.chat-header:has(> [data-factory-lead-avatar="round"])
+  ~ main[data-session-id]
+  .chat-jump-to-top:not([data-chat-pane-body-host] *)
+  > button {
+  @variant md {
+    translate: 0 96px;
+  }
+}
+
+.chat-header:has(~ main[data-session-id] [data-chat-pane-body-host])
+  > [data-factory-lead-avatar="round"] {
+  display: none;
 }
 
 .session-chat-transcript > [role="log"] {

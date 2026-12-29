@@ -136,8 +136,7 @@ const FAILURE_CODE_DESCRIPTIONS: Record<string, string> = {
     "The selected model endpoint is disabled because its configured rate limit is 0.",
   transient_upstream_error:
     "The model service hit a temporary error mid-response; retrying usually continues the turn.",
-  budget_exhausted:
-    "The AI gateway refused this turn because a spending budget or usage limit is exhausted. Contact an admin to raise it, or use a different budget.",
+  budget_exhausted: "This model's budget is used up. Pick another model to keep going.",
   codex_compaction_model_failed:
     "Codex couldn't compact the conversation on the previous model, so this turn didn't run.",
   codex_provider_auth_failed:
@@ -173,6 +172,8 @@ const RETRYABLE_ERROR_CODES = new Set([
   "rate_limit_exceeded",
   "transient_upstream_error",
   "connection_error",
+  // The server moves a session off a model out of budget, so a retry runs on the new one.
+  "budget_exhausted",
 ]);
 
 // Failed turns the runner itself survived: the session is healthy, so retry
@@ -183,6 +184,7 @@ export const CONTINUE_TURN_ERROR_CODES = new Set([
   "rate_limit_exceeded",
   "transient_upstream_error",
   "connection_error",
+  "budget_exhausted",
 ]);
 
 interface ParsedErrorMessage {
@@ -411,7 +413,9 @@ export function ErrorBanner({
     [parsed.lastOutput, parsed.terminal],
   );
   // The hint already shows this card's error and cause, so its Message section would repeat them.
-  const inlineMessage = code === COMPACTION_MODEL_FAILED_CODE && Boolean(cause);
+  // A budget refusal is its one-line headline; the gateway's raw text is never shown.
+  const inlineMessage =
+    (code === COMPACTION_MODEL_FAILED_CODE && Boolean(cause)) || code === "budget_exhausted";
   const expandable = !inlineMessage || relatedDetails.length > 0 || diagnostics.length > 0;
   const [expanded, setExpanded] = useState(false);
   const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
@@ -430,15 +434,18 @@ export function ErrorBanner({
   const dismissButtonRef = useRef<HTMLButtonElement>(null);
   const messageId = useId();
   const diagnosticsId = useId();
-  const actionableError = [
+  const retryableErrors = [
     { itemId, message, source, code, level, title, cause, remediation },
     ...relatedErrors,
-  ].find(
+  ].filter(
     (error) =>
       RETRYABLE_ERROR_CODES.has(error.code) &&
       // The chat's own "Waiting for sandbox" notice is a hold the queue resends, not a failure.
       !(error.code === "sandbox_starting" && error.level === "info"),
   );
+  // A lost runner beside a spent budget needs its resume first; the message then runs.
+  const actionableError =
+    retryableErrors.find((error) => error.code !== "budget_exhausted") ?? retryableErrors[0];
   const retryable = !workspaceMissing && onRetry !== undefined && actionableError !== undefined;
   const retryLabel =
     actionableError && CONTINUE_TURN_ERROR_CODES.has(actionableError.code)
@@ -1099,7 +1106,7 @@ const NOTICE_QUERY_CLIENT = new QueryClient();
  * One-time note in an Omni Agent's thread, shown on a person's first task: what
  * they put in tasks is visible to the agent's Managers.
  */
-export function TaskNotice({ text }: { text: string }) {
+export function TaskNotice({ text, resolved }: { text: string; resolved?: string }) {
   const scope = useFactoryTicketLinks();
   const conversationId = useScopedConversationId();
   // The chat's own project, from the cached session (no fetch): a notice names the
@@ -1128,12 +1135,20 @@ export function TaskNotice({ text }: { text: string }) {
     <div
       className="not-prose flex w-full items-start gap-2 rounded-md border border-border bg-muted/40 px-3 py-2 text-xs text-muted-foreground"
       data-testid="task-visibility-notice"
+      data-resolved={resolved ? "true" : undefined}
       role="note"
     >
       <EyeIcon aria-hidden="true" className="mt-0.5 size-3.5 shrink-0" />
       <span className="min-w-0 break-words">
-        {splitTaskReferences(text).map((part) =>
-          typeof part === "string" ? part : link(part.reference, part.at),
+        <span className={resolved ? "opacity-60" : undefined}>
+          {splitTaskReferences(text).map((part) =>
+            typeof part === "string" ? part : link(part.reference, part.at),
+          )}
+        </span>
+        {resolved && (
+          <span className="block font-medium text-foreground" data-testid="task-notice-resolved">
+            {resolved}
+          </span>
         )}
       </span>
     </div>

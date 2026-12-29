@@ -2,7 +2,6 @@ import { useState, type FormEvent } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowUpToLineIcon,
-  BotIcon,
   ChevronRightIcon,
   LinkIcon,
   MoreHorizontalIcon,
@@ -31,7 +30,6 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
-import { RadioGroupSegment, RadioGroupSegmented } from "@/components/ui/radio-group";
 import { useLocation, useNavigate, useParams, useRebasePath } from "@/lib/routing";
 import { useOmniAgentThreadId } from "@/hooks/useIsOmniAgentThread";
 import { cn } from "@/lib/utils";
@@ -49,7 +47,7 @@ import {
   restoreOmniAgent,
   type OmniAgent,
 } from "@/lib/omniAgentsApi";
-import starfishIcon from "@/assets/omnigent-starfish-icon.png";
+import { AgentAvatar } from "@/components/omniAgents/AgentAvatar";
 import { AgentShareDialog } from "./AgentShareDialog";
 import { copyLinkWithToast } from "./copyLinkWithToast";
 import { DeleteAgentDialog } from "./DeleteAgentDialog";
@@ -69,11 +67,7 @@ export function agentDestination(agent: OmniAgent, conversationId: string | null
 }
 
 function AgentIcon({ agent }: { agent: OmniAgent }) {
-  return agent.icon === "starfish" ? (
-    <img src={starfishIcon} alt="" className="size-4 shrink-0" />
-  ) : (
-    <BotIcon className="ui-icon text-muted-foreground" />
-  );
+  return <AgentAvatar icon={agent.icon} builtin={agent.builtin} size={16} className="size-4" />;
 }
 
 /**
@@ -351,8 +345,9 @@ function AgentRow({
             active && SIDEBAR_ACTIVE_HIGHLIGHT,
             "flex w-full items-center border-0 text-left text-foreground transition-colors",
             nested && "pl-7",
-            (caret || menu) && "pr-8",
-            caret && menu && "pr-14",
+            // On a phone each row action is a 44px target, so the label leaves room for them.
+            (caret || menu) && "pr-8 max-md:pr-12",
+            caret && menu && "pr-14 max-md:pr-[5.5rem]",
           )}
         >
           <AgentIcon agent={agent} />
@@ -376,7 +371,7 @@ function AgentRow({
           }
           aria-expanded={caret.open}
           data-testid={`${testId}-caret`}
-          className="absolute top-1/2 right-1 size-6 -translate-y-1/2"
+          className="mobile-touch-target absolute top-1/2 right-1 size-6 -translate-y-1/2 max-md:right-0"
           onClick={caret.toggle}
         >
           <ChevronRightIcon
@@ -428,8 +423,8 @@ function AgentRowMenu({
           aria-label={`${agent.name} actions`}
           data-testid={`${testId}-menu`}
           className={cn(
-            "absolute top-1/2 size-6 -translate-y-1/2",
-            besideCaret ? "right-7" : "right-1",
+            "mobile-touch-target absolute top-1/2 size-6 -translate-y-1/2",
+            besideCaret ? "right-7 max-md:right-11" : "right-1 max-md:right-0",
           )}
         >
           <MoreHorizontalIcon className="ui-icon" />
@@ -589,27 +584,6 @@ function NewAgentDialog({
             onChange={(event) => setName(event.target.value)}
             autoFocus
           />
-          <div className="flex flex-col gap-1.5">
-            <span id="new-agent-owner" className="text-sm font-medium">
-              Owner
-            </span>
-            {/* Service principal owners need their credentials connected first. */}
-            <RadioGroupSegmented aria-labelledby="new-agent-owner" value="me">
-              <RadioGroupSegment value="me" data-testid="new-agent-owner-me">
-                You
-              </RadioGroupSegment>
-              <RadioGroupSegment
-                value="service_principal"
-                disabled
-                data-testid="new-agent-owner-service-principal"
-              >
-                A service principal
-              </RadioGroupSegment>
-            </RadioGroupSegmented>
-            <span className="text-sm text-muted-foreground">
-              It works with your credentials. Service principal owners are coming.
-            </span>
-          </div>
           {/* The server pins this on each of the agent's sessions at its first launch. */}
           <div
             className="flex items-baseline justify-between gap-3 text-sm"

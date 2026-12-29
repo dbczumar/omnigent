@@ -7,6 +7,7 @@ grouping is deterministic; everything else comes from the live server.
 from __future__ import annotations
 
 import json
+import re
 from time import time
 from urllib.parse import parse_qs, urlparse
 
@@ -95,6 +96,11 @@ def _assert_inside_viewport(items: Locator, width: int) -> None:
         assert box and box["x"] >= 0 and box["x"] + box["width"] <= width, box
 
 
+def _titles(*titles: str) -> list[re.Pattern[str]]:
+    """Match rows by the title they end with; a harness icon's SVG title leads the text."""
+    return [re.compile(rf"{re.escape(title)}$") for title in titles]
+
+
 def _section_header(page: Page, title: str) -> Locator:
     return page.get_by_role("button", name=title, exact=True)
 
@@ -119,8 +125,10 @@ def test_harness_grouping_persists_across_reload(
     page.keyboard.press("Escape")
     claude = page.locator("section").filter(has=_section_header(page, "Claude Code"))
     codex = page.locator("section").filter(has=_section_header(page, "Codex"))
-    expect(claude.locator('a[href^="/c/"]')).to_have_text(["Awaiting session"])
-    expect(codex.locator('a[href^="/c/"]')).to_have_text(["Running session", "Idle session"])
+    expect(claude.locator('a[href^="/c/"]')).to_have_text(_titles("Awaiting session"))
+    expect(codex.locator('a[href^="/c/"]')).to_have_text(
+        _titles("Running session", "Idle session")
+    )
     expect(claude.get_by_test_id("session-filter")).to_be_visible()
     expect(_section_header(page, "Projects")).to_have_count(0)
     _section_header(page, "Codex").click()
@@ -130,7 +138,9 @@ def test_harness_grouping_persists_across_reload(
     page.reload()
     if width < 1181:
         page.get_by_role("button", name="Open sidebar", exact=True).click()
-    expect(codex.locator('a[href^="/c/"]')).to_have_text(["Running session", "Idle session"])
+    expect(codex.locator('a[href^="/c/"]')).to_have_text(
+        _titles("Running session", "Idle session")
+    )
     _open_view_submenu(page, "session-grouping-menu")
     expect(page.get_by_role("menuitemradio", name="Harness", exact=True)).to_be_checked()
     page.get_by_role("menuitemradio", name="Default", exact=True).click()
@@ -138,7 +148,7 @@ def test_harness_grouping_persists_across_reload(
     expect(_section_header(page, "Projects")).to_be_visible()
     sessions = page.locator("section").filter(has=_section_header(page, "Sessions"))
     expect(sessions.locator('a[href^="/c/"]')).to_have_text(
-        ["Running session", "Awaiting session", "Idle session"]
+        _titles("Running session", "Awaiting session", "Idle session")
     )
 
 

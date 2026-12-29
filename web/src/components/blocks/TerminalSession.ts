@@ -213,7 +213,13 @@ function sameOriginSessionLink(uri: string): string | null {
 export type ConnectionState =
   | { kind: "connecting" }
   | { kind: "connected" }
-  | { kind: "closed"; reason: string; code: number }
+  | {
+      kind: "closed";
+      reason: string;
+      code: number;
+      /** Whether this socket opened before it closed; unset when not known. */
+      opened?: boolean;
+    }
   | { kind: "error" };
 
 /**
@@ -884,6 +890,7 @@ export class TerminalSession implements DraftTerminal {
     // notice per connection attempt) and warn once when delivery is uncertain.
     let unconfirmedInput = false;
     let inputRefused = false;
+    let opened = false;
     const warnUncertainInput = () => {
       if (!unconfirmedInput) return;
       unconfirmedInput = false;
@@ -932,6 +939,7 @@ export class TerminalSession implements DraftTerminal {
     this.ws.addEventListener(
       "open",
       () => {
+        opened = true;
         inputRefused = false;
         // Send the size first so tmux re-renders at the right
         // dimensions before the user sees the default 80×24 followed
@@ -980,7 +988,7 @@ export class TerminalSession implements DraftTerminal {
         // A deliberate end (the shell exited, the terminal is gone) is no
         // sign that input went missing.
         if (isUnexpectedTerminalClose(ev.code)) warnUncertainInput();
-        onState({ kind: "closed", reason: ev.reason || `code ${ev.code}`, code: ev.code });
+        onState({ kind: "closed", reason: ev.reason || `code ${ev.code}`, code: ev.code, opened });
       },
       { signal },
     );

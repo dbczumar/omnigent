@@ -491,9 +491,13 @@ from omnigent.server.routes._sessions.helpers import (
     _validated_subagent_routing_override,
     _wait_for_managed_runner_tunnel,
     _wait_for_runner_client,
+    budget_moved_model,
+    clear_budget_moved_model,
     cost_display_hidden,
     deferred_wake_actor_enforced,
+    move_agent_legacy_auto_pick,
     reconcile_orphaned_running_status,
+    repin_budget_exhausted_session,
 )
 from omnigent.server.runner_session_init import RunnerSessionInitializer, complete_session_init
 from omnigent.server.sandbox_profile_launch import (
@@ -4765,6 +4769,7 @@ async def _persist_external_conversation_item(
     enabled: bool = True,
     on_direct_input: Callable[[], Awaitable[None]] | None = None,
     on_input_receipt: Callable[[str], Awaitable[None]] | None = None,
+    on_turn_input: Callable[[str], Awaitable[None]] | None = None,
     saved_echo_waits: bool = False,
 ) -> str:
     """
@@ -4792,6 +4797,7 @@ async def _persist_external_conversation_item(
             enabled=enabled,
             on_direct_input=on_direct_input,
             on_input_receipt=on_input_receipt,
+            on_turn_input=on_turn_input,
             saved_echo_waits=saved_echo_waits,
         )
     )
@@ -4832,6 +4838,7 @@ async def _persist_external_conversation_item_serialized(
     enabled: bool = True,
     on_direct_input: Callable[[], Awaitable[None]] | None = None,
     on_input_receipt: Callable[[str], Awaitable[None]] | None = None,
+    on_turn_input: Callable[[str], Awaitable[None]] | None = None,
     saved_echo_waits: bool = False,
 ) -> str:
     """
@@ -4850,6 +4857,7 @@ async def _persist_external_conversation_item_serialized(
             enabled=enabled,
             on_direct_input=on_direct_input,
             on_input_receipt=on_input_receipt,
+            on_turn_input=on_turn_input,
             saved_echo_waits=saved_echo_waits,
         )
 
@@ -4864,6 +4872,7 @@ async def _persist_external_conversation_item_unlocked(
     enabled: bool = True,
     on_direct_input: Callable[[], Awaitable[None]] | None = None,
     on_input_receipt: Callable[[str], Awaitable[None]] | None = None,
+    on_turn_input: Callable[[str], Awaitable[None]] | None = None,
     saved_echo_waits: bool = False,
 ) -> str:
     """
@@ -4878,6 +4887,8 @@ async def _persist_external_conversation_item_unlocked(
     :param conv: Conversation row for title seeding.
     :param body: External item event body.
     :param conversation_store: Store used to append the item.
+    :param on_turn_input: Called with the response id of a newly persisted user
+        message, the input that starts a native turn.
     :param on_direct_input: Called once a newly persisted input landed that no
         queued message accounts for: a person typing in the native terminal, not
         a web or automation message's echo or a replayed item. Its failure is
@@ -5111,6 +5122,20 @@ async def _persist_external_conversation_item_unlocked(
     )
     _release_drained_inputs(session_id, [*skipped_pending, *uncertain_pending, drained])
     _restore_drained_inputs(session_id, held_older, None)
+    if (
+        on_turn_input is not None
+        and drains_pending_inputs
+        and persisted.type == "message"
+        and persisted.response_id
+    ):
+        try:
+            await on_turn_input(persisted.response_id)
+        except Exception:  # noqa: BLE001 — a follow-up must not fail the mirror
+            _logger.warning(
+                "Native turn input follow-up failed",
+                exc_info=True,
+                extra={"session_id": session_id},
+            )
     # Typed in the terminal: no queued message, not even by position, matched it.
     if (
         on_direct_input is not None
@@ -10188,11 +10213,16 @@ async def _forward_native_terminal_message(
     if factory_capped_input:
         event["factory_capped_input"] = True
     if name_sender and isinstance(event.get("content"), list):
-        from omnigent.server.message_sender import claude_native_content_with_sender, sender_role
+        from omnigent.server.message_sender import (
+            claude_native_content_with_sender,
+            sender_role,
+            sender_today,
+        )
 
         # Claude Code types the content as sent; the sender rides beside it for one turn.
         role = await sender_role(factory, conv, sender) if user_authored else None
-        event["content"] = claude_native_content_with_sender(event["content"], sender, role)
+        today = await asyncio.to_thread(sender_today, factory, conv)
+        event["content"] = claude_native_content_with_sender(event["content"], sender, role, today)
     if connection_delivery is not None and isinstance(event.get("content"), list):
         from omnigent.server.message_sender import runner_delivery_content
 
@@ -11452,11 +11482,16 @@ async def _forward_event_to_runner(
         if sender_context or role_backlog is not None:
             context_harness = _effective_harness or await asyncio.to_thread(_resolve_harness, conv)
             if sender_context:
-                from omnigent.server.message_sender import runner_message_content, sender_role
+                from omnigent.server.message_sender import (
+                    runner_message_content,
+                    sender_role,
+                    sender_today,
+                )
 
                 role = await sender_role(factory, conv, created_by) if user_authored else None
+                today = await asyncio.to_thread(sender_today, factory, conv)
                 runner_body["content"] = runner_message_content(
-                    runner_body["content"], created_by, context_harness, role
+                    runner_body["content"], created_by, context_harness, role, today
                 )
             if role_backlog is not None:
                 runner_body["content"] = await role_backlog.content(
@@ -12023,6 +12058,17 @@ async def _dispatch_session_event_to_runner_impl(
     """
     from omnigent.server.session_journal import require_current_workflow_run
 
+    # A session pinned to a model its host names no default, or whose last turn
+    # ran out of budget, moves first, so this message runs on the new model. One
+    # moved while idle hands its pane the new model with this message.
+    pending_budget_switch = budget_moved_model(conv)
+    moved_model = (
+        pending_budget_switch
+        or await move_agent_legacy_auto_pick(conv, conversation_store, host_registry)
+        or await repin_budget_exhausted_session(conv, conversation_store, host_registry)
+    )
+    if moved_model is not None:
+        conv = replace(conv, model_override=moved_model)
     # A delivery's notice needs a current runner, its own project and an open beta gate.
     if connection_delivery is not None and not (
         conv.runner_id is not None
@@ -12384,7 +12430,7 @@ async def _dispatch_session_event_to_runner_impl(
                 # The executor speaks the pane's own vocabulary, so it takes the
                 # routed id; ``None`` when the pane has no spelling for it.
                 model_override=(
-                    _native_routed_model if _native_applied_model is not None else None
+                    _native_routed_model if _native_applied_model is not None else moved_model
                 ),
                 input_delivery=input_delivery,
                 agent_revision=agent_revision,
@@ -12411,6 +12457,8 @@ async def _dispatch_session_event_to_runner_impl(
                 ),
             )
             forwarded = True
+            if pending_budget_switch is not None:
+                await clear_budget_moved_model(session_id, conversation_store)
             fresh_attempt = input_delivery.get("delivery_attempt_id")
             # Older runners omit the original attempt: keep their pending entry as before.
             if (
@@ -16246,6 +16294,47 @@ def _spec_pins_launch_mode(spec: AgentSpec, launch_args: list[str] | None) -> bo
     return owner_mode is not None and owner_mode == spec.executor.config.get("permission_mode")
 
 
+async def _agent_chat_away_from_host_home(
+    *,
+    request: Request,
+    project: Any,
+    host_id: str,
+    workspace: str,
+    own_chat: bool,
+) -> str:
+    """Start an agent's own chat in its folder when it would land in the host's home.
+
+    A chat that named no folder, or one from before agents had folders, sits in the
+    host's home, whose instruction and memory files every other chat there shares.
+    """
+    from omnigent.omni_agents.folders import away_from_host_home, chat_folder
+
+    folder = chat_folder(project) if own_chat else None
+    host_registry = getattr(request.app.state, "host_registry", None)
+    if folder is None or host_registry is None:
+        return workspace
+    try:
+        return await away_from_host_home(
+            host_registry=host_registry, host_id=host_id, workspace=workspace, folder=folder
+        )
+    except ValueError as exc:
+        raise OmnigentError(str(exc), code=ErrorCode.INVALID_INPUT) from exc
+
+
+def _keep_agent_chat_timezone(labels: dict[str, str], request: Request) -> None:
+    """Keep the browser's time zone on a new chat with an agent, for its first message's date.
+
+    Opening a thread keeps it too, but a new chat's first message goes out before that.
+    """
+    from omnigent.omni_agents.person_time import PERSON_TIMEZONE_LABEL_KEY
+    from omnigent.server.omni_agents import THREAD_LABEL_KEY
+    from omnigent.server.proactive_agent import TIMEZONE_HEADER, request_timezone
+
+    zone = request.headers.get(TIMEZONE_HEADER)
+    if labels.get(THREAD_LABEL_KEY) and zone and request_timezone(zone) == zone:
+        labels[PERSON_TIMEZONE_LABEL_KEY] = zone
+
+
 async def _create_session_from_existing_agent(
     conversation_store: ConversationStore,
     agent_store: AgentStore,
@@ -16926,6 +17015,20 @@ async def _create_session_from_existing_agent(
             agent_cache=agent_cache,
             request=request,
         )
+        canonical_workspace = await _agent_chat_away_from_host_home(
+            request=request,
+            project=launch_project,
+            host_id=body.host_id,
+            workspace=canonical_workspace,
+            # Team sessions, sub-agents, forks and workers another session starts
+            # run where their own launch put them; a worktree needs the repo asked for.
+            own_chat=project_identity_id is None
+            and body.parent_session_id is None
+            and getattr(body, "sibling_source_id", None) is None
+            and created_by_session_id is None
+            and created_by_project_id is None
+            and body.git is None,
+        )
 
     from omnigent.server.routes._session_harness_readiness import (
         require_codex_plan_launch_support,
@@ -17381,6 +17484,7 @@ async def _create_session_from_existing_agent(
     # Server-set after the reserved-label check: the HTTP resolution's and a role's launch window.
     initial_labels.update(project_resolution.launch_labels)
     initial_labels.update(getattr(request.state, "role_launch_labels", None) or {})
+    _keep_agent_chat_timezone(initial_labels, request)
     from omnigent.factory.role_launch import (
         ROLE_PERMISSION_CONFIG_LABEL_KEY,
         ROLE_PERMISSION_MODE_LABEL_KEY,

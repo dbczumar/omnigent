@@ -4,6 +4,7 @@ Opening the agent's thread turns its board on and seeds the mandate from the
 instructions. From then on the mandate is the one copy: editing the instructions
 through the agent API writes the mandate, with its history, and is what the agent's
 workers read at launch; a mandate edit from the board shows as the instructions.
+An edit made while the board is off still reaches the mandate it comes back with.
 """
 
 from __future__ import annotations
@@ -234,3 +235,87 @@ async def test_an_unreadable_board_still_lists_the_agent(
     assert listed.status_code == 200, listed.text
     [row] = [a for a in listed.json()["data"] if a["id"] == agent_id]
     assert row["instructions"] == SEED
+
+
+async def test_an_edit_made_while_the_board_is_off_carries_when_it_comes_back(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client = client_for("factory")
+    unregister = _register(client)
+    try:
+        agent_id = await _active_agent(client)
+        off = await client.put(
+            f"/v1/projects/{agent_id}/factory", json={"enabled": False}, headers=HEADERS
+        )
+        assert off.status_code == 200, off.text
+
+        edited = await client.patch(
+            f"/v1/omni-agents/{agent_id}", json={"instructions": EDITED}, headers=HEADERS
+        )
+        assert edited.status_code == 200, edited.text
+        assert edited.json()["instructions"] == EDITED
+
+        # Opening the thread turns the board back on with the edit, not the old mandate.
+        reopened = await client.get(f"/v1/omni-agents/{agent_id}/thread", headers=HEADERS)
+        assert reopened.status_code == 200, reopened.text
+        assert _mandate(db_uri, agent_id) == EDITED
+        assert await _instructions(client, agent_id) == EDITED
+        worker = _worker_text(db_uri, agent_id)
+        assert f"<project_mandate>\n{EDITED}\n</project_mandate>" in worker
+        assert SEED not in worker
+        factory = client._transport.app.state.factory
+        assert history(factory, agent_id)[0].payload["text"] == EDITED
+    finally:
+        for stop in unregister:
+            stop()
+
+
+async def test_an_edit_before_the_board_first_starts_is_what_it_seeds(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client = client_for("factory")
+    created = await client.post(
+        "/v1/omni-agents", json={"name": "Release desk", "instructions": SEED}, headers=HEADERS
+    )
+    assert created.status_code == 200, created.text
+    agent_id = str(created.json()["id"])
+    edited = await client.patch(
+        f"/v1/omni-agents/{agent_id}", json={"instructions": EDITED}, headers=HEADERS
+    )
+    assert edited.status_code == 200, edited.text
+    opened = await client.get(f"/v1/omni-agents/{agent_id}/thread", headers=HEADERS)
+    assert opened.status_code == 200, opened.text
+    assert _mandate(db_uri, agent_id) == EDITED
+
+
+async def _instructions(client: Any, agent_id: str) -> str:
+    agent = await client.get(f"/v1/omni-agents/{agent_id}", headers=HEADERS)
+    assert agent.status_code == 200, agent.text
+    return str(agent.json()["instructions"])
+
+
+async def test_resetting_omni_with_its_board_off_resets_the_mandate_it_comes_back_with(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client = client_for("factory")
+    omni = (await client.get("/v1/omni-agents/omni", headers=HEADERS)).json()
+    opened = await client.get(f"/v1/omni-agents/{omni['id']}/thread", headers=HEADERS)
+    assert opened.status_code == 200, opened.text
+    edited = await client.patch(
+        f"/v1/omni-agents/{omni['id']}", json={"instructions": EDITED}, headers=HEADERS
+    )
+    assert edited.status_code == 200, edited.text
+    off = await client.put(
+        f"/v1/projects/{omni['id']}/factory", json={"enabled": False}, headers=HEADERS
+    )
+    assert off.status_code == 200, off.text
+
+    reset = await client.post("/v1/omni-agents/omni/reset", headers=HEADERS)
+    assert reset.status_code == 200, reset.text
+    reopened = await client.get(f"/v1/omni-agents/{omni['id']}/thread", headers=HEADERS)
+    assert reopened.status_code == 200, reopened.text
+    assert _mandate(db_uri, omni["id"]) == OMNI_INSTRUCTIONS.strip()
+    assert await _instructions(client, omni["id"]) == OMNI_INSTRUCTIONS

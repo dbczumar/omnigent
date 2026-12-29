@@ -396,6 +396,8 @@ function itemToBlock(item: ConversationItem, agentName?: string | null): AnyBloc
       type: "task_notice",
       ctx: ctxFor(item),
       text: taskNotice.text,
+      outcome: taskNotice.outcome,
+      ticketId: taskNotice.ticketId,
     } satisfies TaskNoticeBlock;
   }
   // Task markers place and fold like sub-agent markers, so they share the notice kind.

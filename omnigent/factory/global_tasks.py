@@ -61,6 +61,24 @@ STUCK_AFTER_SECONDS = 2 * 24 * 3600
 DAY_SECONDS = 24 * 3600
 
 
+def prompts_go_to(project: Project, level: int, ticket: Ticket, user_id: str | None) -> bool:
+    """Whether a worker's permission prompt on *ticket* is *user_id*'s to answer.
+
+    On an agent's board it goes to the task's requester, if they can still chat with the
+    agent, and to its Managers; elsewhere only to the board's Managers.
+
+    :param level: *user_id*'s level on *project*.
+    """
+    if level >= LEVEL_MANAGE:
+        return True
+    return (
+        agent_block(project.config) is not None
+        and level >= LEVEL_EDIT
+        and user_id is not None
+        and ticket.requested_by == user_id
+    )
+
+
 def _label(ticket: Ticket, key: str) -> str | None:
     return next(
         (label.get("value") or None for label in ticket.labels if label.get("key") == key), None
@@ -139,6 +157,7 @@ def _task_row(
         "agent": project.name if block is not None else _shown_assignee(ticket, roles),
         "agent_id": project.id if block is not None else None,
         "agent_builtin": _builtin(block),
+        "agent_icon": _icon(project, block),
         "target_date": _label(ticket, TARGET_DATE_LABEL),
         "priority": priority_name(ticket.priority),
         "created_at": ticket.created_at,
@@ -272,6 +291,14 @@ def _builtin(block: dict[str, Any] | None) -> str | None:
     return builtin if isinstance(builtin, str) and builtin else None
 
 
+def _icon(project: Project, block: dict[str, Any] | None) -> str | None:
+    from omnigent.server.omni_agents import agent_icon
+
+    return (
+        agent_icon(project.id, _builtin(block), block.get("icon")) if block is not None else None
+    )
+
+
 def _agent_entry(project: Project, level: int, block: dict[str, Any]) -> dict[str, Any]:
     description = block.get("description")
     return {
@@ -279,6 +306,7 @@ def _agent_entry(project: Project, level: int, block: dict[str, Any]) -> dict[st
         "name": project.name,
         "description": description if isinstance(description, str) else "",
         "builtin": _builtin(block),
+        "icon": _icon(project, block),
         "can_file": level >= LEVEL_EDIT,
     }
 
@@ -347,8 +375,9 @@ def list_tasks(
     it at the top. An agent's board also carries the
     tasks of the agents it made that the caller can see, each marked ``via`` that
     agent's name: the creator handed that work over but still answers for it. The
-    caller's own Omni also lists every question on another board that's waiting on
-    them, such as a shared agent's request for their approval, marked the same way.
+    caller's own Omni is the central list: the Tasks page's Mine across every board
+    they can see, each other board's rows marked ``via`` it, so a shared agent's
+    question for them is in its Waiting on you too.
 
     *agent_filter* is the agent chat's filter over *project_id*, in place of *show*:
     ``mine`` is the tasks the caller requested; ``projects`` is milestones whose task
@@ -371,8 +400,7 @@ def list_tasks(
             "Only Managers can see all of this agent's tasks", code=ErrorCode.FORBIDDEN
         )
     via: dict[str, str] = {}
-    # Boards whose tickets show only while waiting on the caller.
-    waiting_boards: set[str] = set()
+    omni_mine = False
     # Another board's one ticket a project lists: the task the project realizes.
     linked: tuple[Ticket, TicketFamily] | None = None
     if project_id is not None and project_id in projects:
@@ -393,33 +421,24 @@ def list_tasks(
             ):
                 projects[project.id] = (project, level)
                 via[project.id] = project.name
-        if creator.user_id == user_id and _builtin(agent_block(creator.config)) == OMNI_BUILTIN:
+        # The caller's own Omni is the central list: the Tasks page's Mine across every
+        # board they can see, each other board's rows marked via it.
+        omni_mine = (
+            creator.user_id == user_id and _builtin(agent_block(creator.config)) == OMNI_BUILTIN
+        )
+        if omni_mine:
             for project, level in visible:
                 if project.id not in projects:
                     projects[project.id] = (project, level)
                     via[project.id] = project.name
-                    waiting_boards.add(project.id)
     linked_board = linked[0].project_id if linked is not None else None
     recent = factory.tickets.list_recent_families_across(
-        [key for key in projects if key not in waiting_boards and key != linked_board],
+        [key for key in projects if key != linked_board],
         limit=TASKS_READ_MAX,
     )
     truncated = len(recent) >= TASKS_READ_MAX
     if linked is not None:
         recent = sorted([*recent, linked], key=lambda entry: -entry[0].updated_at)
-    if waiting_boards:
-        # Labels are sealed, so asks can't be filtered in the query: like the Tasks page,
-        # this reads the latest tickets and flags the list as truncated when it fills.
-        waiting = factory.tickets.list_recent_families_across(
-            sorted(waiting_boards), limit=TASKS_READ_MAX
-        )
-        truncated = truncated or len(waiting) >= TASKS_READ_MAX
-        asking = [
-            (ticket, family)
-            for ticket, family in waiting
-            if needs_human(ticket.labels) is not None
-        ]
-        recent = sorted([*recent, *asking], key=lambda entry: -entry[0].updated_at)
     tickets = [ticket for ticket, _family in recent]
     families = {(ticket.project_id, ticket.id): family for ticket, family in recent}
     now = now_epoch()
@@ -464,16 +483,23 @@ def list_tasks(
     sessions = factory.conversation_store
     from omnigent.factory.task_approvals import pending_approvals
 
-    # Permission prompts go to the board's Managers, so only their boards are read.
+    prompted = [
+        ticket
+        for ticket in tickets
+        if prompts_go_to(
+            projects[ticket.project_id][0], projects[ticket.project_id][1], ticket, user_id
+        )
+        and not _stage_view(stages[ticket.project_id], ticket.stage_id)["is_complete"]
+    ]
     approvals = pending_approvals(
         factory,
         user_id,
-        [
-            ticket
-            for ticket in tickets
-            if projects[ticket.project_id][1] >= LEVEL_MANAGE
-            and not _stage_view(stages[ticket.project_id], ticket.stage_id)["is_complete"]
-        ],
+        prompted,
+        theirs={
+            (ticket.project_id, ticket.id): projects[ticket.project_id][0]
+            for ticket in prompted
+            if agent_block(projects[ticket.project_id][0].config) is not None
+        },
     )
     for ticket in tickets:
         project, level = projects[ticket.project_id]
@@ -551,6 +577,9 @@ def list_tasks(
 
     def filtered(ticket: Ticket) -> bool:
         row = built[(ticket.project_id, ticket.id)]
+        if omni_mine:
+            # The same rule as the Tasks page's Mine, so the two lists can't drift apart.
+            return row["mine"]
         if agent_filter is None:
             return show == "all" or row["mine"]
         # A question for the caller is theirs under any filter, for Waiting on you.
@@ -564,11 +593,7 @@ def list_tasks(
 
     def shown(ticket: Ticket) -> bool:
         row = built[(ticket.project_id, ticket.id)]
-        if ticket.project_id in waiting_boards:
-            # Another board's question shows only while it waits on the caller.
-            if not row["needs_you"]:
-                return False
-        elif not filtered(ticket):
+        if not filtered(ticket):
             return False
         return not (row["state"] == "done" and (done_days == 0 or ticket.updated_at < done_since))
 

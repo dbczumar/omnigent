@@ -71,7 +71,8 @@ def _items(base_url: str, session_id: str) -> list[dict[str, object]]:
 
 
 def _send_parent(page: Page, question: str, reply: str) -> None:
-    composer = page.get_by_placeholder("Send a message…")
+    # A phone shows the short "Reply…" hint.
+    composer = page.get_by_placeholder(re.compile(r"^(Send a message…|Reply…)$"))
     expect(composer).to_be_visible()
     composer.fill(question)
     page.get_by_role("button", name="Send", exact=True).click()

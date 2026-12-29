@@ -7,9 +7,16 @@ from typing import Any
 
 import pytest
 
+from omnigent.factory.global_tasks import prompts_go_to
 from omnigent.factory.stall import HANDED_OFF_LABEL
-from omnigent.factory.task_approvals import ACTION_MAX_CHARS, _thread, approval_action
+from omnigent.factory.task_approvals import (
+    ACTION_MAX_CHARS,
+    _thread,
+    approval_action,
+    plain_yes_no,
+)
 from omnigent.omni_agents.hand_offs import HAND_OFF_THREAD_LABEL
+from omnigent.server.auth import LEVEL_EDIT, LEVEL_MANAGE, LEVEL_READ
 
 
 def _event(**params: Any) -> dict[str, Any]:
@@ -81,3 +88,52 @@ def test_only_a_task_still_handed_off_counts_its_thread() -> None:
     assert _thread(SimpleNamespace(labels=[thread, handed])) == "conv_thread"
     # Taken back from the agent, the thread no longer works the task.
     assert _thread(SimpleNamespace(labels=[thread])) is None
+
+
+@pytest.mark.parametrize(
+    ("params", "yes_no"),
+    [
+        ({"tool_name": "Bash", "tool_input": {"command": "git push"}}, True),
+        ({"message": "Allow?", "requestedSchema": {"type": "object", "properties": {}}}, True),
+        ({"message": "Allow?", "url": "/approve/elicit_1"}, True),
+        ({"message": "Pick one", "phase": "ask_user_question"}, False),
+        ({"message": "Which?", "ask_user_question": {"questions": []}}, False),
+        ({"message": "Plan", "exit_plan_mode": {"plan": "Do it"}}, False),
+        ({"message": "Sign in", "url": "https://example.com/oauth"}, False),
+        (
+            {"message": "Why?", "requestedSchema": {"properties": {"reason": {"type": "string"}}}},
+            False,
+        ),
+    ],
+)
+def test_only_a_plain_prompt_is_answered_with_approve_or_deny(
+    params: dict[str, Any], yes_no: bool
+) -> None:
+    assert plain_yes_no(_event(**params)) is yes_no
+
+
+AGENT = SimpleNamespace(config={"omni_agent": {"v": 1}})
+BOARD = SimpleNamespace(config={})
+BOBS_TASK = SimpleNamespace(requested_by="bob@example.com")
+
+
+@pytest.mark.parametrize(
+    ("project", "level", "user", "goes"),
+    [
+        # On an agent: the task's requester and the agent's Managers.
+        (AGENT, LEVEL_EDIT, "bob@example.com", True),
+        (AGENT, LEVEL_MANAGE, "alice@example.com", True),
+        # Another Editor's task isn't theirs, and a requester who lost Editor access can't
+        # answer for the agent any more.
+        (AGENT, LEVEL_EDIT, "carol@example.com", False),
+        (AGENT, LEVEL_READ, "bob@example.com", False),
+        (AGENT, LEVEL_EDIT, None, False),
+        # On a plain board, only its Managers, as before.
+        (BOARD, LEVEL_EDIT, "bob@example.com", False),
+        (BOARD, LEVEL_MANAGE, "alice@example.com", True),
+    ],
+)
+def test_a_prompt_goes_to_the_requester_and_managers(
+    project: Any, level: int, user: str | None, goes: bool
+) -> None:
+    assert prompts_go_to(project, level, BOBS_TASK, user) is goes

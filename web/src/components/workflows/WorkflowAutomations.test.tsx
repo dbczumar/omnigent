@@ -113,7 +113,7 @@ describe("WorkflowAutomations", () => {
   it("lists the automations that run the workflow, each linking to its page", async () => {
     renderAutomations();
     const rows = await screen.findAllByTestId("workflow-automation");
-    const lastRun = formatRunTimestamp(LAST_RUN_AT, NOW);
+    const lastRun = formatRunTimestamp(LAST_RUN_AT, NOW, "UTC");
 
     expect(rows.map((row) => within(row).getByRole("link").textContent)).toEqual([
       "Daily triage",

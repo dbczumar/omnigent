@@ -158,6 +158,40 @@ describe("ErrorBanner", () => {
     expect(screen.getByRole("button", { name: "Resume session" })).toBeInTheDocument();
   });
 
+  it("offers Retry on a turn whose model ran out of budget", () => {
+    render(
+      <ErrorBanner
+        message="Budget has reached its limit."
+        source="execution"
+        code="budget_exhausted"
+        onRetry={vi.fn()}
+      />,
+    );
+    expect(screen.getByRole("button", { name: "Retry" })).toBeInTheDocument();
+  });
+
+  it("resumes a lost runner grouped with a spent budget before retrying the turn", () => {
+    const onRetry = vi.fn().mockResolvedValue(undefined);
+    render(
+      <ErrorBanner
+        message="Budget has reached its limit."
+        source="execution"
+        code="budget_exhausted"
+        relatedErrors={[
+          {
+            itemId: "related-disconnect",
+            message: "Runner disconnected.",
+            source: "execution",
+            code: "runner_disconnected",
+          },
+        ]}
+        onRetry={onRetry}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Resume session" }));
+    expect(onRetry).toHaveBeenCalledWith(expect.objectContaining({ code: "runner_disconnected" }));
+  });
+
   it("offers Retry for a send refused while the sandbox started, but not on the chat's hold notice", () => {
     const { unmount } = render(
       <ErrorBanner
@@ -1072,6 +1106,30 @@ describe("Codex compaction on the previous model", () => {
   });
 });
 
+describe("budget refusal", () => {
+  const rawGatewayText =
+    'API Error: 403 Budget "example" (00000000-0000-0000-0000-000000000000) has reached its limit of $1000';
+
+  it("shows the server's one plain line and nothing to expand", () => {
+    const line = "claude-opus-5-6's budget is used up. Pick another model to keep going.";
+    render(<ErrorBanner message={line} source="execution" code="budget_exhausted" title={line} />);
+
+    expect(screen.getByTestId("error-headline")).toHaveTextContent(line);
+    expect(screen.queryByTestId("error-disclosure-icon")).toBeNull();
+    expect(screen.queryByTestId("error-message-content")).toBeNull();
+  });
+
+  it("never shows the gateway's text from an older record", () => {
+    render(<ErrorBanner message={rawGatewayText} source="execution" code="budget_exhausted" />);
+
+    expect(screen.getByTestId("error-headline")).toHaveTextContent(
+      "This model's budget is used up. Pick another model to keep going.",
+    );
+    fireEvent.click(screen.getByTestId("error-headline"));
+    expect(screen.queryByText(/has reached its limit/)).toBeNull();
+  });
+});
+
 describe("missing workspace recovery", () => {
   beforeEach(() => useChatStore.setState({ conversationId: "conv_parent" }));
   afterEach(() => useChatStore.setState({ conversationId: null }));
@@ -1718,6 +1776,24 @@ describe("TaskNotice", () => {
     const note = screen.getByRole("note");
     expect(note.textContent).toBe("This agent's Managers can see your tasks.");
     expect(note.dataset.testid).toBe("task-visibility-notice");
+  });
+
+  it("keeps a resolved line's text and says what settled it", () => {
+    render(
+      <TaskNotice
+        text="The poem task is stuck: Work on it hasn't started after 9 min."
+        resolved="No longer stuck: paused by the spend limit."
+      />,
+    );
+
+    const note = screen.getByRole("note");
+    expect(note.dataset.resolved).toBe("true");
+    expect(note).toHaveTextContent(
+      "The poem task is stuck: Work on it hasn't started after 9 min.",
+    );
+    expect(screen.getByTestId("task-notice-resolved")).toHaveTextContent(
+      "No longer stuck: paused by the spend limit.",
+    );
   });
 
   it("links the chat's task even before the chat's link scope loads", () => {

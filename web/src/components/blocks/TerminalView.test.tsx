@@ -44,6 +44,7 @@ import {
   TerminalView,
   RECONNECT_BACKOFF_MS,
   RECONNECT_STABLE_MS,
+  REFUSED_HANDSHAKE_LIMIT,
   buildAttachPath,
 } from "./TerminalView";
 
@@ -2221,6 +2222,142 @@ describe("automatic reconnect", () => {
     expect(terminalSessionMock.instances).toHaveLength(RECONNECT_BACKOFF_MS.length + 1);
     expect(screen.getByText("Bridge closed: code 1006")).toBeInTheDocument();
     expect(screen.queryByTestId("terminal-reconnecting")).toBeNull();
+  });
+
+  /** Close the newest dial before it opens, ``count`` times, each after its backoff. */
+  async function closeUnopened(count: number, opened = false): Promise<void> {
+    for (let attempt = 0; attempt < count; attempt += 1) {
+      act(() => {
+        terminalSessionMock.instances.at(-1)!.onState({
+          kind: "closed",
+          reason: "code 1006",
+          code: 1006,
+          opened,
+        });
+      });
+      // oxlint-disable-next-line no-await-in-loop
+      await act(async () => {});
+      if (attempt < count - 1) {
+        // oxlint-disable-next-line no-await-in-loop
+        await elapse(RECONNECT_BACKOFF_MS[attempt]);
+      }
+    }
+  }
+
+  it("says the connection was refused when the server answers but every handshake fails", async () => {
+    const serverUp = vi.fn(async (_input: RequestInfo | URL) => Response.json({ data: [] }));
+    vi.stubGlobal("fetch", serverUp);
+    try {
+      await renderAndAttach();
+      await closeUnopened(REFUSED_HANDSHAKE_LIMIT);
+
+      // The probe resolves through a few promise hops; timers are fake here.
+      for (let hop = 0; hop < 5; hop += 1) {
+        // oxlint-disable-next-line no-await-in-loop
+        await act(async () => {});
+      }
+      expect(screen.getByTestId("terminal-connection-refused")).toBeInTheDocument();
+      expect(screen.queryByTestId("terminal-reconnecting")).toBeNull();
+      expect(String(serverUp.mock.calls[0]?.[0])).toContain(
+        "/v1/sessions/conv_abc/resources/terminals",
+      );
+      const dials = terminalSessionMock.instances.length;
+      await elapse(60_000);
+      expect(terminalSessionMock.instances).toHaveLength(dials);
+
+      // A phone gets a full-size tap target (44px), not the desktop's 24px button.
+      expect(screen.getByRole("button", { name: "Try again" })).toHaveClass("max-md:h-11");
+
+      // Trying again dials straight away with a fresh budget.
+      fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+      await act(async () => {});
+      expect(terminalSessionMock.instances).toHaveLength(dials + 1);
+      expect(screen.queryByTestId("terminal-connection-refused")).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("doesn't call a socket the server accepted and then closed refused", async () => {
+    // The page may never render "connected" for an accept closed straight away.
+    const serverUp = vi.fn(async (_input: RequestInfo | URL) => Response.json({ data: [] }));
+    vi.stubGlobal("fetch", serverUp);
+    try {
+      await renderAndAttach();
+      await closeUnopened(REFUSED_HANDSHAKE_LIMIT, true);
+      await act(async () => {});
+      expect(serverUp).not.toHaveBeenCalled();
+      expect(screen.getByTestId("terminal-reconnecting")).toBeInTheDocument();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("drops the refused message once something else re-dials the terminal", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_input: RequestInfo | URL) => Response.json({ data: [] })),
+    );
+    try {
+      const props = { sessionId: "conv_abc", terminalId: "terminal_bash_s1" };
+      const { rerender } = render(<TerminalView {...props} resumeGeneration={0} />);
+      await act(async () => {});
+      await closeUnopened(REFUSED_HANDSHAKE_LIMIT);
+      for (let hop = 0; hop < 5; hop += 1) {
+        // oxlint-disable-next-line no-await-in-loop
+        await act(async () => {});
+      }
+      expect(screen.getByTestId("terminal-connection-refused")).toBeInTheDocument();
+
+      // A resumed sandbox re-dials; its terminal is gone this time.
+      rerender(<TerminalView {...props} resumeGeneration={1} />);
+      await act(async () => {});
+      closeNewest(4404);
+      await act(async () => {});
+      expect(screen.queryByTestId("terminal-connection-refused")).toBeNull();
+      expect(screen.getByText("Bridge closed: code 4404")).toBeInTheDocument();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("keeps reconnecting through an outage that fails plain requests too", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response("", { status: 503 })),
+    );
+    try {
+      await renderAndAttach();
+      await closeUnopened(REFUSED_HANDSHAKE_LIMIT);
+
+      expect(screen.getByTestId("terminal-reconnecting")).toBeInTheDocument();
+      const dials = terminalSessionMock.instances.length;
+      await elapse(RECONNECT_BACKOFF_MS[REFUSED_HANDSHAKE_LIMIT - 1]);
+      expect(terminalSessionMock.instances).toHaveLength(dials + 1);
+      expect(screen.queryByTestId("terminal-connection-refused")).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("doesn't count a drop after a connection that opened as a refusal", async () => {
+    const serverUp = vi.fn(async (_input: RequestInfo | URL) => Response.json({ data: [] }));
+    vi.stubGlobal("fetch", serverUp);
+    try {
+      await renderAndAttach();
+      for (let attempt = 0; attempt < REFUSED_HANDSHAKE_LIMIT; attempt += 1) {
+        act(() => {
+          terminalSessionMock.instances.at(-1)!.onState({ kind: "connected" });
+        });
+        closeNewest(1006);
+        // oxlint-disable-next-line no-await-in-loop
+        await elapse(RECONNECT_BACKOFF_MS[attempt]);
+      }
+      expect(serverUp).not.toHaveBeenCalled();
+      expect(screen.queryByTestId("terminal-connection-refused")).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("restores the retry budget after a connection that stayed up past the stability window", async () => {

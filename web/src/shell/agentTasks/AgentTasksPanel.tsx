@@ -20,6 +20,7 @@ import {
 import { useNavigate } from "@/lib/routing";
 import { cn } from "@/lib/utils";
 import { useViewerId } from "@/hooks/useViewerId";
+import { openGlobalTask } from "@/pages/globalTasks/openGlobalTask";
 import { TaskList, useTaskList } from "@/pages/globalTasks/TaskList";
 import { groupTasks } from "@/pages/globalTasks/taskGrouping";
 import { personName } from "@/projectHome/factoryTicketLabels";
@@ -84,7 +85,7 @@ export function useAgentTasksWaitingCount(projectId: string | null): number {
     () => (data?.data ?? []).filter((task) => task.needs_you).length,
     [data],
   );
-  return questions + approvals.items.length;
+  return questions + approvals.count;
 }
 
 /**
@@ -171,7 +172,10 @@ function AgentTaskList({
     return [...(own != null ? [formatUsd(own)] : []), ...paidBy.map(paidByLine)].join(" · ");
   };
   const openTask = (task: GlobalTask) => {
-    if (conversationId) {
+    if (task.via) {
+      // Another agent owns it, so it opens in the viewer's thread with that agent.
+      void openGlobalTask(task, navigate);
+    } else if (conversationId) {
       focusTask(conversationId, {
         projectId: task.project_id,
         ticketId: task.id,
@@ -267,7 +271,7 @@ function AgentTaskList({
           )}
           {spend && !showSpend && (
             <p className="text-xs text-muted-foreground" data-testid="agent-spend">
-              Spend shows once this agent&apos;s board is on.
+              Spend shows after this agent&apos;s first chat or task.
             </p>
           )}
           {spend && showSpend && spend.tasks.status === "ready" && (
@@ -281,7 +285,7 @@ function AgentTaskList({
           )}
         </section>
       )}
-      {rows.length === 0 && approvals.items.length === 0 ? (
+      {rows.length === 0 && approvals.count === 0 ? (
         <div
           data-testid="agent-tasks-empty"
           className="flex flex-col items-center gap-1.5 px-6 pt-48 text-center"
@@ -309,9 +313,9 @@ function AgentTaskList({
           grouping="state"
           doneDays={AGENT_TASKS_DONE_DAYS}
           needsYouLead={
-            approvals.items.length > 0
+            approvals.count > 0
               ? {
-                  count: approvals.items.length,
+                  count: approvals.count,
                   content: <AgentSessionApprovalCards approvals={approvals} />,
                 }
               : null

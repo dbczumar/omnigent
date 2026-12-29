@@ -1440,6 +1440,8 @@ function parseOutputItem(data: Record<string, unknown>): StreamEvent | null {
     return {
       type: "task_notice",
       text: taskNotice.text,
+      outcome: taskNotice.outcome,
+      ticketId: taskNotice.ticketId,
       itemId,
       responseId,
     } satisfies TaskNoticeEvent;

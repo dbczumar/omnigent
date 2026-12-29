@@ -75,12 +75,14 @@ from omnigent.runner.identity import (
 from omnigent.runner.launch_failure import (
     CODEX_COMPACTION_MODEL_FAILED,
     CODEX_PROVIDER_AUTH_FAILED,
+    budget_exhausted_message,
     classify_native_turn_error,
     diagnose_client_update_required,
     diagnose_codex_compaction_model_failure,
     diagnose_codex_model_rejection,
     diagnose_codex_provider_auth_failure,
     diagnose_content_policy_refusal,
+    plain_budget_api_error,
     turn_error_display_message,
 )
 from omnigent.runner.routing import ROUTING_LABEL_KEYS, RunnerRouter, routing_host_id
@@ -310,7 +312,9 @@ from omnigent.server.routes._sessions.helpers import (
     _stop_superseded_loops,
     _stream_live_events,
     _wait_for_runner_client,
+    continue_after_budget_fallback,
     deferred_wake_actor_enforced,
+    fall_back_agent_from_exhausted_budget,
     reconcile_orphaned_running_status,
     require_filesystem_attachment_runtime,
 )
@@ -473,6 +477,25 @@ _METADATA_OBSERVATION_EVENT_TYPES = frozenset(
 
 # Bounds the side-chat source walk; nested side chats rarely go past a few levels.
 _MAX_SIDE_CHAT_SOURCE_DEPTH = 16
+# Continuations a budget fallback started, kept referenced until they finish.
+# custom-lint: disable-next=workspace-scoped-cache -- set of Task objects
+_BUDGET_FALLBACK_CONTINUATIONS: set[asyncio.Task[None]] = set()
+
+
+def _plain_budget_bubble(body: SessionEventInput, conv: Conversation | None) -> None:
+    """Show a Claude budget refusal from any runner as the plain line, not the gateway's text."""
+    item = body.data.get("item_data")
+    if body.data.get("item_type") != "message" or not isinstance(item, dict):
+        return
+    content = item.get("content")
+    if item.get("role") != "assistant" or not isinstance(content, list) or len(content) != 1:
+        return
+    block = content[0]
+    if not isinstance(block, dict) or not isinstance(text := block.get("text"), str):
+        return
+    model = conv.model_override if conv is not None else None
+    if (plain := plain_budget_api_error(text, model)) is not None:
+        block["text"] = plain
 
 
 def _relaunch_connect_timeout_s(*, acknowledged: bool) -> float:
@@ -526,6 +549,38 @@ def _rejected_reply(item_id: str, reason: str) -> dict[str, Any]:
     return {"queued": True, "item_id": item_id, "rejected": True, "reason": reason}
 
 
+def _claude_hook_prompts_waiting(session_id: str, elicitation_ids: list[str]) -> list[str]:
+    """The given prompts a Claude Code permission hook is waiting on now.
+
+    Cancelling one ends Claude's turn (its deny carries ``interrupt``); other
+    vendors' denials let the turn go on, so they wait for the forwarded Stop.
+    """
+    wanted = set(elicitation_ids)
+    ids: list[str] = []
+    for event in pending_elicitations.snapshot_for(session_id):
+        elicitation_id = event.get("elicitation_id")
+        params = event.get("params")
+        if (
+            isinstance(elicitation_id, str)
+            and elicitation_id in wanted
+            and isinstance(params, dict)
+            and params.get("policy_name") == _CLAUDE_NATIVE_PERMISSION_POLICY
+            and _parked_on_server_future(session_id, elicitation_id)
+        ):
+            ids.append(elicitation_id)
+    return ids
+
+
+def _parked_on_server_future(session_id: str, elicitation_id: str) -> bool:
+    """Whether a hook or native gate of this session is waiting on the prompt right now."""
+    future = _harness_elicitation_registry.get(elicitation_id)
+    return (
+        future is not None
+        and not future.done()
+        and _harness_elicitation_owners.get(elicitation_id) == session_id
+    )
+
+
 def _turn_bound_elicitation_ids(session_id: str) -> list[str]:
     """
     Open prompts that only the current turn is waiting on, so a Stop strands them.
@@ -546,12 +601,7 @@ def _turn_bound_elicitation_ids(session_id: str) -> list[str]:
             "native_delivery"
         ):
             continue
-        future = _harness_elicitation_registry.get(elicitation_id)
-        parked_here = (
-            future is not None
-            and not future.done()
-            and _harness_elicitation_owners.get(elicitation_id) == session_id
-        )
+        parked_here = _parked_on_server_future(session_id, elicitation_id)
         reparking = _harness_reparking_elicitations.get(elicitation_id)
         awaiting_retry = reparking is not None and reparking[0] == session_id
         ask = _pending_policy_ask_writes.get(elicitation_id)
@@ -562,6 +612,23 @@ def _turn_bound_elicitation_ids(session_id: str) -> list[str]:
 
 # Long enough for the resolver to settle one prompt; Stop has already been delivered.
 _INTERRUPT_ELICITATION_CANCEL_TIMEOUT_S = 5.0
+
+# Time for a waiting hook to hand its stopped verdict to the agent before Stop's
+# keystroke reaches the agent's own prompt; ends early once the turn is over.
+_HOOK_VERDICT_HANDOFF_S = 0.75
+_HOOK_VERDICT_POLL_S = 0.05
+_CLAUDE_NATIVE_PERMISSION_POLICY = "claude_native_permission"
+
+
+async def _let_hook_verdicts_land(session_id: str, stopped_turn_id: str | None) -> None:
+    """Wait briefly for cancelled hooks' verdicts to reach the agent, or for the turn to end."""
+    deadline = time.monotonic() + _HOOK_VERDICT_HANDOFF_S
+    while time.monotonic() < deadline:
+        if stopped_turn_id is not None and (
+            _session_active_response_cache.get(session_id) != stopped_turn_id
+        ):
+            return
+        await asyncio.sleep(_HOOK_VERDICT_POLL_S)
 
 
 async def _cancel_elicitations_for_interrupt(
@@ -3231,7 +3298,42 @@ def register_events_routes(
                 # newer turn may own the session's active response id.
                 stopped_turn_id = _session_active_response_cache.get(session_id)
             forward_completed = False
+            # Set when the stopped turn already ended through its prompt's hook.
+            stopped_by_hook = False
             try:
+                # Claude Code's own prompt, reached first by Stop's Escape, records the
+                # call as rejected by the user. Its waiting hook, cancelled first, denies
+                # with the stopped reason and ends the turn itself.
+                hook_parked_ids = (
+                    []
+                    if codex_child
+                    else _claude_hook_prompts_waiting(session_id, stopped_elicitation_ids)
+                )
+                if hook_parked_ids:
+                    await _cancel_elicitations_for_interrupt(
+                        session_id,
+                        hook_parked_ids,
+                        conv,
+                        runner_router,
+                        conversation_store,
+                        agent_store,
+                        created_by,
+                    )
+                    stopped_elicitation_ids = [
+                        elicitation_id
+                        for elicitation_id in stopped_elicitation_ids
+                        if elicitation_id not in hook_parked_ids
+                    ]
+                    await _let_hook_verdicts_land(session_id, stopped_turn_id)
+                    current_turn_id = _session_active_response_cache.get(session_id)
+                    if stopped_turn_id is not None and current_turn_id not in (
+                        None,
+                        stopped_turn_id,
+                    ):
+                        # A newer turn started meanwhile; an Escape now would stop it.
+                        activity.attributes["outcome"] = "accepted"
+                        return {"queued": False}
+                    stopped_by_hook = stopped_turn_id is not None and current_turn_id is None
                 if internal_interrupt:
                     runner_client = await _get_runner_client(
                         target_session_id,
@@ -3287,7 +3389,7 @@ def register_events_routes(
                 # running edge, so anything set now belongs to a later Stop.
                 if not superseded:
                     _lift_interrupt_fence(session_id)
-                if interrupt_refused or require_confirmed_stop:
+                if (interrupt_refused or require_confirmed_stop) and not stopped_by_hook:
                     # Refused delivery, or a caller requiring confirmation, must
                     # report failure instead of publishing an "Interrupted".
                     raise OmnigentError(
@@ -3301,7 +3403,8 @@ def register_events_routes(
                 if not superseded:
                     _publish_interrupted(session_id, response_id=stopped_turn_id)
             elif not codex_child and not superseded:
-                # Fence left as is: it was set for this Stop and nothing has lifted it.
+                # Fence left as is: it was set for this Stop (the stopped turn's own end
+                # may have lifted it while its hook's verdict landed).
                 _publish_interrupted(session_id, response_id=stopped_turn_id)
                 pending_inputs.mark_interrupted(session_id, queued_pending_ids)
             if not codex_child and not superseded and stopped_elicitation_ids:
@@ -3861,6 +3964,26 @@ def register_events_routes(
                 labels = current.labels if current is not None else conv.labels if conv else {}
                 await _end_run_pull_request_turn(getattr(request, "app", None), session_id, labels)
 
+            _plain_budget_bubble(body, conv)
+            recoverer = getattr(request.app.state, "host_session_recoverer", None)
+
+            async def _turn_input(response_id: str) -> None:
+                # Claude's running state comes from its status file, which names no turn,
+                # so its prompt's mirror is the turn start host recovery can resume.
+                if conv is None or not conv.runner_id:
+                    return
+                # A mirror that lands after its turn ended must not reopen it.
+                if _session_status_cache.get(session_id, conv.live_status) != "running":
+                    return
+                harness = await asyncio.to_thread(
+                    _native_pane_harness, conv, agent_store=agent_store, agent_cache=agent_cache
+                )
+                if harness != "claude-native":
+                    return
+                await asyncio.to_thread(
+                    recoverer.record_turn, session_id, conv.runner_id, response_id, finished=False
+                )
+
             item_id = await _persist_external_conversation_item(
                 session_id,
                 conv,
@@ -3871,6 +3994,7 @@ def register_events_routes(
                 enabled=background_session_titles_enabled(request.headers),
                 on_direct_input=_direct_input,
                 on_input_receipt=_input_receipt if receipt_enabled else None,
+                on_turn_input=_turn_input if recoverer is not None else None,
                 saved_echo_waits=(
                     (flags := getattr(request.app.state, "feature_flags", None)) is not None
                     and flags.enabled(Feature.SAVED_MESSAGE_DELIVERY)
@@ -4075,6 +4199,7 @@ def register_events_routes(
             # last_task_error, not only the sub-agent parent-inbox path.
             output = data.get("output")
             status_error: ErrorDetail | None = None
+            fallback_model: str | None = None
             if status == "failed" and isinstance(output, str) and output.strip():
                 harness = await asyncio.to_thread(
                     _resolve_harness,
@@ -4124,10 +4249,23 @@ def register_events_routes(
                     # A retry can clear a temporary failure, so keep its retryable code.
                     if classified_code not in {"rate_limit_exceeded", "transient_upstream_error"}:
                         classified_code = CODEX_COMPACTION_MODEL_FAILED
+                message = turn_error_display_message(classified_code, output.strip())
+                if classified_code == "budget_exhausted" and harness == "claude-native":
+                    failed_model = conv.model_override
+                    fallback_model = await fall_back_agent_from_exhausted_budget(
+                        conv,
+                        conversation_store,
+                        getattr(request.app.state, "host_registry", None),
+                        harness,
+                    )
+                    message = budget_exhausted_message(failed_model, fallback_model)
                 status_error = ErrorDetail(
                     code=classified_code,
-                    message=turn_error_display_message(classified_code, output.strip()),
-                    title=diagnosis.title if diagnosis else None,
+                    message=message,
+                    # The plain budget line is the whole card, so it is also its headline.
+                    title=diagnosis.title
+                    if diagnosis
+                    else (message if classified_code == "budget_exhausted" else None),
                     cause=diagnosis.cause if diagnosis else None,
                     remediation=diagnosis.remediation if diagnosis else None,
                 )
@@ -4161,11 +4299,14 @@ def register_events_routes(
             if recoverer is not None and (
                 status in {"running", "failed", "waiting"} or recovery_terminal
             ):
+                # Claude's Stop names its reply, not the prompt its turn was recorded
+                # under, so it ends whichever turn is open.
+                claude_turn_end = recovery_terminal and harness == "claude-native"
                 await asyncio.to_thread(
                     recoverer.record_turn,
                     session_id,
                     conv.runner_id,
-                    response_id,
+                    None if claude_turn_end else response_id,
                     finished=status in {"failed", "waiting"}
                     or recovery_terminal
                     or bool(blocked_on),
@@ -4202,6 +4343,13 @@ def register_events_routes(
                 background_tasks=bg_tasks,
                 blocked_on=blocked_on,
             )
+            if fallback_model is not None:
+                # After the failed status, so the continuation starts a fresh turn.
+                continuation = asyncio.create_task(
+                    continue_after_budget_fallback(request.app, conv, conversation_store)
+                )
+                _BUDGET_FALLBACK_CONTINUATIONS.add(continuation)
+                continuation.add_done_callback(_BUDGET_FALLBACK_CONTINUATIONS.discard)
             # The event's data isn't checked for these, so another type is logged as None.
             sent_outcome = data.get("turn_outcome")
             sent_completed = data.get("turn_completed")

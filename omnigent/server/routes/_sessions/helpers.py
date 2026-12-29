@@ -1818,7 +1818,7 @@ def _set_background_tasks(
 _BLOCKED_ON_LIST_MAX_CHARS = 128
 
 
-def _set_blocked_on(session_id: str, blocked_on: str | None) -> None:
+def _set_blocked_on(session_id: str, blocked_on: str | None, *, persist: bool = True) -> None:
     """
     Record why a session's agent is parked on a terminal prompt, if it is.
 
@@ -1828,10 +1828,12 @@ def _set_blocked_on(session_id: str, blocked_on: str | None) -> None:
 
     :param session_id: Session/conversation identifier, e.g. ``"conv_abc123"``.
     :param blocked_on: The edge's reason, e.g. ``"permission prompt"``, or ``None``.
+    :param persist: Also write it to the shared row; off for an edge another instance stored.
     """
     reason = plain_blocked_reason(blocked_on)[:_BLOCKED_ON_LIST_MAX_CHARS] if blocked_on else ""
     _session_blocked_on_cache[session_id] = reason
-    session_live_state.persist_blocked_on(session_id, reason or None)
+    if persist:
+        session_live_state.persist_blocked_on(session_id, reason or None)
 
 
 def _blocked_on_for(conversation_id: str, db_value: str | None) -> str | None:
@@ -4285,6 +4287,31 @@ def _settle_input_stored_elsewhere(session_id: str, item: ConversationItem) -> s
     return None
 
 
+def _apply_status_stored_elsewhere(session_id: str, status: str) -> None:
+    """
+    Show a status edge another server instance took on this instance's streams.
+
+    :param session_id: Session/conversation identifier.
+    :param status: The stored status, e.g. ``"running"``.
+    """
+    session_live_state.note_live_status_stored_elsewhere(session_id, status)
+    _publish_status(
+        session_id,
+        status,
+        persist_live_status=False,
+        failure_origin="stored_by_another_instance",
+        stored_elsewhere=True,
+    )
+
+
+def _session_status_sync(store: ConversationStore) -> session_stream_tail.StatusSync:
+    return session_stream_tail.StatusSync(
+        read_stored=store.get_session_live_status,
+        read_local=_session_status_cache.get,
+        apply=_apply_status_stored_elsewhere,
+    )
+
+
 def _publish_item_stored_elsewhere(session_id: str, item: ConversationItem) -> None:
     """
     Broadcast an item another server instance stored, as that instance broadcast it.
@@ -6345,6 +6372,7 @@ def _publish_status(
     reports_turn_end: bool = False,
     status_intake: int | None = None,
     status_at_intake: str | None = None,
+    stored_elsewhere: bool = False,
 ) -> None:
     """
     Publish a typed :class:`SessionStatusEvent` to the live stream and
@@ -6367,6 +6395,11 @@ def _publish_status(
         A superseded terminal edge still completes its scheduled run and notifies
         turn-end listeners without replacing the newer status.
     :param status_at_intake: Cached status before the caller awaited preparation.
+    :param stored_elsewhere: The edge is one another instance took and stored, applied
+        here by the store tail. That instance already persisted it, settled any scheduled
+        run, logged a failure and resolved a sticky ``failed``, so this one only updates
+        its caches and streams. It takes no intake, so an edge this instance is still
+        preparing isn't dropped as stale behind it.
     :param session_id: Session/conversation identifier.
     :param status: New session status value.
     :param error: Failure detail to forward on a ``"failed"``
@@ -6400,9 +6433,11 @@ def _publish_status(
         also marks transcript lulls, PTY quiet, stops and undelivered input, so
         only a caller holding a terminal signal sets it.
     """
-    if status_intake is None:
+    if stored_elsewhere:
+        status_intake = 0
+    elif status_intake is None:
         status_intake = _next_status_intake()
-    if _session_last_applied_intake.get(session_id, 0) > status_intake:
+    if not stored_elsewhere and _session_last_applied_intake.get(session_id, 0) > status_intake:
         # INFO: a dropped edge can leave a chat showing a finished turn as running.
         _logger.info(
             "Dropping stale session status for session=%s: incoming=%s current=%s "
@@ -6468,6 +6503,7 @@ def _publish_status(
     if (
         status == "idle"
         and not turn_completed
+        and not stored_elsewhere
         and _session_status_cache.get(session_id) == "failed"
     ):
         # Session stays ``failed`` (terminal); the turn is over, so drop any
@@ -6496,7 +6532,7 @@ def _publish_status(
         session_live_state.record_child_status(
             session_id, None, status, handoffs=session_live_state.handoff_count(session_id)
         )
-    _set_blocked_on(session_id, blocked_on)
+    _set_blocked_on(session_id, blocked_on, persist=not stored_elsewhere)
     # Only a ``waiting`` edge names background agents; any other edge ends that wait.
     if status != "waiting":
         background_agents = None
@@ -6558,7 +6594,9 @@ def _publish_status(
     # the common case: interactive (non-scheduled) conversations have no
     # running run, and the reverse lookup cheaply returns None. running/waiting
     # edges are skipped entirely so the hot path pays nothing mid-turn.
-    if scheduled_run_outcome == "failed":
+    if stored_elsewhere:
+        pass
+    elif scheduled_run_outcome == "failed":
         session_live_state.persist_scheduled_run_completion(
             session_id,
             "failed",
@@ -8178,6 +8216,21 @@ async def _apply_agent_launch_defaults(
 ) -> None:
     """See :func:`omnigent.omni_agents.launch_defaults.apply_agent_launch_defaults`."""
     from omnigent.omni_agents.launch_defaults import apply_agent_launch_defaults
+
+    await apply_agent_launch_defaults(
+        conv,
+        conversation_store,
+        harness,
+        _agent_model_options(host_registry, host_conn),
+        after_harness_switch=after_harness_switch,
+    )
+    if not after_harness_switch:
+        await repin_budget_exhausted_session(conv, conversation_store, host_registry)
+
+
+def _agent_model_options(
+    host_registry: HostRegistry, host_conn: HostConnection
+) -> Callable[[str], Awaitable[list[Any]]]:
     from omnigent.server.routes._host_model_options import request_host_model_options
 
     async def model_options(launch_harness: str) -> list[Any]:
@@ -8190,13 +8243,317 @@ async def _apply_agent_launch_defaults(
         models = result.get("models") if result.get("status") == "ok" else None
         return models if isinstance(models, list) else []
 
-    await apply_agent_launch_defaults(
-        conv,
-        conversation_store,
-        harness,
-        model_options,
-        after_harness_switch=after_harness_switch,
+    return model_options
+
+
+async def move_agent_legacy_auto_pick(
+    conv: Conversation,
+    conversation_store: ConversationStore,
+    host_registry: HostRegistry | None,
+) -> str | None:
+    """See :func:`omnigent.omni_agents.launch_defaults.move_legacy_auto_pick`.
+
+    Cheap for every session but one the earlier rule pinned: only that one asks
+    its host for the model list, once.
+    """
+    from omnigent.omni_agents.launch_defaults import (
+        DEFAULTS_APPLIED,
+        DEFAULTS_APPLIED_LABEL_KEY,
+        move_legacy_auto_pick,
     )
+
+    if (
+        conv.labels.get(DEFAULTS_APPLIED_LABEL_KEY) in (None, DEFAULTS_APPLIED)
+        or conv.id in _LEGACY_AUTO_PICK_TRIED
+    ):
+        return None
+    host_conn = (
+        host_registry.get(conv.host_id)
+        if host_registry is not None and conv.host_id is not None
+        else None
+    )
+    if host_registry is None or host_conn is None:
+        return None
+    # One try per session here: a host that can't list its models must not
+    # delay every message. The next launch tries again.
+    _LEGACY_AUTO_PICK_TRIED.add(conv.id)
+    try:
+        return await move_legacy_auto_pick(
+            conv,
+            conversation_store,
+            await asyncio.to_thread(_resolve_harness, conv),
+            _agent_model_options(host_registry, host_conn),
+        )
+    except Exception:  # noqa: BLE001
+        _logger.warning("Couldn't move session %s off its earlier default", conv.id, exc_info=True)
+        return None
+
+
+# custom-lint: disable-next=workspace-scoped-cache -- conversation ids are global
+_LEGACY_AUTO_PICK_TRIED: set[str] = set()
+
+
+#: What a session sends itself after a budget fallback; the turn the gateway refused
+#: is still in the agent's context.
+BUDGET_FALLBACK_CONTINUE_TEXT = "Please continue from where you left off."
+
+
+async def fall_back_agent_from_exhausted_budget(
+    conv: Conversation,
+    conversation_store: ConversationStore,
+    host_registry: HostRegistry | None,
+    harness: str | None,
+) -> str | None:
+    """See :func:`omnigent.omni_agents.launch_defaults.fall_back_from_exhausted_budget`."""
+    from omnigent.omni_agents.launch_defaults import (
+        fall_back_from_exhausted_budget,
+        note_budget_exhausted,
+    )
+
+    host_conn = (
+        host_registry.get(conv.host_id)
+        if host_registry is not None and conv.host_id is not None
+        else None
+    )
+    if host_registry is None or host_conn is None:
+        note_budget_exhausted(conv.host_id, harness, conv.model_override)
+        return None
+    return await fall_back_from_exhausted_budget(
+        conv, conversation_store, harness, _agent_model_options(host_registry, host_conn)
+    )
+
+
+def _latest_user_message_author(
+    conversation_store: ConversationStore, session_id: str
+) -> str | None:
+    page = conversation_store.list_items(
+        session_id, limit=_EXTERNAL_STATUS_ASSISTANT_SCAN_LIMIT, order="desc", type="message"
+    )
+    for item in page.data:
+        if isinstance(item.data, MessageData) and item.data.role == "user":
+            return item.created_by
+    return None
+
+
+async def continue_after_budget_fallback(
+    app: Any, conv: Conversation, conversation_store: ConversationStore
+) -> None:
+    """Send the session one continuation, as its last sender, on the model it moved to."""
+    from omnigent.server.startup_inputs import deliver_turn
+
+    inputs = getattr(app.state, "session_inputs", None)
+    if inputs is None:
+        return
+    try:
+        # Re-read: the turn must carry the model and pending switch the fallback wrote.
+        fresh = await asyncio.to_thread(conversation_store.get_conversation, conv.id)
+        if fresh is None:
+            return
+        author = await asyncio.to_thread(_latest_user_message_author, conversation_store, conv.id)
+        await deliver_turn(
+            app,
+            inputs,
+            fresh,
+            BUDGET_FALLBACK_CONTINUE_TEXT,
+            user_id=author,
+            stable_id=secrets.token_hex(16),
+        )
+    except Exception:  # noqa: BLE001
+        _logger.warning(
+            "Couldn't continue session %s on its fallback model", conv.id, exc_info=True
+        )
+
+
+async def repin_budget_exhausted_session(
+    conv: Conversation,
+    conversation_store: ConversationStore,
+    host_registry: HostRegistry | None,
+) -> str | None:
+    """See :func:`omnigent.omni_agents.launch_defaults.repin_off_budget_exhausted_model`.
+
+    Only a session whose last turn failed with ``budget_exhausted`` asks its
+    host for the model list, so the check is free for every other session.
+    """
+    from omnigent.omni_agents.launch_defaults import repin_off_budget_exhausted_model
+
+    error = _last_task_error_from_labels(conv.labels)
+    if error is None or error["code"] != "budget_exhausted" or conv.model_override is None:
+        return None
+    # Already moved off the model the error is from; the host isn't asked again.
+    if _budget_failed_model(conv) != conv.model_override:
+        return None
+    host_conn = (
+        host_registry.get(conv.host_id)
+        if host_registry is not None and conv.host_id is not None
+        else None
+    )
+    if host_registry is None or host_conn is None:
+        return None
+    try:
+        harness = await asyncio.to_thread(_resolve_harness, conv)
+    except Exception:  # noqa: BLE001
+        _logger.warning("Couldn't read session %s's harness", conv.id, exc_info=True)
+        return None
+    return await repin_off_budget_exhausted_model(
+        conv, conversation_store, harness, _agent_model_options(host_registry, host_conn)
+    )
+
+
+def budget_moved_model(conv: Conversation) -> str | None:
+    """The model a sweep moved *conv* to while its pane may still run the old one.
+
+    ``None`` once a model was picked since the sweep: that pick wins.
+    """
+    from omnigent.omni_agents.launch_defaults import BUDGET_MOVED_MODEL_LABEL_KEY
+
+    pending = conv.labels.get(BUDGET_MOVED_MODEL_LABEL_KEY)
+    return pending if pending and conv.model_override == pending else None
+
+
+async def clear_budget_moved_model(session_id: str, conversation_store: ConversationStore) -> None:
+    """Forget the pending switch once a message handed it to the pane. Never raises."""
+    from omnigent.omni_agents.launch_defaults import BUDGET_MOVED_MODEL_LABEL_KEY
+
+    try:
+        await asyncio.to_thread(
+            conversation_store.delete_label, session_id, BUDGET_MOVED_MODEL_LABEL_KEY
+        )
+    except Exception:  # noqa: BLE001
+        _logger.warning("Couldn't clear session %s's model switch", session_id, exc_info=True)
+
+
+# Hosts already swept this process: a reconnect doesn't list every session again.
+# custom-lint: disable-next=workspace-scoped-cache -- host UUIDs are global
+_BUDGET_SWEPT_HOSTS: set[str] = set()
+_HOST_SWEEP_PAGE = 500
+
+
+def _budget_failed_model(conv: Conversation) -> str:
+    """The model a session's budget error is from.
+
+    A moved session keeps showing the error from the model it left until its
+    next turn, so the error doesn't mark the model it moved to.
+    """
+    from omnigent.omni_agents.launch_defaults import BUDGET_MOVED_FROM_LABEL_KEY
+
+    return conv.labels.get(BUDGET_MOVED_FROM_LABEL_KEY) or str(conv.model_override)
+
+
+def _sessions_on_host(conversation_store: ConversationStore, host_id: str) -> list[Conversation]:
+    from omnigent.omni_agents.launch_defaults import BUDGET_MOVED_FROM_LABEL_KEY
+
+    sessions: list[Conversation] = []
+    after: str | None = None
+    while True:
+        ids = conversation_store.list_host_conversation_ids(
+            host_id, after=after, limit=_HOST_SWEEP_PAGE
+        )
+        if not ids:
+            return sessions
+        found = conversation_store.get_conversations(
+            ids,
+            label_keys=(
+                _LAST_TASK_ERROR_CODE_LABEL_KEY,
+                _LAST_TASK_ERROR_MESSAGE_LABEL_KEY,
+                BUDGET_MOVED_FROM_LABEL_KEY,
+            ),
+        )
+        sessions.extend(conv for conv in found.values() if conv.model_override is not None)
+        if len(ids) < _HOST_SWEEP_PAGE:
+            return sessions
+        after = ids[-1]
+
+
+def _budget_exhausted_models_and_host_sessions(
+    conversation_store: ConversationStore,
+    host_store: HostStore | None,
+    host_id: str,
+    owner: str | None,
+) -> tuple[set[str], list[Conversation]]:
+    """Models whose budget a session's last turn found used up, and *host_id*'s sessions.
+
+    The owner's other hosts count too: a session that failed there marks the
+    model for this host's sessions, whichever host connects first.
+    """
+    host_ids = [host_id]
+    if owner is not None and host_store is not None:
+        host_ids += [h.host_id for h in host_store.list_hosts(owner) if h.host_id != host_id]
+    exhausted: set[str] = set()
+    own: list[Conversation] = []
+    for hid in host_ids:
+        for conv in _sessions_on_host(conversation_store, hid):
+            if hid == host_id:
+                own.append(conv)
+            error = _last_task_error_from_labels(conv.labels)
+            if error is not None and error["code"] == "budget_exhausted":
+                exhausted.add(_budget_failed_model(conv).lower())
+    return exhausted, own
+
+
+async def move_host_sessions_off_budget_exhausted_models(
+    host_id: str,
+    owner: str | None,
+    conversation_store: ConversationStore,
+    host_store: HostStore | None,
+    host_registry: HostRegistry,
+) -> int:
+    """Once per host per process, move its sessions off models out of budget.
+
+    See :func:`omnigent.omni_agents.launch_defaults.move_sessions_off_budget_exhausted_models`.
+    Never raises.
+
+    :returns: How many sessions moved.
+    """
+    from omnigent.omni_agents.launch_defaults import move_sessions_off_budget_exhausted_models
+
+    if host_id in _BUDGET_SWEPT_HOSTS:
+        return 0
+    _BUDGET_SWEPT_HOSTS.add(host_id)
+    try:
+        exhausted, sessions = await asyncio.to_thread(
+            _budget_exhausted_models_and_host_sessions,
+            conversation_store,
+            host_store,
+            host_id,
+            owner,
+        )
+        host_conn = host_registry.get(host_id)
+        if host_conn is None:
+            _BUDGET_SWEPT_HOSTS.discard(host_id)
+            return 0
+        if not exhausted or not sessions:
+            return 0
+
+        def harness_of(conv: Conversation) -> str | None:
+            # The sweep read only the error labels; the harness may need the rest.
+            return _resolve_harness(conversation_store.get_conversation(conv.id) or conv)
+
+        moved, every_default_read = await move_sessions_off_budget_exhausted_models(
+            sessions,
+            exhausted,
+            conversation_store,
+            harness_of,
+            _agent_model_options(host_registry, host_conn),
+        )
+        if not every_default_read:
+            # A host slow to list its models at connect is swept again next time.
+            _BUDGET_SWEPT_HOSTS.discard(host_id)
+    except Exception:  # noqa: BLE001
+        _BUDGET_SWEPT_HOSTS.discard(host_id)
+        _logger.warning(
+            "Couldn't move host %s's sessions off models out of budget", host_id, exc_info=True
+        )
+        return 0
+    except BaseException:
+        _BUDGET_SWEPT_HOSTS.discard(host_id)
+        raise
+    _logger.info(
+        "Moved %d session(s) on host %s off models out of budget",
+        moved,
+        host_id,
+        extra={"host_id": host_id, "moved_sessions": moved},
+    )
+    return moved
 
 
 async def apply_agent_defaults_after_harness_switch(
@@ -12354,7 +12711,12 @@ async def _stream_live_events(
     try:
         if item_store is not None:
             await store_tail.enter_async_context(
-                session_stream_tail.tailing(session_id, item_store, _publish_item_stored_elsewhere)
+                session_stream_tail.tailing(
+                    session_id,
+                    item_store,
+                    _publish_item_stored_elsewhere,
+                    status_sync=_session_status_sync(item_store),
+                )
             )
         # ``aclosing`` propagates outer ``aclose`` into ``subscribe``;
         # a bare ``async for`` would leave the subscriber slot until GC.

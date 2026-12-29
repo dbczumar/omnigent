@@ -8,6 +8,7 @@ composer sets, and read the thread back.
 
 from __future__ import annotations
 
+import json
 import time
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -19,6 +20,7 @@ import yaml
 
 from tests._helpers.host import isolated_host
 from tests._helpers.live_server import isolated_local_server
+from tests.server.helpers import build_agent_bundle
 
 _THREAD_LABEL = "omni_agent_thread"
 
@@ -220,3 +222,81 @@ def test_rename_on_settings_page_reaches_chat_header_and_agents_list(env: _Env) 
     session = client.get(f"/v1/sessions/{thread_id}")
     assert session.status_code == 200, session.text
     assert session.json().get("project_id") == agent["project_id"]
+
+
+def test_opening_a_chat_keeps_the_persons_time_zone_for_todays_date(env: _Env) -> None:
+    """The browser's time zone is kept on the person's thread, so each turn's date is theirs."""
+    client = env.client
+    created = client.post("/v1/omni-agents", json={"name": "Planner"})
+    assert created.status_code == 200, created.text
+    agent = created.json()
+    chat = _start_chat(env, agent["project_id"], {_THREAD_LABEL: agent["id"]})
+    thread_url = f"/v1/omni-agents/{agent['id']}/thread"
+
+    def zone() -> str | None:
+        return client.get(f"/v1/sessions/{chat}").json()["labels"].get("omni-timezone")
+
+    assert client.get(thread_url).json()["conversation_id"] == chat
+    assert zone() is None
+    opened = client.get(thread_url, headers={"X-Omnigent-Timezone": "America/New_York"})
+    assert opened.status_code == 200, opened.text
+    assert zone() == "America/New_York"
+    # An invalid zone never replaces the person's; a new valid one does.
+    client.get(thread_url, headers={"X-Omnigent-Timezone": "Not/AZone"})
+    assert zone() == "America/New_York"
+    client.get(thread_url, headers={"X-Omnigent-Timezone": "Asia/Tokyo"})
+    assert zone() == "Asia/Tokyo"
+
+
+def test_a_new_chat_keeps_the_persons_time_zone_for_its_first_message(env: _Env) -> None:
+    """A new chat's first message goes out before any reopen, so its zone is kept at creation."""
+    client = env.client
+    created = client.post("/v1/omni-agents", json={"name": "Scheduler"})
+    assert created.status_code == 200, created.text
+    agent = created.json()
+
+    def start(labels: dict[str, str], zone: str) -> str:
+        resp = client.post(
+            "/v1/sessions",
+            headers={"X-Omnigent-Timezone": zone},
+            json={
+                "agent_id": env.agent_id,
+                "host_id": env.host_id,
+                "workspace": str(env.workspace),
+                "project_id": agent["project_id"],
+                "labels": labels,
+                "initial_items": [],
+            },
+        )
+        assert resp.status_code == 201, resp.text
+        return str(
+            client.get(f"/v1/sessions/{resp.json()['id']}").json()["labels"].get("omni-timezone")
+        )
+
+    assert start({_THREAD_LABEL: agent["id"]}, "Pacific/Kiritimati") == "Pacific/Kiritimati"
+    # An unknown zone is never kept, and a chat that is not an agent's thread keeps none.
+    assert start({_THREAD_LABEL: agent["id"]}, "Not/AZone") == "None"
+    assert start({}, "Pacific/Kiritimati") == "None"
+
+
+def test_a_new_chat_from_an_uploaded_agent_keeps_the_persons_time_zone(env: _Env) -> None:
+    """A chat started with an unsaved agent is created from its bundle, and keeps the zone too."""
+    client = env.client
+    created = client.post("/v1/omni-agents", json={"name": "Drafter"})
+    assert created.status_code == 200, created.text
+    agent = created.json()
+    metadata = {
+        "host_id": env.host_id,
+        "workspace": str(env.workspace),
+        "project_id": agent["project_id"],
+        "labels": {_THREAD_LABEL: agent["id"]},
+    }
+    resp = client.post(
+        "/v1/sessions",
+        headers={"X-Omnigent-Timezone": "Pacific/Kiritimati"},
+        data={"metadata": json.dumps(metadata)},
+        files={"bundle": ("agent.tar.gz", build_agent_bundle(name="drafter"), "application/gzip")},
+    )
+    assert resp.status_code == 201, resp.text
+    session = client.get(f"/v1/sessions/{resp.json()['session_id']}").json()
+    assert session["labels"].get("omni-timezone") == "Pacific/Kiritimati"

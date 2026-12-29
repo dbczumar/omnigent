@@ -361,7 +361,7 @@ describe("CommandPalette — sessions", () => {
     expect(screen.getByRole("option", { name: /Fix the parser/ })).toBeTruthy();
     expect(screen.queryByText("Deploy API")).toBeNull();
     expect(screen.queryByText("Unrelated")).toBeNull();
-    expect(screen.queryByText("Go to Inbox")).toBeNull();
+    expect(screen.queryByText("Go to Tasks")).toBeNull();
     fireEvent.keyDown(screen.getByTestId("command-palette-input"), { key: "Enter" });
     expect(navigate).toHaveBeenCalledWith("/c/parser");
     expect(onOpenChange).toHaveBeenCalledWith(false);
@@ -508,7 +508,7 @@ describe("CommandPalette — sessions", () => {
     expect(chordsFor("Go to Settings")).toEqual([MOD_KEY, ALT_KEY, ","]);
     expect(chordsFor("Toggle conversations sidebar")).toEqual([MOD_KEY, ALT_KEY, "["]);
     expect(chordsFor("Toggle workspace sidebar")).toEqual([MOD_KEY, ALT_KEY, "]"]);
-    expect(chordsFor("Go to Inbox")).toEqual([]);
+    expect(chordsFor("Go to Tasks")).toEqual([]);
     cleanup();
 
     renderPalette({ rightSidebarShortcutEnabled: false });
@@ -859,6 +859,55 @@ describe("CommandPalette — mobile full-screen sheet", () => {
     expect(style?.top).toBe("0px");
     expect(style?.height).toBe("var(--omnigent-viewport-height, 100dvh)");
     expect(style?.maxHeight).toBe("var(--omnigent-viewport-height, 100dvh)");
+  });
+
+  const kbdIn = (label: string) =>
+    screen.getByText(label).closest('[role="option"]')!.querySelectorAll('[data-slot="kbd"]')
+      .length;
+
+  it("fits a phone: current names, no chords, no workspace toggle, a short hint", () => {
+    setMobile(true);
+    setSessions([conv("c1", "Fix the parser", "research-agent")]);
+    renderPalette();
+
+    expect(screen.getByText("Go to Tasks")).toBeTruthy();
+    expect(screen.queryByText("Go to Inbox")).toBeNull();
+    expect(screen.queryByText("Toggle workspace sidebar")).toBeNull();
+    expect(document.querySelectorAll('[data-slot="kbd"]')).toHaveLength(0);
+    expect(screen.getByTestId("command-palette-input").getAttribute("placeholder")).toBe("Search");
+    // The title gets the row; every row would repeat the agent.
+    expect(labelRow("Fix the parser")).toBeTruthy();
+    expect(screen.queryByText("research-agent")).toBeNull();
+  });
+
+  it("keeps the chords in a narrow desktop window, which still has a keyboard", () => {
+    window.matchMedia = ((query: string) => ({
+      matches: query.includes("max-width"),
+      media: query,
+      onchange: null,
+      addListener: () => {},
+      removeListener: () => {},
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      dispatchEvent: () => false,
+    })) as unknown as typeof window.matchMedia;
+    renderPalette();
+
+    expect(kbdIn("Go to Settings")).toBeGreaterThan(0);
+    expect(kbdIn("Toggle conversations sidebar")).toBeGreaterThan(0);
+    expect(kbdIn("Toggle workspace sidebar")).toBeGreaterThan(0);
+  });
+
+  it("keeps every command, chord and agent on desktop", () => {
+    setMobile(false);
+    setSessions([conv("c1", "Fix the parser", "research-agent")]);
+    renderPalette();
+
+    expect(kbdIn("Toggle workspace sidebar")).toBeGreaterThan(0);
+    expect(screen.getByText("research-agent")).toBeTruthy();
+    expect(screen.getByTestId("command-palette-input").getAttribute("placeholder")).toBe(
+      "Search sessions, PR numbers, or commands",
+    );
   });
 
   it("keeps the centered dialog and shows no close button on desktop", () => {
@@ -1364,7 +1413,7 @@ describe("CommandPalette — actions", () => {
     renderPalette();
 
     expect(screen.getByText("New chat")).toBeTruthy();
-    expect(screen.getByText("Go to Inbox")).toBeTruthy();
+    expect(screen.getByText("Go to Tasks")).toBeTruthy();
     expect(screen.getByText("Go to Settings")).toBeTruthy();
     expect(screen.getByText("Toggle conversations sidebar")).toBeTruthy();
     expect(screen.getByText("Toggle workspace sidebar")).toBeTruthy();

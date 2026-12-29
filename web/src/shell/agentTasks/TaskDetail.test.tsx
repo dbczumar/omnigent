@@ -22,7 +22,11 @@ import {
 } from "@/store/taskFocus";
 import { MobilePanelDrawer } from "@/shell/MobilePanelDrawer";
 import { TaskComposerTray, useTaskFocusLink } from "./TaskComposerTray";
-import { TARGET_DATE_LABEL } from "@/projectHome/factoryTicketLabels";
+import {
+  SLACK_THREAD_LABEL,
+  TARGET_DATE_LABEL,
+  VIA_SLACK_LABEL,
+} from "@/projectHome/factoryTicketLabels";
 import { TICKET_SECTION_HEADING_CLASS } from "@/projectHome/factoryBoardStyles";
 import { formatTargetDate, TaskDetail, taskState } from "./TaskDetail";
 
@@ -49,6 +53,7 @@ interface FakeServer {
   milestones: TaskMilestones;
   milestoneWrites: { method: string; path: string; body: Record<string, unknown> }[];
   stageWrites: Record<string, unknown>[];
+  ownerHandoffs?: boolean;
   /** Why the server refuses a stage move, if it does. */
   stageRefusal?: string;
   /** Whether the ticket is on Omni's own board, so Omni stands in for its roles. */
@@ -178,7 +183,9 @@ beforeEach(() => {
             stage:
               server.ticket.stage_id === "dropped"
                 ? { id: "dropped", name: "Won't do", is_complete: true, outcome: "cancelled" }
-                : { id: "in_progress", name: "Build", is_complete: false, outcome: null },
+                : server.ticket.stage_id === "shipped"
+                  ? { id: "shipped", name: "Shipped", is_complete: true, outcome: "done" }
+                  : { id: "in_progress", name: "Build", is_complete: false, outcome: null },
             needs_you: server.needsYou ?? false,
             started: server.started,
             stuck: server.stuck ?? false,
@@ -197,6 +204,7 @@ beforeEach(() => {
         enabled: true,
         mandate: "",
         permission_level: server.permissionLevel,
+        ticket_owner_handoffs: server.ownerHandoffs ?? false,
         stages: {
           stages: [
             { id: "in_progress", name: "Build" },
@@ -345,6 +353,111 @@ it("opens the task as its ticket panel, with Omni as its assignee and the actor 
   expect(screen.queryByRole("button", { name: "Expand ticket" })).toBeNull();
   await userEvent.click(screen.getByTestId("factory-ticket-back"));
   expect(onBack).toHaveBeenCalledOnce();
+});
+
+it("names each person once, leaving out rows that would only say you again", async () => {
+  server.ticket = {
+    ...server.ticket,
+    requested_by: VIEWER,
+    owner_id: VIEWER,
+    escalation: { person: VIEWER, has_access: true, escalates_to: VIEWER },
+  };
+  const { unmount } = mount(
+    <TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={vi.fn()} />,
+  );
+  const panel = await screen.findByTestId("factory-ticket-panel");
+  expect(await within(panel).findByText("Assignee")).toBeVisible();
+  expect(within(panel).queryByText("Requested by")).toBeNull();
+  expect(within(panel).queryByText("Owner")).toBeNull();
+  expect(within(panel).queryByText("Escalates to")).toBeNull();
+  unmount();
+  // A Manager who can hand the task off keeps the Owner row, where they do it.
+  server.ownerHandoffs = true;
+  const manager = mount(
+    <TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={vi.fn()} />,
+  );
+  const managed = await screen.findByTestId("factory-ticket-panel");
+  expect(await within(managed).findByRole("button", { name: "Ticket owner" })).toBeVisible();
+  expect(within(managed).queryByText("Requested by")).toBeNull();
+  manager.unmount();
+  server.ownerHandoffs = false;
+  server.permissionLevel = LEVEL_EDIT;
+  // Someone else's name is news, so it stays.
+  server.ticket = {
+    ...server.ticket,
+    requested_by: "grace@example.com",
+    owner_id: "grace@example.com",
+    escalation: { person: "grace@example.com", has_access: true, escalates_to: null },
+  };
+  mount(<TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={vi.fn()} />);
+  const again = await screen.findByTestId("factory-ticket-panel");
+  expect(await within(again).findByText("Requested by")).toBeVisible();
+  expect(within(again).getByText("Owner")).toBeVisible();
+  expect(within(again).getByText("Escalates to")).toBeVisible();
+});
+
+it("says the task in its activity, and shows the agent's notes without a fold", async () => {
+  server.events = [
+    {
+      id: "event-created",
+      position: 1,
+      kind: "created",
+      user_id: VIEWER,
+      session_id: null,
+      payload: {},
+      created_at: FILED_AT,
+    },
+    {
+      ...event(2, "Checked the retry queue."),
+      payload: { text: "Checked the retry queue.", audience: "agents" },
+    },
+  ];
+  server.ticket = { ...server.ticket, last_position: 2 };
+  mount(<TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={vi.fn()} />);
+  const panel = await screen.findByTestId("factory-ticket-panel");
+  expect(await within(panel).findByText("Checked the retry queue.")).toBeVisible();
+  expect(within(panel).getByText(/created the task/)).toBeVisible();
+  expect(panel).not.toHaveTextContent("filed the ticket");
+  expect(panel).not.toHaveTextContent(/agent note/);
+});
+
+it("puts each section's actions at the right of its header, as the panel's other sections do", async () => {
+  server.permissionLevel = LEVEL_EDIT;
+  server.ticket = { ...server.ticket, description: "" };
+  mount(<TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={vi.fn()} />);
+  const headerOf = (section: HTMLElement) =>
+    within(section).getByRole("heading").parentElement as HTMLElement;
+  const files = await screen.findByRole("region", { name: "Files it made" });
+  expect(within(headerOf(files)).getByRole("button", { name: /Upload file/ })).toBeVisible();
+  expect(within(headerOf(files)).getByRole("button", { name: /Add link/ })).toBeVisible();
+  const description = screen.getByRole("region", { name: "Description" });
+  expect(
+    within(headerOf(description)).getByRole("button", { name: /Add description/ }),
+  ).toBeVisible();
+  // The empty body says so, rather than holding a second button.
+  expect(within(screen.getByTestId("factory-ticket-description")).queryByRole("button")).toBeNull();
+});
+
+it("shows a task tagged in Slack as requested via Slack, linked to its thread", async () => {
+  const thread = "https://chat.example.test/archives/C1/p1700000000000100";
+  server.ticket = {
+    ...server.ticket,
+    labels: [
+      ...server.ticket.labels,
+      { key: VIA_SLACK_LABEL, value: "slack" },
+      { key: SLACK_THREAD_LABEL, value: thread },
+    ],
+  };
+  mount(<TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={vi.fn()} />);
+  const panel = await screen.findByTestId("factory-ticket-panel");
+  const requester = (await within(panel).findByText("Requested by")).nextElementSibling;
+  expect(requester).toHaveTextContent(/via Slack$/);
+  const link = within(requester as HTMLElement).getByRole("link", { name: "Slack" });
+  expect(link).toHaveAttribute("href", thread);
+  expect(link).toHaveAttribute("rel", "noopener noreferrer");
+  // The bookkeeping labels stay off the labels row.
+  expect(panel).not.toHaveTextContent(VIA_SLACK_LABEL);
+  expect(panel).not.toHaveTextContent(SLACK_THREAD_LABEL);
 });
 
 it("expands each pull request to its changed files, and lists the files it made after them", async () => {
@@ -1060,6 +1173,77 @@ it("on a phone, makes every control a tap target and lets sub-task titles wrap",
   expect(title.nextElementSibling).toHaveClass("max-md:basis-full");
   expect(title).not.toHaveClass("truncate");
   expect(title.className).not.toMatch(/line-clamp/);
+});
+
+it("offers only the person's moves in the State select: finish as Done or Canceled, then Reopen", async () => {
+  server.permissionLevel = LEVEL_EDIT;
+  server.ticket = { ...server.ticket, ask: null, requested_by: VIEWER };
+  mount(<TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={() => undefined} />);
+  const state = await screen.findByRole("combobox", { name: "State" });
+  expect(state).toHaveTextContent("In progress");
+  await userEvent.click(state);
+  const listbox = await screen.findByRole("listbox");
+  expect(within(listbox).getByText("Finish as")).toBeVisible();
+  expect(
+    within(listbox)
+      .getAllByRole("option")
+      .map((option) => option.textContent),
+  ).toEqual(["Done", "Canceled"]);
+  // The board's stages are the agent's own workflow.
+  expect(listbox).not.toHaveTextContent(/Build|Shipped|Won't do/);
+  await userEvent.click(within(listbox).getByRole("option", { name: "Done" }));
+  await waitFor(() => expect(server.stageWrites).toEqual([{ stage_id: "shipped" }]));
+  await waitFor(() =>
+    expect(screen.getByRole("combobox", { name: "State" })).toHaveTextContent("Done"),
+  );
+  await userEvent.click(screen.getByRole("combobox", { name: "State" }));
+  const finished = await screen.findByRole("listbox");
+  expect(
+    within(finished)
+      .getAllByRole("option")
+      .map((option) => option.textContent),
+  ).toEqual(["Canceled", "Reopen"]);
+  await userEvent.click(within(finished).getByRole("option", { name: "Reopen" }));
+  await waitFor(() =>
+    expect(server.stageWrites).toEqual([{ stage_id: "shipped" }, { stage_id: "in_progress" }]),
+  );
+});
+
+it("cancels from the State select as its requester does, telling the workers to stop", async () => {
+  server.permissionLevel = LEVEL_EDIT;
+  server.ticket = { ...server.ticket, ask: null, requested_by: VIEWER };
+  mount(<TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={() => undefined} />);
+  await userEvent.click(await screen.findByRole("combobox", { name: "State" }));
+  await userEvent.click(await screen.findByRole("option", { name: "Canceled" }));
+  await waitFor(() =>
+    expect(server.stageWrites).toEqual([
+      { stage_id: "dropped", comment: "Canceled by its requester." },
+    ]),
+  );
+  await waitFor(() =>
+    expect(screen.getByRole("combobox", { name: "State" })).toHaveTextContent("Canceled"),
+  );
+});
+
+it("offers Canceled in the State select only to the task's requester", async () => {
+  server.permissionLevel = LEVEL_EDIT;
+  server.ticket = { ...server.ticket, ask: null };
+  mount(<TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={() => undefined} />);
+  await userEvent.click(await screen.findByRole("combobox", { name: "State" }));
+  const listbox = await screen.findByRole("listbox");
+  expect(
+    within(listbox)
+      .getAllByRole("option")
+      .map((option) => option.textContent),
+  ).toEqual(["Done"]);
+});
+
+it("shows a read-only viewer the task's state as plain text", async () => {
+  server.permissionLevel = LEVEL_READ;
+  server.ticket = { ...server.ticket, ask: null };
+  mount(<TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={() => undefined} />);
+  expect(await screen.findByTestId("factory-ticket-task-state")).toHaveTextContent("In progress");
+  expect(screen.queryByRole("combobox", { name: "State" })).toBeNull();
 });
 
 it("lets the task's requester cancel it from its header, finishing it as Canceled", async () => {

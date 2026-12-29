@@ -928,9 +928,8 @@ and opens the composer with its prompt`).
   before selection. Use **Reconnect** if a selected service loses its connection.
 - Dictate with the microphone button or ⌘/Ctrl+Alt+V before the first send,
   under the same desktop rule as above.
-- Open the agent picker's custom agents, then Create custom agent → Import
-  bundle: pick a `.tar.gz` agent bundle. It installs, closes the dialog, and
-  selects the agent, which stays listed after a reload. A rejected bundle (for
+- Open the agent picker, then Create custom agent → Import bundle: pick a
+  `.tar.gz` agent bundle. It installs, closes the dialog, and selects the agent, which stays listed after a reload. A rejected bundle (for
   example a server agent's name) keeps the dialog open with the server's reason.
   Under picker curation (`restrict_to_agent_names`, see
   `native-harnesses.md`) this New Chat entry point is absent: a curated
@@ -1602,7 +1601,7 @@ node --test e2e/desktop_dictation_availability.e2e.js`): no mic against a
   `tests/e2e_ui/sessions/test_new_session_hotkey.py::test_new_session_hotkey_from_focused_composer`
 - **`import-bundle`:** no browser-level coverage; the web unit tests for the
   Create custom agent and new-session dialogs cover it. Manually: open the agent
-  picker's custom agents, then Create custom agent → Import bundle, and pick a
+  picker, then Create custom agent → Import bundle, and pick a
   `.tar.gz` of an agent directory. Expect the dialog to close with the agent
   selected, and the agent still listed after a reload. A bundle named like a
   server agent keeps the dialog open with the server's reason.

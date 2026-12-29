@@ -71,31 +71,57 @@ export function FactorySessionIdentity({
   );
 }
 
-/** The confirmed Lead of the current session, centered on the header edge. */
+/**
+ * Who the current session talks to, centered on the header edge: its confirmed Lead
+ * (Otto), or the agent whose thread it is.
+ *
+ * An agent's thread uses the round variant: a larger orb fading into the page that
+ * sits wholly below the header, so it never lines up with the title or header buttons.
+ */
 export function FactoryLeadPortrait({
   name,
   agentName,
   harness,
+  avatar,
+  round = false,
 }: {
   name: string;
   agentName?: string | null;
   harness?: string | null;
+  /** Drawn in place of Otto: 32px, or 48px when round. */
+  avatar?: ReactNode;
+  round?: boolean;
 }) {
   return (
     <div
-      data-factory-lead-avatar=""
-      className="pointer-events-none absolute inset-x-0 top-full z-10 flex -translate-y-1/2 justify-center max-md:hidden"
+      data-factory-lead-avatar={round ? "round" : ""}
+      className={cn(
+        "pointer-events-none absolute inset-x-0 top-full z-10 flex justify-center max-md:hidden",
+        round ? "mt-3" : "-translate-y-1/2",
+      )}
     >
       <span
         role="img"
         aria-label={`${name} agent`}
-        className="relative grid size-12 place-items-center rounded-xl border border-border/70 bg-background"
+        className={cn(
+          "relative grid place-items-center",
+          round
+            ? "size-[72px] rounded-full bg-[radial-gradient(circle_closest-side,var(--muted)_62%,transparent)]"
+            : "size-12 rounded-xl border border-border/70 bg-background",
+        )}
       >
-        <PixelOmni avatar={otto} size={32} scene="default" background={false} decorative />
-        <span className="absolute -right-1 -bottom-1 grid size-5 place-items-center rounded-full border border-border/70 bg-background shadow-xs">
+        {avatar ?? (
+          <PixelOmni avatar={otto} size={32} scene="default" background={false} decorative />
+        )}
+        <span
+          className={cn(
+            "absolute grid place-items-center rounded-full border border-border/70 bg-background shadow-xs",
+            round ? "right-0.5 bottom-0.5 size-6" : "-right-1 -bottom-1 size-5",
+          )}
+        >
           <ComposerAgentIcon
             agent={{ name: agentName ?? "", harness: harness ?? null }}
-            className="size-3"
+            className={round ? "size-3.5" : "size-3"}
           />
         </span>
       </span>
