@@ -35,6 +35,7 @@ from omnigent.factory.ticket_workers import (
 )
 from omnigent.server.auth import LEVEL_MANAGE
 from omnigent.stores.conversation_store import PROJECT_IDENTITY_LABEL_KEY
+from omnigent.stores.conversation_store.activity_error import LATEST_ACTIVITY_ERROR_LABEL_KEY
 from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConversationStore
 from omnigent.stores.project_store.sqlalchemy_store import SqlAlchemyProjectStore
 from tests.server.routes.test_factory_identity_sessions import (  # noqa: F401
@@ -715,3 +716,31 @@ async def test_a_failing_coordinator_start_backs_off_and_never_holds_up_workers(
         assert len(turns.sent) == 3
     finally:
         await workers.stop()
+
+
+async def test_a_board_role_start_resumes_a_live_session_and_starts_a_new_one_once_archived(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    """The board watch's real start: no replacement, just the role's own identity start."""
+    client = client_for("factory")
+    app, project_id, _role_id, _turns = await _board(client, db_uri, agent=True)
+    factory = app.state.factory
+    conversations = SqlAlchemyConversationStore(db_uri)
+    project = factory.project(project_id)
+    assert project is not None
+    workers = TicketWorkers(app, factory)
+    first = _coordinator(factory, project_id)
+    assert first is not None
+
+    # A live session is resumed, as the role's start always does, even when its runner dropped.
+    conversations.set_labels(first, {LATEST_ACTIVITY_ERROR_LABEL_KEY: "disconnected"})
+    assert await workers.start_role(project, LEAD_IDENTITY_UUID) == first
+
+    # Once archived, the role starts a new session that takes its place.
+    conversations.update_conversation(first, archived=True)
+    second = await workers.start_role(project, LEAD_IDENTITY_UUID)
+    assert second is not None and second != first
+    assert _coordinator(factory, project_id) == second
+    restarted = conversations.get_conversation(second)
+    assert restarted is not None and not restarted.archived

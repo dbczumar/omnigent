@@ -126,7 +126,10 @@ function AnswerApproval({
     <Button
       size="xs"
       variant={answerable ? "outline" : "default"}
-      className={answerable ? undefined : "bg-pink-600 text-white hover:bg-pink-700"}
+      className={cn(
+        "mobile-touch-target",
+        !answerable && "bg-pink-600 text-white hover:bg-pink-700",
+      )}
       componentId="global-tasks.review-approval"
       onClick={() => navigate(`/c/${encodeURIComponent(approval.session_id)}`)}
     >
@@ -157,7 +160,7 @@ function AnswerApproval({
         <>
           <Button
             size="xs"
-            className="bg-pink-600 text-white hover:bg-pink-700"
+            className="mobile-touch-target bg-pink-600 text-white hover:bg-pink-700"
             componentId="global-tasks.approve-approval"
             onClick={() => answer("accept")}
           >
@@ -165,6 +168,7 @@ function AnswerApproval({
           </Button>
           <Button
             size="xs"
+            className="mobile-touch-target"
             variant="outline"
             componentId="global-tasks.deny-approval"
             onClick={() => answer("decline")}
@@ -226,7 +230,7 @@ function AnswerThroughAgent({
           {pinned !== "decline" && (
             <Button
               size="xs"
-              className="bg-pink-600 text-white hover:bg-pink-700"
+              className="mobile-touch-target bg-pink-600 text-white hover:bg-pink-700"
               componentId="global-tasks.approve-approval"
               onClick={() => answer.mutate("accept")}
             >
@@ -236,6 +240,7 @@ function AnswerThroughAgent({
           {pinned !== "accept" && (
             <Button
               size="xs"
+              className="mobile-touch-target"
               variant="outline"
               componentId="global-tasks.deny-approval"
               onClick={() => answer.mutate("decline")}
@@ -319,7 +324,7 @@ function AnswerOnTicket({
         <>
           <Button
             size="xs"
-            className="bg-pink-600 text-white hover:bg-pink-700"
+            className="mobile-touch-target bg-pink-600 text-white hover:bg-pink-700"
             componentId="global-tasks.approve"
             disabled={answer.isPending}
             onClick={() => answer.mutate(() => approveTask(task))}
@@ -328,6 +333,7 @@ function AnswerOnTicket({
           </Button>
           <Button
             size="xs"
+            className="mobile-touch-target"
             variant="outline"
             componentId="global-tasks.hold"
             disabled={answer.isPending}
@@ -343,7 +349,7 @@ function AnswerOnTicket({
           size="xs"
           variant={index === 0 ? "default" : "outline"}
           className={cn(
-            "h-auto min-h-6 max-w-full py-0.5 text-left break-words whitespace-normal",
+            "mobile-touch-target h-auto min-h-6 max-w-full py-0.5 text-left break-words whitespace-normal",
             index === 0 && "bg-pink-600 text-white hover:bg-pink-700",
           )}
           componentId="global-tasks.choice"
@@ -356,6 +362,7 @@ function AnswerOnTicket({
       {!replying ? (
         <Button
           size="xs"
+          className="mobile-touch-target"
           variant="outline"
           componentId="global-tasks.reply"
           disabled={answer.isPending}
@@ -381,6 +388,7 @@ function AnswerOnTicket({
           />
           <Button
             size="xs"
+            className="mobile-touch-target"
             type="submit"
             componentId="global-tasks.reply.send"
             disabled={answer.isPending || !text.trim()}
