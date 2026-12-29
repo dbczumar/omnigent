@@ -6,8 +6,10 @@ import pytest
 
 from omnigent.omni_agents.guidance import (
     DESCRIBE_TOOL_NAME,
+    EMPTY_DESCRIPTION_NOTE,
     MANDATE_TOOL_NAME,
     STANDING_JOB_GUIDANCE,
+    empty_description_note,
     has_description,
 )
 from omnigent.omni_agents.mandate_edits import (
@@ -17,6 +19,7 @@ from omnigent.omni_agents.mandate_edits import (
     worker_description_refusal,
 )
 from omnigent.omni_agents.scope import ActingFor
+from omnigent.omni_agents.tools import AgentDescribe
 from omnigent.server.auth import LEVEL_EDIT, LEVEL_MANAGE, LEVEL_READ
 
 
@@ -61,3 +64,21 @@ def test_the_standing_job_guidance_limits_the_mandate_and_names_both_tools() -> 
     assert DESCRIBE_TOOL_NAME in STANDING_JOB_GUIDANCE
     assert MANDATE_TOOL_NAME in STANDING_JOB_GUIDANCE
     assert "never widens" in STANDING_JOB_GUIDANCE
+
+
+@pytest.mark.parametrize("bad", ["", "   ", "Triages alerts.\nAlso deploys.", "Triages\r\nalerts"])
+def test_a_description_must_be_one_non_blank_line(bad: str) -> None:
+    with pytest.raises(ValueError):
+        AgentDescribe.model_validate({"description": bad})
+
+
+def test_a_description_is_stored_trimmed() -> None:
+    assert AgentDescribe.model_validate({"description": "  Triages alerts. "}).description == (
+        "Triages alerts."
+    )
+
+
+def test_the_empty_note_is_shown_only_to_a_chat_that_may_describe() -> None:
+    assert empty_description_note(None, may_describe=True) == EMPTY_DESCRIPTION_NOTE
+    assert empty_description_note(None, may_describe=False) is None
+    assert empty_description_note({"description": "Triages alerts."}, may_describe=True) is None

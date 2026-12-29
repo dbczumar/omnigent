@@ -13,8 +13,9 @@ import pytest
 from omnigent.factory.share_provider import SqlProjectShareProvider
 from omnigent.omni_agents.guidance import MANDATE_TOOL_NAME
 from omnigent.runner.identity import ORCHESTRATION_SOURCE_HEADER
-from omnigent.server.auth import LEVEL_READ
+from omnigent.server.auth import LEVEL_EDIT, LEVEL_READ
 from omnigent.server.session_instructions import current_session_instructions
+from omnigent.session_level_cap import TURN_LEVEL_CAP_LABEL
 from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConversationStore
 from omnigent.stores.project_store.sqlalchemy_store import SqlAlchemyProjectStore
 from tests.server.routes.test_factory_identity_sessions import (
@@ -24,8 +25,9 @@ from tests.server.routes.test_factory_identity_sessions import (
 )
 from tests.server.routes.test_factory_routes import BOB
 from tests.server.test_factory_tools import _call
-from tests.server.test_omni_agent_scope import _session, _shared_agent
+from tests.server.test_omni_agent_scope import _session, _shared_agent, _task
 from tests.server.test_omni_agent_sessions import _register
+from tests.server.test_omni_agent_worker_scope import worker_for
 
 pytestmark = pytest.mark.asyncio
 
@@ -139,6 +141,118 @@ async def test_a_viewer_cannot_set_the_description(
         )
         assert failed and "Refused" in text and "Viewer" in text, text
         assert (await _agent(client, project_id))["description"] in (None, "")
+    finally:
+        for stop in unregister:
+            stop()
+
+
+async def test_a_read_capped_turn_in_the_owners_chat_cannot_set_the_description(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client = client_for("factory")
+    unregister = _register(client)
+    try:
+        project_id = await _shared_agent(client, db_uri)
+        alice = _session(db_uri, project_id, ALICE)
+        # A forwarded turn carries its session's cap, which holds it to read-only.
+        session_id = alice[ORCHESTRATION_SOURCE_HEADER]
+        SqlAlchemyConversationStore(db_uri).set_labels(
+            session_id, {TURN_LEVEL_CAP_LABEL: str(LEVEL_READ)}
+        )
+        failed, text = await _call(
+            client, alice, DESCRIBE_TOOL, parse_json=False, description=DESCRIPTION
+        )
+        assert failed and "Editor" in text, text
+        assert (await _agent(client, project_id))["description"] in (None, "")
+    finally:
+        for stop in unregister:
+            stop()
+
+
+async def test_a_role_session_with_no_ticket_cannot_set_the_description(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client = client_for("factory")
+    unregister = _register(client)
+    try:
+        project_id = await _shared_agent(client, db_uri)
+        role = _session(db_uri, project_id, ALICE, role=True)
+        failed, text = await _call(
+            client, role, DESCRIBE_TOOL, parse_json=False, description=DESCRIPTION
+        )
+        assert failed and "role or helper session" in text, text
+        assert (await _agent(client, project_id))["description"] in (None, "")
+    finally:
+        for stop in unregister:
+            stop()
+
+
+async def test_a_worker_on_a_viewers_task_cannot_set_the_description(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client = client_for("factory")
+    unregister = _register(client)
+    try:
+        project_id = await _shared_agent(client, db_uri)
+        project = SqlAlchemyProjectStore(db_uri).get(project_id, user_id=ALICE)
+        assert project is not None
+        share = SqlProjectShareProvider(db_uri)
+        # Vic files the task as an Editor, then is a Viewer when the worker acts for it.
+        share.grant(project, VIC, LEVEL_EDIT, actor=ALICE)
+        vic_task = await _task(client, _session(db_uri, project_id, VIC), "Watch the deploys")
+        share.grant(project, VIC, LEVEL_READ, actor=ALICE)
+        worker = worker_for(db_uri, project_id, vic_task)
+        failed, text = await _call(
+            client, worker, DESCRIBE_TOOL, parse_json=False, description=DESCRIPTION
+        )
+        assert failed and "Viewer" in text, text
+        assert (await _agent(client, project_id))["description"] in (None, "")
+    finally:
+        for stop in unregister:
+            stop()
+
+
+async def test_a_blank_or_multi_line_description_is_refused(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client = client_for("factory")
+    unregister = _register(client)
+    try:
+        project_id = await _shared_agent(client, db_uri)
+        alice = _session(db_uri, project_id, ALICE)
+        for bad in ("   ", "Triages alerts.\nAlso deploys."):
+            failed, text = await _call(
+                client, alice, DESCRIBE_TOOL, parse_json=False, description=bad
+            )
+            assert failed, (bad, text)
+        assert (await _agent(client, project_id))["description"] in (None, "")
+    finally:
+        for stop in unregister:
+            stop()
+
+
+async def test_a_viewers_prompt_is_not_told_to_describe_the_agent(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client = client_for("factory")
+    unregister = _register(client)
+    try:
+        project_id = await _shared_agent(client, db_uri)
+        project = SqlAlchemyProjectStore(db_uri).get(project_id, user_id=ALICE)
+        assert project is not None
+        SqlProjectShareProvider(db_uri).grant(project, VIC, LEVEL_READ, actor=ALICE)
+        # The description is still empty, so only a chat that may set it is asked to.
+        assert EMPTY_DESCRIPTION_HEADING in _startup_text(
+            db_uri, _session(db_uri, project_id, BOB)
+        )
+        assert EMPTY_DESCRIPTION_HEADING not in _startup_text(
+            db_uri, _session(db_uri, project_id, VIC)
+        )
     finally:
         for stop in unregister:
             stop()

@@ -32,7 +32,14 @@ import logging
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
 
 from omnigent.errors import ErrorCode, OmnigentError
 from omnigent.factory import agent_spend
@@ -269,6 +276,16 @@ class AgentDescribe(BaseModel):
         max_length=200,
         description="One line on what you're for, in the person's terms.",
     )
+
+    @field_validator("description")
+    @classmethod
+    def _one_line(cls, value: str) -> str:
+        text = value.strip()
+        if not text:
+            raise ValueError("description must not be blank")
+        if len(text.splitlines()) > 1:
+            raise ValueError("description must be one line")
+        return text
 
 
 def _describe_schema() -> dict[str, Any]:
@@ -555,6 +572,12 @@ def _mandate_refusal(
     return MANAGERS_ONLY_MANDATE.format(role=level_role(level))
 
 
+#: Why a role or helper session with no ticket can't set the description: no person's rights.
+TEAM_DESCRIPTION_REFUSAL = (
+    "a role or helper session can't change the agent's description, since it works for no "
+    "single person. Only an Editor or a Manager, in their own chat or on a task they asked "
+    "for, can."
+)
 #: Why a person's chat with less than Editor access can't set the description.
 DESCRIPTION_NEEDS_EDITOR = (
     "Refused: only an Editor or a Manager of this agent can change its description, and the "
@@ -563,19 +586,28 @@ DESCRIPTION_NEEDS_EDITOR = (
 )
 
 
-def _description_refusal(
+def description_refusal(
     factory: FactoryRuntime, conversation: Conversation, project: Project
 ) -> str | None:
     """Why *conversation* may not set the agent's description, or ``None`` when it may.
 
     The same holders as the mandate's routing, but one level lower: an Editor may set the
-    description, not the rules. A worker on a task acts with its requester's rights.
+    description, not the rules. A worker on a task acts with its requester's rights. The
+    turn's own cap is checked by the tool, which resolves it.
     """
     from omnigent.omni_agents.automations import agent_level
 
     scope = front_lead_scope(factory, conversation)
     if scope is None:
-        reason = worker_description_refusal(acting_for(factory, project, conversation))
+        acting = acting_for(factory, project, conversation)
+        # A role or helper session with no ticket works for no one, so it has no one's rights.
+        if (
+            acting is None
+            and factory.authenticated
+            and omni_budget.team_session(factory, conversation)
+        ):
+            return f"Refused: {TEAM_DESCRIPTION_REFUSAL}"
+        reason = worker_description_refusal(acting)
         return None if reason is None else f"Refused: {reason}"
     level = agent_level(factory, project, scope.person) if scope.person else None
     if level is not None and level >= LEVEL_EDIT:
@@ -661,7 +693,7 @@ class OmniTaskTools:
         if name == INTRODUCE_TOOL_NAME:
             return await self._introduce(conversation, arguments, actor, request)
         if name == DESCRIBE_TOOL_NAME:
-            return await self._describe(conversation, arguments)
+            return await self._describe(conversation, arguments, actor, request)
         if name != TASK_TOOL_NAME:
             return _error(f"Unknown Omni tool {name!r}")
         try:
@@ -1206,6 +1238,8 @@ class OmniTaskTools:
         self,
         conversation: Conversation,
         arguments: dict[str, Any],
+        actor: dict[str, str] | None,
+        request: Request | None,
     ) -> dict[str, Any]:
         from omnigent.server.routes.sessions import announce_projects_changed
 
@@ -1213,25 +1247,24 @@ class OmniTaskTools:
             spec = AgentDescribe.model_validate(arguments)
         except ValidationError as exc:
             return _error(f"Invalid arguments: {exc.errors(include_url=False)}")
-        project_id = conversation.project_id
-        project = (
-            await to_thread_joined(self._factory.project, project_id, refresh_gate=False)
-            if project_id
-            else None
-        )
-        if project is None or agent_block(project.config) is None:
+        owner = getattr(request.state, "factory_credential_owner", None) if request else None
+        try:
+            # Resolves the turn's cap too, so a forwarded or read-only turn is held to it.
+            caller = await to_thread_joined(self._board_tools._caller, conversation, actor, owner)
+        except OmnigentError as exc:
+            return _error(exc.message)
+        project = caller.project
+        if agent_block(project.config) is None:
             return _error(f"{DESCRIBE_TOOL_NAME} only works in an Omni Agent's sessions")
-        refusal = await to_thread_joined(
-            _description_refusal, self._factory, conversation, project
-        )
+        if caller.level < LEVEL_EDIT:
+            return _error(DESCRIPTION_NEEDS_EDITOR.format(role=access_role(caller.level)))
+        refusal = await to_thread_joined(description_refusal, self._factory, conversation, project)
         if refusal is not None:
             return _error(refusal)
         service = self._agent_service()
         try:
             agent = await to_thread_joined(
-                lambda: service.update(
-                    project.user_id, project.id, description=spec.description.strip()
-                )
+                lambda: service.update(project.user_id, project.id, description=spec.description)
             )
         except OmnigentError as exc:
             return _error(exc.message)
