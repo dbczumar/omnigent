@@ -603,6 +603,15 @@ function NewAgentDialog({
               It works with your credentials. Service principal owners are coming.
             </span>
           </div>
+          {/* The server pins this on each of the agent's sessions at its first launch. */}
+          <div
+            className="flex items-baseline justify-between gap-3 text-sm"
+            data-testid="new-agent-model"
+            title="Its chats start on the strongest model the host offers. Pick another in any chat."
+          >
+            <span className="font-medium">Model</span>
+            <span className="text-muted-foreground">Strongest available · Medium effort</span>
+          </div>
           {error && <p className="text-sm text-destructive">{error}</p>}
           <DialogFooter>
             <Button type="button" variant="ghost" onClick={() => onOpenChange(false)}>

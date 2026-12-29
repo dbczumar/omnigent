@@ -371,6 +371,34 @@ it("picks a model in one click and an effort from the model's flyout", async () 
   expect(setModel).toHaveBeenCalledTimes(1);
 });
 
+it("an effort under the current model reported by its catalog id changes only the effort", async () => {
+  // Claude Code reports a workspace catalog id for the bare row the session picked.
+  useChatStore.setState({
+    conversationId: "active",
+    sessionHarness: "claude-native",
+    llmModel: "workspace.default.claude-opus-5-5",
+    sessionModelOverride: "claude-opus-5-5",
+    sessionReasoningEffort: null,
+  });
+  const store = useChatStore.getState();
+  const setModel = vi.spyOn(store, "setModel").mockResolvedValue(true);
+  const setEffort = vi.spyOn(store, "setEffort").mockResolvedValue();
+  renderDesktopPicker({
+    options: [
+      { id: "claude-opus-5-5", displayName: "Claude Opus 5.5" },
+      { id: "claude-sonnet-4-6", displayName: "Claude Sonnet 4.6" },
+    ],
+  });
+  fireEvent.keyDown(screen.getByTestId("composer-config-gear"), { key: "ArrowDown" });
+
+  const current = await screen.findByTestId("composer-agent-model-claude-opus-5-5");
+  expect(current.getAttribute("aria-checked")).toBe("true");
+  fireEvent.keyDown(current, { key: "ArrowRight" });
+  fireEvent.click(await screen.findByTestId("composer-agent-effort-medium"));
+  await waitFor(() => expect(setEffort).toHaveBeenCalledWith("medium"));
+  expect(setModel).not.toHaveBeenCalled();
+});
+
 it("an effort under another model switches to that model at that effort", async () => {
   useChatStore.setState({
     conversationId: "active",

@@ -2109,6 +2109,13 @@ def register_core_routes(
             target.conv,
             project=getattr(request.state, "launch_project", None),
         )
+        from omnigent.server.routes._sessions.helpers import _apply_agent_launch_defaults
+
+        # An agent's session starts on the host's strongest model at Medium effort.
+        # Before the bind, so a slow host can't strand a half-made launch.
+        await _apply_agent_launch_defaults(
+            target.conv, conversation_store, harness, host_registry, conn
+        )
         await host_registry.admit_launch(conn, session_id)
         binding_token = secrets.token_urlsafe(32)
         runner_id = token_bound_runner_id(binding_token)
