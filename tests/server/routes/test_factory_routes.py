@@ -65,6 +65,11 @@ AS_BOB = {"X-Forwarded-Email": BOB}
 OPT_IN = ("PUT", "/v1/projects/{project_id}/factory")
 # Cleanup stays available with flags off; lifecycle tests cover its separate gate.
 CLEANUP = ("POST", "/v1/projects/{project_id}/tickets:delete-all")
+# An Omni Agent's worker harness is set before, and without, turning factory on.
+WORKER_HARNESS = (
+    ("GET", "/v1/projects/{project_id}/worker-harness"),
+    ("PUT", "/v1/projects/{project_id}/worker-harness"),
+)
 # Every other table a Factory route could touch while gated off.
 GATED_TABLES = (*FACTORY_TABLES, "beta_factory_", "factory_seen", "files")
 
@@ -479,7 +484,7 @@ async def test_a_project_that_has_not_turned_factory_on_reads_only_its_own_row(
     _share(db_uri, project_id, LEVEL_EDIT)
     provider.calls.clear()
     for method, path in _factory_routes(app):
-        if "{project_id}" not in path or (method, path) in (OPT_IN, CLEANUP):
+        if "{project_id}" not in path or (method, path) in (OPT_IN, CLEANUP, *WORKER_HARNESS):
             continue
         for headers in (AS_ALICE, AS_BOB):
             with recorded_statements(db_uri) as statements:
