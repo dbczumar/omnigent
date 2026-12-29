@@ -59,6 +59,12 @@ vi.mock("@/projectHome/FactoryShareDialog", () => ({
   ),
 }));
 
+vi.mock("@/shell/AgentShareDialog", () => ({
+  AgentShareDialog: ({ agent }: { agent: OmniAgent }) => (
+    <div data-testid="agent-share-dialog">{agent.project_id}</div>
+  ),
+}));
+
 const { AgentSettingsPage } = await import("./AgentSettingsPage");
 
 function agent(overrides: Partial<OmniAgent> = {}): OmniAgent {
@@ -231,6 +237,9 @@ describe("AgentSettingsPage", () => {
     expect(screen.getByTestId("mandate-dialog")).toHaveTextContent("a1");
     fireEvent.click(screen.getByTestId("agent-settings-access"));
     expect(screen.getByTestId("share-dialog")).toHaveTextContent("a1");
+    // Share… opens the same share dialog as the agent's row menu.
+    fireEvent.click(screen.getByTestId("agent-settings-share"));
+    expect(screen.getByTestId("agent-share-dialog")).toHaveTextContent("a1");
     expect(screen.getByTestId("agent-settings-internals")).toHaveAttribute(
       "href",
       "/projects/Release%20helper?projectId=a1",
@@ -284,6 +293,7 @@ describe("AgentSettingsPage", () => {
     await screen.findByTestId("agent-settings-mandate");
     expect(screen.queryByRole("button", { name: "Edit instructions" })).not.toBeInTheDocument();
     expect(screen.queryByTestId("agent-settings-access")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("agent-settings-share")).not.toBeInTheDocument();
     expect(screen.queryByTestId("agent-settings-internals")).not.toBeInTheDocument();
   });
 
