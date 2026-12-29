@@ -971,6 +971,13 @@ class InProcessRoleSessions:
         context.state.role_launch_labels = identity_launch_label_updates(
             request.fields.get("labels")
         )
+        if request.ticket_id is not None:
+            from omnigent.factory.ticket_workers import TICKET_WORKER_LABEL_KEY
+
+            context.state.role_launch_labels = {
+                **context.state.role_launch_labels,
+                TICKET_WORKER_LABEL_KEY: request.ticket_id,
+            }
         outcome: LocalRoleSessionReply | None = None
         if isinstance(request, LocalManagedRoleSessionRequest):
             from omnigent.factory.identity_sessions import bind_role_session

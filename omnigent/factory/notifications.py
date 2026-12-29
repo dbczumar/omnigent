@@ -3087,7 +3087,16 @@ class FactoryNotifications:
     def _assignee_session(
         self, project: Project, ticket: Ticket, roles: dict[str, ProjectIdentity]
     ) -> str | None:
-        session = self._role_session(project, roles.get(_assigned_identity_id(ticket) or ""))
+        role = roles.get(_assigned_identity_id(ticket) or "")
+        # On an agent's board the ticket's own worker session hears it, not the role's.
+        from omnigent.factory.ticket_workers import open_ticket_worker
+
+        worker = open_ticket_worker(
+            self._runtime, project, ticket.id, role.id if role is not None else None
+        )
+        if worker is not None:
+            return worker.id
+        session = self._role_session(project, role)
         return session.id if session is not None else None
 
     def _worker_tiers(
