@@ -4049,7 +4049,7 @@ function ConversationList({
       if (!pinned && !grouped && projectName) expandProject(projectName);
       const section = pinned
         ? "Pinned"
-        : (loadedSections.groupTitles?.get(source.id) ?? "Sessions");
+        : (loadedSections.groupTitles?.get(source.id) ?? "Chats");
       setCollapsedSections((previous) => {
         if (!previous.includes(section)) return previous;
         const next = previous.filter((title) => title !== section);
