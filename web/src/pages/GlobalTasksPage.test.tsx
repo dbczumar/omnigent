@@ -414,7 +414,7 @@ describe("GlobalTasksPage", () => {
     expect(within(dated).getByTestId("task-row-title-t-dated")).toHaveClass("font-semibold");
     // One gray line under the title, at every width, names who has it and when.
     const datedMeta = within(dated).getByTestId("task-row-subtitle-t-dated");
-    expect(datedMeta).toHaveClass("text-muted-foreground/80");
+    expect(datedMeta).toHaveClass("text-muted-foreground");
     expect(datedMeta).toHaveTextContent("Launch");
     expect(datedMeta).toHaveTextContent(
       new Date("2026-12-31T00:00:00").toLocaleDateString(undefined, {
@@ -514,7 +514,7 @@ describe("GlobalTasksPage", () => {
     expect(dated.textContent).toBe(`Launch · ${short(new Date("2099-12-31T00:00:00"))}`);
     const undated = screen.getByTestId("task-row-subtitle-t-undated");
     expect(undated.textContent).toBe(`Launch · ${short(new Date(updated_at * 1000))}`);
-    expect(undated).toHaveClass("text-muted-foreground/80");
+    expect(undated).toHaveClass("text-muted-foreground");
     const late = screen.getByTestId("task-row-subtitle-t-late");
     expect(late.textContent).toBe(`Launch · ${short(new Date("2020-01-02T00:00:00"))}`);
     // A passed target date is flagged with a pill, not by coloring the date.

@@ -9,13 +9,14 @@ export interface ParsedColor {
   alpha: number;
 }
 
-/** Parses `#rgb`, `#rrggbb`, `rgb()`/`rgba()` (comma or space syntax) and `oklch()`. */
+/** Parses `#rgb`, `#rrggbb`, `#rrggbbaa`, `rgb()`/`rgba()` (comma or space syntax) and `oklch()`. */
 export function parseColor(value: string): ParsedColor {
-  const hex = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(value);
+  const hex = /^#([0-9a-f]{3}|[0-9a-f]{6}|[0-9a-f]{8})$/i.exec(value);
   if (hex) {
     const digits = hex[1].length === 3 ? [...hex[1]].map((c) => c + c).join("") : hex[1];
     const rgb = [0, 2, 4].map((offset) => Number.parseInt(digits.slice(offset, offset + 2), 16));
-    return { rgb: rgb as Rgb, alpha: 1 };
+    const alpha = digits.length === 8 ? Number.parseInt(digits.slice(6), 16) / 255 : 1;
+    return { rgb: rgb as Rgb, alpha };
   }
   const rgb = /^rgba?\((.*)\)$/.exec(value);
   if (rgb) {

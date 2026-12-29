@@ -438,7 +438,7 @@ export function TaskRow({
       </div>
       {(line.length > 0 || extra != null || (task.task_project != null && !question)) && (
         <div
-          className="flex min-w-0 items-center gap-1.5 text-ui text-muted-foreground/80"
+          className="flex min-w-0 items-center gap-1.5 text-ui text-muted-foreground"
           data-testid={`task-row-subtitle-${task.id}`}
         >
           <span
