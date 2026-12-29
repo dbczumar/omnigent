@@ -23,6 +23,8 @@ interface SessionTasksActionsState {
   taskToShow: { conversationId: string; stepId: string } | null;
   /** Who asked for the tab: a click opens it; the agent's first plan keeps a phone's drawer shut. */
   tasksTabRequestedBy: "click" | "first-plan";
+  /** Whether the request is for the session's plan, which an agent chat shows in its Plan tab. */
+  tasksTabShowsPlan: boolean;
 }
 
 /**
@@ -41,6 +43,7 @@ export const useSessionTasksActions = create<SessionTasksActionsState>(() => ({
   tasksTabToOpen: null,
   taskToShow: null,
   tasksTabRequestedBy: "click",
+  tasksTabShowsPlan: false,
 }));
 
 /**
@@ -129,7 +132,18 @@ export function openTasksTab(conversationId: string, stepId?: string): void {
     tasksTabToOpen: conversationId,
     taskToShow: stepId ? { conversationId, stepId } : null,
     tasksTabRequestedBy: "click",
+    tasksTabShowsPlan: false,
   });
+}
+
+/**
+ * Ask the shell to show a session's plan: its Tasks tab, or an agent chat's Plan tab.
+ *
+ * @param stepId - A step to scroll to and highlight there, e.g. from its chat marker.
+ */
+export function openPlanTab(conversationId: string, stepId?: string): void {
+  openTasksTab(conversationId, stepId);
+  useSessionTasksActions.setState({ tasksTabShowsPlan: true });
 }
 
 /**
@@ -141,5 +155,6 @@ export function showTasksTabBesideChat(conversationId: string): void {
     tasksTabToOpen: conversationId,
     taskToShow: null,
     tasksTabRequestedBy: "first-plan",
+    tasksTabShowsPlan: true,
   });
 }

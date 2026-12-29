@@ -34,7 +34,7 @@ import type * as SessionsApi from "@/lib/sessionsApi";
 import { useChatStore } from "@/store/chatStore";
 import { conversationRegistry } from "@/store/conversationRegistry";
 import { usePlanStops } from "@/store/planStops";
-import { openTasksTab } from "@/store/sessionTasksActions";
+import { openPlanTab } from "@/store/sessionTasksActions";
 import type * as TasksActions from "@/store/sessionTasksActions";
 import type { WorkflowStep } from "@/lib/workflowGraphLayout";
 import type { WorkflowRun } from "@/lib/workflowRuns";
@@ -106,7 +106,7 @@ vi.mock("@/hooks/useSavedWorkflows", () => ({
 }));
 vi.mock("@/store/sessionTasksActions", async (importOriginal) => {
   const actual = await importOriginal<typeof TasksActions>();
-  return { ...actual, openTasksTab: vi.fn() };
+  return { ...actual, openPlanTab: vi.fn() };
 });
 vi.mock("@/lib/sessionsApi", async (importOriginal) => {
   const actual = await importOriginal<typeof SessionsApi>();
@@ -289,7 +289,7 @@ describe("WorkflowDetailPage", () => {
     vi.mocked(useOptionalLoadedConversations).mockReturnValue(undefined);
     navigate.mockClear();
     deleteWorkflow.mockClear();
-    vi.mocked(openTasksTab).mockClear();
+    vi.mocked(openPlanTab).mockClear();
     vi.mocked(showToast).mockClear();
     vi.mocked(useSession).mockImplementation((id) => ({
       session: id ? ({ id, archived: false, labels: {} } as Session) : null,
@@ -1512,7 +1512,7 @@ describe("WorkflowDetailPage", () => {
       "Task 2, Fix the test: Ready",
     ]);
     fireEvent.click(segments[1]!);
-    expect(openTasksTab).toHaveBeenCalledWith(session, "fix");
+    expect(openPlanTab).toHaveBeenCalledWith(session, "fix");
     expect(navigate).toHaveBeenCalledWith(`/c/${session}`);
   });
 

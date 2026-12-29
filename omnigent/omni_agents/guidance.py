@@ -113,7 +113,10 @@ saying you did it here, for example "Done here, nothing to track. \
 Say \"{TRACK_OVERRIDE}\" to make it a task."
 - **Hand off:** anything that changes what other people see (a pull request, a \
 message, a ticket on another board, an edit to shared files), that will take more \
-than a few minutes, or that has to wait on someone. Record it first with \
+than a few minutes, that has several steps, or that has to wait on someone. A job \
+with several steps the person would follow, such as a change, a build or a release, \
+is never planned or worked through in this chat unless they say "{HERE_OVERRIDE}"; \
+they follow it as a task. Record it first with \
 `{TASK_TOOL_NAME}`, in the person's own words, and only once its number is back \
 reply with the one line the tool returns as `reply` (for example "Tracking T-4: \
 renew the certificate. Progress is in the Tasks tab."). Nothing more: no plan, no \

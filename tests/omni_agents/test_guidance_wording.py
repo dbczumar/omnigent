@@ -51,6 +51,14 @@ def test_every_session_takes_the_clear_next_step_instead_of_offering_it(guidance
     assert "the question goes on its ticket as its ask" in text
 
 
+def test_a_job_with_several_steps_is_handed_off_not_run_in_the_chat() -> None:
+    # Only a recorded task shows in the agent's Tasks tab and on the Tasks page.
+    _, _, modes = OMNI_GUIDANCE.partition("### Pick a mode for every request")
+    hand_off = " ".join(modes.partition("- **Hand off:**")[2].partition("\n- ")[0].split())
+    assert "that has several steps" in hand_off
+    assert "never planned or worked through in this chat" in hand_off
+
+
 def test_guidance_answers_and_edits_from_the_board() -> None:
     _, _, board = OMNI_GUIDANCE.partition("### Working from the board")
     board = " ".join(board.partition("###")[0].split())

@@ -17,7 +17,7 @@ import { continuePlanMessage, stopPlanMessage, taskActionMessage } from "@/lib/w
 import { PlanRunButton, type PlanRunButtonState } from "@/shell/PlanRunButton";
 import { ProgressStrip, taskMenuAction, type TaskMenuAction } from "@/shell/TasksPanel";
 import { supersedePlanStop, trackPlanStop } from "@/store/planStops";
-import { openTasksTab } from "@/store/sessionTasksActions";
+import { openPlanTab } from "@/store/sessionTasksActions";
 
 /** The queries that list a run, e.g. `["workflow-runs", workflowId]`. */
 type RunRefreshKeys = readonly (readonly unknown[])[];
@@ -145,7 +145,7 @@ export function RunTimeline({
         progress={progress}
         fromPlan
         onSelect={(stepId) => {
-          openTasksTab(sessionId, stepId);
+          openPlanTab(sessionId, stepId);
           navigate(`/c/${encodeURIComponent(sessionId)}`);
         }}
         menuActionFor={menuActionFor}
