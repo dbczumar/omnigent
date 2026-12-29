@@ -263,7 +263,7 @@ export function NewTaskDialog({
               aria-label="Target date (optional)"
               data-testid="new-task-target-date"
               className={cn(
-                "peer absolute inset-0 size-full min-w-0 rounded-md bg-transparent pr-3 pl-9 outline-none md:supports-[-moz-appearance:none]:pl-3",
+                "peer absolute inset-0 size-full min-w-0 rounded-md bg-transparent pr-3 pl-9 outline-none focus-visible:ring-3 focus-visible:ring-ring/50 md:supports-[-moz-appearance:none]:pl-3",
                 // The browser's picker button lies unseen over our icon, so one icon opens it.
                 "[&::-webkit-calendar-picker-indicator]:absolute [&::-webkit-calendar-picker-indicator]:inset-y-0 [&::-webkit-calendar-picker-indicator]:left-0 [&::-webkit-calendar-picker-indicator]:m-0 [&::-webkit-calendar-picker-indicator]:h-full [&::-webkit-calendar-picker-indicator]:w-9 [&::-webkit-calendar-picker-indicator]:cursor-pointer [&::-webkit-calendar-picker-indicator]:rounded-md [&::-webkit-calendar-picker-indicator]:bg-none [&::-webkit-calendar-picker-indicator]:p-0",
                 !targetDate && !targetDatePartial && "text-transparent focus:text-foreground",

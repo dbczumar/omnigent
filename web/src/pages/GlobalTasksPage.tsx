@@ -368,8 +368,7 @@ export function GlobalTasksPage() {
         groups={groups}
         grouping={grouping}
         doneDays={doneDays}
-        doneOpen={doneOpen}
-        onDoneOpenChange={setDoneOpen}
+        doneFold={{ open: doneOpen, onOpenChange: setDoneOpen }}
         lit={lit}
         onOpen={open}
         context={{ viewerId }}
