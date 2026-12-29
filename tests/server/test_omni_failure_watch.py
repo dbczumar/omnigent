@@ -44,6 +44,7 @@ from omnigent.omni_agents.hand_offs import (
     HAND_OFF_CHAT_LABEL,
     HAND_OFF_STALL_SECONDS,
     HAND_OFF_THREAD_LABEL,
+    _their_number,
     hand_off_item_id,
 )
 from omnigent.omni_agents.scope import TASK_LABEL_KEY
@@ -1201,3 +1202,26 @@ async def test_a_hand_off_whose_task_the_spend_limit_holds_is_paused_in_both_cha
     assert [label["value"] for label in stored.labels if label["key"] == STUCK_LABEL] == [
         "Auto J hasn't started it after 9 min"
     ]
+
+
+@pytest.mark.parametrize(
+    ("reply", "number", "theirs"),
+    [
+        ("Got T-5. Filed it as my T-3 and I'm on it.", 5, 3),
+        ("Got T-7, filed as T-2.", 7, 2),
+        # One answer for several hand-offs: each request pairs with its own line or clause.
+        ("Filed:\n- T-55 → T-12\n- T-56 → T-13\n- T-57 → T-14", 56, 13),
+        ("T-58 as T-15; T-59 as T-22.", 59, 22),
+        ("Your T-60 is my T-30 · your T-61 is my T-31", 61, 31),
+        # No clear pair: no number, rather than another task's.
+        ("Got T-55, T-56: filed as T-12 and T-13.", 55, None),
+        ("Got T-7.", 7, None),
+        # The chat's other requests in the same batch are never the agent's numbers.
+        ("Thanks for T-55 and T-56! Working on them now.", 55, None),
+        ("Got T-55 and T-56, filed both as T-12.", 55, None),
+        ("Got T-55 and T-56.\n- T-55 → T-12\n- T-56 → T-13", 55, 12),
+        ("Got T-55 and T-56.\nT-55 → T-12", 56, None),
+    ],
+)
+def test_a_reply_names_each_hand_offs_own_number(reply: str, number: int, theirs: Any) -> None:
+    assert _their_number(reply, number, {55, 56, 57, 58, 59, 60, 61}) == theirs

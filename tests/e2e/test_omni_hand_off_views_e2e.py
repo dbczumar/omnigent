@@ -17,7 +17,7 @@ import pytest
 import sqlalchemy as sa
 import yaml
 
-from omnigent.db.db_models import SqlProjectTicket
+from omnigent.db.db_models import SqlConversationItem, SqlProjectTicket
 from omnigent.entities import MessageData, NewConversationItem
 from omnigent.factory.project_settings import factory_settings
 from omnigent.factory.stages import project_stages
@@ -39,6 +39,7 @@ from tests._helpers.session import bundle_files, post_session_bundle
 
 _ACKED = "Ship the export fix"
 _UNSENT = "Rotate the staging keys"
+_BATCH = ("Fix the flaky upload test", "Bump the parser version")
 
 
 def _spec(mock: str) -> dict[str, Any]:
@@ -64,7 +65,7 @@ def _user_message(
     )
 
 
-def _hand_offs(db_uri: str, omni_id: str, owner: str, chat_id: str, agent_id: str) -> None:
+def _hand_offs(db_uri: str, omni_id: str, owner: str, chat_id: str, agent_id: str) -> int:
     conversations = SqlAlchemyConversationStore(db_uri)
     project = SqlAlchemyProjectStore(db_uri).get(omni_id, user_id=owner)
     assert project is not None
@@ -91,7 +92,15 @@ def _hand_offs(db_uri: str, omni_id: str, owner: str, chat_id: str, agent_id: st
     thread = conversations.create_conversation(title="Builder", agent_id=agent_id)
     acked = hand_off(_ACKED, thread.id)
     conversations.append(
-        thread.id, [_user_message("hand-off", _ACKED, hand_off_item_id(acked.id, thread.id))]
+        thread.id,
+        [
+            _user_message(
+                "hand-off",
+                f"[Message from session {chat_id}]\nOmni recorded this as "
+                f"T-{acked.number} and handed it to you.\n\n{_ACKED}",
+                hand_off_item_id(acked.id, thread.id),
+            )
+        ],
     )
     # Builder's answer arrives in the handing chat as a message from its thread.
     conversations.append(
@@ -104,6 +113,79 @@ def _hand_offs(db_uri: str, omni_id: str, owner: str, chat_id: str, agent_id: st
             )
         ],
     )
+    # That was a while ago, before the next requests went out.
+    engine = sa.create_engine(db_uri)
+    try:
+        with engine.begin() as connection:
+            connection.execute(
+                sa.update(SqlConversationItem)
+                .where(SqlConversationItem.conversation_id.in_([thread.id, chat_id]))
+                .values(created_at=int(time.time()) - 120)
+            )
+            connection.execute(
+                sa.update(SqlProjectTicket)
+                .where(SqlProjectTicket.project_id == omni_id, SqlProjectTicket.id == acked.id)
+                .values(created_at=int(time.time()) - 180)
+            )
+    finally:
+        engine.dispose()
+    # Two more go to Builder together, and it answers both in one message: each row shows
+    # its own pair, not the other task's number. Builder's own number for the first happens
+    # to be the one the chat gave the earlier, already answered hand-off.
+    batch = [hand_off(title, thread.id) for title in _BATCH]
+    for ticket in batch:
+        conversations.append(
+            thread.id,
+            [
+                _user_message(
+                    "hand-off",
+                    f"[Message from session {chat_id}]\nOmni recorded this as "
+                    f"T-{ticket.number} and handed it to you.\n\n{ticket.title}",
+                    hand_off_item_id(ticket.id, thread.id),
+                )
+            ],
+        )
+    conversations.append(
+        chat_id,
+        [
+            _user_message(
+                "peer-batch",
+                f"[Message from session {thread.id}]\nGot T-{batch[0].number} and "
+                f"T-{batch[1].number}, thanks. Filed both, and on them now:\n"
+                f"- T-{batch[0].number} \u2192 my T-{acked.number}\n"
+                f"- T-{batch[1].number} \u2192 my T-13",
+            )
+        ],
+    )
+    # Builder keeps working long after, so its thread grows far past the requests.
+    conversations.append(
+        thread.id,
+        [
+            NewConversationItem(
+                response_id="work",
+                type="message",
+                data=MessageData(
+                    role="assistant",
+                    agent="Builder",
+                    content=[{"type": "output_text", "text": f"Step {n}"}],
+                ),
+            )
+            for n in range(600)
+        ],
+    )
+    engine = sa.create_engine(db_uri)
+    try:
+        with engine.begin() as connection:
+            connection.execute(
+                sa.update(SqlConversationItem)
+                .where(
+                    SqlConversationItem.conversation_id == thread.id,
+                    SqlConversationItem.response_id == "work",
+                )
+                .values(created_at=int(time.time()) + 600)
+            )
+    finally:
+        engine.dispose()
     # Its delivery failed, so its request never reached the thread.
     unsent = hand_off(_UNSENT, thread.id)
     engine = sa.create_engine(db_uri)
@@ -116,6 +198,7 @@ def _hand_offs(db_uri: str, omni_id: str, owner: str, chat_id: str, agent_id: st
             )
     finally:
         engine.dispose()
+    return acked.number
 
 
 @pytest.mark.timeout(300)
@@ -164,7 +247,7 @@ def test_the_tasks_list_reads_an_acknowledged_hand_off_and_flags_one_never_deliv
             permissions = SqlAlchemyPermissionStore(stack.database_uri)
             permissions.ensure_user(person)
             permissions.grant(person, chat.id, LEVEL_OWNER)
-            _hand_offs(stack.database_uri, omni["id"], person, chat.id, agent_id)
+            acked_number = _hand_offs(stack.database_uri, omni["id"], person, chat.id, agent_id)
 
             listed = owner.get(
                 "/v1/factory/tasks",
@@ -172,13 +255,17 @@ def test_the_tasks_list_reads_an_acknowledged_hand_off_and_flags_one_never_deliv
             )
             assert listed.status_code == 200, listed.text
             rows = {row["title"]: row for row in listed.json()["data"]}
-            assert {_ACKED, _UNSENT} <= rows.keys(), rows.keys()
+            assert {_ACKED, _UNSENT, *_BATCH} <= rows.keys(), rows.keys()
 
             acked = rows[_ACKED]
             assert acked["hand_off"]["acknowledged"] is True, acked["hand_off"]
             assert acked["hand_off"]["their_task"] == "T-3", acked["hand_off"]
             assert acked["hand_off"]["started"] is True and acked["started"] is True
             assert not acked["stuck"], acked
+
+            for title, theirs in zip(_BATCH, (f"T-{acked_number}", "T-13"), strict=True):
+                assert rows[title]["hand_off"]["acknowledged"] is True, rows[title]
+                assert rows[title]["hand_off"]["their_task"] == theirs, rows[title]["hand_off"]
 
             unsent = rows[_UNSENT]
             assert unsent["hand_off"]["session_id"] is not None, unsent["hand_off"]
