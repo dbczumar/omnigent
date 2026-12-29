@@ -6571,6 +6571,8 @@ describe("NewChatLandingScreen", () => {
     fireEvent.pointerMove(submit.parentElement!, { pointerType: "mouse" });
 
     expect(await screen.findByRole("tooltip")).toHaveTextContent("Enter a message to get started");
+    // An empty draft explains itself, so nothing is added below the composer.
+    expect(screen.queryByTestId("new-chat-landing-submit-reason")).not.toBeInTheDocument();
   });
 
   it.each(["message", "attachment"] as const)(
@@ -6592,7 +6594,8 @@ describe("NewChatLandingScreen", () => {
         });
       }
       const reason = "Please choose a host and working directory";
-      expect(screen.queryByText(reason)).not.toBeInTheDocument();
+      // Said in words below the composer, not only on hover.
+      expect(screen.getByTestId("new-chat-landing-submit-reason")).toHaveTextContent(reason);
       const submit = screen.getByTestId("new-chat-landing-submit");
       const trigger = submit.parentElement!;
       expect(submit).toBeDisabled();
@@ -6629,6 +6632,7 @@ describe("NewChatLandingScreen", () => {
       fireEvent.click(screen.getByTestId("workspace-picker-select"));
       await waitFor(() => expect(submit).toBeEnabled());
       expect(screen.queryByText(reason)).not.toBeInTheDocument();
+      expect(screen.queryByTestId("new-chat-landing-submit-reason")).not.toBeInTheDocument();
       expect(trigger).toHaveAttribute("tabindex", "-1");
       expect(trigger).not.toHaveAttribute("aria-disabled");
     },

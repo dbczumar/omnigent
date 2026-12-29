@@ -1671,6 +1671,29 @@ describe("NewChatLandingScreen global always-use-worktree default", () => {
     expect("workspace" in body).toBe(false);
   });
 
+  it("keeps an agent's own folder when another host is picked, without a host folder lookup", async () => {
+    vi.mocked(useHosts).mockReturnValue({
+      data: [host(), host({ host_id: "host_2", name: "build-box" })],
+    } as ReturnType<typeof useHosts>);
+    setProjectConfig({ host_id: "host_1", workspace: "~/omni-agents/triage-1a2b3c4d" });
+    renderLanding();
+
+    const chip = () => screen.getByTestId("new-chat-landing-workspace-chip");
+    await waitFor(() => expect(chip().textContent).toContain("triage-1a2b3c4d"));
+    fireEvent.pointerDown(screen.getByTestId("new-chat-landing-host-chip"), { button: 0 });
+    fireEvent.click(await screen.findByTestId("new-chat-landing-host-host_2"));
+    await waitFor(() => expect(chip().textContent).toContain("triage-1a2b3c4d"));
+    expect(chip()).toHaveAccessibleName("Working directory: ~/omni-agents/triage-1a2b3c4d");
+    // A home-relative path would resolve against the host's own working folder.
+    expect(
+      vi.mocked(useHostWorktrees).mock.calls.some(([, path]) => path?.startsWith("~") === true),
+    ).toBe(false);
+
+    const body = await submitAndReadBody();
+    expect(body.host_id).toBe("host_2");
+    expect("workspace" in body).toBe(false);
+  });
+
   it("lets a project's explicit opt-out win over the global default (global on, project false)", async () => {
     // A project that stored `use_worktree: false` overrides the global on — no
     // worktree despite the global default.
