@@ -72,27 +72,42 @@ _TOKEN_HELP = "The next_page_token from the previous page. Use the same filters 
 MEMORY_INDEX_LABEL = "PROJECT_MEMORY_INDEX"
 
 
+def working_state_path(role: str, ticket_id: str | None = None) -> str:
+    """Where a role's checkpoint is kept: per ticket for a ticket's worker, else for the role.
+
+    A worker's checkpoint stays with its ticket, so a later worker of the same role on
+    another ticket never loads it. Long-lived sessions keep one checkpoint per role.
+    """
+    if ticket_id is None:
+        return f"/identities/{role}/working-state"
+    return f"/identities/{role}/tickets/{ticket_id}/working-state"
+
+
 def working_state_guidance(
     runtime: FactoryRuntime,
     project: Project,
     identity: ProjectIdentity,
+    ticket_id: str | None = None,
     *,
     listed: Mapping[str, Doc] | None = None,
 ) -> str | None:
-    """Frame a bounded excerpt of one role's checkpoint for its next launch.
+    """Frame a bounded excerpt of one session's checkpoint for its next launch.
 
+    :param ticket_id: The ticket a worker session works, which keeps its own checkpoint;
+        ``None`` for a long-lived session, which reads the role's.
     :param listed: Memory documents this launch already read, by key. The checkpoint is
         read by its key only when it isn't among them.
     """
-    path = f"/identities/{api_identity_id(identity.id)}/working-state"
+    path = working_state_path(api_identity_id(identity.id), ticket_id)
     doc = (listed or {}).get(memory_key(path))
     entry = _entry(doc) if doc is not None else ProjectMemory(runtime.beta, project.id).read(path)
     if entry is None:
         return None
+    owner = "for this ticket" if ticket_id is not None else "for the role"
     prefix = (
         "## Saved role working state\n"
-        "The following checkpoint was saved in project memory by an earlier session or "
-        "a person with Editor access. Check it against the current ticket board before "
+        f"The following checkpoint was saved {owner} in project memory by an earlier session "
+        "or a person with Editor access. Check it against the current ticket board before "
         "resuming. Save updated progress with Factory's memory_write tool at "
         f"{path}.\n\n"
     )
@@ -111,7 +126,10 @@ def working_state_guidance(
 
 
 def role_memory_guidance(
-    runtime: FactoryRuntime, project: Project, identity: ProjectIdentity
+    runtime: FactoryRuntime,
+    project: Project,
+    identity: ProjectIdentity,
+    ticket_id: str | None = None,
 ) -> str | None:
     """A role's checkpoint, then the project's shared memory index, read once per refresh pass.
 
@@ -125,7 +143,7 @@ def role_memory_guidance(
         partial(_memory_index_or_none, runtime, project, listed),
     )
     try:
-        state = working_state_guidance(runtime, project, identity, listed=listed)
+        state = working_state_guidance(runtime, project, identity, ticket_id, listed=listed)
     except Exception as error:  # noqa: BLE001 - A failed checkpoint must not drop the index.
         _logger.warning(
             "Couldn't read Factory working state for role %s in project %s (%s)",
@@ -391,15 +409,21 @@ class ProjectMemory:
         validate_path(path)
         return self.store.delete_doc(self.project_id, "memory", memory_key(path))
 
-    def list_entries(self, options: MemoryList) -> dict[str, Any]:
+    def list_entries(
+        self, options: MemoryList, visible: Callable[[str], bool] | None = None
+    ) -> dict[str, Any]:
         """One page of entries under a path prefix, with short snippets.
 
         Reads at most :data:`SCAN_FACTOR` entries for each entry the page may hold.
+
+        :param visible: Whether the caller may see an entry's path; hidden entries are skipped.
         """
         prefix = validate_path(options.path_prefix, prefix=True)
 
         def pick(entry: dict[str, Any]) -> dict[str, Any] | None:
-            if not in_prefix(entry["path"], prefix):
+            if not in_prefix(entry["path"], prefix) or (
+                visible is not None and not visible(entry["path"])
+            ):
                 return None
             listed = {"path": entry["path"], "snippet": _list_snippet(entry["text"])}
             if "source" in entry:
@@ -411,17 +435,23 @@ class ProjectMemory:
         )
         return {"entries": entries, "next_page_token": token}
 
-    def search(self, options: MemorySearch) -> dict[str, Any]:
+    def search(
+        self, options: MemorySearch, visible: Callable[[str], bool] | None = None
+    ) -> dict[str, Any]:
         """One page of entries whose text contains the query, ignoring case.
 
         Reads at most :data:`SCAN_FACTOR` entries for each hit the page may hold. Each
         hit has a short snippet around the first match.
+
+        :param visible: Whether the caller may see an entry's path; hidden entries are skipped.
         """
         prefix = validate_path(options.path_prefix, prefix=True)
         query = options.query.casefold()
 
         def pick(entry: dict[str, Any]) -> dict[str, Any] | None:
-            if not in_prefix(entry["path"], prefix):
+            if not in_prefix(entry["path"], prefix) or (
+                visible is not None and not visible(entry["path"])
+            ):
                 return None
             folded = entry["text"].casefold()
             match = folded.find(query)

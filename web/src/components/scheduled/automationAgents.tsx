@@ -16,7 +16,6 @@ export interface AutomationAgent {
   builtin: string | null;
   owner?: OmniAgent["owner"];
   managers?: OmniAgent["managers"];
-  activity?: OmniAgent["activity"];
 }
 
 /**
@@ -37,7 +36,6 @@ export function useAutomationAgents(enabled: boolean) {
           builtin: agent.builtin,
           owner: agent.owner,
           managers: agent.managers,
-          activity: agent.activity,
         })),
     enabled,
     staleTime: 30_000,

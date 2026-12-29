@@ -853,6 +853,46 @@ it("leaves out Other… when the server serves no other built-in harness", async
   expect(screen.queryByTestId("composer-harness-other")).toBeNull();
 });
 
+it("holds Other… back until the host reports its harnesses", async () => {
+  // The host list is still loading, so every served built-in would count as set up.
+  let reportHosts: (hosts: Host[]) => void = () => {};
+  const hostsReport = new Promise<Host[]>((resolve) => {
+    reportHosts = resolve;
+  });
+  vi.spyOn(globalThis, "fetch").mockImplementation((input) =>
+    String(input instanceof Request ? input.url : input).includes("/v1/hosts")
+      ? hostsReport.then((hosts) => Response.json({ hosts }))
+      : Promise.reject(new TypeError("Failed to fetch")),
+  );
+  vi.mocked(fetchAgentCatalog).mockResolvedValue(BUILTIN_CATALOG);
+  useChatStore.setState({
+    conversationId: "active",
+    sessionHarness: "claude-native",
+    llmModel: "opus",
+  });
+  renderDesktopPicker({ hostId: "host_1" });
+  const harnesses = await openHarnessMenu();
+  await waitFor(() => expect(fetchAgentCatalog).toHaveBeenCalled());
+  // Let the catalog land, so only the pending host report holds Other… back.
+  await act(async () => {
+    await vi.mocked(fetchAgentCatalog).mock.results[0]?.value;
+  });
+  expect(screen.queryByTestId("composer-harness-other")).toBeNull();
+
+  // Goose is set up on this host, so Other… appears once the report lands, and opens.
+  await act(async () => reportHosts([HOST]));
+  await waitFor(() =>
+    expect(
+      Array.from(harnesses.querySelectorAll('[role^="menuitem"]')).map((row) => row.textContent),
+    ).toEqual(["Claude Code", "Other…"]),
+  );
+  fireEvent.keyDown(screen.getByTestId("composer-harness-other"), { key: "ArrowRight" });
+  const other = await screen.findByTestId("composer-harness-other-menu");
+  expect(
+    Array.from(other.querySelectorAll('[role="menuitemcheckbox"]')).map((row) => row.textContent),
+  ).toEqual(["Goose"]);
+});
+
 it("does not gate harnesses whose readiness the host never reported", async () => {
   vi.mocked(fetchAgentCatalog).mockResolvedValue({
     ...BUILTIN_CATALOG,

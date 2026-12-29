@@ -124,6 +124,8 @@ async def test_a_trigger_template_keeps_a_chosen_link_back_and_worker_settings(
             400,
             "doesn't filter on assignee",
         ),
+        ({**_PAGERDUTY, "scope": "all", "scope_operator": "is"}, {}, 400, "isn't a service name"),
+        ({**_PAGERDUTY, "scope": "Checkout, *", "scope_operator": "in"}, {}, 400, "'*'"),
     ],
     ids=[
         "unknown-event",
@@ -133,6 +135,8 @@ async def test_a_trigger_template_keeps_a_chosen_link_back_and_worker_settings(
         "with-session",
         "other-source",
         "hidden-field",
+        "all-services",
+        "wildcard-service",
     ],
 )
 async def test_a_trigger_template_the_form_would_refuse_is_refused(

@@ -1,8 +1,10 @@
 import { useQuery } from "@tanstack/react-query";
 import { ChevronDownIcon, ChevronRightIcon } from "lucide-react";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useMemo, useState } from "react";
 
+import { RunningDot } from "@/components/RunningDot";
 import { UrgentMark } from "@/components/TicketPriority";
+import { useWorkingTasks } from "@/hooks/useOmniAgentsWorking";
 import {
   approvalWait,
   type GlobalTask,
@@ -73,6 +75,8 @@ export interface TaskRowContext {
   extraOf?: (task: GlobalTask) => ReactNode;
   /** The agent whose list this is: its rows don't name it again. */
   listAgentId?: string | null;
+  /** Whether a worker on the task has a turn running; the list reads it for its rows. */
+  workingOf?: (task: GlobalTask) => boolean;
 }
 
 const NO_ROW_CONTEXT: TaskRowContext = {};
@@ -88,7 +92,7 @@ export function TaskList({
   lit = null,
   needsYouLead = null,
   onOpen,
-  context = NO_ROW_CONTEXT,
+  context: hostContext = NO_ROW_CONTEXT,
   doneFold,
 }: {
   groups: TaskGroups;
@@ -104,6 +108,14 @@ export function TaskList({
   /** Whether Done is unfolded, for a host that needs to know; the list keeps it otherwise. */
   doneFold?: { open: boolean; onOpenChange: (open: boolean) => void };
 }) {
+  const taskWorking = useWorkingTasks();
+  const context = useMemo(
+    () => ({
+      ...hostContext,
+      workingOf: (task: GlobalTask) => taskWorking(task.project_id, task.id),
+    }),
+    [hostContext, taskWorking],
+  );
   const [ownDoneOpen, setOwnDoneOpen] = useState(false);
   const { open: doneOpen, onOpenChange: setDoneOpen } = doneFold ?? {
     open: ownDoneOpen,
@@ -257,7 +269,9 @@ export function TaskRow({
   onOpen: (task: GlobalTask) => void;
   context?: TaskRowContext;
 }) {
-  const { viewerId = null, requesterOf, extraOf, listAgentId = null } = context;
+  const { viewerId = null, requesterOf, extraOf, listAgentId = null, workingOf } = context;
+  // A done task's leftover turn isn't work anyone waits on, and a prompt is waiting on you.
+  const working = task.state !== "done" && !task.needs_you && (workingOf?.(task) ?? false);
   // A question on one of the task's milestones is answered on that milestone.
   const milestone = task.ask == null ? (task.waiting_on ?? null) : null;
   const asked = milestone ? waitingMilestoneTask(task) : task;
@@ -333,6 +347,16 @@ export function TaskRow({
         >
           {task.title}
         </span>
+        {working && (
+          <span
+            role="img"
+            aria-label="Working"
+            className="flex h-5 shrink-0 items-center"
+            data-testid={`task-row-working-${task.id}`}
+          >
+            <RunningDot className="size-3.5" />
+          </span>
+        )}
         <UrgentMark priority={task.priority} />
         <span className="contents" data-testid={`task-row-flags-${task.id}`}>
           {pill && (

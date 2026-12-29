@@ -37,6 +37,7 @@ from omnigent.omni_agents.launch_defaults import (
     DEFAULT_AGENT_EFFORT,
     DEFAULTS_APPLIED,
     DEFAULTS_APPLIED_LABEL_KEY,
+    DEFAULTS_DEFAULT_PICKED,
     apply_agent_launch_defaults,
     default_model,
     move_legacy_auto_pick,
@@ -269,6 +270,25 @@ async def _rows(_harness: str) -> list[dict[str, Any]]:
     return CLAUDE_ROWS
 
 
+# A gateway host whose own Claude config defaults to Haiku: it lists Haiku as its
+# default, a Sonnet, its organization's default Opus and a newer Opus.
+LIGHTWEIGHT_DEFAULT_HOST_ROWS = [
+    {
+        "id": "gw.claude-haiku-4-5",
+        "model": "gw.claude-haiku-4-5",
+        "displayName": "Haiku 4.5",
+        "isDefault": True,
+    },
+    {"id": "gw.claude-sonnet-4-6", "model": "gw.claude-sonnet-4-6", "displayName": "Sonnet 4.6"},
+    {"id": DEFAULT_OPUS, "model": DEFAULT_OPUS, "displayName": "Opus 5.5"},
+    {"id": NEWER_OPUS, "model": NEWER_OPUS, "displayName": "Opus 5.6"},
+]
+
+
+async def _host_with_a_lightweight_default(_harness: str) -> list[dict[str, Any]]:
+    return LIGHTWEIGHT_DEFAULT_HOST_ROWS
+
+
 async def _apply(store: _Store, rows: Any = _rows, **kwargs: Any) -> None:
     await apply_agent_launch_defaults(store.conv, store, "claude-native", rows, **kwargs)  # type: ignore[arg-type]
 
@@ -286,12 +306,55 @@ class TestApplyDefaults:
         await _apply(store)
         assert store.updates == [{"reasoning_effort": "medium"}]
 
-    async def test_a_later_default_pick_survives_relaunches(self) -> None:
+    async def test_a_session_marked_but_left_without_a_model_is_pinned_again(self) -> None:
         store = _Store(_Conv())
         await _apply(store)
         store.conv.model_override = store.conv.reasoning_effort = None
         await _apply(store)
-        assert (store.conv.model_override, store.conv.reasoning_effort) == (None, None)
+        assert (store.conv.model_override, store.conv.reasoning_effort) == ("opus", "medium")
+
+    async def test_a_persons_default_pick_survives_relaunches(self) -> None:
+        store = _Store(_Conv())
+        await _apply(store)
+        store.conv.model_override = None
+        store.conv.labels[DEFAULTS_APPLIED_LABEL_KEY] = DEFAULTS_DEFAULT_PICKED
+        await _apply(store)
+        assert store.conv.model_override is None
+
+    async def test_a_switch_whose_host_cant_list_models_yet_leaves_no_applied_pin(self) -> None:
+        # The new harness's host lists nothing in time, so nothing is pinned;
+        # the next launch must still pin the strongest model, not skip.
+        async def cold(_harness: str) -> list[dict[str, Any]]:
+            raise TimeoutError
+
+        store = _Store(_Conv())
+        await _apply(store)
+        store.conv.model_override = store.conv.reasoning_effort = None
+        await _apply(store, cold, after_harness_switch=True)
+        assert store.conv.model_override is None
+        await _apply(store, _host_with_a_lightweight_default)
+        assert store.conv.model_override == DEFAULT_OPUS
+        assert store.conv.labels[DEFAULTS_APPLIED_LABEL_KEY] == DEFAULTS_APPLIED
+
+    async def test_a_new_agents_chat_on_a_host_that_defaults_to_haiku_starts_on_opus(
+        self,
+    ) -> None:
+        store = _Store(_Conv())
+        await _apply(store, _host_with_a_lightweight_default)
+        assert (store.conv.model_override, store.conv.reasoning_effort) == (
+            DEFAULT_OPUS,
+            "medium",
+        )
+        assert store.conv.labels[DEFAULTS_APPLIED_LABEL_KEY] == DEFAULTS_APPLIED
+
+    async def test_never_marked_without_a_model(self) -> None:
+        async def empty(_harness: str) -> list[dict[str, Any]]:
+            return []
+
+        store = _Store(_Conv())
+        await _apply(store, empty)
+        assert store.conv.model_override is None
+        assert DEFAULTS_APPLIED_LABEL_KEY not in store.conv.labels
 
     async def test_a_pick_made_while_the_host_listed_models_wins(self) -> None:
         store = _Store(_Conv())
@@ -685,6 +748,53 @@ async def test_an_agents_chat_stays_on_a_strong_model_when_a_restart_retires_its
     reset_plain = store.get_conversation(plain.id)
     assert reset_plain is not None
     assert reset_plain.model_override is None
+
+
+async def test_a_chat_that_lost_its_pin_is_pinned_again_but_a_default_pick_stays(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    tmp_path: Path,
+) -> None:
+    from omnigent.server.auth import LEVEL_OWNER
+    from omnigent.stores.permission_store.sqlalchemy_store import SqlAlchemyPermissionStore
+
+    app, project_id, _role_id, _turns = await _board(client_for("factory"), db_uri, agent=True)
+    workspace = tmp_path / "work"
+    workspace.mkdir()
+    store = SqlAlchemyConversationStore(db_uri)
+    async with _claude_host(app, db_uri, rows=LIGHTWEIGHT_DEFAULT_HOST_ROWS) as (host_id, _):
+        chat = store.create_conversation(
+            title="Chat",
+            agent_id=NATIVE_AGENT_ID,
+            host_id=host_id,
+            workspace=str(workspace),
+            project_id=project_id,
+        )
+        SqlAlchemyPermissionStore(db_uri).grant(ALICE, chat.id, LEVEL_OWNER)
+        started = await _launch(app, db_uri, chat.id, host_id)
+        assert (started.model_override, started.reasoning_effort) == (DEFAULT_OPUS, "medium")
+
+        # Something other than a person drops the pin but leaves the mark:
+        # the next launch pins again instead of starting on the host's Haiku.
+        store.update_conversation(chat.id, _unset_model_override=True)
+        relaunched = await _launch(app, db_uri, chat.id, host_id)
+        assert relaunched.model_override == DEFAULT_OPUS
+        assert relaunched.labels[DEFAULTS_APPLIED_LABEL_KEY] == DEFAULTS_APPLIED
+
+        # A person picks Default (the session PATCH's label, without the live
+        # model switch this fake host can't run): relaunches keep it. A silent
+        # startup write isn't a pick and records nothing.
+        from omnigent.server.routes.sessions.routes_core import _agent_default_pick_label
+
+        assert _agent_default_pick_label(relaunched, True, silent=True) == {}
+        store.update_conversation_with_changes(
+            chat.id,
+            _unset_model_override=True,
+            label_updates=_agent_default_pick_label(relaunched, True, silent=False),
+        )
+        kept = await _launch(app, db_uri, chat.id, host_id)
+        assert kept.model_override is None
+        assert kept.labels[DEFAULTS_APPLIED_LABEL_KEY] == DEFAULTS_DEFAULT_PICKED
 
 
 async def test_the_composer_reads_the_model_and_effort_the_first_launch_pins(

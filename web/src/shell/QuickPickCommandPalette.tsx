@@ -7,6 +7,7 @@ import { useStore } from "zustand";
 import { XIcon } from "lucide-react";
 import { useNavigate } from "@/lib/routing";
 import { useIsMobileViewport } from "@/hooks/useIsMobileViewport";
+import { useTouchClient } from "@/hooks/useTouchClient";
 import {
   openRecentSessionSwitcher,
   useClaimRecentSessionChord,
@@ -94,6 +95,8 @@ export function QuickPickCommandPalette({
 }: CommandPaletteProps) {
   const navigate = useNavigate();
   const isMobile = useIsMobileViewport();
+  // A touch client has no keyboard to press a command's chord on.
+  const touch = useTouchClient();
   const childPage = useStore(paletteChildPageStore, (state) => state.page);
   // A verb-first row such as "Archive a Session…" lists sessions alone, searched as the root is:
   // loaded matches, the server's title and message matches with their paging, and archived
@@ -186,6 +189,8 @@ export function QuickPickCommandPalette({
     search,
     { names: "Sessions", messages: "In messages" },
     { labelQuery: sessionsOnly ? query : debouncedQuery, snippetQuery: debouncedQuery },
+    // Every row names the same few agents, so on a phone the title gets the room.
+    { showAgent: !isMobile },
   );
   // Picked by kind, so a page kind nothing builds yet lists no rows instead of another page's.
   const activePage = (() => {
@@ -237,12 +242,13 @@ export function QuickPickCommandPalette({
               // A command is a short name; a quiet underline marks the words the query hit.
               matchHighlight: "underline",
               icon: <action.icon />,
-              shortcut: action.shortcut,
+              shortcut: touch ? undefined : action.shortcut,
               value: { kind: "action", action },
             })),
             // Registry commands without a feature are the app's own, so they list as Actions.
             ...commandItems.map((item): QuickPickItem<PaletteRow> => ({
               ...item,
+              shortcut: touch ? undefined : item.shortcut,
               group: item.group ?? "Actions",
               matchHighlight: "underline",
             })),
@@ -464,7 +470,11 @@ export function QuickPickCommandPalette({
       historyKey={sessionsOnly || picking ? undefined : COMMAND_HISTORY_KEY}
       // Sessions lead, unless the query names a command from a word's start, such as "settings".
       sourcesFirst
-      placeholder={pageCopy?.placeholder ?? search.placeholder}
+      placeholder={
+        pageCopy?.placeholder ??
+        // The desktop hint doesn't fit beside the close button.
+        (isMobile ? (sessionsOnly ? "Search sessions" : "Search") : search.placeholder)
+      }
       segments={segments}
       query={childPage && !picking ? pageQuery : query}
       onQueryChange={(next) => {
