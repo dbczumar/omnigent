@@ -255,6 +255,7 @@
    * tracked here for symmetry/introspection but is intentionally NOT added to
    * the content top inset to avoid double-counting the header band. */
   --omnigent-header-height: 3.5rem; /* Default content clearance. */
+  --omnigent-page-extra-top: 1.5rem; /* PageScroll's gap below the header. */
   --omnigent-safe-top: max(
     env(safe-area-inset-top, 0px),
     var(--omnigent-android-safe-area-top, 0px)
@@ -564,6 +565,16 @@
 
 /* Density rules above are unlayered, so opted-in app targets need the same cascade priority. */
 :is(.composer-add-menu, .composer-host-menu, .composer-agent-menu) .mobile-touch-target {
+  @apply mobile-touch-target;
+}
+
+/* Every control in a ticket's detail is a tap target on a phone. Pills and links inside
+   text (comments, descriptions) stay inline, so lines of prose keep their height. */
+.factory-ticket-touch
+  :is(button, a[href], input:not([type="hidden"]), select, [role="button"], [role="combobox"]):not(
+    :is(p, blockquote, h1, h2, h3, h4, h5, h6, [data-streamdown]) *,
+    [data-streamdown]
+  ) {
   @apply mobile-touch-target;
 }
 
@@ -1256,9 +1267,21 @@ html:not(.dark) .conversations-sidebar:not(.is-peek) {
   }
 }
 
-[data-chat-surface] .chat-conversation-content {
+/* Clears the overlaid phone composer. A child box rather than padding: the
+ * stick-to-bottom observer measures the content box only, so a padding change
+ * (the composer shrinking after a send) reads as the reader scrolling up and
+ * drops the follow on the streaming reply. The negative margin cancels the
+ * content's flex gap. */
+.chat-composer-clearance {
+  display: none;
+}
+
+[data-chat-surface] .chat-composer-clearance {
   @variant max-md {
-    padding-bottom: calc(var(--session-composer-height, 0px) + 1.5rem);
+    display: block;
+    flex-shrink: 0;
+    height: var(--session-composer-height, 0px);
+    margin-top: -1rem;
   }
 }
 
@@ -1681,6 +1704,47 @@ html[data-electron-mac] .breadcrumb-folder {
   margin-top: calc(var(--omnigent-header-height) + max(0px, var(--omnigent-safe-top) - 0.5rem));
 }
 
+/* On a phone a routed page's text would scroll into view around the floating menu button, so
+ * its header is a solid 48px bar that also keeps taps off the content beneath, and the page
+ * clears that instead of the taller session header. The new-chat landing has no PageScroll and
+ * keeps its see-through header. */
+[data-page-chrome]:has([data-page-scroll]) {
+  @variant max-md {
+    --omnigent-header-height: 48px;
+    --omnigent-page-extra-top: 0px; /* The bar's own padding already spaces the title. */
+
+    & .chat-header[data-page-header] {
+      /* A solid bar must sit below the native status bar, not tuck into it. */
+      --omnigent-header-top-overlap: 0px;
+      height: 48px;
+      padding-block: 2px;
+      pointer-events: auto;
+      background: var(--app-shell-bg, var(--background));
+    }
+    /* The bar is opaque, so the settings fade would only dim the first row. */
+    & .settings-mobile-header::before {
+      content: none;
+    }
+  }
+}
+/* In the native shells the header sits below the status bar; fill that strip too. */
+:is([data-ios-native], [data-android-native])
+  [data-page-chrome]:has([data-page-scroll])
+  .chat-header[data-page-header] {
+  @variant max-md {
+    &::after {
+      position: absolute;
+      right: 0;
+      bottom: 100%;
+      left: 0;
+      height: var(--omnigent-safe-top);
+      pointer-events: none;
+      content: "";
+      background: var(--app-shell-bg, var(--background));
+    }
+  }
+}
+
 /* Settings pages scroll under the mobile header's fade, like the session header. */
 .settings-mobile-header {
   @variant max-md {
@@ -1988,6 +2052,7 @@ body {
     --desktop-ui-font-size: 15px;
     --mobile-ui-font-size: var(--desktop-ui-font-size);
     --omnigent-header-height: 76px;
+    --omnigent-page-extra-top: 0.5rem;
     --ui-ramp-anchor: var(--mobile-ui-font-size);
     --text-sm: calc(var(--mobile-ui-font-size) - 1px);
     --text-ui: var(--mobile-ui-font-size);

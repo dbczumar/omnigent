@@ -316,6 +316,7 @@ function renderWorkspace(
     showGithubTab?: boolean;
     agentBoardId?: string | null;
     agentFilesOpen?: boolean;
+    agentPlanShown?: boolean;
     showContentSearch?: boolean;
     showFilesPanel?: boolean;
     showBrowserTab?: boolean;
@@ -398,6 +399,7 @@ function renderWorkspace(
           showGithubTab={overrides.showGithubTab ?? false}
           agentBoardId={overrides.agentBoardId ?? null}
           agentFilesOpen={overrides.agentFilesOpen}
+          agentPlanShown={overrides.agentPlanShown}
           showBrowserTab={overrides.showBrowserTab ?? false}
           showChromeBrowser={overrides.showChromeBrowser}
           chromeBrowserPending={overrides.chromeBrowserPending}
@@ -629,6 +631,31 @@ describe("WorkspacePanel surface presentation", () => {
     expect(screen.getByRole("tab", { name: "Files" })).toBeInTheDocument();
     expect(screen.getByRole("tab", { name: "Tasks" })).toBeInTheDocument();
     expect(screen.queryByRole("tab", { name: "Changes" })).toBeNull();
+  });
+
+  it("gives an agent chat with a plan a Plan tab beside its Tasks, showing the chat's steps", () => {
+    vi.spyOn(identity, "authenticatedFetch").mockResolvedValue(
+      new Response(JSON.stringify({ data: [], projects: [], truncated: false }), { status: 200 }),
+    );
+    const { onRightRailTabChange } = renderWorkspace({
+      agentBoardId: "p-agent",
+      agentPlanShown: true,
+      rightRailTab: "plan",
+    });
+    expect(screen.getByRole("tab", { name: "Tasks" })).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: "Plan" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByTestId("tasks-panel")).toBeInTheDocument();
+    fireEvent.mouseDown(screen.getByRole("tab", { name: "Tasks" }), { button: 0, ctrlKey: false });
+    expect(onRightRailTabChange).toHaveBeenCalledWith("tasks");
+  });
+
+  it("shows no Plan tab on an agent chat without a plan", () => {
+    vi.spyOn(identity, "authenticatedFetch").mockResolvedValue(
+      new Response(JSON.stringify({ data: [], projects: [], truncated: false }), { status: 200 }),
+    );
+    renderWorkspace({ agentBoardId: "p-agent", rightRailTab: "tasks" });
+    expect(screen.getByRole("tab", { name: "Tasks" })).toBeInTheDocument();
+    expect(screen.queryByRole("tab", { name: "Plan" })).toBeNull();
   });
 
   it("offers unpinned pages in + without requiring shell or browser support", () => {

@@ -12,6 +12,7 @@ export type WorkspaceScopeView =
   | "chrome-browser"
   | "github"
   | "tasks"
+  | "plan"
   | "subagents"
   | "empty"
   | "content-search"
@@ -38,6 +39,8 @@ export interface WorkspaceViewAvailability {
   showGithubTab: boolean;
   /** Whether the session has a Tasks page. */
   showTasksTab: boolean;
+  /** Whether an agent chat has a plan to show beside its Tasks; absent reads as none. */
+  showPlanTab?: boolean;
   showContentSearch: boolean;
   hasAgentTree: boolean;
   /** Phones show side chats in their own drawer, not the rail. */
@@ -92,13 +95,15 @@ export function resolveWorkspaceActiveView(
             ? "github"
             : rightRailTab === "tasks" && availability.showTasksTab
               ? "tasks"
-              : rightRailTab === "subagents" && availability.hasAgentTree
-                ? "subagents"
-                : rightRailTab === null
-                  ? "empty"
-                  : rightRailTab === "content-search" && availability.showContentSearch
-                    ? "content-search"
-                    : "files";
+              : rightRailTab === "plan" && availability.showPlanTab === true
+                ? "plan"
+                : rightRailTab === "subagents" && availability.hasAgentTree
+                  ? "subagents"
+                  : rightRailTab === null
+                    ? "empty"
+                    : rightRailTab === "content-search" && availability.showContentSearch
+                      ? "content-search"
+                      : "files";
   return {
     terminalKey,
     filePath: terminalKey === null ? selectedFilePath : null,

@@ -1368,6 +1368,12 @@ def create_hosts_router(
         harness: str | None = None
         if agent_store is not None and agent_cache is not None:
             harness = await _resolve_agent_harness(target.conv, agent_store, agent_cache)
+        from omnigent.server.routes._sessions.helpers import _apply_agent_launch_defaults
+
+        # Before any host-side state, so a slow host can't strand the launch.
+        await _apply_agent_launch_defaults(
+            target.conv, conversation_store, harness, host_registry, conn
+        )
 
         git_branch: str | None = None
         worktree = None

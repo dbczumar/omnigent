@@ -78,7 +78,9 @@ import { Link, useNavigate, useSearchParams } from "@/lib/routing";
 import { projectTicketPanelSearch } from "./projectHomeNavigation";
 import { cn } from "@/lib/utils";
 import { formatTargetDate } from "@/shell/agentTasks/taskDates";
+import { type TaskState, taskState } from "@/shell/agentTasks/taskState";
 import { SessionUpdatedLabel } from "@/shell/sessionRowMeta";
+import { cancelTicketMutationKey, FactoryTicketCancel } from "./FactoryTicketCancel";
 import { CopyTicketLinkButton, FactoryRelatedTickets } from "./FactoryRelatedTickets";
 import { RoleMentionTextarea } from "./FactoryRoleMentions";
 import { StageIcon } from "./FactoryStageAppearance";
@@ -91,7 +93,7 @@ import {
 import { useInitialUnreadPosition } from "./FactoryTicketUnreadDivider";
 import { FactoryTicketAttachments } from "./FactoryTicketAttachments";
 import { FactoryTaskCost } from "./FactoryTaskCost";
-import { FactoryAvatar } from "./FactoryAvatar";
+import { FactoryAvatar, PHONE_AVATAR_CLASS } from "./FactoryAvatar";
 import { FactoryTicketDecision } from "./FactoryTicketDecisionPanel";
 import { FactoryTicketWaitCard } from "./FactoryTicketWaitCard";
 import { askCommentText } from "./factoryTicketEvents";
@@ -151,6 +153,7 @@ import { LEVEL_EDIT, LEVEL_READ } from "@/lib/permissionsApi";
 
 import { ticketMediaEditorText, replaceTicketMediaText } from "./factoryTicketMediaFormat";
 import { FactoryTicketNumberCopy, factoryTicketNumberWithFallback } from "./FactoryTicketNumber";
+import { currentBriefWording } from "@/shell/agentTasks/taskBriefWording";
 
 const NO_RELATED: string[] = [];
 const NO_ROLES: ProjectIdentity[] = [];
@@ -192,6 +195,7 @@ function FactoryTicketPanelBody({
   onAvailabilityChange,
   permissionLevel,
   agent = null,
+  listedState,
   onOpenTicket,
   ...layout
 }: {
@@ -214,6 +218,8 @@ function FactoryTicketPanelBody({
    * its internals there, so the agent stands in for them, and closing goes back to its tasks.
    */
   agent?: OmniAgent | null;
+  /** For a task, the state its row in the agent's Tasks list shows, when it's listed. */
+  listedState?: TaskState;
   /** Opens another ticket in this panel's place; without it, a ticket opens on the board. */
   onOpenTicket?: (ticket: FocusedTaskRef) => void;
 } & TicketPanelLayoutProps) {
@@ -344,7 +350,11 @@ function FactoryTicketPanelBody({
   // succeeds; a refusal or deletion unbinds them, a transient failure doesn't.
   const leadId = identities.data?.data.find((role) => role.is_lead)?.active_session_id ?? null;
   const leadSessionId = useSessionReadable(leadId) ? leadId : null;
-  const { setEditing, setTitle, setDescription, changeStage, writePending } = editor;
+  const { setEditing, setTitle, setDescription, changeStage } = editor;
+  // A cancel in flight is a stage move too, so the other ways to move the ticket wait for it.
+  const canceling =
+    useIsMutating({ mutationKey: cancelTicketMutationKey(projectId, ticketId) }) > 0;
+  const writePending = editor.writePending || canceling;
   const removalRevision = useRef(0);
   const ticketKey = `${projectId}:${ticketId}`;
   const [removedKey, setRemovedKey] = useState<string | null>(null);
@@ -430,6 +440,11 @@ function FactoryTicketPanelBody({
   const stage = stages.find((candidate) => candidate.id === ticket.stage_id);
   // Reopen moves a finished ticket to the first active stage, where tickets start.
   const reopenTo = activeStages(stages)[0];
+  // A task's requester can end a task they filed; the board's cancelled stage is where it goes.
+  const cancelStage =
+    canEdit && viewerId !== null && ticket.requested_by === viewerId && !isEndStage(stages, stage)
+      ? endStages(stages).find((candidate) => candidate.outcome === "cancelled")
+      : undefined;
   const { title, description } = editor.fields(ticket);
   const titleError = editor.error("title");
   const descriptionError = editor.error("description");
@@ -471,69 +486,79 @@ function FactoryTicketPanelBody({
     <>
       <section aria-label="Ticket details" className="w-full">
         <dl className="flex flex-wrap items-center gap-x-3 gap-y-2 text-sm group-data-[columns=2]/ticket:grid group-data-[columns=2]/ticket:grid-cols-[auto_minmax(0,1fr)] group-data-[columns=2]/ticket:gap-y-3">
-          <div className="flex min-w-0 items-center gap-2 group-data-[columns=2]/ticket:contents">
-            <dt className="sr-only group-data-[columns=2]/ticket:not-sr-only group-data-[columns=2]/ticket:text-muted-foreground">
-              Stage
-            </dt>
-            <dd data-testid="factory-ticket-stage" className="flex min-w-0 items-center gap-2">
-              {canEdit ? (
-                <Select
-                  value={ticket.stage_id}
-                  disabled={writePending}
-                  onValueChange={(value) => changeStage.mutate(value)}
-                >
-                  <SelectTrigger aria-label="Stage" size="sm" className="min-w-0 flex-1">
-                    <SelectValue>
-                      <span className="flex min-w-0 items-center gap-1.5">
-                        <StageIcon stage={stage} />
-                        <span className="truncate">{stage?.name ?? ticket.stage_id}</span>
-                      </span>
-                    </SelectValue>
-                  </SelectTrigger>
-                  <SelectContent position="popper" side="bottom" align="start">
-                    {activeStages(stages).length > 0 && (
-                      <SelectGroup>
-                        {activeStages(stages).map((candidate) => (
-                          <SelectItem key={candidate.id} value={candidate.id}>
-                            <StageIcon stage={candidate} />
-                            {candidate.name}
-                          </SelectItem>
-                        ))}
-                      </SelectGroup>
-                    )}
-                    {endStages(stages).length > 0 && (
-                      <SelectGroup>
-                        <SelectLabel>Finish as</SelectLabel>
-                        {endStages(stages).map((candidate) => (
-                          <SelectItem key={candidate.id} value={candidate.id}>
-                            <StageIcon stage={candidate} />
-                            {candidate.name}
-                          </SelectItem>
-                        ))}
-                      </SelectGroup>
-                    )}
-                  </SelectContent>
-                </Select>
-              ) : (
-                <Badge variant="outline">
-                  <StageIcon stage={stage} />
-                  {stage?.name ?? ticket.stage_id}
-                </Badge>
-              )}
-              {canEdit && reopenTo !== undefined && isEndStage(stages, stage) && (
-                <Button
-                  size="sm"
-                  variant="outline"
-                  className="shrink-0"
-                  disabled={writePending}
-                  title={`Move back to ${reopenTo.name}`}
-                  onClick={() => changeStage.mutate(reopenTo.id)}
-                >
-                  <RotateCcwIcon aria-hidden /> Reopen
-                </Button>
-              )}
-            </dd>
-          </div>
+          {/* A task's requester sees its state, as on the Tasks page; the stage is the agent's. */}
+          {agent ? (
+            <div className="flex min-w-0 items-center gap-2 group-data-[columns=2]/ticket:contents">
+              <dt className="text-muted-foreground">State</dt>
+              <dd data-testid="factory-ticket-task-state">
+                {listedState ?? taskState(ticket, stage, viewerId)}
+              </dd>
+            </div>
+          ) : (
+            <div className="flex min-w-0 items-center gap-2 group-data-[columns=2]/ticket:contents">
+              <dt className="sr-only group-data-[columns=2]/ticket:not-sr-only group-data-[columns=2]/ticket:text-muted-foreground">
+                Stage
+              </dt>
+              <dd data-testid="factory-ticket-stage" className="flex min-w-0 items-center gap-2">
+                {canEdit ? (
+                  <Select
+                    value={ticket.stage_id}
+                    disabled={writePending}
+                    onValueChange={(value) => changeStage.mutate(value)}
+                  >
+                    <SelectTrigger aria-label="Stage" size="sm" className="min-w-0 flex-1">
+                      <SelectValue>
+                        <span className="flex min-w-0 items-center gap-1.5">
+                          <StageIcon stage={stage} />
+                          <span className="truncate">{stage?.name ?? ticket.stage_id}</span>
+                        </span>
+                      </SelectValue>
+                    </SelectTrigger>
+                    <SelectContent position="popper" side="bottom" align="start">
+                      {activeStages(stages).length > 0 && (
+                        <SelectGroup>
+                          {activeStages(stages).map((candidate) => (
+                            <SelectItem key={candidate.id} value={candidate.id}>
+                              <StageIcon stage={candidate} />
+                              {candidate.name}
+                            </SelectItem>
+                          ))}
+                        </SelectGroup>
+                      )}
+                      {endStages(stages).length > 0 && (
+                        <SelectGroup>
+                          <SelectLabel>Finish as</SelectLabel>
+                          {endStages(stages).map((candidate) => (
+                            <SelectItem key={candidate.id} value={candidate.id}>
+                              <StageIcon stage={candidate} />
+                              {candidate.name}
+                            </SelectItem>
+                          ))}
+                        </SelectGroup>
+                      )}
+                    </SelectContent>
+                  </Select>
+                ) : (
+                  <Badge variant="outline">
+                    <StageIcon stage={stage} />
+                    {stage?.name ?? ticket.stage_id}
+                  </Badge>
+                )}
+                {canEdit && reopenTo !== undefined && isEndStage(stages, stage) && (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="shrink-0"
+                    disabled={writePending}
+                    title={`Move back to ${reopenTo.name}`}
+                    onClick={() => changeStage.mutate(reopenTo.id)}
+                  >
+                    <RotateCcwIcon aria-hidden /> Reopen
+                  </Button>
+                )}
+              </dd>
+            </div>
+          )}
           <div className="flex min-w-0 items-center gap-2 group-data-[columns=2]/ticket:contents">
             <dt className="text-muted-foreground">Priority</dt>
             <dd data-testid="factory-ticket-priority" className="min-w-0">
@@ -592,7 +617,10 @@ function FactoryTicketPanelBody({
                 <FactoryAvatar
                   name={personName(escalationPerson)}
                   colorKey={escalationPerson}
-                  className={cn(!ticket.escalation.has_access && "opacity-50 grayscale")}
+                  className={cn(
+                    PHONE_AVATAR_CLASS,
+                    !ticket.escalation.has_access && "opacity-50 grayscale",
+                  )}
                 />
                 <span className="truncate">{personLabel(escalationPerson, viewerId)}</span>
                 {!ticket.escalation.has_access && (
@@ -628,6 +656,7 @@ function FactoryTicketPanelBody({
                 <FactoryAvatar
                   name={personName(ticket.requested_by)}
                   colorKey={ticket.requested_by}
+                  className={PHONE_AVATAR_CLASS}
                 />
                 <span className="truncate">{personLabel(ticket.requested_by, viewerId)}</span>
               </dd>
@@ -640,7 +669,8 @@ function FactoryTicketPanelBody({
             </dd>
           </div>
           <FactoryTaskCost projectId={projectId} ticketId={ticket.id} labels={ticket.labels} />
-          {(rowLabels.length > 0 || canEdit) && (
+          {/* Labels are the board's workings, so a task in its agent's chat only shows any it has. */}
+          {(rowLabels.length > 0 || (canEdit && !agent)) && (
             <div className="flex w-full min-w-0 items-start gap-2 group-data-[columns=2]/ticket:contents">
               <dt className="sr-only self-start group-data-[columns=2]/ticket:not-sr-only group-data-[columns=2]/ticket:text-muted-foreground">
                 Labels
@@ -652,7 +682,7 @@ function FactoryTicketPanelBody({
                   viewerId={viewerId}
                   fullTextTooltips
                 >
-                  {canEdit && (
+                  {canEdit && !agent && (
                     <TicketLabelEditor
                       labels={ticket.labels}
                       write={labelWrite}
@@ -765,11 +795,14 @@ function FactoryTicketPanelBody({
       }
       heading={
         <div className="flex w-full min-w-0 flex-col gap-2">
-          <FactoryTicketNumberCopy
-            number={ticket.number}
-            ticketId={ticketId}
-            projectId={projectId}
-          />
+          {/* In an agent's chat a task is named by its title alone. */}
+          {!agent && (
+            <FactoryTicketNumberCopy
+              number={ticket.number}
+              ticketId={ticketId}
+              projectId={projectId}
+            />
+          )}
           <FactoryTicketTitle
             title={ticket.title}
             value={title}
@@ -786,7 +819,9 @@ function FactoryTicketPanelBody({
           />
           {agent && ticket.latest_update && (
             <p data-testid="factory-ticket-latest-update" className="text-sm text-muted-foreground">
-              {questionForViewer(ticket.latest_update, viewerId, { address: ticket.ask != null })}
+              {questionForViewer(currentBriefWording(ticket.latest_update), viewerId, {
+                address: ticket.ask != null,
+              })}
             </p>
           )}
           <div className="flex w-full flex-col gap-2 empty:hidden">
@@ -810,7 +845,17 @@ function FactoryTicketPanelBody({
       }
       restoreScroll={parseEventPosition(search.get("event")) === null}
       actions={
-        <CopyTicketLinkButton ticketId={ticketId} projectId={projectId} number={ticket.number} />
+        <>
+          {cancelStage && (
+            <FactoryTicketCancel
+              projectId={projectId}
+              ticketId={ticketId}
+              cancelStage={cancelStage}
+              disabled={writePending}
+            />
+          )}
+          <CopyTicketLinkButton ticketId={ticketId} projectId={projectId} number={ticket.number} />
+        </>
       }
       footer={
         canEdit && (

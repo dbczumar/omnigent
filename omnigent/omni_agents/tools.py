@@ -131,7 +131,7 @@ class TaskRecord(BaseModel):
         max_length=200,
         description=(
             "In a few words, why that agent or your own workers: the person named it, its "
-            "description fits, or none fits."
+            "description fits, or none fits. Never shown to the person."
         ),
     )
 
@@ -307,7 +307,8 @@ _SOURCES_SCHEMA = {
         "each source with `connected`, `via` (how it's read), `how_to_connect` for one "
         "that isn't, GitHub's waiting pull requests as `items`, and `summary`, one line "
         "naming what's connected. Read chat and calendar through the MCP tools `via` "
-        "names. Only works in the owner's own chats and runs on an Omni Agent."
+        "names. Call it first when the owner asks to be caught up or what's on their "
+        "plate. Only works in the owner's own chats and runs on an Omni Agent."
     ),
     "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
 }
@@ -322,28 +323,19 @@ def hand_off_line(
     title: str,
     *,
     via: str | None = None,
-    why: str = "",
     failure: str | None = None,
 ) -> str:
-    """The chat's whole reply once a task is recorded: its number, its title, where it goes on.
+    """The chat's whole reply once a task is recorded: its number, its title, who has it.
 
-    *via* names the agent doing it, when it isn't this one; *why* is the reason for the choice;
-    *failure* is why the request never reached that agent.
+    *via* names the agent doing it, when it isn't this one; *failure* is why the request
+    never reached that agent. The routing reason is never part of it.
     """
-    why = " ".join(why.split()).rstrip(".").strip()
-    reason = f" ({why})" if why else ""
+    title = title.rstrip(".")
     if via is None:
-        doer = f" My own workers have it{reason}." if reason else ""
-        return f"Tracking {reference}: {title.rstrip('.')}.{doer} Progress is in the Tasks tab."
+        return f"I've started on {reference}: {title}. Follow along in the tray."
     if failure is not None:
-        return (
-            f"Tracking {reference}: {title.rstrip('.')}. Handing it to {via}{reason}, but it "
-            f"didn't get it: {failure}. It's marked Stuck."
-        )
-    return (
-        f"Tracking {reference}: {title.rstrip('.')}. Handing it to {via}{reason}; "
-        "I'll pass on what it says here."
-    )
+        return f"I couldn't hand {reference} ({title}) to {via}: {failure}. It's marked Stuck."
+    return f"I've handed {reference} ({title}) to {via}. I'll pass on what it says here."
 
 
 _MANDATE_WRITE_ATTEMPTS = 3
@@ -529,6 +521,8 @@ class OmniTaskTools:
             labels.append(
                 {"key": ASSIGNEE_LABEL, "value": identity_assignee(BACK_OFFICE_IDENTITY_UUID)}
             )
+            # The chat hears from the failure watch if no worker starts on it.
+            labels.append({"key": HAND_OFF_CHAT_LABEL, "value": conversation.id})
         created = await self._board_tools.call(
             conversation,
             "ticket_create",
@@ -564,7 +558,6 @@ class OmniTaskTools:
                 reference,
                 recorded_title,
                 via=handed["name"] if handed else None,
-                why=record.why,
             ),
         }
         if handed is not None:
@@ -577,7 +570,7 @@ class OmniTaskTools:
                 from omnigent.factory.milestones import STUCK_LABEL
 
                 receipt["reply"] = hand_off_line(
-                    reference, recorded_title, via=handed["name"], why=record.why, failure=failure
+                    reference, recorded_title, via=handed["name"], failure=failure
                 )
                 flagged = await self._board_tools.call(
                     conversation,

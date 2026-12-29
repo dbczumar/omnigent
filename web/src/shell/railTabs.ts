@@ -13,6 +13,8 @@ export type RightRailTab =
   | "changes"
   | "github"
   | "tasks"
+  // An agent chat's own plan; other sessions show theirs under "tasks".
+  | "plan"
   | "subagents"
   | "browser"
   | "chrome-browser"

@@ -515,6 +515,22 @@ async def test_info_includes_server_version(
     assert body["comment_anchor_metadata"] is True
 
 
+@pytest.mark.asyncio
+async def test_info_reports_when_the_server_started(
+    client: httpx.AsyncClient,
+) -> None:
+    """``GET /v1/info`` says when this process started, so the chat can tell
+    a turn cut off by a restart (its last work predates the start) apart
+    from one that stopped for another reason."""
+    import time
+
+    body = (await client.get("/v1/info")).json()
+    started_at = body["server_started_at"]
+    assert isinstance(started_at, float)
+    assert 0 < started_at <= time.time()
+    assert (await client.get("/v1/info")).json()["server_started_at"] == started_at
+
+
 def _branding_png(color: tuple[int, int, int, int]) -> bytes:
     output = BytesIO()
     Image.new("RGBA", (2, 2), color).save(output, format="PNG")

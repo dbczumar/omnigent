@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from dataclasses import field as dataclass_field
 from typing import TYPE_CHECKING, Any
 
+from fastapi import HTTPException
 from pydantic import ValidationError
 
 from omnigent.errors import ErrorCode, OmnigentError, WrongReplicaError
@@ -95,6 +96,36 @@ def _shared_agent_project(
     return None
 
 
+def _activate_own_agent(
+    factory: FactoryRuntime | None, project: Project, user_id: str | None, host_store: Any
+) -> Project:
+    """Turn on the board of the caller's own agent before a session is filed into it.
+
+    A chat opened straight into an agent's project, as the composer does right after
+    the agent is made, would otherwise run without the agent's guidance and board, and
+    its turns would add nothing to the agent's spend, which Factory records only while
+    the board is on. A board that can't be turned on leaves the session as it was.
+    """
+    from omnigent.omni_agents.activation import ensure_agent_active
+    from omnigent.planes.project_records import factory_enabled
+    from omnigent.server.omni_agents import is_agent_project
+
+    if (
+        factory is None
+        or project.user_id != user_id
+        or not is_agent_project(project.config)
+        or factory_enabled(project.config)
+        or not factory.enabled_for(user_id)
+    ):
+        return project
+    try:
+        return ensure_agent_active(factory, project.id, user_id, host_store=host_store)
+    except (OmnigentError, HTTPException):
+        _logger.warning("Couldn't turn on the board of agent %s", project.id, exc_info=True)
+        # It may have got partway, so read the project as it is now.
+        return factory.project(project.id, refresh_gate=True) or project
+
+
 async def resolve_project_session_create(
     *,
     body: Any,
@@ -105,6 +136,7 @@ async def resolve_project_session_create(
     shared_agents: FactoryRuntime | None = None,
     source_session_id: str | None = None,
     from_agent: bool = False,
+    host_store: Any = None,
 ) -> ProjectCreateResolution:
     """Apply opt-in project defaults before any create-side validation.
 
@@ -121,6 +153,7 @@ async def resolve_project_session_create(
     identity's session for) and *from_agent* (whether a runner sent the request)
     decide which identities it may start. *shared_agents* lets a create path that
     starts no identity sessions still file into an agent shared with the caller.
+    *host_store* checks a host the caller's own agent names when its board is turned on.
     """
     fields_set = set(body.model_fields_set)
     project_id = getattr(body, "project_id", None)
@@ -244,6 +277,11 @@ async def resolve_project_session_create(
             code=ErrorCode.INVALID_INPUT,
         )
 
+    if not shared_agent:
+        # Once the request is known good, so a refused create leaves the board as it was.
+        project = await asyncio.to_thread(
+            _activate_own_agent, factory or shared_agents, project, user_id, host_store
+        )
     return ProjectCreateResolution(
         body=resolved,
         project_id=project_id,

@@ -694,7 +694,7 @@ async def test_a_failing_coordinator_start_backs_off_and_never_holds_up_workers(
     workers = TicketWorkers(app, factory)
     attempts = []
 
-    async def failing(project: Any) -> None:
+    async def failing(project: Any, **_: Any) -> None:
         attempts.append(project.id)
         raise RuntimeError("no runner")
 

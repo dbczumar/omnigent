@@ -1,4 +1,4 @@
-import { render, screen, within } from "@testing-library/react";
+import { cleanup, render, screen, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
 import { expect, it } from "vitest";
@@ -135,4 +135,90 @@ it("keeps a blank target-date label as a chip", () => {
   const card = renderCard({ ...ticket, labels: [{ key: "target-date", value: " " }] });
   expect(within(card).queryByTestId("factory-card-target-date")).toBeNull();
   expect(card).toHaveTextContent("target-date");
+});
+
+function renderCardWithStatus(card: Ticket) {
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <MemoryRouter>
+        <CardStatusProvider projectId="project" enabled visible>
+          <TicketCard ticket={card} unread={false} cancelled={false} selected={false} />
+        </CardStatusProvider>
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+  return screen.getByTestId("factory-ticket-card").parentElement!;
+}
+
+const AGENT_NAME = "UX test p19 release notes";
+const handedOffTicket: Ticket = {
+  ...agentBoardTicket,
+  labels: [
+    ...agentBoardTicket.labels,
+    { key: "omni-task", value: "" },
+    { key: "omni-task-notice", value: "sent" },
+    { key: "omni-via", value: AGENT_NAME },
+    { key: "omni-via-thread", value: "thread-1" },
+    { key: "omni-via-chat", value: "chat-1" },
+    { key: "waiting", value: `on ${AGENT_NAME}, which does it` },
+  ],
+  card_status: {
+    observed_at: 1,
+    wait: { kind: "unknown", reason: null, responders: [], raised_at: null, until: null },
+    agents: null,
+    agents_total: null,
+    agents_total_capped: null,
+  },
+};
+
+it("hides an agent's bookkeeping labels from its task cards", () => {
+  const card = renderCard(handedOffTicket);
+  for (const key of ["omni-task", "omni-via", "omni-via-thread", "omni-via-chat"]) {
+    expect(card).not.toHaveTextContent(key);
+  }
+  expect(card).toHaveTextContent("billing");
+  // Statuses are off here, so the wait still shows as its chip.
+  expect(card).toHaveTextContent("which does it");
+});
+
+it("says which agent a handed-off task waits on, by its whole name", () => {
+  const card = renderCardWithStatus(handedOffTicket);
+  const status = within(card).getByTestId("factory-card-status-text");
+  expect(status).toHaveTextContent(`Waiting on ${AGENT_NAME}`);
+  expect(status).not.toHaveClass("truncate");
+  expect(card).not.toHaveTextContent("waiting:");
+  expect(card).not.toHaveTextContent("which does it");
+  expect(within(card).getByRole("link", { name: handedOffTicket.title })).toHaveAttribute(
+    "title",
+    expect.stringContaining(`Waiting on ${AGENT_NAME}`),
+  );
+});
+
+it("keeps a handed-off task's own wait once someone is asked or the wait changes", () => {
+  const asked = renderCardWithStatus({
+    ...handedOffTicket,
+    ask: { reason: "approved", question: null, responders: [] },
+  });
+  expect(within(asked).queryByText(`Waiting on ${AGENT_NAME}`)).toBeNull();
+  expect(asked).toHaveTextContent("which does it");
+  cleanup();
+
+  const rewritten = renderCardWithStatus({
+    ...handedOffTicket,
+    labels: handedOffTicket.labels.map((label) =>
+      label.key === "waiting" ? { key: "waiting", value: "on Bob for the logs" } : label,
+    ),
+  });
+  expect(within(rewritten).queryByText(`Waiting on ${AGENT_NAME}`)).toBeNull();
+  expect(rewritten).toHaveTextContent("on Bob for the logs");
+});
+
+it("keeps the waiting chip when the card can't show the wait", () => {
+  const card = renderCard({ ...handedOffTicket, card_status: null });
+  expect(card).toHaveTextContent("which does it");
+});
+
+it("sizes a card's avatars up on a phone", () => {
+  const card = renderCard(agentBoardTicket);
+  expect(within(card).getByTestId("factory-avatar")).toHaveClass("max-md:size-6");
 });

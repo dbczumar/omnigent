@@ -582,6 +582,28 @@ _INSTANCE_SCOPED_LABEL_KEYS = frozenset(
 )
 _INSTANCE_SCOPED_LABEL_PREFIXES = (STARTUP_FAILURE_LABEL_PREFIX,)
 
+
+#: Prefix of the server-owned labels holding what a session last used on each
+#: harness it left, keyed by the built-in agent's name, so switching back restores it.
+HARNESS_SETTINGS_LABEL_PREFIX = "omnigent.harness_settings."
+
+
+@dataclass(frozen=True)
+class RestoredHarnessSettings:
+    """
+    Settings a session gets back when it switches to a harness it used before.
+
+    :param model_override: The model it ran there, e.g. ``"claude-opus-4-8"``.
+    :param reasoning_effort: The effort it ran there, e.g. ``"medium"``.
+    :param terminal_launch_args: Launch flags carrying its permission mode
+        there, e.g. ``["--permission-mode", "auto"]``.
+    """
+
+    model_override: str | None = None
+    reasoning_effort: str | None = None
+    terminal_launch_args: list[str] | None = None
+
+
 # Source identity belongs only to the original imported session, and a fork is
 # born unarchived so it must not inherit its parent's archive time. The sandbox
 # repository records what THIS session's sandbox was built from and a relaunch
@@ -3393,6 +3415,7 @@ class ConversationStore(ABC):
         carry_history_into_native: bool,
         presentation_labels: dict[str, str],
         dropped_label_keys: frozenset[str] = frozenset(),
+        restored_settings: RestoredHarnessSettings | None = None,
     ) -> Conversation:
         """
         Rebind a session in place to another built-in agent, keeping its id.
@@ -3409,6 +3432,9 @@ class ConversationStore(ABC):
             from this session's items on its first launch.
         :param presentation_labels: Target harness UI/wrapper labels.
         :param dropped_label_keys: Extra old-harness labels to drop.
+        :param restored_settings: What the session last used on the target
+            harness, applied in place of the cleared model, effort and launch
+            args; ``None`` starts the target on its defaults.
         :returns: The updated :class:`Conversation`.
         :raises ConversationNotFoundError: If the session does not exist.
         """

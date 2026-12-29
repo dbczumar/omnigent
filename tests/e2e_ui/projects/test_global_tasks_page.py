@@ -96,8 +96,8 @@ def test_tasks_page_lists_both_boards_and_answers_an_ask_in_place(
     needs_you = page.get_by_test_id("global-tasks-needs-you")
     expect(needs_you.get_by_text("Pick the export format")).to_be_visible(timeout=60_000)
     expect(needs_you.get_by_text(question)).to_be_visible()
-    in_progress = page.get_by_test_id("global-tasks-group-in-progress")
-    expect(in_progress.get_by_text("Draft the launch post")).to_be_visible()
+    not_started = page.get_by_test_id("global-tasks-group-not-started")
+    expect(not_started.get_by_text("Draft the launch post")).to_be_visible()
     # The nav's Tasks row counts what needs you, not the old Inbox's sources.
     tasks_badge = page.get_by_test_id("inbox-button").get_by_label("1 thing needs you")
     expect(tasks_badge).to_have_text("1")

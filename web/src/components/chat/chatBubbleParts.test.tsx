@@ -2654,6 +2654,21 @@ describe("AssistantBubble in an Omni Agent thread", () => {
     expect(screen.queryByText("Let me check.") !== null).toBe(narrationShown);
     expect(fetchMock).not.toHaveBeenCalled();
   });
+
+  it.each([
+    [{ omni_agent_thread: "agent_1" }, true],
+    [{}, false],
+  ])("with labels %o says a reply-less last turn ended: %s", (labels, noticeShown) => {
+    useChatStore.setState({ sessionStatus: "idle" });
+    const client = new QueryClient();
+    client.setQueryData(["session", "conv_retry"], { projectId: null, labels });
+    render(
+      <QueryClientProvider client={client}>
+        <BubbleView bubble={{ ...bubble, items: [bubble.items[1]!] }} isLastAssistant />
+      </QueryClientProvider>,
+    );
+    expect(screen.queryByText("This turn ended without a reply.") !== null).toBe(noticeShown);
+  });
 });
 
 it("shows a comment on an agent's task as one line in the agent's chat", async () => {

@@ -126,6 +126,11 @@ interface HeaderConversationMenuProps {
    * move); its sidebar row still offers them.
    */
   agentChat?: boolean;
+  /**
+   * The agent an agent chat is with. The chat is named after it, so the phone menu's
+   * header shows it rather than the session's generated title, which shows nowhere else.
+   */
+  agentName?: string | null;
 }
 
 export function HeaderConversationMenu({
@@ -145,6 +150,7 @@ export function HeaderConversationMenu({
   viewItems = null,
   workspaceItems = null,
   agentChat = false,
+  agentName = null,
 }: HeaderConversationMenuProps) {
   const hasFixedFactoryProject = useFactorySessionProjectFixed();
   const navigate = useNavigate();
@@ -189,6 +195,8 @@ export function HeaderConversationMenu({
   const canAddAgent = !isArchived && info !== "loading" && info.sibling_sessions;
   const addAgentPath = `/?sibling=${encodeURIComponent(conversation.id)}`;
   const label = conversationDisplayLabel(conversation);
+  // The Delete dialog keeps the chat's own label so it can't read as deleting the agent.
+  const headerTitle = (agentChat ? agentName : null) ?? label;
   // Mobile taps need a bigger target than the dense desktop row.
   const itemClass = cn("mobile-touch-target", isMobile && "gap-2.5 px-2.5 py-2");
   // Share and Agent info reach this menu on mobile from the header's legacy
@@ -351,6 +359,7 @@ export function HeaderConversationMenu({
       forkDisabledReason,
       canMarkUnread: canFlagUnread(conversation),
       canCreateAutomation,
+      canRename: !agentChat,
       archived: isArchived,
       desktopShortcuts,
     },
@@ -478,15 +487,18 @@ export function HeaderConversationMenu({
       )}
       {/* Rename is also reachable on desktop by clicking the breadcrumb title
           (HeaderTitle); on mobile the native shells hide the breadcrumb, so this
-          menu is the sole entry point. */}
-      <DropdownMenuItem
-        data-testid="header-rename-conversation"
-        className={itemClass}
-        onSelect={() => setRenameOpen(true)}
-      >
-        <PencilIcon className="size-3.5" />
-        Rename
-      </DropdownMenuItem>
+          menu is the sole entry point. An agent chat is named after its agent, so
+          there's no title of its own to rename. */}
+      {!agentChat && (
+        <DropdownMenuItem
+          data-testid="header-rename-conversation"
+          className={itemClass}
+          onSelect={() => setRenameOpen(true)}
+        >
+          <PencilIcon className="size-3.5" />
+          Rename
+        </DropdownMenuItem>
+      )}
       {/* A muted session can't be flagged unread, matching its row menu. */}
       {canFlagUnread(conversation) && !agentChat && (
         <DropdownMenuItem
@@ -618,7 +630,7 @@ export function HeaderConversationMenu({
           )}
         >
           {isMobile && !projectPickerOpen && (
-            <SessionMenuHeader title={label} workingDirectory={workingDirectory} />
+            <SessionMenuHeader title={headerTitle} workingDirectory={workingDirectory} />
           )}
           {projectPickerOpen && canMoveProject ? (
             <>

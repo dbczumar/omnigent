@@ -184,6 +184,7 @@ export const SessionHarnessPicker = memo(function SessionHarnessPicker({
     (state) => state.costControlModeOverride,
   );
   const routingOn = costRoutingEligible && costControlModeOverride === "on";
+  const requestedModel = useSessionField(sessionId, (s) => s.sessionModelOverride) ?? null;
   const {
     effectiveModel,
     modelLabel,
@@ -307,7 +308,10 @@ export const SessionHarnessPicker = memo(function SessionHarnessPicker({
   const selectModelWithEffort = (modelId: string | null, effort: string) => {
     cancelCycle();
     void apply(async () => {
-      if (!(await changeModel(modelId, effort))) return;
+      // Already on that model: only the effort changes, so no `/model` is sent.
+      const current =
+        modelId === requestedModel && (modelId === null || modelId === pickerSelectedModel);
+      if (!current && !(await changeModel(modelId, effort))) return;
       await useChatStore.getState().setEffort(effort, ...target);
     }, modelPickWakesSession);
   };

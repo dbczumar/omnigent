@@ -20,8 +20,10 @@ import {
   resetTaskFocusForTesting,
   useTaskDetailShown,
 } from "@/store/taskFocus";
+import { MobilePanelDrawer } from "@/shell/MobilePanelDrawer";
 import { TaskComposerTray, useTaskFocusLink } from "./TaskComposerTray";
 import { TARGET_DATE_LABEL } from "@/projectHome/factoryTicketLabels";
+import { TICKET_SECTION_HEADING_CLASS } from "@/projectHome/factoryBoardStyles";
 import { formatTargetDate, TaskDetail, taskState } from "./TaskDetail";
 
 const VIEWER = "ada@example.com";
@@ -46,10 +48,17 @@ interface FakeServer {
   comments: string[];
   milestones: TaskMilestones;
   milestoneWrites: { method: string; path: string; body: Record<string, unknown> }[];
+  stageWrites: Record<string, unknown>[];
+  /** Why the server refuses a stage move, if it does. */
+  stageRefusal?: string;
   /** Whether the ticket is on Omni's own board, so Omni stands in for its roles. */
   onAgentBoard: boolean;
   settingsFail: boolean;
   sessions: Partial<TicketSession>[];
+  /** Whether the agent's Tasks list says anyone has picked the task up. */
+  started?: boolean;
+  /** Whether the Tasks list says something under the task waits on the viewer. */
+  needsYou?: boolean;
 }
 
 const OMNI = {
@@ -135,6 +144,7 @@ beforeEach(() => {
     comments: [],
     milestones: { task_id: TICKET_ID, progress: null, data: [] },
     milestoneWrites: [],
+    stageWrites: [],
     onAgentBoard: true,
     settingsFail: false,
     sessions: [{ session_id: "conv_builder" }],
@@ -145,6 +155,24 @@ beforeEach(() => {
     const method = init?.method ?? "GET";
     const body = typeof init?.body === "string" ? JSON.parse(init.body) : {};
     if (path === "/v1/me") return json({ user_id: VIEWER });
+    if (path === "/v1/factory/tasks")
+      return json({
+        truncated: false,
+        projects: [],
+        agents: [],
+        data: [
+          {
+            id: TICKET_ID,
+            project_id: PROJECT_ID,
+            stage:
+              server.ticket.stage_id === "dropped"
+                ? { id: "dropped", name: "Won't do", is_complete: true, outcome: "cancelled" }
+                : { id: "in_progress", name: "Build", is_complete: false, outcome: null },
+            needs_you: server.needsYou ?? false,
+            started: server.started,
+          },
+        ],
+      });
     if (path === "/v1/info") return json(FALLBACK_SERVER_INFO);
     if (path === "/v1/omni-agents") return json({ data: server.onAgentBoard ? [OMNI] : [] });
     if (path === `${TICKET}/sessions`) return json({ data: server.sessions, next_cursor: null });
@@ -205,6 +233,12 @@ beforeEach(() => {
       server.events.push(entry);
       server.ticket = { ...server.ticket, last_position: entry.position };
       return json({ ticket: server.ticket, comment: entry });
+    }
+    if (path === TICKET && method === "PATCH" && body.stage_id) {
+      server.stageWrites.push(body);
+      if (server.stageRefusal) return json({ detail: server.stageRefusal }, 403);
+      server.ticket = { ...server.ticket, stage_id: body.stage_id };
+      return json(server.ticket);
     }
     if (path === TICKET && method === "PATCH" && body.priority) {
       // The server's rule: only a Manager changes priority, except raising it to Urgent.
@@ -311,6 +345,36 @@ it("leaves the task's progress posts out of its activity, showing it as the late
   expect(screen.getByTestId("factory-ticket-latest-update")).toHaveTextContent(progress);
   expect(screen.getAllByText(progress)).toHaveLength(1);
   expect(screen.queryByText("Work update")).toBeNull();
+});
+
+it("rewords a progress brief stored before sub-tasks had their name", async () => {
+  server.ticket = {
+    ...server.ticket,
+    ask: null,
+    latest_update: "0 of 2 milestones done. Next: “Fix merged”.",
+  };
+  mount(<TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={() => undefined} />);
+  expect(await screen.findByTestId("factory-ticket-latest-update")).toHaveTextContent(
+    "0 of 2 sub-tasks done. Next: “Fix merged”.",
+  );
+  expect(document.body).not.toHaveTextContent(/milestone/i);
+});
+
+it("names the task by its title alone, with every section headed alike", async () => {
+  server.permissionLevel = LEVEL_EDIT;
+  server.ticket = { ...server.ticket, number: 17 };
+  mount(<TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={() => undefined} />);
+  const panel = await screen.findByTestId("factory-ticket-panel");
+  const subtasks = await within(panel).findByRole("region", { name: "Sub-tasks" });
+  expect(await within(subtasks).findByTestId("task-subtasks-empty")).toHaveTextContent(
+    "No sub-tasks yet.",
+  );
+  expect(within(panel).queryByRole("button", { name: "Copy T-17" })).toBeNull();
+  const headings = within(panel).getAllByRole("heading", { level: 3 });
+  expect(headings.map((heading) => heading.textContent)).toEqual(
+    expect.arrayContaining(["Description", "Sub-tasks", "Activity"]),
+  );
+  for (const heading of headings) expect(heading).toHaveClass(TICKET_SECTION_HEADING_CLASS);
 });
 
 it("skips the target date row for a task without one", async () => {
@@ -653,4 +717,166 @@ it("shows a question for the viewer as a sentence under the title and in the act
   const asked = await screen.findAllByText("Which color should the demo use?");
   expect(asked.length).toBeGreaterThan(0);
   expect(screen.getByTestId("factory-ticket-latest-update")).not.toHaveTextContent(`@${VIEWER}`);
+});
+
+it("reads the task's state as the Tasks page does, never its board stage", async () => {
+  server.ticket = { ...server.ticket, ask: null };
+  mount(<TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={() => undefined} />);
+  const panel = await screen.findByTestId("factory-ticket-panel");
+  expect(await within(panel).findByTestId("factory-ticket-task-state")).toHaveTextContent(
+    "In progress",
+  );
+  // The stage ("Build") and its picker are the agent's workings.
+  expect(within(panel).queryByTestId("factory-ticket-stage")).toBeNull();
+  expect(within(panel).queryByRole("combobox", { name: "Stage" })).toBeNull();
+  expect(panel).not.toHaveTextContent("Build");
+});
+
+it("says Not started when the Tasks list says nobody has picked the task up", async () => {
+  server.ticket = { ...server.ticket, ask: null };
+  server.started = false;
+  mount(<TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={() => undefined} />);
+  await waitFor(() =>
+    expect(screen.getByTestId("factory-ticket-task-state")).toHaveTextContent("Not started"),
+  );
+});
+
+it("says Waiting on you when its row does, for a question asked on a sub-task", async () => {
+  server.ticket = { ...server.ticket, ask: null };
+  server.needsYou = true;
+  mount(<TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={() => undefined} />);
+  await waitFor(() =>
+    expect(screen.getByTestId("factory-ticket-task-state")).toHaveTextContent("Waiting on you"),
+  );
+});
+
+it("has one header with the way back, no breadcrumb, and no bare + for labels", async () => {
+  server.ticket = { ...server.ticket, ask: null };
+  mount(<TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={() => undefined} />);
+  const panel = await screen.findByTestId("factory-ticket-panel");
+  await within(panel).findByTestId("factory-ticket-agent-assignee");
+  const header = panel.querySelector("header") as HTMLElement;
+  expect(within(header).getByTestId("factory-ticket-back")).toHaveTextContent("Tasks");
+  // The title and number follow just below, so the header doesn't repeat them.
+  expect(header).not.toHaveTextContent("Ship the payments retry");
+  expect(header).not.toHaveTextContent("T-17");
+  expect(within(panel).queryAllByText("T-17").length).toBeLessThanOrEqual(1);
+  expect(within(panel).queryByRole("button", { name: "Add or remove labels" })).toBeNull();
+});
+
+it("on a phone's Tasks sheet, the way back takes the sheet's own header", async () => {
+  setDesktopLayout(false);
+  server.ticket = { ...server.ticket, ask: null };
+  const onBack = vi.fn();
+  mount(
+    <MobilePanelDrawer open title="Tasks" onClose={() => undefined} testId="drawer">
+      <TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={onBack} />
+    </MobilePanelDrawer>,
+  );
+  const drawer = await screen.findByTestId("drawer");
+  await within(drawer).findByTestId("factory-ticket-agent-assignee");
+  const [sheetHeader, ...rest] = Array.from(drawer.querySelectorAll("header")).filter(
+    (header) => !header.hidden,
+  );
+  expect(rest).toHaveLength(0);
+  expect(within(sheetHeader).getByTestId("factory-ticket-back")).toHaveTextContent("Tasks");
+  // The back row stands in for the sheet's "Tasks" title, and the link button sits beside ×.
+  // (The sheet's CSS hides its heading when a title marker sits beside it.)
+  const back = within(sheetHeader).getByTestId("factory-ticket-back");
+  const marker = back.closest("[data-mobile-panel-title]") as HTMLElement;
+  expect(marker.parentElement).toContainElement(
+    within(sheetHeader).getByRole("heading", { name: "Tasks" }),
+  );
+  expect(within(sheetHeader).getByRole("button", { name: "Close" })).toBeTruthy();
+  // The link button comes along beside ×, still a 44px target.
+  const link = within(sheetHeader).getByRole("button", { name: /link/i });
+  expect(link.parentElement).toHaveClass("[&>button]:size-11");
+  await userEvent.click(within(sheetHeader).getByTestId("factory-ticket-back"));
+  expect(onBack).toHaveBeenCalledOnce();
+});
+
+it("on a phone, makes every control a tap target and lets sub-task titles wrap", async () => {
+  setDesktopLayout(false);
+  server.ticket = { ...server.ticket, ask: null };
+  server.milestones = {
+    task_id: TICKET_ID,
+    progress: { done: 0, total: 1, state: "in_progress" },
+    data: [milestone("m1", "Move the nightly export onto the new scheduler")],
+  };
+  mount(<TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={() => undefined} />);
+  const panel = await screen.findByTestId("factory-ticket-panel");
+  // The panel's controls take the 44px phone rule (see .factory-ticket-touch in index.css).
+  expect(panel).toHaveClass("factory-ticket-touch");
+  expect(within(panel).getByTestId("factory-ticket-back")).toHaveClass("mobile-touch-target");
+  const row = await screen.findByTestId("task-subtask-m1");
+  const title = within(row).getByRole("button", {
+    name: /^(T-\d+ )?Move the nightly export onto the new scheduler$/,
+  });
+  // On a phone the whole title shows on a line of its own; only desktop cuts it to one line.
+  expect(title).toHaveClass("break-words", "md:truncate");
+  expect(title.nextElementSibling).toHaveClass("max-md:basis-full");
+  expect(title).not.toHaveClass("truncate");
+  expect(title.className).not.toMatch(/line-clamp/);
+});
+
+it("lets the task's requester cancel it from its header, finishing it as Canceled", async () => {
+  server.permissionLevel = LEVEL_EDIT;
+  server.ticket = { ...server.ticket, ask: null, requested_by: VIEWER };
+  mount(<TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={() => undefined} />);
+  await userEvent.click(await screen.findByRole("button", { name: "Cancel task" }));
+  // Keeping it closes the question and leaves the task alone.
+  await userEvent.click(await screen.findByRole("button", { name: "Keep it" }));
+  expect(server.stageWrites).toEqual([]);
+  await userEvent.click(screen.getByRole("button", { name: "Cancel task" }));
+  await userEvent.type(
+    await screen.findByRole("textbox", { name: "Why cancel it? (optional)" }),
+    "No longer needed",
+  );
+  const dialog = screen.getByRole("dialog", { name: "Cancel this task?" });
+  await userEvent.click(within(dialog).getByRole("button", { name: "Cancel task" }));
+  await waitFor(() =>
+    expect(server.stageWrites).toEqual([
+      { stage_id: "dropped", comment: "Canceled by its requester: No longer needed" },
+    ]),
+  );
+  await waitFor(() =>
+    expect(screen.getByTestId("factory-ticket-task-state")).toHaveTextContent("Canceled"),
+  );
+  // A finished task has nothing left to cancel.
+  expect(screen.queryByRole("button", { name: "Cancel task" })).toBeNull();
+});
+
+it("offers Cancel only on a task the viewer filed and may change", async () => {
+  server.permissionLevel = LEVEL_EDIT;
+  server.ticket = { ...server.ticket, ask: null };
+  const { unmount } = mount(
+    <TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={() => undefined} />,
+  );
+  // Someone else filed this one.
+  expect(await screen.findByTestId("factory-ticket-panel")).toBeInTheDocument();
+  expect(await screen.findByRole("button", { name: "Copy link to ticket" })).toBeVisible();
+  expect(screen.queryByRole("button", { name: "Cancel task" })).toBeNull();
+  unmount();
+  server.permissionLevel = LEVEL_READ;
+  server.ticket = { ...server.ticket, requested_by: VIEWER };
+  mount(<TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={() => undefined} />);
+  expect(await screen.findByRole("button", { name: "Copy link to ticket" })).toBeVisible();
+  expect(screen.queryByRole("button", { name: "Cancel task" })).toBeNull();
+});
+
+it("keeps the cancel question open with the server's reason when canceling fails", async () => {
+  server.permissionLevel = LEVEL_EDIT;
+  server.ticket = { ...server.ticket, ask: null, requested_by: VIEWER };
+  server.stageRefusal = "This board no longer lets you move tickets.";
+  mount(<TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={() => undefined} />);
+  await userEvent.click(await screen.findByRole("button", { name: "Cancel task" }));
+  const dialog = await screen.findByRole("dialog", { name: "Cancel this task?" });
+  await userEvent.click(within(dialog).getByRole("button", { name: "Cancel task" }));
+  expect(await within(dialog).findByRole("alert")).toHaveTextContent(
+    "This board no longer lets you move tickets.",
+  );
+  expect(server.stageWrites).toEqual([
+    { stage_id: "dropped", comment: "Canceled by its requester." },
+  ]);
+  expect(screen.getByTestId("factory-ticket-task-state")).not.toHaveTextContent("Canceled");
 });

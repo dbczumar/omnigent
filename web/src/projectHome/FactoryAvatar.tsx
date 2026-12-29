@@ -3,6 +3,10 @@ import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { userColor, userInitials } from "@/lib/userBadge";
 import { cn } from "@/lib/utils";
 
+/** Where a phone shows a person (board cards, the ticket's people): 24px, 11px initials. */
+export const PHONE_AVATAR_CLASS =
+  "max-md:size-6 max-md:[&_[data-slot=avatar-fallback]]:text-[0.6875rem]";
+
 /**
  * A person's or role's initials: 20px unless a size class in `className` asks otherwise.
  * Forwards its ref and props, so a tooltip trigger can wrap it.

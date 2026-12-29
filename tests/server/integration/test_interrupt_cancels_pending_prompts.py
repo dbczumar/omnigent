@@ -3,20 +3,28 @@
 from __future__ import annotations
 
 import asyncio
+from typing import Any
 
 import httpx
 import pytest
 
 from omnigent.runtime import pending_elicitations, session_stream
+from omnigent.server.routes import sessions as sessions_route
 from omnigent.server.routes._sessions.common import (
     _pending_policy_ask_writes,
     _PendingPolicyAskWrites,
 )
+from tests.budgets import budget
 from tests.server.helpers import create_test_agent
 from tests.server.integration.test_sessions_elicitation_resolve_url import (
     _create_session,
     _drain_until_elicitation_resolved,
     _park_permission_hook,
+)
+from tests.server.integration.test_sessions_permission_request_hook import (
+    _REATTACH_ELICITATION_ID,
+    _claude_permission_payload,
+    held_repark_grace,  # noqa: F401 -- fixture
 )
 
 pytestmark = pytest.mark.asyncio
@@ -56,6 +64,45 @@ async def test_interrupt_cancels_a_parked_permission_prompt(client: httpx.AsyncC
         if not hook_task.done():
             hook_task.cancel()
             await asyncio.gather(hook_task, return_exceptions=True)
+        pending_elicitations.reset_for_tests()
+
+
+async def test_interrupt_cancels_a_prompt_whose_hook_poll_was_severed(
+    client: httpx.AsyncClient,
+    monkeypatch: pytest.MonkeyPatch,
+    held_repark_grace: asyncio.Event,  # noqa: F811 -- the imported fixture
+) -> None:
+    """A proxy cut the hook's long-poll, so nothing is parked until it retries; Stop still
+    settles the card, and the retry gets the denial instead of re-asking."""
+
+    async def sever_every_poll(_request: Any) -> None:
+        return
+
+    monkeypatch.setattr(sessions_route, "_poll_request_disconnect", sever_every_poll)
+    agent = await create_test_agent(client, "test-interrupt-cancels-severed-hook")
+    session_id = await _create_session(client, agent["id"])
+    payload = {
+        **(await _claude_permission_payload("Write")),
+        "_omnigent_elicitation_id": _REATTACH_ELICITATION_ID,
+    }
+    try:
+        first = await client.post(
+            f"/v1/sessions/{session_id}/hooks/permission-request", json=payload
+        )
+        assert first.status_code == 200, first.text
+        await asyncio.wait_for(held_repark_grace.wait(), timeout=budget(5.0))
+        assert pending_elicitations.count_for(session_id) == 1
+
+        resolved = await _interrupt_and_wait_resolved(client, session_id, _REATTACH_ELICITATION_ID)
+
+        assert resolved["action"] == "cancel"
+        assert pending_elicitations.count_for(session_id) == 0
+        async with asyncio.timeout(budget(5.0)):
+            retry = await client.post(
+                f"/v1/sessions/{session_id}/hooks/permission-request", json=payload
+            )
+        assert retry.json()["hookSpecificOutput"]["decision"]["behavior"] == "deny"
+    finally:
         pending_elicitations.reset_for_tests()
 
 

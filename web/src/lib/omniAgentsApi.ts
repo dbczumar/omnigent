@@ -145,6 +145,19 @@ export async function claimOmniAgentThread(
   );
 }
 
+/**
+ * Turn on the board of an agent the caller owns, with its Lead, so work filed there gets
+ * picked up. A no-op for an agent that's already on.
+ */
+export async function activateOmniAgent(agentId: string): Promise<{ id: string }> {
+  return json(
+    await authenticatedFetch(`${BASE}/${encodeURIComponent(agentId)}/activate`, {
+      method: "POST",
+      retryRateLimited: true,
+    }),
+  );
+}
+
 /** Move an agent another agent made to the top level of the caller's nav. */
 export async function promoteOmniAgent(agentId: string): Promise<OmniAgent> {
   return json(

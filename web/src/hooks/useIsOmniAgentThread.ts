@@ -40,3 +40,8 @@ export function useOmniAgentThreadAgent(conversationId: string | null): OmniAgen
   if (!agentId) return null;
   return data?.find((agent) => agent.id === agentId) ?? null;
 }
+
+/** The name of the agent whose thread the chat is, from the cached agent list; else null. */
+export function useOmniAgentName(conversationId: string | null): string | null {
+  return useOmniAgentThreadAgent(conversationId)?.name || null;
+}

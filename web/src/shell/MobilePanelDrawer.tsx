@@ -105,13 +105,21 @@ export function MobilePanelDrawer({
       aria-hidden={!open}
       data-collapsed={!open || undefined}
     >
-      <header className="flex shrink-0 items-center justify-between border-border border-b pl-4 pr-2 py-2">
+      <header className="flex shrink-0 items-center justify-between border-border border-b pl-4 pr-1 py-0.5">
         <div ref={setTitleTarget} className="min-w-0 [&:has(>[data-mobile-panel-title])>h2]:hidden">
           <h2 className="font-medium text-ui">{title}</h2>
         </div>
         <div className="ml-auto flex items-center gap-1">
           <div ref={setHeaderTarget} className="flex items-center gap-1" />
-          <Button type="button" variant="ghost" size="icon-sm" aria-label="Close" onClick={onClose}>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-sm"
+            // A phone needs a 44px target; the icon stays small.
+            className="size-11"
+            aria-label="Close"
+            onClick={onClose}
+          >
             <XIcon className="size-4" />
           </Button>
         </div>

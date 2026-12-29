@@ -1314,6 +1314,8 @@ interface WorkspacePanelProps {
   agentBoardId?: string | null;
   /** In an agent chat, whether a file was opened from a reply, which shows the Files tab. */
   agentFilesOpen?: boolean;
+  /** In an agent chat, whether the chat has a plan, which shows the Plan tab. */
+  agentPlanShown?: boolean;
   /** Whether the server offers a live view of a browser on the session's host. */
   showChromeBrowser?: boolean;
   /** Whether that offer is still loading; a restored Chrome browser tab waits for it. */
@@ -1516,6 +1518,7 @@ function WorkspacePanelImpl({
   showTasksTab = false,
   agentBoardId = null,
   agentFilesOpen = false,
+  agentPlanShown = false,
   showChromeBrowser = false,
   chromeBrowserPending = false,
   showBrowserTab,
@@ -1610,6 +1613,7 @@ function WorkspacePanelImpl({
       showChromeBrowser: chromeBrowserAllowed,
       showGithubTab,
       showTasksTab: (agentChat || showTasksTab) && Boolean(conversationId),
+      showPlanTab: agentChat && agentPlanShown && Boolean(conversationId),
       showContentSearch,
       hasAgentTree: Boolean(rootSessionId),
       mobile: isMobile,
@@ -2127,11 +2131,15 @@ function WorkspacePanelImpl({
   const defaultTab = readDefaultWorkspaceTab();
   const tabOrder = [defaultTab, ...defaultWorkspaceTabs.filter((tab) => tab !== defaultTab)];
   const agentTasksWaiting = useAgentTasksWaitingCount(agentBoardId);
-  // An agent chat's work happens in other sessions, so its strip is the agent's Tasks,
-  // plus Files once a reply's path is opened.
-  const agentPanels: DefaultWorkspaceTab[] = agentFilesOpen ? ["tasks", "files"] : ["tasks"];
+  // An agent chat's strip is the agent's Tasks, its own Plan once it has one, and Files
+  // once a reply's path is opened.
+  const agentPanels: WorkspacePanelTab[] = [
+    "tasks",
+    ...(agentFilesOpen ? (["files"] as const) : []),
+    ...(agentPlanShown ? (["plan"] as const) : []),
+  ];
   const availablePanels = agentChat
-    ? agentPanels
+    ? []
     : tabOrder.filter((tab) => {
         if (tab === "subagents") return true;
         if (tab === "github") return pending || showGithubTab;
@@ -2139,8 +2147,8 @@ function WorkspacePanelImpl({
         return pending || showFilesPanel;
       });
   const pinnedTabs = readPinnedWorkspaceTabs();
-  const visiblePermanentTabs = agentChat
-    ? availablePanels
+  const visiblePermanentTabs: WorkspacePanelTab[] = agentChat
+    ? agentPanels
     : [
         ...availablePanels.filter((tab) => pinnedTabs.includes(tab)),
         ...(showContentSearch && (pending || showFilesPanel) ? ["content-search" as const] : []),
@@ -2346,6 +2354,7 @@ function WorkspacePanelImpl({
       showFilesPanel: agentChat ? agentFilesOpen && showFilesPanel : showFilesPanel,
       showGithubTab,
       showTasksTab: agentChat || showTasksTab,
+      showPlanTab: agentPlanShown,
       agentChat,
       tasksWaiting: agentTasksWaiting,
       showContentSearch,
@@ -3160,7 +3169,7 @@ function WorkspacePanelImpl({
               <RenderErrorBoundary name="agent tasks" resetKey={agentBoardId}>
                 <AgentTasksPanel projectId={agentBoardId} conversationId={conversationId || null} />
               </RenderErrorBoundary>
-            ) : scopeView === "tasks" && conversationId ? (
+            ) : (scopeView === "tasks" || scopeView === "plan") && conversationId ? (
               <RenderErrorBoundary name="tasks" resetKey={conversationId}>
                 <TasksPanel
                   conversationId={conversationId}

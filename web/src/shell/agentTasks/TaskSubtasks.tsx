@@ -24,6 +24,7 @@ import {
 import { cn } from "@/lib/utils";
 import { questionForViewer } from "@/projectHome/factoryTicketLabels";
 import { formatTargetDate } from "./taskDates";
+import { TICKET_SECTION_HEADING_CLASS } from "@/projectHome/factoryBoardStyles";
 
 const TITLE_MAX_CHARS = 200;
 const REASON_MAX_CHARS = 500;
@@ -105,9 +106,7 @@ export function TaskSubtasks({
       className="flex flex-col gap-1.5 group-data-[columns=2]/ticket:gap-3"
     >
       <div className="flex items-center gap-2">
-        <h3 className="min-w-0 flex-1 text-sm font-medium text-muted-foreground group-data-[columns=2]/ticket:text-base group-data-[columns=2]/ticket:font-semibold group-data-[columns=2]/ticket:text-foreground">
-          Sub-tasks
-        </h3>
+        <h3 className={cn("min-w-0 flex-1", TICKET_SECTION_HEADING_CLASS)}>Sub-tasks</h3>
         {progress && progress.total > 0 && (
           <span data-testid="task-subtasks-progress" className="text-xs text-muted-foreground">
             {progress.done} of {progress.total} done
@@ -133,7 +132,12 @@ export function TaskSubtasks({
           Couldn’t load the sub-tasks.
         </p>
       )}
-      <ol className="flex flex-col">
+      {query.isSuccess && milestones.length === 0 && !adding && (
+        <p data-testid="task-subtasks-empty" className="text-sm text-muted-foreground">
+          No sub-tasks yet.
+        </p>
+      )}
+      <ol className="flex flex-col empty:hidden">
         {milestones.map((milestone, index) => (
           <SubtaskRow
             key={milestoneKey(milestone)}
@@ -238,7 +242,9 @@ function SubtaskRow({
         dragging && "opacity-50",
       )}
     >
-      <div className="flex min-w-0 items-center gap-2">
+      {/* On a phone the title takes its own line and wraps in full; its date, status and
+          move buttons go on the line below. */}
+      <div className="flex min-w-0 flex-wrap items-center gap-x-2 md:flex-nowrap">
         {canMove && (
           <GripVerticalIcon
             aria-hidden="true"
@@ -254,13 +260,14 @@ function SubtaskRow({
           disabled={milestone.hidden || !onOpen}
           onClick={onOpen ?? undefined}
           className={cn(
-            "min-w-0 flex-1 truncate text-left underline-offset-2 enabled:hover:underline disabled:cursor-default",
+            "min-w-0 flex-1 break-words text-left underline-offset-2 enabled:hover:underline disabled:cursor-default md:truncate",
             status === "dropped" && "text-muted-foreground line-through",
           )}
         >
           {reference && <span className="mr-1 text-muted-foreground">{reference}</span>}
           {title}
         </button>
+        <span aria-hidden="true" className="hidden max-md:block max-md:basis-full" />
         {milestone.target_date && (
           <span className="shrink-0 text-xs text-muted-foreground">
             {formatTargetDate(milestone.target_date)}
@@ -276,7 +283,8 @@ function SubtaskRow({
           {milestone.needs_you ? "Waiting on you" : status ? STATUS_TEXT[status] : "Gone"}
         </span>
         {canMove && (
-          <span className="flex shrink-0 items-center opacity-0 group-focus-within:opacity-100 group-hover:opacity-100">
+          // A phone has no hover, so its move buttons always show.
+          <span className="flex shrink-0 items-center opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 max-md:ml-auto max-md:opacity-100">
             <Button
               variant="ghost"
               size="icon-xs"

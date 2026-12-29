@@ -7,6 +7,7 @@ import {
   type AgentTaskFilter,
   agentTaskKeys,
   type GlobalTask,
+  approvalWait,
   handOffStatus,
   listAgentTasks,
   PAUSED_BUDGET_LABEL,
@@ -40,7 +41,9 @@ import {
 import { TaskDetail } from "./TaskDetail";
 import { useBoardAgent } from "./useBoardAgent";
 import { listedTaskState, type TaskState } from "./taskState";
+import { TASK_LIST_TITLE_CLASS } from "./taskTitle";
 import { retryTransientErrors } from "@/lib/queryRetry";
+import { currentBriefWording } from "./taskBriefWording";
 
 const DAY_SECONDS = 24 * 3600;
 
@@ -238,7 +241,8 @@ function AgentTaskList({
             aria-pressed={filter === option}
             data-testid={`agent-task-filter-${option}`}
             className={cn(
-              "rounded-md px-2 py-1 text-xs font-medium",
+              // 44px tall on a phone so each tab is easy to tap.
+              "min-h-11 rounded-md px-3 py-1 text-xs font-medium md:min-h-0 md:px-2",
               filter === option
                 ? "bg-muted text-foreground"
                 : "text-muted-foreground hover:bg-muted/60",
@@ -409,7 +413,10 @@ function WaitingCard({
     >
       <div className="flex items-start gap-2 text-sm font-semibold">
         <span className="min-w-0 flex-1">
-          {questionForViewer(asked.ask?.question ?? asked.needs_human ?? task.title, viewerId)}
+          {questionForViewer(
+            asked.ask?.question ?? approvalWait(asked) ?? asked.needs_human ?? task.title,
+            viewerId,
+          )}
         </span>
         <UrgentMark priority={task.priority} />
       </div>
@@ -461,13 +468,20 @@ function TaskItem({
         if (event.key === "Enter") onOpen(task);
       }}
     >
-      <div className="flex items-center gap-2">
-        <span className="min-w-0 flex-1 truncate text-sm font-semibold">{task.title}</span>
+      <div className="flex items-start gap-2 md:items-center">
+        <span
+          className={cn(TASK_LIST_TITLE_CLASS, "flex-1 text-sm font-semibold")}
+          data-testid={`agent-task-title-${task.id}`}
+        >
+          {task.title}
+        </span>
         <UrgentMark priority={task.priority} />
       </div>
       {task.latest_update && (
         <div className="truncate text-xs text-muted-foreground">
-          {questionForViewer(task.latest_update, viewerId, { address: task.ask != null })}
+          {questionForViewer(currentBriefWording(task.latest_update), viewerId, {
+            address: task.ask != null,
+          })}
         </div>
       )}
       <div className="mt-1 flex items-center gap-2 text-xs">

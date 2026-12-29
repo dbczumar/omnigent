@@ -219,6 +219,13 @@ function hasFoldableShape(
   );
 }
 
+/** Whether the turn may still be running, by the same reading the fold uses. */
+export function isTurnPossiblyLive(
+  inputs: Omit<FoldInputs, "items" | "continued" | "foldNarration" | "conversationOnly">,
+): boolean {
+  return turnLiveness(inputs).isTurnLive;
+}
+
 /** Hide bubble actions only when settled work is its sole visible content. */
 export function rendersOnlyWorkedFold(inputs: FoldInputs): boolean {
   if (inputs.defaultExpanded) return false;

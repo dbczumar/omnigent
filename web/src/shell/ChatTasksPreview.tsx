@@ -9,7 +9,7 @@ import {
   WAITING_FOR_YOU,
 } from "@/lib/sessionJournal";
 import { cn } from "@/lib/utils";
-import { openTasksTab } from "@/store/sessionTasksActions";
+import { openPlanTab } from "@/store/sessionTasksActions";
 
 /** Whether the chat shows its task preview: the session has tasks to show. */
 export function hasTaskPreview(tasks: SessionTasksView): boolean {
@@ -48,7 +48,7 @@ export function ChatTasksPreview({
     <button
       type="button"
       data-testid="tasks-preview"
-      onClick={() => openTasksTab(conversationId)}
+      onClick={() => openPlanTab(conversationId)}
       aria-label={`Tasks${name ? ` for ${name}` : ""}, ${finished} of ${progress.length} finished${text ? `: ${text}` : ""}. Open the Tasks tab`}
       data-in-toolbar={inToolbar ? "" : undefined}
       className={cn(

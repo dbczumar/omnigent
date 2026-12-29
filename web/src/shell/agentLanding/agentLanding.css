@@ -25,10 +25,13 @@
   font-size: 1.6rem;
   font-weight: 600;
   letter-spacing: -0.02em;
+  /* A narrow phone would otherwise leave the last word alone on its line. */
+  text-wrap: balance;
 }
 
 .agent-landing-intro {
   max-width: 34rem;
+  text-wrap: pretty;
   color: var(--muted-foreground);
 }
 

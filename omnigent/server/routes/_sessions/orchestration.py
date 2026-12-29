@@ -177,6 +177,7 @@ from omnigent.server._elicitation_registry import (
     _harness_elicitation_registry,
     _harness_parked_elicitations,
     _harness_pre_resolved_elicitations,
+    _harness_reparking_elicitations,
     _HarnessElicitationEffects,
     _ParkedHarnessElicitation,
     _PreResolvedHarnessElicitation,
@@ -1086,6 +1087,15 @@ def _schedule_deferred_elicitation_clear(
         raise
     _deferred_elicitation_clear_tasks.add(task)
     task.add_done_callback(_deferred_elicitation_clear_tasks.discard)
+    _harness_reparking_elicitations[elicitation_id] = (session_id, task)
+
+    def forget_reparking(done: asyncio.Task[None]) -> None:
+        # A later severed wait for the same id owns the entry once it scheduled its own clear.
+        entry = _harness_reparking_elicitations.get(elicitation_id)
+        if entry is not None and entry[1] is done:
+            _harness_reparking_elicitations.pop(elicitation_id, None)
+
+    task.add_done_callback(forget_reparking)
 
 
 async def _best_effort_stop(
@@ -6276,7 +6286,8 @@ async def _publish_runner_recovered_status_impl(
         if last_error is None or last_error.get("code") != "runner_disconnected":
             return
     if _session_last_applied_intake.get(session_id, 0) > status_intake:
-        _logger.debug(
+        # INFO: a dropped edge can leave a chat showing a finished turn as running.
+        _logger.info(
             "Dropping stale recovered idle for session=%s: current=%s intake=%s last_applied=%s",
             session_id,
             _session_status_cache.get(session_id),
@@ -16354,6 +16365,7 @@ async def _create_session_from_existing_agent(
             project_store=project_store,
             launchable_sandbox_providers=server_sandbox_providers(request),
             factory=factory,
+            host_store=getattr(request.app.state, "host_store", None),
             # Only the start route's caller: an agent creating sessions itself is refused.
             source_session_id=identity_source_session_id,
             from_agent=request_from_agent(request),

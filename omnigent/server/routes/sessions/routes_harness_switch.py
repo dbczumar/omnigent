@@ -13,6 +13,7 @@ thread can show it.
 from __future__ import annotations
 
 import asyncio
+import json
 import time
 import urllib.parse
 import uuid
@@ -26,6 +27,7 @@ from omnigent.entities import Agent, Conversation
 from omnigent.entities.conversation import NewConversationItem, parse_item_data
 from omnigent.errors import ErrorCode, OmnigentError
 from omnigent.native.native_coding_agents import native_coding_agent_for_agent_name
+from omnigent.native.permission_modes import PERMISSION_LAUNCH_ARGS
 from omnigent.server.auth import LEVEL_OWNER, AuthProvider
 from omnigent.server.routes._auth_helpers import get_user_id as _get_user_id
 from omnigent.server.routes._auth_helpers import (
@@ -38,6 +40,7 @@ from omnigent.server.routes._sessions.common import (
 )
 from omnigent.server.routes._sessions.helpers import (
     _agent_carries_native_fork_history,
+    _claude_native_args_pin_mode,
     _get_runner_client_for_resource_access,
     _invalidate_runner_backed_snapshot_state,
     _presentation_labels_for_agent,
@@ -45,11 +48,23 @@ from omnigent.server.routes._sessions.helpers import (
     _session_status_from_cache,
 )
 from omnigent.stores import AgentStore, ConversationStore
-from omnigent.stores.conversation_store import SIDE_CHAT_LABEL_KEY, ConversationNotFoundError
+from omnigent.stores.conversation_store import (
+    HARNESS_SETTINGS_LABEL_PREFIX,
+    SIDE_CHAT_LABEL_KEY,
+    ConversationNotFoundError,
+    RestoredHarnessSettings,
+)
 from omnigent.stores.permission_store import PermissionStore
 
 #: ``resource_event`` event type recorded on the thread for a switch.
 HARNESS_SWITCHED_EVENT_TYPE = "session.harness.switched"
+
+# Modes a switch back may restore. An approval-skipping mode needs the owner's
+# grant, which a switch drops, so the owner has to pick it again.
+_RESTORABLE_PERMISSION_MODES: dict[str, frozenset[str]] = {
+    "claude-native": frozenset({"default", "auto", "acceptEdits", "plan"}),
+    "codex-native": frozenset({"ask-for-approval", "approve-for-me", "read-only"}),
+}
 
 # How long the switch waits for a running turn to end before refusing.
 _IDLE_WAIT_SECONDS = 60.0
@@ -161,6 +176,98 @@ def _old_harness_label_keys(conv: Conversation, previous: Agent | None) -> froze
         prefixes.append(f"omnigent.{native.harness.replace('-', '_')}.")
     keys.update(key for key in conv.labels if key.startswith(tuple(prefixes)))
     return frozenset(keys)
+
+
+def _harness_settings_label_key(agent: Agent) -> str:
+    return f"{HARNESS_SETTINGS_LABEL_PREFIX}{agent.name or agent.id}"
+
+
+def _restorable_harness(agent: Agent) -> str | None:
+    native = native_coding_agent_for_agent_name(agent.name)
+    return native.harness if native and native.harness in _RESTORABLE_PERMISSION_MODES else None
+
+
+def _current_permission_mode(conv: Conversation, harness: str) -> str | None:
+    """The mode the session's next launch on *harness* would run in, if restorable."""
+    if harness == "claude-native":
+        from omnigent.harnesses.claude_native.bridge import (  # noqa: FlagLocalImports
+            claude_effective_permission_mode,
+        )
+
+        mode = claude_effective_permission_mode(
+            conv.terminal_launch_args,
+            conv.labels.get(_CLAUDE_NATIVE_LAUNCH_PERMISSION_MODE_LABEL_KEY),
+        )
+    else:
+        args = list(conv.terminal_launch_args or [])
+        mode = next(
+            (
+                name
+                for name, canonical in PERMISSION_LAUNCH_ARGS[harness].items()
+                if canonical and canonical == args
+            ),
+            None,
+        )
+    return mode if mode in _RESTORABLE_PERMISSION_MODES[harness] else None
+
+
+def _settings_left_behind(conv: Conversation, previous: Agent | None) -> dict[str, str]:
+    """
+    A label remembering the model, effort and mode the session used on *previous*.
+
+    Empty when there's nothing to remember; the caller then drops any older
+    memory, so a later switch back doesn't bring back settings since cleared.
+    """
+    if previous is None:
+        return {}
+    harness = _restorable_harness(previous)
+    remembered = {
+        "model_override": conv.model_override,
+        "reasoning_effort": conv.reasoning_effort,
+        "permission_mode": _current_permission_mode(conv, harness) if harness else None,
+    }
+    remembered = {key: value for key, value in remembered.items() if value}
+    if not remembered:
+        return {}
+    return {_harness_settings_label_key(previous): json.dumps(remembered, separators=(",", ":"))}
+
+
+def _stale_settings_memory(previous: Agent | None, left_behind: dict[str, str]) -> frozenset[str]:
+    """The older memory to drop when there's nothing new to remember for *previous*."""
+    if previous is None or left_behind:
+        return frozenset()
+    return frozenset({_harness_settings_label_key(previous)})
+
+
+def _settings_to_restore(
+    conv: Conversation, target: Agent, *, keep_model_settings: bool
+) -> RestoredHarnessSettings | None:
+    """What the session last used on *target*, or ``None`` on a first visit."""
+    try:
+        remembered = json.loads(conv.labels.get(_harness_settings_label_key(target)) or "{}")
+    except ValueError:
+        return None
+    if not isinstance(remembered, dict):
+        return None
+
+    def text(key: str) -> str | None:
+        value = remembered.get(key)
+        return value if isinstance(value, str) and value else None
+
+    harness = _restorable_harness(target)
+    mode = text("permission_mode")
+    launch_args = (
+        list(PERMISSION_LAUNCH_ARGS[harness][mode])
+        if harness and mode in _RESTORABLE_PERMISSION_MODES[harness]
+        else None
+    )
+    restored = RestoredHarnessSettings(
+        # A same-provider switch already keeps the current model and effort.
+        model_override=None if keep_model_settings else text("model_override"),
+        reasoning_effort=None if keep_model_settings else text("reasoning_effort"),
+        terminal_launch_args=launch_args or None,
+    )
+    return restored if restored != RestoredHarnessSettings() else None
 
 
 def register_harness_switch_routes(
@@ -356,6 +463,22 @@ def register_harness_switch_routes(
             )
             carry_history = await asyncio.to_thread(_agent_carries_native_fork_history, target)
             presentation_labels = await asyncio.to_thread(_presentation_labels_for_agent, target)
+            left_behind = _settings_left_behind(conv, previous)
+            presentation_labels = {**presentation_labels, **left_behind}
+            stale_settings_memory = _stale_settings_memory(previous, left_behind)
+            restored_settings = _settings_to_restore(
+                conv, target, keep_model_settings=copy_model_settings
+            )
+            restored_claude_mode = (
+                _claude_native_args_pin_mode(restored_settings.terminal_launch_args)
+                if restored_settings is not None and _restorable_harness(target) == "claude-native"
+                else None
+            )
+            if restored_claude_mode:
+                # Shown until the pane's startup report confirms or corrects it.
+                presentation_labels[_CLAUDE_NATIVE_PERMISSION_MODE_LABEL_KEY] = (
+                    restored_claude_mode
+                )
             try:
                 await asyncio.to_thread(
                     conversation_store.switch_conversation_harness,
@@ -364,13 +487,25 @@ def register_harness_switch_routes(
                     copy_model_settings=copy_model_settings,
                     carry_history_into_native=carry_history,
                     presentation_labels=presentation_labels,
-                    dropped_label_keys=_old_harness_label_keys(conv, previous),
+                    dropped_label_keys=_old_harness_label_keys(conv, previous)
+                    | stale_settings_memory,
+                    restored_settings=restored_settings,
                 )
             except ConversationNotFoundError as exc:
                 raise OmnigentError(
                     f"Session not found: {session_id!r}", code=ErrorCode.NOT_FOUND
                 ) from exc
 
+            if not copy_model_settings:
+                from omnigent.server.routes._sessions.helpers import (
+                    apply_agent_defaults_after_harness_switch,
+                )
+
+                await apply_agent_defaults_after_harness_switch(
+                    session_id,
+                    conversation_store,
+                    getattr(request.app.state, "host_registry", None),
+                )
             _invalidate_runner_backed_snapshot_state(
                 session_id, cancel_inflight=True, drop_model_options=True
             )

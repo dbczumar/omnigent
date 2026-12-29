@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import threading
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
@@ -386,11 +387,36 @@ async def test_superseded_terminal_edge_keeps_completion_once(
         session_live_state.configure(None)
 
 
+def _logged_at_info(caplog: pytest.LogCaptureFixture, message: str) -> bool:
+    return any(r.levelno == logging.INFO and message in r.getMessage() for r in caplog.records)
+
+
+def test_a_dropped_stale_status_is_logged_at_info(
+    db_uri: str, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    session_id = SqlAlchemyConversationStore(db_uri).create_conversation().id
+    monkeypatch.setattr(session_stream, "publish", Mock())
+    try:
+        helpers._publish_status(session_id, "running")
+        stale_intake = common._session_last_applied_intake[session_id] - 1
+        with caplog.at_level(logging.INFO, logger=helpers._logger.name):
+            helpers._publish_status(session_id, "idle", status_intake=stale_intake)
+        assert common._session_status_cache[session_id] == "running"
+        assert _logged_at_info(caplog, "Dropping stale session status")
+    finally:
+        orchestration._relinquish_session_live_state(session_id)
+        session_stream.close(session_id)
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("newer_status", ["idle", "running"])
 async def test_recovered_idle_preserves_newer_status(
-    db_uri: str, monkeypatch: pytest.MonkeyPatch, newer_status: str
+    db_uri: str,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    newer_status: str,
 ) -> None:
+    caplog.set_level(logging.INFO, logger=orchestration._logger.name)
     from omnigent.server.schemas import ErrorDetail
 
     store = SqlAlchemyConversationStore(db_uri)
@@ -424,6 +450,7 @@ async def test_recovered_idle_preserves_newer_status(
         assert common._session_last_applied_intake[session_id] == applied_intake
         assert common._session_status_cache[session_id] == newer_status
         assert [call.args[1]["status"] for call in published.call_args_list] == [newer_status]
+        assert _logged_at_info(caplog, "Dropping stale recovered idle")
     finally:
         release.set()
         if not task.done():
