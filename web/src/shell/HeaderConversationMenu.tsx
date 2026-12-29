@@ -17,6 +17,7 @@ import {
   PinIcon,
   PinOffIcon,
   PlusIcon,
+  Settings2Icon,
   ShareIcon,
   Trash2Icon,
 } from "lucide-react";
@@ -131,6 +132,8 @@ interface HeaderConversationMenuProps {
    * header shows it rather than the session's generated title, which shows nowhere else.
    */
   agentName?: string | null;
+  /** The agent's settings page, for a phone, whose bar has no room for its own link. */
+  agentSettingsTo?: string | null;
 }
 
 export function HeaderConversationMenu({
@@ -151,6 +154,7 @@ export function HeaderConversationMenu({
   workspaceItems = null,
   agentChat = false,
   agentName = null,
+  agentSettingsTo = null,
 }: HeaderConversationMenuProps) {
   const hasFixedFactoryProject = useFactorySessionProjectFixed();
   const navigate = useNavigate();
@@ -470,6 +474,16 @@ export function HeaderConversationMenu({
         >
           <DownloadIcon className="size-3.5" />
           Export
+        </DropdownMenuItem>
+      )}
+      {agentSettingsTo && (
+        <DropdownMenuItem
+          data-testid="header-agent-settings"
+          className={itemClass}
+          onSelect={() => navigate(agentSettingsTo)}
+        >
+          <Settings2Icon className="size-3.5" />
+          Agent settings
         </DropdownMenuItem>
       )}
       {hasAgentInfo && onAgentInfo && (
