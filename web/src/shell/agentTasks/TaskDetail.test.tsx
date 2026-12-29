@@ -16,6 +16,10 @@ import { TARGET_DATE_LABEL } from "@/projectHome/factoryTicketLabels";
 import { formatTargetDate, TaskDetail, taskState } from "./TaskDetail";
 
 const VIEWER = "ada@example.com";
+const FILED_AT = 1_767_009_600;
+/** A day as the viewer's own locale and time zone show it, like the component does. */
+const shortDay = (date: Date) =>
+  date.toLocaleDateString(undefined, { month: "short", day: "numeric" });
 const PROJECT_ID = "proj1";
 const TICKET_ID = "tick1";
 const PROJECT = `/v1/projects/${PROJECT_ID}`;
@@ -59,8 +63,7 @@ function ticket(): Ticket {
     comment_count: 1,
     last_position: 1,
     updated_at: 1_767_000_000,
-    // Midday UTC on Dec 29, 2025, so every time zone reads it as the 29th.
-    created_at: 1_767_009_600,
+    created_at: FILED_AT,
     ask: { reason: "question", question: "Approve #42?", responders: [VIEWER] },
   };
 }
@@ -176,8 +179,10 @@ it("shows who has the task, its pull requests, its brief and its activity", asyn
   expect(await screen.findByTestId("task-detail-assignee")).toHaveTextContent("Builder");
   expect(screen.getByTestId("task-detail-state")).toHaveTextContent("Waiting on you");
   expect(screen.getByText("Escalates to").nextElementSibling).toHaveTextContent("you");
-  expect(screen.getByText("Requested by").nextElementSibling).toHaveTextContent("Grace, Dec 29");
-  expect(screen.getByTestId("task-detail-target")).toHaveTextContent(/^Jan 9$/);
+  expect(screen.getByText("Requested by").nextElementSibling).toHaveTextContent(
+    `Grace, ${shortDay(new Date(FILED_AT * 1000))}`,
+  );
+  expect(screen.getByTestId("task-detail-target").textContent).toBe(shortDay(new Date(2027, 0, 9)));
   // One Activity heading: the timeline's own.
   expect(screen.getAllByText("Activity", { selector: "h3" })).toHaveLength(1);
   const pullRequests = await screen.findByRole("region", { name: "Pull requests" });
@@ -240,8 +245,10 @@ it("maps every stage and ask to the four task states", () => {
 });
 
 it("formats an ISO target day as a short date and leaves other values as written", () => {
-  expect(formatTargetDate("2027-01-08")).toBe("Jan 8");
+  expect(formatTargetDate("2027-01-08")).toBe(shortDay(new Date(2027, 0, 8)));
   expect(formatTargetDate("next week")).toBe("next week");
+  expect(formatTargetDate("2027-02-30")).toBe("2027-02-30");
+  expect(formatTargetDate("2027-13-01")).toBe("2027-13-01");
 });
 
 it("posts a comment for the assigned agent into the activity", async () => {
