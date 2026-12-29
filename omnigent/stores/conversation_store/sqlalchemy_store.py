@@ -199,6 +199,7 @@ from omnigent.stores.conversation_store import (
     ProjectFence,
     ProjectFenceOptions,
     ProjectTextRefreshPage,
+    RestoredHarnessSettings,
     SessionActivity,
     SessionConnectivity,
     SessionListCursor,
@@ -10423,6 +10424,7 @@ class SqlAlchemyConversationStore(ConversationStore):
         carry_history_into_native: bool,
         presentation_labels: dict[str, str],
         dropped_label_keys: frozenset[str] = frozenset(),
+        restored_settings: RestoredHarnessSettings | None = None,
     ) -> Conversation:
         """
         Rebind a session in place to another built-in agent (a harness switch).
@@ -10446,6 +10448,8 @@ class SqlAlchemyConversationStore(ConversationStore):
         :param presentation_labels: The target harness's UI/wrapper labels.
         :param dropped_label_keys: Extra source-harness labels to drop, e.g.
             Claude Code's permission-mode labels.
+        :param restored_settings: What the session last used on the target
+            harness; ``None`` starts it on its defaults.
         :returns: The updated :class:`Conversation`.
         :raises ConversationNotFoundError: If *conversation_id* does not exist.
         """
@@ -10480,6 +10484,11 @@ class SqlAlchemyConversationStore(ConversationStore):
             if not copy_model_settings:
                 overrides["model_override"] = None
                 overrides["reasoning_effort"] = None
+            if restored_settings is not None:
+                if restored_settings.model_override is not None:
+                    overrides["model_override"] = restored_settings.model_override
+                if restored_settings.reasoning_effort is not None:
+                    overrides["reasoning_effort"] = restored_settings.reasoning_effort
             # The brain-harness override belongs to the previous agent.
             overrides["harness_override"] = None
             # So does the model it reported, which the new harness can't
@@ -10519,8 +10528,12 @@ class SqlAlchemyConversationStore(ConversationStore):
             meta.external_session_id = None
             # Launch flags are CLI-specific (Claude Code's --permission-mode
             # makes another CLI exit at launch), so the new CLI starts with
-            # its own defaults.
-            meta.terminal_launch_args = None
+            # its own defaults, or with the ones it had on this session before.
+            meta.terminal_launch_args = (
+                json.dumps(restored_settings.terminal_launch_args)
+                if restored_settings is not None and restored_settings.terminal_launch_args
+                else None
+            )
 
         # Metadata first: clearing the old CLI's resume state is harmless on
         # its own, so a failure here leaves the session retryable on its old

@@ -3990,6 +3990,27 @@ async def test_patch_session_updates_labels(
     assert labels["b"] == "2"
 
 
+async def test_a_client_cannot_write_the_harness_settings_memory(
+    client: httpx.AsyncClient,
+) -> None:
+    """A switch back relaunches with this memory, so only the server may write it."""
+    agent = await create_test_agent(client)
+    key = "omnigent.harness_settings.claude-native-ui"
+    session = await _create_session(
+        client, agent["id"], labels={key: '{"permission_mode":"acceptEdits"}'}
+    )
+    assert key not in session["labels"]
+
+    resp = await client.patch(
+        f"/v1/sessions/{session['id']}",
+        json={"labels": {key: '{"permission_mode":"acceptEdits"}'}},
+    )
+
+    assert resp.status_code == 400, resp.text
+    current = await client.get(f"/v1/sessions/{session['id']}")
+    assert key not in current.json()["labels"]
+
+
 async def test_auto_title_replaces_only_the_deterministic_seed(
     client: httpx.AsyncClient,
 ) -> None:
