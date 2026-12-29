@@ -31,6 +31,7 @@ from omnigent.db.utils import now_epoch
 from omnigent.entities import Conversation, Project
 from omnigent.errors import ErrorCode, OmnigentError
 from omnigent.omni_agents import EARLIER_IDENTITIES_KEY
+from omnigent.planes.project_records import factory_enabled, factory_settings
 from omnigent.server.auth import LEVEL_EDIT, LEVEL_MANAGE, LEVEL_READ
 from omnigent.server.routes._auth_helpers import get_session_owner_id
 from omnigent.stores.conversation_store import ConversationStore
@@ -163,7 +164,13 @@ class OmniAgent:
         if block is None:
             return None
         description = block.get("description")
-        instructions = block.get("instructions")
+        # Once the agent's board is on, its instructions are the board's mandate, which
+        # its workers read and its own chats edit; the block keeps only the seed.
+        instructions = (
+            factory_settings(project.config).get("mandate", "")
+            if factory_enabled(project.config)
+            else block.get("instructions")
+        )
         builtin = block.get("builtin")
         identity = block.get("identity")
         worker_harness = block.get("worker_harness")
@@ -509,13 +516,15 @@ class OmniAgentService:
         if name is not None and agent.builtin == OMNI_BUILTIN:
             raise OmnigentError("Omni can't be renamed", code=ErrorCode.INVALID_INPUT)
         # Keep keys other features store in the block (e.g. the worker harness).
+        stored = agent_block(agent.project) or {}
         block = {
-            **(agent_block(agent.project) or {}),
+            **stored,
             **_block(
                 description=agent.description
                 if description is None
                 else _clean(description, field="description", max_chars=DESCRIPTION_MAX_CHARS),
-                instructions=agent.instructions
+                # Not agent.instructions: once the board is on that is the sealed mandate.
+                instructions=stored.get("instructions")
                 if instructions is None
                 else _clean(instructions, field="instructions", max_chars=INSTRUCTIONS_MAX_CHARS),
                 builtin=agent.builtin,
