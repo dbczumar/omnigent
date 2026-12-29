@@ -9,14 +9,19 @@ vi.mock("@/lib/identity", () => ({ authenticatedFetch: vi.fn() }));
 
 const fetchMock = vi.mocked(authenticatedFetch);
 
-function renderCost(labels: { key: string }[], status = 200, taskStatus = "ready") {
+function renderCost(
+  labels: { key: string }[],
+  status = 200,
+  taskStatus = "ready",
+  via: Record<string, unknown> = {},
+) {
   fetchMock.mockResolvedValue(
     new Response(
       JSON.stringify({
         tracked: true,
         spent_micros: 0,
         limit_micros: null,
-        tasks: { status: taskStatus, days: 90, as_of: 0, by_task: { "tk-1": 3_250_000 } },
+        tasks: { status: taskStatus, days: 90, as_of: 0, by_task: { "tk-1": 3_250_000 }, via },
       }),
       { status },
     ),
@@ -39,6 +44,26 @@ describe("FactoryTaskCost", () => {
     renderCost([{ key: "omni-task" }]);
     expect(await screen.findByTestId("factory-ticket-task-cost")).toHaveTextContent("$3.25");
     expect(fetchMock).toHaveBeenCalledWith("/v1/omni-agents/p-agent/spend", expect.anything());
+  });
+
+  it("lists what another agent paid for the task's work, by name", async () => {
+    renderCost([{ key: "omni-task" }], 200, "ready", {
+      "tk-1": [{ agent_id: "p-prs", agent_name: "Authoring PRs", micros: 2_500_000 }],
+    });
+    expect(await screen.findByTestId("factory-ticket-task-cost-by-p-prs")).toHaveTextContent(
+      "$2.50 by Authoring PRs",
+    );
+    expect(screen.getByTestId("factory-ticket-task-cost")).toHaveTextContent("$3.25");
+  });
+
+  it("shows what another agent paid before this agent's own costs are calculated", async () => {
+    renderCost([{ key: "omni-task" }], 200, "not_calculated", {
+      "tk-1": [{ agent_id: "p-prs", agent_name: "Authoring PRs", micros: 1_000_000 }],
+    });
+    expect(await screen.findByTestId("factory-ticket-task-cost")).toHaveTextContent(
+      "$1 by Authoring PRs",
+    );
+    expect(screen.getByTestId("factory-ticket-task-cost")).not.toHaveTextContent("$3.25");
   });
 
   it("reads nothing for a ticket that isn't a task", () => {

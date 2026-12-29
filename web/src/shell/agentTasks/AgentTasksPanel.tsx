@@ -10,6 +10,8 @@ import {
 } from "@/lib/globalTasksApi";
 import {
   formatUsd,
+  type PaidByAgent,
+  paidByLine,
   getOmniAgentSpend,
   omniAgentSpendQueryKey,
   spendSummary,
@@ -134,10 +136,13 @@ function AgentTaskList({
   const { waiting, open, done } = useMemo(() => splitAgentTasks(data ?? []), [data]);
   // Only the agent's own tasks have a cost here; a task from another agent's board is its own,
   // and a ticket working on a task has its cost counted in that task's.
-  const costOf = (task: GlobalTask): number | null =>
-    spend?.tasks.status === "ready" && task.project_id === projectId
-      ? (spend.tasks.by_task[task.id] ?? null)
-      : null;
+  // Work it handed to other agents is charged to them, so it's listed by who paid.
+  const costOf = (task: GlobalTask): TaskCost | null => {
+    if (!spend || task.project_id !== projectId) return null;
+    const own = spend.tasks.status === "ready" ? (spend.tasks.by_task[task.id] ?? null) : null;
+    const paidBy = spend.tasks.via?.[task.id] ?? [];
+    return own == null && paidBy.length === 0 ? null : { own, paidBy };
+  };
   const openTask = (task: GlobalTask) => {
     if (conversationId) {
       focusTask(conversationId, {
@@ -259,13 +264,19 @@ function WaitingCard({ task, onOpen }: { task: GlobalTask; onOpen: (task: Global
   );
 }
 
+/** A task's own cost on this agent, and what other agents paid for its milestones. */
+interface TaskCost {
+  own: number | null;
+  paidBy: PaidByAgent[];
+}
+
 function TaskItem({
   task,
   cost,
   onOpen,
 }: {
   task: GlobalTask;
-  cost: number | null;
+  cost: TaskCost | null;
   onOpen: (task: GlobalTask) => void;
 }) {
   const target = formatTarget(task.target_date);
@@ -298,10 +309,13 @@ function TaskItem({
         {target && <span className="text-muted-foreground">{target}</span>}
         {cost != null && (
           <span
-            className="ml-auto text-muted-foreground"
+            className="ml-auto truncate text-muted-foreground"
             data-testid={`agent-task-cost-${task.id}`}
           >
-            {formatUsd(cost)}
+            {[
+              ...(cost.own != null ? [formatUsd(cost.own)] : []),
+              ...cost.paidBy.map(paidByLine),
+            ].join(" · ")}
           </span>
         )}
       </div>

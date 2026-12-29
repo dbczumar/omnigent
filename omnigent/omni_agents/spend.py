@@ -43,6 +43,8 @@ REFRESH_PHASES_MAX = 200
 #: Most attribution pages one read takes, at the store's page size.
 TASK_COST_PAGES_MAX = 20
 _PAGE = 100
+#: Most other agents' boards whose cost one spend read brings back to the tasks here.
+VIA_BOARDS_MAX = 20
 
 _refreshing: set[str] = set()
 _refreshing_lock = threading.Lock()
@@ -142,6 +144,48 @@ def task_costs(factory: FactoryRuntime, project_id: str) -> dict[str, Any]:
     }
 
 
+def via_costs(factory: FactoryRuntime, project_id: str) -> dict[str, Any]:
+    """What other agents paid for this project's tasks, by task: ``{"by_task", "boards"}``.
+
+    A task's milestone on another agent's board is work that agent does, so its sessions
+    count against that agent's own spend and limit, never this project's. Its cost comes
+    from that board's task costs and is listed under the task with the agent that paid,
+    one entry per agent: ``micros`` is ``None`` while that board's snapshot isn't built.
+    ``boards`` names the boards read, so their snapshots can be refreshed too.
+    """
+    from omnigent.factory.global_tasks import TASKS_READ_MAX
+    from omnigent.omni_agents.scope import is_task
+
+    wanted: dict[str, list[tuple[str, str]]] = {}
+    for ticket, family in factory.tickets.list_recent_families_across(
+        [project_id], limit=TASKS_READ_MAX
+    ):
+        if not is_task(ticket):
+            continue
+        for ref in family.children:
+            if ref.project_id != project_id:
+                wanted.setdefault(ref.project_id, []).append((ticket.id, ref.ticket_id))
+    by_task: dict[str, dict[str, dict[str, Any]]] = {}
+    boards: list[str] = []
+    for board_id in sorted(wanted)[:VIA_BOARDS_MAX]:
+        board = factory.project(board_id, refresh_gate=False)
+        if board is None or not factory.beta_open(board_id):
+            continue
+        boards.append(board_id)
+        costs = task_costs(factory, board_id)
+        ready = costs["status"] == "ready"
+        for task_id, child_id in wanted[board_id]:
+            entry = by_task.setdefault(task_id, {}).setdefault(
+                board_id, {"agent_id": board_id, "agent_name": board.name, "micros": None}
+            )
+            if ready:
+                entry["micros"] = (entry["micros"] or 0) + costs["by_task"].get(child_id, 0)
+    return {
+        "by_task": {task_id: list(paid.values()) for task_id, paid in by_task.items()},
+        "boards": boards,
+    }
+
+
 def _ticket(factory: FactoryRuntime, project_id: str, ticket_id: str) -> Any:
     return factory.tickets.get_ticket(project_id, ticket_id)
 
@@ -208,7 +252,11 @@ def refresh_if_stale(factory: FactoryRuntime, project_id: str, *, now: float) ->
 def agent_spend(
     factory: FactoryRuntime | None, agent: OmniAgent, *, now: float | None = None
 ) -> dict[str, Any]:
-    """The agent's spend view: this month against its limit, and each task's cost."""
+    """The agent's spend view: this month against its limit, and each task's cost.
+
+    ``tasks.via`` lists, by task, what other agents paid for its milestones on their
+    boards; none of it is in this agent's month.
+    """
     now = time.time() if now is None else now
     limit = agent.monthly_limit_micros
     if factory is None:
@@ -221,10 +269,15 @@ def agent_spend(
             "spent_micros": 0,
             "approximation_reasons": [],
         }
-        tasks: dict[str, Any] = {"status": "untracked", "days": TASK_COST_DAYS, "by_task": {}}
+        tasks: dict[str, Any] = {
+            "status": "untracked",
+            "days": TASK_COST_DAYS,
+            "by_task": {},
+            "via": {},
+        }
     else:
         spent = month_spend(factory, agent.id, now=now)
-        tasks = task_costs(factory, agent.id)
+        tasks = {**task_costs(factory, agent.id), "via": via_costs(factory, agent.id)["by_task"]}
     return {
         "object": "omni_agent.spend",
         "agent_id": agent.id,

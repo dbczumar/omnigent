@@ -1,5 +1,5 @@
 // A task's cost on its ticket: its own sessions plus those of the tickets working on it,
-// from the agent's spend. Only a task ticket on an agent's board has one, and only its
+// from the agent's spend, then what other agents paid for its milestones on their boards. Only a task ticket on an agent's board has one, and only its
 // owner and Managers can read it; for anyone else the row isn't there.
 import { useQuery } from "@tanstack/react-query";
 import {
@@ -7,6 +7,7 @@ import {
   formatUsd,
   getOmniAgentSpend,
   omniAgentSpendQueryKey,
+  paidByLine,
 } from "@/lib/omniAgentsApi";
 
 export function FactoryTaskCost({
@@ -26,7 +27,8 @@ export function FactoryTaskCost({
     retry: false,
   });
   const tasks = spend.data?.tasks;
-  if (!isTask || tasks?.status !== "ready") return null;
+  const paidBy = tasks?.via?.[ticketId] ?? [];
+  if (!isTask || !tasks || (tasks.status !== "ready" && paidBy.length === 0)) return null;
   return (
     <div className="flex min-w-0 items-center gap-2 group-data-[columns=2]/ticket:contents">
       <dt className="text-muted-foreground">Cost</dt>
@@ -34,7 +36,17 @@ export function FactoryTaskCost({
         data-testid="factory-ticket-task-cost"
         title={`Approximate: this task's sessions and its tickets' over the last ${tasks.days} days.`}
       >
-        {formatUsd(tasks.by_task[ticketId] ?? 0)}
+        {tasks.status === "ready" && formatUsd(tasks.by_task[ticketId] ?? 0)}
+        {paidBy.map((paid) => (
+          <span
+            key={paid.agent_id}
+            className="block text-muted-foreground"
+            data-testid={`factory-ticket-task-cost-by-${paid.agent_id}`}
+            title={`Charged to ${paid.agent_name}'s spend, not this agent's.`}
+          >
+            {paidByLine(paid)}
+          </span>
+        ))}
       </dd>
     </div>
   );
