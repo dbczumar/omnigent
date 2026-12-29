@@ -3678,7 +3678,8 @@ function ConversationList({
         (c) =>
           !pinnedIdSet.has(c.id) &&
           !filedIds.has(c.id) &&
-          !(c.project_id && agentProjectIds.has(c.project_id)),
+          // Agent threads live in the Agents section, but stay findable once archived.
+          !(activeTab !== "archived" && c.project_id && agentProjectIds.has(c.project_id)),
       ),
       activeOverride,
       frozenKeys,

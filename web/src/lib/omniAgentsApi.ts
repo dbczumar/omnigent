@@ -18,6 +18,8 @@ export interface OmniAgent {
   builtin: string | null;
   owner: string | null;
   icon: "starfish" | null;
+  /** Harness the agent's workers run on, when one is set. */
+  worker_harness: string | null;
   created_at: number;
   updated_at: number;
 }

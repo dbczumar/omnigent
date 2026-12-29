@@ -15,6 +15,7 @@ from fastapi import APIRouter, Request
 from pydantic import BaseModel, Field
 
 from omnigent.errors import ErrorCode, OmnigentError
+from omnigent.omni_agents.activation import ensure_agent_active
 from omnigent.server.auth import AuthProvider
 from omnigent.server.omni_agents import (
     OMNI_BUILTIN,
@@ -119,6 +120,24 @@ def create_omni_agents_router(
         agent = await asyncio.to_thread(service.reset_omni, user_id, threads)
         return agent.to_response()
 
+    def activate(request: Request, user_id: str | None, agent: OmniAgent) -> None:
+        """Turn the agent's board on before its owner's thread chat is filed into it.
+
+        Opening a thread is what starts an agent working, so the chat launches with
+        the agent's guidance, mandate and board tools. Skipped where Factory is off.
+        """
+        factory = getattr(request.app.state, "factory", None)
+        if factory is None or agent.project.user_id != user_id:
+            return
+        if not factory.enabled_for(user_id):
+            return
+        ensure_agent_active(
+            factory,
+            agent.id,
+            user_id,
+            host_store=getattr(request.app.state, "host_store", None),
+        )
+
     @router.get("/omni-agents/{agent_id}/thread")
     async def get_thread(request: Request, agent_id: str) -> dict[str, Any]:
         """The caller's thread with the agent, or ``null`` when they have none yet."""
@@ -126,6 +145,7 @@ def create_omni_agents_router(
 
         def read() -> dict[str, Any]:
             agent = require_agent(user_id, agent_id)
+            activate(request, user_id, agent)
             return {
                 "object": "omni_agent.thread",
                 "agent_id": agent.id,
@@ -148,6 +168,7 @@ def create_omni_agents_router(
 
         def claim() -> dict[str, Any]:
             agent = require_agent(user_id, agent_id)
+            activate(request, user_id, agent)
             winner, claimed = threads.claim(user_id, agent, body.conversation_id)
             return {
                 "object": "omni_agent.thread",

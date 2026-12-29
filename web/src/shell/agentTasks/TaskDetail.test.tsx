@@ -1,0 +1,267 @@
+// The task detail and the task tray through real hooks, with a fake server behind fetch.
+import type { ReactNode } from "react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { MemoryRouter, useLocation } from "react-router-dom";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { TooltipProvider } from "@/components/ui/tooltip";
+import { CapabilitiesProvider } from "@/lib/CapabilitiesContext";
+import { FALLBACK_SERVER_INFO } from "@/lib/capabilities";
+import type { Ticket, TicketEvent } from "@/lib/factoryApi";
+import { LEVEL_EDIT, LEVEL_MANAGE } from "@/lib/permissionsApi";
+import { getFocusedTask, openTask, resetTaskFocusForTesting } from "@/store/taskFocus";
+import { TaskComposerTray, useTaskFocusLink } from "./TaskComposerTray";
+import { TaskDetail } from "./TaskDetail";
+
+const VIEWER = "ada@example.com";
+const PROJECT_ID = "proj1";
+const TICKET_ID = "tick1";
+const PROJECT = `/v1/projects/${PROJECT_ID}`;
+const TICKET = `${PROJECT}/tickets/${TICKET_ID}`;
+const BUILDER_ID = "role_builder";
+const PULL_REQUESTS = [
+  "https://github.com/example/repo/pull/41",
+  "https://github.com/example/repo/pull/42",
+];
+
+interface FakeServer {
+  ticket: Ticket;
+  events: TicketEvent[];
+  permissionLevel: number;
+  comments: string[];
+}
+
+let server: FakeServer;
+
+function json(body: unknown, status = 200) {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "Content-Type": "application/json" },
+  });
+}
+
+function ticket(): Ticket {
+  return {
+    id: TICKET_ID,
+    number: 17,
+    title: "Ship the payments retry",
+    description: "**Done when:** retries are idempotent.",
+    stage_id: "in_progress",
+    labels: [
+      { key: "assignee", value: BUILDER_ID, identity_id: BUILDER_ID },
+      { key: "target", value: "Jan 9" },
+    ],
+    latest_update: "PR #42 is waiting on your approval.",
+    requested_by: "grace@example.com",
+    owner_id: VIEWER,
+    comment_count: 1,
+    last_position: 1,
+    updated_at: 1_767_000_000,
+    ask: { reason: "question", question: "Approve #42?", responders: [VIEWER] },
+  };
+}
+
+function event(position: number, text: string): TicketEvent {
+  return {
+    id: `event-${position}`,
+    position,
+    kind: "comment",
+    user_id: null,
+    session_id: "conv_builder",
+    payload: { text },
+    created_at: 1_767_000_000 + position,
+  };
+}
+
+beforeEach(() => {
+  resetTaskFocusForTesting();
+  server = {
+    ticket: ticket(),
+    events: [event(1, "Opened both pull requests.")],
+    permissionLevel: LEVEL_MANAGE,
+    comments: [],
+  };
+  vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = new URL(String(input), "http://localhost");
+    const path = url.pathname;
+    const method = init?.method ?? "GET";
+    const body = typeof init?.body === "string" ? JSON.parse(init.body) : {};
+    if (path === "/v1/me") return json({ user_id: VIEWER });
+    if (path === "/v1/info") return json(FALLBACK_SERVER_INFO);
+    if (path === TICKET && method === "GET") return json(server.ticket);
+    if (path === `${PROJECT}/factory`)
+      return json({
+        enabled: true,
+        mandate: "",
+        permission_level: server.permissionLevel,
+        stages: {
+          stages: [
+            { id: "in_progress", name: "Build" },
+            { id: "done", name: "Done", outcome: "done" },
+          ],
+        },
+      });
+    if (path === `${PROJECT}/identities`)
+      return json({
+        data: [
+          {
+            id: BUILDER_ID,
+            name: "Builder",
+            is_lead: false,
+            instructions: "",
+            session_overrides: {},
+            active_session_id: "conv_builder",
+          },
+        ],
+        next_cursor: null,
+        router_identity_id: null,
+      });
+    if (path === `${TICKET}/pull-requests`)
+      return json({ data: PULL_REQUESTS.map((link) => ({ url: link })), next_cursor: null });
+    if (path === `${TICKET}/pull-requests/status`)
+      return json({
+        data: PULL_REQUESTS.map((link) => ({
+          url: link,
+          state: "OPEN",
+          is_draft: false,
+          merge_state_status: null,
+          checks_supported: true,
+          checks: { failing: 0, pending: 0, total: 1 },
+        })),
+      });
+    if (path === `${TICKET}/events`)
+      return json({ data: server.events.filter((entry) => entry.position > 0), next_cursor: null });
+    if (path === `${TICKET}/comments` && method === "POST") {
+      server.comments.push(body.text);
+      const entry = { ...event(server.events.length + 1, body.text), session_id: null };
+      entry.user_id = VIEWER;
+      server.events.push(entry);
+      server.ticket = { ...server.ticket, last_position: entry.position };
+      return json({ ticket: server.ticket, comment: entry });
+    }
+    return json({ detail: `Unexpected ${method} ${path}` }, 404);
+  });
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  resetTaskFocusForTesting();
+});
+
+function mount(children: ReactNode, entry = "/c/conv_1") {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+  });
+  return render(
+    <QueryClientProvider client={client}>
+      <CapabilitiesProvider info={{ ...FALLBACK_SERVER_INFO, features: { factory: true } }}>
+        <TooltipProvider>
+          <MemoryRouter initialEntries={[entry]}>{children}</MemoryRouter>
+        </TooltipProvider>
+      </CapabilitiesProvider>
+    </QueryClientProvider>,
+  );
+}
+
+it("shows who has the task, its pull requests, its brief and its activity", async () => {
+  const onBack = vi.fn();
+  mount(<TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={onBack} />);
+  expect(await screen.findByText("Ship the payments retry")).toBeInTheDocument();
+  expect(screen.getByText("T-17")).toBeInTheDocument();
+  expect(await screen.findByTestId("task-detail-assignee")).toHaveTextContent("Builder");
+  expect(screen.getByTestId("task-detail-state")).toHaveTextContent("Waiting on you");
+  expect(screen.getByText("Escalates to").nextElementSibling).toHaveTextContent("you");
+  expect(screen.getByText("Requested by").nextElementSibling).toHaveTextContent("Grace");
+  expect(screen.getByTestId("task-detail-target")).toHaveTextContent("Jan 9");
+  const pullRequests = await screen.findByRole("region", { name: "Pull requests" });
+  await waitFor(() => expect(within(pullRequests).getAllByRole("link")).toHaveLength(2));
+  const brief = screen.getByRole("region", { name: "Brief" });
+  expect(within(brief).getByText("retries are idempotent.", { exact: false })).toBeInTheDocument();
+  expect(screen.getByTestId("task-detail-now")).toHaveTextContent(
+    "Now: PR #42 is waiting on your approval.",
+  );
+  expect(await screen.findByText("Opened both pull requests.")).toBeInTheDocument();
+  await userEvent.click(screen.getByRole("button", { name: "Tasks" }));
+  expect(onBack).toHaveBeenCalledOnce();
+});
+
+it("shows the stage when the task isn't waiting on the viewer", async () => {
+  server.ticket = { ...server.ticket, ask: null };
+  mount(<TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={() => undefined} />);
+  await waitFor(() => expect(screen.getByTestId("task-detail-state")).toHaveTextContent("Build"));
+});
+
+it("posts a comment for the assigned agent into the activity", async () => {
+  mount(<TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={() => undefined} />);
+  const box = await screen.findByPlaceholderText("Add a comment for Builder…");
+  await userEvent.type(box, "Hold the first one until Monday.");
+  await userEvent.click(screen.getByRole("button", { name: "Comment" }));
+  expect(await screen.findByText("Hold the first one until Monday.")).toBeInTheDocument();
+  expect(server.comments).toEqual(["Hold the first one until Monday."]);
+  await waitFor(() => expect(box).toHaveValue(""));
+});
+
+it("links the task's sessions for Managers only", async () => {
+  const manager = mount(
+    <TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={() => undefined} />,
+  );
+  expect(await screen.findByTestId("task-detail-sessions")).toHaveAttribute(
+    "href",
+    `/projects/${PROJECT_ID}/T-17`,
+  );
+  manager.unmount();
+  server.permissionLevel = LEVEL_EDIT;
+  mount(<TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={() => undefined} />);
+  expect(await screen.findByPlaceholderText("Add a comment for Builder…")).toBeInTheDocument();
+  expect(screen.queryByTestId("task-detail-sessions")).toBeNull();
+  // Requesters still read the activity log.
+  expect(await screen.findByText("Opened both pull requests.")).toBeInTheDocument();
+});
+
+it("shows the focused task in the tray, opens its detail, and × ends the focus", async () => {
+  mount(<TaskComposerTray conversationId="conv_1" />);
+  expect(screen.queryByTestId("composer-task-tray")).toBeNull();
+  act(() =>
+    openTask("conv_1", {
+      projectId: PROJECT_ID,
+      ticketId: TICKET_ID,
+      number: 17,
+      title: "Ship the payments retry",
+    }),
+  );
+  const tray = screen.getByTestId("composer-task-tray");
+  expect(tray).toHaveTextContent("Chatting about task Ship the payments retry");
+  await userEvent.click(within(tray).getByTestId("composer-task-tray-open"));
+  const dialog = await screen.findByRole("dialog");
+  expect(await within(dialog).findByTestId("task-detail-assignee")).toHaveTextContent("Builder");
+  await userEvent.click(within(dialog).getByRole("button", { name: "Tasks" }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  await userEvent.click(screen.getByRole("button", { name: "Stop chatting about this task" }));
+  expect(screen.queryByTestId("composer-task-tray")).toBeNull();
+  expect(getFocusedTask("conv_1")).toBeNull();
+});
+
+function LinkedChat() {
+  useTaskFocusLink("conv_1");
+  return <output aria-label="Search">{useLocation().search}</output>;
+}
+
+it("focuses the chat on the task a link names, then drops the parameter", async () => {
+  mount(<LinkedChat />, `/c/conv_1?task=${PROJECT_ID}:${TICKET_ID}&x=1`);
+  await waitFor(() =>
+    expect(getFocusedTask("conv_1")).toEqual({
+      projectId: PROJECT_ID,
+      ticketId: TICKET_ID,
+      number: 17,
+      title: "Ship the payments retry",
+    }),
+  );
+  await waitFor(() => expect(screen.getByLabelText("Search")).toHaveTextContent("?x=1"));
+});
+
+it("drops a link to a task the viewer can't read without focusing", async () => {
+  mount(<LinkedChat />, `/c/conv_1?task=${PROJECT_ID}:missing`);
+  await waitFor(() => expect(screen.getByLabelText("Search")).toHaveTextContent(/^$/));
+  expect(getFocusedTask("conv_1")).toBeNull();
+});

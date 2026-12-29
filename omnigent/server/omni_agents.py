@@ -75,6 +75,7 @@ class OmniAgent:
     instructions: str
     builtin: str | None
     identity: str | None
+    worker_harness: str | None = None
 
     @property
     def id(self) -> str:
@@ -89,12 +90,14 @@ class OmniAgent:
         instructions = block.get("instructions")
         builtin = block.get("builtin")
         identity = block.get("identity")
+        worker_harness = block.get("worker_harness")
         return cls(
             project=project,
             description=description if isinstance(description, str) else "",
             instructions=instructions if isinstance(instructions, str) else "",
             builtin=builtin if isinstance(builtin, str) else None,
             identity=identity if isinstance(identity, str) else project.user_id,
+            worker_harness=worker_harness if isinstance(worker_harness, str) else None,
         )
 
     def to_response(self) -> dict[str, Any]:
@@ -108,6 +111,7 @@ class OmniAgent:
             "builtin": self.builtin,
             "owner": self.project.user_id,
             "identity": self.identity,
+            "worker_harness": self.worker_harness,
             "access": "owner",
             "icon": "starfish" if self.builtin == OMNI_BUILTIN else None,
             "created_at": self.project.created_at,
@@ -166,6 +170,14 @@ class OmniAgentService:
                 identity=user_id,
             )
         }
+        if existing is not None:
+            # Omni's project lost its marker (e.g. a generic project config write);
+            # restore it rather than colliding on the fixed id.
+            repaired = self._projects.update(
+                project_id, user_id=user_id, config={**(existing.config or {}), **config}
+            )
+            if repaired is not None and (agent := OmniAgent.from_project(repaired)):
+                return agent
         for name in (OMNI_NAME, OMNI_FALLBACK_NAME):
             try:
                 project = self._projects.create(project_id, name, user_id, config)
@@ -248,16 +260,20 @@ class OmniAgentService:
             return None
         if name is not None and agent.builtin == OMNI_BUILTIN:
             raise OmnigentError("Omni can't be renamed", code=ErrorCode.INVALID_INPUT)
-        block = _block(
-            description=agent.description
-            if description is None
-            else _clean(description, field="description", max_chars=DESCRIPTION_MAX_CHARS),
-            instructions=agent.instructions
-            if instructions is None
-            else _clean(instructions, field="instructions", max_chars=INSTRUCTIONS_MAX_CHARS),
-            builtin=agent.builtin,
-            identity=agent.identity,
-        )
+        # Keep keys other features store in the block (e.g. the worker harness).
+        block = {
+            **(agent_block(agent.project) or {}),
+            **_block(
+                description=agent.description
+                if description is None
+                else _clean(description, field="description", max_chars=DESCRIPTION_MAX_CHARS),
+                instructions=agent.instructions
+                if instructions is None
+                else _clean(instructions, field="instructions", max_chars=INSTRUCTIONS_MAX_CHARS),
+                builtin=agent.builtin,
+                identity=agent.identity,
+            ),
+        }
         config = {**agent.project.config, OMNI_AGENT_CONFIG_KEY: block}
         project = self._projects.update(
             agent.id,
@@ -344,10 +360,11 @@ class OmniAgentThreads:
         )
 
     def current(self, user_id: str | None, agent: OmniAgent) -> str | None:
-        """The caller's thread with *agent*, keeping the oldest if two exist."""
+        """The caller's thread with *agent*: the oldest live labeled chat.
+
+        Read-only, so viewing the thread never archives a chat the person opened.
+        """
         live = self._live(user_id, agent)
-        for extra in live[1:]:
-            self._archive(agent, extra.id)
         return live[0].id if live else None
 
     def claim(

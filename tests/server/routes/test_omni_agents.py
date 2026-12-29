@@ -194,3 +194,45 @@ async def test_reset_omni_archives_thread_and_restores_defaults(
     assert reset.json()["instructions"] == omni["instructions"]
     assert stores.conversations.get_conversation(thread).archived
     assert (await client.get(url, headers=_as(ALICE))).json()["conversation_id"] is None
+
+
+async def test_update_keeps_block_keys_it_does_not_own(
+    client: httpx.AsyncClient, db_uri: str
+) -> None:
+    created = await client.post("/v1/omni-agents", json={"name": "Builder"}, headers=_as(ALICE))
+    agent = created.json()
+    assert agent["worker_harness"] is None
+    projects = SqlAlchemyProjectStore(db_uri)
+    project = projects.get(agent["id"], user_id=ALICE)
+    assert project is not None
+    block = {**project.config["omni_agent"], "worker_harness": "codex"}
+    projects.update(agent["id"], user_id=ALICE, config={**project.config, "omni_agent": block})
+
+    patched = await client.patch(
+        f"/v1/omni-agents/{agent['id']}",
+        json={"name": "Builder 2", "instructions": "Ship it."},
+        headers=_as(ALICE),
+    )
+    assert patched.status_code == 200, patched.text
+    body = patched.json()
+    assert (body["name"], body["instructions"], body["worker_harness"]) == (
+        "Builder 2",
+        "Ship it.",
+        "codex",
+    )
+
+
+async def test_omni_comes_back_after_its_marker_is_dropped(
+    client: httpx.AsyncClient, db_uri: str
+) -> None:
+    omni = (await client.get("/v1/omni-agents", headers=_as(ALICE))).json()["data"][0]
+    projects = SqlAlchemyProjectStore(db_uri)
+    project = projects.get(omni["id"], user_id=ALICE)
+    assert project is not None
+    # A generic project config write that doesn't know about the agent block.
+    projects.update(omni["id"], user_id=ALICE, config={})
+
+    listed = await client.get("/v1/omni-agents", headers=_as(ALICE))
+    assert listed.status_code == 200, listed.text
+    first = listed.json()["data"][0]
+    assert (first["id"], first["builtin"]) == (omni["id"], omni["builtin"])

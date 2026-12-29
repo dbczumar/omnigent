@@ -41,6 +41,9 @@ _ATTACHMENT_MARKER_RE = re.compile(
 # Patterns stay linear on hostile input: no group can rescan the rest of the
 # message after an unclosed "[", and the hint is found with string search.
 _SESSION_MENTION_HINT_PREFIX = "[Tagged sessions:"
+# The line a message carries while its chat is focused on a task, appended after any
+# session hint. Keep in sync with TASK_FOCUS_HINT_PREFIX in web/src/lib/taskFocusHint.ts.
+_TASK_FOCUS_HINT_PREFIX = "[Focused task:"
 _SESSION_MENTION_MARKER_RE = re.compile(
     r'\[Session: "([^"\]]*)" id=[A-Za-z0-9_:-]+ subagent=(?:yes|no)\]'
 )
@@ -68,6 +71,21 @@ def _strip_session_mention_hint(text: str) -> str | None:
     return end[:start].rstrip()
 
 
+def strip_task_focus_hint(text: str) -> str:
+    """
+    Return ``text`` without its trailing focused-task hint.
+
+    :param text: Message text, e.g.
+        ``'Ship it\n\n[Focused task: T-3 "CI" project=p ticket=t; …]'``.
+    :returns: The text before the hint, e.g. ``"Ship it"``, or ``text`` when it has none.
+    """
+    end = text.rstrip()
+    start = end.rfind(_TASK_FOCUS_HINT_PREFIX)
+    if start < 0 or end.find("]", start) != len(end) - 1:
+        return text
+    return end[:start].rstrip()
+
+
 def humanize_mention_markers(text: str) -> str:
     """
     Rewrite composer mention markers in ``text`` as ``@name``, dropping the hint.
@@ -76,6 +94,7 @@ def humanize_mention_markers(text: str) -> str:
         ``'Ask [Session: "Fix CI" id=s1 subagent=no] about [Attached: a.py]'``.
     :returns: Readable text, e.g. ``"Ask @Fix CI about @a.py"``.
     """
+    text = strip_task_focus_hint(text)
     # The composer ends every session-tagging message with the hint, so session
     # markers in a message without it are the user's own text.
     without_hint = _strip_session_mention_hint(text)
