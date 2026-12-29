@@ -5947,9 +5947,10 @@ function ComposerImpl(
                 popoverSlot={composerSessionId === null ? undefined : "harness"}
                 inPlace={!controlsElsewhere}
               >
-                <div className="flex min-w-0 items-center rounded-lg">
+                <div data-header-harness="" className="flex min-w-0 items-center rounded-lg">
                   <SessionHarnessPicker
                     appearance={isMobile ? "header" : "composer"}
+                    offerHeaderEntry={isMobile}
                     busy={configBusy}
                     busyRef={configBusyRef}
                     setBusy={setConfigBusy}

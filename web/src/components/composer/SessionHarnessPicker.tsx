@@ -25,6 +25,7 @@ import { MODEL_PICKER_KEYS } from "@/hooks/useModelPickerHotkey";
 import { codexEffortLevelsForModel, findNativeModelOption } from "@/lib/codexNativeModels";
 import { modelConfigurationSourceRows } from "@/lib/modelConfigurationSource";
 import { useChatStore } from "@/store/chatStore";
+import { useOfferHeaderHarnessEntry } from "@/shell/MobileHeaderControlsSlot";
 import {
   NATIVE_CODING_AGENTS,
   nativeCodingAgentForHarness,
@@ -110,6 +111,7 @@ export const SessionHarnessPicker = memo(function SessionHarnessPicker({
   modelPickerShortcutEnabled = false,
   renderIcon,
   paletteSettingsSource,
+  offerHeaderEntry = false,
 }: {
   appearance?: "composer" | "header";
   busy: boolean;
@@ -137,6 +139,8 @@ export const SessionHarnessPicker = memo(function SessionHarnessPicker({
   modelPickerShortcutEnabled?: boolean;
   /** Read and change this session instead of the active conversation. */
   sessionId?: string;
+  /** Also offer this menu as one item of the header's ⋯ menu, as a phone's agent chat shows it. */
+  offerHeaderEntry?: boolean;
   /** Renders the session's harness glyph a second time, e.g. on another surface. */
   renderIcon?: (icon: ReactNode) => ReactNode;
   /** Offer Model and Reasoning Effort in ⌘K under this; unset while quick_pick_palette is off. */
@@ -641,6 +645,21 @@ export const SessionHarnessPicker = memo(function SessionHarnessPicker({
     </>
   );
   const harnessRowLabel = nativeAgent?.displayName ?? harnessLabel ?? "Session";
+  useOfferHeaderHarnessEntry(
+    offerHeaderEntry && conversationId && !disabled && configurable
+      ? {
+          sessionId: conversationId,
+          label: label ? `${harnessRowLabel} · ${label}` : harnessRowLabel,
+          icon: <ComposerAgentIcon agent={iconAgent} />,
+          open: () => {
+            cancelCycle();
+            setConfigOpen(false);
+            setHarnessOpen(false);
+            setMenuOpen(true);
+          },
+        }
+      : null,
+  );
   const picker = (
     <HarnessPicker
       contentSide={appearance === "header" ? "bottom" : "top"}
