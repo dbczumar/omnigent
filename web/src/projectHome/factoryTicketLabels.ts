@@ -173,7 +173,7 @@ export function questionForViewer(
 
 // The server's brief for a waiting task: "Question: …" or "Question on “Title”: …".
 const QUESTION_BRIEF =
-  /^(Question(?: on (?:“[^”\n]*”|a (?:sub-task|milestone) on another board))?: )/;
+  /^(Question(?: on (?:“[^\n]*?”|a (?:sub-task|milestone) on another board))?: )/;
 
 /**
  * A task's brief as the viewer reads it. A question brief keeps its prefix and reads the

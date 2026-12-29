@@ -54,6 +54,9 @@ describe("briefForViewer", () => {
         address: false,
       }),
     ).toBe("Question on “Pick: a color”: Which?");
+    expect(briefForViewer("Question on “Say “hi” now”: @ada.l@example.com Which?", me)).toBe(
+      "Question on “Say “hi” now”: Which?",
+    );
     expect(
       briefForViewer("Question on a sub-task on another board: @ada.l@example.com Which?", me),
     ).toBe("Question on a sub-task on another board: Which?");
