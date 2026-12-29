@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import re
 from typing import TYPE_CHECKING, Any
 
 from omnigent.entities.conversation import NON_CONTENT_ITEM_TYPES
@@ -70,20 +71,81 @@ def _agent_wrote(item: Any) -> bool:
 def hand_off_started(store: ConversationStore, ticket_id: str, thread_id: str) -> bool | None:
     """Whether the receiving agent has taken a turn on the hand-off's request.
 
-    :returns: ``None`` when it can't be told: the request isn't in the thread, as for a
-        delivery that failed, or the thread can't be read.
+    :returns: ``False`` while the request isn't in the thread, as for a delivery that
+        failed; ``None`` when the thread can't be read.
     """
     try:
         after = store.list_items(
             thread_id, limit=_ITEMS_READ, after=hand_off_item_id(ticket_id, thread_id)
         )
     except StaleCursorError:
-        return None
+        return False
     except Exception:
         _logger.warning("Couldn't read hand-off thread %s", thread_id, exc_info=True)
         return None
     # Another chat's hand-off or a re-send lands in the same thread; only a reply counts.
     return any(_agent_wrote(item) for item in after.data)
+
+
+#: How a message another session sent into a chat starts; the server writes it.
+_PEER_MESSAGE_PREFIX = "[Message from session "
+#: Messages read per page, and pages at most, back to the hand-off in the handing chat.
+_CHAT_MESSAGES_PAGE = 100
+_CHAT_MESSAGE_PAGES = 5
+_TASK_NUMBER = re.compile(r"\bT-(\d+)\b")
+
+
+def _message_text(item: Any) -> str:
+    content = getattr(item.data, "content", None) or []
+    return "".join(block.get("text") or "" for block in content if isinstance(block, dict))
+
+
+def hand_off_acknowledgement(
+    store: ConversationStore, chat_id: str, thread_id: str, since: int, number: int | None
+) -> str | None:
+    """What the receiving agent's acknowledgement in the handing chat says, if one came.
+
+    The agent answers from the thread the task was sent into, which every hand-off from
+    the chat to that agent shares. So its acknowledgement is a message into the chat from
+    that thread, after the hand-off, that names this task's number.
+
+    :returns: Its own task number such as ``"T-3"``, ``""`` for an acknowledgement that
+        names none, or ``None`` when none has come or the chat can't be read.
+    """
+    if number is None:
+        return None
+    header = f"{_PEER_MESSAGE_PREFIX}{thread_id}]"
+    older_than: str | None = None
+    for _ in range(_CHAT_MESSAGE_PAGES):
+        try:
+            page = store.list_items(
+                chat_id,
+                limit=_CHAT_MESSAGES_PAGE,
+                after=older_than,
+                order="desc",
+                type="message",
+            )
+        except Exception:
+            _logger.warning("Couldn't read hand-off chat %s", chat_id, exc_info=True)
+            return None
+        for item in page.data:
+            if item.created_at < since:
+                return None
+            if getattr(item.data, "role", None) != "user":
+                continue
+            text = _message_text(item)
+            if not text.startswith(header):
+                continue
+            numbers = [int(n) for n in _TASK_NUMBER.findall(text[len(header) :])]
+            if number not in numbers:
+                continue
+            # The request's own number is quoted back; theirs is the other one.
+            theirs = [n for n in numbers if n != number]
+            return f"T-{theirs[-1]}" if theirs else ""
+        if not page.data or not page.has_more:
+            return None
+        older_than = page.data[-1].id
+    return None
 
 
 def worker_started(store: ConversationStore, session_id: str) -> bool | None:
@@ -96,6 +158,27 @@ def worker_started(store: ConversationStore, session_id: str) -> bool | None:
     return any(_agent_wrote(item) for item in items.data)
 
 
+def hand_off_progress(store: ConversationStore, ticket: Ticket) -> tuple[bool | None, str | None]:
+    """Whether a handed-off task's agent has started it, and its acknowledgement's task number.
+
+    :returns: ``(started, acknowledged)``: *started* is ``False`` for one never sent or not
+        taken up, ``None`` when that can't be read; *acknowledged* is as
+        :func:`hand_off_acknowledgement` gives it.
+    """
+    thread_id = _label(ticket, HAND_OFF_THREAD_LABEL)
+    if thread_id is None:
+        # Not one this chat recorded (an older ticket, or labeled by hand): nothing to read.
+        return None, None
+    started = hand_off_started(store, ticket.id, thread_id)
+    chat_id = _label(ticket, HAND_OFF_CHAT_LABEL)
+    acknowledged = (
+        hand_off_acknowledgement(store, chat_id, thread_id, ticket.created_at, ticket.number)
+        if chat_id is not None
+        else None
+    )
+    return (True if acknowledged is not None else started), acknowledged
+
+
 def hand_off_view(
     ticket: Ticket, store: ConversationStore | None, now: int
 ) -> dict[str, Any] | None:
@@ -103,17 +186,15 @@ def hand_off_view(
     agent = _label(ticket, HANDED_OFF_LABEL)
     if agent is None:
         return None
-    thread_id = _label(ticket, HAND_OFF_THREAD_LABEL)
-    started = (
-        hand_off_started(store, ticket.id, thread_id)
-        if store is not None and thread_id is not None
-        else None
-    )
+    started, acknowledged = hand_off_progress(store, ticket) if store is not None else (None, None)
     return {
         "agent": agent,
-        "session_id": thread_id,
-        # None when the server can't tell, which never reads as stalled.
+        "session_id": _label(ticket, HAND_OFF_THREAD_LABEL),
+        # None when the thread can't be read, which never reads as stalled.
         "started": started,
+        "acknowledged": acknowledged is not None,
+        # The receiving agent's own task number, from its acknowledgement.
+        "their_task": acknowledged or None,
         "since": ticket.created_at,
         "stalled": started is False and now - ticket.created_at >= HAND_OFF_STALL_SECONDS,
     }

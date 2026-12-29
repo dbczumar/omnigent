@@ -20,6 +20,8 @@ export const TARGET_DATE_LABEL = "target-date";
 /** The agent a task was handed to; its value is the agent's name. */
 export const HANDED_TO_LABEL = "omni-via";
 export const WAITING_LABEL = "waiting";
+/** Set while a task is flagged Stuck; its value is why. */
+export const STUCK_LABEL = "stuck";
 /**
  * Bookkeeping labels an agent's board keeps on its tasks. Cards hide them; the ticket
  * panel still lists them.

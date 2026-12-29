@@ -136,6 +136,7 @@ describe("one task list everywhere", () => {
 
     expect(page.groups).toEqual([
       "global-tasks-needs-you",
+      "global-tasks-group-stuck",
       "global-tasks-group-in-progress",
       "global-tasks-group-not-started",
     ]);

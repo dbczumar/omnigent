@@ -59,6 +59,10 @@ interface FakeServer {
   started?: boolean;
   /** Whether the Tasks list says something under the task waits on the viewer. */
   needsYou?: boolean;
+  /** Whether the Tasks list flags the task Stuck. */
+  stuck?: boolean;
+  /** The Tasks list's word on a hand-off, for a task handed to another agent. */
+  handOff?: Record<string, unknown> | null;
   /** Pull requests whose changed files were read, in order. */
   fileReads: string[];
   /** Files attached to the task, which its agent made. */
@@ -176,6 +180,8 @@ beforeEach(() => {
                 : { id: "in_progress", name: "Build", is_complete: false, outcome: null },
             needs_you: server.needsYou ?? false,
             started: server.started,
+            stuck: server.stuck ?? false,
+            hand_off: server.handOff ?? null,
           },
         ],
       });
@@ -899,6 +905,81 @@ it("says Not started when the Tasks list says nobody has picked the task up", as
   mount(<TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={() => undefined} />);
   await waitFor(() =>
     expect(screen.getByTestId("factory-ticket-task-state")).toHaveTextContent("Not started"),
+  );
+});
+
+it("names who a handed-off task went to, not its raw labels, and says Stuck when flagged", async () => {
+  server.ticket = {
+    ...server.ticket,
+    ask: null,
+    labels: [
+      ...server.ticket.labels,
+      { key: "omni-task", value: "" },
+      { key: "omni-via", value: "Builder" },
+      { key: "waiting", value: "on Builder, which does it" },
+      { key: "omni-via-thread", value: "conv_thread" },
+      { key: "omni-via-chat", value: "conv_chat" },
+    ],
+  };
+  server.started = false;
+  server.stuck = true;
+  server.handOff = {
+    agent: "Builder",
+    session_id: "conv_thread",
+    started: false,
+    since: 0,
+    stalled: true,
+  };
+  mount(<TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={() => undefined} />);
+  await waitFor(() =>
+    expect(screen.getByTestId("factory-ticket-handed-to")).toHaveTextContent(
+      "Builder · not started yet",
+    ),
+  );
+  expect(screen.getByTestId("factory-ticket-task-state")).toHaveTextContent("Stuck");
+  const panel = screen.getByTestId("factory-ticket-panel");
+  for (const raw of ["omni-via", "conv_thread", "conv_chat", "which does it"])
+    expect(panel).not.toHaveTextContent(raw);
+});
+
+it("names the task the receiving agent filed it as, once it acknowledged", async () => {
+  server.ticket = {
+    ...server.ticket,
+    ask: null,
+    labels: [...server.ticket.labels, { key: "omni-via", value: "Builder" }],
+  };
+  server.handOff = {
+    agent: "Builder",
+    session_id: "conv_thread",
+    started: true,
+    acknowledged: true,
+    their_task: "T-3",
+    since: 0,
+    stalled: false,
+  };
+  mount(<TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={() => undefined} />);
+  await waitFor(() =>
+    expect(screen.getByTestId("factory-ticket-handed-to")).toHaveTextContent(
+      "Builder · filed as its T-3",
+    ),
+  );
+  expect(screen.getByTestId("factory-ticket-task-state")).toHaveTextContent("In progress");
+});
+
+it("still shows what a handed-off task waits on once that's more than the hand-off", async () => {
+  server.ticket = {
+    ...server.ticket,
+    ask: null,
+    labels: [
+      ...server.ticket.labels,
+      { key: "omni-via", value: "Builder" },
+      { key: "waiting", value: "on Dana's approval of the schema" },
+    ],
+  };
+  mount(<TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={() => undefined} />);
+  await waitFor(() => expect(screen.getByTestId("factory-ticket-handed-to")).toBeInTheDocument());
+  expect(screen.getByTestId("factory-ticket-panel")).toHaveTextContent(
+    "on Dana's approval of the schema",
   );
 });
 
