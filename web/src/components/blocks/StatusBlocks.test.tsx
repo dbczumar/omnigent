@@ -17,6 +17,7 @@ import {
   RetryIndicator,
   RoutingDecisionCard,
   SAFETY_CHECK_UNAVAILABLE_CODE,
+  TaskNotice,
 } from "./StatusBlocks";
 
 vi.mock("@/lib/clipboard", () => ({ copyText: vi.fn(() => Promise.resolve()) }));
@@ -1657,5 +1658,15 @@ describe("HarnessSwitchMarker", () => {
     expect(screen.getByTestId("harness-switch-divider").textContent).toBe(
       "Switched from Claude Code to Cursor · starts without the earlier thread",
     );
+  });
+});
+
+describe("TaskNotice", () => {
+  it("renders the notice as a note", () => {
+    render(<TaskNotice text="This agent's Managers can see your tasks." />);
+
+    const note = screen.getByRole("note");
+    expect(note.textContent).toBe("This agent's Managers can see your tasks.");
+    expect(note.dataset.testid).toBe("task-visibility-notice");
   });
 });

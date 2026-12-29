@@ -624,6 +624,13 @@ export interface HarnessSwitchBlock {
   carried: boolean;
 }
 
+/** A one-time notice in an Omni Agent's thread, e.g. that Managers can see tasks. */
+export interface TaskNoticeBlock {
+  type: "task_notice";
+  ctx: BlockContext;
+  text: string;
+}
+
 /** A file artifact produced by the agent. */
 export interface FileBlock {
   type: "file";
@@ -814,6 +821,7 @@ export type AnyBlock =
   | CompactionInProgressBlock
   | CompactionBlock
   | HarnessSwitchBlock
+  | TaskNoticeBlock
   | FileBlock
   | ElicitationBlock
   | PolicyDeniedBlock

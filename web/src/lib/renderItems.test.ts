@@ -4961,3 +4961,42 @@ describe("harness switch divider bubbles", () => {
     ]);
   });
 });
+
+describe("task visibility notice bubbles", () => {
+  it("renders a notice published mid-turn after the turn, without splitting it", () => {
+    const blocks: AnyBlock[] = [
+      {
+        type: "user_message",
+        ctx: ctx({ itemId: "u1", responseId: "resp_1" }),
+        content: [{ type: "input_text", text: "Book the venue" }],
+      },
+      {
+        type: "text_done",
+        ctx: ctx({ itemId: "a1", responseId: "resp_1" }),
+        fullText: "Recording it.",
+        hasCodeBlocks: false,
+      },
+      {
+        type: "task_notice",
+        ctx: ctx({ itemId: "tn_1", responseId: "task_notice_abc" }),
+        text: "Managers can see it.",
+      },
+      {
+        type: "text_done",
+        ctx: ctx({ itemId: "a2", responseId: "resp_1" }),
+        fullText: "Tracking T-1: book the venue.",
+        hasCodeBlocks: false,
+      },
+    ];
+
+    const bubbles = buildBubbles(blocks, null);
+
+    expect(bubbles.map((b) => b.kind)).toEqual(["user", "assistant", "task_notice"]);
+    expect((bubbles[1] as Extract<Bubble, { kind: "assistant" }>).itemIds).toEqual(["a1", "a2"]);
+    expect(bubbles[2]).toEqual({
+      kind: "task_notice",
+      itemId: "tn_1",
+      text: "Managers can see it.",
+    });
+  });
+});

@@ -9,6 +9,7 @@ import { sessionRowsPage } from "@/lib/sidebarData";
 import { wireListRow } from "@/test/sessionListWire";
 import { renderSidebar } from "@/test/sidebarTestHelpers";
 import { seedSavedSessionList } from "@/test/savedSessionListSeed";
+import { showWholeSidebarForTests } from "@/test/sidebarNavDefaults";
 
 vi.mock("@/components/PermissionsModal", () => ({ PermissionsModal: () => null }));
 
@@ -23,6 +24,7 @@ function renderWithoutRetryDelay() {
 
 beforeEach(() => {
   localStorage.clear();
+  showWholeSidebarForTests();
   ownListUp = false;
   seedSavedSessionList("alice", [wireListRow("conv_saved", { title: "Saved session" })]);
   vi.stubGlobal(
@@ -46,6 +48,7 @@ afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
   localStorage.clear();
+  showWholeSidebarForTests();
 });
 
 describe("Sidebar saved session list", () => {

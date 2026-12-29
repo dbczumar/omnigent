@@ -21,6 +21,7 @@ import {
   type ElicitationBlock,
   type ErrorBlock,
   type HarnessSwitchBlock,
+  type TaskNoticeBlock,
   type NativeToolBlock,
   type ReasoningBlock,
   type RoutingDecisionBlock,
@@ -65,6 +66,7 @@ import {
 import { readHarnessSwitch } from "./harnessSwitch";
 import { nativePolicyNameForAgentName } from "./nativeCodingAgents";
 import { routingExtrasFromWire } from "./routingDecision";
+import { readTaskNotice } from "./taskNotice";
 import { isClaudeAgentMessageContent, taskNotificationMarkerContent } from "./systemMessage";
 import { readSubagentActivity } from "./subagentActivity";
 import { subagentHandbackReport } from "./subagentHandback";
@@ -279,6 +281,14 @@ function itemToBlock(item: ConversationItem, agentName?: string | null): AnyBloc
   // A standalone divider, like a compaction marker; it must not fold into a notice.
   const harnessSwitch = readHarnessSwitch(data);
   if (harnessSwitch) return harnessSwitchToBlock(item, harnessSwitch);
+  const taskNotice = readTaskNotice(data);
+  if (taskNotice) {
+    return {
+      type: "task_notice",
+      ctx: ctxFor(item),
+      text: taskNotice.text,
+    } satisfies TaskNoticeBlock;
+  }
   // Task markers place and fold like sub-agent markers, so they share the notice kind.
   if (readSubagentActivity(data) || readTaskActivity(data)) {
     return {

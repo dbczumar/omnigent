@@ -32,6 +32,9 @@ import {
   resetReadStateForTests,
   seedReadState,
 } from "@/hooks/useUnseenConversations";
+import { showWholeSidebarForTests } from "@/test/sidebarNavDefaults";
+// Every nav row shown and every section open; see sidebarNavDefaults.ts.
+beforeEach(showWholeSidebarForTests);
 
 const useConvMock = vi.mocked(useConversations);
 

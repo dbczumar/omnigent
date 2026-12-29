@@ -53,6 +53,10 @@ import { PINNED_CONVERSATION_IDS_STORAGE_KEY } from "./sidebarNav";
 import { writeSidebarOwnerFilter } from "@/lib/sessionFilterPreferences";
 import { FALLBACK_SERVER_INFO } from "@/lib/capabilities";
 import { usePaletteCommandsStore } from "@/store/paletteCommands";
+import { showWholeSidebarForTests } from "@/test/sidebarNavDefaults";
+
+// Every nav row shown and every section open; see sidebarNavDefaults.ts.
+beforeEach(showWholeSidebarForTests);
 
 const ROW_HEIGHT = 30;
 
@@ -127,6 +131,7 @@ afterEach(async () => {
   fireEvent.mouseUp(document);
   cleanup();
   localStorage.clear();
+  showWholeSidebarForTests();
   await new Promise((resolve) => {
     setTimeout(resolve, 50);
   });
@@ -649,6 +654,7 @@ describe("Custom session order", () => {
   });
   afterEach(() => {
     localStorage.clear();
+    showWholeSidebarForTests();
   });
   // The pinned-style line marks the slot: above the target when dragging up, below when down.
   const expectLine = (id: string, edge: "top" | "bottom") => {

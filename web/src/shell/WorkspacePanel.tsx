@@ -134,6 +134,7 @@ import { resolveWorkspaceActiveView } from "./workspaceActiveView";
 import { ContentSearchPanel } from "./ContentSearchPanel";
 import { FileViewer } from "./FileViewer";
 import { ResponsiveViewerSlot } from "./ResponsiveViewerSlot";
+import { AgentTasksPanel, useAgentTasksWaitingCount } from "./agentTasks/AgentTasksPanel";
 import { TasksPanel } from "./TasksPanel";
 import { SessionDescendantRuns } from "@/components/workflows/WorkflowRunRow";
 import { PullRequestPanel } from "./PullRequestPanel";
@@ -1305,6 +1306,13 @@ interface WorkspacePanelProps {
   showGithubTab: boolean;
   /** Whether the session has a Tasks tab. */
   showTasksTab?: boolean;
+  /**
+   * The agent's admin board when this chat is a person's thread with an agent. Its Tasks
+   * tab then lists the board's tasks, and the session-wide tabs leave the strip.
+   */
+  agentBoardId?: string | null;
+  /** In an agent chat, whether a file was opened from a reply, which shows the Files tab. */
+  agentFilesOpen?: boolean;
   /** Whether the server offers a live view of a browser on the session's host. */
   showChromeBrowser?: boolean;
   /** Whether that offer is still loading; a restored Chrome browser tab waits for it. */
@@ -1505,6 +1513,8 @@ function WorkspacePanelImpl({
   showContentSearch = false,
   showGithubTab,
   showTasksTab = false,
+  agentBoardId = null,
+  agentFilesOpen = false,
   showChromeBrowser = false,
   chromeBrowserPending = false,
   showBrowserTab,
@@ -1551,6 +1561,7 @@ function WorkspacePanelImpl({
   subagentPanelOpener,
 }: WorkspacePanelProps) {
   const canMutateWorkspace = isEditorLevel(permissionLevel);
+  const agentChat = agentBoardId !== null;
   const contentSearchInputRef = useRef<HTMLInputElement>(null);
   const [contentSearchFocusSession, setContentSearchFocusSession] = useState<string | null>(null);
   const railRef = useRef<HTMLElement | null>(null);
@@ -1597,7 +1608,7 @@ function WorkspacePanelImpl({
       showBrowserTab,
       showChromeBrowser: chromeBrowserAllowed,
       showGithubTab,
-      showTasksTab: showTasksTab && Boolean(conversationId),
+      showTasksTab: (agentChat || showTasksTab) && Boolean(conversationId),
       showContentSearch,
       hasAgentTree: Boolean(rootSessionId),
       mobile: isMobile,
@@ -2114,18 +2125,28 @@ function WorkspacePanelImpl({
   );
   const defaultTab = readDefaultWorkspaceTab();
   const tabOrder = [defaultTab, ...defaultWorkspaceTabs.filter((tab) => tab !== defaultTab)];
-  const availablePanels = tabOrder.filter((tab) => {
+  const agentTasksWaiting = useAgentTasksWaitingCount(agentBoardId);
+  // An agent chat's work happens in other sessions, so its strip is the agent's Tasks,
+  // plus Files once a reply's path is opened.
+  const agentPanels: DefaultWorkspaceTab[] = agentFilesOpen ? ["tasks", "files"] : ["tasks"];
+  const availablePanels = agentChat
+    ? agentPanels
+    : tabOrder.filter((tab) => {
     if (tab === "subagents") return true;
     if (tab === "github") return pending || showGithubTab;
     if (tab === "tasks") return showTasksTab;
     return pending || showFilesPanel;
   });
   const pinnedTabs = readPinnedWorkspaceTabs();
-  const visiblePermanentTabs = [
-    ...availablePanels.filter((tab) => pinnedTabs.includes(tab)),
-    ...(showContentSearch && (pending || showFilesPanel) ? ["content-search" as const] : []),
-  ];
-  const unpinnedTabs = availablePanels.filter((tab) => !pinnedTabs.includes(tab));
+  const visiblePermanentTabs = agentChat
+    ? availablePanels
+    : [
+        ...availablePanels.filter((tab) => pinnedTabs.includes(tab)),
+        ...(showContentSearch && (pending || showFilesPanel) ? ["content-search" as const] : []),
+      ];
+  const unpinnedTabs = agentChat
+    ? []
+    : availablePanels.filter((tab) => !pinnedTabs.includes(tab));
   const visibleOpenPanels = openPanels.filter((tab) => unpinnedTabs.includes(tab));
   // Shells close only once the user confirms and their kill succeeds.
   const shellCloseCallbacks = (keys: string[]): ShellCloseCallbacks => ({
@@ -2322,10 +2343,11 @@ function WorkspacePanelImpl({
   ];
   const renderTabTrigger = (tab: WorkspacePanelTab) => {
     const presentation = workspacePanelTabPresentation(WORKSPACE_PANEL_TABS[tab], {
-      pending,
-      showFilesPanel,
+      pending: agentChat ? false : pending,
+      showFilesPanel: agentChat ? agentFilesOpen && showFilesPanel : showFilesPanel,
       showGithubTab,
-      showTasksTab,
+      showTasksTab: agentChat || showTasksTab,
+      tasksWaiting: agentTasksWaiting,
       showContentSearch,
       changedCount,
       agentCount,
@@ -2342,11 +2364,15 @@ function WorkspacePanelImpl({
           aria-label={presentation.ariaLabel}
           aria-keyshortcuts={presentation.ariaKeyShortcuts}
           data-workspace-tab={tab}
-          disabled={pending}
-          className="size-6 shrink-0 p-0 hover:border-1 hover:border-muted rounded-md!"
+          disabled={agentChat ? false : pending}
+          className={cn(
+            "shrink-0 hover:border-1 hover:border-muted rounded-md!",
+            // An agent chat names its few tabs, as its Tasks count sits beside the label.
+            agentChat ? "h-6 gap-1 px-2 text-xs font-medium" : "size-6 p-0",
+          )}
         >
           <Icon />
-          <span className="sr-only">{label}</span>
+          <span className={agentChat ? undefined : "sr-only"}>{label}</span>
           {badge && <span className={badge.className}>{badge.text}</span>}
         </TabsTrigger>
       </WorkspaceTabTooltip>
@@ -3129,6 +3155,10 @@ function WorkspacePanelImpl({
             ) : scopeView === "github" ? (
               <RenderErrorBoundary name="pull requests" resetKey={conversationId}>
                 <PullRequestPanel conversationId={conversationId} active={open && !inert} />
+              </RenderErrorBoundary>
+            ) : scopeView === "tasks" && agentBoardId !== null ? (
+              <RenderErrorBoundary name="agent tasks" resetKey={agentBoardId}>
+                <AgentTasksPanel projectId={agentBoardId} />
               </RenderErrorBoundary>
             ) : scopeView === "tasks" && conversationId ? (
               <RenderErrorBoundary name="tasks" resetKey={conversationId}>

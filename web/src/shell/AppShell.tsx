@@ -128,6 +128,7 @@ import {
   readInitialWorkspaceTab,
   readPinnedWorkspaceTabs,
 } from "@/lib/workspaceTabPreferences";
+import { OMNI_AGENT_THREAD_LABEL } from "@/lib/omniAgentsApi";
 import {
   Dialog,
   DialogContent,
@@ -158,6 +159,7 @@ import {
   useDeleteTerminal,
   type TerminalInfo,
 } from "@/hooks/useTerminals";
+import { useAgentTasksWaitingCount } from "./agentTasks/AgentTasksPanel";
 import { useWorkspaceResources } from "./useWorkspaceResources";
 import { relativizeToWorkspace } from "@/hooks/useWorkspaceChangedFiles";
 import { isShareableWorkspacePath } from "./fileCommands/model";
@@ -1166,6 +1168,11 @@ function AppShellImpl() {
     () => ({ ...activeConv?.labels, ...activeSession?.labels }),
     [activeConv?.labels, activeSession?.labels],
   );
+  // A person's thread with an agent: its right panel shows the agent's board, not this session's work.
+  const agentThreadLabel = sessionLabels[OMNI_AGENT_THREAD_LABEL];
+  const agentBoardId = agentThreadLabel ? (activeSession?.projectId ?? agentThreadLabel) : null;
+  const agentFilesOpen = openFiles.length > 0;
+  const agentTasksWaiting = useAgentTasksWaitingCount(agentBoardId);
   const structurallyReadOnly = readOnlyReasonForSessionLabels(activeSession, activeConv) !== null;
   // Structurally read-only sessions show their panes read-only, whatever the viewer's level.
   const contentPermissionLevel = structurallyReadOnly ? LEVEL_READ : permissionLevel;
@@ -1433,7 +1440,19 @@ function AppShellImpl() {
   // gate, and the header's collapse toggle, so they can never disagree.
   const railTabsAvailable = useMemo(
     () =>
-      ({
+      agentBoardId !== null
+        ? ({
+            // Agent chats keep their Tasks tab, and Files only once a reply's path opens it.
+            files: showFilesPanel && agentFilesOpen,
+            "content-search": false,
+            changes: false,
+            github: false,
+            tasks: true,
+            browser: supportsBrowser(),
+            "chrome-browser": isFeatureEnabled(serverInfo, "chrome_browser"),
+            subagents: false,
+          } as const)
+        : ({
         files: showFilesPanel,
         "content-search":
           showFilesPanel && isFeatureEnabled(serverInfo, "workspace_content_search"),
@@ -1461,7 +1480,7 @@ function AppShellImpl() {
         // rail's tab strip (see WorkspacePanel's TerminalTabsStrip / "+"
         // menu). Mobile keeps a shells drawer (see ``showShellsTab`` below).
       }) as const,
-    [showFilesPanel, serverInfo, hasNativeTasks],
+    [showFilesPanel, serverInfo, hasNativeTasks, agentBoardId, agentFilesOpen],
   );
   // Whether the rail has anything at all to show. When false the workspace
   // card doesn't mount and the header hides its collapse toggle — a
@@ -1473,8 +1492,10 @@ function AppShellImpl() {
     width: inlinePanelWidthInWiderWindow,
   };
   const initialWorkspaceTab = readInitialWorkspaceTab();
-  const fallbackWorkspaceTab =
-    initialWorkspaceTab !== null && railTabsAvailable[initialWorkspaceTab]
+  const fallbackWorkspaceTab: DefaultWorkspaceTab | null =
+    agentBoardId !== null
+      ? "tasks"
+      : initialWorkspaceTab !== null && railTabsAvailable[initialWorkspaceTab]
       ? initialWorkspaceTab
       : (readPinnedWorkspaceTabs().find((tab) => railTabsAvailable[tab]) ?? null);
   // Mount the relay at the always-present shell level (not BrowserPane, which
@@ -3934,6 +3955,7 @@ function AppShellImpl() {
                     showFilesPanel={showFilesPanel}
                     hasRailContent={hasRailContent}
                     rightPanelOpen={rightPanelOpen}
+                    rightPanelWaiting={agentTasksWaiting}
                     onToggleRightPanel={toggleRightPanel}
                     pending={isTempConvId(headerConversationId)}
                     mobileMenu={{
@@ -4130,6 +4152,8 @@ function AppShellImpl() {
                     showFilesPanel={showFilesPanel}
                     showGithubTab={railTabsAvailable.github}
                     showTasksTab={railTabsAvailable.tasks}
+                    agentBoardId={agentBoardId}
+                    agentFilesOpen={agentFilesOpen}
                     showContentSearch={railTabsAvailable["content-search"]}
                     showBrowserTab={railTabsAvailable.browser}
                     showChromeBrowser={railTabsAvailable["chrome-browser"]}

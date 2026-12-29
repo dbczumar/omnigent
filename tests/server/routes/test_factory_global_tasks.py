@@ -95,3 +95,36 @@ async def test_tasks_list_spans_projects_with_needs_you_and_mine(server: Any, db
     still = next(row for row in after["data"] if row["id"] == asked)
     assert still["needs_you"] is True
     assert still["latest_update"] == "On hold: not approved yet."
+
+
+@pytest.mark.asyncio
+async def test_tasks_list_narrows_to_one_board(server: Any, db_uri: str) -> None:  # noqa: F811
+    """An agent chat's Tasks tab reads only that agent's board; a board the caller
+    can't see reads as empty rather than leaking its tickets."""
+    client, _provider, _app = await server("factory")
+    board = await _project(client, db_uri)
+    other = await _project(client, db_uri)
+    _share(db_uri, board, LEVEL_EDIT)
+    on_board = await _file(client, board, "Fix the export", AS_ALICE)
+    await _file(client, other, "Unrelated", AS_ALICE)
+    asked = await client.patch(
+        f"/v1/projects/{board}/tickets/{on_board}",
+        json={"add_labels": [{"key": "needs-human", "value": "OK to merge?"}]},
+        headers=AS_BOB,
+    )
+    assert asked.status_code == 200, asked.text
+
+    narrowed = await client.get(
+        "/v1/factory/tasks", params={"show": "all", "project": board}, headers=AS_ALICE
+    )
+    assert narrowed.status_code == 200, narrowed.text
+    body = narrowed.json()
+    assert [row["id"] for row in body["data"]] == [on_board]
+    assert body["data"][0]["needs_you"] is True
+    assert [entry["id"] for entry in body["projects"]] == [board]
+
+    hidden = await client.get(
+        "/v1/factory/tasks", params={"show": "all", "project": other}, headers=AS_BOB
+    )
+    assert hidden.status_code == 200, hidden.text
+    assert hidden.json()["data"] == []

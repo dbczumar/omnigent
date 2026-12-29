@@ -17,6 +17,7 @@ import { writeProjectFolderPageSize } from "@/lib/projectFolderPaginationPrefere
 import { sidebarConfig, type SidebarConfig } from "@/lib/sidebarConfig";
 import { Sidebar } from "./Sidebar";
 import { COLLAPSED_SESSION_FAMILIES_STORAGE_KEY } from "./sidebarNav";
+import { showWholeSidebarForTests } from "@/test/sidebarNavDefaults";
 
 vi.mock("@/components/PermissionsModal", () => ({ PermissionsModal: () => null }));
 
@@ -132,6 +133,7 @@ function listedIds() {
 
 beforeEach(() => {
   localStorage.clear();
+  showWholeSidebarForTests();
   sessions = projectSessions();
   vi.stubGlobal("fetch", fetchMock);
 });

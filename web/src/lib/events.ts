@@ -521,6 +521,14 @@ export interface HarnessSwitched {
   responseId: string;
 }
 
+/** An `omni.task.visibility_notice` transcript item: who can see a person's tasks. */
+export interface TaskNoticeEvent {
+  type: "task_notice";
+  text: string;
+  itemId: string;
+  responseId: string;
+}
+
 // ── Async client-tool cancel ─────────────────────────────
 
 /**
@@ -1100,6 +1108,7 @@ export type StreamEvent =
   | CompactionCompleted
   | CompactionFailed
   | HarnessSwitched
+  | TaskNoticeEvent
   | ClientTaskCancel
   | ElicitationRequest
   | ElicitationResolved
