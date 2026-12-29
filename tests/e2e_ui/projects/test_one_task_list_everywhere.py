@@ -1,0 +1,155 @@
+"""One task list everywhere: a task on an agent's board, realized through a project, shows
+the same on the Tasks page, in the agent chat's Tasks tab and on the project page's List.
+
+Real server, built web app. The agent's board holds a task the viewer asked for; a project
+names that task back, as scaling a task up leaves it. A rename on the task then shows on
+all three lists.
+"""
+
+from __future__ import annotations
+
+import os
+import uuid
+from collections.abc import Iterator
+from pathlib import Path
+
+import httpx
+import pytest
+from playwright.sync_api import Locator, Page, expect
+
+from tests._helpers.compat import compat_server_cwd, server_executable, server_pythonpath
+from tests._helpers.live_server import isolated_local_server
+from tests._helpers.session import post_session_bundle
+from tests.e2e_ui.conftest import _BUILD_OUTPUT, _REPO_ROOT, _build_hello_world_bundle
+
+_DESKTOP = pytest.mark.browser_context_args(viewport={"width": 1400, "height": 900})
+_AGENT_THREAD_LABEL = "omni_agent_thread"
+
+
+@pytest.fixture(scope="module")
+def board_server(built_spa: None, tmp_path_factory: pytest.TempPathFactory) -> Iterator[str]:
+    """A server with project boards on; yields its URL."""
+    root: Path = tmp_path_factory.mktemp("one_task_list_server")
+    with isolated_local_server(
+        root,
+        env={
+            "OMNIGENT_FEATURES": "factory,project_kanban",
+            "OMNIGENT_WEB_UI_DIST": str(_BUILD_OUTPUT),
+            "PYTHONPATH": server_pythonpath(_REPO_ROOT),
+        },
+        executable=server_executable(),
+        cwd=compat_server_cwd(),
+        health_timeout=180.0,
+    ) as base_url:
+        yield base_url
+
+
+def _send(base_url: str, method: str, path: str, body: dict[str, object]) -> dict[str, object]:
+    resp = httpx.request(method, f"{base_url}{path}", json=body, timeout=30.0)
+    resp.raise_for_status()
+    return resp.json()
+
+
+def _factory_project(base_url: str, name: str, config: dict[str, object]) -> str:
+    project = str(
+        _send(
+            base_url,
+            "POST",
+            "/v1/projects",
+            {"name": name, "config": {"host_type": "managed", **config}},
+        )["id"]
+    )
+    _send(base_url, "PUT", f"/v1/projects/{project}/factory", {"enabled": True})
+    return project
+
+
+def _row(list_: Locator, task_id: str) -> Locator:
+    return list_.get_by_test_id(f"global-task-{task_id}")
+
+
+@_DESKTOP
+@pytest.mark.timeout(300)
+def test_a_task_realized_through_a_project_shows_the_same_on_all_three_lists(
+    page: Page, board_server: str
+) -> None:
+    base_url = board_server
+    suffix = uuid.uuid4().hex[:6]
+    board = _factory_project(base_url, f"agent-{suffix}", {})
+    task = _send(
+        base_url, "POST", f"/v1/projects/{board}/tickets", {"title": "Move to the new build"}
+    )
+    task_id = str(task["id"])
+    project_name = f"build-{suffix}"
+    project = _factory_project(
+        base_url, project_name, {"omni_task": {"board": board, "ticket_id": task_id}}
+    )
+    # The task names its project back, as scaling it up leaves it.
+    _send(
+        base_url,
+        "PATCH",
+        f"/v1/projects/{board}/tickets/{task_id}",
+        {"add_labels": [{"key": "project", "value": project}]},
+    )
+    own = _send(
+        base_url, "POST", f"/v1/projects/{project}/tickets", {"title": "Pick the build tool"}
+    )
+
+    created = post_session_bundle(
+        httpx.post, f"{base_url}/v1/sessions", _build_hello_world_bundle(), timeout=30.0
+    )
+    created.raise_for_status()
+    session_id = str(created.json()["session_id"])
+    httpx.patch(
+        f"{base_url}/v1/sessions/{session_id}",
+        json={"project_id": board, "labels": {_AGENT_THREAD_LABEL: board}},
+        timeout=20.0,
+    ).raise_for_status()
+
+    shots = os.environ.get("ONE_TASK_LIST_SCREENSHOT_DIR")
+
+    def tasks_page() -> Locator:
+        page.goto(f"{base_url}/inbox")
+        return page.get_by_test_id("global-tasks-list")
+
+    def agent_tab() -> Locator:
+        page.goto(f"{base_url}/c/{session_id}")
+        return page.get_by_test_id("agent-tasks-panel").get_by_test_id("global-tasks-list")
+
+    def project_list() -> Locator:
+        page.goto(f"{base_url}/projects/{project_name}")
+        # The board is the default; the List is one switch away and then remembered.
+        layout = page.get_by_test_id("project-layout-list")
+        expect(layout).to_be_visible(timeout=60_000)
+        if layout.get_attribute("aria-pressed") != "true":
+            expect(page.get_by_test_id("factory-ticket-board")).to_be_visible()
+            layout.click()
+        return page.get_by_test_id("project-task-list").get_by_test_id("global-tasks-list")
+
+    rendered: dict[str, str] = {}
+    for name, open_list in (
+        ("tasks-page", tasks_page),
+        ("agent-tab", agent_tab),
+        ("project-list", project_list),
+    ):
+        list_ = open_list()
+        row = _row(list_, task_id)
+        expect(row).to_be_visible(timeout=60_000)
+        expect(row).to_contain_text("Move to the new build")
+        expect(row).to_have_count(1)
+        rendered[name] = row.get_by_test_id(f"task-row-title-{task_id}").inner_text()
+        if name == "project-list":
+            expect(_row(list_, str(own["id"]))).to_contain_text("Pick the build tool")
+        if shots:
+            page.screenshot(path=str(Path(shots) / f"{name}.png"))
+    assert len(set(rendered.values())) == 1, rendered
+
+    _send(
+        base_url,
+        "PATCH",
+        f"/v1/projects/{board}/tickets/{task_id}",
+        {"title": "Move everyone to the new build"},
+    )
+    for open_list in (tasks_page, agent_tab, project_list):
+        expect(_row(open_list(), task_id)).to_contain_text(
+            "Move everyone to the new build", timeout=60_000
+        )
