@@ -1,9 +1,11 @@
 import { useCallback, useState } from "react";
 import { createPortal } from "react-dom";
 import { useIsMobileViewport } from "@/hooks/useIsMobileViewport";
+import { PHONE_SOLID_SURFACE } from "@/lib/phoneSolidSurface";
+import { cn } from "@/lib/utils";
 import { OmniGlassSurface } from "./OmniGlassSurface";
 
-/** Keep glass outside the scrolling menu content when Radix provides a positioning wrapper. */
+/** A phone menu's solid backing, kept outside its scrolling content when Radix provides a wrapper. */
 export function MobileMenuGlassSurface() {
   const isMobile = useIsMobileViewport();
   const [placement, setPlacement] = useState<{ target: HTMLElement | null; radius: number }>({
@@ -24,7 +26,7 @@ export function MobileMenuGlassSurface() {
     <OmniGlassSurface
       variant="menu"
       borderRadius={placement.radius}
-      className="mobile-menu-glass-layer -z-10"
+      className={cn("mobile-menu-glass-layer -z-10", PHONE_SOLID_SURFACE)}
     />
   );
   return (
