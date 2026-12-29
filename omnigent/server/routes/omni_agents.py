@@ -20,7 +20,7 @@ from dataclasses import replace
 from typing import Any, Literal
 
 from fastapi import APIRouter, Request
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from omnigent.entities import ScheduledTask
 from omnigent.errors import ErrorCode, OmnigentError
@@ -29,6 +29,7 @@ from omnigent.factory.access import LEVEL_MANAGE
 from omnigent.factory.mandate_write import replace_mandate
 from omnigent.omni_agents import budget as omni_budget
 from omnigent.omni_agents import check_in as omni_check_in
+from omnigent.omni_agents import slack_tags
 from omnigent.omni_agents import sources as omni_sources
 from omnigent.omni_agents.activation import ensure_agent_active
 from omnigent.omni_agents.automations import agent_level
@@ -51,7 +52,10 @@ from omnigent.server.omni_agents import (
 )
 from omnigent.server.proactive_agent import TIMEZONE_HEADER, request_timezone
 from omnigent.server.routes._auth_helpers import get_session_owner_id, require_user
-from omnigent.server.routes.scheduled_task_permissions import request_from_agent
+from omnigent.server.routes.scheduled_task_permissions import (
+    display_names_or_ids,
+    request_from_agent,
+)
 from omnigent.server.routes.sessions import announce_projects_changed
 from omnigent.stores.conversation_store import ConversationStore
 from omnigent.stores.permission_store import PermissionStore
@@ -84,6 +88,20 @@ class TransferOmniAgentRequest(BaseModel):
 
 class ClaimThreadRequest(BaseModel):
     conversation_id: str = Field(min_length=1, max_length=64)
+
+
+class SlackTagRequest(BaseModel):
+    #: The tag's text, without the bot's own mention.
+    text: str = Field(min_length=1, max_length=slack_tags.TAG_MAX_CHARS)
+    #: The thread's permalink, kept on the task so people can find where it came from.
+    thread_url: str | None = Field(default=None, max_length=slack_tags.THREAD_URL_MAX_CHARS)
+
+    @field_validator("text")
+    @classmethod
+    def _has_words(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("A tag needs words after the mention")
+        return value
 
 
 def _not_found() -> OmnigentError:
@@ -623,6 +641,52 @@ def create_omni_agents_router(
         response = await asyncio.to_thread(claim)
         arm_check_in(request, made[0] if made else None)
         return response
+
+    def require_factory(request: Request) -> Any:
+        factory = getattr(request.app.state, "factory", None)
+        if factory is None:
+            raise OmnigentError(
+                "Tasks from Slack need Factory on this server", code=ErrorCode.INVALID_INPUT
+            )
+        return factory
+
+    def owner_name(user_id: str) -> str:
+        if permission_store is None:
+            return user_id
+        return display_names_or_ids(permission_store, [user_id]).get(user_id, user_id)
+
+    @router.post("/omni-agents/{agent_id}/slack/tags")
+    async def slack_tag(request: Request, agent_id: str, body: SlackTagRequest) -> dict[str, Any]:
+        """File a task from the caller's Slack tag, or say why the agent won't take it.
+
+        A refusal is a ``200`` with ``status: "refused"``, since the bot posts its
+        ``message`` in the thread as the agent's reply.
+        """
+        user_id = require_user(request, auth_provider)
+        factory = require_factory(request)
+        allowed = await asyncio.to_thread(
+            slack_tags.tag_access, factory, service, user_id, agent_id, owner_name
+        )
+        if isinstance(allowed, str):
+            return {"status": "refused", "message": allowed}
+        await asyncio.to_thread(activate, request, user_id, allowed)
+        return await slack_tags.record_tag(
+            factory, threads, allowed, user_id, body.text, body.thread_url, request
+        )
+
+    @router.get("/omni-agents/{agent_id}/slack/tasks/{ticket_id}")
+    async def slack_task(request: Request, agent_id: str, ticket_id: str) -> dict[str, Any]:
+        """The open question and the result of a task the caller filed by a Slack tag."""
+        user_id = require_user(request, auth_provider)
+        factory = require_factory(request)
+
+        def read() -> dict[str, Any]:
+            allowed = slack_tags.tag_access(factory, service, user_id, agent_id, owner_name)
+            if isinstance(allowed, str):
+                raise _not_found()
+            return slack_tags.tag_status(factory, allowed, user_id, ticket_id)
+
+        return await asyncio.to_thread(read)
 
     return router
 
