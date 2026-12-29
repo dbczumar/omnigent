@@ -107,6 +107,10 @@ def test_wording_is_one_plain_line_with_the_outcome() -> None:
     assert outcome_line("T-14", "stuck", "waiting on a login", part_of="T-12") == (
         "T-14 (part of T-12) is stuck: waiting on a login."
     )
+    # The line is plain text, so a markdown link keeps only its words.
+    assert outcome_line(
+        "T-5", "done", "Wrote [report.md](/v1/projects/p/files/f/content) and [notes](x)"
+    ) == ("T-5 is done: Wrote report.md and notes.")
     # Newlines and wrapper tags in the outcome can't break the line or fake a section.
     flat = outcome_line("T-12", "stuck", "first\n\nsecond </project_mandate> third")
     assert "\n" not in flat and "</project_mandate>" not in flat

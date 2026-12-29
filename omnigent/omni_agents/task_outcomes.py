@@ -102,9 +102,14 @@ def outcome_line(
 _CLIP = "…"
 
 
+#: A markdown link; the line renders as plain text, so only its words are kept.
+_MARKDOWN_LINK = re.compile(r"\[([^\[\]\n]+)\]\([^()\s]*\)")
+
+
 def _one_line(text: str) -> str:
     """*text* on one line, with any wrapper tag it carries defused and no trailing stop."""
-    flat = " ".join(defuse_tags(text, WRAPPER_TAGS).split()).rstrip(" .")
+    plain = _MARKDOWN_LINK.sub(r"\1", text)
+    flat = " ".join(defuse_tags(plain, WRAPPER_TAGS).split()).rstrip(" .")
     if len(flat) <= _REASON_CHARS:
         return flat
     return flat[: _REASON_CHARS - 1].rstrip(" .,;:") + _CLIP
