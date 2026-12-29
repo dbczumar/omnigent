@@ -12,7 +12,7 @@ vi.mock("@/lib/omniAgentsApi", () => ({
 const navigateMock = vi.fn();
 vi.mock("@/lib/routing", () => ({ useNavigate: () => navigateMock }));
 
-import { createElement, type ReactNode } from "react";
+import { createElement, StrictMode, type ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { renderHook, waitFor } from "@testing-library/react";
 import {
@@ -102,6 +102,71 @@ describe("useFirstVisitRedirect", () => {
     unmount();
     answer(sessions([]));
     await waitFor(() => expect(getOmniAgentThreadMock).toHaveBeenCalled());
+    await new Promise((resolve) => {
+      setTimeout(resolve, 0);
+    });
+    expect(navigateMock).not.toHaveBeenCalled();
+  });
+
+  it("still goes to Omni when the home page remounts while the check is in flight", async () => {
+    let answer!: (value: unknown) => void;
+    fetchMock.mockReturnValue(
+      new Promise((resolve) => {
+        answer = resolve;
+      }),
+    );
+    getOmniAgentThreadMock.mockResolvedValue({ agent_id: OMNI.id, conversation_id: "conv_omni" });
+    const wrapper = ({ children }: { children: ReactNode }) =>
+      createElement(QueryClientProvider, { client: new QueryClient() }, children);
+    const first = renderHook(() => useFirstVisitRedirect(true), { wrapper });
+    first.unmount();
+    renderHook(() => useFirstVisitRedirect(true), { wrapper });
+    answer(sessions([]));
+    await waitFor(() =>
+      expect(navigateMock).toHaveBeenCalledWith("/c/conv_omni", { replace: true }),
+    );
+    expect(navigateMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("goes to Omni once under StrictMode's replayed effects", async () => {
+    fetchMock.mockResolvedValue(sessions([]));
+    getOmniAgentThreadMock.mockResolvedValue({ agent_id: OMNI.id, conversation_id: null });
+    const client = new QueryClient();
+    const wrapper = ({ children }: { children: ReactNode }) =>
+      createElement(StrictMode, null, createElement(QueryClientProvider, { client }, children));
+    renderHook(() => useFirstVisitRedirect(true), { wrapper });
+    await waitFor(() =>
+      expect(navigateMock).toHaveBeenCalledWith("/?project=Omni", { replace: true }),
+    );
+    await new Promise((resolve) => {
+      setTimeout(resolve, 0);
+    });
+    expect(navigateMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("stays put once the person has typed into the home page's address", async () => {
+    let answer!: (value: unknown) => void;
+    fetchMock.mockReturnValue(
+      new Promise((resolve) => {
+        answer = resolve;
+      }),
+    );
+    getOmniAgentThreadMock.mockResolvedValue({ agent_id: OMNI.id, conversation_id: "conv_omni" });
+    const wrapper = ({ children }: { children: ReactNode }) =>
+      createElement(QueryClientProvider, { client: new QueryClient() }, children);
+    const { rerender } = renderHook(({ bare }) => useFirstVisitRedirect(bare), {
+      wrapper,
+      initialProps: { bare: true },
+    });
+    rerender({ bare: false });
+    answer(sessions([]));
+    await waitFor(() => expect(getOmniAgentThreadMock).toHaveBeenCalled());
+    await new Promise((resolve) => {
+      setTimeout(resolve, 0);
+    });
+    // Back on the bare home page later, the answer they didn't wait for is stale.
+    rerender({ bare: true });
     await new Promise((resolve) => {
       setTimeout(resolve, 0);
     });
