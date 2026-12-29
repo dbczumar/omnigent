@@ -44,7 +44,7 @@ from omnigent.omni_agents.hand_offs import (
 from omnigent.omni_agents.scope import TASK_LABEL_KEY
 from omnigent.planes.api import TurnDeliveryRequest
 from omnigent.server.auth import LEVEL_OWNER
-from omnigent.stores.conversation_store import PROJECT_IDENTITY_LABEL_KEY
+from omnigent.stores.conversation_store import PROJECT_IDENTITY_LABEL_KEY, STARTUP_LABEL
 from omnigent.stores.conversation_store.activity_error import LATEST_ACTIVITY_ERROR_LABEL_KEY
 from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConversationStore
 from omnigent.stores.permission_store.sqlalchemy_store import SqlAlchemyPermissionStore
@@ -432,10 +432,27 @@ async def test_a_hand_off_that_never_starts_is_flagged_to_the_chat_and_cleared_o
         listed = list_tasks(factory, ALICE, project_id=project_id)["data"]
         return next(entry for entry in listed if entry["id"] == ticket.id)
 
-    clock = [float(ticket.created_at + 60)]
+    clock = [float(ticket.created_at + 59)]
     delivery = _RecordingDelivery()
-    watch = FailureWatch(factory, conversations, delivery, clock=lambda: clock[0])
+    resumed: list[str] = []
+
+    async def resume_inputs(session_id: str) -> None:
+        resumed.append(session_id)
+
+    watch = FailureWatch(
+        factory, conversations, delivery, resume_inputs=resume_inputs, clock=lambda: clock[0]
+    )
     await watch.check_once()
+    assert resumed == []
+    # A minute on with no turn, the thread's saved request is sent on again; no flag yet.
+    # A thread whose start failed is left for the person.
+    clock[0] = ticket.created_at + 60
+    conversations.set_labels(thread.id, {STARTUP_LABEL: "failed"})
+    await watch.check_once()
+    assert resumed == []
+    conversations.set_labels(thread.id, {STARTUP_LABEL: "ready"})
+    await watch.check_once()
+    assert resumed == [thread.id]
     assert delivery.sent == [] and _watch_events(tickets, project_id, ticket.id) == []
     assert row()["hand_off"] == {
         "agent": "Builder",
@@ -453,6 +470,10 @@ async def test_a_hand_off_that_never_starts_is_flagged_to_the_chat_and_cleared_o
     assert stored is not None
     stuck = [label["value"] for label in stored.labels if label["key"] == STUCK_LABEL]
     assert stuck == ["Builder hasn't started it after 5 min"]
+    # Flagged, it isn't sent again: the person decides, so a stale attempt never restarts.
+    resumed.clear()
+    await watch.check_once()
+    assert resumed == []
     assert [target for target, _ in delivery.sent] == [chat.id]
     notice = delivery.sent[0][1].text
     assert notice.startswith(f"[Hand-off not started] Builder hasn't started T-{ticket.number} ")
@@ -467,9 +488,12 @@ async def test_a_hand_off_that_never_starts_is_flagged_to_the_chat_and_cleared_o
     stored = tickets.get_ticket(project_id, ticket.id)
     assert stored is not None and STUCK_LABEL in [label["key"] for label in stored.labels]
 
-    # Builder starts after all: the flag comes off, and the chat isn't told again.
+    # Builder starts after all: the flag comes off, the chat isn't told again, and the
+    # thread is left alone.
     _say(conversations, thread.id, "assistant")
+    resumed.clear()
     await watch.check_once()
+    assert resumed == []
     stored = tickets.get_ticket(project_id, ticket.id)
     assert stored is not None
     assert STUCK_LABEL not in [label["key"] for label in stored.labels]
