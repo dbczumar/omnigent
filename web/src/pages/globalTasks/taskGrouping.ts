@@ -187,6 +187,20 @@ function inNeedsYou(task: GlobalTask, recoveries: ReadonlyMap<string, RecoveryAs
   return task.needs_you || recoveries.has(recoveryKey(task));
 }
 
+/**
+ * How many unfinished tasks wait on the answer to a Needs you row: every task a stall's ask
+ * covers, or the task and its open sub-tasks.
+ */
+export function tasksHeldUp(
+  task: GlobalTask,
+  recoveries: ReadonlyMap<string, RecoveryAsk>,
+): number {
+  const recovery = recoveries.get(recoveryKey(task));
+  if (recovery) return Math.max(recovery.ticket_ids.length, 1);
+  const progress = task.progress;
+  return 1 + (progress ? Math.max(progress.total - progress.done, 0) : 0);
+}
+
 /** How many rows the Needs you group lists. */
 export function needsYouItemCount(tasks: GlobalTask[], asks: readonly RecoveryAsk[] = []): number {
   const recoveries = recoveryAsksByTask(tasks, asks);
@@ -194,7 +208,8 @@ export function needsYouItemCount(tasks: GlobalTask[], asks: readonly RecoveryAs
 }
 
 /**
- * Needs you always comes first, whatever the grouping: what's asked of you, stalls included.
+ * Needs you always comes first, whatever the grouping: what's asked of you, stalls included,
+ * the answers that hold up the most tasks first.
  * Then in-progress tasks grouped by state, project or agent; done tasks fold away at the
  * bottom, most recent first.
  */
@@ -205,7 +220,10 @@ export function groupTasks(
 ): TaskGroups {
   const recoveries = recoveryAsksByTask(tasks, recoveryAsks);
   const waitsOnYou = (task: GlobalTask) => inNeedsYou(task, recoveries);
-  const needsYou = tasks.filter(waitsOnYou).sort((a, b) => compareTasks(a, b, waitsOnYou));
+  const holds = (task: GlobalTask) => tasksHeldUp(task, recoveries);
+  const needsYou = tasks
+    .filter(waitsOnYou)
+    .sort((a, b) => holds(b) - holds(a) || compareTasks(a, b, waitsOnYou));
   const rest = tasks.filter((task) => !inNeedsYou(task, recoveries));
   const done = tasks.filter(inDoneSection).sort((a, b) => b.updated_at - a.updated_at);
   const inProgress = rest

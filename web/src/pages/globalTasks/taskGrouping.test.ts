@@ -51,6 +51,29 @@ describe("taskGrouping", () => {
     }
   });
 
+  it("lists first the questions whose answers hold up the most tasks", () => {
+    const tasks = [
+      task("urgent-alone", { needs_you: true, priority: "urgent" }),
+      task("parent", {
+        needs_you: true,
+        priority: "low",
+        progress: { done: 1, total: 4, state: "needs_you" },
+      }),
+      task("finished-subtasks", {
+        needs_you: true,
+        priority: "high",
+        progress: { done: 2, total: 2, state: "needs_you" },
+      }),
+      task("old-alone", { needs_you: true, priority: "urgent", created_at: 1 }),
+    ];
+    expect(groupTasks(tasks, "state").needsYou.map((t) => t.id)).toEqual([
+      "parent",
+      "old-alone",
+      "urgent-alone",
+      "finished-subtasks",
+    ]);
+  });
+
   it("orders by nearest target date, then oldest", () => {
     const groups = groupTasks(
       [
@@ -126,6 +149,17 @@ describe("taskGrouping", () => {
       expect(groupTasks(tasks, "state", [restart]).needsYou.map((t) => t.id)).toEqual(["a", "low"]);
     });
 
+    it("puts a stall holding up several tasks before a question about one", () => {
+      const tasks = [
+        task("urgent", { needs_you: true, priority: "urgent" }),
+        task("a", { priority: "low" }),
+      ];
+      expect(groupTasks(tasks, "state", [restart]).needsYou.map((t) => t.id)).toEqual([
+        "a",
+        "urgent",
+      ]);
+    });
+
     it("leaves a done task out of its ask", () => {
       const groups = groupTasks([task("a", { state: "done" }), task("z")], "state", [restart]);
       expect(groups.recoveries.size).toBe(0);
@@ -135,7 +169,7 @@ describe("taskGrouping", () => {
   });
 
   it("files a newer server's needs_you state under In progress in the State filter", () => {
-    const options = filterOptions([task("a", { state: "needs_you" }), task("b")], {
+    const options = filterOptions([task("a", { state: "waiting" }), task("b")], {
       doneOpen: false,
     }).state;
     expect(options).toEqual([{ value: "in_progress", label: "In progress", count: 2 }]);
