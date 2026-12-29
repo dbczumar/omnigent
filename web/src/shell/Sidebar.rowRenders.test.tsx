@@ -1,7 +1,7 @@
 // A session update re-renders only the row it changed, even while the hosts query is loading.
 import { act, fireEvent, screen } from "@testing-library/react";
 import { QueryClient } from "@tanstack/react-query";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Conversation } from "@/hooks/useConversations";
 import type * as SessionIndicatorModule from "@/hooks/useSessionIndicatorState";
 import * as sessionFamilies from "@/lib/sessionFamilies";
@@ -9,6 +9,9 @@ import { sessionRowsPage } from "@/lib/sidebarData";
 import type { ConversationsInfiniteData } from "@/lib/sessionListCache";
 import { renderSidebar, setSidebarWidth } from "@/test/sidebarTestHelpers";
 import { conversation } from "@/test/sidebarMockHelpers";
+import { showWholeSidebarForTests } from "@/test/sidebarNavDefaults";
+// Every nav row shown and every section open; see sidebarNavDefaults.ts.
+beforeEach(showWholeSidebarForTests);
 
 const indicatorCalls = vi.hoisted(() => ({ count: 0 }));
 

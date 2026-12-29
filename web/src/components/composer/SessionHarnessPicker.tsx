@@ -5,8 +5,10 @@ import {
   HarnessPickerSubContent,
 } from "@/components/composer/HarnessPicker";
 import { PickerSectionHeader } from "@/components/composer/HarnessMenuRow";
-import { memo, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { ChevronRightIcon, WandSparklesIcon } from "lucide-react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { toast } from "sonner";
+import { WandSparklesIcon } from "lucide-react";
 import { CompactShortcutKeys } from "@/components/KeyboardShortcut";
 import { ComposerConfigTooltipRows } from "@/components/composer/ComposerControls";
 import {
@@ -23,7 +25,13 @@ import { MODEL_PICKER_KEYS } from "@/hooks/useModelPickerHotkey";
 import { codexEffortLevelsForModel, findNativeModelOption } from "@/lib/codexNativeModels";
 import { modelConfigurationSourceRows } from "@/lib/modelConfigurationSource";
 import { useChatStore } from "@/store/chatStore";
-import { nativeCodingAgentForHarness, type NativeCodingAgentSpec } from "@/lib/nativeCodingAgents";
+import {
+  NATIVE_CODING_AGENTS,
+  nativeCodingAgentForHarness,
+  type NativeCodingAgentSpec,
+} from "@/lib/nativeCodingAgents";
+import { usePendingHarnessSwitch, useSwitchSessionHarness } from "@/hooks/useSwitchSessionHarness";
+import { AGENT_CATALOG_QUERY_KEY, fetchAgentCatalog } from "@/hooks/useAvailableAgents";
 import { nativeModelLabel } from "@/components/HarnessConfigControls";
 import {
   ComposerConfigSections,
@@ -642,6 +650,8 @@ export const SessionHarnessPicker = memo(function SessionHarnessPicker({
           <div data-testid="composer-agent-config-menu">{configContent}</div>
           <DropdownMenuSeparator />
           <HarnessSwitchRow
+            sessionId={conversationId ?? null}
+            onSwitched={() => setMenuOpen(false)}
             current={nativeAgent}
             currentLabel={nativeAgent?.displayName ?? harnessLabel ?? "Session"}
             currentIcon={<ComposerAgentIcon agent={iconAgent} />}
@@ -696,23 +706,27 @@ export const SessionHarnessPicker = memo(function SessionHarnessPicker({
 const HARNESS_SWITCH_CHOICES = ["claude-native", "codex-native", "pi-native"]
   .map((harness) => nativeCodingAgentForHarness(harness))
   .filter((spec): spec is NativeCodingAgentSpec => spec !== undefined);
+const HARNESS_OTHER_CHOICES = NATIVE_CODING_AGENTS.filter(
+  (spec) => !HARNESS_SWITCH_CHOICES.includes(spec),
+);
 
 /**
  * The menu's one Harness row, showing the session's harness and listing the
- * others. Picking one doesn't switch yet: the session's harness is fixed when it
- * starts, so the choices are shown with a note until switching lands.
+ * others. Picking one switches the running session in place.
  */
 function HarnessSwitchRow({
+  sessionId,
   current,
   currentLabel,
   currentIcon,
+  onSwitched,
 }: {
+  sessionId: string | null;
   current: NativeCodingAgentSpec | undefined;
   currentLabel: string;
   currentIcon: ReactNode;
+  onSwitched: () => void;
 }) {
-  const listed = current !== undefined && HARNESS_SWITCH_CHOICES.some((spec) => spec === current);
-  const keepOpen = (event: Event) => event.preventDefault();
   return (
     <DropdownMenuSub>
       <DropdownMenuSubTrigger
@@ -732,46 +746,117 @@ function HarnessSwitchRow({
         sideOffset={-4}
         data-testid="composer-harness-menu"
       >
-        <PickerSectionHeader>Harness</PickerSectionHeader>
-        {!listed && (
-          <DropdownMenuCheckboxItem checked onSelect={keepOpen} className="mobile-touch-target">
-            <span className="flex items-center gap-2">
-              {currentIcon}
-              {currentLabel}
-            </span>
-          </DropdownMenuCheckboxItem>
-        )}
-        {HARNESS_SWITCH_CHOICES.map((spec) => (
-          <DropdownMenuCheckboxItem
-            key={spec.key}
-            checked={spec === current}
-            onSelect={keepOpen}
-            className="mobile-touch-target"
-            data-testid={`composer-harness-${spec.key}`}
-          >
-            <span className="flex items-center gap-2">
-              <ComposerAgentIcon agent={{ name: spec.agentName, harness: spec.harness }} />
-              {spec.displayName}
-            </span>
-          </DropdownMenuCheckboxItem>
-        ))}
-        <DropdownMenuItem
-          onSelect={keepOpen}
+        {/* Mounted only while open, so the catalog read and switch hook stay off the composer. */}
+        <HarnessSwitchChoices
+          sessionId={sessionId}
+          current={current}
+          currentLabel={currentLabel}
+          currentIcon={currentIcon}
+          onSwitched={onSwitched}
+        />
+      </HarnessPickerSubContent>
+    </DropdownMenuSub>
+  );
+}
+
+function HarnessSwitchChoices({
+  sessionId,
+  current,
+  currentLabel,
+  currentIcon,
+  onSwitched,
+}: {
+  sessionId: string | null;
+  current: NativeCodingAgentSpec | undefined;
+  currentLabel: string;
+  currentIcon: ReactNode;
+  onSwitched: () => void;
+}) {
+  const switchHarness = useSwitchSessionHarness(sessionId ?? "");
+  // From the mutation cache, so a switch begun before the menu closed still counts.
+  const pendingAgentId = usePendingHarnessSwitch(sessionId ?? "");
+  const switching = pendingAgentId !== undefined;
+  const catalog = useQuery({
+    queryKey: AGENT_CATALOG_QUERY_KEY,
+    queryFn: fetchAgentCatalog,
+    staleTime: 30_000,
+  });
+  // The server switches by agent id; only built-ins it serves can be targets.
+  const builtinIds = useMemo(() => {
+    const ids = new Map<string, string>();
+    for (const agent of catalog.data?.agents ?? []) {
+      if (agent.builtin !== false && !catalog.data?.suppressedNames.has(agent.name)) {
+        ids.set(agent.name, agent.id);
+      }
+    }
+    return ids;
+  }, [catalog.data]);
+  const listed = current !== undefined && HARNESS_SWITCH_CHOICES.includes(current);
+  const others = HARNESS_OTHER_CHOICES.filter(
+    (spec) => spec !== current && builtinIds.has(spec.agentName),
+  );
+  const keepOpen = (event: Event) => event.preventDefault();
+  const pick = (spec: NativeCodingAgentSpec) => (event: Event) => {
+    event.preventDefault();
+    const agentId = builtinIds.get(spec.agentName);
+    if (spec === current || agentId === undefined || sessionId === null) return;
+    if (switching) return;
+    // The promise settles even if the menu unmounts first, unlike mutate's callbacks.
+    switchHarness.mutateAsync(agentId).then(
+      () => onSwitched(),
+      (error: Error) => toast.error(`Couldn't switch to ${spec.displayName}: ${error.message}`),
+    );
+  };
+  const choice = (spec: NativeCodingAgentSpec) => {
+    const pending = switching && pendingAgentId === builtinIds.get(spec.agentName);
+    return (
+      <DropdownMenuCheckboxItem
+        key={spec.key}
+        checked={spec === current}
+        disabled={
+          spec !== current && (sessionId === null || switching || !builtinIds.has(spec.agentName))
+        }
+        onSelect={pick(spec)}
+        className="mobile-touch-target"
+        data-testid={`composer-harness-${spec.key}`}
+      >
+        <span className="flex min-w-0 flex-1 items-center gap-2">
+          <ComposerAgentIcon agent={{ name: spec.agentName, harness: spec.harness }} />
+          {spec.displayName}
+        </span>
+        {pending && <span className="text-xs text-muted-foreground">Switching…</span>}
+      </DropdownMenuCheckboxItem>
+    );
+  };
+  return (
+    <>
+      <PickerSectionHeader>Harness</PickerSectionHeader>
+      {!listed && (
+        <DropdownMenuCheckboxItem checked onSelect={keepOpen} className="mobile-touch-target">
+          <span className="flex items-center gap-2">
+            {currentIcon}
+            {currentLabel}
+          </span>
+        </DropdownMenuCheckboxItem>
+      )}
+      {HARNESS_SWITCH_CHOICES.map(choice)}
+      <DropdownMenuSub>
+        <DropdownMenuSubTrigger
+          disabled={others.length === 0}
           className="mobile-touch-target"
           data-testid="composer-harness-other"
         >
-          <span className="flex-1">Other…</span>
-          <ChevronRightIcon className="size-4" />
-        </DropdownMenuItem>
-        <DropdownMenuSeparator />
-        <div
-          className="px-2 py-1 text-xs whitespace-normal text-muted-foreground"
-          data-testid="composer-harness-note"
+          Other…
+        </DropdownMenuSubTrigger>
+        <HarnessPickerSubContent
+          className="composer-agent-menu w-[15rem] max-w-[calc(100vw-2rem)] p-2"
+          sideOffset={-4}
+          data-testid="composer-harness-other-menu"
         >
-          Switching harness in a running session is coming soon.
-        </div>
-      </HarnessPickerSubContent>
-    </DropdownMenuSub>
+          {others.map(choice)}
+        </HarnessPickerSubContent>
+      </DropdownMenuSub>
+    </>
   );
 }
 

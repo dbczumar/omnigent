@@ -1,5 +1,24 @@
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useMutationState, useQueryClient } from "@tanstack/react-query";
 import { type SwitchHarnessResult, switchSessionHarness } from "@/lib/harnessSwitch";
+
+/** Keys one session's switches, so pending state outlives the component that started it. */
+export function switchSessionHarnessKey(sessionId: string) {
+  return ["switch-session-harness", sessionId] as const;
+}
+
+/**
+ * The agent id a switch is in flight to for this session, or `undefined` when
+ * none is. Reads the mutation cache, so it survives the picker unmounting.
+ *
+ * @param sessionId - The session, e.g. `"conv_abc123"`.
+ */
+export function usePendingHarnessSwitch(sessionId: string): string | undefined {
+  const pending = useMutationState<string>({
+    filters: { mutationKey: switchSessionHarnessKey(sessionId), status: "pending" },
+    select: (mutation) => mutation.state.variables as string,
+  });
+  return pending[0];
+}
 
 /**
  * Switch a session to another built-in agent, e.g. `"codex-native"`.
@@ -15,6 +34,7 @@ import { type SwitchHarnessResult, switchSessionHarness } from "@/lib/harnessSwi
 export function useSwitchSessionHarness(sessionId: string) {
   const queryClient = useQueryClient();
   return useMutation<SwitchHarnessResult, Error, string>({
+    mutationKey: switchSessionHarnessKey(sessionId),
     mutationFn: (agentId: string) => switchSessionHarness(sessionId, agentId),
     onSuccess: () => {
       // The `["session", id]` prefix also covers the snapshot's items queries.

@@ -236,3 +236,63 @@ async def test_omni_comes_back_after_its_marker_is_dropped(
     assert listed.status_code == 200, listed.text
     first = listed.json()["data"][0]
     assert (first["id"], first["builtin"]) == (omni["id"], omni["builtin"])
+
+
+async def test_agent_made_by_an_agent_nests_until_promoted(
+    client: httpx.AsyncClient, db_uri: str
+) -> None:
+    omni = (await client.get("/v1/omni-agents", headers=_as(ALICE))).json()["data"][0]
+    made = await client.post(
+        "/v1/omni-agents",
+        json={"name": "Deploys", "instructions": "Ship on Tuesdays.", "created_by": omni["id"]},
+        headers=_as(ALICE),
+    )
+    assert made.status_code == 200, made.text
+    deploys = made.json()
+    assert (deploys["created_by"], deploys["parent_id"], deploys["is_new"]) == (
+        omni["id"],
+        omni["id"],
+        True,
+    )
+    assert "Deploys" in deploys["announcement"] and "under Omni" in deploys["announcement"]
+
+    # Opening it clears "new"; it still nests under Omni.
+    thread = await client.get(f"/v1/omni-agents/{deploys['id']}/thread", headers=_as(ALICE))
+    assert thread.status_code == 200, thread.text
+    listed = (await client.get("/v1/omni-agents", headers=_as(ALICE))).json()["data"]
+    row = next(a for a in listed if a["id"] == deploys["id"])
+    assert (row["parent_id"], row["is_new"]) == (omni["id"], False)
+
+    before = SqlAlchemyProjectStore(db_uri).get(deploys["id"], user_id=ALICE)
+    promoted = await client.post(f"/v1/omni-agents/{deploys['id']}/promote", headers=_as(ALICE))
+    assert promoted.status_code == 200, promoted.text
+    body = promoted.json()
+    # Promote only moves it in the nav; the creator, owner and the rest stay.
+    assert (body["parent_id"], body["promoted"], body["created_by"]) == (None, True, omni["id"])
+    assert (body["owner"], body["instructions"], body["name"]) == (
+        ALICE,
+        "Ship on Tuesdays.",
+        "Deploys",
+    )
+    after = SqlAlchemyProjectStore(db_uri).get(deploys["id"], user_id=ALICE)
+    assert before is not None and after is not None
+    unchanged = {k: v for k, v in after.config.items() if k != "omni_agent"}
+    assert unchanged == {k: v for k, v in before.config.items() if k != "omni_agent"}
+    assert after.user_id == before.user_id
+
+    # Editing it later keeps its place in the nav.
+    await client.patch(
+        f"/v1/omni-agents/{deploys['id']}", json={"description": "Releases"}, headers=_as(ALICE)
+    )
+    again = (await client.get(f"/v1/omni-agents/{deploys['id']}", headers=_as(ALICE))).json()
+    assert (again["parent_id"], again["promoted"]) == (None, True)
+
+
+async def test_creator_must_be_one_of_the_callers_agents(client: httpx.AsyncClient) -> None:
+    alices = (await client.get("/v1/omni-agents", headers=_as(ALICE))).json()["data"][0]
+    refused = await client.post(
+        "/v1/omni-agents",
+        json={"name": "Sneaky", "created_by": alices["id"]},
+        headers=_as(BOB),
+    )
+    assert refused.status_code == 404, refused.text

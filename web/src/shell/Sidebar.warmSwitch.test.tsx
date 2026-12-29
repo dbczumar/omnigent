@@ -3,13 +3,16 @@
 import { cleanup, fireEvent, screen } from "@testing-library/react";
 import { useLayoutEffect } from "react";
 import { useLocation } from "react-router-dom";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { sessionRowsPage } from "@/lib/sidebarData";
 import { conversationRegistry } from "@/store/conversationRegistry";
 import { useChatStore } from "@/store/chatStore";
 import type { Conversation } from "@/hooks/useConversations";
 import { renderSidebar } from "@/test/sidebarTestHelpers";
 import { conversation } from "@/test/sidebarMockHelpers";
+import { showWholeSidebarForTests } from "@/test/sidebarNavDefaults";
+// Every nav row shown and every section open; see sidebarNavDefaults.ts.
+beforeEach(showWholeSidebarForTests);
 
 const initialStoreState = useChatStore.getState();
 

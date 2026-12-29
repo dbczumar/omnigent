@@ -33,6 +33,7 @@ vi.mock("@/lib/sessionsApi", async (importOriginal) => ({
 import { useConversations } from "@/hooks/useConversations";
 import { getSessionSlim } from "@/lib/sessionsApi";
 import { Sidebar } from "./Sidebar";
+import { showWholeSidebarForTests } from "@/test/sidebarNavDefaults";
 
 const useConvMock = vi.mocked(useConversations);
 const getSessionSlimMock = vi.mocked(getSessionSlim);
@@ -115,6 +116,7 @@ beforeEach(() => {
   useConvMock.mockReset();
   getSessionSlimMock.mockReset();
   localStorage.clear();
+  showWholeSidebarForTests();
 });
 
 afterEach(cleanup);

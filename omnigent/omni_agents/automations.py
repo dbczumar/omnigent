@@ -15,7 +15,6 @@ continued session can hold one per run and no schema change is needed.
 from __future__ import annotations
 
 import contextvars
-import importlib.util
 import logging
 import re
 import threading
@@ -26,6 +25,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from omnigent.errors import ErrorCode, OmnigentError
+from omnigent.omni_agents import agent_block
 from omnigent.server.scheduled.schedule import trigger_service_name
 
 if TYPE_CHECKING:
@@ -33,14 +33,16 @@ if TYPE_CHECKING:
     from omnigent.entities.project import Project
     from omnigent.factory.runtime import FactoryRuntime
     from omnigent.stores.conversation_store import ConversationStore
+    from omnigent.stores.scheduled_task_store import ScheduledTaskStore
 
 _logger = logging.getLogger(__name__)
 
-OMNI_AGENT_CONFIG_KEY = "omni_agent"
 # Per-run session labels; a run id is 32 hex characters, well inside the 128-char key.
 OUTCOME_LABEL_PREFIX = "omni_agent.outcome:"
 TICKET_LABEL_PREFIX = "omni_agent.ticket:"
-# Claimed before filing, so a second completion edge or a read can't file twice.
+# Claimed before filing, so two completion edges can't both file. A claim older than
+# RESOLVING_CLAIM_STALE_S is taken over; a restart between filing and recording can then
+# file the task twice.
 RESOLVING_LABEL_PREFIX = "omni_agent.resolving:"
 SOURCE_TICKET_LABEL_KEY = "source"
 
@@ -50,6 +52,11 @@ _DESCRIPTION_MAX_CHARS = 3000
 # The transcript can reach the server shortly after the turn's terminal edge.
 _TRANSCRIPT_WAIT_S = 20.0
 _TRANSCRIPT_POLL_S = 1.0
+# Far longer than recording takes, so an older claim was left by a call that died.
+RESOLVING_CLAIM_STALE_S = 10 * 60
+# How far back the startup sweep looks for runs whose outcome was never recorded.
+_SWEEP_LOOKBACK_S = 24 * 60 * 60
+_SWEEP_RUNS_PER_TASK = 20
 
 # A fire opens a slot; the session it creates on an agent's project fills it with the
 # brief, which ``run_prompt_text`` appends. A list, so contexts copied from the fire's
@@ -60,7 +67,7 @@ AGENT_RUN_BRIEF: ContextVar[list[str] | None] = ContextVar("omni_agent_run_brief
 def note_agent_run(project: Project | None, task: ScheduledTask) -> None:
     """Have this fire's prompt carry the agent brief when *project* is an agent's."""
     slot = AGENT_RUN_BRIEF.get()
-    if slot is not None and not slot and agent_block(project) is not None:
+    if slot is not None and not slot and is_agent_project(project):
         slot.append(agent_run_brief(task))
 
 
@@ -73,12 +80,8 @@ _OUTCOME_LINE = re.compile(r"^\s*OUTCOME:\s*(?P<text>.+?)\s*$", re.IGNORECASE)
 _TASK_LINE = re.compile(r"^\s*TASK:\s*(?P<text>.+?)\s*$", re.IGNORECASE)
 
 
-def agent_block(project: Project | None) -> dict[str, Any] | None:
-    """The project's ``omni_agent`` block, or ``None`` for an ordinary project."""
-    if project is None:
-        return None
-    block = project.config.get(OMNI_AGENT_CONFIG_KEY)
-    return block if isinstance(block, dict) else None
+def is_agent_project(project: Project | None) -> bool:
+    return project is not None and agent_block(project.config) is not None
 
 
 def read_agent_project(
@@ -97,7 +100,7 @@ def read_agent_project(
     if project_id is None or factory is None or not factory.enabled_for(owner):
         return None
     project = factory.project(project_id, refresh_gate=False)
-    return project if agent_block(project) is not None else None
+    return project if is_agent_project(project) else None
 
 
 def agent_level(
@@ -142,20 +145,6 @@ def require_agent_manager(
             "Ask a Manager of the agent to make this change.",
             code=ErrorCode.FORBIDDEN,
         )
-
-
-def ensure_agent_active(
-    factory: FactoryRuntime | None, agent_project_id: str, owner_user_id: str | None
-) -> None:
-    """Turn the agent's project on for runs; blocking. A server without Factory has no agents.
-
-    Uses the activation module when this build has it; otherwise the project is used as is.
-    """
-    if factory is None or importlib.util.find_spec("omnigent.omni_agents.activation") is None:
-        return
-    from omnigent.omni_agents import activation
-
-    activation.ensure_agent_active(factory, agent_project_id, owner_user_id)
 
 
 def source_label(task: ScheduledTask) -> str:
@@ -281,10 +270,13 @@ def resolve_run_outcome(
     factory: FactoryRuntime | None,
     project: Project,
     wait_s: float = 0.0,
+    require_reply: bool = False,
 ) -> bool:
     """Record a finished agent run's outcome on its session, filing its task if it has one.
 
     :param wait_s: How long to wait for the run's reply to reach the server.
+    :param require_reply: Record nothing when the session has no reply after its newest
+        prompt, which a later turn's end can still bring.
     :returns: Whether this call recorded the outcome.
     """
     conversation_id = run.conversation_id
@@ -293,9 +285,10 @@ def resolve_run_outcome(
     outcome_key, ticket_key, resolving_key = outcome_label_keys(run.id)
     if conversation_store.get_labels(conversation_id, (outcome_key,)):
         return False
-    if not conversation_store.replace_label_if(
-        conversation_id, resolving_key, expected=None, value=str(int(time.time()))
-    ):
+    if not _claim(conversation_store, conversation_id, resolving_key):
+        return False
+    # A claim taken over from a call that died may follow its recorded outcome.
+    if conversation_store.get_labels(conversation_id, (outcome_key,)):
         return False
     try:
         deadline = time.monotonic() + wait_s
@@ -304,6 +297,9 @@ def resolve_run_outcome(
         while not has_outcome_line(reply) and time.monotonic() < deadline:
             time.sleep(_TRANSCRIPT_POLL_S)
             reply = _final_reply(conversation_store, conversation_id)
+        if require_reply and reply is None:
+            conversation_store.delete_label(conversation_id, resolving_key)
+            return False
         outcome = parse_outcome(reply)
         labels = {outcome_key: outcome.line}
         if outcome.task_title is not None:
@@ -321,6 +317,103 @@ def resolve_run_outcome(
         return False
 
 
+def _claim(conversation_store: ConversationStore, conversation_id: str, key: str) -> bool:
+    """Claim recording a run's outcome, taking over a claim too old to be live."""
+    now = int(time.time())
+    if conversation_store.replace_label_if(conversation_id, key, expected=None, value=str(now)):
+        return True
+    held = conversation_store.get_labels(conversation_id, (key,)).get(key)
+    if held is None:
+        # Its holder released it in between.
+        return conversation_store.replace_label_if(
+            conversation_id, key, expected=None, value=str(now)
+        )
+    try:
+        stale = now - int(held) >= RESOLVING_CLAIM_STALE_S
+    except ValueError:
+        stale = True
+    # Conditional on the old value, so only one caller takes it over.
+    return stale and conversation_store.replace_label_if(
+        conversation_id, key, expected=held, value=str(now)
+    )
+
+
+def sweep_unrecorded_outcomes(
+    *,
+    task_store: ScheduledTaskStore,
+    conversation_store: ConversationStore,
+    factory: FactoryRuntime | None,
+    now: float | None = None,
+) -> int:
+    """Record the outcome of recent agent runs that finished without one.
+
+    A restart can stop a recording midway, leaving its claim behind, or before it
+    starts. Run once claims from before the restart are stale.
+
+    :returns: How many outcomes it recorded.
+    """
+    from omnigent.db.db_models import workspace_scope
+
+    since = (time.time() if now is None else now) - _SWEEP_LOOKBACK_S
+    recorded = 0
+    for task in task_store.list_active_all_workspaces():
+        if task.project_id is None:
+            continue
+        try:
+            with workspace_scope(task.workspace_id):
+                project = read_agent_project(factory, task.project_id, owner=task.user_id)
+                if project is None:
+                    continue
+                runs, _ = task_store.list_runs(task.id, limit=_SWEEP_RUNS_PER_TASK)
+                seen: set[str] = set()
+                for run in runs:  # newest first
+                    if run.conversation_id is None or run.conversation_id in seen:
+                        # Only a session's newest run owns the reply after its newest prompt.
+                        continue
+                    seen.add(run.conversation_id)
+                    if (
+                        run.status == "succeeded"
+                        and (run.finished_at or 0) >= since
+                        and resolve_run_outcome(
+                            task=task,
+                            run=run,
+                            conversation_store=conversation_store,
+                            factory=factory,
+                            project=project,
+                            require_reply=True,
+                        )
+                    ):
+                        recorded += 1
+        except Exception:
+            _logger.exception("omni agent: could not sweep task %s's run outcomes", task.id)
+    return recorded
+
+
+def start_outcome_sweep(
+    *,
+    task_store: ScheduledTaskStore,
+    conversation_store: ConversationStore,
+    factory_getter: Callable[[], FactoryRuntime | None],
+) -> threading.Timer:
+    """Run :func:`sweep_unrecorded_outcomes` once, after claims from before startup go stale."""
+
+    def sweep() -> None:
+        try:
+            sweep_unrecorded_outcomes(
+                task_store=task_store,
+                conversation_store=conversation_store,
+                factory=factory_getter(),
+            )
+        except Exception:
+            _logger.exception("omni agent: the run outcome sweep failed")
+
+    timer = threading.Timer(RESOLVING_CLAIM_STALE_S, sweep)
+    timer.name = "omni-agent-outcome-sweep"
+    timer.daemon = True
+    timer.start()
+    return timer
+
+
 def run_finished_hook(
     *,
     get_task: Callable[[str], ScheduledTask | None],
@@ -334,35 +427,90 @@ def run_finished_hook(
     """
 
     def on_finished(run: ScheduledTaskRun) -> None:
-        task = get_task(run.scheduled_task_id)
-        if task is None or task.project_id is None or run.conversation_id is None:
-            return
-        factory = factory_getter()
-        try:
-            project = read_agent_project(factory, task.project_id, owner=task.user_id)
-        except Exception:
-            _logger.exception("omni agent: could not read project %s", task.project_id)
-            return
-        if project is None:
-            return
-        context = contextvars.copy_context()
-        threading.Thread(
-            target=context.run,
-            args=(
-                lambda: resolve_run_outcome(
-                    task=task,
-                    run=run,
-                    conversation_store=conversation_store,
-                    factory=factory,
-                    project=project,
-                    wait_s=_TRANSCRIPT_WAIT_S,
-                ),
-            ),
-            name=f"omni-agent-outcome-{run.id}",
-            daemon=True,
-        ).start()
+        _record_in_background(
+            run,
+            get_task=get_task,
+            conversation_store=conversation_store,
+            factory=factory_getter(),
+            require_reply=False,
+        )
 
     return on_finished
+
+
+def turn_ended_hook(
+    *,
+    get_task: Callable[[str], ScheduledTask | None],
+    get_run: Callable[[str], ScheduledTaskRun | None],
+    conversation_store: ConversationStore,
+    factory_getter: Callable[[], FactoryRuntime | None],
+) -> Callable[[str], None]:
+    """Build the hook that records a continued session's run when the session's turn ends.
+
+    Such a run succeeds once its prompt is delivered, so the run-completion path never
+    sees its end. The session names its newest run in a label.
+    """
+    from omnigent.stores.conversation_store import SCHEDULED_TASK_RUN_LABEL_KEY
+
+    def on_turn_ended(conversation_id: str) -> None:
+        run_id = conversation_store.get_labels(
+            conversation_id, (SCHEDULED_TASK_RUN_LABEL_KEY,)
+        ).get(SCHEDULED_TASK_RUN_LABEL_KEY)
+        if run_id is None:
+            return
+        outcome_key = OUTCOME_LABEL_PREFIX + run_id
+        if conversation_store.get_labels(conversation_id, (outcome_key,)):
+            return
+        run = get_run(run_id)
+        if run is None or run.status != "succeeded" or run.conversation_id != conversation_id:
+            return
+        _record_in_background(
+            run,
+            get_task=get_task,
+            conversation_store=conversation_store,
+            factory=factory_getter(),
+            require_reply=True,
+        )
+
+    return on_turn_ended
+
+
+def _record_in_background(
+    run: ScheduledTaskRun,
+    *,
+    get_task: Callable[[str], ScheduledTask | None],
+    conversation_store: ConversationStore,
+    factory: FactoryRuntime | None,
+    require_reply: bool,
+) -> None:
+    """Record *run*'s outcome on a thread, which waits for its reply, if it ran as an agent."""
+    task = get_task(run.scheduled_task_id)
+    if task is None or task.project_id is None or run.conversation_id is None:
+        return
+    try:
+        project = read_agent_project(factory, task.project_id, owner=task.user_id)
+    except Exception:
+        _logger.exception("omni agent: could not read project %s", task.project_id)
+        return
+    if project is None:
+        return
+    context = contextvars.copy_context()
+    threading.Thread(
+        target=context.run,
+        args=(
+            lambda: resolve_run_outcome(
+                task=task,
+                run=run,
+                conversation_store=conversation_store,
+                factory=factory,
+                project=project,
+                wait_s=_TRANSCRIPT_WAIT_S,
+                require_reply=require_reply,
+            ),
+        ),
+        name=f"omni-agent-outcome-{run.id}",
+        daemon=True,
+    ).start()
 
 
 def run_outcome_fields(
@@ -403,7 +551,7 @@ def task_agent_fields(
 
     :param agent_project: The agent the task targets, from :func:`read_agent_project`.
     """
-    block = agent_block(agent_project)
+    block = agent_block(agent_project.config) if agent_project is not None else None
     if (
         agent_project is None
         or block is None

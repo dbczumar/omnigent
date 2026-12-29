@@ -15,6 +15,22 @@ import {
 } from "@/test/paletteCommands";
 import type * as SectionSettingsModule from "./composerSectionSettings";
 import { SessionHarnessPicker } from "./SessionHarnessPicker";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { toast } from "sonner";
+import { fetchAgentCatalog } from "@/hooks/useAvailableAgents";
+import { switchSessionHarness } from "@/lib/harnessSwitch";
+import type * as AvailableAgentsModule from "@/hooks/useAvailableAgents";
+import type * as HarnessSwitchModule from "@/lib/harnessSwitch";
+
+// The Harness submenu reads the built-in catalog and posts the switch; both are the network edge.
+vi.mock("@/hooks/useAvailableAgents", async (importOriginal) => ({
+  ...(await importOriginal<typeof AvailableAgentsModule>()),
+  fetchAgentCatalog: vi.fn(),
+}));
+vi.mock("@/lib/harnessSwitch", async (importOriginal) => ({
+  ...(await importOriginal<typeof HarnessSwitchModule>()),
+  switchSessionHarness: vi.fn(),
+}));
 
 // Records each render of the ⌘K settings, so a picker without a source can prove it never mounts them.
 const settingsRenders = vi.hoisted(() => ({ count: 0 }));
@@ -39,6 +55,8 @@ afterEach(() => {
   cleanup();
   conversationRegistry.clear();
   vi.restoreAllMocks();
+  vi.mocked(fetchAgentCatalog).mockReset();
+  vi.mocked(switchSessionHarness).mockReset();
   useChatStore.setState(initialState, true);
   usePaletteCommandsStore.setState({ groups: {} });
   settingsRenders.count = 0;
@@ -215,27 +233,48 @@ it("shows and changes the given session, not the active conversation", async () 
 
 function renderDesktopPicker() {
   return render(
-    <TooltipProvider>
-      <SessionHarnessPicker
-        busy={false}
-        busyRef={{ current: false }}
-        setBusy={() => {}}
-        agentName={null}
-        harnessLabel="Claude Code"
-        showModels
-        showEffort
-        effortLevels={["low", "medium", "high", "xhigh", "max"]}
-        modelPickerKind="claude"
-        supportsModelReset={false}
-        codexModelOptions={OPTIONS}
-        modelLabelOptions={OPTIONS}
-        modelLabelHostId={null}
-        costRoutingEligible={false}
-        modelPickWakesSession={false}
-        disabled={false}
-      />
-    </TooltipProvider>,
+    <QueryClientProvider
+      client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+    >
+      <TooltipProvider>
+        <SessionHarnessPicker
+          busy={false}
+          busyRef={{ current: false }}
+          setBusy={() => {}}
+          agentName={null}
+          harnessLabel="Claude Code"
+          showModels
+          showEffort
+          effortLevels={["low", "medium", "high", "xhigh", "max"]}
+          modelPickerKind="claude"
+          supportsModelReset={false}
+          codexModelOptions={OPTIONS}
+          modelLabelOptions={OPTIONS}
+          modelLabelHostId={null}
+          costRoutingEligible={false}
+          modelPickWakesSession={false}
+          disabled={false}
+        />
+      </TooltipProvider>
+    </QueryClientProvider>,
   );
+}
+
+const BUILTIN_CATALOG = {
+  agents: [
+    { id: "agent_claude", name: "claude-native-ui", builtin: true },
+    { id: "agent_codex", name: "codex-native-ui", builtin: true },
+    { id: "agent_pi", name: "pi-native-ui", builtin: true },
+    { id: "agent_goose", name: "goose-native-ui", builtin: true },
+    { id: "agent_mine", name: "kimi-native-ui", builtin: false },
+  ],
+  suppressedNames: new Set<string>(),
+} as unknown as Awaited<ReturnType<typeof fetchAgentCatalog>>;
+
+async function openHarnessMenu() {
+  fireEvent.keyDown(screen.getByTestId("composer-config-gear"), { key: "ArrowDown" });
+  fireEvent.keyDown(await screen.findByTestId("composer-harness-row"), { key: "ArrowRight" });
+  return screen.findByTestId("composer-harness-menu");
 }
 
 it("lists models first, each with its own Effort flyout, and one Harness row last", async () => {
@@ -331,24 +370,21 @@ it("an effort under another model switches to that model at that effort", async 
   fireEvent.click(screen.getByTestId("composer-agent-effort-low"));
   await waitFor(() => expect(setEffort).toHaveBeenCalledWith("low"));
   expect(setModel).toHaveBeenCalledWith("sonnet", { expectConfirmation: true });
-  expect(setModel.mock.invocationCallOrder[0]).toBeLessThan(
-    setEffort.mock.invocationCallOrder[0],
-  );
+  expect(setModel.mock.invocationCallOrder[0]).toBeLessThan(setEffort.mock.invocationCallOrder[0]);
 });
 
 it("the Harness row lists Claude Code, Codex, Pi and Other…, checking the current one", async () => {
+  vi.mocked(fetchAgentCatalog).mockResolvedValue(BUILTIN_CATALOG);
   useChatStore.setState({
     conversationId: "active",
     sessionHarness: "claude-native",
     llmModel: "opus",
   });
-  const store = useChatStore.getState();
-  const setModel = vi.spyOn(store, "setModel");
   renderDesktopPicker();
-  fireEvent.keyDown(screen.getByTestId("composer-config-gear"), { key: "ArrowDown" });
-  fireEvent.keyDown(await screen.findByTestId("composer-harness-row"), { key: "ArrowRight" });
-
-  const harnesses = await screen.findByTestId("composer-harness-menu");
+  const harnesses = await openHarnessMenu();
+  await waitFor(() =>
+    expect(screen.getByTestId("composer-harness-codex")).not.toHaveAttribute("data-disabled"),
+  );
   expect(
     Array.from(harnesses.querySelectorAll('[role^="menuitem"]')).map((row) => [
       row.textContent,
@@ -360,10 +396,102 @@ it("the Harness row lists Claude Code, Codex, Pi and Other…, checking the curr
     ["Pi", "false"],
     ["Other…", null],
   ]);
-  // Switching isn't wired yet, so picking one changes nothing and keeps the menu open.
-  fireEvent.click(screen.getByTestId("composer-harness-codex"));
+  expect(screen.queryByText(/coming soon/i)).toBeNull();
+
+  // Other… offers the remaining built-ins the server serves, not the user's own agents.
+  fireEvent.keyDown(screen.getByTestId("composer-harness-other"), { key: "ArrowRight" });
+  const other = await screen.findByTestId("composer-harness-other-menu");
+  expect(
+    Array.from(other.querySelectorAll('[role="menuitemcheckbox"]')).map((row) => row.textContent),
+  ).toEqual(["Goose"]);
+});
+
+it("switches the session's harness from the Harness row and closes the menu", async () => {
+  vi.mocked(fetchAgentCatalog).mockResolvedValue(BUILTIN_CATALOG);
+  vi.mocked(switchSessionHarness).mockResolvedValue({
+    sessionId: "active",
+    agentId: "agent_codex",
+    agentName: "codex-native-ui",
+    previousAgentName: "claude-native-ui",
+    harnessLabel: "Codex",
+    previousHarnessLabel: "Claude Code",
+    itemId: "item_1",
+  });
+  useChatStore.setState({
+    conversationId: "active",
+    sessionHarness: "claude-native",
+    llmModel: "opus",
+  });
+  renderDesktopPicker();
+  await openHarnessMenu();
+  const codex = screen.getByTestId("composer-harness-codex");
+  await waitFor(() => expect(codex).not.toHaveAttribute("data-disabled"));
+
+  // The current harness is not a target.
+  fireEvent.click(screen.getByTestId("composer-harness-claude"));
+  fireEvent.click(codex);
+  await waitFor(() => expect(switchSessionHarness).toHaveBeenCalledWith("active", "agent_codex"));
+  expect(switchSessionHarness).toHaveBeenCalledTimes(1);
+  await waitFor(() => expect(screen.queryByTestId("composer-agent-menu")).toBeNull());
+});
+
+it("reports a refused harness switch and keeps the menu open", async () => {
+  vi.mocked(fetchAgentCatalog).mockResolvedValue(BUILTIN_CATALOG);
+  vi.mocked(switchSessionHarness).mockRejectedValue(new Error("The turn did not end in time."));
+  const error = vi.spyOn(toast, "error").mockImplementation(() => "");
+  useChatStore.setState({
+    conversationId: "active",
+    sessionHarness: "claude-native",
+    llmModel: "opus",
+  });
+  renderDesktopPicker();
+  await openHarnessMenu();
+  const pi = screen.getByTestId("composer-harness-pi");
+  await waitFor(() => expect(pi).not.toHaveAttribute("data-disabled"));
+  fireEvent.click(pi);
+  await waitFor(() =>
+    expect(error).toHaveBeenCalledWith("Couldn't switch to Pi: The turn did not end in time."),
+  );
+  expect(switchSessionHarness).toHaveBeenCalledWith("active", "agent_pi");
   expect(screen.getByTestId("composer-harness-menu")).toBeInTheDocument();
-  expect(setModel).not.toHaveBeenCalled();
+});
+
+it("keeps a switch pending across closing the menu, and still reports its failure", async () => {
+  vi.mocked(fetchAgentCatalog).mockResolvedValue(BUILTIN_CATALOG);
+  let refuse: (error: Error) => void = () => {};
+  vi.mocked(switchSessionHarness).mockReturnValue(
+    new Promise((_, reject) => {
+      refuse = reject;
+    }),
+  );
+  const error = vi.spyOn(toast, "error").mockImplementation(() => "");
+  useChatStore.setState({
+    conversationId: "active",
+    sessionHarness: "claude-native",
+    llmModel: "opus",
+  });
+  renderDesktopPicker();
+  await openHarnessMenu();
+  const pi = screen.getByTestId("composer-harness-pi");
+  await waitFor(() => expect(pi).not.toHaveAttribute("data-disabled"));
+  fireEvent.click(pi);
+  await waitFor(() => expect(switchSessionHarness).toHaveBeenCalledTimes(1));
+
+  fireEvent.keyDown(screen.getByTestId("composer-agent-menu"), { key: "Escape" });
+  await waitFor(() => expect(screen.queryByTestId("composer-agent-menu")).toBeNull());
+  await openHarnessMenu();
+  expect(screen.getByTestId("composer-harness-pi")).toHaveTextContent("Switching…");
+  const codex = screen.getByTestId("composer-harness-codex");
+  expect(codex).toHaveAttribute("data-disabled");
+  fireEvent.click(codex);
+  expect(switchSessionHarness).toHaveBeenCalledTimes(1);
+
+  fireEvent.keyDown(screen.getByTestId("composer-agent-menu"), { key: "Escape" });
+  await waitFor(() => expect(screen.queryByTestId("composer-agent-menu")).toBeNull());
+  refuse(new Error("The turn did not end in time."));
+  await waitFor(() =>
+    expect(error).toHaveBeenCalledWith("Couldn't switch to Pi: The turn did not end in time."),
+  );
 });
 
 it("keeps the Effort section in the menu when the current model has no row of its own", async () => {

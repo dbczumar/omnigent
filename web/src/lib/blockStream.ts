@@ -18,6 +18,7 @@ import {
   type ErrorBlock,
   type FileBlock,
   type HarnessSwitchBlock,
+  type TaskNoticeBlock,
   type NativeToolBlock,
   type PolicyDeniedBlock,
   type ReasoningBlock,
@@ -848,6 +849,15 @@ function* processEvent(state: ReducerState, event: StreamEvent): Generator<AnyBl
         to: event.to,
         carried: event.carried,
       } satisfies HarnessSwitchBlock;
+      return;
+    }
+
+    case "task_notice": {
+      yield {
+        type: "task_notice",
+        ctx: ctx(state, event.itemId || null, event.responseId || null),
+        text: event.text,
+      } satisfies TaskNoticeBlock;
       return;
     }
 
