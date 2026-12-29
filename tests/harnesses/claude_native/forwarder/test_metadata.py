@@ -1533,3 +1533,249 @@ async def test_forward_pane_signals_interrupts_a_rejected_api_retry_only_after_r
         *(["escape"] * escape_count),
     ]
     assert len(sent_keys) == int(should_interrupt)
+
+
+@pytest.mark.asyncio
+async def test_a_silent_turn_on_a_model_no_longer_served_fails_with_a_plain_line(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """
+    A turn whose model the gateway stopped serving fails with one plain line and an Escape.
+
+    Claude Code waits on such a model with only its spinner. Once the prompt has had no
+    hook for the silence window, the model is checked once, in the background; the
+    answer fails the turn only while it is still that prompt's and still silent.
+    """
+    bridge_dir, panes, sent_keys = _fake_tmux_pane(monkeypatch, tmp_path)
+    calls, transport = _btw_recording_client_calls()
+    dedupe = forwarder._ForwardDedupeState()
+    dedupe.observed_model = "databricks-claude-opus-5-6"
+    hook_state = forwarder.HookForwardState(event_cursor=0, byte_offset=0)
+    checked: list[str | None] = []
+
+    async def _check(model: str | None) -> forwarder.UnservedModel | None:
+        checked.append(model)
+        return forwarder.UnservedModel("Opus 5.6", "Opus 5.5", "claude-opus-5-6")
+
+    async def _hook(event: str) -> None:
+        nonlocal hook_state
+        record_hook_event(bridge_dir, {"hook_event_name": event})
+        hook_state = await forwarder._forward_available_status_events(
+            client=client,
+            session_id="conv1",
+            bridge_dir=bridge_dir,
+            state=hook_state,
+            retry_tracker=forwarder._PostRetryTracker(),
+            dedupe=dedupe,
+            task_subjects={},
+            task_statuses={},
+            task_order=[],
+        )
+
+    async def _poll(*, silent_for: float | None = None) -> None:
+        if silent_for is not None:
+            dedupe.hook_activity_at = time.monotonic() - silent_for
+        panes.append(_claude_pane("✻ Working…"))
+        await forwarder._forward_pane_signals(
+            client,
+            session_id="conv1",
+            bridge_dir=bridge_dir,
+            dedupe=dedupe,
+            unserved_model_check=_check,
+        )
+        if dedupe.model_check_task is not None:
+            await asyncio.wait({dedupe.model_check_task})
+
+    async with httpx.AsyncClient(transport=transport, base_url="http://ap") as client:
+        await _hook("UserPromptSubmit")
+        await _poll()
+        assert checked == []
+
+        await _poll(silent_for=60.0)
+        await _poll()
+        assert checked == ["databricks-claude-opus-5-6"]
+        (failed,) = _failed_status_posts(calls)
+        assert failed["failure_detail"] == (
+            "Opus 5.6 isn't available right now. Pick another model, such as Opus 5.5, "
+            "to keep going."
+        )
+        assert failed["failure_context"]["failure_source"] == "claude_unserved_model"
+        assert failed["failure_context"]["native_model"] == "claude-opus-5-6"
+        assert [keys[-1] for keys in sent_keys] == ["Escape"]
+
+        # The failed prompt is checked once; a finished one is never checked.
+        await _poll(silent_for=120.0)
+        await _hook("UserPromptSubmit")
+        await _hook("Stop")
+        await _poll(silent_for=60.0)
+        assert len(checked) == 1
+
+        # A hook that lands while the check runs means the turn is moving again.
+        await _hook("UserPromptSubmit")
+        dedupe.hook_activity_at = time.monotonic() - 60.0
+        panes.append(_claude_pane("✻ Working…"))
+        await forwarder._forward_pane_signals(
+            client,
+            session_id="conv1",
+            bridge_dir=bridge_dir,
+            dedupe=dedupe,
+            unserved_model_check=_check,
+        )
+        await _hook("PreToolUse")
+        await _poll()
+        assert len(checked) == 2
+
+    assert len(_failed_status_posts(calls)) == 1
+    assert len(sent_keys) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_silent_turn_on_a_served_model_is_left_running(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """A long, quiet turn whose model is still served (a slow tool, say) is not stopped."""
+    bridge_dir, panes, sent_keys = _fake_tmux_pane(monkeypatch, tmp_path)
+    calls, transport = _btw_recording_client_calls()
+    dedupe = forwarder._ForwardDedupeState()
+    record_hook_event(bridge_dir, {"hook_event_name": "UserPromptSubmit"})
+    checked: list[str | None] = []
+
+    async def _check(model: str | None) -> forwarder.UnservedModel | None:
+        checked.append(model)
+        return None
+
+    async with httpx.AsyncClient(transport=transport, base_url="http://ap") as client:
+        await forwarder._forward_available_status_events(
+            client=client,
+            session_id="conv1",
+            bridge_dir=bridge_dir,
+            state=forwarder.HookForwardState(event_cursor=0, byte_offset=0),
+            retry_tracker=forwarder._PostRetryTracker(),
+            dedupe=dedupe,
+            task_subjects={},
+            task_statuses={},
+            task_order=[],
+        )
+        dedupe.hook_activity_at = time.monotonic() - 600.0
+        for _ in range(3):
+            panes.append(_claude_pane("✻ Working…"))
+            await forwarder._forward_pane_signals(
+                client,
+                session_id="conv1",
+                bridge_dir=bridge_dir,
+                dedupe=dedupe,
+                unserved_model_check=_check,
+            )
+            if dedupe.model_check_task is not None:
+                await asyncio.wait({dedupe.model_check_task})
+
+        assert checked == [None]
+        # A later quiet stretch of the same turn, after fresh hook activity, checks again.
+        dedupe.hook_activity_at = time.monotonic() - 60.0
+        dedupe.pane_next_read = 0.0
+        panes.append(_claude_pane("✻ Working…"))
+        await forwarder._forward_pane_signals(
+            client,
+            session_id="conv1",
+            bridge_dir=bridge_dir,
+            dedupe=dedupe,
+            unserved_model_check=_check,
+        )
+        if dedupe.model_check_task is not None:
+            await asyncio.wait({dedupe.model_check_task})
+
+    assert checked == [None, None]
+    assert _failed_status_posts(calls) == []
+    assert sent_keys == []
+
+
+@pytest.mark.parametrize(
+    ("first_status", "posts_after_retry", "escapes"),
+    [
+        # An unavailable server gets the same verdict again, without another check.
+        pytest.param(503, 2, 1, id="unavailable-retried"),
+        # A request the server refuses is not sent again, and the pane is left alone.
+        pytest.param(422, 1, 0, id="refused-dropped"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_an_unserved_model_failure_the_server_misses_retries_only_the_post(
+    first_status: int,
+    posts_after_retry: int,
+    escapes: int,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    bridge_dir, panes, sent_keys = _fake_tmux_pane(monkeypatch, tmp_path)
+    statuses = [first_status]
+    posted: list[dict[str, Any]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        if body["type"] == "external_session_status" and body["data"]["status"] == "failed":
+            posted.append(body["data"])
+            return httpx.Response(statuses.pop(0) if statuses else 202, json={})
+        return httpx.Response(200, json={"queued": False, "item_id": "item_x"})
+
+    dedupe = forwarder._ForwardDedupeState()
+    dedupe.prompt_submit_cursor = 1
+    dedupe.hook_activity_at = time.monotonic() - 60.0
+    checked: list[str | None] = []
+
+    async def _check(model: str | None) -> forwarder.UnservedModel | None:
+        checked.append(model)
+        return forwarder.UnservedModel("Opus 5.6", "Opus 5.5")
+
+    async def _poll() -> None:
+        dedupe.pane_next_read = 0.0
+        panes.append(_claude_pane("✻ Working…"))
+        await forwarder._forward_pane_signals(
+            client,
+            session_id="conv1",
+            bridge_dir=bridge_dir,
+            dedupe=dedupe,
+            unserved_model_check=_check,
+        )
+        if dedupe.model_check_task is not None:
+            await asyncio.wait({dedupe.model_check_task})
+
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(handler), base_url="http://ap"
+    ) as client:
+        await _poll()
+        await _poll()
+        assert len(posted) == 1
+        await _poll()
+        assert len(posted) == 1
+        dedupe.unserved_model_post_retry_at = 0.0
+        await _poll()
+        await _poll()
+
+    assert len(checked) == 1
+    assert len(posted) == posts_after_retry
+    assert len(sent_keys) == escapes
+
+
+@pytest.mark.asyncio
+async def test_a_user_interrupt_ends_the_prompt_for_the_silent_turn_check() -> None:
+    """Claude fires no Stop on an Escape, so its transcript note ends the prompt."""
+    interrupt = ClaudeTranscriptItem(
+        source_id="u1",
+        item_type="message",
+        data={
+            "role": "user",
+            "content": [{"type": "text", "text": "[Request interrupted by user]"}],
+        },
+        response_id="r1",
+    )
+    reply = ClaudeTranscriptItem(
+        source_id="u2",
+        item_type="message",
+        data={"role": "user", "content": "hello"},
+        response_id="r1",
+    )
+
+    assert forwarder._is_user_interrupt_item(interrupt)
+    assert not forwarder._is_user_interrupt_item(reply)

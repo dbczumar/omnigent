@@ -121,6 +121,7 @@ from omnigent.harnesses.claude_native.bridge import (
     validate_claude_hook_interpreter_compatibility,
 )
 from omnigent.harnesses.claude_native.forwarder import (
+    ServedClaudeModels,
     reset_transcript_forward_state,
     supervise_forwarder,
 )
@@ -518,6 +519,8 @@ class ClaudeNativeUcodeConfig:
     :param subscription_auth: Use the selected claude.ai login without inherited
         API keys or bearer tokens. Claude still owns its model configuration.
     :param catalog_stale: Model discovery failed and the provider models are cached.
+    :param catalog_complete: Every listing behind ``routable_models`` answered, so a
+        model missing from it isn't served.
     """
 
     env: dict[str, str]
@@ -527,6 +530,7 @@ class ClaudeNativeUcodeConfig:
     model_overrides: dict[str, str] = field(default_factory=dict)
     subscription_auth: bool = False
     catalog_stale: bool = False
+    catalog_complete: bool = False
 
     @property
     def require_model(self) -> bool:
@@ -626,6 +630,105 @@ def claude_catalog_serves_model(
     return family is not None and any(
         _claude_family(str(row.get("id") or row.get("model") or "")) == family for row in rows
     )
+
+
+def _claude_family_in(model_id: str) -> str | None:
+    """The Claude family a prefix-free model id names, e.g. ``"opus"``, if any."""
+    from omnigent.models.databricks_model_discovery import CLAUDE_MODEL_FAMILIES
+
+    parts = model_id.split("-")
+    return next((family for family in CLAUDE_MODEL_FAMILIES if family in parts), None)
+
+
+def claude_served_model_id(served: ServedClaudeModels, model: str) -> str | None:
+    """
+    The id in *served*'s list that *model* names, if any.
+
+    :param served: A resolved launch config.
+    :param model: A model id or family alias, e.g. ``"databricks-claude-opus-5-6"``
+        or ``"opus"``.
+    :returns: The served id as listed, e.g. ``"databricks-claude-opus-5-6"``, or ``None``.
+    """
+    from omnigent.models.claude_model_vocabulary import normalized_model_id
+    from omnigent.models.databricks_model_discovery import CLAUDE_MODEL_FAMILIES
+
+    by_spelling = {
+        normalized_model_id(served_id): served_id for served_id in served.routable_models
+    }
+    spellings = [model]
+    # A family alias launches whatever the provider pinned it to.
+    alias = normalized_model_id(model)
+    if alias in CLAUDE_MODEL_FAMILIES:
+        pinned = served.env.get(f"ANTHROPIC_DEFAULT_{alias.upper()}_MODEL")
+        if pinned:
+            spellings.append(pinned)
+    return next(
+        (
+            by_spelling[normalized_model_id(s)]
+            for s in spellings
+            if normalized_model_id(s) in by_spelling
+        ),
+        None,
+    )
+
+
+def claude_model_left_service(
+    at_launch: ServedClaudeModels,
+    now: ServedClaudeModels | None,
+    model: str,
+) -> tuple[str, str | None, str] | None:
+    """
+    Whether the provider served *model* at launch and has stopped serving it.
+
+    Only a fresh served list that every listing answered counts, from the same endpoint,
+    so a failed or partial discovery, or a spelling the launch list never named, never
+    reads as the model leaving.
+
+    :param at_launch: The config the pane launched with.
+    :param now: The same provider's config resolved again now, or ``None``.
+    :param model: The turn's model, e.g. ``"databricks-claude-opus-5-6"``.
+    :returns: The dropped model's name, a served model to offer and the dropped id as
+        listed, e.g. ``("Opus 5.6", "Opus 5.5", "databricks-claude-opus-5-6")``, or
+        ``None`` while it is still served.
+    """
+    if (
+        now is None
+        or now.catalog_stale
+        or not now.catalog_complete
+        or not now.routable_models
+        or now.env.get("ANTHROPIC_BASE_URL") != at_launch.env.get("ANTHROPIC_BASE_URL")
+    ):
+        return None
+    # The pane keeps the pins it launched with, so an alias means its launch-time id.
+    dropped = claude_served_model_id(at_launch, model)
+    if dropped is None or claude_served_model_id(now, dropped) is not None:
+        return None
+    from omnigent.models.claude_model_vocabulary import normalized_model_id
+
+    family = _claude_family_in(normalized_model_id(dropped))
+    offered = next(
+        (
+            served_id
+            for served_id in now.routable_models
+            if family is not None and _claude_family_in(normalized_model_id(served_id)) == family
+        ),
+        now.model or now.routable_models[0],
+    )
+    return claude_model_label(dropped), claude_model_label(offered), dropped
+
+
+def claude_model_label(model: str) -> str:
+    """
+    A person-facing name for a Claude model id.
+
+    :param model: A model id, e.g. ``"databricks-claude-opus-5-6"``.
+    :returns: e.g. ``"Opus 5.6"``, or *model* when it names no Claude family.
+    """
+    from omnigent.models.claude_model_vocabulary import normalized_model_id
+
+    normalized = normalized_model_id(model)
+    family = _claude_family_in(normalized)
+    return _claude_model_display_name(family, normalized) if family is not None else model
 
 
 def claude_catalog_launch_spelling(
@@ -3580,6 +3683,7 @@ def _ucode_config_for_profile(
     claude_models = dict(workspace_state.claude_models)
     routable_models: tuple[str, ...] = ()
     catalog_stale = False
+    catalog_complete = False
     if refresh_models:
         live_models: dict[str, str] | None = None
         try:
@@ -3587,6 +3691,7 @@ def _ucode_config_for_profile(
             # A copy: the fable filter below must not edit the remembered catalog.
             live_models = dict(live_catalog.families)
             routable_models = live_catalog.model_ids
+            catalog_complete = live_catalog.complete
         except Exception as exc:
             catalog_stale = True
             # Recoverable fallback; frames are debug-only so a TTY-mirrored
@@ -3701,6 +3806,7 @@ def _ucode_config_for_profile(
         # Keep that translation here; launch consumers treat ids as opaque.
         model_overrides=served_canonical_overrides(routable_models),
         catalog_stale=catalog_stale,
+        catalog_complete=catalog_complete,
     )
 
 
