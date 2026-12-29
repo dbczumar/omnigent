@@ -15,7 +15,6 @@ import {
   getOmniAgentSpend,
   type OmniAgent,
   omniAgentSpendQueryKey,
-  spendSummary,
 } from "@/lib/omniAgentsApi";
 import { useNavigate } from "@/lib/routing";
 import { cn } from "@/lib/utils";
@@ -188,15 +187,6 @@ function AgentTaskList({
     }
   };
 
-  // The month's results sit beside its spend, so they're for the same people. The nav's list
-  // may predate the board being turned on, so a missing count reads as none yet.
-  const showActivity = agent != null && canEditOmniAgent(agent);
-  const activity = showActivity ? (agent.activity ?? null) : null;
-  const results =
-    activity != null && (activity.merged_prs || activity.tasks_done)
-      ? inThisMonth(activity.summary)
-      : "No results yet";
-  const showSpend = spend?.tracked === true;
   const filterBar =
     filters.length > 0 ? (
       <div
@@ -251,40 +241,6 @@ function AgentTaskList({
       data-testid="agent-tasks-panel"
     >
       {filterBar}
-      {showActivity && (
-        <section data-testid="agent-activity" className="mb-4">
-          <SectionHeading title="Activity" count="This month" />
-          <p className="text-xs text-foreground" data-testid="agent-activity-summary">
-            {results}
-          </p>
-          {spend && showSpend && (
-            <p
-              className={cn(
-                "text-xs",
-                spend.over_limit ? "text-destructive" : "text-muted-foreground",
-              )}
-              data-testid="agent-spend"
-              title="Approximate: every session on this agent's board, at known model prices."
-            >
-              {inThisMonth(spendSummary(spend))}
-            </p>
-          )}
-          {spend && !showSpend && (
-            <p className="text-xs text-muted-foreground" data-testid="agent-spend">
-              Spend shows after this agent&apos;s first chat or task.
-            </p>
-          )}
-          {spend && showSpend && spend.tasks.status === "ready" && (
-            <p
-              className="text-xs text-muted-foreground"
-              data-testid="agent-spend-coordination"
-              title="Approximate: what sessions linked to no task spent this month, such as planning and chat. With the tasks' costs it adds up to the month."
-            >
-              Coordination: {formatUsd(spend.tasks.coordination_micros ?? 0)}
-            </p>
-          )}
-        </section>
-      )}
       {rows.length === 0 && approvals.count === 0 ? (
         <div
           data-testid="agent-tasks-empty"
@@ -321,23 +277,9 @@ function AgentTaskList({
               : null
           }
           onOpen={openTask}
-          context={{ viewerId, requesterOf, extraOf: costOf }}
+          context={{ viewerId, requesterOf, extraOf: costOf, listAgentId: projectId }}
         />
       )}
     </div>
-  );
-}
-
-/** A line under the "This month" heading, which already says when. */
-function inThisMonth(line: string): string {
-  return line.replace(/ this month$/, "");
-}
-
-function SectionHeading({ title, count }: { title: string; count: string }) {
-  return (
-    <h3 className="mb-2 mt-1 flex items-center justify-between text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
-      <span>{title}</span>
-      <span>{count}</span>
-    </h3>
   );
 }

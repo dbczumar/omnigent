@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { AgentEntryHoverCard } from "@/components/omniAgents/AgentEntry";
+import { RunningDot } from "@/components/RunningDot";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -23,6 +24,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { useLocation, useNavigate, useParams, useRebasePath } from "@/lib/routing";
 import { useOmniAgentThreadId } from "@/hooks/useIsOmniAgentThread";
+import { useOmniAgentsWorking } from "@/hooks/useOmniAgentsWorking";
 import { cn } from "@/lib/utils";
 import {
   DELETED_OMNI_AGENTS_QUERY_KEY,
@@ -39,7 +41,7 @@ import {
   type OmniAgent,
 } from "@/lib/omniAgentsApi";
 import { AgentAvatar } from "@/components/omniAgents/AgentAvatar";
-import { AgentShareDialog } from "./AgentShareDialog";
+import { AgentShareForm } from "@/projectHome/FactoryShareDialog";
 import { copyLinkWithToast } from "./copyLinkWithToast";
 import { DeleteAgentDialog } from "./DeleteAgentDialog";
 import {
@@ -111,6 +113,7 @@ export function AgentsSection({ onNavigate }: { onNavigate?: () => void } = {}) 
     queryFn: ({ signal }) => listOmniAgents(signal),
     staleTime: 30_000,
   });
+  const { agentWorking } = useOmniAgentsWorking({ enabled: agents.length > 0 });
   const { conversationId: activeConversationId } = useParams<{ conversationId: string }>();
   const threadAgentId = useOmniAgentThreadId(activeConversationId ?? null);
   // Before its thread exists an agent's page is the new chat in its project (see
@@ -210,6 +213,7 @@ export function AgentsSection({ onNavigate }: { onNavigate?: () => void } = {}) 
               <li key={agent.id}>
                 <AgentRow
                   agent={agent}
+                  working={agentWorking(agent.id)}
                   active={agent.id === activeAgentId}
                   onOpen={() => void open(agent)}
                   onOpenSettings={() => navigate(omniAgentSettingsPath(agent.id))}
@@ -230,6 +234,7 @@ export function AgentsSection({ onNavigate }: { onNavigate?: () => void } = {}) 
                       <li key={child.id}>
                         <AgentRow
                           agent={child}
+                          working={agentWorking(child.id)}
                           nested
                           active={child.id === activeAgentId}
                           onOpen={() => {
@@ -259,6 +264,7 @@ export function AgentsSection({ onNavigate }: { onNavigate?: () => void } = {}) 
                   <li key={agent.id}>
                     <AgentRow
                       agent={agent}
+                      working={agentWorking(agent.id)}
                       active={agent.id === activeAgentId}
                       onOpen={() => void open(agent)}
                       onOpenSettings={() => navigate(omniAgentSettingsPath(agent.id))}
@@ -273,7 +279,7 @@ export function AgentsSection({ onNavigate }: { onNavigate?: () => void } = {}) 
         </ul>
       )}
       {!collapsed && <RecentlyDeletedAgents onRestore={(agent) => void restore(agent)} />}
-      {sharing && <AgentShareDialog agent={sharing} onClose={() => setSharing(null)} />}
+      {sharing && <AgentShareForm agent={sharing} onClose={() => setSharing(null)} />}
       {deleting && (
         <DeleteAgentDialog
           agent={deleting}
@@ -293,6 +299,7 @@ export function AgentsSection({ onNavigate }: { onNavigate?: () => void } = {}) 
 
 function AgentRow({
   agent,
+  working = false,
   nested = false,
   active = false,
   caret,
@@ -303,6 +310,8 @@ function AgentRow({
   onDelete,
 }: {
   agent: OmniAgent;
+  /** A turn is running in one of its sessions, its task workers' included. */
+  working?: boolean;
   nested?: boolean;
   /** Whether the open chat is this agent's thread. */
   active?: boolean;
@@ -337,10 +346,23 @@ function AgentRow({
         >
           <AgentIcon agent={agent} />
           <span className="min-w-0 truncate">{agent.name}</span>
+          {working && (
+            <span
+              data-testid={`${testId}-working`}
+              aria-label={`${agent.name} is working`}
+              role="status"
+              className="ml-auto flex shrink-0 items-center pl-1"
+            >
+              <RunningDot />
+            </span>
+          )}
           {agent.is_new && (
             <span
               data-testid={`${testId}-new`}
-              className="ml-auto shrink-0 rounded px-1 text-xs font-medium text-primary"
+              className={cn(
+                !working && "ml-auto",
+                "shrink-0 rounded px-1 text-xs font-medium text-primary",
+              )}
             >
               new
             </span>

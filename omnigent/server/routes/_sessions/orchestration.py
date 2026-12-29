@@ -10157,7 +10157,8 @@ async def _forward_native_terminal_message(
     :param input_delivery: Queued input identifiers and original enqueue time.
     :param agent_revision: Effective spec revision used to invalidate runner caches.
     :param native_shell_authorized: Owner authorization for this shell delivery.
-    :param name_sender: Add the sender beside the typed text, for Claude Code only.
+    :param name_sender: Add the sender beside the typed text, for native harnesses that read
+        framework notices (Claude Code and Codex).
     :param sender: Stored author of the message, e.g. ``"alice@example.com"``.
     :param user_authored: Trusted dispatch provenance, independent of the stored sender.
     :param native_stream_recovery_supported: Native streams with context receipts can recover.
@@ -10180,15 +10181,15 @@ async def _forward_native_terminal_message(
         event["factory_capped_input"] = True
     if name_sender and isinstance(event.get("content"), list):
         from omnigent.server.message_sender import (
-            claude_native_content_with_sender,
+            runner_message_content,
             sender_role,
             sender_today,
         )
 
-        # Claude Code types the content as sent; the sender rides beside it for one turn.
+        # The native CLI gets the content as sent; the sender rides beside it for one turn.
         role = await sender_role(factory, conv, sender) if user_authored else None
         today = await asyncio.to_thread(sender_today, factory, conv)
-        event["content"] = claude_native_content_with_sender(event["content"], sender, role, today)
+        event["content"] = runner_message_content(event["content"], sender, harness, role, today)
     if connection_delivery is not None and isinstance(event.get("content"), list):
         from omnigent.server.message_sender import runner_delivery_content
 
@@ -12402,7 +12403,7 @@ async def _dispatch_session_event_to_runner_impl(
                 agent_revision=agent_revision,
                 factory=factory if factory_live else None,
                 waiting_inputs=startup_input.waiting_inputs if startup_input else (),
-                name_sender=sender_context and native_harness == "claude-native",
+                name_sender=sender_context and native_harness in {"claude-native", "codex-native"},
                 sender=created_by,
                 connection_delivery=connection_delivery,
                 user_authored=user_authored,

@@ -544,6 +544,15 @@ class OmniAgentService:
             and agent.builtin != OMNI_BUILTIN
         ]
 
+    def active(self, user_id: str | None) -> builtins.list[OmniAgent]:
+        """Every agent *user_id* owns that isn't deleted, Omni included, read without the
+        writes :meth:`list` makes; for reads polled often."""
+        return [
+            agent
+            for project in self._projects.list(user_id=user_id)
+            if (agent := OmniAgent.from_project(project)) is not None and agent.deleted is None
+        ]
+
     def list_deleted(self, user_id: str | None, *, now: int) -> builtins.list[OmniAgent]:
         """Deleted agents that can still be restored; those deleted with their creator
         come back with it, so they aren't listed."""

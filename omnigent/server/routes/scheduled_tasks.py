@@ -496,8 +496,8 @@ def _validate_trigger_template_create(body: CreateScheduledTaskRequest) -> None:
     ]
     if clashing:
         raise ValueError(
-            f"trigger_template takes no {', '.join(clashing)}: the server writes the "
-            "prompt and polling schedule from it"
+            f"trigger_template takes no {', '.join(clashing)}: the prompt and schedule "
+            "come from the template"
         )
     if body.session_id is not None or body.source_session_id is not None:
         raise ValueError(
@@ -1110,7 +1110,7 @@ async def require_scoped_trigger_projects(request: Request, trigger: dict[str, A
         return
     if source.unresolved or not own or projects is None or not projects <= own:
         raise OmnigentError(
-            "A project-scoped agent's event trigger must set project_ids to its own projects",
+            "This agent's event trigger must set project_ids to its own projects",
             code=ErrorCode.FORBIDDEN,
         )
 
