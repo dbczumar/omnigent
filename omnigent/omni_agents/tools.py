@@ -37,6 +37,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_valida
 from omnigent.errors import ErrorCode, OmnigentError
 from omnigent.factory import agent_spend
 from omnigent.factory.assignees import ASSIGNEE_LABEL, identity_assignee
+from omnigent.factory.priority import priority_level, priority_title
 from omnigent.factory.role_guidance import HANDED_OFF_LABEL_KEY
 from omnigent.factory.stall import WAITING_LABEL
 from omnigent.factory.tools import FactoryTools
@@ -172,6 +173,41 @@ class TaskRecord(BaseModel):
             "In a few words, why that agent or your own workers: the person named it, its "
             "description fits, or none fits. Never shown to the person."
         ),
+    )
+    priority: Literal["urgent", "high", "medium", "low"] | None = Field(
+        default=None,
+        description=(
+            "The task's priority, only when the person made it clear: urgent for "
+            '"urgent", "ASAP", "right away" or an outage; low for "no rush" or '
+            '"whenever". A hand-off message\'s Priority line counts too. Left out otherwise.'
+        ),
+    )
+
+
+def hand_off_request(
+    chat_id: str,
+    agent_name: str,
+    number: int,
+    title: str,
+    details: str,
+    priority: str | None,
+) -> str:
+    """The message a handed-off task sends into the receiving agent's thread.
+
+    Its Priority line is what lets the receiver file the task at the same level.
+    """
+    from omnigent.server.session_orchestration import PEER_MESSAGE_PREFIX
+
+    details = details.strip()
+    level = priority_title(priority_level(priority)) if priority else None
+    return (
+        f"{PEER_MESSAGE_PREFIX}{chat_id}]\n"
+        f"{agent_name} recorded this as T-{number} and handed it to you.\n\n"
+        f"{title}\n\n"
+        + (f"{details}\n\n" if details else "")
+        + (f"Priority: {level}. File it with that priority.\n\n" if level else "")
+        + "File it on your board and reply to this session with your task number only, "
+        "not whether work has started. Reply again when it's done or waiting."
     )
 
 
@@ -679,7 +715,12 @@ class OmniTaskTools:
         created = await self._board_tools.call(
             conversation,
             "ticket_create",
-            {"title": title, "description": details, "labels": labels},
+            {
+                "title": title,
+                "description": details,
+                "labels": labels,
+                **({"priority": record.priority} if record.priority else {}),
+            },
             actor,
             request=request,
         )
@@ -884,7 +925,6 @@ class OmniTaskTools:
         from omnigent.planes.api import TurnDeliveryRequest
         from omnigent.server.factory_turn_cap import effective_level_cap
         from omnigent.server.feature_flags import Feature
-        from omnigent.server.session_orchestration import PEER_MESSAGE_PREFIX
         from omnigent.server.sharing_settings import peer_session_messaging_enabled
         from omnigent.stores.factory_delivery import FactoryDeliveryDeferred
 
@@ -916,14 +956,13 @@ class OmniTaskTools:
         author = (actor or {}).get("run_as") or None
         if author is not None and person is not None and author != person:
             return "only the chat's owner can hand work on from it"
-        details = record.details.strip()
-        text = (
-            f"{PEER_MESSAGE_PREFIX}{conversation.id}]\n"
-            f"{project.name} recorded this as T-{ticket['number']} and handed it to you.\n\n"
-            f"{ticket.get('title', record.title)}\n\n"
-            + (f"{details}\n\n" if details else "")
-            + "File it on your board and reply to this session with your task number only, "
-            "not whether work has started. Reply again when it's done or waiting."
+        text = hand_off_request(
+            conversation.id,
+            project.name,
+            ticket["number"],
+            ticket.get("title", record.title),
+            record.details,
+            record.priority,
         )
         stable_id = hand_off_item_id(str(ticket.get("id")), thread.id)
         try:
