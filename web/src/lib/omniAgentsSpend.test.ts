@@ -8,6 +8,9 @@ describe("agent spend formatting", () => {
     expect(formatUsd(3_000_000)).toBe("$3");
     expect(formatUsd(0)).toBe("$0");
     expect(formatUsd(2_000)).toBe("<$0.01");
+    expect(formatUsd(99_999_999)).toBe("$100");
+    expect(formatUsd(100_500_000)).toBe("$101");
+    expect(formatUsd(4_505_000)).toBe("$4.51");
   });
 
   it("reads spend with and without a limit", () => {

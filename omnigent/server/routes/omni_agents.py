@@ -20,6 +20,7 @@ from omnigent.omni_agents import spend as agent_spend
 from omnigent.omni_agents.activation import ensure_agent_active
 from omnigent.server.auth import AuthProvider
 from omnigent.server.omni_agents import (
+    MONTHLY_LIMIT_MAX_MICROS,
     OMNI_BUILTIN,
     OmniAgent,
     OmniAgentService,
@@ -45,7 +46,7 @@ class UpdateOmniAgentRequest(BaseModel):
     description: str | None = Field(default=None, max_length=500)
     instructions: str | None = Field(default=None, max_length=16_000)
     #: The monthly spend limit in micro-dollars; an explicit ``null`` removes it.
-    monthly_limit_micros: int | None = Field(default=None, gt=0)
+    monthly_limit_micros: int | None = Field(default=None, gt=0, le=MONTHLY_LIMIT_MAX_MICROS)
 
 
 class ClaimThreadRequest(BaseModel):

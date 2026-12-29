@@ -219,8 +219,9 @@ export async function getOmniAgentSpend(
 /** `$312`, `$4.50`, or `<$0.01` for a cost too small to show in cents. */
 export function formatUsd(micros: number): string {
   if (micros > 0 && micros < 10_000) return "<$0.01";
-  const dollars = micros / 1_000_000;
-  const whole = Number.isInteger(dollars) || dollars >= 100;
+  const cents = Math.round(micros / 10_000);
+  const whole = cents % 100 === 0 || cents >= 10_000;
+  const dollars = whole ? Math.round(cents / 100) : cents / 100;
   return dollars.toLocaleString("en-US", {
     style: "currency",
     currency: "USD",

@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import time
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
+from omnigent.factory.beta import attribution_snapshot
 from omnigent.omni_agents import spend as agent_spend
 from omnigent.omni_agents.guidance import BUDGET_TOOL_NAME
 from omnigent.omni_agents.scope import TASK_LABEL_KEY
@@ -144,6 +146,15 @@ async def test_the_owner_sets_and_removes_the_monthly_limit(
         )
         assert refused.status_code in (400, 422), refused.text
 
+    too_high = await client.patch(
+        f"/v1/omni-agents/{agent_id}",
+        json={"description": "half saved", "monthly_limit_micros": 2 * 10**12},
+        headers=HEADERS,
+    )
+    assert too_high.status_code == 422, too_high.text
+    read = await client.get(f"/v1/omni-agents/{agent_id}", headers=HEADERS)
+    assert read.json()["description"] == "ships"
+
     cleared = await client.patch(
         f"/v1/omni-agents/{agent_id}", json={"monthly_limit_micros": None}, headers=HEADERS
     )
@@ -252,3 +263,36 @@ async def test_month_window_starts_on_the_first_utc_day() -> None:
     month, first, today = agent_spend.month_window(1_798_545_600)
     assert month == "2026-12"
     assert today - first == 28
+
+
+def test_task_costs_restart_once_when_the_snapshot_changes_mid_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Guards that a rebuild swapping the snapshot between pages doesn't hide task costs."""
+    task = SimpleNamespace(labels=[{"key": TASK_LABEL_KEY}], related_ids=[])
+    factory = SimpleNamespace(
+        beta_open=lambda _project_id: True,
+        tickets=SimpleNamespace(get_tickets=lambda _project_id, ids: dict.fromkeys(ids, task)),
+    )
+    pages = {
+        None: {"items": [{"ticket_id": "a", "micros": 1}], "next_cursor": "a", "as_of": 1},
+        "a": {"items": [{"ticket_id": "b", "micros": 2}], "next_cursor": None, "as_of": 1},
+    }
+    failures = iter([True])
+
+    def read(*_args: Any, after: str | None, **_kwargs: Any) -> dict[str, Any]:
+        if after is not None and next(failures, False):
+            raise attribution_snapshot.SnapshotUnavailable("changed; restart from page 1")
+        return pages[after]
+
+    monkeypatch.setattr(attribution_snapshot, "read_snapshot", read)
+    costs = agent_spend.task_costs(factory, "p")
+    assert costs["status"] == "ready"
+    assert costs["by_task"] == {"a": 1, "b": 2}
+
+
+def test_format_usd_matches_the_web_ui() -> None:
+    """Guards that the chat and the web UI print the same amount."""
+    assert agent_spend.format_usd(99_999_999) == "$100"
+    assert agent_spend.format_usd(100_500_000) == "$101"
+    assert agent_spend.format_usd(4_505_000) == "$4.51"

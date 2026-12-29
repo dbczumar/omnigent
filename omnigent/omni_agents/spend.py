@@ -89,25 +89,29 @@ def task_costs(factory: FactoryRuntime, project_id: str) -> dict[str, Any]:
 
     if not factory.beta_open(project_id):
         return {"status": "untracked", "days": TASK_COST_DAYS, "by_task": {}}
-    by_ticket: dict[str, int] = {}
-    after: str | None = None
-    page: dict[str, Any] = {}
-    try:
-        for _ in range(TASK_COST_PAGES_MAX):
-            page = attribution_snapshot.read_snapshot(
-                factory,
-                project_id,
-                dimension="ticket",
-                days=TASK_COST_DAYS,
-                after=after,
-                limit=_PAGE,
-            )
-            for item in page["items"]:
-                by_ticket[item["ticket_id"]] = item["micros"]
-            if (after := page["next_cursor"]) is None:
-                break
-    except attribution_snapshot.SnapshotUnavailable:
-        return {"status": "not_calculated", "days": TASK_COST_DAYS, "by_task": {}}
+    # A rebuild that swaps the snapshot mid-read fails the next page; start over once.
+    for attempt in range(2):
+        by_ticket: dict[str, int] = {}
+        after: str | None = None
+        page: dict[str, Any] = {}
+        try:
+            for _ in range(TASK_COST_PAGES_MAX):
+                page = attribution_snapshot.read_snapshot(
+                    factory,
+                    project_id,
+                    dimension="ticket",
+                    days=TASK_COST_DAYS,
+                    after=after,
+                    limit=_PAGE,
+                )
+                for item in page["items"]:
+                    by_ticket[item["ticket_id"]] = item["micros"]
+                if (after := page["next_cursor"]) is None:
+                    break
+            break
+        except attribution_snapshot.SnapshotUnavailable:
+            if attempt or after is None:
+                return {"status": "not_calculated", "days": TASK_COST_DAYS, "by_task": {}}
     tickets = factory.tickets.get_tickets(project_id, sorted(by_ticket)) if by_ticket else {}
     by_task: dict[str, int] = {}
     for ticket_id, micros in by_ticket.items():
@@ -238,9 +242,10 @@ def format_usd(micros: int) -> str:
     """``$312``, ``$4.50``, or ``<$0.01`` for a cost too small to show in cents."""
     if 0 < micros < 10_000:
         return "<$0.01"
-    cents = round(micros / 10_000)
+    # Halves round up, as the web UI's Math.round does.
+    cents = (micros + 5_000) // 10_000
     if cents % 100 == 0 or cents >= 10_000:
-        return f"${round(cents / 100):,}"
+        return f"${(cents + 50) // 100:,}"
     return f"${cents / 100:,.2f}"
 
 
