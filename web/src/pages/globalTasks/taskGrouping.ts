@@ -17,6 +17,8 @@ export const NO_PROJECT = "__no_project__";
 const NO_AGENT = "__no_agent__";
 /** The State filter's value for an open task nobody has picked up. */
 const NOT_STARTED = "not_started";
+/** The key of the Tasks page's group of open tasks nobody has picked up. */
+export const NOT_STARTED_GROUP = "not-started";
 
 export interface FilterOption {
   value: string;
@@ -137,7 +139,7 @@ export function groupTasks(tasks: GlobalTask[], groupBy: GroupBy): TaskGroups {
       active: [
         ...(started.length ? [{ key: "in-progress", title: "In progress", tasks: started }] : []),
         ...(notStarted.length
-          ? [{ key: "not-started", title: "Not started", tasks: notStarted }]
+          ? [{ key: NOT_STARTED_GROUP, title: "Not started", tasks: notStarted }]
           : []),
       ],
       done,
