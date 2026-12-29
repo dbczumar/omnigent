@@ -31,7 +31,7 @@ from omnigent.omni_agents.activation import ensure_agent_active
 from omnigent.omni_agents.automations import agent_level
 from omnigent.omni_agents.deletion import AgentDeletion
 from omnigent.omni_agents.entries import entry_details
-from omnigent.planes.project_records import factory_enabled
+from omnigent.planes.project_records import factory_enabled, validate_mandate
 from omnigent.server.auth import LEVEL_EDIT, LEVEL_READ, AuthProvider
 from omnigent.server.omni_agents import (
     MONTHLY_LIMIT_MAX_MICROS,
@@ -200,6 +200,9 @@ def create_omni_agents_router(
             owner = current.project.user_id
             board = body.instructions is not None and board_is_on(request, current)
             on_board.append(board)
+            if board and (text := (body.instructions or "").strip()):
+                # Checked before anything is saved, since the mandate is written last.
+                validate_mandate(text)
             if "monthly_limit_micros" in body.model_fields_set:
                 previous.append(current.monthly_limit_micros)
             agent = service.update(
@@ -453,6 +456,8 @@ def create_omni_agents_router(
         """Archive the caller's Omni thread and restore Omni's defaults; Omni stays."""
         user_id = require_user(request, auth_provider)
 
+        # Refuse before archiving anything if the mandate can't be reset with the rest.
+        board_is_on(request, await asyncio.to_thread(service.ensure_omni, user_id))
         agent = await asyncio.to_thread(service.reset_omni, user_id, threads)
         if await write_board_instructions(request, user_id, agent, OMNI_INSTRUCTIONS):
             agent = await asyncio.to_thread(require_agent, request, user_id, agent.id)

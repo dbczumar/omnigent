@@ -12,10 +12,12 @@ from typing import Any
 
 import pytest
 
+from omnigent.db.envelope import EnvelopeCipherUnavailableError
 from omnigent.factory.beta.text_history import history
 from omnigent.factory.instructions import AGENT_MANDATE_HEADING
 from omnigent.factory.project_settings import factory_enabled, factory_settings
 from omnigent.runner.identity import ORCHESTRATION_SOURCE_HEADER
+from omnigent.server import omni_agents as omni_agents_module
 from omnigent.server.omni_agents import OMNI_INSTRUCTIONS, agent_block
 from omnigent.server.session_instructions import current_session_instructions
 from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConversationStore
@@ -194,3 +196,41 @@ async def test_a_rejected_edit_leaves_the_mandate_alone(
     )
     assert refused.status_code == 400, refused.text
     assert _mandate(db_uri, omni["id"]) == before
+
+
+async def test_a_mandate_too_long_to_store_saves_nothing(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client = client_for("factory")
+    agent_id = await _active_agent(client)
+    # Within the request's character limit, but over the mandate's byte limit.
+    too_long = "€" * 12_000
+    refused = await client.patch(
+        f"/v1/omni-agents/{agent_id}",
+        json={"instructions": too_long, "monthly_limit_micros": 5_000_000},
+        headers=HEADERS,
+    )
+    assert refused.status_code == 400, refused.text
+    assert _mandate(db_uri, agent_id) == SEED
+    agent = await client.get(f"/v1/omni-agents/{agent_id}", headers=HEADERS)
+    assert agent.json()["monthly_limit_micros"] is None
+
+
+async def test_an_unreadable_board_still_lists_the_agent(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = client_for("factory")
+    agent_id = await _active_agent(client)
+
+    def unavailable(config: Any) -> dict[str, Any]:
+        raise EnvelopeCipherUnavailableError("no cipher")
+
+    # Stands in for a key outage, which a test server can't otherwise cause.
+    monkeypatch.setattr(omni_agents_module, "factory_settings", unavailable)
+    listed = await client.get("/v1/omni-agents", headers=HEADERS)
+    assert listed.status_code == 200, listed.text
+    [row] = [a for a in listed.json()["data"] if a["id"] == agent_id]
+    assert row["instructions"] == SEED
