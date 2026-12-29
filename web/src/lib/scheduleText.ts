@@ -19,6 +19,7 @@
 
 import { RRule, rrulestr } from "rrule";
 import type { ScheduledTaskRunStatus } from "./scheduledTasksApi";
+import { dateInTimezone, localTimezone } from "./timezones";
 
 // A fixed, far-past UTC anchor for occurrence generation. The scheduled-task
 // RRULEs carry no DTSTART (the time-of-day lives in BYHOUR/BYMINUTE), and
@@ -121,47 +122,54 @@ function pluralize(count: number, noun: string): string {
  * Format the wall-clock time a run FIRED (or was scheduled) as a short absolute
  * label for the run-history list, e.g. `Today, 8:00 AM`, `Yesterday, 2:30 PM`,
  * or `Jul 26, 8:00 AM` for anything older. The date is relative to `now` by
- * calendar day (viewer-local), so "Today"/"Yesterday" track midnight rather than
- * a rolling 24h window.
+ * calendar day, so "Today"/"Yesterday" track midnight rather than a rolling 24h
+ * window.
  *
  * @param epochSeconds The run's `firedAt ?? scheduledAt` (epoch SECONDS, matching
  *   the server's `_run_to_response`), or `null`.
  * @param now Injectable clock for deterministic tests; defaults to `new Date()`.
+ * @param timezone The automation's IANA timezone, so the label matches its schedule
+ *   and its run's session title (the server's `format_run_time`). The label names the
+ *   zone when its clock differs from the viewer's. Defaults to the viewer's timezone.
  * @returns The label, or `null` for a null / non-finite input so the caller
  *   renders nothing.
  */
 export function formatRunTimestamp(
   epochSeconds: number | null | undefined,
   now: Date = new Date(),
+  timezone?: string,
 ): string | null {
   if (epochSeconds == null || !Number.isFinite(epochSeconds)) return null;
   const date = new Date(epochSeconds * 1000);
   if (Number.isNaN(date.getTime())) return null;
 
-  const time = date.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
-  const dayDelta = calendarDayDelta(date, now);
+  const viewerZone = localTimezone();
+  // The server reads a missing or unknown zone as UTC.
+  const automationZone = timezone && dateInTimezone(date, timezone) ? timezone : "UTC";
+  const timeZone = timezone === undefined ? viewerZone : automationZone;
+  const differsFromViewer = tzOffsetMinutes(date, timeZone) !== tzOffsetMinutes(date, viewerZone);
+  const time = date.toLocaleTimeString(undefined, {
+    hour: "numeric",
+    minute: "2-digit",
+    timeZone,
+    ...(differsFromViewer ? { timeZoneName: "short" } : {}),
+  });
+  const day = dateInTimezone(date, timeZone);
+  const today = dateInTimezone(now, timeZone);
+  const dayDelta = Math.round((Date.parse(today) - Date.parse(day)) / DAY_MS);
   if (dayDelta === 0) return `Today, ${time}`;
   if (dayDelta === 1) return `Yesterday, ${time}`;
   // Older (or a future-dated run, e.g. a scheduled-but-not-fired row): show an
   // absolute month/day. Include the year only when it differs from `now`'s so a
   // run from a prior year isn't ambiguous.
-  const sameYear = date.getFullYear() === now.getFullYear();
+  const sameYear = day.slice(0, 4) === today.slice(0, 4);
   const datePart = date.toLocaleDateString(undefined, {
     month: "short",
     day: "numeric",
+    timeZone,
     ...(sameYear ? {} : { year: "numeric" }),
   });
   return `${datePart}, ${time}`;
-}
-
-/**
- * Whole-calendar-day difference (viewer-local) between `date` and `now`:
- * `0` = same day, `1` = `date` was yesterday, negative = `date` is in the
- * future. Compares local midnights so it ignores time-of-day.
- */
-function calendarDayDelta(date: Date, now: Date): number {
-  const startOfDay = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
-  return Math.round((startOfDay(now) - startOfDay(date)) / DAY_MS);
 }
 
 /**
