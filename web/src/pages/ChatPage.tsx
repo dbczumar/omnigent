@@ -555,8 +555,14 @@ export function ChatPage() {
   const activeConversationId = useChatStore((s) => s.conversationId);
   const rebasePath = useRebasePath();
   const effectiveConvId = useWarmSwitchConversationId(urlConvId);
-  useTaskFocusLink(effectiveConvId ?? null);
   const warmSwitchPending = effectiveConvId !== urlConvId;
+  // Only once the store shows the URL's conversation, and never a temporary id, so the focus
+  // lands on the chat the link names and survives the real id arriving.
+  useTaskFocusLink(
+    !warmSwitchPending && effectiveConvId && !isTempConvId(effectiveConvId)
+      ? effectiveConvId
+      : null,
+  );
   // Main steers every mid-turn message in, whatever this device's Always steer preference.
   const isMainSession = useIsMainSession(effectiveConvId);
   const [sessionUi, setSessionUi] = useState({ conversationId: effectiveConvId, key: 0 });

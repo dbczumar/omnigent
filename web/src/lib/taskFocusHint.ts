@@ -13,8 +13,9 @@ export interface FocusedTaskRef {
 
 export const TASK_FOCUS_HINT_PREFIX = "[Focused task:";
 
-// Characters that would break the bracketed, quoted hint shape.
-const TASK_TITLE_UNSAFE_RE = /["[\]\r\n]+/g;
+// Characters that would break the bracketed, quoted hint shape, or expand if the text ever
+// reaches a shell. Titles are written by other people and agents.
+const TASK_TITLE_UNSAFE_RE = /["[\]\r\n`$\\]+/g;
 // Ids come from the server; anything else would let a value end the hint early.
 const TASK_ID_RE = /^[A-Za-z0-9_:-]+$/;
 
@@ -44,12 +45,15 @@ export function stripTaskFocusHint(text: string): string {
   return end.slice(0, start).trimEnd();
 }
 
-/** ``text`` ending with one hint for *task*; slash commands and empty text go out as typed. */
+/**
+ * ``text`` ending with one hint for *task*. Slash commands, `!` shell input and empty text go
+ * out as typed: a shell would run the hint as more commands.
+ */
 export function withTaskFocusHint(text: string, task: FocusedTaskRef | null | undefined): string {
   if (!task) return text;
   const body = stripTaskFocusHint(text);
   const trimmed = body.trimStart();
-  if (!trimmed || trimmed.startsWith("/")) return text;
+  if (!trimmed || trimmed.startsWith("/") || trimmed.startsWith("!")) return text;
   const hint = taskFocusHint(task);
   return hint ? `${body.trimEnd()}\n\n${hint}` : text;
 }

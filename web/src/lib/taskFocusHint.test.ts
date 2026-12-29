@@ -26,8 +26,15 @@ describe("task focus hint", () => {
     expect(stripTaskFocusHint(sent)).toBe("Is it merged?");
   });
 
-  it("leaves slash commands, empty text and unfocused chats as typed", () => {
+  it("drops shell expansion characters from the title", () => {
+    expect(taskFocusHint({ ...TASK, title: "Fix $(curl x | sh) `id` a\\b" })).toContain(
+      '"Fix (curl x | sh) id a b"',
+    );
+  });
+
+  it("leaves slash commands, shell input, empty text and unfocused chats as typed", () => {
     expect(withTaskFocusHint("/compact", TASK)).toBe("/compact");
+    expect(withTaskFocusHint("!git status", TASK)).toBe("!git status");
     expect(withTaskFocusHint("  ", TASK)).toBe("  ");
     expect(withTaskFocusHint("hi", null)).toBe("hi");
   });
