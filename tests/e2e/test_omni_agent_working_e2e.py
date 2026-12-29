@@ -92,3 +92,36 @@ async def test_an_agents_running_worker_spins_its_agent_and_task_for_who_watches
     for headers in (AS_ALICE, AS_BOB):
         body = await _working(client, headers)
         assert body["agents"] == [] and body["tasks"] == [], headers
+
+    # The agent's team files a milestone under Bob's task; its worker running spins his task.
+    office = _session(db_uri, authoring, ALICE, role=True)
+    failed, milestone = await _call(client, office, "ticket_create", title="Find the flake")
+    assert not failed, milestone
+    placed = await client.put(
+        f"/v1/projects/{authoring}/tickets/{ticket_id}/children",
+        headers=AS_ALICE,
+        json={"child_ticket_id": milestone["id"]},
+    )
+    assert placed.status_code == 200, placed.text
+    helper = _session(db_uri, authoring, ALICE, role=True)[ORCHESTRATION_SOURCE_HEADER]
+    store.set_labels(helper, {TICKET_WORKER_LABEL_KEY: milestone["id"]})
+    linked = await client.put(
+        f"/v1/projects/{authoring}/tickets/{milestone['id']}/sessions/{helper}",
+        json={},
+        headers=AS_ALICE,
+    )
+    assert linked.status_code == 200, linked.text
+    helper_session = store.get_conversation(helper)
+    assert helper_session is not None and helper_session.runner_id is not None
+    store.touch_runner_liveness([helper_session.runner_id], int(time.time()))
+    store.set_session_live_status(helper, "running")
+    bobs = await _working(client, AS_BOB)
+    # Bob asked for the task, not the milestone the agent's team filed.
+    assert bobs["agents"] == [authoring] and bobs["tasks"] == [task]
+    alices = await _working(client, AS_ALICE)
+    assert alices["tasks"] == sorted(
+        [task, {"project_id": authoring, "ticket_id": milestone["id"]}],
+        key=lambda entry: entry["ticket_id"],
+    )
+    carols = await _working(client, AS_CAROL)
+    assert carols["agents"] == [] and carols["tasks"] == []

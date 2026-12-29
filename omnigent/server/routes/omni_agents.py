@@ -202,10 +202,15 @@ def create_omni_agents_router(
         factory = getattr(request.app.state, "factory", None)
 
         def read() -> dict[str, Any]:
+            shared = [
+                agent
+                for project, level in shared_agent_projects(factory, user_id)
+                if (agent := shared_agent(project, level)) is not None
+            ]
             return working(
                 store=conversation_store,
                 factory=factory,
-                agents=list_agents(request, user_id),
+                agents=[*service.active(user_id), *shared],
                 user_id=user_id,
                 now=int(time.time()),
             )

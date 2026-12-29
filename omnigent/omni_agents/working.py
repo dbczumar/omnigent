@@ -13,7 +13,6 @@ from collections.abc import Iterable, Sequence
 from typing import TYPE_CHECKING, Any
 
 from omnigent.factory.ticket_card_status import _agent_state
-from omnigent.factory.ticket_store import TICKET_READ_MAX
 from omnigent.factory.ticket_workers import TICKET_WORKER_LABEL_KEY
 from omnigent.stores.conversation_store import PROJECT_IDENTITY_LABEL_KEY
 
@@ -26,6 +25,8 @@ if TYPE_CHECKING:
 _logger = logging.getLogger(__name__)
 #: The most running sessions one read considers; more than a person runs at once.
 RUNNING_SESSIONS_MAX = 200
+#: The most tickets one project's running workers are read for.
+LINKED_TICKETS_MAX = 50
 
 
 def _turn_running(session: Conversation, now: int) -> bool:
@@ -73,8 +74,9 @@ def working(
             running_agents.add(agent.id)
         if _works_on_tasks(session):
             workers.setdefault(agent.project.id, []).append(session.id)
-    tasks = _running_tasks(factory, workers, by_project, user_id)
-    running_agents.update(by_project[task["project_id"]].id for task in tasks)
+    tasks, busy = _running_tasks(factory, workers, by_project, user_id)
+    # A worker on a task the caller watches makes its agent working for them too.
+    running_agents.update(by_project[project_id].id for project_id in busy)
     return {"agents": sorted(running_agents), "tasks": tasks}
 
 
@@ -88,24 +90,49 @@ def _running_tasks(
     workers: dict[str, Sequence[str]],
     by_project: dict[str, OmniAgent],
     user_id: str | None,
-) -> list[dict[str, str]]:
-    """The tickets each project's running *workers* are linked to, that the caller watches."""
+) -> tuple[list[dict[str, str]], set[str]]:
+    """The tickets each project's running *workers* are linked to, and the tasks those are
+    milestones of, that the caller watches; and the projects whose workers run one."""
+    found: set[tuple[str, str]] = set()
+    busy: set[str] = set()
     if factory is None:
-        return []
-    tasks: list[dict[str, str]] = []
+        return [], busy
     for project_id, session_ids in sorted(workers.items()):
         try:
             links, _ = factory.tickets.session_ticket_links(project_id, list(session_ids))
             ticket_ids = sorted({ticket for linked in links.values() for ticket in linked})
-            if ticket_ids and not _watches_all(by_project[project_id]):
-                tickets = factory.tickets.get_tickets(project_id, ticket_ids[:TICKET_READ_MAX])
-                ticket_ids = sorted(
-                    ticket_id
-                    for ticket_id, ticket in tickets.items()
-                    if user_id is not None and ticket.requested_by == user_id
-                )
+            for ticket_id in ticket_ids[:LINKED_TICKETS_MAX]:
+                watched = _watched(factory, by_project, user_id, project_id, ticket_id)
+                found.update(watched)
+                if watched:
+                    busy.add(project_id)
         except Exception:  # noqa: BLE001 -- Wrappers can carry private cipher diagnostics.
             _logger.warning("Couldn't read the tickets of %s's workers", project_id)
-            continue
-        tasks.extend({"project_id": project_id, "ticket_id": ticket} for ticket in ticket_ids)
-    return tasks
+    tasks = [{"project_id": project, "ticket_id": ticket} for project, ticket in sorted(found)]
+    return tasks, busy
+
+
+def _watched(
+    factory: FactoryRuntime,
+    by_project: dict[str, OmniAgent],
+    user_id: str | None,
+    project_id: str,
+    ticket_id: str,
+) -> list[tuple[str, str]]:
+    """The ticket a worker runs, and the task it's a milestone of, where the caller watches
+    them: on an agent they own or manage, or a task they asked for."""
+
+    def watches(project: str, ticket: str) -> bool:
+        agent = by_project.get(project)
+        if agent is not None and _watches_all(agent):
+            return True
+        if user_id is None:
+            return False
+        read = factory.tickets.get_ticket(project, ticket)
+        return read is not None and read.requested_by == user_id
+
+    keys = [(project_id, ticket_id)]
+    family = factory.tickets.get_family(project_id, ticket_id)
+    if family is not None and family.parent is not None:
+        keys.append((family.parent.project_id, family.parent.ticket_id))
+    return [key for key in keys if watches(*key)]
