@@ -16239,6 +16239,33 @@ def _spec_pins_launch_mode(spec: AgentSpec, launch_args: list[str] | None) -> bo
     return owner_mode is not None and owner_mode == spec.executor.config.get("permission_mode")
 
 
+async def _agent_chat_away_from_host_home(
+    *,
+    request: Request,
+    project: Any,
+    host_id: str,
+    workspace: str,
+    own_chat: bool,
+) -> str:
+    """Start an agent's own chat in its folder when it would land in the host's home.
+
+    A chat that named no folder, or one from before agents had folders, sits in the
+    host's home, whose instruction and memory files every other chat there shares.
+    """
+    from omnigent.omni_agents.folders import away_from_host_home, chat_folder
+
+    folder = chat_folder(project) if own_chat else None
+    host_registry = getattr(request.app.state, "host_registry", None)
+    if folder is None or host_registry is None:
+        return workspace
+    try:
+        return await away_from_host_home(
+            host_registry=host_registry, host_id=host_id, workspace=workspace, folder=folder
+        )
+    except ValueError as exc:
+        raise OmnigentError(str(exc), code=ErrorCode.INVALID_INPUT) from exc
+
+
 async def _create_session_from_existing_agent(
     conversation_store: ConversationStore,
     agent_store: AgentStore,
@@ -16918,6 +16945,16 @@ async def _create_session_from_existing_agent(
             agent=agent,
             agent_cache=agent_cache,
             request=request,
+        )
+        canonical_workspace = await _agent_chat_away_from_host_home(
+            request=request,
+            project=launch_project,
+            host_id=body.host_id,
+            workspace=canonical_workspace,
+            # A team session and a sub-agent run where their own launch put them.
+            own_chat=project_identity_id is None
+            and body.parent_session_id is None
+            and getattr(body, "sibling_source_id", None) is None,
         )
 
     from omnigent.server.routes._session_harness_readiness import (

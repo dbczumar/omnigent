@@ -280,3 +280,14 @@ def test_the_back_office_tells_the_requester_what_is_happening_not_who_does_it()
     assert "for agents (the default audience), saying who is doing what" in text
     assert "never which role, agent or ticket does it" in text
     assert "reads that ask, so say what you need from them in their terms" in text
+
+
+def test_an_agent_takes_its_purpose_from_its_description_not_the_tools_it_can_reach() -> None:
+    # Host skills and MCP servers are shared by every agent there, so an empty agent
+    # that read its purpose off them described another agent's work.
+    text = " ".join(OMNI_GUIDANCE.format(name="Reader", purpose="tracks my reading").split())
+    assert (
+        "Your purpose comes only from that description and your instructions, never from "
+        "the tools, skills, plugins or files you happen to have on this machine"
+    ) in text
+    assert "shared with other agents" in text
