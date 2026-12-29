@@ -1,8 +1,9 @@
 """On an Omni Agent's board, ticket events wake the session they're for at once.
 
-A new ticket wakes the coordinator (the router), another session's comment wakes the
-ticket's worker, and a finished ticket wakes the coordinator. On other boards an agent's
-events still wait for the router's background digest.
+A new ticket, a question for the coordinator (the router) and anything on an Urgent
+ticket wake it at once; another session's comment wakes the ticket's worker. Routine
+news, such as a finished ticket, reaches the coordinator in one digest at most every ten
+minutes. On other boards an agent's events still wait for the router's background digest.
 """
 
 from __future__ import annotations
@@ -14,7 +15,7 @@ from dataclasses import replace
 import pytest
 
 from omnigent.entities import Project
-from omnigent.factory import notifications, tickets
+from omnigent.factory import notifications, ticket_store, tickets
 from omnigent.factory.assignees import ASSIGNEE_LABEL, identity_assignee
 from omnigent.factory.identity_store import LEAD_IDENTITY_UUID
 from omnigent.factory.notifications import FactoryNotifications
@@ -33,6 +34,19 @@ from omnigent.stores.project_store.sqlalchemy_store import SqlAlchemyProjectStor
 from tests.factory.test_notifications import OWNER, _Board, _written
 
 pytestmark = pytest.mark.asyncio
+
+
+#: A start well inside a digest window, so a test's events share one.
+_START = 1_800_000_001
+
+
+@pytest.fixture
+def clock(board: _Board, monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    """One clock for the store's timestamps and the worker's, which a test moves."""
+    now = [_START]
+    monkeypatch.setattr(ticket_store, "now_epoch", lambda: now[0])
+    monkeypatch.setattr(board.worker, "_clock", lambda: now[0])
+    return now
 
 
 @pytest.fixture
@@ -223,7 +237,9 @@ async def test_comment_wakes_share_the_tickets_relay_budget(
     assert "Third scope change" not in "".join(texts)
 
 
-async def test_a_finished_ticket_wakes_the_coordinator_at_once(board: _Board) -> None:
+async def test_a_finished_ticket_reaches_the_coordinator_in_its_digest(
+    board: _Board, clock: list[int]
+) -> None:
     project = _agent_board(board)
     ticket, worker, router = _assigned(board, project)
     changes = _written(
@@ -232,6 +248,84 @@ async def test_a_finished_ticket_wakes_the_coordinator_at_once(board: _Board) ->
         )
     )
     await board.worker.after_write(changes)
+    assert board.sent.to() == []
+    clock[0] += notifications.BACKGROUND_DIGEST_SECONDS
+    await board.worker.run_pass()
+    assert board.sent.to() == [router]
+
+
+async def test_routine_events_within_ten_minutes_arrive_as_one_digest_turn(
+    board: _Board, clock: list[int]
+) -> None:
+    project = _agent_board(board)
+    first, worker, router = _assigned(board, project)
+    second, third = board.ticket(project), board.ticket(project)
+    agent = board.agent(project, worker)
+    for step, ticket in zip((0, 120, 240), (first, second, third), strict=True):
+        clock[0] += step
+        await board.worker.after_write(
+            _written(
+                lambda ticket=ticket: tickets.update_ticket(
+                    board.factory, agent, ticket, stage_id=_end_stage(project)
+                )
+            )
+        )
+        await board.worker.run_pass()
+    assert board.sent.to() == []
+    clock[0] += notifications.BACKGROUND_DIGEST_SECONDS
+    await board.worker.run_pass()
+    await board.worker.run_pass()
+    assert board.sent.to() == [router]
+    [digest] = board.sent.turns
+    assert all(ticket in digest.text for ticket in (first, second, third))
+
+
+@pytest.mark.parametrize("question", ["mention", "ask"])
+async def test_a_question_for_the_coordinator_wakes_it_at_once(
+    board: _Board, clock: list[int], question: str
+) -> None:
+    project = _agent_board(board)
+    ticket, worker, router = _assigned(board, project)
+    lead = board.factory.identities.get_identity(project.id, LEAD_IDENTITY_UUID)
+    assert lead is not None
+    agent = board.agent(project, worker)
+    if question == "mention":
+        act = lambda: board.comment(  # noqa: E731
+            project, ticket, f"@{lead.name} which release window?", worker
+        )
+    else:
+        act = lambda: tickets.update_ticket(  # noqa: E731
+            board.factory,
+            agent,
+            ticket,
+            add_labels=[{"key": "needs-human", "value": ""}],
+            comment="Which release window should we use?",
+        )
+    await board.worker.after_write(_written(act))
+    assert router in board.sent.to()
+    assert "release window" in "".join(turn.text for turn in board.sent.turns)
+
+
+async def test_anything_on_an_urgent_ticket_wakes_the_coordinator_at_once(
+    board: _Board, clock: list[int]
+) -> None:
+    project = _agent_board(board)
+    ticket, worker, router = _assigned(board, project)
+    tickets.update_ticket(
+        board.factory,
+        board.person(project),
+        ticket,
+        add_labels=[{"key": "priority", "value": "Urgent"}],
+    )
+    await board.worker.run_pass()
+    board.sent.turns.clear()
+    await board.worker.after_write(
+        _written(
+            lambda: tickets.update_ticket(
+                board.factory, board.agent(project, worker), ticket, stage_id=_end_stage(project)
+            )
+        )
+    )
     assert board.sent.to() == [router]
 
 
@@ -266,4 +360,25 @@ async def test_coordinator_wakes_say_how_urgent_they_are(board: _Board) -> None:
 
     assert coordinator_wake(agents, move(_end_stage(agents)), settings) == "routine"
     assert coordinator_wake(agents, move(active), settings) is None
-    assert wakes_now("urgent") and wakes_now("routine") and not wakes_now(None)
+    urgent = [{"key": "priority", "value": "urgent"}]
+    assert coordinator_wake(agents, move(active), settings, ticket_labels=urgent) == "urgent"
+    assert coordinator_wake(agents, move(active), settings, ticket_labels=[]) is None
+    bare = [{"key": "urgent", "value": ""}]
+    assert coordinator_wake(agents, move(active), settings, ticket_labels=bare) == "urgent"
+    not_urgent = [{"key": "urgent", "value": "no"}, {"key": "priority", "value": "Medium"}]
+    assert coordinator_wake(agents, move(active), settings, ticket_labels=not_urgent) is None
+
+    def comment(**payload: object) -> TicketEvent:
+        return replace(created, kind="comment", payload={"text": "x", **payload})
+
+    assert coordinator_wake(agents, comment(), settings) is None
+    assert coordinator_wake(agents, comment(ask=True), settings) == "urgent"
+    assert coordinator_wake(agents, comment(), settings, mentions_coordinator=True) == "urgent"
+    raised = replace(
+        created,
+        kind="updated",
+        payload={"changes": {"labels": [{"key": "needs-human", "value": ""}]}},
+    )
+    assert coordinator_wake(agents, raised, settings) == "urgent"
+    assert coordinator_wake(other, raised, factory_settings(other.config)) is None
+    assert wakes_now("urgent") and not wakes_now("routine") and not wakes_now(None)

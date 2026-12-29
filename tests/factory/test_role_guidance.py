@@ -663,3 +663,56 @@ def test_the_router_gets_no_home_space_guidance() -> None:
     router = SimpleNamespace(id="router-id", is_lead=False)
     text = for_session(router, router_id="router-id", spaces_on=True)
     assert HOME_SPACE_HEADING not in text
+
+
+def test_an_agent_boards_coordinator_is_kept_light(db_uri: str, runtime: FactoryRuntime) -> None:
+    """On an agent's board the router gets the coordinator's guidance and compacts sooner."""
+    from omnigent.factory.role_guidance import COORDINATOR_SECTION
+    from omnigent.factory.session_overlay import (
+        AUTO_COMPACT_WINDOW_DEFAULT,
+        COORDINATOR_AUTO_COMPACT_WINDOW,
+    )
+
+    agent_board = uuid.uuid4().hex
+    SqlAlchemyProjectStore(db_uri).create(
+        agent_board, "Agent", None, config={"omni_agent": {"v": 1}}
+    )
+    runtime.settings.update(agent_board, actor_user_id=None, changes={"enabled": True})
+    plain_board = _project(db_uri, runtime)
+    worker = runtime.identities.create_identity(agent_board, actor_user_id=None, name="Builder")
+    provider = FactoryInstructionsProvider(runtime)
+
+    def launch(project_id: str, identity_id: str) -> tuple[str, int | None]:
+        text, window = provider.current_launch(_session(project_id, identity_id))
+        assert text is not None
+        return text, window
+
+    text, window = launch(agent_board, LEAD_IDENTITY_UUID)
+    assert COORDINATOR_SECTION in text and window == COORDINATOR_AUTO_COMPACT_WINDOW
+    assert "Never do a ticket's work yourself" in _flat(text)
+    text, window = launch(agent_board, worker.id)
+    assert COORDINATOR_SECTION not in text and window == AUTO_COMPACT_WINDOW_DEFAULT
+    text, window = launch(plain_board, LEAD_IDENTITY_UUID)
+    assert COORDINATOR_SECTION not in text and window == AUTO_COMPACT_WINDOW_DEFAULT
+    # A window the owner set for the coordinator still wins.
+    runtime.identities.update_identity(
+        agent_board,
+        LEAD_IDENTITY_UUID,
+        actor_user_id=None,
+        session_overrides={"auto_compact_window": 40_000},
+    )
+    assert launch(agent_board, LEAD_IDENTITY_UUID)[1] == 40_000
+    # A router the owner chose is the coordinator instead of the Lead.
+    runtime.settings.update(
+        agent_board, actor_user_id=None, changes={"router_identity": worker.id}
+    )
+    assert COORDINATOR_SECTION in launch(agent_board, worker.id)[0]
+    assert COORDINATOR_SECTION not in launch(agent_board, LEAD_IDENTITY_UUID)[0]
+    # A session the router's role started for one ticket works that ticket.
+    from omnigent.factory.ticket_workers import TICKET_WORKER_LABEL_KEY
+
+    ticket_session = _session(agent_board, worker.id)
+    ticket_session.labels[TICKET_WORKER_LABEL_KEY] = uuid.uuid4().hex
+    text, window = provider.current_launch(ticket_session)
+    assert text is not None and COORDINATOR_SECTION not in text
+    assert window == AUTO_COMPACT_WINDOW_DEFAULT
