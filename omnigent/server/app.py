@@ -86,6 +86,7 @@ from omnigent.factory.session_ids import UUID_SESSION_IDS
 from omnigent.factory.share_provider import SqlProjectShareProvider
 from omnigent.factory.sharing_policy import SharingPolicyProvider
 from omnigent.factory.ticket_activity_forward import TicketActivityForwarder
+from omnigent.factory.ticket_workers import TicketWorkers
 from omnigent.factory.tools import FactoryTools
 from omnigent.harness_plugins import (
     NativeHarnessProvider,
@@ -3825,6 +3826,12 @@ def create_app(
         factory_notifications = build_factory_notifications()
         if factory_notifications is not None:
             factory_notifications.start(turn_end_enabled=factory_background_open)
+        ticket_workers = (
+            TicketWorkers(app, app.state.factory) if app.state.factory is not None else None
+        )
+        if ticket_workers is not None:
+            ticket_workers.start()
+        app.state.ticket_workers = ticket_workers
         from omnigent.factory.stuck_tool_calls import StuckToolCallCheck
         from omnigent.server.routes._sessions.common import running_session_ids
 
@@ -3866,6 +3873,8 @@ def create_app(
                 if conversation_store is not None:
                     conversation_store.stuck_tool_call_cleanup_enabled = None
                 await stuck_tool_calls.stop()
+            if ticket_workers is not None:
+                await ticket_workers.stop()
             if factory_notifications is not None:
                 await factory_notifications.stop()
             if unregister_factory_instructions is not None:
@@ -4733,6 +4742,17 @@ def create_app(
     session_live_state.configure(
         conversation_store, scheduled_task_store, host_session_recoverer=host_session_recoverer
     )
+    if scheduled_task_store is not None:
+        from omnigent.omni_agents.automations import run_finished_hook
+
+        # An automation run as an agent records what it did, or files its task.
+        session_live_state.add_run_succeeded_hook(
+            run_finished_hook(
+                get_task=scheduled_task_store.get,
+                conversation_store=conversation_store,
+                factory_getter=lambda: getattr(app.state, "factory", None),
+            )
+        )
     # Extend a managed sandbox while its runner tunnel is live (the managed-path
     # caller for SandboxHostLauncher.keep_alive); no-op without a sandbox config.
     managed_host_keepalive.configure(conversation_store, host_store, sandbox_config)
@@ -6380,6 +6400,22 @@ def create_app(
             announce_projects_changed=announce_projects_changed,
         ),
     )
+    if project_store is not None:
+        from omnigent.factory.agent_worker_harness import create_worker_harness_router
+
+        app.include_router(
+            create_worker_harness_router(
+                FactoryAccess(
+                    auth_provider=auth_provider,
+                    conversation_store=conversation_store,
+                    permission_store=permission_store,
+                    announce_projects_changed=announce_projects_changed,
+                ),
+                project_store,
+            ),
+            prefix="/v1",
+            tags=["factory"],
+        )
     # Each beta route answers 404 while Factory is off for the caller or the project.
     if app.state.factory is not None:
         app.state.factory.mount_beta(app, auth_provider=auth_provider)

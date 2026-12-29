@@ -41,8 +41,14 @@ def resolve_fallback_agent(
     require_ready: bool = False,
     suppressed_agent_names: Collection[str] = (),
     restrict_to_agent_names: Collection[str] | None = None,
+    preferred_agent_name: str | None = None,
 ) -> tuple[Agent | None, list[str]]:
-    """Try the deployment preference, then registered native agents in registry order."""
+    """Try *preferred_agent_name*, then the deployment preference, then registered native
+    agents in registry order.
+
+    The preferred agent wins unless its host reports its harness unavailable, so a choice
+    still applies on a host that hasn't reported its harnesses yet.
+    """
 
     def listed(name: str) -> bool:
         return name not in suppressed_agent_names and (
@@ -50,6 +56,12 @@ def resolve_fallback_agent(
         )
 
     blocked = []
+    if preferred_agent_name and listed(preferred_agent_name):
+        agent = lookup(preferred_agent_name)
+        if agent is not None and agent.operator_authored and usable(agent):
+            ready = _harness_readiness(agent, configured_harnesses, agent_cache)
+            if ready is True or (ready is None and not require_ready):
+                return agent, []
     if default_agent_name and listed(default_agent_name):
         agent = lookup(default_agent_name)
         if agent is not None and usable(agent):

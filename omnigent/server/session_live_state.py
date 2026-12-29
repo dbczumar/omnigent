@@ -58,6 +58,7 @@ from omnigent.stores.conversation_store import (
 )
 
 if TYPE_CHECKING:
+    from omnigent.entities import ScheduledTaskRun
     from omnigent.server.host_session_recovery import HostSessionRecoverer
     from omnigent.stores import ConversationStore
     from omnigent.stores.scheduled_task_store import ScheduledTaskStore
@@ -77,6 +78,8 @@ _host_session_recoverer: HostSessionRecoverer | None = None
 # alongside ``_store`` by :func:`configure`; ``None`` disables the hook (the
 # runner process and unit tests that never configure it are unaffected).
 _scheduled_task_store: ScheduledTaskStore | None = None
+# custom-lint: disable-next=workspace-scoped-cache -- process-wide callbacks, not tenant data
+_run_succeeded_hooks: list[Callable[[ScheduledTaskRun], None]] = []
 # Single worker => writes apply in submission order (see module docstring).
 _executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="session-live-state")
 # Last status seen per session, for dedupe — the value whose write was
@@ -136,6 +139,7 @@ def configure(
     _store = store
     _host_session_recoverer = host_session_recoverer
     _scheduled_task_store = scheduled_task_store
+    _run_succeeded_hooks.clear()
     _last_status.clear()
     _last_blocked_on.clear()
     _handoffs.clear()
@@ -427,15 +431,30 @@ def persist_scheduled_run_completion(
         ):
             # The agent hasn't started on the run's prompt, so this idle isn't its end.
             return
-        store.update_run(
+        updated = store.update_run(
             run.id,
             status=run_status,
             finished_at=int(time.time()),
             error=error,
             error_code=error_code,
         )
+        if updated is not None and updated.status == "succeeded":
+            for hook in tuple(_run_succeeded_hooks):
+                try:
+                    hook(updated)
+                except Exception:
+                    _logger.exception("scheduled run %s: a completion hook failed", run.id)
 
     submit("scheduled_run_completion", _transition)
+
+
+def add_run_succeeded_hook(hook: Callable[[ScheduledTaskRun], None]) -> None:
+    """Call *hook* with each scheduled run the completion path marks ``succeeded``.
+
+    Hooks run on the live-state worker, inside the run's workspace scope, so they
+    must return quickly and hand slow work to a thread of their own.
+    """
+    _run_succeeded_hooks.append(hook)
 
 
 def _agent_worked_on_run(conversation_id: str, run_id: str) -> bool:
