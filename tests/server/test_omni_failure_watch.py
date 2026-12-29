@@ -476,7 +476,9 @@ async def test_a_hand_off_that_never_starts_is_flagged_to_the_chat_and_cleared_o
     assert resumed == []
     assert [target for target, _ in delivery.sent] == [chat.id]
     notice = delivery.sent[0][1].text
-    assert notice.startswith(f"[Hand-off not started] Builder hasn't started T-{ticket.number} ")
+    assert notice.startswith(
+        f"[System: Hand-off not started after 5 min]\nBuilder hasn't started T-{ticket.number} "
+    )
     assert "Draft the release notes" in notice and "send it to Builder again" in notice
     assert [event.payload["text"] for event in _watch_events(tickets, project_id, ticket.id)] == [
         "Flagged Stuck: Builder hasn't started it after 5 min."
@@ -562,7 +564,9 @@ async def test_own_work_no_worker_starts_is_retried_then_flagged_to_the_chat_and
     assert stuck == ["Work on it hasn't started after 5 min"]
     assert [target for target, _ in delivery.sent] == [chat.id]
     notice = delivery.sent[0][1].text
-    assert notice.startswith(f"[Task not started] Work on T-{ticket.number} hasn't started ")
+    assert notice.startswith(
+        f"[System: Task not started after 5 min]\nWork on T-{ticket.number} hasn't started "
+    )
     assert "Write the soak test" in notice and "try the task again" in notice
 
     # A worker that only has its kickoff hasn't started.
