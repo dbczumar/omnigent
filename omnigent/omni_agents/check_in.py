@@ -67,6 +67,9 @@ def ensure_check_in(
         # The store purges a deleted task's row, so the thread remembers it had one.
         if in_sandbox or conversations.get_labels(thread_id, (CHECK_IN_LABEL_KEY,)):
             return None
+        # Labeled first, so a row never exists without its label, which would let a
+        # deleted check-in come back.
+        conversations.set_labels(thread_id, {CHECK_IN_LABEL_KEY: task_id})
         try:
             task = store.create(
                 scheduled_task_id=task_id,
@@ -85,9 +88,9 @@ def ensure_check_in(
         except Exception:
             # Another tab's open made it first; the next open keeps it in step.
             if store.get(task_id) is None:
+                conversations.delete_label(thread_id, CHECK_IN_LABEL_KEY)
                 raise
             return None
-        conversations.set_labels(thread_id, {CHECK_IN_LABEL_KEY: task_id})
         _logger.info("Provisioned Omni's daily check-in %s", task.id)
         return task
     if existing.state == "deleted":
