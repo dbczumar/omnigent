@@ -6,7 +6,10 @@ from omnigent.runtime.project_instructions_notice import (
     AGENT_MANDATE_HEADING,
     INLINE_UPDATE_BUDGET_CHARS,
     PROJECT_INSTRUCTIONS_CHANGED_SECTIONS_NOTICE,
+    PROJECT_INSTRUCTIONS_REST_NOTICE,
     PROJECT_INSTRUCTIONS_UPDATED_NOTICE,
+    SAVED_FULL_TEXT_NOTICE,
+    compose_project_instructions_parts,
     compose_project_instructions_update,
 )
 
@@ -62,20 +65,36 @@ def test_a_revert_after_an_unconfirmed_write_resends_what_that_write_changed() -
 def test_an_unknown_process_text_gets_the_whole_text_with_the_mandate_first() -> None:
     new = _guidance("Sign as Grace.")
 
-    update = compose_project_instructions_update(new, earlier=None)
+    binding, rest = compose_project_instructions_parts(new, earlier=None)
 
-    body = update.removeprefix(PROJECT_INSTRUCTIONS_UPDATED_NOTICE)
-    assert body.startswith(AGENT_MANDATE_HEADING) and "Be brief." in body
-    assert len(body) == len(new)
+    # The mandate leads its own payload, which fits the cap; the rest follows in another.
+    body = binding.removeprefix(PROJECT_INSTRUCTIONS_UPDATED_NOTICE)
+    assert body.startswith(AGENT_MANDATE_HEADING) and "Sign as Grace." in body
+    assert "Be brief." not in binding and len(binding) <= INLINE_UPDATE_BUDGET_CHARS
+    # The guidance is itself over the cap, so the rest leads with the saved-output line.
+    assert rest.startswith(SAVED_FULL_TEXT_NOTICE) and PROJECT_INSTRUCTIONS_REST_NOTICE in rest
+    assert "Be brief." in rest
+
+
+def test_a_mandate_over_the_cap_leads_with_the_saved_line() -> None:
+    rules = "Keep a log of every change. " * 400
+    new = _guidance(rules)
+
+    binding, _ = compose_project_instructions_parts(new, earlier=None)
+
+    # Claude Code shows only a preview of an over-cap payload, so the line comes first.
+    assert binding.startswith(SAVED_FULL_TEXT_NOTICE)
+    assert binding.endswith("</project_mandate>") and rules in binding
 
 
 def test_text_before_any_heading_gets_the_whole_text() -> None:
     old = "Preamble.\n\n" + _guidance("Sign as Ada.")
     new = "Preamble.\n\n" + _guidance("Sign as Grace.")
 
-    update = compose_project_instructions_update(new, earlier=(old,))
+    binding, rest = compose_project_instructions_parts(new, earlier=(old,))
 
-    assert update.startswith(PROJECT_INSTRUCTIONS_UPDATED_NOTICE) and "Be brief." in update
+    assert binding.startswith(PROJECT_INSTRUCTIONS_UPDATED_NOTICE) and "Sign as Grace." in binding
+    assert "Be brief." in rest
 
 
 def test_headings_inside_the_mandate_stay_in_its_section() -> None:
@@ -94,6 +113,7 @@ def test_a_reordering_alone_gets_the_whole_text() -> None:
     guidance, notice, mandate, skills = old.split("\n\n## ")
     swapped = "\n\n## ".join((guidance, mandate, notice, skills))
 
-    update = compose_project_instructions_update(swapped, earlier=(old,))
+    binding, rest = compose_project_instructions_parts(swapped, earlier=(old,))
 
-    assert update.startswith(PROJECT_INSTRUCTIONS_UPDATED_NOTICE) and "Be brief." in update
+    assert binding.startswith(PROJECT_INSTRUCTIONS_UPDATED_NOTICE) and "Sign as Ada." in binding
+    assert "Be brief." in rest

@@ -4663,8 +4663,8 @@ def test_generated_claude_subprocesses_pin_runner_tmpdir(
         for hook in entry["hooks"]
         if "/venv/bin/python" in hook["command"]
     ]
-    # The session start context is two hooks, binding guidance and the rest.
-    assert len(python_commands) == 24
+    # Session start and each prompt's instruction update carry a binding hook and a rest hook.
+    assert len(python_commands) == 25
     elicitation_command = settings["hooks"]["Elicitation"][0]["hooks"][0]["command"]
     assert elicitation_command in python_commands
     expected_tmpdir = f"env TMPDIR={shlex.quote(str(runner_tmpdir))}"

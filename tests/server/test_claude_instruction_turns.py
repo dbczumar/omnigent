@@ -550,3 +550,77 @@ async def test_a_mandate_edit_reaches_the_next_reply_in_full(
             assert _NEW_RULE in binding and len(binding) <= _HOOK_CONTEXT_CAP
             assert binding.index(_NEW_RULE) < _PREVIEW_CHARS
             assert _OLD_RULE not in binding
+
+
+async def test_an_unknown_previous_update_still_carries_the_mandate_inline(
+    app: Any, db_uri: str, tmp_path: Any, monkeypatch: Any, capsys: Any
+) -> None:
+    # The process's previous text is unknown, as after a runner restart: the whole text is
+    # over the cap, and the mandate, which is over the preview, must still arrive in full.
+    isolate_native_bridge_roots(tmp_path / "bridges", monkeypatch)
+    monkeypatch.setattr("omnigent.harnesses.devin_native.bridge._BRIDGE_ROOT", tmp_path / "devin")
+    for state in ("_latest", "_given", "_pending"):
+        monkeypatch.setattr(instructions, state, {})
+    long_rules = _NEW_RULE + " Keep a log of every change." * 150
+    new_text = _launch_text(long_rules)
+    store = SqlAlchemyConversationStore(db_uri)
+    session_id = store.create_conversation(agent_id="a" * 32).id
+    bridge_dir = bridge.prepare_bridge_dir(session_id, workspace=tmp_path)
+    terminal = _ScriptedHarnessClient([])
+    registry = SessionResourceRegistry(terminal_registry=TerminalRegistry())
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://server.example.com"
+    ) as server:
+        runner = create_runner_app(
+            process_manager=_FakeProcessManager(terminal),
+            server_client=server,
+            resource_registry=registry,
+        )
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=refresh_only(runner)),
+            base_url="http://runner.example.com",
+        ) as client:
+
+            def delivered(*args: str) -> str:
+                monkeypatch.setattr(sys, "stdin", io.StringIO("{}"))
+                capsys.readouterr()
+                assert hook.main([*args, "--bridge-dir", str(bridge_dir)]) == 0
+                output = capsys.readouterr().out
+                return output and json.loads(output)["hookSpecificOutput"]["additionalContext"]
+
+            instructions.remember_session_instructions(session_id, _launch_text(_OLD_RULE))
+            instructions.remember_given_instructions(session_id, _launch_text(_OLD_RULE))
+            instructions.mark_delivery_unresolved(session_id)
+            response = await client.post(
+                f"/v1/sessions/{session_id}/instructions",
+                json={"session_instructions": new_text},
+            )
+            assert response.status_code == 200
+            terminal._sse_frames = [
+                _sse({"type": "response.created", "response": {"id": "response"}}),
+                _sse(
+                    {
+                        "type": "response.completed",
+                        "response": {"id": "response", "status": "completed"},
+                    }
+                ),
+            ]
+            result = await client.post(
+                f"/v1/sessions/{session_id}/events?stream=true",
+                json={
+                    "type": "message",
+                    "role": "user",
+                    "harness": "claude-native",
+                    "harness_override": "claude-native",
+                    "content": [{"type": "input_text", "text": "Continue."}],
+                },
+            )
+            assert result.status_code == 200
+
+            binding = delivered("instructions-update", "--part", "binding")
+            assert long_rules in binding and len(binding) <= _HOOK_CONTEXT_CAP
+            assert binding.index(_NEW_RULE) < _PREVIEW_CHARS
+            assert _OLD_RULE not in binding
+            # The guidance that doesn't bind most follows in its own payload.
+            rest = delivered("instructions-update", "--part", "rest")
+            assert "Be brief and kind." in rest and long_rules not in rest

@@ -23,6 +23,7 @@ from omnigent.harnesses.claude_native.bridge import (
     CLAUDE_FRAMEWORK_CONTEXT_FILE,
     CLAUDE_FRAMEWORK_CONTEXT_PROMPT_FILE,
     CLAUDE_INSTRUCTIONS_UPDATE_FILE,
+    CLAUDE_INSTRUCTIONS_UPDATE_REST_FILE,
     CLAUDE_STARTUP_CONTEXT_FILE,
     CLAUDE_STARTUP_INSTRUCTIONS_UPDATE_FILE,
     _offset_after_last_main_reply,
@@ -1496,7 +1497,11 @@ def _main_framework_context(
     payload = sys.stdin.read()
     filename = CLAUDE_STARTUP_CONTEXT_FILE if startup else CLAUDE_FRAMEWORK_CONTEXT_FILE
     if instructions_update:
-        filename = CLAUDE_INSTRUCTIONS_UPDATE_FILE
+        filename = (
+            CLAUDE_INSTRUCTIONS_UPDATE_REST_FILE
+            if args.part == "rest"
+            else CLAUDE_INSTRUCTIONS_UPDATE_FILE
+        )
     path = Path(args.bridge_dir) / filename
     prompt_path = Path(args.bridge_dir) / CLAUDE_FRAMEWORK_CONTEXT_PROMPT_FILE
     claimed_path = None

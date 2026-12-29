@@ -136,12 +136,23 @@ CLAUDE_FRAMEWORK_CONTEXT_PROMPT_FILE = "pending_framework_context.prompt"
 CLAUDE_STARTUP_CONTEXT_FILE = "startup_context.txt"
 CLAUDE_STARTUP_PROMPT_FILE = "startup_prompt.txt"
 CLAUDE_INSTRUCTIONS_UPDATE_FILE = "instructions_update.txt"
+# The sections that don't bind most, sent by a second hook so each payload fits its cap.
+CLAUDE_INSTRUCTIONS_UPDATE_REST_FILE = "instructions_update_rest.txt"
 CLAUDE_STARTUP_INSTRUCTIONS_UPDATE_FILE = "startup_instructions_update.txt"
 
 
 def write_instructions_update(bridge_dir: Path, text: str) -> None:
     """Transport composed project guidance to the next prompt hook."""
     _write_private_file(bridge_dir / CLAUDE_INSTRUCTIONS_UPDATE_FILE, text)
+
+
+def write_instructions_rest_update(bridge_dir: Path, text: str) -> None:
+    """Transport the rest of composed project guidance; empty text clears a stale one."""
+    path = bridge_dir / CLAUDE_INSTRUCTIONS_UPDATE_REST_FILE
+    if text:
+        _write_private_file(path, text)
+    else:
+        path.unlink(missing_ok=True)
 
 
 def write_startup_instructions_update(bridge_dir: Path, text: str) -> None:
@@ -2143,6 +2154,7 @@ def prepare_bridge_dir(
         # rewrites it on cold launch.
         for filename in (
             CLAUDE_INSTRUCTIONS_UPDATE_FILE,
+            CLAUDE_INSTRUCTIONS_UPDATE_REST_FILE,
             CLAUDE_STARTUP_INSTRUCTIONS_UPDATE_FILE,
             _SERVER_FILE,
             _STATE_FILE,
@@ -2995,7 +3007,18 @@ def build_hook_settings(
             CLAUDE_STARTUP_CONTEXT_FILE,
             ("--part", "rest"),
         ),
-        ("instructions-update", "instructions-update", CLAUDE_INSTRUCTIONS_UPDATE_FILE, ()),
+        (
+            "instructions-update",
+            "instructions-update",
+            CLAUDE_INSTRUCTIONS_UPDATE_FILE,
+            ("--part", "binding"),
+        ),
+        (
+            "instructions-update-rest",
+            "instructions-update",
+            CLAUDE_INSTRUCTIONS_UPDATE_REST_FILE,
+            ("--part", "rest"),
+        ),
     ):
         context_parts = [
             python,
@@ -3064,6 +3087,7 @@ def build_hook_settings(
                     hook,
                     context_hooks["framework-context"],
                     context_hooks["instructions-update"],
+                    context_hooks["instructions-update-rest"],
                 ]
             }
         ],

@@ -5,6 +5,7 @@ from __future__ import annotations
 from omnigent.runtime.project_instructions_notice import (
     AGENT_MANDATE_HEADING,
     PROJECT_INSTRUCTIONS_SESSION_START_NOTICE,
+    SAVED_FULL_TEXT_NOTICE,
     startup_context_parts,
 )
 
@@ -35,3 +36,9 @@ def test_a_session_start_update_replaces_the_launch_binding_under_its_notice() -
     assert binding.startswith(PROJECT_INSTRUCTIONS_SESSION_START_NOTICE.rstrip())
     assert "Sign as Grace." in binding
     assert "Sign as Ada." not in binding + rest
+
+
+def test_an_over_cap_session_start_binding_leads_with_the_saved_line() -> None:
+    binding, _ = startup_context_parts("", _guidance("Keep a log. " * 1000))
+
+    assert binding.startswith(SAVED_FULL_TEXT_NOTICE) and "Keep a log." in binding

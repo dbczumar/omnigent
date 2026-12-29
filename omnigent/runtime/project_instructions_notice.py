@@ -37,6 +37,19 @@ PROJECT_INSTRUCTIONS_CHANGED_SECTIONS_NOTICE = (
     + "A replaced section keeps its place and rank. Follow them from now on. "
     + _SAVED_OUTPUT_PREVIEW_SUFFIX
 )
+PROJECT_INSTRUCTIONS_REST_NOTICE = (
+    "Omnigent: more of this session's guidance changed after it launched. The sections "
+    "below replace the matching guidance Omnigent supplied earlier "
+    + _PRESERVED_CONTEXT_NOTICE
+    + "Follow them from now on. "
+    + _SAVED_OUTPUT_PREVIEW_SUFFIX
+)
+#: Opens a payload that is still too long to show whole. Claude Code saves the full payload
+#: and shows only a preview, so this line tells the model to read the rest before replying.
+SAVED_FULL_TEXT_NOTICE = (
+    "Omnigent: the full instructions for this session are longer than this message shows. "
+    "They are in the saved output file. Read that whole file before replying.\n\n"
+)
 
 #: Claude Code shows the model only a short preview of hook context over 10,000
 #: characters and saves the rest to a file, so a larger update is cut to what changed.
@@ -78,6 +91,15 @@ def _binding_first(sections: list[str]) -> list[str]:
     return binding + [s for s in sections if s not in binding]
 
 
+def _is_binding(section: str) -> bool:
+    """Whether a section is rules that bind most: a mandate, a role, or text before any heading."""
+    return (
+        _heading(section) is None
+        or (section + "\n").startswith(_BINDING_HEADINGS)
+        or section.startswith(PROJECT_IDENTITY_HEADING)
+    )
+
+
 def split_binding_sections(text: str) -> tuple[str, str]:
     """Split *text* into its binding sections and the rest, each in its original order.
 
@@ -87,15 +109,15 @@ def split_binding_sections(text: str) -> tuple[str, str]:
     binding: list[str] = []
     rest: list[str] = []
     for section in _sections(text):
-        if (
-            _heading(section) is None
-            or (section + "\n").startswith(_BINDING_HEADINGS)
-            or section.startswith(PROJECT_IDENTITY_HEADING)
-        ):
-            binding.append(section)
-        else:
-            rest.append(section)
+        (binding if _is_binding(section) else rest).append(section)
     return "\n\n".join(binding), "\n\n".join(rest)
+
+
+def _inline(payload: str) -> str:
+    """The payload, led by a line that points to the saved file when it is too long to show."""
+    if len(payload) <= INLINE_UPDATE_BUDGET_CHARS:
+        return payload
+    return SAVED_FULL_TEXT_NOTICE + payload
 
 
 def startup_context_parts(update: str, launch: str) -> tuple[str, str]:
@@ -111,13 +133,15 @@ def startup_context_parts(update: str, launch: str) -> tuple[str, str]:
     update_binding, update_rest = split_binding_sections(update)
     launch_binding, launch_rest = split_binding_sections(launch)
     rest = "\n\n".join(part for part in (update_rest, launch_rest) if part)
-    return (update_binding or launch_binding), rest
+    return _inline(update_binding or launch_binding), _inline(rest)
 
 
-def _changed_sections(text: str, earlier: Sequence[str | None]) -> str | None:
-    """The sections of *text* that some *earlier* text lacks, or ``None`` when they can't be
-    matched by heading: text before the first heading, a heading used twice, or a change
-    that no section shows."""
+def _changed_sections(text: str, earlier: Sequence[str | None]) -> tuple[list[str], str] | None:
+    """The sections of *text* that some *earlier* text lacks, and a line naming removed ones.
+
+    Returns ``None`` when they can't be matched by heading: text before the first heading,
+    a heading used twice, or a change that no section shows.
+    """
     current = _sections(text)
     headings = [_heading(section) for section in current]
     if None in headings or len(set(headings)) != len(headings):
@@ -136,30 +160,61 @@ def _changed_sections(text: str, earlier: Sequence[str | None]) -> str | None:
     if not changed and not removed:
         # Only the order or spacing changed, which no section can say.
         return None
-    body = "\n\n".join(_binding_first([s for s in current if s in changed]))
+    tail = ""
     if removed:
         gone = ", ".join(f'"{heading}"' for heading in removed)
-        body += f"\n\nThese sections Omnigent supplied earlier no longer apply: {gone}."
-    return PROJECT_INSTRUCTIONS_CHANGED_SECTIONS_NOTICE + body.lstrip("\n")
+        tail = f"These sections Omnigent supplied earlier no longer apply: {gone}."
+    return _binding_first([s for s in current if s in changed]), tail
 
 
-def compose_project_instructions_update(
+def _update_parts(notice: str, sections: list[str], tail: str) -> tuple[str, str]:
+    """Carry *sections* in one payload when they fit, else binding rules and the rest apart.
+
+    The binding payload keeps the mandate first, so a preview that cuts the rest still shows
+    the rules that bind most.
+    """
+    ordered = _binding_first(sections)
+    binding = [s for s in ordered if _is_binding(s)]
+    rest = [s for s in ordered if not _is_binding(s)]
+    single = notice + "\n\n".join([*ordered, tail] if tail else ordered)
+    if len(single) <= INLINE_UPDATE_BUDGET_CHARS:
+        return single, ""
+    binding_text = notice + "\n\n".join([*binding, tail] if tail else binding)
+    rest_text = PROJECT_INSTRUCTIONS_REST_NOTICE + "\n\n".join(rest) if rest else ""
+    return _inline(binding_text), _inline(rest_text)
+
+
+def compose_project_instructions_parts(
     text: str | None, *, earlier: Sequence[str | None] | None = None
-) -> str:
-    """Describe the current guidance or its explicit removal.
+) -> tuple[str, str]:
+    """Describe the current guidance as a binding payload and a rest payload for two hooks.
+
+    The rest is empty when the binding payload holds everything. A removal is a single
+    binding payload with no rest.
 
     :param earlier: Every text the process may hold now, when known. An update over
         :data:`INLINE_UPDATE_BUDGET_CHARS` then carries only the sections that changed.
     """
     if not text:
-        return PROJECT_INSTRUCTIONS_REMOVED_NOTICE
+        return PROJECT_INSTRUCTIONS_REMOVED_NOTICE, ""
     whole = PROJECT_INSTRUCTIONS_UPDATED_NOTICE + text
     if len(whole) <= INLINE_UPDATE_BUDGET_CHARS:
-        return whole
+        return whole, ""
     changed = _changed_sections(text, earlier) if earlier else None
     if changed is not None:
-        return changed
-    return PROJECT_INSTRUCTIONS_UPDATED_NOTICE + "\n\n".join(_binding_first(_sections(text)))
+        sections, tail = changed
+        return _update_parts(PROJECT_INSTRUCTIONS_CHANGED_SECTIONS_NOTICE, sections, tail)
+    return _update_parts(PROJECT_INSTRUCTIONS_UPDATED_NOTICE, _sections(text), "")
+
+
+def compose_project_instructions_update(
+    text: str | None, *, earlier: Sequence[str | None] | None = None
+) -> str:
+    """Describe the current guidance or its explicit removal, as its binding payload.
+
+    :param earlier: As for :func:`compose_project_instructions_parts`.
+    """
+    return compose_project_instructions_parts(text, earlier=earlier)[0]
 
 
 def deliver_claude_instructions_update(
@@ -167,15 +222,17 @@ def deliver_claude_instructions_update(
 ) -> None:
     """Reconcile hidden prompt guidance and retain the current version for SessionStart.
 
-    :param earlier: As for :func:`compose_project_instructions_update`.
+    :param earlier: As for :func:`compose_project_instructions_parts`.
     """
     from omnigent.harnesses.claude_native.bridge import (
+        write_instructions_rest_update,
         write_instructions_update,
         write_startup_instructions_update,
     )
 
-    update = compose_project_instructions_update(text, earlier=earlier)
-    write_instructions_update(bridge_dir, update)
+    binding, rest = compose_project_instructions_parts(text, earlier=earlier)
+    write_instructions_rest_update(bridge_dir, rest)
+    write_instructions_update(bridge_dir, binding)
     startup = (
         PROJECT_INSTRUCTIONS_SESSION_START_NOTICE + text
         if text
