@@ -20,6 +20,7 @@ import {
 } from "@/components/ui/select";
 import { useAvailableAgents, type AvailableAgent } from "@/hooks/useAvailableAgents";
 import { useHosts } from "@/hooks/useHosts";
+import { defaultOnlineHost } from "@/lib/defaultHost";
 import { readRecentWorkspaces, useRecentWorkspaces } from "@/hooks/useRecentWorkspaces";
 import { markSandboxLaunch } from "@/hooks/useSandboxLaunchSelectionCheck";
 import { previewIsUnsupported, useSandboxModelOptions } from "@/hooks/useSandboxModelOptions";
@@ -270,7 +271,7 @@ export function useSessionStart(scope: string) {
       (lastChoice === SANDBOX_HOST_CHOICE ? sandbox : null) ??
       onlineHosts.find((h) => h.host_id === lastChoice)?.host_id ??
       sandbox ??
-      onlineHosts[0]?.host_id ??
+      defaultOnlineHost(onlineHosts)?.host_id ??
       null;
     if (next === null) return;
     setTarget(next);

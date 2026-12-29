@@ -87,7 +87,8 @@ const FAILURE_CODE_DESCRIPTIONS: Record<string, string> = {
     "The agent's terminal exited unexpectedly, so the session can't continue.",
   terminal_launch_failed: "The agent's terminal couldn't be started on the host.",
   runner_error: "Something went wrong setting up the turn on the host.",
-  runner_disconnected: "The connection to the host dropped unexpectedly.",
+  runner_disconnected:
+    "The connection to the host dropped unexpectedly, so this turn stopped before it finished.",
   session_recovery_failed: "Automatic resume failed. Please send a new message to continue.",
   runner_unavailable: "The session's runner isn't connected to the server.",
   connection_error:
@@ -592,7 +593,8 @@ export function ErrorBanner({
                 data-testid="error-headline"
                 title={headline}
                 className={cn(
-                  "min-w-0 truncate whitespace-nowrap leading-6",
+                  // A phone row has room for only a word or two beside the actions.
+                  "min-w-0 truncate whitespace-nowrap leading-6 max-md:overflow-visible max-md:whitespace-normal max-md:break-words max-md:[text-overflow:clip]",
                   neutral ? "text-foreground" : "text-destructive",
                 )}
               >
