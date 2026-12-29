@@ -8,6 +8,7 @@ from typing import Any
 import httpx
 import pytest
 
+from omnigent.native.permission_denials import STOPPED_PERMISSION_REQUEST_REASON
 from omnigent.runtime import pending_elicitations, session_stream
 from omnigent.server.routes import sessions as sessions_route
 from omnigent.server.routes._sessions.common import (
@@ -28,6 +29,12 @@ from tests.server.integration.test_sessions_permission_request_hook import (
 )
 
 pytestmark = pytest.mark.asyncio
+
+_STOPPED_DECISION = {
+    "behavior": "deny",
+    "message": STOPPED_PERMISSION_REQUEST_REASON,
+    "interrupt": True,
+}
 
 
 async def _interrupt_and_wait_resolved(
@@ -56,10 +63,11 @@ async def test_interrupt_cancels_a_parked_permission_prompt(client: httpx.AsyncC
         card = await client.get(f"/v1/sessions/{session_id}/elicitations/{elicitation_id}")
         assert card.json()["status"] == "resolved"
 
-        # The waiting tool call is denied, not left hanging.
+        # The waiting tool call is denied, not left hanging, and the turn ends
+        # with a reason that doesn't claim the user rejected the call.
         async with asyncio.timeout(5):
             hook = await hook_task
-        assert hook.json()["hookSpecificOutput"]["decision"]["behavior"] == "deny"
+        assert hook.json()["hookSpecificOutput"]["decision"] == _STOPPED_DECISION
     finally:
         if not hook_task.done():
             hook_task.cancel()
@@ -101,7 +109,7 @@ async def test_interrupt_cancels_a_prompt_whose_hook_poll_was_severed(
             retry = await client.post(
                 f"/v1/sessions/{session_id}/hooks/permission-request", json=payload
             )
-        assert retry.json()["hookSpecificOutput"]["decision"]["behavior"] == "deny"
+        assert retry.json()["hookSpecificOutput"]["decision"] == _STOPPED_DECISION
     finally:
         pending_elicitations.reset_for_tests()
 

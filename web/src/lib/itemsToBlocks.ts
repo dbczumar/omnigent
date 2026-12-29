@@ -64,13 +64,14 @@ import {
   terminalCommandSubmission,
 } from "./conversationItems";
 import { readHarnessSwitch } from "./harnessSwitch";
-import { nativePolicyNameForAgentName } from "./nativeCodingAgents";
+import { nativeCodingAgentForAgentName, nativePolicyNameForAgentName } from "./nativeCodingAgents";
 import { routingExtrasFromWire } from "./routingDecision";
 import { readTaskNotice } from "./taskNotice";
 import { isClaudeAgentMessageContent, taskNotificationMarkerContent } from "./systemMessage";
 import { readSubagentActivity } from "./subagentActivity";
 import { subagentHandbackReport } from "./subagentHandback";
 import { readTaskActivity } from "./taskActivity";
+import { FILE_EDIT_TOOL_NAMES } from "./toolEditDiff";
 
 // Claude built-ins whose call is a question TO the user rather than work
 // the agent did on its own. The elicitation that carried the card is
@@ -81,6 +82,16 @@ const EXIT_PLAN_MODE_TOOL = "ExitPlanMode";
 // Claude Code's ExitPlanMode result opens with this when the user
 // approved; a rejection returns the feedback they typed instead.
 const PLAN_APPROVED_PREFIX = "User has approved your plan";
+
+// Reasons the permission hook gives when nobody answered a tool's web card;
+// the tool result carries them. Keep in step with
+// omnigent/native/permission_denials.py.
+const STOPPED_PERMISSION_REASON =
+  "The user stopped this turn before answering the permission request for this tool call.";
+const UNANSWERED_PERMISSION_REASON =
+  "The permission request for this tool call ended before the user answered it.";
+// The server truncates a live card's preview to this many characters.
+const CONTENT_PREVIEW_MAX_CHARS = 1024;
 
 // Each answer in an AskUserQuestion result is quoted against its question:
 // `Your questions have been answered: "<question>"="<answer>", ...`.
@@ -183,6 +194,8 @@ function answeredElicitationBlock(
   output: string | undefined,
 ): ElicitationBlock | null {
   if (output === undefined) return null;
+  const unanswered = unansweredPermissionCard(item, args, output);
+  if (unanswered !== null) return unanswered;
   if (item.name !== ASK_USER_QUESTION_TOOL && item.name !== EXIT_PLAN_MODE_TOOL) return null;
   if (item.name === EXIT_PLAN_MODE_TOOL) {
     if (exitPlanModePlan(args) === null) return null;
@@ -203,6 +216,81 @@ function answeredElicitationBlock(
     askUserQuestion: args,
     response: { action: "accept", content: answers },
   };
+}
+
+/**
+ * Rebuild a tool's permission card that ended without an answer.
+ *
+ * Only a stop or an expired prompt leaves a trace in the tool result: the
+ * hook's denial reason. Approved and rejected cards leave none, so they are
+ * not rebuilt.
+ *
+ * @returns The cancelled or expired card, or ``null`` when the result
+ *   carries neither reason.
+ */
+function unansweredPermissionCard(
+  item: FunctionCallItem,
+  args: Record<string, unknown>,
+  output: string,
+): ElicitationBlock | null {
+  let response: ElicitationBlock["response"];
+  if (output.includes(STOPPED_PERMISSION_REASON)) response = { action: "cancel" };
+  else if (output.includes(UNANSWERED_PERMISSION_REASON)) {
+    response = { action: "auto_resolved", reason: "unanswered" };
+  } else return null;
+  const shell = elicitationShell(item);
+  const asker = nativeCodingAgentForAgentName(shell.ctx.agent)?.displayName ?? "The agent";
+  return {
+    ...shell,
+    message: `${asker} wants to call **${item.name}**`,
+    contentPreview: `${item.name}(${item.arguments || "{}"})`.slice(0, CONTENT_PREVIEW_MAX_CHARS),
+    fileEdit: FILE_EDIT_TOOL_NAMES.includes(item.name)
+      ? { toolName: item.name, toolInput: args }
+      : null,
+    response,
+  };
+}
+
+/**
+ * Stable identity of a tool permission card that ended without an answer,
+ * or ``null`` for any other card.
+ *
+ * The live card and the copy `unansweredPermissionCard` rebuilds carry
+ * different elicitation ids, so a merge that sees both pairs them on the
+ * outcome, the tool and its input. The input is compared parsed, since the
+ * server and the transcript serialize it differently.
+ */
+export function unansweredPermissionCardKey(block: ElicitationBlock): string | null {
+  const response = block.response;
+  if (block.phase !== "pre_tool_use" || response === null) return null;
+  const outcome =
+    response.action === "cancel"
+      ? "cancel"
+      : response.action === "auto_resolved" && response.reason === "unanswered"
+        ? "unanswered"
+        : null;
+  if (outcome === null) return null;
+  const open = block.contentPreview.indexOf("(");
+  let input = block.contentPreview;
+  if (open > 0 && input.endsWith(")")) {
+    try {
+      input = `${input.slice(0, open)}:${stableJson(JSON.parse(input.slice(open + 1, -1)))}`;
+    } catch {
+      // A truncated preview stays as written.
+    }
+  }
+  return `${outcome}:${block.message}:${input}`;
+}
+
+function stableJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(stableJson).join(",")}]`;
+  if (value !== null && typeof value === "object") {
+    const entries = Object.entries(value as Record<string, unknown>).sort(([a], [b]) =>
+      a < b ? -1 : a > b ? 1 : 0,
+    );
+    return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${stableJson(v)}`).join(",")}}`;
+  }
+  return JSON.stringify(value);
 }
 
 /**

@@ -17,7 +17,7 @@ import type {
   UserMessageBlock,
 } from "./blocks";
 import type { ConversationItem, ErrorItem } from "./conversationItems";
-import { itemsToBlocks } from "./itemsToBlocks";
+import { itemsToBlocks, unansweredPermissionCardKey } from "./itemsToBlocks";
 
 function userMessage(responseId: string, text: string, id = "msg_user"): ConversationItem {
   return {
@@ -765,6 +765,68 @@ describe("itemsToBlocks — answered question and plan cards", () => {
       action: "decline",
       content: { feedback: "Your time estimates are BS. Revise plan." },
     });
+  });
+});
+
+describe("itemsToBlocks — permission cards nobody answered", () => {
+  const WRITE_ARGS = { file_path: "/tmp/notes.md", content: "hello" };
+  const STOPPED =
+    "The user stopped this turn before answering the permission request for this tool call. " +
+    "They did not reject it. Don't retry it; wait for the user's next message.";
+  const UNANSWERED =
+    "The permission request for this tool call ended before the user answered it. " +
+    "They did not reject it.";
+
+  it("rebuilds a stopped Write card as cancelled", () => {
+    const blocks = itemsToBlocks([
+      functionCall("resp_1", "c1", "Write", WRITE_ARGS, "fc_c1", "claude-native-ui"),
+      functionCallOutput("resp_1", "c1", STOPPED),
+    ]);
+    const card = blocks.find((b): b is ElicitationBlock => b.type === "elicitation");
+    expect(card?.response).toEqual({ action: "cancel" });
+    expect(card?.message).toBe("Claude Code wants to call **Write**");
+    expect(card?.fileEdit).toEqual({ toolName: "Write", toolInput: WRITE_ARGS });
+  });
+
+  it("rebuilds an expired card as unanswered", () => {
+    const blocks = itemsToBlocks([
+      functionCall("resp_1", "c1", "Bash", { command: "ls" }, "fc_c1", "claude-native-ui"),
+      functionCallOutput("resp_1", "c1", UNANSWERED),
+    ]);
+    const card = blocks.find((b): b is ElicitationBlock => b.type === "elicitation");
+    expect(card?.response).toEqual({ action: "auto_resolved", reason: "unanswered" });
+    expect(card?.fileEdit).toBeNull();
+  });
+
+  it("pairs the rebuilt card with the live one it duplicates", () => {
+    const blocks = itemsToBlocks([
+      {
+        ...functionCall("resp_1", "c1", "Write", WRITE_ARGS, "fc_c1", "claude-native-ui"),
+        arguments: '{"content":"hello","file_path":"/tmp/notes.md"}',
+      },
+      functionCallOutput("resp_1", "c1", STOPPED),
+    ]);
+    const rebuilt = blocks.find((b): b is ElicitationBlock => b.type === "elicitation")!;
+    const live: ElicitationBlock = {
+      ...rebuilt,
+      elicitationId: "elicit_claude_live",
+      // The server serializes the input with Python's separators.
+      contentPreview: 'Write({"file_path": "/tmp/notes.md", "content": "hello"})',
+    };
+    expect(unansweredPermissionCardKey(live)).not.toBeNull();
+    expect(unansweredPermissionCardKey(live)).toBe(unansweredPermissionCardKey(rebuilt));
+    expect(unansweredPermissionCardKey({ ...live, response: { action: "decline" } })).toBeNull();
+    expect(
+      unansweredPermissionCardKey({ ...live, response: { action: "auto_resolved" } }),
+    ).toBeNull();
+  });
+
+  it("does not rebuild a card for an ordinary tool result", () => {
+    const blocks = itemsToBlocks([
+      functionCall("resp_1", "c1", "Write", WRITE_ARGS, "fc_c1", "claude-native-ui"),
+      functionCallOutput("resp_1", "c1", "File created successfully"),
+    ]);
+    expect(blocks.some((b) => b.type === "elicitation")).toBe(false);
   });
 });
 
