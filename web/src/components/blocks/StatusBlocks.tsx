@@ -43,6 +43,7 @@ import { shortModelName } from "@/components/CostRoutingControl";
 import { DisabledActionTooltip } from "@/components/DisabledActionTooltip";
 import { useScopedConversationId } from "@/components/chat/conversationScope";
 import { copyText } from "@/lib/clipboard";
+import { splitTaskReferences } from "@/lib/taskNotice";
 import { NATIVE_CODING_AGENTS } from "@/lib/nativeCodingAgents";
 import { getSessionSignInLink, SIGN_IN_EXPIRED_CODE } from "@/lib/sessionsApi";
 import { useChatStore } from "@/store/chatStore";
@@ -54,6 +55,7 @@ import {
   subagentScopeLabel,
 } from "@/lib/routingDecision";
 import { cn } from "@/lib/utils";
+import { FactoryTicketLink } from "./FactoryTicketLink";
 import { TOOL_SURFACE_WIDTH_CLASS } from "./toolSurface";
 
 interface ErrorBannerProps {
@@ -1095,7 +1097,15 @@ export function TaskNotice({ text }: { text: string }) {
       role="note"
     >
       <EyeIcon aria-hidden="true" className="mt-0.5 size-3.5 shrink-0" />
-      <span className="min-w-0 break-words">{text}</span>
+      <span className="min-w-0 break-words">
+        {splitTaskReferences(text).map((part) =>
+          typeof part === "string" ? (
+            part
+          ) : (
+            <FactoryTicketLink key={part.at} reference={part.reference} />
+          ),
+        )}
+      </span>
     </div>
   );
 }
