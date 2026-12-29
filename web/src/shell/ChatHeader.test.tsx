@@ -1713,7 +1713,8 @@ describe("ChatHeader — agent chat Tasks on a phone", () => {
       rightPanelWaiting: 0,
       onOpenAgentTasks: () => {},
     });
-    expect(screen.getByRole("button", { name: "Tasks" })).toHaveTextContent("Tasks");
+    // The icon alone: the word would take the agent's name's room.
+    expect(screen.getByRole("button", { name: "Tasks" })).not.toHaveTextContent("Tasks");
     expect(screen.queryByTestId("mobile-agent-tasks-waiting")).toBeNull();
   });
 
