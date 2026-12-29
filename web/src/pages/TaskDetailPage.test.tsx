@@ -48,6 +48,7 @@ import type {
 import { conversation, conversationPage } from "@/test/sidebarMockHelpers";
 import { usePaletteCommandsStore } from "@/store/paletteCommands";
 import { usePlanStops } from "@/store/planStops";
+import { localTimezone } from "@/lib/timezones";
 
 const navigate = vi.fn();
 let routeParams = { taskId: "st_1" };
@@ -476,15 +477,33 @@ describe("header, prompt, configuration", () => {
     for (const field of ["model", "effort", "permission"]) {
       expect(screen.getByTestId(`task-detail-${field}`)).toHaveTextContent("Agent default");
     }
-    expect(screen.getByTestId("task-detail-session-mode")).toHaveTextContent(
-      "New session each run",
-    );
     expect(screen.getByTestId("task-detail-workspace")).toHaveTextContent("Host home directory");
-    expect(screen.getByTestId("task-detail-timezone")).toHaveTextContent("UTC");
-    expect(screen.getByTestId("task-detail-cost-limit")).toHaveTextContent("No limit");
-    // Retries are listed only when they are on.
-    expect(screen.queryByTestId("task-detail-retries")).not.toBeInTheDocument();
-    expect(screen.queryByTestId("task-detail-overlap")).not.toBeInTheDocument();
+    // Defaults read as choices nobody made, so they aren't listed: a new session each run,
+    // the viewer's own timezone, no cost limit, no retries, overlapping runs allowed.
+    for (const field of ["session-mode", "timezone", "cost-limit", "retries", "overlap"]) {
+      expect(screen.queryByTestId(`task-detail-${field}`)).not.toBeInTheDocument();
+    }
+  });
+
+  it("lists a setting once it differs from its default", () => {
+    setTask(
+      task({
+        timezone: localTimezone() === "Asia/Tokyo" ? "Europe/Paris" : "Asia/Tokyo",
+        maxCostUsd: 2.5,
+        sessionMode: "continue",
+        sessionId: "c_1",
+      }),
+    );
+    renderPage();
+    openConfiguration();
+
+    expect(screen.getByTestId("task-detail-timezone")).toHaveTextContent(
+      localTimezone() === "Asia/Tokyo" ? "Europe/Paris" : "Asia/Tokyo",
+    );
+    expect(screen.getByTestId("task-detail-cost-limit")).toHaveTextContent("$2.50");
+    expect(screen.getByTestId("task-detail-session-mode")).toHaveTextContent(
+      "Continue in the same session",
+    );
   });
 
   it("shows saved launch settings and the continued session configuration", () => {
@@ -2642,7 +2661,7 @@ describe("run history chart", () => {
 describe("aimed at an agent", () => {
   const omni = { id: "proj_omni", name: "Omni", builtin: "omni", canManage: true };
 
-  it("shows the agent in Configuration in place of the harness, host and launch settings", () => {
+  it("names the agent only in the header, in place of the harness, host and launch settings", () => {
     setTask(
       task({
         omniAgentId: "proj_reviewer",
@@ -2655,8 +2674,9 @@ describe("aimed at an agent", () => {
     renderPage();
     openConfiguration();
 
-    expect(screen.getByTestId("task-detail-agent")).toHaveTextContent(/^Authoring PRs$/);
+    expect(screen.getByTestId("task-detail-schedule")).toHaveTextContent("· Authoring PRs");
     for (const field of [
+      "task-detail-agent",
       "task-detail-host",
       "task-detail-model",
       "task-detail-effort",
@@ -2668,6 +2688,14 @@ describe("aimed at an agent", () => {
     }
     expect(screen.getByTestId("task-detail-session-mode")).toBeInTheDocument();
     expect(screen.queryByText(/saved launch settings/)).toBeNull();
+  });
+
+  it("leaves out Configuration when an agent's automation keeps every default", () => {
+    setTask(task({ omniAgentId: omni.id, omniAgent: omni }));
+    renderPage();
+
+    expect(screen.queryByRole("button", { name: "Configuration" })).toBeNull();
+    expect(screen.getByTestId("task-detail-prompt")).toBeInTheDocument();
   });
 
   it("names the agent in the header and says what each run did", () => {
