@@ -868,6 +868,47 @@ describe("AgentTasksPanel", () => {
     );
   });
 
+  it("shows a created agent's owner Activity with no results yet and its spend", async () => {
+    renderPanel(board, "conv_1", spendBody({ spent_micros: 420_000, limit_micros: null }), {
+      name: "Release helper",
+      access: "owner",
+      activity: null,
+    });
+    const section = await screen.findByTestId("agent-activity");
+    expect(within(section).getByTestId("agent-activity-summary")).toHaveTextContent(
+      "No results yet",
+    );
+    expect(await within(section).findByTestId("agent-spend")).toHaveTextContent("$0.42 this month");
+    expect(screen.getByTestId("agent-task-filter-all")).toBeInTheDocument();
+  });
+
+  it("reads a month with nothing done as no results yet", async () => {
+    renderPanel(board, "conv_1", spendBody(), {
+      access: "manager",
+      activity: {
+        merged_prs: null,
+        tasks_done: 0,
+        since: now - 3600,
+        summary: "No activity this month",
+      },
+    });
+    const section = await screen.findByTestId("agent-activity");
+    expect(within(section).getByTestId("agent-activity-summary")).toHaveTextContent(
+      "No results yet",
+    );
+  });
+
+  it("says spend isn't shown yet while the board is off", async () => {
+    renderPanel(board, "conv_1", spendBody({ tracked: false, spent_micros: 0 }), {
+      access: "owner",
+    });
+    const section = await screen.findByTestId("agent-activity");
+    expect(await within(section).findByTestId("agent-spend")).toHaveTextContent(
+      "Spend shows once this agent's board is on.",
+    );
+    expect(within(section).queryByTestId("agent-spend-coordination")).not.toBeInTheDocument();
+  });
+
   it("shows an Editor no Activity", async () => {
     renderPanel(board, "conv_1", undefined, {
       access: "editor",
