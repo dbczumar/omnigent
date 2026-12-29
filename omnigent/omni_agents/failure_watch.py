@@ -72,6 +72,7 @@ from omnigent.omni_agents.hand_offs import (
     OWN_WORK_QUIET_SECONDS,
     OWN_WORK_RETRY_SECONDS,
     STUCK_VIA_LABEL,
+    hand_off_failure_reason,
     hand_off_progress,
     hand_off_stall_reason,
     own_work_quiet_reason,
@@ -574,8 +575,9 @@ class FailureWatch:
                 )
             return
         flag_prefix = hand_off_stall_reason(agent, 0).rsplit(" after ", 1)[0]
+        failed_prefix = hand_off_failure_reason(agent, "").rsplit(":", 1)[0]
         stuck = label_value(ticket, STUCK_LABEL)
-        ours = stuck is not None and stuck.startswith(flag_prefix)
+        ours = stuck is not None and stuck.startswith((flag_prefix, failed_prefix))
         if stuck is not None and not ours:
             return
         started, acknowledged = await asyncio.to_thread(
@@ -595,6 +597,42 @@ class FailureWatch:
                 ticket,
                 f"{theirs.project_id}:{theirs.id}",
                 _their_reason(agent, theirs, their_stuck),
+            )
+            return
+
+        def applies(locked: Ticket) -> bool:
+            return (
+                locked.stage_id in open_stages
+                and label_value(locked, HANDED_OFF_LABEL) is not None
+            )
+
+        reference = _reference(ticket)
+        cause = (
+            lasting_failure(await self._session(thread_id), now=self._clock())
+            if started is False
+            else None
+        )
+        if cause is not None:
+            # Sending it again meets the same error: say what it is now, not after the wait.
+            await self._start_flag(
+                workspace,
+                project,
+                ticket,
+                started=False,
+                flag_prefix=failed_prefix,
+                reason=hand_off_failure_reason(agent, cause),
+                replaces=(flag_prefix, failed_prefix),
+                applies=applies,
+                started_text=f"{agent} has started it.",
+                marker=("hand_off_started", "hand_off_failed"),
+                notice=(
+                    f"{watch_notice_header('Hand-off failed')}\n"
+                    f"{agent} couldn't start {reference}: {cause}. It's flagged Stuck.\n\n"
+                    "{details}\n\nThe chat already shows the person that "
+                    f"{reference} is stuck and why, so don't say it again: ask them in one "
+                    f"line whether to wait until {agent} can run again or have you do it."
+                ),
+                seed="omni-hand-off-failed",
             )
             return
         # Once flagged Stuck, the person decides whether to send it again. An unreadable
@@ -618,11 +656,8 @@ class FailureWatch:
                 ticket,
                 agent=held[0],
                 budget=held[1],
-                flag_prefix=flag_prefix,
-                applies=lambda locked: (
-                    locked.stage_id in open_stages
-                    and label_value(locked, HANDED_OFF_LABEL) is not None
-                ),
+                flag_prefix=(flag_prefix, failed_prefix),
+                applies=applies,
             )
             return
         if waited < HAND_OFF_STALL_SECONDS:
@@ -633,7 +668,6 @@ class FailureWatch:
         # Flag a hand-off that hasn't started, clear our flag once it has; else nothing changed.
         if started != ours:
             return
-        reference = _reference(ticket)
         await self._start_flag(
             workspace,
             project,
@@ -641,10 +675,8 @@ class FailureWatch:
             started=started,
             flag_prefix=flag_prefix,
             reason=hand_off_stall_reason(agent, waited),
-            applies=lambda locked: (
-                locked.stage_id in open_stages
-                and label_value(locked, HANDED_OFF_LABEL) is not None
-            ),
+            replaces=(failed_prefix,) if started else (),
+            applies=applies,
             started_text=f"{agent} has started it.",
             marker=("hand_off_started", "hand_off_stalled"),
             notice=(
@@ -1030,7 +1062,7 @@ class FailureWatch:
         *,
         agent: Project,
         budget: Budget,
-        flag_prefix: str,
+        flag_prefix: str | tuple[str, ...],
         applies: Callable[[Ticket], bool],
     ) -> None:
         """Take off our not-started flag from a task *agent*'s limit holds, and say so once.
@@ -1083,11 +1115,13 @@ class FailureWatch:
         marker: tuple[str, str],
         notice: str,
         seed: str,
+        replaces: tuple[str, ...] = (),
     ) -> None:
         """Clear our Stuck flag on a task that started, else set it and tell its chat.
 
         *applies* re-checks the locked ticket; *notice* is the chat's note, with
-        ``{details}`` where the task's fenced title goes.
+        ``{details}`` where the task's fenced title goes. A flag starting with one of
+        *replaces* is ours too, and gives way to *reason*.
         """
         actor = EventActor(user_id=project.user_id, agent_id=FAILURE_WATCH_AGENT_ID)
 
@@ -1097,7 +1131,7 @@ class FailureWatch:
                 return TicketChange()
             current = label_value(locked, STUCK_LABEL)
             if started:
-                if current is None or not current.startswith(flag_prefix):
+                if current is None or not current.startswith((flag_prefix, *replaces)):
                     return TicketChange()
                 return TicketChange(
                     labels=[label for label in locked.labels if label.get("key") != STUCK_LABEL],
@@ -1107,10 +1141,13 @@ class FailureWatch:
                         MARKER_KEY: {"kind": marker[0]},
                     },
                 )
-            if current is not None:
+            if current is not None and (
+                not replaces or current == reason[:200] or not current.startswith(replaces)
+            ):
                 return TicketChange()
+            kept = [label for label in locked.labels if label.get("key") != STUCK_LABEL]
             return TicketChange(
-                labels=[*locked.labels, {"key": STUCK_LABEL, "value": reason[:200]}],
+                labels=[*kept, {"key": STUCK_LABEL, "value": reason[:200]}],
                 payload={
                     "text": f"Flagged Stuck: {reason}.",
                     "system_actor": SYSTEM_ACTOR_NAME,

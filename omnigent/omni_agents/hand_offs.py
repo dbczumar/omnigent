@@ -53,6 +53,11 @@ def hand_off_stall_reason(agent: str, waited_seconds: float) -> str:
     return f"{agent} hasn't started it after {max(int(waited_seconds // 60), 1)} min"
 
 
+def hand_off_failure_reason(agent: str, cause: str) -> str:
+    """Why a hand-off whose agent's chat failed in a way a retry won't fix is flagged Stuck."""
+    return f"{agent} couldn't start it: {cause}"
+
+
 def own_work_stall_reason(waited_seconds: float) -> str:
     """Why a task nobody has started on is flagged Stuck, in the person's words."""
     return f"Work on it hasn't started after {max(int(waited_seconds // 60), 1)} min"
