@@ -1186,13 +1186,13 @@ def has_pending(conversation_id: str) -> bool:
         )
 
 
-#: Stages where a runner holds the message but no turn has ended on it yet.
-_RUNNER_HELD_STAGES = frozenset({"forward_accepted", "native_turn_started"})
+#: Stages where a runner holds the message but no turn has started on it.
+_RUNNER_HELD_STAGES = frozenset({"forward_accepted"})
 
 
 def runner_held_conversation_ids() -> list[str]:
     """
-    List the sessions holding a message a runner accepted and has not yet settled.
+    List the sessions holding a message a runner accepted but no turn started on.
 
     :returns: Conversation ids with at least one live, uninterrupted entry whose
         last delivery stage says a runner took it, in the current workspace.

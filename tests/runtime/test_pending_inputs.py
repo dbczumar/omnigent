@@ -1442,7 +1442,7 @@ def test_queued_plain_prompt_recorded_after_a_later_one_is_still_lost(
 def test_runner_held_conversation_ids_lists_only_runner_taken_live_entries(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Only a live, uninterrupted message a runner accepted or started counts as held."""
+    """Only a live, uninterrupted message a runner accepted and never started counts as held."""
     clock = [1_000.0]
     monkeypatch.setattr(pending_inputs, "_now", lambda: clock[0])
     accepted = pending_inputs.record("conv_accepted", [_text_block("a")])
@@ -1456,10 +1456,7 @@ def test_runner_held_conversation_ids_lists_only_runner_taken_live_entries(
     pending_inputs.mark_interrupted("conv_cancelled", [cancelled])
     pending_inputs.mark_delivery_stage("conv_cancelled", cancelled, "forward_accepted")
 
-    assert sorted(pending_inputs.runner_held_conversation_ids()) == [
-        "conv_accepted",
-        "conv_started",
-    ]
+    assert pending_inputs.runner_held_conversation_ids() == ["conv_accepted"]
 
     clock[0] += pending_inputs._TTL_S + 1
     assert pending_inputs.runner_held_conversation_ids() == []
