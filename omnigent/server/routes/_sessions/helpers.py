@@ -8252,6 +8252,73 @@ async def move_agent_legacy_auto_pick(
 _LEGACY_AUTO_PICK_TRIED: set[str] = set()
 
 
+#: What a session sends itself after a budget fallback; the turn the gateway refused
+#: is still in the agent's context.
+BUDGET_FALLBACK_CONTINUE_TEXT = "Please continue from where you left off."
+
+
+async def fall_back_agent_from_exhausted_budget(
+    conv: Conversation,
+    conversation_store: ConversationStore,
+    host_registry: HostRegistry | None,
+    harness: str | None,
+) -> str | None:
+    """See :func:`omnigent.omni_agents.launch_defaults.fall_back_from_exhausted_budget`."""
+    from omnigent.omni_agents.launch_defaults import (
+        fall_back_from_exhausted_budget,
+        note_budget_exhausted,
+    )
+
+    host_conn = (
+        host_registry.get(conv.host_id)
+        if host_registry is not None and conv.host_id is not None
+        else None
+    )
+    if host_registry is None or host_conn is None:
+        note_budget_exhausted(conv.host_id, harness, conv.model_override)
+        return None
+    return await fall_back_from_exhausted_budget(
+        conv, conversation_store, harness, _agent_model_options(host_registry, host_conn)
+    )
+
+
+def _latest_user_message_author(
+    conversation_store: ConversationStore, session_id: str
+) -> str | None:
+    page = conversation_store.list_items(
+        session_id, limit=_EXTERNAL_STATUS_ASSISTANT_SCAN_LIMIT, order="desc", type="message"
+    )
+    for item in page.data:
+        if isinstance(item.data, MessageData) and item.data.role == "user":
+            return item.created_by
+    return None
+
+
+async def continue_after_budget_fallback(
+    app: Any, conv: Conversation, conversation_store: ConversationStore
+) -> None:
+    """Send the session one continuation, as its last sender, on the model it moved to."""
+    from omnigent.server.startup_inputs import deliver_turn
+
+    inputs = getattr(app.state, "session_inputs", None)
+    if inputs is None:
+        return
+    try:
+        author = await asyncio.to_thread(_latest_user_message_author, conversation_store, conv.id)
+        await deliver_turn(
+            app,
+            inputs,
+            conv,
+            BUDGET_FALLBACK_CONTINUE_TEXT,
+            user_id=author,
+            stable_id=secrets.token_hex(16),
+        )
+    except Exception:  # noqa: BLE001
+        _logger.warning(
+            "Couldn't continue session %s on its fallback model", conv.id, exc_info=True
+        )
+
+
 async def apply_agent_defaults_after_harness_switch(
     session_id: str, conversation_store: ConversationStore, host_registry: HostRegistry | None
 ) -> None:

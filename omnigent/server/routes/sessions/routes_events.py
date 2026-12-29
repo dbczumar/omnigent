@@ -75,12 +75,14 @@ from omnigent.runner.identity import (
 from omnigent.runner.launch_failure import (
     CODEX_COMPACTION_MODEL_FAILED,
     CODEX_PROVIDER_AUTH_FAILED,
+    budget_exhausted_message,
     classify_native_turn_error,
     diagnose_client_update_required,
     diagnose_codex_compaction_model_failure,
     diagnose_codex_model_rejection,
     diagnose_codex_provider_auth_failure,
     diagnose_content_policy_refusal,
+    plain_budget_api_error,
     turn_error_display_message,
 )
 from omnigent.runner.routing import ROUTING_LABEL_KEYS, RunnerRouter, routing_host_id
@@ -306,7 +308,9 @@ from omnigent.server.routes._sessions.helpers import (
     _stop_superseded_loops,
     _stream_live_events,
     _wait_for_runner_client,
+    continue_after_budget_fallback,
     deferred_wake_actor_enforced,
+    fall_back_agent_from_exhausted_budget,
     reconcile_orphaned_running_status,
     require_filesystem_attachment_runtime,
 )
@@ -469,6 +473,24 @@ _METADATA_OBSERVATION_EVENT_TYPES = frozenset(
 
 # Bounds the side-chat source walk; nested side chats rarely go past a few levels.
 _MAX_SIDE_CHAT_SOURCE_DEPTH = 16
+# Continuations a budget fallback started, kept referenced until they finish.
+_BUDGET_FALLBACK_CONTINUATIONS: set[asyncio.Task[None]] = set()
+
+
+def _plain_budget_bubble(body: SessionEventInput, conv: Conversation | None) -> None:
+    """Show a Claude budget refusal from any runner as the plain line, not the gateway's text."""
+    item = body.data.get("item_data")
+    if body.data.get("item_type") != "message" or not isinstance(item, dict):
+        return
+    content = item.get("content")
+    if item.get("role") != "assistant" or not isinstance(content, list) or len(content) != 1:
+        return
+    block = content[0]
+    if not isinstance(block, dict) or not isinstance(text := block.get("text"), str):
+        return
+    model = conv.model_override if conv is not None else None
+    if (plain := plain_budget_api_error(text, model)) is not None:
+        block["text"] = plain
 
 
 def _relaunch_connect_timeout_s(*, acknowledged: bool) -> float:
@@ -3936,6 +3958,7 @@ def register_events_routes(
                 labels = current.labels if current is not None else conv.labels if conv else {}
                 await _end_run_pull_request_turn(getattr(request, "app", None), session_id, labels)
 
+            _plain_budget_bubble(body, conv)
             item_id = await _persist_external_conversation_item(
                 session_id,
                 conv,
@@ -4150,6 +4173,7 @@ def register_events_routes(
             # last_task_error, not only the sub-agent parent-inbox path.
             output = data.get("output")
             status_error: ErrorDetail | None = None
+            fallback_model: str | None = None
             if status == "failed" and isinstance(output, str) and output.strip():
                 harness = await asyncio.to_thread(
                     _resolve_harness,
@@ -4199,10 +4223,23 @@ def register_events_routes(
                     # A retry can clear a temporary failure, so keep its retryable code.
                     if classified_code not in {"rate_limit_exceeded", "transient_upstream_error"}:
                         classified_code = CODEX_COMPACTION_MODEL_FAILED
+                message = turn_error_display_message(classified_code, output.strip())
+                if classified_code == "budget_exhausted" and harness == "claude-native":
+                    failed_model = conv.model_override
+                    fallback_model = await fall_back_agent_from_exhausted_budget(
+                        conv,
+                        conversation_store,
+                        getattr(request.app.state, "host_registry", None),
+                        harness,
+                    )
+                    message = budget_exhausted_message(failed_model, fallback_model)
                 status_error = ErrorDetail(
                     code=classified_code,
-                    message=turn_error_display_message(classified_code, output.strip()),
-                    title=diagnosis.title if diagnosis else None,
+                    message=message,
+                    # The plain budget line is the whole card, so it is also its headline.
+                    title=diagnosis.title
+                    if diagnosis
+                    else (message if classified_code == "budget_exhausted" else None),
                     cause=diagnosis.cause if diagnosis else None,
                     remediation=diagnosis.remediation if diagnosis else None,
                 )
@@ -4277,6 +4314,13 @@ def register_events_routes(
                 background_tasks=bg_tasks,
                 blocked_on=blocked_on,
             )
+            if fallback_model is not None:
+                # After the failed status, so the continuation starts a fresh turn.
+                continuation = asyncio.create_task(
+                    continue_after_budget_fallback(request.app, conv, conversation_store)
+                )
+                _BUDGET_FALLBACK_CONTINUATIONS.add(continuation)
+                continuation.add_done_callback(_BUDGET_FALLBACK_CONTINUATIONS.discard)
             # The event's data isn't checked for these, so another type is logged as None.
             sent_outcome = data.get("turn_outcome")
             sent_completed = data.get("turn_completed")

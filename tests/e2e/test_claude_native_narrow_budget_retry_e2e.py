@@ -233,4 +233,7 @@ def test_narrow_pane_budget_retry_is_budget_exhausted(
         with contextlib.suppress(httpx.HTTPError):
             client.delete(f"/v1/sessions/{session_id}")
     assert result["error_code"] == expected_code, result
-    assert result["message_start"].startswith(f"API Error: {retry_error}"), result
+    if expected_code == "budget_exhausted":
+        assert result["message_start"].startswith("This model's budget is used up."), result
+    else:
+        assert result["message_start"].startswith(f"API Error: {retry_error}"), result

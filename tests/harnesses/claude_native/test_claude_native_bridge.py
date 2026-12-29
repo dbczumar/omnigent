@@ -20241,3 +20241,12 @@ async def test_budget_follows_requested_timeout(monkeypatch: pytest.MonkeyPatch)
     assert "timed out after 0.08s" in json.loads(outlived["content"][0]["text"])["error"]
     assert not extended.get("isError")
     assert not covered.get("isError")
+
+
+def test_a_budget_api_error_reads_as_one_plain_line() -> None:
+    from omnigent.harnesses.claude_native.bridge import _display_text
+
+    text = 'API Error: 403 Budget "example" has reached its limit of $1000'
+    assert _display_text(text, is_api_error=True) == "This model's budget is used up."
+    # Model prose is never rewritten.
+    assert _display_text(text, is_api_error=False) == text

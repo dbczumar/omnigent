@@ -7160,6 +7160,7 @@ _CODEX_COMPACTION_BUDGET_DETAIL = (
     'unexpected status 403 Forbidden: {"error_code":"PERMISSION_DENIED","message":'
     '"Budget \\"example-budget\\" has reached its limit of $100."}'
 )
+_PLAIN_BUDGET_LINE = "This model's budget is used up. Pick another model to keep going."
 _CODEX_COMPACTION_BUDGET_CARD = {
     "title": "gpt-6-astra is over its AI gateway budget",
     "cause": (
@@ -7343,11 +7344,12 @@ _CODEX_PROVIDER_DISK_FULL_CARD = {
             True,
             _CODEX_COMPACTION_MODELS,
         ),
-        # Only a Codex session's compaction runs on its previous model.
+        # Only a Codex session's compaction runs on its previous model. A budget
+        # refusal shows one plain line, never the gateway's text.
         (
             _CODEX_COMPACTION_BUDGET_DETAIL,
             "budget_exhausted",
-            {},
+            {"title": _PLAIN_BUDGET_LINE},
             "claude-code-native-ui",
             False,
             _CODEX_COMPACTION_MODELS,
@@ -7435,6 +7437,8 @@ async def test_native_failures_are_coded_live_and_after_reload(
         assert error["message"] == (
             "The selected model endpoint is disabled because its configured rate limit is 0."
         )
+    elif expected_code == "budget_exhausted":
+        assert error["message"] == _PLAIN_BUDGET_LINE
     else:
         assert error["message"] == detail
     for field in ("title", "cause", "remediation"):

@@ -1292,8 +1292,12 @@ async def test_forward_pane_signals_fails_and_interrupts_a_rejected_api_retry(
 
         (failed,) = _failed_status_posts(calls)
         assert "response_id" not in failed
-        assert failed["failure_detail"].startswith(f"API Error: {rejection}")
-        assert "attempt 3 of 10" in failed["failure_detail"]
+        if status == 403:
+            assert failed["failure_detail"] == "This model's budget is used up."
+        else:
+            assert failed["failure_detail"].startswith(f"API Error: {rejection}")
+            assert "attempt 3 of 10" in failed["failure_detail"]
+        assert failed["failure_context"]["native_error_message"] == rejection
         assert failed["failure_context"]["http_status"] == status
         assert failed["failure_context"]["failure_source"] == "claude_api_retry"
         assert len(sent_keys) == 1

@@ -122,6 +122,10 @@ from omnigent.native.permission_modes import (
     manual_review_launch_args,
 )
 from omnigent.omni_agents import is_agent_config
+from omnigent.omni_agents.launch_defaults import (
+    clear_pending_model_switch,
+    pending_model_switch,
+)
 from omnigent.planes.api import RoleSessionRequest
 from omnigent.policies.types import (
     ElicitationRequest,
@@ -12000,9 +12004,14 @@ async def _dispatch_session_event_to_runner_impl(
     """
     from omnigent.server.session_journal import require_current_workflow_run
 
-    # An agent session pinned to a model its host names no default moves first,
-    # so this message already runs on the model it moved to.
-    moved_model = await move_agent_legacy_auto_pick(conv, conversation_store, host_registry)
+    # An agent session pinned to a model its host names no default, or moved off one
+    # out of budget, switches first, so this message already runs on its new model.
+    budget_switch = (
+        pending_model_switch(session_id, conv.model_override) if body.type == "message" else None
+    )
+    moved_model = budget_switch or await move_agent_legacy_auto_pick(
+        conv, conversation_store, host_registry
+    )
     if moved_model is not None:
         conv = replace(conv, model_override=moved_model)
     # A delivery's notice needs a current runner, its own project and an open beta gate.
@@ -12393,6 +12402,8 @@ async def _dispatch_session_event_to_runner_impl(
                 ),
             )
             forwarded = True
+            if budget_switch is not None:
+                clear_pending_model_switch(session_id, budget_switch)
             fresh_attempt = input_delivery.get("delivery_attempt_id")
             # Older runners omit the original attempt: keep their pending entry as before.
             if (
