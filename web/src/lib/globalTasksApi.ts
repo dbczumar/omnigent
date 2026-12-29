@@ -66,6 +66,9 @@ export interface GlobalTask {
   sub_tasks?: GlobalTask[];
   /** The sub-task whose question is waiting on the viewer, when one is. */
   waiting_on?: WaitingSubtask | null;
+  /** Every sub-task whose question is waiting on the viewer, in the task's order; older
+   * servers send only `waiting_on`. */
+  waiting_on_all?: WaitingSubtask[];
   /** A permission prompt a session working it is stopped on; older servers omit it. */
   approval?: TaskApproval | null;
 }
@@ -209,17 +212,31 @@ export interface TaskSubtasks {
   data: Subtask[];
 }
 
-/** The task a sub-task's question is on, so answering it in place writes to the sub-task. */
-export function waitingSubtaskTask(task: GlobalTask): GlobalTask {
-  const subtask = task.waiting_on;
-  if (!subtask) return task;
-  return {
-    ...task,
-    project_id: subtask.project_id,
-    id: subtask.ticket_id,
-    ask: subtask.ask,
-    needs_human: subtask.needs_human,
-  };
+/**
+ * Each open question on a task, as the ticket that asks it: the task's own first, then
+ * its sub-tasks' in the task's order. Keyed by that ticket, each keeps its place while
+ * the others come and go.
+ */
+export function taskAsks(task: GlobalTask): GlobalTask[] {
+  const subtasks = task.waiting_on_all ?? (task.waiting_on ? [task.waiting_on] : []);
+  const own = task.ask != null || task.approval != null || subtasks.length === 0;
+  return [
+    ...(own ? [task] : []),
+    // Answering writes to the sub-task. The task's own prompt stays on the task's entry.
+    ...subtasks.map((subtask) => ({
+      ...task,
+      project_id: subtask.project_id,
+      id: subtask.ticket_id,
+      ask: subtask.ask,
+      needs_human: subtask.needs_human,
+      approval: null,
+    })),
+  ];
+}
+
+/** The key of the ticket a question is asked on. */
+export function askKey(asked: Pick<GlobalTask, "project_id" | "id">): string {
+  return `${asked.project_id}:${asked.id}`;
 }
 
 /** What a task waiting for its agent's monthly limit to free up shows. */

@@ -262,27 +262,31 @@ def _with_progress(
     or stall counts as the task's."""
     row["progress"] = progress_view(progress)
     row["waiting_on"] = None
+    row["waiting_on_all"] = []
     if progress is None:
         return
     # Its sub-tasks are planned work, so the task is under way.
     row["started"] = True
     if row["state"] != "done":
-        waiting = next(
-            (sub_task for sub_task in sub_tasks if sub_task_needs(sub_task, user_id, levels)),
-            None,
-        )
-        if waiting is not None and waiting.ticket is not None:
+        # Every waiting sub-task, in the task's own order, so each question keeps its place.
+        waiting = [
+            {
+                **sub_task.ref.view(),
+                "number": sub_task.ticket.number,
+                "title": sub_task.ticket.title,
+                "ask": sub_task.ask.view(owner=sub_task.project.user_id)
+                if sub_task.ask is not None and sub_task.project is not None
+                else None,
+                "needs_human": needs_human(sub_task.ticket.labels),
+            }
+            for sub_task in sub_tasks
+            if sub_task.ticket is not None and sub_task_needs(sub_task, user_id, levels)
+        ]
+        if waiting:
             row["needs_you"] = True
             row["mine"] = True
-            row["waiting_on"] = {
-                **waiting.ref.view(),
-                "number": waiting.ticket.number,
-                "title": waiting.ticket.title,
-                "ask": waiting.ask.view(owner=waiting.project.user_id)
-                if waiting.ask is not None and waiting.project is not None
-                else None,
-                "needs_human": needs_human(waiting.ticket.labels),
-            }
+            row["waiting_on"] = waiting[0]
+            row["waiting_on_all"] = waiting
         if progress.state == "stuck":
             row["stuck"] = True
 
