@@ -1046,6 +1046,11 @@ PROJECT_TICKET_LABELS_MAX_STORED_BYTES = 4_096
 PROJECT_TICKET_LATEST_UPDATE_MAX_STORED_BYTES = 2_048
 # Up to 32 related ticket IDs, packed as 16 raw bytes each.
 PROJECT_TICKET_RELATED_IDS_MAX_STORED_BYTES = 1_024
+#: A ticket reference packs its project id and ticket id, 16 raw bytes each.
+PROJECT_TICKET_REF_BYTES = 32
+#: Most child tickets one parent orders.
+PROJECT_TICKET_CHILDREN_MAX = 64
+PROJECT_TICKET_CHILD_REFS_MAX_STORED_BYTES = PROJECT_TICKET_REF_BYTES * PROJECT_TICKET_CHILDREN_MAX
 PROJECT_TICKET_EVENT_PAYLOAD_MAX_STORED_BYTES = 16_383
 PROJECT_TICKET_SESSION_INVOLVEMENT_MAX_STORED_BYTES = 2_048
 PROJECT_IDENTITY_NAME_MAX_STORED_BYTES = 1_024
@@ -1069,6 +1074,10 @@ class SqlProjectTicket(OmnigentBase):
     :param stage_id: ID from the project's stage list in ``projects.config``.
     :param labels: ``[{"key", "value"}]`` labels, stored in the ``tags`` column.
     :param related_ids: Related ticket IDs packed as 16 raw bytes each, or NULL.
+    :param child_refs: The parent's ordered child tickets, on any project, each packed
+        as its project id then ticket id (32 raw bytes), or NULL. Children don't store
+        their own position, so reordering rewrites only this list.
+    :param parent_ref: The child's back-link to its parent, packed the same way, or NULL.
     :param comment_count: Comments in the ticket's activity, kept by the store.
     :param next_event_position: Position the next activity event takes.
     """
@@ -1135,6 +1144,18 @@ class SqlProjectTicket(OmnigentBase):
     priority: Mapped[int] = mapped_column(
         SmallInteger, nullable=False, server_default="0", deferred=True, deferred_raiseload=True
     )
+    child_refs: Mapped[bytes | None] = mapped_column(
+        BoundedBinary(PROJECT_TICKET_CHILD_REFS_MAX_STORED_BYTES).evaluates_none(),
+        nullable=True,
+        deferred=True,
+        deferred_raiseload=True,
+    )
+    parent_ref: Mapped[bytes | None] = mapped_column(
+        BoundedBinary(PROJECT_TICKET_REF_BYTES).evaluates_none(),
+        nullable=True,
+        deferred=True,
+        deferred_raiseload=True,
+    )
 
     __table_args__ = (
         *sqlite_value_checks(
@@ -1146,6 +1167,8 @@ class SqlProjectTicket(OmnigentBase):
                 "tags": PROJECT_TICKET_LABELS_MAX_STORED_BYTES,
                 "related_ids": PROJECT_TICKET_RELATED_IDS_MAX_STORED_BYTES,
                 "latest_update": PROJECT_TICKET_LATEST_UPDATE_MAX_STORED_BYTES,
+                "child_refs": PROJECT_TICKET_CHILD_REFS_MAX_STORED_BYTES,
+                "parent_ref": PROJECT_TICKET_REF_BYTES,
             },
             uuids=("project_id", "id", "assignee_id"),
             integers=(
