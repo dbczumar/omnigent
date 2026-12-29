@@ -377,3 +377,26 @@ async def test_a_taken_name_is_refused_in_agent_words(
     )
     assert renamed.status_code == 409, renamed.text
     assert "project" not in renamed.text.lower()
+
+
+async def test_restore_finds_a_free_name_when_every_variant_is_taken(
+    client: httpx.AsyncClient,  # noqa: F811
+) -> None:
+    old = await _agent(client, "Desk")
+    _ok(await client.delete(f"/v1/omni-agents/{old['id']}", headers=AS_ALICE))
+    for name in ["Desk", "Desk (restored)", *(f"Desk (restored {n})" for n in range(2, 10))]:
+        _ok(await client.post("/v1/omni-agents", json={"name": name}, headers=AS_ALICE))
+    restored = _ok(await client.post(f"/v1/omni-agents/{old['id']}/restore", headers=AS_ALICE))
+    assert restored["name"] == f"Desk ({old['id']})"
+    assert restored["deleted_at"] is None
+
+
+async def test_a_deleted_agents_paused_automation_shows_its_name(
+    client: httpx.AsyncClient,  # noqa: F811
+    db_uri: str,
+) -> None:
+    agent = await _agent(client, "Release desk")
+    task_id = await _automation(client, db_uri, agent["id"])
+    _ok(await client.delete(f"/v1/omni-agents/{agent['id']}", headers=AS_ALICE))
+    task = _ok(await client.get(f"/v1/scheduled-tasks/{task_id}", headers=AS_ALICE))
+    assert task["omni_agent"]["name"] == "Release desk"
