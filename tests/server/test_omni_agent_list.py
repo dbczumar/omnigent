@@ -97,23 +97,18 @@ async def test_a_persons_chat_lists_their_agents_and_gets_one_thread_with_each(
         assert not failed, made
         deploys = made["id"]
 
-        # Listing makes no thread; it says what each agent takes on and how to ask.
+        # Listing makes Alice's thread with each agent, placed like the asking chat, and
+        # says what each agent takes on and how to ask.
         failed, listed = await _call(client, front_lead, AGENT_LIST_TOOL_NAME)
         assert not failed, listed
         rows = {row["id"]: row for row in listed["data"]}
         assert omni_id not in rows
         assert rows[deploys]["name"] == "Deploys"
-        assert rows[deploys]["session_id"] is None
         assert rows[deploys]["intake"].startswith("Ships releases through staging. ")
         assert AGENT_INTAKE in rows[deploys]["intake"]
-        assert _project_sessions(db_uri, deploys) == []
-
-        # Naming the agent makes Alice's thread with it, placed like the asking chat.
-        failed, picked = await _call(client, front_lead, AGENT_LIST_TOOL_NAME, agent_id=deploys)
-        assert not failed, picked
-        [row] = picked["data"]
-        thread_id = row["session_id"]
+        thread_id = rows[deploys]["session_id"]
         assert thread_id is not None
+        assert _project_sessions(db_uri, deploys) == [thread_id]
         conversations = SqlAlchemyConversationStore(db_uri)
         thread = conversations.get_conversation(thread_id, label_keys=(THREAD_LABEL_KEY,))
         asking = conversations.get_conversation(front_lead[ORCHESTRATION_SOURCE_HEADER])
@@ -125,7 +120,7 @@ async def test_a_persons_chat_lists_their_agents_and_gets_one_thread_with_each(
         shown = await client.get(f"/v1/omni-agents/{deploys}/thread", headers=HEADERS)
         assert shown.json()["conversation_id"] == thread_id
 
-        # Asking again finds the same thread, and the plain listing now shows it.
+        # Naming the agent, or listing again, finds the same thread.
         failed, again = await _call(client, front_lead, AGENT_LIST_TOOL_NAME, agent_id=deploys)
         assert not failed and again["data"][0]["session_id"] == thread_id
         failed, listed = await _call(client, front_lead, AGENT_LIST_TOOL_NAME)
@@ -162,8 +157,10 @@ async def test_agent_list_reaches_only_the_persons_own_agents_from_their_chat(
         bob_chat = _session(db_uri, omni_id, BOB)
         failed, listed = await _call(client, bob_chat, AGENT_LIST_TOOL_NAME)
         assert not failed, listed
-        names = {row["name"] for row in listed["data"]}
-        assert "Bob's notes" in names and "Research" not in names
+        by_name = {row["name"]: row["session_id"] for row in listed["data"]}
+        assert "Bob's notes" in by_name and "Research" not in by_name
+        # Listing started Bob's own thread with his agent.
+        assert _project_sessions(db_uri, bobs.id) == [by_name["Bob's notes"]]
         failed, refused = await _call(client, bob_chat, AGENT_LIST_TOOL_NAME, agent_id=alices.id)
         assert failed and UNKNOWN_AGENT in refused
         assert _project_sessions(db_uri, alices.id) == []
@@ -175,7 +172,7 @@ async def test_agent_list_reaches_only_the_persons_own_agents_from_their_chat(
                 client, alice_chat, AGENT_LIST_TOOL_NAME, agent_id=agent_id
             )
             assert failed and UNKNOWN_AGENT in refused
-        assert _project_sessions(db_uri, bobs.id) == []
+        assert _project_sessions(db_uri, bobs.id) == [by_name["Bob's notes"]]
 
         # A role session on the agent's board isn't a person's chat.
         role = _session(db_uri, omni_id, ALICE, role=True)
@@ -262,12 +259,14 @@ async def test_an_agent_named_the_way_the_person_says_it_comes_back_with_its_thr
         assert row["session_id"] is not None
         assert _project_sessions(db_uri, builder.id) == [row["session_id"]]
 
-        # Two of the same name are both listed, with no thread started, to ask which.
+        # Two of the same name are both listed, each with its thread, to ask which.
         twin = agents.create(ALICE, name="BUILDER E")
         failed, both = await _call(client, chat, AGENT_LIST_TOOL_NAME, name="Builder E")
         assert not failed, both
-        assert {row["id"] for row in both["data"]} == {builder.id, twin.id}
-        assert _project_sessions(db_uri, twin.id) == []
+        threads = {row["id"]: row["session_id"] for row in both["data"]}
+        assert set(threads) == {builder.id, twin.id}
+        assert threads[builder.id] == row["session_id"]
+        assert _project_sessions(db_uri, twin.id) == [threads[twin.id]]
 
         # No match says so and names the agents they do have.
         failed, refused = await _call(client, chat, AGENT_LIST_TOOL_NAME, name="Builder F")
