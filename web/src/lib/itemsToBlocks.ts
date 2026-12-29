@@ -64,13 +64,14 @@ import {
   terminalCommandSubmission,
 } from "./conversationItems";
 import { readHarnessSwitch } from "./harnessSwitch";
-import { nativePolicyNameForAgentName } from "./nativeCodingAgents";
+import { nativeCodingAgentForAgentName, nativePolicyNameForAgentName } from "./nativeCodingAgents";
 import { routingExtrasFromWire } from "./routingDecision";
 import { readTaskNotice } from "./taskNotice";
 import { isClaudeAgentMessageContent, taskNotificationMarkerContent } from "./systemMessage";
 import { readSubagentActivity } from "./subagentActivity";
 import { subagentHandbackReport } from "./subagentHandback";
 import { readTaskActivity } from "./taskActivity";
+import { FILE_EDIT_TOOL_NAMES } from "./toolEditDiff";
 
 // Claude built-ins whose call is a question TO the user rather than work
 // the agent did on its own. The elicitation that carried the card is
@@ -81,6 +82,21 @@ const EXIT_PLAN_MODE_TOOL = "ExitPlanMode";
 // Claude Code's ExitPlanMode result opens with this when the user
 // approved; a rejection returns the feedback they typed instead.
 const PLAN_APPROVED_PREFIX = "User has approved your plan";
+
+// Denial reasons the permission hook gives when nobody answered a native
+// tool's web card; the tool result is the reason itself. Keep in step with
+// omnigent/native/permission_denials.py.
+const STOPPED_PERMISSION_REASON =
+  "The user stopped this turn before answering the permission request for this tool call. " +
+  "They did not reject it. Don't retry it; wait for the user's next message.";
+const UNANSWERED_PERMISSION_REASON =
+  "The permission request for this tool call ended before the user answered it. " +
+  "They did not reject it. Don't retry it; tell the user the request expired and wait " +
+  "for their reply.";
+// Claude Code wraps some failed tool results in this tag.
+const TOOL_USE_ERROR_RE = /^<tool_use_error>([\s\S]*)<\/tool_use_error>$/;
+// The server truncates a live card's preview to this many characters.
+const CONTENT_PREVIEW_MAX_CHARS = 1024;
 
 // Each answer in an AskUserQuestion result is quoted against its question:
 // `Your questions have been answered: "<question>"="<answer>", ...`.
@@ -183,19 +199,29 @@ function answeredElicitationBlock(
   output: string | undefined,
 ): ElicitationBlock | null {
   if (output === undefined) return null;
-  if (item.name !== ASK_USER_QUESTION_TOOL && item.name !== EXIT_PLAN_MODE_TOOL) return null;
+  const unanswered = nativeCodingAgentForAgentName(ctxFor(item).agent)
+    ? unansweredPermissionResponse(output)
+    : null;
+  if (item.name !== ASK_USER_QUESTION_TOOL && item.name !== EXIT_PLAN_MODE_TOOL) {
+    return unanswered === null ? null : unansweredPermissionCard(item, args, unanswered);
+  }
   if (item.name === EXIT_PLAN_MODE_TOOL) {
     if (exitPlanModePlan(args) === null) return null;
     return {
       ...elicitationShell(item),
       exitPlanMode: args,
-      response: output.startsWith(PLAN_APPROVED_PREFIX)
-        ? { action: "accept" }
-        : { action: "decline", content: { feedback: output } },
+      response:
+        unanswered ??
+        (output.startsWith(PLAN_APPROVED_PREFIX)
+          ? { action: "accept" }
+          : { action: "decline", content: { feedback: output } }),
     };
   }
   const payload = castAskUserQuestionPayload(args);
   if (payload === null) return null;
+  if (unanswered !== null) {
+    return { ...elicitationShell(item), askUserQuestion: args, response: unanswered };
+  }
   const answers = answersFromToolResult(payload, output);
   if (Object.keys(answers).length === 0) return null;
   return {
@@ -203,6 +229,89 @@ function answeredElicitationBlock(
     askUserQuestion: args,
     response: { action: "accept", content: answers },
   };
+}
+
+/**
+ * The card outcome a native tool's result records when its permission
+ * prompt ended without an answer, or ``null`` for any other result.
+ *
+ * The whole result must be the hook's denial, so a tool that merely prints
+ * the reason (a file read, a search) is not mistaken for one.
+ */
+function unansweredPermissionResponse(output: string): ElicitationBlock["response"] {
+  const trimmed = output.trim();
+  const denial = (TOOL_USE_ERROR_RE.exec(trimmed)?.[1] ?? trimmed).trim();
+  if (denial === STOPPED_PERMISSION_REASON) return { action: "cancel" };
+  if (denial === UNANSWERED_PERMISSION_REASON) {
+    return { action: "auto_resolved", reason: "unanswered" };
+  }
+  return null;
+}
+
+/**
+ * Rebuild a native tool's permission card that ended without an answer.
+ *
+ * Only a stop or an expired prompt leaves a trace in the tool result: the
+ * hook's denial reason. Approved and rejected cards leave none, so they are
+ * not rebuilt.
+ */
+function unansweredPermissionCard(
+  item: FunctionCallItem,
+  args: Record<string, unknown>,
+  response: NonNullable<ElicitationBlock["response"]>,
+): ElicitationBlock {
+  const shell = elicitationShell(item);
+  const asker = nativeCodingAgentForAgentName(shell.ctx.agent)?.displayName ?? "The agent";
+  const fileEdit = FILE_EDIT_TOOL_NAMES.includes(item.name)
+    ? { toolName: item.name, toolInput: args }
+    : null;
+  return {
+    ...shell,
+    message: `${asker} wants to call **${item.name}**`,
+    contentPreview: `${item.name}(${item.arguments || "{}"})`.slice(0, CONTENT_PREVIEW_MAX_CHARS),
+    fileEdit,
+    gatedToolInput: fileEdit === null ? args : null,
+    response,
+  };
+}
+
+/**
+ * Stable identity of a tool permission card that ended without an answer,
+ * or ``null`` for any other card.
+ *
+ * The live card and the copy `unansweredPermissionCard` rebuilds carry
+ * different elicitation ids, so a merge that sees both pairs them on the
+ * outcome, the tool and its whole input, compared parsed since the server
+ * and the transcript serialize it differently. The truncated preview is
+ * only a fallback for a card that arrived without its input.
+ */
+export function unansweredPermissionCardKey(block: ElicitationBlock): string | null {
+  const response = block.response;
+  if (block.phase !== "pre_tool_use" || !response) return null;
+  const outcome =
+    response.action === "cancel"
+      ? "cancel"
+      : response.action === "auto_resolved" && response.reason === "unanswered"
+        ? "unanswered"
+        : null;
+  if (outcome === null) return null;
+  const open = block.contentPreview.indexOf("(");
+  const toolName =
+    block.fileEdit?.toolName ?? (open > 0 ? block.contentPreview.slice(0, open) : "");
+  const input = block.fileEdit?.toolInput ?? block.gatedToolInput;
+  if (input) return `${outcome}:${toolName}:${stableJson(input)}`;
+  return `${outcome}:preview:${block.contentPreview}`;
+}
+
+function stableJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(stableJson).join(",")}]`;
+  if (value !== null && typeof value === "object") {
+    const entries = Object.entries(value as Record<string, unknown>).sort(([a], [b]) =>
+      a < b ? -1 : a > b ? 1 : 0,
+    );
+    return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${stableJson(v)}`).join(",")}}`;
+  }
+  return JSON.stringify(value);
 }
 
 /**
@@ -287,6 +396,8 @@ function itemToBlock(item: ConversationItem, agentName?: string | null): AnyBloc
       type: "task_notice",
       ctx: ctxFor(item),
       text: taskNotice.text,
+      outcome: taskNotice.outcome,
+      ticketId: taskNotice.ticketId,
     } satisfies TaskNoticeBlock;
   }
   // Task markers place and fold like sub-agent markers, so they share the notice kind.

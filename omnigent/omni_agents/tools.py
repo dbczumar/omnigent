@@ -58,6 +58,7 @@ from omnigent.omni_agents.guidance import (
     TASK_TOOL_NAME,
 )
 from omnigent.omni_agents.hand_offs import (
+    ASKED_BY_LABEL,
     HAND_OFF_CHAT_LABEL,
     HAND_OFF_THREAD_LABEL,
     hand_off_item_id,
@@ -100,6 +101,8 @@ _logger = logging.getLogger(__name__)
 
 #: Names the agent doing an Omni task when it isn't the agent that recorded it.
 VIA_LABEL_KEY = HANDED_OFF_LABEL_KEY
+#: The session of another agent that asked for a task, which hears how it goes.
+ASKED_BY_LABEL_KEY = ASKED_BY_LABEL
 
 
 def _thread_workspace(
@@ -148,6 +151,14 @@ class TaskRecord(BaseModel):
             "isn't you. Left out, your own workers do it."
         ),
     )
+    asked_by_session: str | None = Field(
+        default=None,
+        pattern=r"^[0-9a-f]{32}$",
+        description=(
+            "When another agent's message asked for this, the session id from that "
+            "message's header, so the task names that agent and you can tell it later."
+        ),
+    )
     why: str = Field(
         default="",
         max_length=200,
@@ -163,8 +174,9 @@ _SCHEMA = {
     "description": (
         "Record a task someone gave this Omni Agent, as one ticket on the agent's board. "
         "Returns the ticket's id, number and title, and `reply`: the one hand-off line to "
-        "send back. On the person's first task, `notice` is the privacy note the chat "
-        "already shows them. With `handed_to`, the task is labeled for that agent and "
+        "send back. On the person's first task, if someone else manages the agent, `notice` "
+        "is the privacy note the chat already shows them. With `handed_to`, the task is "
+        "labeled for that agent and "
         "the request is sent into the person's thread with it (`handed_to.session_id`), "
         "starting a turn there; `delivered` is false, and `reply` says why, when it "
         "couldn't be, and the task is marked Stuck. "
@@ -370,17 +382,30 @@ def hand_off_line(
     *,
     via: str | None = None,
     failure: str | None = None,
+    paused: bool = False,
 ) -> str:
     """The chat's whole reply once a task is recorded: its number, its title, who has it.
 
     *via* names the agent doing it, when it isn't this one; *failure* is why the request
-    never reached that agent. The routing reason is never part of it.
+    never reached that agent. *paused* says the doing agent's spend limit holds it; the
+    paused line the tool writes beside the reply names the limit and how to go on. The
+    routing reason is never part of it.
     """
     title = title.rstrip(".")
     if via is None:
+        if paused:
+            return (
+                f"I've recorded {reference}: {title}. It's paused for budget, "
+                "so no work starts yet."
+            )
         return f"I've started on {reference}: {title}. Follow along in the tray."
     if failure is not None:
         return f"I couldn't hand {reference} ({title}) to {via}: {failure}. It's marked Stuck."
+    if paused:
+        return (
+            f"I've handed {reference} ({title}) to {via}, but it's paused for budget, "
+            "so no work starts yet."
+        )
     return f"I've handed {reference} ({title}) to {via}. I'll pass on what it says here."
 
 
@@ -539,6 +564,16 @@ class OmniTaskTools:
         if project is None or agent_block(project.config) is None:
             return _error(f"{TASK_TOOL_NAME} only works in an Omni Agent's sessions")
         labels = [{"key": TASK_LABEL_KEY, "value": ""}]
+        details = record.details.strip()
+        if record.asked_by_session is not None:
+            asker = await to_thread_joined(
+                self._asking_agent, record.asked_by_session, project.user_id
+            )
+            if asker is None:
+                return _error("asked_by_session isn't another agent's session")
+            labels.append({"key": ASKED_BY_LABEL_KEY, "value": record.asked_by_session})
+            # The person reads the description; the session id stays in the label.
+            details = f"Asked by {asker}.\n\n{details}" if details else f"Asked by {asker}."
         handed: dict[str, Any] | None = None
         if record.handed_to is not None:
             # Resolved before filing, so a task is never labeled for an agent it can't reach.
@@ -572,7 +607,7 @@ class OmniTaskTools:
         created = await self._board_tools.call(
             conversation,
             "ticket_create",
-            {"title": title, "description": record.details.strip(), "labels": labels},
+            {"title": title, "description": details, "labels": labels},
             actor,
             request=request,
         )
@@ -631,13 +666,78 @@ class OmniTaskTools:
                 )
                 if flagged.get("isError"):
                     _logger.warning("Couldn't flag hand-off ticket %s Stuck", ticket["id"])
-        # The first task a person records tells them the agent's Managers can see it.
+        if receipt.get("delivered", True) and isinstance(receipt["id"], str):
+            # Said at once, rather than "started" until the failure watch notices the limit.
+            doer = project if handed is None else handed["id"]
+            if await self._paused_at_kickoff(project, receipt["id"], doer):
+                receipt["reply"] = hand_off_line(
+                    reference,
+                    recorded_title,
+                    via=handed["name"] if handed else None,
+                    paused=True,
+                )
+        # A person's first task tells them who else manages the agent and so sees it.
         notice = await to_thread_joined(
             record_first_task_notice, self._factory, conversation, receipt["id"]
         )
         if notice is not None:
             receipt["notice"] = notice
         return {"result": {"output": json.dumps(receipt)}, "isError": False}
+
+    async def _paused_at_kickoff(
+        self, project: Project, ticket_id: str, doer: Project | str
+    ) -> bool:
+        """Whether *doer*'s spend limit already holds the task just recorded on *project*.
+
+        When it does, the chat that recorded it gets the paused line now. The failure watch
+        writes that same line under the same id later, so the chat sees it once.
+        """
+        from omnigent.omni_agents.task_outcomes import post_paused
+
+        try:
+            agent = (
+                doer
+                if not isinstance(doer, str)
+                else await to_thread_joined(self._factory.project, doer, refresh_gate=False)
+            )
+            if agent is None:
+                return False
+            budget = await to_thread_joined(
+                omni_budget.read_budget, self._factory, agent, fresh=True
+            )
+            if budget is None or not budget.at_limit:
+                return False
+        except Exception:
+            _logger.warning("Couldn't check a new task's agent against its limit", exc_info=True)
+            return False
+        # The limit holds it whether or not the line is written, so the reply says so.
+        try:
+            stored = await to_thread_joined(
+                self._factory.tickets.get_ticket, project.id, ticket_id
+            )
+            if stored is not None:
+                await to_thread_joined(
+                    post_paused, self._factory, project, stored, agent=agent, budget=budget
+                )
+        except Exception:
+            _logger.warning("Couldn't tell a chat its new task is paused", exc_info=True)
+        return True
+
+    def _asking_agent(self, session_id: str, owner: str) -> str | None:
+        """The name of *owner*'s agent whose session *session_id* is, else ``None``.
+
+        Another person's agent is never named, so an id can't be used to read its name.
+        """
+        try:
+            session = self._factory.session_conversation(session_id)
+        except OmnigentError:
+            return None
+        if session is None or not session.project_id:
+            return None
+        project = self._factory.project(session.project_id, refresh_gate=False)
+        if project is None or project.user_id != owner or agent_block(project.config) is None:
+            return None
+        return " ".join(project.name.split())[:80] or None
 
     async def _deliver_hand_off(
         self,

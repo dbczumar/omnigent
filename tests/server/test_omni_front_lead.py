@@ -72,6 +72,16 @@ def test_hand_off_line_is_one_line_naming_the_task() -> None:
     assert "\n" not in line
 
 
+def test_hand_off_line_at_the_limit_says_paused_not_started() -> None:
+    own = hand_off_line("T-7", "Open a PR", paused=True)
+    handed = hand_off_line("T-7", "Open a PR", via="Auto J", paused=True)
+    assert own == "I've recorded T-7: Open a PR. It's paused for budget, so no work starts yet."
+    assert handed == (
+        "I've handed T-7 (Open a PR) to Auto J, but it's paused for budget, so no work starts yet."
+    )
+    assert all("started" not in line for line in (own, handed))
+
+
 @pytest.mark.asyncio
 async def test_lookup_stays_in_the_chat_and_a_pr_request_is_handed_off(
     client_for: Any,  # noqa: F811
@@ -118,6 +128,65 @@ async def test_lookup_stays_in_the_chat_and_a_pr_request_is_handed_off(
             "Follow along in the tray."
         )
         assert "\n" not in receipt["reply"]
+    finally:
+        for stop in unregister:
+            stop()
+
+
+@pytest.mark.asyncio
+async def test_a_task_recorded_at_the_spend_limit_says_paused_at_once(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from omnigent.omni_agents.failure_watch import HAND_OFF_STALL_SECONDS, FailureWatch
+    from tests.server.test_omni_failure_watch import _at_limit, _chat_lines, _RecordingDelivery
+
+    client = client_for("factory")
+    unregister = _register(client)
+    try:
+        project_id = _agent_project(db_uri)
+        thread = _agent_in(db_uri, project_id)
+        activated = await client.post(f"/v1/omni-agents/{project_id}/activate", headers=HEADERS)
+        assert activated.status_code == 200, activated.text
+        await _at_limit(client, project_id, monkeypatch)
+        chat_id = thread[ORCHESTRATION_SOURCE_HEADER]
+
+        failed, receipt = await _call(
+            client,
+            thread,
+            TASK_TOOL_NAME,
+            title="Open a PR for the session export fix",
+            details="Asked in the chat.",
+        )
+        assert not failed, receipt
+        reference = receipt["reference"]
+        # The first reply says it's paused, never that it started; the line under it
+        # names the limit and how to go on.
+        assert receipt["reply"] == (
+            f"I've recorded {reference}: Open a PR for the session export fix. "
+            "It's paused for budget, so no work starts yet."
+        )
+        conversations = SqlAlchemyConversationStore(db_uri)
+        paused = [line for line in _chat_lines(conversations, chat_id) if "paused" in line]
+        assert len(paused) == 1 and paused[0].startswith(f"{reference} is paused: ")
+        assert "Raise the limit, or it waits until next month." in paused[0]
+
+        # The failure watch's later pass finds the same line already there.
+        ticket = SqlAlchemyProjectTicketStore(db_uri).get_ticket(project_id, receipt["id"])
+        assert ticket is not None
+        factory = client._transport.app.state.factory
+
+        async def reconcile(project_id: str, ticket_id: str) -> None:
+            return None
+
+        clock = float(ticket.created_at + HAND_OFF_STALL_SECONDS + 240)
+        watch = FailureWatch(
+            factory, conversations, _RecordingDelivery(), reconcile=reconcile, clock=lambda: clock
+        )
+        await watch.check_once()
+        await watch.check_once()
+        assert _chat_lines(conversations, chat_id) == paused
     finally:
         for stop in unregister:
             stop()

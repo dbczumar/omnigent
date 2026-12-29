@@ -1095,7 +1095,7 @@ const NOTICE_QUERY_CLIENT = new QueryClient();
  * One-time note in an Omni Agent's thread, shown on a person's first task: what
  * they put in tasks is visible to the agent's Managers.
  */
-export function TaskNotice({ text }: { text: string }) {
+export function TaskNotice({ text, resolved }: { text: string; resolved?: string }) {
   const scope = useFactoryTicketLinks();
   const conversationId = useScopedConversationId();
   // The chat's own project, from the cached session (no fetch): a notice names the
@@ -1124,12 +1124,20 @@ export function TaskNotice({ text }: { text: string }) {
     <div
       className="not-prose flex w-full items-start gap-2 rounded-md border border-border bg-muted/40 px-3 py-2 text-xs text-muted-foreground"
       data-testid="task-visibility-notice"
+      data-resolved={resolved ? "true" : undefined}
       role="note"
     >
       <EyeIcon aria-hidden="true" className="mt-0.5 size-3.5 shrink-0" />
       <span className="min-w-0 break-words">
-        {splitTaskReferences(text).map((part) =>
-          typeof part === "string" ? part : link(part.reference, part.at),
+        <span className={resolved ? "opacity-60" : undefined}>
+          {splitTaskReferences(text).map((part) =>
+            typeof part === "string" ? part : link(part.reference, part.at),
+          )}
+        </span>
+        {resolved && (
+          <span className="block font-medium text-foreground" data-testid="task-notice-resolved">
+            {resolved}
+          </span>
         )}
       </span>
     </div>

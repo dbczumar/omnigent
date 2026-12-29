@@ -1195,6 +1195,10 @@ export function parseEvent(rawType: string, data: Record<string, unknown>): Stre
           ? (exitPlanModeRaw as Record<string, unknown>)
           : null,
       fileEdit: fileEditRequestFromWire(p.file_edit),
+      gatedToolInput:
+        p.tool_input && typeof p.tool_input === "object" && !Array.isArray(p.tool_input)
+          ? (p.tool_input as Record<string, unknown>)
+          : null,
       ...(typeof cwd === "string" && cwd ? { cwd } : {}),
       codexCommand:
         phase === "codex_command_approval" && typeof command === "string" && command
@@ -1436,6 +1440,8 @@ function parseOutputItem(data: Record<string, unknown>): StreamEvent | null {
     return {
       type: "task_notice",
       text: taskNotice.text,
+      outcome: taskNotice.outcome,
+      ticketId: taskNotice.ticketId,
       itemId,
       responseId,
     } satisfies TaskNoticeEvent;

@@ -6,8 +6,8 @@ import { listedTaskState, taskState } from "./taskState";
 
 const active = { id: "open", name: "To do", is_complete: false, outcome: null } as const;
 
-function listed(overrides: Partial<Pick<GlobalTask, "needs_you" | "stage">>) {
-  return listedTaskState({ needs_you: false, stage: active, ...overrides });
+function listed(overrides: Partial<Pick<GlobalTask, "needs_you" | "stage" | "stuck">>) {
+  return listedTaskState({ needs_you: false, stage: active, stuck: false, ...overrides });
 }
 
 describe("listedTaskState", () => {
@@ -32,10 +32,10 @@ describe("taskState", () => {
   it("gives a task's detail the state its Tasks row shows, from the same stage", () => {
     // A task in the board's first stage reads In progress, not the stage's "To do".
     expect(taskState(ticket, active, "me@example.com")).toBe("In progress");
-    expect(listedTaskState({ needs_you: false, stage: active })).toBe("In progress");
+    expect(listedTaskState({ needs_you: false, stage: active, stuck: false })).toBe("In progress");
     // Nobody has picked it up: both say Not started.
     expect(taskState(ticket, active, "me@example.com", undefined, false)).toBe("Not started");
-    expect(listedTaskState({ needs_you: false, stage: active, started: false })).toBe(
+    expect(listedTaskState({ needs_you: false, stage: active, started: false, stuck: false })).toBe(
       "Not started",
     );
     // Started or not, a finished task is finished.

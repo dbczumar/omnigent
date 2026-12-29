@@ -34,6 +34,7 @@ from omnigent.omni_agents.activation import ensure_agent_active
 from omnigent.omni_agents.automations import agent_level
 from omnigent.omni_agents.deletion import AgentDeletion
 from omnigent.omni_agents.entries import entry_details
+from omnigent.omni_agents.person_time import remember_timezone
 from omnigent.planes.project_records import factory_enabled, validate_mandate
 from omnigent.server.auth import LEVEL_EDIT, LEVEL_READ, AuthProvider
 from omnigent.server.omni_agents import (
@@ -519,10 +520,16 @@ def create_omni_agents_router(
     def check_in(
         request: Request, user_id: str | None, agent: OmniAgent, thread_id: str
     ) -> ScheduledTask | None:
-        """Keep Omni's daily check-in in the owner's thread; never fails the request.
+        """Keep the person's time zone and Omni's daily check-in on the thread.
+
+        Never fails the request.
 
         :returns: A check-in just made, for :func:`arm_check_in` on the event loop.
         """
+        try:
+            remember_timezone(conversation_store, thread_id, request.headers.get(TIMEZONE_HEADER))
+        except Exception:
+            _logger.exception("Could not keep the time zone on thread %s", thread_id)
         if agent.builtin != OMNI_BUILTIN or agent.project.user_id != user_id:
             return None
         timezone = request_timezone(request.headers.get(TIMEZONE_HEADER))

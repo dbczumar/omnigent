@@ -28,6 +28,19 @@ function assistant(stableId: string, text = "reply"): Extract<Bubble, { kind: "a
 }
 
 describe("buildTranscriptTurns", () => {
+  it("leaves a hidden stalled hand-off note out of the turns", () => {
+    const note: Extract<Bubble, { kind: "user" }> = {
+      kind: "user",
+      itemId: "note",
+      origin: "failure_watch",
+      content: [{ type: "input_text", text: "[System: Hand-off not started after 7 min]\nT-1" }],
+    };
+
+    expect(
+      buildTranscriptTurns([user("u0"), assistant("a0"), note]).map((turn) => turn.itemId),
+    ).toEqual(["u0"]);
+  });
+
   it("reuses equal turn records and the array across fresh bubble objects", () => {
     const previous = buildTranscriptTurns([user("u0"), assistant("a0"), user("u1")]);
     const next = buildTranscriptTurns([user("u0"), assistant("a0"), user("u1")], previous);

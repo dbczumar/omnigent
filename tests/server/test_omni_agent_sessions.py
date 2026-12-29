@@ -18,6 +18,7 @@ from omnigent.factory.project_settings import SqlAlchemyFactorySettingsStore, fa
 from omnigent.factory.ticket_store import SqlAlchemyProjectTicketStore
 from omnigent.factory.tools import FactoryTools
 from omnigent.omni_agents.guidance import (
+    CENTRAL_LIST_GUIDANCE,
     CONFLICT_ORDER,
     DEFAULT_AGENT_PURPOSE,
     DELIVERABLES_GUIDANCE,
@@ -121,6 +122,8 @@ async def test_track_message_records_a_task_on_the_agents_board(
         assert text.startswith(guidance)
         assert text.index(UNTRUSTED_INPUT_NOTICE) > text.index(guidance)
         assert INSTRUCTIONS in text
+        # Omni watches the other agents' tasks in its list without taking them over.
+        assert CENTRAL_LIST_GUIDANCE in text
 
         # The bridge offers the task tool next to the board tools.
         listed = await _rpc(client, thread, "tools/list")
@@ -189,6 +192,8 @@ async def test_a_created_agent_and_its_workers_take_the_clear_next_step(
         assert KEEP_GOING_GUIDANCE in text
         assert SCRATCH_FILES_GUIDANCE in text
         assert DELIVERABLES_GUIDANCE in text
+        # Only the built-in Omni's list carries other agents' tasks.
+        assert CENTRAL_LIST_GUIDANCE not in text
 
         conversations.set_labels(conv.id, {PROJECT_IDENTITY_LABEL_KEY: "0" * 32})
         role = conversations.get_conversation(conv.id)

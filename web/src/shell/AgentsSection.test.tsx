@@ -132,6 +132,24 @@ it("collapses a creator by default once its agents aren't new", async () => {
   expect(screen.queryByTestId("sidebar-agent-deploys-new")).toBeNull();
 });
 
+it("gives an agent row's actions phone-size tap targets side by side", async () => {
+  const deploys = agent("deploys");
+  api.listOmniAgents.mockResolvedValue([
+    omni,
+    deploys,
+    agent("builder", { created_by: deploys.id, parent_id: deploys.id }),
+  ]);
+  renderSection();
+
+  const menu = await screen.findByTestId("sidebar-agent-deploys-menu");
+  const caret = screen.getByTestId("sidebar-agent-deploys-caret");
+  for (const button of [menu, caret]) expect(button).toHaveClass("mobile-touch-target");
+  // Each is 44px wide on a phone: the caret sits at the edge and the menu one target in.
+  expect(caret).toHaveClass("max-md:right-0");
+  expect(menu).toHaveClass("max-md:right-11");
+  expect(screen.getByTestId("sidebar-agent-deploys")).toHaveClass("max-md:pr-[5.5rem]");
+});
+
 it("offers the agent row actions and Promote moves the agent to the top level", async () => {
   const nested = agent("deploys", { created_by: omni.id, parent_id: omni.id, is_new: true });
   const promoted = { ...nested, parent_id: null, promoted: true, is_new: false };

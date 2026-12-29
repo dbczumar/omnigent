@@ -164,9 +164,9 @@ class CostBuffer:
         start: bool = True,
     ) -> None:
         self._runtime, self._capacity, self._clock = runtime, capacity, clock
-        self._totals: dict[_Total, int] = {}
+        self._totals: dict[_Entry, int] = {}
         #: The totals a running flush took. They count toward the capacity until it ends.
-        self._in_flight: dict[_Total, int] = {}
+        self._in_flight: dict[_Entry, int] = {}
         #: How many different totals are buffered or in flight, at most the capacity.
         self._held = 0
         self._lock = threading.Lock()
@@ -285,12 +285,12 @@ class CostBuffer:
                 self._put_back(retry)
             return written
 
-    def _write_all(
+    def _write_all[Amount: (_Total, _TicketTotal)](
         self,
         workspace: int,
         project: str,
         kind: str,
-        amounts: "dict[_Total, int] | dict[_TicketTotal, int]",
+        amounts: dict[Amount, int],
         retry: dict[_Entry, int],
         final: bool,
     ) -> set[str]:

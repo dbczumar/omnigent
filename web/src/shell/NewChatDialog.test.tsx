@@ -1,3 +1,11 @@
+import type * as AgentLaunchDefaultsModule from "@/hooks/useAgentLaunchDefaults";
+
+// A plain chat asks the host for its strongest model; most tests count fetch calls, so that
+// lookup is stubbed out unless a test sets it.
+vi.mock("@/hooks/useAgentLaunchDefaults", async (importOriginal) => ({
+  ...(await importOriginal<typeof AgentLaunchDefaultsModule>()),
+  useChatLaunchDefaults: vi.fn(() => ({ data: undefined, pending: false })),
+}));
 import genieCodeLogo from "@/assets/genie-code-logo.svg";
 import { MOBILE_BREAKPOINT_PX } from "@/hooks/useIsMobileViewport";
 import { EditorView } from "@codemirror/view";
@@ -3286,7 +3294,6 @@ describe("NewChatLandingScreen cached picker preview", () => {
     renderLanding();
     pickPermissionOption("plan");
     fireEvent.pointerDown(screen.getByTestId("new-chat-landing-agent-select"), { button: 0 });
-    fireEvent.click(screen.getByTestId("new-chat-landing-custom-agents"));
     fireEvent.click(screen.getByTestId("new-chat-landing-create-agent"));
     await waitFor(() => expect(screen.getByTestId("create-agent-dialog")).toBeVisible());
     fireEvent.change(screen.getByTestId("create-agent-name"), { target: { value: "my-agent" } });
@@ -6563,6 +6570,8 @@ describe("NewChatLandingScreen", () => {
     fireEvent.pointerMove(submit.parentElement!, { pointerType: "mouse" });
 
     expect(await screen.findByRole("tooltip")).toHaveTextContent("Enter a message to get started");
+    // An empty draft explains itself, so nothing is added below the composer.
+    expect(screen.queryByTestId("new-chat-landing-submit-reason")).not.toBeInTheDocument();
   });
 
   it.each(["message", "attachment"] as const)(
@@ -6584,7 +6593,8 @@ describe("NewChatLandingScreen", () => {
         });
       }
       const reason = "Please choose a host and working directory";
-      expect(screen.queryByText(reason)).not.toBeInTheDocument();
+      // Said in words below the composer, not only on hover.
+      expect(screen.getByTestId("new-chat-landing-submit-reason")).toHaveTextContent(reason);
       const submit = screen.getByTestId("new-chat-landing-submit");
       const trigger = submit.parentElement!;
       expect(submit).toBeDisabled();
@@ -6621,6 +6631,7 @@ describe("NewChatLandingScreen", () => {
       fireEvent.click(screen.getByTestId("workspace-picker-select"));
       await waitFor(() => expect(submit).toBeEnabled());
       expect(screen.queryByText(reason)).not.toBeInTheDocument();
+      expect(screen.queryByTestId("new-chat-landing-submit-reason")).not.toBeInTheDocument();
       expect(trigger).toHaveAttribute("tabindex", "-1");
       expect(trigger).not.toHaveAttribute("aria-disabled");
     },
@@ -11840,15 +11851,41 @@ describe("NewChatLandingScreen custom-agent sandbox gating", () => {
         screen.getByTestId("new-chat-landing-host-chip").getAttribute("aria-label"),
       ).not.toContain("Sandbox"),
     );
-    // Open the create dialog through the custom-agents submenu.
+    // "Create custom agent" is a top-level row.
     fireEvent.pointerDown(screen.getByTestId("new-chat-landing-agent-select"), { button: 0 });
-    fireEvent.click(screen.getByTestId("new-chat-landing-custom-agents"));
     const createItem = screen.getByTestId("new-chat-landing-create-agent");
     fireEvent.click(createItem);
     await waitFor(() => expect(screen.getByTestId("create-agent-dialog")).toBeVisible());
     for (const field of ["name", "description", "harness", "model", "instructions", "add-mcp"]) {
       expect(screen.getByTestId(`create-agent-${field}`)).toBeVisible();
     }
+  });
+
+  it("shows 'Create custom agent' as a top-level row and no Other... when there are no custom agents", () => {
+    renderLanding();
+    fireEvent.pointerDown(screen.getByTestId("new-chat-landing-agent-select"), { button: 0 });
+    expect(screen.getByTestId("new-chat-landing-create-agent")).toBeVisible();
+    expect(screen.queryByTestId("new-chat-landing-custom-agents")).toBeNull();
+  });
+
+  it("keeps 'Create custom agent' top-level beside Other... when custom agents exist", async () => {
+    mockAgents([
+      ...DEFAULT_LANDING_AGENTS,
+      testAgent("ag_orion", "orion", { display_name: "Orion", builtin: false, mine: true }),
+    ]);
+    renderLanding();
+    fireEvent.pointerDown(screen.getByTestId("new-chat-landing-agent-select"), { button: 0 });
+    const menu = screen.getByRole("menu");
+    const other = await screen.findByTestId("new-chat-landing-custom-agents");
+    const create = screen.getByTestId("new-chat-landing-create-agent");
+    expect(other.closest('[role="menu"]')).toBe(menu);
+    expect(create.closest('[role="menu"]')).toBe(menu);
+    fireEvent.click(other);
+    const flyout = (await screen.findByTestId("new-chat-landing-agent-ag_orion")).closest(
+      '[role="menu"]',
+    );
+    expect(flyout).not.toBe(menu);
+    expect(within(flyout as HTMLElement).queryByTestId("new-chat-landing-create-agent")).toBeNull();
   });
 
   it("lists your own agent on a native harness under Other..., not among the harnesses", async () => {
@@ -11874,7 +11911,6 @@ describe("NewChatLandingScreen custom-agent sandbox gating", () => {
     const agentPicker = screen.getByTestId("new-chat-landing-agent-select");
     expect(agentPicker).toHaveAccessibleName(/Claude Code/);
     fireEvent.pointerDown(agentPicker, { button: 0 });
-    fireEvent.click(screen.getByTestId("new-chat-landing-custom-agents"));
     fireEvent.click(screen.getByTestId("new-chat-landing-create-agent"));
 
     const dialog = await screen.findByTestId("create-agent-dialog");
@@ -11892,7 +11928,6 @@ describe("NewChatLandingScreen custom-agent sandbox gating", () => {
   it("hides Import bundle on a server without agent install", async () => {
     renderLanding();
     fireEvent.pointerDown(screen.getByTestId("new-chat-landing-agent-select"), { button: 0 });
-    fireEvent.click(screen.getByTestId("new-chat-landing-custom-agents"));
     fireEvent.click(screen.getByTestId("new-chat-landing-create-agent"));
     await screen.findByTestId("create-agent-dialog");
     expect(screen.queryByTestId("create-agent-import")).toBeNull();
@@ -11916,7 +11951,6 @@ describe("NewChatLandingScreen custom-agent sandbox gating", () => {
 
     const agentPicker = screen.getByTestId("new-chat-landing-agent-select");
     fireEvent.pointerDown(agentPicker, { button: 0 });
-    fireEvent.click(screen.getByTestId("new-chat-landing-custom-agents"));
     fireEvent.click(screen.getByTestId("new-chat-landing-create-agent"));
     await screen.findByTestId("create-agent-dialog");
     fireEvent.change(screen.getByTestId("create-agent-import-input"), {
@@ -11939,7 +11973,6 @@ describe("NewChatLandingScreen custom-agent sandbox gating", () => {
     renderLanding({ agent_install: true });
 
     fireEvent.pointerDown(screen.getByTestId("new-chat-landing-agent-select"), { button: 0 });
-    fireEvent.click(screen.getByTestId("new-chat-landing-custom-agents"));
     fireEvent.click(screen.getByTestId("new-chat-landing-create-agent"));
     await screen.findByTestId("create-agent-dialog");
     fireEvent.change(screen.getByTestId("create-agent-import-input"), {
@@ -11968,7 +12001,6 @@ describe("NewChatLandingScreen custom-agent sandbox gating", () => {
       ).not.toContain("Sandbox"),
     );
     fireEvent.pointerDown(screen.getByTestId("new-chat-landing-agent-select"), { button: 0 });
-    fireEvent.click(screen.getByTestId("new-chat-landing-custom-agents"));
     fireEvent.click(screen.getByTestId("new-chat-landing-create-agent"));
     await waitFor(() => expect(screen.getByTestId("create-agent-dialog")).toBeTruthy());
     fireEvent.change(screen.getByTestId("create-agent-name"), { target: { value: "my-agent" } });
@@ -12280,6 +12312,13 @@ describe("NewChatLandingScreen agent picker (mobile drill-in)", () => {
   function openPicker(): void {
     fireEvent.pointerDown(screen.getByTestId("new-chat-landing-agent-select"), { button: 0 });
   }
+
+  it("shows 'Create custom agent' on the main page and no Other... with no custom agents", () => {
+    renderLanding();
+    openPicker();
+    expect(screen.getByTestId("new-chat-landing-create-agent")).toBeVisible();
+    expect(screen.queryByTestId("new-chat-landing-custom-agents")).toBeNull();
+  });
 
   it("keeps the phone composer docked with glass and safe-area padding", async () => {
     renderLanding(FACTORY_IDEAS_INFO);
@@ -16604,7 +16643,10 @@ describe("NewChatLandingScreen agent landing", () => {
     const cards = screen.getAllByTestId("agent-starter");
     expect(cards).toHaveLength(4);
     expect(cards[0]).toHaveTextContent("Find work for me");
-    expect(screen.queryByTestId("new-chat-landing-permission-chip")).toBeNull();
+    // The new chat says which mode it will run in before the first send.
+    expect(await screen.findByTestId("new-chat-landing-permission-chip")).toHaveTextContent(
+      "Auto",
+    );
 
     await waitFor(() => expect(cards[0]).toBeEnabled());
     fireEvent.click(cards[0]);
@@ -16634,6 +16676,20 @@ describe("NewChatLandingScreen agent landing", () => {
     expect(
       JSON.parse(localStorage.getItem("omnigent:last-mode-by-harness") ?? "{}")["claude-native"],
     ).toMatchObject({ mode: "default", modeChosen: "1" });
+  });
+
+  it("runs an agent's new chat in the mode picked on its chip", async () => {
+    renderLanding({}, "/?project=Omni");
+    const cards = await screen.findAllByTestId("agent-starter");
+    await waitFor(() =>
+      expect(screen.getByTestId("new-chat-landing-permission-chip")).toHaveTextContent("Auto"),
+    );
+    pickPermissionOption("default");
+    expect(screen.getByTestId("new-chat-landing-permission-chip")).toHaveTextContent("Manual");
+    await waitFor(() => expect(cards[0]).toBeEnabled());
+    fireEvent.click(cards[0]);
+    const { body } = await readCreateBody();
+    expect(body.terminal_launch_args).toEqual(["--permission-mode", "default"]);
   });
 
   it("shows the agent's Tasks beside the greeting before its thread exists", async () => {

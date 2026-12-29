@@ -298,6 +298,34 @@ def _task_project(ticket: Ticket, visible: dict[str, Project]) -> dict[str, str]
     return {"id": project.id, "name": project.name}
 
 
+def _linked_task(
+    factory: FactoryRuntime, project: Project, visible: list[tuple[Project, int]]
+) -> tuple[Ticket, TicketFamily] | None:
+    """The task *project* realizes, with its family, when the caller can see its board.
+
+    Both ends must name each other, as :func:`_task_project` requires.
+    """
+    from omnigent.omni_agents.task_projects import linked_task, task_project_id
+
+    if agent_block(project.config) is not None:
+        return None
+    link = linked_task(project)
+    if link is None or link[0] == project.id:
+        return None
+    board, ticket_id = link
+    if not any(candidate.id == board for candidate, _level in visible):
+        return None
+    ticket = factory.tickets.get_ticket(board, ticket_id)
+    if ticket is None or task_project_id(ticket) != project.id:
+        return None
+    family = factory.tickets.get_family(board, ticket_id)
+    return ticket, family if family is not None else TicketFamily(None, [])
+
+
+def _visible_entry(visible: list[tuple[Project, int]], ticket: Ticket) -> tuple[Project, int]:
+    return next(entry for entry in visible if entry[0].id == ticket.project_id)
+
+
 #: The agent chat's task filters, for one agent's board.
 AgentTaskFilter = Literal["mine", "projects", "all"]
 
@@ -314,11 +342,14 @@ def list_tasks(
     """The caller's Tasks list: one ticket read across all their projects.
 
     *project_id* narrows it to one board, such as an agent's admin board in its chat;
-    a board the caller can't see reads as empty. An agent's board also carries the
+    a board the caller can't see reads as empty. A project that realizes an agent's
+    task also lists that task, which its own milestones fold into, as the board shows
+    it at the top. An agent's board also carries the
     tasks of the agents it made that the caller can see, each marked ``via`` that
     agent's name: the creator handed that work over but still answers for it. The
-    caller's own Omni also lists every question on another board that's waiting on
-    them, such as a shared agent's request for their approval, marked the same way.
+    caller's own Omni is the central list: the Tasks page's Mine across every board
+    they can see, each other board's rows marked ``via`` it, so a shared agent's
+    question for them is in its Waiting on you too.
 
     *agent_filter* is the agent chat's filter over *project_id*, in place of *show*:
     ``mine`` is the tasks the caller requested; ``projects`` is milestones whose task
@@ -341,10 +372,15 @@ def list_tasks(
             "Only Managers can see all of this agent's tasks", code=ErrorCode.FORBIDDEN
         )
     via: dict[str, str] = {}
-    # Boards whose tickets show only while waiting on the caller.
-    waiting_boards: set[str] = set()
+    omni_mine = False
+    # Another board's one ticket a project lists: the task the project realizes.
+    linked: tuple[Ticket, TicketFamily] | None = None
     if project_id is not None and project_id in projects:
         creator = projects[project_id][0]
+        # Only the project page's list carries it; the agent chat's filters read agent boards.
+        linked = _linked_task(factory, creator, visible) if agent_filter is None else None
+        if linked is not None:
+            projects.setdefault(linked[0].project_id, _visible_entry(visible, linked[0]))
         for project, level in visible:
             block = agent_block(project.config)
             # A created agent always shares its creator's owner; anything else claiming
@@ -357,29 +393,24 @@ def list_tasks(
             ):
                 projects[project.id] = (project, level)
                 via[project.id] = project.name
-        if creator.user_id == user_id and _builtin(agent_block(creator.config)) == OMNI_BUILTIN:
+        # The caller's own Omni is the central list: the Tasks page's Mine across every
+        # board they can see, each other board's rows marked via it.
+        omni_mine = (
+            creator.user_id == user_id and _builtin(agent_block(creator.config)) == OMNI_BUILTIN
+        )
+        if omni_mine:
             for project, level in visible:
                 if project.id not in projects:
                     projects[project.id] = (project, level)
                     via[project.id] = project.name
-                    waiting_boards.add(project.id)
+    linked_board = linked[0].project_id if linked is not None else None
     recent = factory.tickets.list_recent_families_across(
-        [key for key in projects if key not in waiting_boards], limit=TASKS_READ_MAX
+        [key for key in projects if key != linked_board],
+        limit=TASKS_READ_MAX,
     )
     truncated = len(recent) >= TASKS_READ_MAX
-    if waiting_boards:
-        # Labels are sealed, so asks can't be filtered in the query: like the Tasks page,
-        # this reads the latest tickets and flags the list as truncated when it fills.
-        waiting = factory.tickets.list_recent_families_across(
-            sorted(waiting_boards), limit=TASKS_READ_MAX
-        )
-        truncated = truncated or len(waiting) >= TASKS_READ_MAX
-        asking = [
-            (ticket, family)
-            for ticket, family in waiting
-            if needs_human(ticket.labels) is not None
-        ]
-        recent = sorted([*recent, *asking], key=lambda entry: -entry[0].updated_at)
+    if linked is not None:
+        recent = sorted([*recent, linked], key=lambda entry: -entry[0].updated_at)
     tickets = [ticket for ticket, _family in recent]
     families = {(ticket.project_id, ticket.id): family for ticket, family in recent}
     now = now_epoch()
@@ -511,6 +542,9 @@ def list_tasks(
 
     def filtered(ticket: Ticket) -> bool:
         row = built[(ticket.project_id, ticket.id)]
+        if omni_mine:
+            # The same rule as the Tasks page's Mine, so the two lists can't drift apart.
+            return row["mine"]
         if agent_filter is None:
             return show == "all" or row["mine"]
         # A question for the caller is theirs under any filter, for Waiting on you.
@@ -524,11 +558,7 @@ def list_tasks(
 
     def shown(ticket: Ticket) -> bool:
         row = built[(ticket.project_id, ticket.id)]
-        if ticket.project_id in waiting_boards:
-            # Another board's question shows only while it waits on the caller.
-            if not row["needs_you"]:
-                return False
-        elif not filtered(ticket):
+        if not filtered(ticket):
             return False
         return not (row["state"] == "done" and (done_days == 0 or ticket.updated_at < done_since))
 
@@ -549,7 +579,11 @@ def list_tasks(
         elif key not in emitted:
             continue
         rows.append(built[key])
-    listed = [(project, level) for project, level in projects.values() if project.id not in via]
+    listed = [
+        (project, level)
+        for project, level in projects.values()
+        if project.id not in via and project.id != linked_board
+    ]
     return {
         "object": "list",
         "data": rows,

@@ -20,6 +20,7 @@ import {
 import { useNavigate } from "@/lib/routing";
 import { cn } from "@/lib/utils";
 import { useViewerId } from "@/hooks/useViewerId";
+import { openGlobalTask } from "@/pages/globalTasks/openGlobalTask";
 import { TaskList, useTaskList } from "@/pages/globalTasks/TaskList";
 import { groupTasks } from "@/pages/globalTasks/taskGrouping";
 import { personName } from "@/projectHome/factoryTicketLabels";
@@ -171,7 +172,10 @@ function AgentTaskList({
     return [...(own != null ? [formatUsd(own)] : []), ...paidBy.map(paidByLine)].join(" · ");
   };
   const openTask = (task: GlobalTask) => {
-    if (conversationId) {
+    if (task.via) {
+      // Another agent owns it, so it opens in the viewer's thread with that agent.
+      void openGlobalTask(task, navigate);
+    } else if (conversationId) {
       focusTask(conversationId, {
         projectId: task.project_id,
         ticketId: task.id,
@@ -184,8 +188,14 @@ function AgentTaskList({
     }
   };
 
-  // The month's results sit beside its spend, so they're for the same people.
-  const activity = agent != null && canEditOmniAgent(agent) ? (agent.activity ?? null) : null;
+  // The month's results sit beside its spend, so they're for the same people. The nav's list
+  // may predate the board being turned on, so a missing count reads as none yet.
+  const showActivity = agent != null && canEditOmniAgent(agent);
+  const activity = showActivity ? (agent.activity ?? null) : null;
+  const results =
+    activity != null && (activity.merged_prs || activity.tasks_done)
+      ? inThisMonth(activity.summary)
+      : "No results yet";
   const showSpend = spend?.tracked === true;
   const filterBar =
     filters.length > 0 ? (
@@ -241,14 +251,12 @@ function AgentTaskList({
       data-testid="agent-tasks-panel"
     >
       {filterBar}
-      {(activity?.summary || showSpend) && (
+      {showActivity && (
         <section data-testid="agent-activity" className="mb-4">
           <SectionHeading title="Activity" count="This month" />
-          {activity?.summary && (
-            <p className="text-xs text-foreground" data-testid="agent-activity-summary">
-              {activity.summary}
-            </p>
-          )}
+          <p className="text-xs text-foreground" data-testid="agent-activity-summary">
+            {results}
+          </p>
           {spend && showSpend && (
             <p
               className={cn(
@@ -258,7 +266,12 @@ function AgentTaskList({
               data-testid="agent-spend"
               title="Approximate: every session on this agent's board, at known model prices."
             >
-              {spendSummary(spend)}
+              {inThisMonth(spendSummary(spend))}
+            </p>
+          )}
+          {spend && !showSpend && (
+            <p className="text-xs text-muted-foreground" data-testid="agent-spend">
+              Spend shows once this agent&apos;s board is on.
             </p>
           )}
           {spend && showSpend && spend.tasks.status === "ready" && (
@@ -313,6 +326,11 @@ function AgentTaskList({
       )}
     </div>
   );
+}
+
+/** A line under the "This month" heading, which already says when. */
+function inThisMonth(line: string): string {
+  return line.replace(/ this month$/, "");
 }
 
 function SectionHeading({ title, count }: { title: string; count: string }) {

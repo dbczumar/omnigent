@@ -243,6 +243,8 @@ export interface ElicitationRequest {
   exitPlanMode?: Record<string, unknown> | null;
   /** Claude-native file-edit prompts only: the full tool call, so the card can show a diff. */
   fileEdit?: FileEditRequest | null;
+  /** Claude-native prompts no structured extra describes: the whole gated tool input. */
+  gatedToolInput?: Record<string, unknown> | null;
   /**
    * Producer-supplied extra (codex-native command approvals only):
    * structured command details that let the UI render the approval
@@ -525,6 +527,8 @@ export interface HarnessSwitched {
 export interface TaskNoticeEvent {
   type: "task_notice";
   text: string;
+  outcome?: string;
+  ticketId?: string;
   itemId: string;
   responseId: string;
 }

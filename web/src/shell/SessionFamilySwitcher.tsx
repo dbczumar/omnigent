@@ -200,7 +200,8 @@ function SessionFamilyMenuItem({
         )}
         {icon}
         {show.includes("harness") && (
-          <span className="flex size-4 shrink-0 items-center justify-center">
+          // The item is named by its title alone, as in the sidebar.
+          <span aria-hidden className="flex size-4 shrink-0 items-center justify-center">
             <SessionHarnessIcon
               conversation={member}
               testId="header-session-family-harness"

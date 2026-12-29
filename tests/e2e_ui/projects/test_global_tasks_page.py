@@ -171,3 +171,58 @@ def test_phone_tapping_an_agent_task_shows_its_detail_with_a_way_back(
     page.go_back()
     expect(page).to_have_url(re.compile(r"/inbox$"), timeout=30_000)
     expect(row).to_be_visible(timeout=30_000)
+
+
+def _ask_with_context(page: Page, board_server: tuple[str, str]) -> str:
+    """Raises an ask that carries Waiting/Meanwhile context; returns the ticket id."""
+    base_url, db_uri = board_server
+    board = _board(base_url, f"keys-{uuid.uuid4().hex[:6]}")
+    asked = _post(base_url, f"/v1/projects/{board}/tickets", {"title": "Rotate the signing key"})
+    me = str(asked["requested_by"])
+    ask = Ask(
+        QUESTION,
+        (me,),
+        "Rotate the key tonight or after the release? "
+        "Waiting: the rotation step. Meanwhile: drafting the runbook.",
+    )
+    SqlAlchemyProjectTicketStore(db_uri).edit_ticket(
+        board,
+        str(asked["id"]),
+        actor=EventActor(user_id=me, session_id=uuid.uuid4().hex),
+        edit=lambda _project, ticket, _event: TicketChange(
+            labels=[*ticket.labels, {"key": "needs-human", "value": "rotation time"}],
+            events=[(ASK_EVENT, ask.payload())],
+        ),
+    )
+    page.goto(f"{base_url}/inbox")
+    return str(asked["id"])
+
+
+def _expect_question_then_context(page: Page, ticket_id: str, shot: str) -> None:
+    question = page.get_by_test_id(f"task-row-subtitle-{ticket_id}")
+    expect(question).to_have_text("Rotate the key tonight or after the release?", timeout=60_000)
+    expect(question).to_have_css("font-weight", "600")
+    context = page.get_by_test_id(f"task-row-ask-context-{ticket_id}")
+    expect(context).to_have_text("Waiting: the rotation step. Meanwhile: drafting the runbook.")
+    if shots := os.environ.get("GLOBAL_TASKS_SCREENSHOT_DIR"):
+        page.screenshot(path=str(Path(shots) / shot), full_page=True)
+
+
+@_DESKTOP
+@pytest.mark.timeout(300)
+def test_an_asks_waiting_and_meanwhile_sit_muted_under_its_question(
+    page: Page, board_server: tuple[str, str]
+) -> None:
+    ticket_id = _ask_with_context(page, board_server)
+    _expect_question_then_context(page, ticket_id, "tasks-page-ask-context.png")
+
+
+@_PHONE
+@pytest.mark.timeout(300)
+def test_phone_an_asks_context_wraps_to_at_most_two_lines(
+    page: Page, board_server: tuple[str, str]
+) -> None:
+    ticket_id = _ask_with_context(page, board_server)
+    _expect_question_then_context(page, ticket_id, "tasks-page-phone-ask-context.png")
+    context = page.get_by_test_id(f"task-row-ask-context-{ticket_id}")
+    expect(context).to_have_css("-webkit-line-clamp", "2")

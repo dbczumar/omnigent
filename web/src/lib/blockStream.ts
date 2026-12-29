@@ -857,6 +857,8 @@ function* processEvent(state: ReducerState, event: StreamEvent): Generator<AnyBl
         type: "task_notice",
         ctx: ctx(state, event.itemId || null, event.responseId || null),
         text: event.text,
+        outcome: event.outcome,
+        ticketId: event.ticketId,
       } satisfies TaskNoticeBlock;
       return;
     }
@@ -985,6 +987,7 @@ function* processEvent(state: ReducerState, event: StreamEvent): Generator<AnyBl
         ...(event.journalStep ? { journalStep: event.journalStep } : {}),
         exitPlanMode: event.exitPlanMode,
         fileEdit: event.fileEdit,
+        gatedToolInput: event.gatedToolInput,
         ...(event.cwd ? { cwd: event.cwd } : {}),
         codexCommand: event.codexCommand,
         allowAllEdits: event.allowAllEdits,

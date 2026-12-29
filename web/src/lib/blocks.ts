@@ -629,6 +629,10 @@ export interface TaskNoticeBlock {
   type: "task_notice";
   ctx: BlockContext;
   text: string;
+  /** How the task ended, for a task's outcome line (e.g. "stuck", "paused"). */
+  outcome?: string;
+  /** The task an outcome line names. */
+  ticketId?: string;
 }
 
 /** A file artifact produced by the agent. */
@@ -751,6 +755,11 @@ export interface ElicitationBlock {
   exitPlanMode?: Record<string, unknown> | null;
   /** Claude-native file-edit prompts only: the full tool call, so the card can show a diff. */
   fileEdit?: FileEditRequest | null;
+  /**
+   * Claude-native prompts no structured extra describes: the whole gated
+   * tool input, which ``contentPreview`` cuts at 1024 characters.
+   */
+  gatedToolInput?: Record<string, unknown> | null;
   /**
    * Structured Codex command-approval payload. Present for
    * codex-native command approvals so the card can show command,

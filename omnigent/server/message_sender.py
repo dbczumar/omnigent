@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from typing import Any
 
 from omnigent.harness_aliases import canonicalize_harness
 from omnigent.harness_plugins import harness_capabilities
 from omnigent.inner.native_attachments import framework_text_notice_block
 from omnigent.runtime.prompt import names_sender, sender_context_enabled, sender_notice
+
+logger = logging.getLogger(__name__)
 
 # Harnesses whose executors read framework notices: OpenAI Agents as system
 # context, the Claude SDK and Claude Code through their prompt-hook context.
@@ -54,14 +57,17 @@ def _is_harness_command(content: list[dict[str, Any]], harness: str | None) -> b
 
 
 def claude_native_content_with_sender(
-    content: list[dict[str, Any]], sender: str | None, role: str | None = None
+    content: list[dict[str, Any]],
+    sender: str | None,
+    role: str | None = None,
+    today: str | None = None,
 ) -> list[dict[str, Any]]:
     """Add the sender beside a Claude Code message; its typed text stays as sent.
 
     Commands the terminal runs itself get no context, so a notice can't linger
     for the next prompt typed directly in the terminal.
     """
-    return runner_message_content(content, sender, "claude-native", role)
+    return runner_message_content(content, sender, "claude-native", role, today)
 
 
 def _with_notice(
@@ -82,11 +88,35 @@ def runner_message_content(
     sender: str | None,
     harness: str | None,
     role: str | None = None,
+    today: str | None = None,
 ) -> list[dict[str, Any]]:
-    """Name the sender, and their role on the agent when known, beside the message."""
+    """Name the sender, and their role on the agent when known, beside the message.
+
+    :param today: The date line from :func:`sender_today`, for an agent's chat.
+    """
     if _notice_harness(harness) not in _NOTICE_HARNESSES or not names_sender(content, sender):
         return content
-    return _with_notice(content, sender_notice(sender, role), harness)
+    notice = sender_notice(sender, role)
+    if today:
+        notice = f"{notice}\n{today}"
+    return _with_notice(content, notice, harness)
+
+
+def sender_today(factory: Any, conversation: Any) -> str | None:
+    """Today's date in the person's time zone, for a chat with an agent (blocking).
+
+    ``None`` outside an agent's project, where no person's time zone is kept.
+    """
+    if factory is None:
+        return None
+    from omnigent.omni_agents.person_time import agent_chat_today
+
+    # The date is context; a failed read leaves it out rather than failing the send.
+    try:
+        return agent_chat_today(factory, conversation)
+    except Exception:  # noqa: BLE001 - the date is optional context
+        logger.warning("Couldn't read today's date for an agent chat", exc_info=True)
+        return None
 
 
 def runner_delivery_content(

@@ -7,7 +7,9 @@ server's SQLite file the way a runner-bound session is stored, then proves:
 - Bob's chat can't get, list, search or read events for Alice's task;
 - Bob's chat can't message Alice's thread, even with access to it;
 - a worker on Alice's task reports to Alice's thread, never to Bob's;
-- a worker on Bob's task can't comment on or edit Alice's task, and files for Bob.
+- a worker on Bob's task can't comment on or edit Alice's task, and files for Bob;
+- the first-task privacy notice shows only when someone else manages the agent, and
+  names them.
 """
 
 from __future__ import annotations
@@ -24,6 +26,7 @@ import httpx
 import pytest_asyncio
 
 from omnigent.factory.ticket_store import SqlAlchemyProjectTicketStore
+from omnigent.omni_agents.notice import task_visibility_notice_text
 from omnigent.omni_agents.scope import (
     OUT_OF_SCOPE,
     WORKER_NOT_REQUESTER,
@@ -47,6 +50,7 @@ from tests.server.test_omni_agent_scope import (
     _ids,
     _make_manager,
     _message,
+    _notices,
     _refused_with,
     _session,
     _share,
@@ -199,3 +203,23 @@ async def test_a_ticket_worker_cant_write_onto_another_persons_ticket(
         client, worker, "ticket_comment", ticket_id=bob_task, text="Rotated in staging"
     )
     assert not failed, receipt
+
+
+async def test_the_privacy_notice_names_who_else_manages_the_agent(
+    factory_server: tuple[httpx.AsyncClient, str],
+) -> None:
+    client, db_uri = factory_server
+    project_id = await _shared_agent(client, db_uri)
+    alice = _session(db_uri, project_id, ALICE)
+    bob = _session(db_uri, project_id, BOB)
+
+    # Alice owns the agent and nobody else manages it: no notice.
+    failed, receipt = await _call(client, alice, "omni_task_record", title="Book the venue")
+    assert not failed and "notice" not in receipt
+    assert _notices(db_uri, alice) == []
+
+    # Bob, an Editor, is told by name that Alice sees his tasks.
+    failed, receipt = await _call(client, bob, "omni_task_record", title="Print badges")
+    assert not failed and receipt["notice"] == task_visibility_notice_text([ALICE])
+    [notice] = _notices(db_uri, bob)
+    assert notice.data.resource == {"text": task_visibility_notice_text([ALICE])}

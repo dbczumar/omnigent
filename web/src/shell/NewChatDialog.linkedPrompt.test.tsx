@@ -1,3 +1,11 @@
+import type * as AgentLaunchDefaultsModule from "@/hooks/useAgentLaunchDefaults";
+
+// A plain chat asks the host for its strongest model; most tests count fetch calls, so that
+// lookup is stubbed out unless a test sets it.
+vi.mock("@/hooks/useAgentLaunchDefaults", async (importOriginal) => ({
+  ...(await importOriginal<typeof AgentLaunchDefaultsModule>()),
+  useChatLaunchDefaults: vi.fn(() => ({ data: undefined, pending: false })),
+}));
 // A `?prompt=` link must survive the landing composer being remounted or the
 // page reloading right after the link is consumed, as an embedding host can do.
 // Unsent text, typed or linked, must survive a reload too.

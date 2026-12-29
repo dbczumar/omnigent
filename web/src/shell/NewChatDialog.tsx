@@ -279,7 +279,7 @@ import {
 import { getCliServerUrl, getOmnigentHostConfig, getOmnigentServerIdentity } from "@/lib/host";
 import { quoteShellArgument } from "@/lib/shell";
 import { readLastAgentId, writeLastAgentId } from "@/lib/agentPreferences";
-import { useAgentLaunchDefaults } from "@/hooks/useAgentLaunchDefaults";
+import { useAgentLaunchDefaults, useChatLaunchDefaults } from "@/hooks/useAgentLaunchDefaults";
 import {
   onProjectLaunchDefaultsCleared,
   readProjectLaunchDefaults,
@@ -532,6 +532,9 @@ import {
 const SERVER_BUILD_HOST_WAIT_MS = 2 * 60_000;
 const SERVER_BUILD_HOST_REFETCH_MS = 5_000;
 
+/** Start's reason while the draft is empty, which needs no note below the composer. */
+const EMPTY_DRAFT_REASON = "Enter a message to get started";
+
 // The panel's task detail reaches back into this module, so it loads on demand.
 const AgentTasksPanel = lazy(() =>
   import("./agentTasks/AgentTasksPanel").then((m) => ({ default: m.AgentTasksPanel })),
@@ -553,6 +556,17 @@ const SKILL_PILL_AGENTS = new Set(["polly", "debby"]);
 // launched with, so a saved Manual alone doesn't show that anyone chose it.
 const PERMISSION_MODE_CHOSEN_KEY = "modeChosen";
 
+// The same for a model or effort the person picked. Without it a saved model is only what the
+// last create launched with, so the host's strongest model outranks it in a plain new chat.
+const MODEL_CHOSEN_KEY = "modelChosen";
+// The remembered knobs that make up a model choice, marked together by MODEL_CHOSEN_KEY.
+const MODEL_CHOICE_KEYS = new Set(["model", "effort", "routing", MODEL_CHOSEN_KEY]);
+
+/** Whether the person picked the remembered model or effort for *harness*. */
+function modelChosenBefore(harness: string | null | undefined): boolean {
+  return readHarnessOptions(harness)[MODEL_CHOSEN_KEY] === "1";
+}
+
 // Until the person picks a mode, a Claude Code chat shows and starts in Auto. Sent as a flag
 // so the chip holds on any host, whatever that host's own Claude Code settings default to.
 const CLAUDE_NATIVE_UNCHOSEN_PERMISSION_MODE = "auto";
@@ -568,6 +582,7 @@ function createdHarnessOptions({
   supportsEffortPicker,
   permissionMode,
   permissionModeChosen,
+  modelChosen,
   approvalMode,
   bypassSandbox,
   cursorExecMode,
@@ -588,6 +603,7 @@ function createdHarnessOptions({
   supportsEffortPicker: boolean;
   permissionMode: string;
   permissionModeChosen: boolean;
+  modelChosen: boolean;
   approvalMode: string;
   bypassSandbox: boolean;
   cursorExecMode: string;
@@ -623,6 +639,9 @@ function createdHarnessOptions({
 
   if (smartRoutingEligible) {
     options.routing = costControlMode === "on" ? "on" : "off";
+  }
+  if (options.model !== undefined || options.effort !== undefined) {
+    options[MODEL_CHOSEN_KEY] = modelChosen ? "1" : "";
   }
   return Object.keys(options).length > 0 ? options : null;
 }
@@ -1908,11 +1927,9 @@ export function AgentHarnessPicker({
   const curated = curatedEntries !== undefined;
 
   // Existing custom / pending agents fold into an "Other..." submenu so a
-  // long roster doesn't crowd the recommended picks. When there are none, the
-  // submenu would hold only the create action — which is a poor place to
-  // discover it — so we surface "Create custom agent" as a top-level row
-  // instead (see below). The submenu therefore renders only when there is at
-  // least one custom / pending agent to group.
+  // long roster doesn't crowd the recommended picks. "Create custom agent" is
+  // an action, not an agent, so it stays a top-level row and never makes the
+  // submenu render on its own.
   const hasCustomAgents = customEntries.length > 0 || pendingAgent != null;
   // "Create custom agent" is reachable on any non-sandbox target (a managed
   // sandbox has no create path for an uploaded bundle), unless the embedder
@@ -1928,9 +1945,9 @@ export function AgentHarnessPicker({
       Create custom agent
     </DropdownMenuItem>
   ) : null;
-  const hasCustomGroup = hasCustomAgents || canCreateAgent;
+  const hasAgentsGroup = bundleEntries.length > 0 || hasCustomAgents || canCreateAgent;
   // Shared body for the custom-agents submenu (desktop flyout + mobile page):
-  // the custom agents, the pending upload, and the create action.
+  // the custom agents and the pending upload.
   const customAgentsBody = (
     <>
       {customEntries.map(renderEntry)}
@@ -1948,12 +1965,6 @@ export function AgentHarnessPicker({
           </div>
         </DropdownMenuItem>
       )}
-      {canCreateAgent && (
-        <>
-          {hasCustomAgents && <DropdownMenuSeparator />}
-          {createAgentItem}
-        </>
-      )}
     </>
   );
   // Nothing is left to pick and the per-entry hides removed at least one row,
@@ -1967,7 +1978,7 @@ export function AgentHarnessPicker({
     customEntries.length === 0 &&
     pendingAgent == null;
   const showMore = isMobile && menuPage === "more" && moreHarnessEntries.length > 0;
-  const showCustom = isMobile && menuPage === "custom" && hasCustomGroup;
+  const showCustom = isMobile && menuPage === "custom" && hasCustomAgents;
   const showConfig = isMobile && menuPage === "config" && selectedConfigContent != null;
   // If the open page's group disappears (or the viewport grows to desktop),
   // fall back to the main list so a reopened menu never lands on an empty page.
@@ -2252,21 +2263,16 @@ export function AgentHarnessPicker({
                 no bundle agents and no custom group, and a rule closing the
                 menu with nothing under it is the same leftover the Agents
                 header below avoids. */}
-              {(bundleEntries.length > 0 || hasCustomGroup) && <DropdownMenuSeparator />}
+              {hasAgentsGroup && <DropdownMenuSeparator />}
             </>
           )}
           {/* Agents group — bundle agents inline; header only when the group
             has content, like "Harnesses" above. */}
-          {(bundleEntries.length > 0 || hasCustomGroup) && (
-            <PickerSectionHeader>Agents</PickerSectionHeader>
-          )}
+          {hasAgentsGroup && <PickerSectionHeader>Agents</PickerSectionHeader>}
           {bundleEntries.map(renderEntry)}
-          {/* Existing custom agents fold into an "Other..." submenu (with
-            the pending upload and the create action). With no custom agents the
-            submenu would hold only "Create custom agent", so we surface that as
-            a top-level row instead — otherwise creation is invisible on a fresh
-            server. A managed sandbox has no create path, so neither appears. */}
-          {hasCustomGroup &&
+          {/* Existing custom agents and the pending upload fold into an
+            "Other..." submenu, which renders only when it holds one. */}
+          {hasCustomAgents &&
             (isMobile ? (
               // Touch: drill into the custom-agent page in place (with Back).
               <DropdownMenuItem
@@ -2297,9 +2303,9 @@ export function AgentHarnessPicker({
                 </HarnessPickerSubContent>
               </DropdownMenuSub>
             ))}
-          {/* No custom agents to group: surface the create action directly so
-            it stays discoverable instead of hiding behind an empty submenu. */}
-          {!hasCustomGroup && createAgentItem}
+          {/* A top-level row, so creating an agent is never one level down. A
+            managed sandbox has no create path, so it isn't offered there. */}
+          {createAgentItem}
         </>
       )}
     </HarnessPicker>
@@ -4301,6 +4307,24 @@ function NewChatLandingContent({
     agentProjectId,
     selectedHost?.status === "online",
   );
+  // A plain chat nobody picked a model for starts on the host's strongest, at Medium.
+  const plainChatWantsDefaults = useMemo(
+    () =>
+      (projectParam === "" || (resolvedProject != null && !resolvedProject.omni_agent_id)) &&
+      selectedNativeHarness != null &&
+      !modelChosenBefore(selectedNativeHarness) &&
+      readHarnessOptions(selectedNativeHarness).routing !== "on",
+    // Re-read after a pick, which saves the marker.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [projectParam, resolvedProject, selectedNativeHarness, pickerEdits],
+  );
+  const { data: chatLaunchDefaultsData, pending: chatLaunchDefaultsPending } =
+    useChatLaunchDefaults(
+      hostSelected ? selectedHostId : null,
+      selectedNativeHarness ?? null,
+      plainChatWantsDefaults && selectedHost?.status === "online",
+    );
+  const chatLaunchDefaults = plainChatWantsDefaults ? chatLaunchDefaultsData : undefined;
   // Bumped on each saved agent pick so a later reseed (e.g. an agent switch) reads the latest one.
   const [agentComposerPickRevision, setAgentComposerPickRevision] = useState(0);
   const agentComposerPick = useMemo(
@@ -5053,7 +5077,15 @@ function NewChatLandingContent({
         label: normalizeEffortLabel(value),
       }))
     : (nativeEffortOptions(selectedNativeHarness, pickerModelOptions, pickedModel) ?? []);
-  const rememberPickerOptions = (harness: string, options: HarnessOptions) => {
+  const rememberPickerOptions = (harness: string, patch: HarnessOptions) => {
+    const modelChoice = [...MODEL_CHOICE_KEYS].some((key) => patch[key] !== undefined);
+    // The first pick saves the model and effort on screen with it, so picking only an effort
+    // keeps the strongest default the chat showed rather than an older saved model.
+    const onScreen: HarnessOptions =
+      modelChoice && harness === selectedNativeHarness && !modelChosenBefore(harness)
+        ? { model: pickedModel, effort: pickedEffort }
+        : {};
+    const options = modelChoice ? { ...onScreen, ...patch, [MODEL_CHOSEN_KEY]: "1" } : patch;
     const picked = pickedOptionKeysRef.current.get(harness) ?? new Set<string>();
     for (const key of Object.keys(options)) picked.add(key);
     pickedOptionKeysRef.current.set(harness, picked);
@@ -5069,7 +5101,15 @@ function NewChatLandingContent({
         ...options,
       },
     });
-    writeHarnessOption(harness, options);
+    // An agent's picks are saved per agent below; plain chats keep their own.
+    writeHarnessOption(
+      harness,
+      agentProjectId === null
+        ? options
+        : Object.fromEntries(
+            Object.entries(options).filter(([key]) => !MODEL_CHOICE_KEYS.has(key)),
+          ),
+    );
     if (agentProjectId !== null && (options.model !== undefined || options.effort !== undefined)) {
       writeAgentComposerPick(agentProjectId, harness, {
         ...(options.model !== undefined ? { model: options.model } : {}),
@@ -5643,6 +5683,7 @@ function NewChatLandingContent({
     agentComposerPick.model,
     configDefaultModel,
     agentLaunchDefaults?.model,
+    chatLaunchDefaults?.model,
   ].filter((model): model is string => model != null && model !== "");
   const projectDefaultModel =
     agentComposerPick.model === ""
@@ -5668,6 +5709,7 @@ function NewChatLandingContent({
     agentComposerPick.effort,
     configDefaultEffort,
     agentLaunchDefaults?.effort,
+    chatLaunchDefaults?.effort,
   ].filter((effort): effort is string => effort != null && effort !== "");
   const projectDefaultEffort =
     agentComposerPick.effort === ""
@@ -6147,7 +6189,12 @@ function NewChatLandingContent({
   // Existing git worktrees of the picked directory's repo, for the
   // worktree picker. Skipped for sandbox sessions (server-managed) and
   // when no directory is picked. A non-git path resolves to [].
-  const worktreesEnabled = !sandboxSelected && selectedHostId !== null && workspaceTrimmed !== "";
+  // An agent's home-relative folder isn't a path the host can look up yet; the server makes it.
+  const worktreesEnabled =
+    !sandboxSelected &&
+    selectedHostId !== null &&
+    workspaceTrimmed !== "" &&
+    !isAgentFolder(workspaceTrimmed);
   const {
     data: hostWorktrees,
     isLoading: hostWorktreesLoading,
@@ -6885,7 +6932,8 @@ function NewChatLandingContent({
       pickerLoading ||
       workspaceStartLoading ||
       worktreeRequestPending ||
-      agentLaunchDefaultsPending
+      agentLaunchDefaultsPending ||
+      (chatLaunchDefaultsPending && !smartRoutingHarnessSelected)
     ) {
       return { field: "other", message: "Loading session configuration…" };
     }
@@ -6950,7 +6998,7 @@ function NewChatLandingContent({
       };
     }
     if (message.trim().length === 0 && files.length === 0) {
-      return { field: "other", message: "Enter a message to get started" };
+      return { field: "other", message: EMPTY_DRAFT_REASON };
     }
     if (homeProjectDraft !== null) {
       if (files.length > 0) {
@@ -6994,6 +7042,27 @@ function NewChatLandingContent({
   })();
   const canSubmit = submitBlocker === null;
   const submitDisabledReason = submitBlocker?.message ?? null;
+  // Start's reason in words below the composer, not only in its tooltip. Skipped for an empty
+  // draft, a load that clears on its own, a repository issue its picker shows, and a reason
+  // another notice there already shows.
+  const reasonsShownNearby = [
+    sandboxProfileHarnessError,
+    sandboxCatalogError,
+    pickerSelectionError,
+    launchProfileError !== projectProfileIssue ? launchProfileError : null,
+    homeProjectDraft === null
+      ? null
+      : (homeProject.error?.message ?? projectProfileIssue ?? projectLeadIssue),
+  ];
+  const submitReasonNotice =
+    submitDisabledReason !== null &&
+    !creating &&
+    submitBlocker?.field !== "sandboxRepo" &&
+    submitDisabledReason !== EMPTY_DRAFT_REASON &&
+    !submitDisabledReason.endsWith("…") &&
+    !reasonsShownNearby.includes(submitDisabledReason)
+      ? submitDisabledReason
+      : null;
   useLayoutEffect(() => {
     if (submitDisabledReason !== null) return;
     setSubmitTooltipState("closed");
@@ -7195,11 +7264,19 @@ function NewChatLandingContent({
     if (hostId === selectedHostId) return;
     setSandboxSelected(false);
     setSelectedHostId(hostId);
+    seededHostRef.current = null;
+    // An agent's own folder is home-relative, so it stays put on any host.
+    if (
+      !sandboxSelected &&
+      isAgentFolder(workspaceTrimmed) &&
+      workspaceTrimmed === storedProjectConfig?.workspace
+    ) {
+      return;
+    }
     // Returning to the source host restores its checkout, not an unrelated recent path.
     setWorkspace(hostId === siblingSource?.hostId ? (siblingSource.workspace ?? "") : "");
     if (siblingSourceId) setBranchName("");
     workspaceFromConfigRef.current = false;
-    seededHostRef.current = null;
   }
 
   function selectSandbox(provider: string | null = null) {
@@ -8000,6 +8077,7 @@ function NewChatLandingContent({
       // successful-create snapshot also covers restored drafts and every
       // harness-specific creation path.
       let launchedOptions: HarnessOptions | null = null;
+      const modelPickedThisVisit = userPickedModelRef.current || userPickedEffortRef.current;
       if (!smartRoutingHarnessSelected) {
         launchedOptions = createdHarnessOptions({
           harness: permissionHarness,
@@ -8013,6 +8091,7 @@ function NewChatLandingContent({
             selectedNativeHarness === "pi-native" || selectedNativeHarness === "codex-native",
           permissionMode,
           permissionModeChosen,
+          modelChosen: modelPickedThisVisit || modelChosenBefore(permissionHarness),
           approvalMode,
           bypassSandbox,
           cursorExecMode,
@@ -8030,14 +8109,18 @@ function NewChatLandingContent({
             pickerEdits?.agentId === effectiveAgentId &&
             pickerEdits.harness === permissionHarness &&
             pickerEdits.options.mode != null;
-          const remembered =
-            omniAgentAutoMode !== null && !modePickedThisVisit
-              ? Object.fromEntries(
-                  Object.entries(launchedOptions).filter(
-                    ([key]) => key !== "mode" && key !== PERMISSION_MODE_CHOSEN_KEY,
-                  ),
-                )
-              : launchedOptions;
+          // Nor an agent chat's model and effort, saved per agent: plain chats keep their own.
+          const agentChat = agentProjectId !== null;
+          const remembered = Object.fromEntries(
+            Object.entries(launchedOptions).filter(
+              ([key]) =>
+                !(
+                  omniAgentAutoMode !== null &&
+                  !modePickedThisVisit &&
+                  (key === "mode" || key === PERMISSION_MODE_CHOSEN_KEY)
+                ) && !(agentChat && MODEL_CHOICE_KEYS.has(key)),
+            ),
+          );
           writeHarnessOption(permissionHarness, remembered);
         }
       }
@@ -9520,34 +9603,31 @@ function NewChatLandingContent({
                       </DropdownMenu>
                     </MobileHeaderControlPortal>
 
-                    {/* An agent's thread is a chat with the agent, not a coding session, so
-                it has no permission mode to pick. */}
-                    {landingAgentId === null && (
-                      <SessionControlPortal sessionId={null} slot="permission">
-                        {/* With no host there is no mode to pick yet. */}
-                        {noExecutionTargetSelected ? null : pickerLoading &&
-                          !interactiveWhileLoading &&
-                          cachedPermission === null ? (
-                          <NewChatPickerLoading
-                            label="Loading permissions"
-                            testId="new-chat-landing-permission-loading"
-                          />
-                        ) : visiblePermissionRow ? (
-                          <ComposerPermissionPicker
-                            label={visiblePermissionRow.label}
-                            value={visiblePermissionRow.value}
-                            harness={smartRoutingHarnessSelected ? null : permissionHarness}
-                            selectedValue={selectedDirectMode}
-                            loading={pickerLoading}
-                            interactiveWhileLoading={interactiveWhileLoading}
-                            disabled={homeProjectSaved}
-                            options={permissionOptions}
-                            onSelect={selectPermissionOption}
-                            testIdPrefix="new-chat-landing"
-                          />
-                        ) : null}
-                      </SessionControlPortal>
-                    )}
+                    {/* An agent's new chat shows its mode too (Auto unless picked). */}
+                    <SessionControlPortal sessionId={null} slot="permission">
+                      {/* With no host there is no mode to pick yet. */}
+                      {noExecutionTargetSelected ? null : pickerLoading &&
+                        !interactiveWhileLoading &&
+                        cachedPermission === null ? (
+                        <NewChatPickerLoading
+                          label="Loading permissions"
+                          testId="new-chat-landing-permission-loading"
+                        />
+                      ) : visiblePermissionRow ? (
+                        <ComposerPermissionPicker
+                          label={visiblePermissionRow.label}
+                          value={visiblePermissionRow.value}
+                          harness={smartRoutingHarnessSelected ? null : permissionHarness}
+                          selectedValue={selectedDirectMode}
+                          loading={pickerLoading}
+                          interactiveWhileLoading={interactiveWhileLoading}
+                          disabled={homeProjectSaved}
+                          options={permissionOptions}
+                          onSelect={selectPermissionOption}
+                          testIdPrefix="new-chat-landing"
+                        />
+                      ) : null}
+                    </SessionControlPortal>
                     {codexPlanModeSelectable && codexPlanMode && (
                       <span
                         data-testid="new-chat-landing-plan-mode"
@@ -9972,6 +10052,15 @@ function NewChatLandingContent({
             {pickerSelectionError && (
               <p className="mt-3 text-sm text-destructive" role="alert">
                 {pickerSelectionError}
+              </p>
+            )}
+            {submitReasonNotice !== null && (
+              <p
+                className="pl-2 text-xs text-muted-foreground"
+                role="status"
+                data-testid="new-chat-landing-submit-reason"
+              >
+                {submitReasonNotice}
               </p>
             )}
             {createError && (

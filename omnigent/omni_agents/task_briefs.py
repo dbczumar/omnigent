@@ -59,6 +59,10 @@ _CLOSED_LOOKBACK_PAGES = 20
 #: The marker key listing the milestones it counted, so a milestone added later is told
 #: apart from one taken out and another put in.
 _COUNTED_KEY = "counted"
+#: The close marker key holding the update it set, so a later brief knows it's its own.
+_SAID_KEY = "said"
+#: The longest update a done task's sub-tasks' results make.
+_DELIVERED_CHARS = 500
 #: Event kinds that never change a task's progress, so they don't trigger a read.
 _QUIET_KINDS = frozenset({"execution", "output"})
 
@@ -91,8 +95,10 @@ def _said(payload: dict[str, Any], marker: dict[str, Any]) -> frozenset[str]:
         return frozenset({text})
     done, total = marker.get("done"), marker.get("total")
     if marker.get("closed") and isinstance(done, int) and isinstance(total, int):
-        # A close keeps only its counts; closes before the counts read right said "all".
+        # A close keeps its counts, and what it said when that wasn't a count; closes
+        # before the counts read right said "all".
         said = {
+            *([marker[_SAID_KEY]] if isinstance(marker.get(_SAID_KEY), str) else []),
             done_brief(done, total),
             f"Done: all {total} sub-tasks finished.",
             f"Done: all {total} milestones finished.",
@@ -122,6 +128,24 @@ def _milestone_added(
     # Written before markers listed their milestones.
     total = last.get("total")
     return isinstance(total, int) and derived.total > total
+
+
+def _delivered(factory: FactoryRuntime, project: Project, milestones: list[Milestone]) -> str:
+    """What the task's finished sub-tasks delivered, from those its readers may see."""
+    from omnigent.omni_agents.task_outcomes import delivered_text
+
+    finished = [
+        (milestone.project or project, milestone.ticket)
+        for milestone in milestones
+        if milestone.ticket is not None
+        and milestone.status == "done"
+        and milestone.editable
+        and not milestone.hidden
+    ]
+    text = delivered_text(factory, finished)
+    if len(text) <= _DELIVERED_CHARS:
+        return text
+    return text[: _DELIVERED_CHARS - 1].rstrip(" .,;:") + "…"
 
 
 class TaskBriefs:
@@ -246,6 +270,9 @@ class TaskBriefs:
             return None
         actor = EventActor(user_id=project.user_id, agent_id=TASK_PROGRESS_AGENT_ID)
         text = brief(derived)
+        if derived.state == "done":
+            # A count tells the person nothing; what the sub-tasks delivered does.
+            text = _delivered(factory, project, milestones) or text
         counted = _counted(milestones)
         if current is not None and current.is_complete:
             # A done task an open milestone was added to since it closed reopens: its state
@@ -373,6 +400,7 @@ class TaskBriefs:
                     # Where a reopen returns the task.
                     "from": current.id if current is not None else None,
                     _COUNTED_KEY: counted,
+                    _SAID_KEY: text,
                 },
             }
             if current is not None:

@@ -23,13 +23,20 @@ from omnigent.entities.conversation import NewConversationItem, parse_item_data
 from omnigent.factory.instructions import WRAPPER_TAGS, defuse_tags
 from omnigent.factory.milestones import STUCK_LABEL
 from omnigent.factory.stages import CANCELLED, project_stages
-from omnigent.omni_agents.hand_offs import HAND_OFF_CHAT_LABEL
+from omnigent.omni_agents.hand_offs import (
+    ASKED_BY_LABEL,
+    HAND_OFF_CHAT_LABEL,
+    HAND_OFF_THREAD_LABEL,
+    hand_off_acknowledgement,
+    open_hand_offs,
+)
 from omnigent.omni_agents.wakes import is_agent_board
 from omnigent.planes.project_records import factory_settings
 
 if TYPE_CHECKING:
     from omnigent.entities import Project
     from omnigent.factory.runtime import FactoryRuntime
+    from omnigent.omni_agents.budget import Budget
     from omnigent.planes.project_records import Ticket, TicketEvent
 
 _logger = logging.getLogger(__name__)
@@ -37,7 +44,7 @@ _logger = logging.getLogger(__name__)
 #: The ``event_type`` of the ``resource_event`` transcript item the web renders.
 TASK_OUTCOME_EVENT_TYPE = "omni.task.outcome_notice"
 
-Outcome = Literal["done", "cancelled", "stuck"]
+Outcome = Literal["done", "cancelled", "stuck", "paused", "undelivered"]
 
 #: The longest outcome text a line carries; the rest is left on the task.
 _REASON_CHARS = 200
@@ -49,6 +56,10 @@ _SUB_TASK_OUTCOMES = 3
 #: its legacy wording): it says nothing about what was delivered.
 _COUNT_BRIEF = re.compile(
     r"^done(:|\s+with\b).*\b(sub-tasks?|milestones?) finished\.?$", re.IGNORECASE
+)
+#: The update the board writes itself for a change with no comment (``tickets._summary``).
+_BOARD_SUMMARY = re.compile(
+    r"^(Moved to .+|Priority: .+|Updated the ticket|Linked (a pull request|pull requests))$"
 )
 #: A leading "Done" the line's own verb already says.
 _DONE_PREFIX = re.compile(r"^done(?:\s*[:.!,-]\s*|\s*$)", re.IGNORECASE)
@@ -69,7 +80,13 @@ def outcome_line(
         "stuck": "is stuck",
     }[outcome]
     text = _one_line(reason)
-    return f"{subject} {verb}: {text}." if text else f"{subject} {verb}."
+    if not text:
+        return f"{subject} {verb}."
+    # A clipped reason already ends in its ellipsis; the task holds the rest.
+    return f"{subject} {verb}: {text}" + ("" if text.endswith(_CLIP) else ".")
+
+
+_CLIP = "…"
 
 
 def _one_line(text: str) -> str:
@@ -77,7 +94,7 @@ def _one_line(text: str) -> str:
     flat = " ".join(defuse_tags(text, WRAPPER_TAGS).split()).rstrip(" .")
     if len(flat) <= _REASON_CHARS:
         return flat
-    return flat[: _REASON_CHARS - 3].rstrip() + "..."
+    return flat[: _REASON_CHARS - 1].rstrip(" .,;:") + _CLIP
 
 
 def outcome_item_id(ticket_id: str, key: str) -> str:
@@ -94,19 +111,39 @@ def _label(ticket: Ticket, key: str) -> str | None:
 
 
 def _own_update(factory: FactoryRuntime, project: Project, ticket: Ticket) -> str:
-    """The ticket's last final update, else its latest update, unless it only counts sub-tasks."""
+    """The ticket's last final update, else its latest update, else its newest comment.
+
+    A move, an edit or a count of sub-tasks, as the board sums them up, says nothing about
+    what was delivered, so none of those counts.
+    """
     events = factory.tickets.list_events(project.id, ticket.id, newest_first=True, limit=50).items
-    text = next(
-        (
-            str(event.payload["text"])
-            for event in events
-            if event.kind == "comment"
-            and event.payload.get("final") is True
-            and event.payload.get("text")
-        ),
-        ticket.latest_update or "",
-    ).strip()
-    return "" if _COUNT_BRIEF.match(text) else text
+    written = [
+        str(event.payload["text"]).strip()
+        for event in events
+        if event.kind == "comment"
+        and event.payload.get("text")
+        and not event.payload.get("system_actor")
+    ]
+    # A worker's result is often its own note, for agents; one for people says it better.
+    for_people = [
+        str(event.payload["text"]).strip()
+        for event in events
+        if event.kind == "comment"
+        and event.payload.get("text")
+        and event.payload.get("audience") == "human"
+        and not event.payload.get("system_actor")
+    ]
+    finals = [
+        str(event.payload["text"]).strip()
+        for event in events
+        if event.kind == "comment"
+        and event.payload.get("final") is True
+        and event.payload.get("text")
+    ]
+    for text in (*finals[:1], (ticket.latest_update or "").strip(), *for_people[:1], *written[:1]):
+        if text and not _COUNT_BRIEF.match(text) and not _BOARD_SUMMARY.match(text):
+            return text
+    return ""
 
 
 def _final_update(
@@ -130,20 +167,31 @@ def _final_update(
             if child.project_id == project.id
         ]
         found = factory.tickets.get_tickets(project.id, children) if children else {}
-        parts: list[str] = []
+        finished: list[tuple[Project, Ticket]] = []
         for child_id in children:
             child = found.get(child_id)
             stage = stages.get(child.stage_id) if child is not None else None
-            delivered = stage is not None and stage.is_complete and stage.outcome != CANCELLED
-            if child is None or not delivered:
-                continue
-            own = _own_update(factory, project, child)
-            if part := _DONE_PREFIX.sub("", own).rstrip(" ."):
-                parts.append(part)
-            if len(parts) == _SUB_TASK_OUTCOMES:
-                break
-        text = "; ".join(parts)
+            if child is not None and stage is not None and stage.is_complete:
+                if stage.outcome != CANCELLED:
+                    finished.append((project, child))
+        text = delivered_text(factory, finished)
     return _DONE_PREFIX.sub("", text) or ticket.title
+
+
+def delivered_text(factory: FactoryRuntime, finished: list[tuple[Project, Ticket]]) -> str:
+    """What the first few of these finished sub-tasks delivered, each in its own words.
+
+    *finished* pairs each sub-task with its board. One that only counts its own sub-tasks,
+    or says nothing, adds nothing.
+    """
+    parts: list[str] = []
+    for project, child in finished:
+        own = _own_update(factory, project, child)
+        if part := _DONE_PREFIX.sub("", own).rstrip(" ."):
+            parts.append(part)
+        if len(parts) == _SUB_TASK_OUTCOMES:
+            break
+    return "; ".join(parts)
 
 
 def _chat_for(
@@ -205,14 +253,8 @@ def _post_outcome(factory: FactoryRuntime, project: Project, event: TicketEvent)
         key = event.id
     elif _label(ticket, STUCK_LABEL) is not None:
         # Read from the ticket, not the edit: the failure watch's flag records no label change.
-        outcome = "stuck"
-        stuck = _label(ticket, STUCK_LABEL) or ""
-        chat = _chat_for(factory, project, ticket, direct_only=False)
-        if chat is None:
-            return
-        reason = stuck
-        # The reason stands for the flag, so a label edit that leaves it stuck posts once.
-        key = f"stuck:{stuck}"
+        _post_stuck(factory, project, ticket)
+        return
     else:
         return
     chat_id, part_of = chat
@@ -224,6 +266,130 @@ def _post_outcome(factory: FactoryRuntime, project: Project, event: TicketEvent)
         outcome_line(f"T-{ticket.number}", outcome, reason, part_of=part_of),
         outcome_item_id(ticket.id, key),
         outcome=outcome,
+    )
+    if part_of is None and outcome != "stuck":
+        _post_to_asker(factory, project, ticket, chat_id, outcome, reason)
+
+
+def _post_to_asker(
+    factory: FactoryRuntime,
+    project: Project,
+    ticket: Ticket,
+    thread_id: str,
+    outcome: Outcome,
+    reason: str,
+) -> None:
+    """Also tell the chat that handed this task over, under its own task's number, once.
+
+    That chat hears it from the server, not only from the agent remembering to report
+    back. The label is writable from the board, so the line only goes to a chat whose
+    open task the server sent into the thread that recorded this one.
+    """
+    store = factory.conversation_store
+    asker_id = _label(ticket, ASKED_BY_LABEL)
+    if store is None or asker_id is None:
+        return
+    asker = store.get_conversation(asker_id)
+    if asker is None or not asker.project_id:
+        return
+    handed = _handed_over(factory, asker, project.id, thread_id, ticket)
+    if handed is None:
+        return
+    board = factory.project(asker.project_id, refresh_gate=False)
+    if board is None:
+        return
+    _write_line(
+        factory,
+        board,
+        asker.id,
+        handed,
+        outcome_line(f"T-{handed.number}", outcome, reason),
+        # Once per task it answers: a reopened one that closes again adds no second line.
+        outcome_item_id(handed.id, f"asked:{ticket.id}"),
+        outcome=outcome,
+    )
+
+
+def _handed_over(
+    factory: FactoryRuntime, asker: Any, agent_project_id: str, thread_id: str, ticket: Ticket
+) -> Ticket | None:
+    """The asking chat's open task that *ticket*, recorded in *thread_id*, answers.
+
+    Every hand-off from that chat to the agent shares the one thread, so it's the one
+    whose acknowledgement named *ticket*, else the only one sent before *ticket* was filed.
+    """
+    candidates = [
+        handed
+        for handed in open_hand_offs(factory, asker, agent_project_id)
+        if handed.number is not None
+        and _label(handed, HAND_OFF_THREAD_LABEL) == thread_id
+        and handed.created_at <= ticket.created_at
+    ]
+    reference = f"T-{ticket.number}"
+    for handed in candidates:
+        named = hand_off_acknowledgement(
+            factory.conversation_store, asker.id, thread_id, handed.created_at, handed.number
+        )
+        if named == reference:
+            return handed
+    return candidates[0] if len(candidates) == 1 else None
+
+
+def paused_line(subject: str, agent: str, limit_micros: int | None) -> str:
+    """The chat's line for a task *subject* that *agent*'s monthly spend limit holds back.
+
+    *limit_micros* is ``None`` for a person who can't change the limit: they aren't shown
+    it, and a Manager raises it.
+    """
+    if limit_micros is None:
+        return (
+            f"{subject} is paused: {agent} reached its monthly spend limit. "
+            "A Manager can raise the limit, or it waits until next month."
+        )
+    return (
+        f"{subject} is paused: {agent} reached its {_dollars(limit_micros)} monthly limit. "
+        "Raise the limit, or it waits until next month."
+    )
+
+
+def _dollars(micros: int) -> str:
+    whole, cents = divmod(round(micros / 10_000), 100)
+    return f"${whole:,}" if cents == 0 else f"${whole:,}.{cents:02d}"
+
+
+def post_paused(
+    factory: FactoryRuntime, project: Project, ticket: Ticket, *, agent: Project, budget: Budget
+) -> None:
+    """Tell the chat that recorded *ticket* that *agent*'s spend limit holds it, once.
+
+    *agent* is the board whose limit it reached: *project* itself for the agent's own
+    work, or the agent a task was handed to. The line is kept once per month and limit,
+    so a raised limit that's reached again says so again.
+    """
+    from omnigent.omni_agents.automations import can_manage_agent
+
+    if ticket.number is None:
+        return
+    chat = _chat_for(factory, project, ticket, direct_only=False)
+    if chat is None:
+        return
+    chat_id, part_of = chat
+    subject = f"T-{ticket.number}" if part_of is None else f"T-{ticket.number} (part of {part_of})"
+    # A recorded task is requested by the person whose chat recorded it. A failed read
+    # leaves the amount out, so it's never shown to someone who may not see it.
+    try:
+        shown = can_manage_agent(factory, agent, ticket.requested_by)
+    except Exception:
+        _logger.warning("Couldn't read a requester's level on an agent", exc_info=True)
+        shown = False
+    _write_line(
+        factory,
+        project,
+        chat_id,
+        ticket,
+        paused_line(subject, agent.name, budget.limit_micros if shown else None),
+        outcome_item_id(ticket.id, f"paused:{budget.key}"),
+        outcome="paused",
     )
 
 
@@ -278,4 +444,80 @@ def _write_line(
                 **item_data,
             },
         },
+    )
+
+
+def post_stuck(factory: FactoryRuntime, project: Project, ticket_id: str) -> None:
+    """Write the stuck line for a task the failure watch just flagged, if a chat recorded it.
+
+    The watch writes it before its note to the chat, which leaves the stall to this line;
+    the same line from the flag's ticket event then adds nothing.
+    """
+    try:
+        if not is_agent_board(project):
+            return
+        ticket = factory.tickets.get_ticket(project.id, ticket_id)
+        if ticket is not None and ticket.number is not None:
+            _post_stuck(factory, project, ticket)
+    except Exception:
+        _logger.warning("Could not tell a chat its task is stuck", exc_info=True)
+
+
+def _post_stuck(factory: FactoryRuntime, project: Project, ticket: Ticket) -> None:
+    stuck = _label(ticket, STUCK_LABEL)
+    chat = _chat_for(factory, project, ticket, direct_only=False) if stuck else None
+    if stuck is None or chat is None:
+        return
+    chat_id, part_of = chat
+    _write_line(
+        factory,
+        project,
+        chat_id,
+        ticket,
+        outcome_line(f"T-{ticket.number}", "stuck", stuck, part_of=part_of),
+        # The reason stands for the flag, so a label edit that leaves it stuck posts once.
+        outcome_item_id(ticket.id, f"stuck:{stuck}"),
+        outcome="stuck",
+    )
+
+
+def post_undelivered_report(factory: FactoryRuntime, source: Any, chat_id: str) -> None:
+    """Tell the chat that handed work to *source*'s agent that a report from it was refused.
+
+    *source* is the session the thread rules allowed to report here. Only a chat with an
+    open hand-off to that agent hears it, once per task, and the line carries none of the
+    sender's words: the task holds its status.
+    """
+    try:
+        _post_undelivered_report(factory, source, chat_id)
+    except Exception:
+        _logger.warning("Could not tell a chat its agent's report was refused", exc_info=True)
+
+
+def _post_undelivered_report(factory: FactoryRuntime, source: Any, chat_id: str) -> None:
+    from omnigent.omni_agents.hand_offs import open_hand_off
+
+    if not source.project_id:
+        return
+    chat = factory.session_conversation(chat_id)
+    if chat is None or not chat.project_id:
+        return
+    ticket = open_hand_off(factory, chat, source.project_id)
+    project = factory.project(chat.project_id, refresh_gate=False) if ticket else None
+    agent = factory.project(source.project_id, refresh_gate=False) if project else None
+    if ticket is None or project is None or agent is None or ticket.number is None:
+        return
+    reference = f"T-{ticket.number}"
+    text = (
+        f"{_one_line(agent.name)} tried to report back here on {reference}, but the "
+        f"message was refused. Open {reference} for its latest."
+    )
+    _write_line(
+        factory,
+        project,
+        chat.id,
+        ticket,
+        text,
+        outcome_item_id(ticket.id, f"undelivered:{source.project_id}"),
+        outcome="undelivered",
     )

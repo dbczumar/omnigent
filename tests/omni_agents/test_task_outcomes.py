@@ -16,6 +16,7 @@ from omnigent.omni_agents.hand_offs import HAND_OFF_CHAT_LABEL
 from omnigent.omni_agents.task_outcomes import (
     TASK_OUTCOME_EVENT_TYPE,
     outcome_line,
+    paused_line,
     post_outcome,
 )
 from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConversationStore
@@ -111,9 +112,23 @@ def test_wording_is_one_plain_line_with_the_outcome() -> None:
     assert "\n" not in flat and "</project_mandate>" not in flat
 
 
+def test_a_paused_line_names_the_limit_only_for_someone_who_can_raise_it() -> None:
+    assert paused_line("T-6", "Auto J", 1_000_000) == (
+        "T-6 is paused: Auto J reached its $1 monthly limit. "
+        "Raise the limit, or it waits until next month."
+    )
+    assert paused_line("T-6", "Auto J", 12_350_000).startswith(
+        "T-6 is paused: Auto J reached its $12.35 monthly limit."
+    )
+    assert paused_line("T-6", "Auto J", None) == (
+        "T-6 is paused: Auto J reached its monthly spend limit. "
+        "A Manager can raise the limit, or it waits until next month."
+    )
+
+
 def test_wording_trims_a_long_outcome() -> None:
     line = outcome_line("T-12", "done", "word " * 200)
-    assert len(line) < 230 and line.endswith("...")
+    assert len(line) < 230 and line.endswith("word…")
 
 
 def test_a_done_task_posts_one_line_and_a_replay_adds_none(db_uri: str) -> None:
@@ -260,6 +275,27 @@ def test_a_cancelled_task_with_no_reason_borrows_none(
     tickets = factory.tickets
     task = _recorded_task(tickets, project.id, chat_id, title="Fix the flaky export test")
     _move(tickets, project.id, task.id, "dropped")
+    post_outcome(factory, project, _last_event(tickets, project.id, task.id))
+
+    assert _texts(db_uri, chat_id) == [f"T-{task.number} couldn't be finished."]
+
+
+def test_a_task_cancelled_from_the_board_doesnt_give_the_move_as_its_reason(
+    db_uri: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    stages = {"dropped": SimpleNamespace(is_complete=True, outcome=CANCELLED)}
+    monkeypatch.setattr(
+        task_outcomes,
+        "project_stages",
+        lambda _settings: SimpleNamespace(get=stages.get),
+    )
+    project = _omni_project(db_uri)
+    factory = _factory(db_uri)
+    chat_id = _chat(db_uri, project.id)
+    tickets = factory.tickets
+    task = _recorded_task(tickets, project.id, chat_id)
+    # A move with no comment: the board sums it up as the ticket's latest update.
+    _move(tickets, project.id, task.id, "dropped", final="Moved to Canceled")
     post_outcome(factory, project, _last_event(tickets, project.id, task.id))
 
     assert _texts(db_uri, chat_id) == [f"T-{task.number} couldn't be finished."]
