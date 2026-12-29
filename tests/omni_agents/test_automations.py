@@ -6,6 +6,7 @@ import threading
 import time
 import uuid
 from collections.abc import Iterator
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -14,8 +15,12 @@ import pytest
 from omnigent.entities import MessageData, NewConversationItem, ScheduledTask, ScheduledTaskRun
 from omnigent.omni_agents.automations import (
     RESOLVING_CLAIM_STALE_S,
+    agent_run_brief,
     has_outcome_line,
+    install_match_run_requester,
+    match_source,
     outcome_label_keys,
+    parse_matches,
     parse_outcome,
     resolve_run_outcome,
     run_outcome_fields,
@@ -406,3 +411,150 @@ def test_a_continued_session_records_its_run_when_the_turn_ends(
     assert [t.title for t in factory.tickets.list_tickets(agent_project.id).items] == [
         "Fix the flaky deploy"
     ]
+
+
+def test_a_trigger_check_may_list_its_items_and_each_item_run_handles_only_its_own() -> None:
+    trigger = _task(prompt=TRIGGER_PROMPT, session_mode="continue", session_id="s")
+    check_brief = agent_run_brief(trigger)
+    assert "MATCH: <" in check_brief
+    assert "MATCH" not in agent_run_brief(_task())
+    item_brief = agent_run_brief(trigger, match="INC-7 checkout is down")
+    assert "only this one:\n  INC-7 checkout is down" in item_brief
+    assert "MATCH: <" not in item_brief
+    assert "OUTCOME: <" in item_brief
+
+
+def test_match_lines_are_read_once_each_in_order() -> None:
+    reply = "Found these.\nMATCH: INC-1 db slow\nmatch: INC-2 cert expiring\nMATCH: INC-1 db slow"
+    assert parse_matches(reply) == ["INC-1 db slow", "INC-2 cert expiring"]
+    assert has_outcome_line("MATCH: INC-1 db slow")
+    assert match_source("manual:" + "x" * 32) is None
+    assert match_source("manual:omni_agent_match:conv:run:x") is None
+
+
+def _append_reply(db_uri: str, conversation_id: str, text: str) -> None:
+    SqlAlchemyConversationStore(db_uri).append(
+        conversation_id,
+        [
+            NewConversationItem(
+                type="message",
+                response_id=uuid.uuid4().hex,
+                data=MessageData(
+                    role="assistant",
+                    agent="triage",
+                    content=[{"type": "output_text", "text": text}],
+                ),
+            )
+        ],
+    )
+
+
+def test_a_check_that_finds_several_items_runs_each_on_its_own_one_after_another(
+    db_uri: str, factory_app: Any, agent_project: Any
+) -> None:
+    conversation_id = _conversation_with_reply(
+        db_uri, "Two new incidents.\nMATCH: INC-1 db slow\nMATCH: INC-2 cert expiring"
+    )
+    store = SqlAlchemyConversationStore(db_uri)
+    factory = factory_app.state.factory
+    task = _task(prompt=TRIGGER_PROMPT, session_mode="continue", session_id=conversation_id)
+    requested: list[str] = []
+    install_match_run_requester(lambda _task, key: requested.append(key))
+    try:
+        check = _run(conversation_id)
+        assert resolve_run_outcome(
+            task=task, run=check, conversation_store=store, factory=factory, project=agent_project
+        )
+        # The check records no task of its own; only the first item's run is asked for.
+        assert run_outcome_fields(store, factory, check, agent_project.id) == {
+            "agent_outcome": "Found 2 items; each runs on its own.",
+            "agent_ticket": None,
+        }
+        assert len(requested) == 1
+        first = match_source(requested[0])
+        assert first is not None and first.conversation_id == conversation_id
+        assert store.get_labels(conversation_id, (first.label_key,)) == {
+            first.label_key: "INC-1 db slow"
+        }
+
+        # The first item's run records its own outcome, then asks for the second's run.
+        _append_reply(db_uri, conversation_id, "OUTCOME: Restarted the db replica")
+        first_run = ScheduledTaskRun(
+            id="c" * 32,
+            scheduled_task_id=task.id,
+            status="succeeded",
+            scheduled_at=0,
+            conversation_id=conversation_id,
+            trigger_key=requested[0],
+        )
+        assert resolve_run_outcome(
+            task=task,
+            run=first_run,
+            conversation_store=store,
+            factory=factory,
+            project=agent_project,
+        )
+        assert run_outcome_fields(store, factory, first_run, agent_project.id)[
+            "agent_outcome"
+        ] == ("Restarted the db replica. No task")
+        assert len(requested) == 2
+        second = match_source(requested[1])
+        assert second is not None
+        assert store.get_labels(conversation_id, (second.label_key,)) == {
+            second.label_key: "INC-2 cert expiring"
+        }
+
+        # The second item's run files its task; a MATCH line it writes starts nothing more.
+        _append_reply(
+            db_uri, conversation_id, "MATCH: INC-3 noise\nTASK: Renew the cert\nExpires Friday."
+        )
+        second_run = ScheduledTaskRun(
+            id="d" * 32,
+            scheduled_task_id=task.id,
+            status="succeeded",
+            scheduled_at=0,
+            conversation_id=conversation_id,
+            trigger_key=requested[1],
+        )
+        assert resolve_run_outcome(
+            task=task,
+            run=second_run,
+            conversation_store=store,
+            factory=factory,
+            project=agent_project,
+        )
+        fields = run_outcome_fields(store, factory, second_run, agent_project.id)
+        assert fields["agent_outcome"] == "Made a task: Renew the cert"
+        assert fields["agent_ticket"] is not None
+        assert len(requested) == 2
+    finally:
+        install_match_run_requester(None)
+
+
+class _RequestStore:
+    """Only the reads and the write the match-run requester makes; a real store is SQL."""
+
+    def __init__(self, task: ScheduledTask) -> None:
+        self.task = task
+        self.requested: list[str] = []
+
+    def get(self, task_id: str) -> ScheduledTask | None:
+        return self.task if task_id == self.task.id else None
+
+    def request_manual_run(
+        self, task: ScheduledTask, *, now: int, trigger_key: str, host_id: str | None
+    ) -> None:
+        self.requested.append(trigger_key)
+
+
+@pytest.mark.parametrize(("state", "runs"), [("active", 1), ("paused", 0)])
+def test_a_paused_automation_runs_none_of_its_remaining_items(state: str, runs: int) -> None:
+    from omnigent.server.app import _match_run_requester
+
+    task = _task(prompt=TRIGGER_PROMPT, session_mode="continue", session_id="s")
+    store = _RequestStore(replace(task, state=state))
+    woken: list[bool] = []
+    request = _match_run_requester(store, lambda: woken.append(True))  # type: ignore[arg-type]
+    request(task, "manual:omni_agent_match:s:" + "b" * 32 + ":1")
+    assert len(store.requested) == runs
+    assert len(woken) == runs
