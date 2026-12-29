@@ -44,6 +44,16 @@ const listing: GlobalTaskList = {
   projects: [
     { id: "p-docs", name: "Docs", can_file: true },
     { id: "p-launch", name: "Launch", can_file: true },
+    { id: "p-omni", name: "Omni", can_file: true },
+  ],
+  agents: [
+    {
+      id: "p-omni",
+      name: "Omni",
+      can_file: true,
+      description: "Your chief of staff",
+      builtin: "omni",
+    },
   ],
   data: [
     task({ id: "t-working", title: "Draft the launch post", latest_update: "Outline done." }),
@@ -55,6 +65,23 @@ const listing: GlobalTaskList = {
       title: "Pick the export format",
       needs_you: true,
       ask: { reason: "question", question: "CSV or JSON?", responders: ["owner@example.com"] },
+    }),
+    task({
+      id: "t-omni",
+      number: 5,
+      project_id: "p-omni",
+      project_name: "Omni",
+      title: "Answer the release question",
+      agent: "Omni",
+      agent_id: "p-omni",
+      agent_builtin: "omni",
+    }),
+    task({
+      id: "t-late",
+      number: 6,
+      title: "Send the recap",
+      agent: "Reviewer",
+      target_date: "2020-01-02",
     }),
     task({
       id: "t-done",
@@ -143,12 +170,60 @@ describe("GlobalTasksPage", () => {
     );
   });
 
-  it("files a new task on the chosen project with its target date", async () => {
+  it("shows an agent's own task with no project, and flags a passed target date", async () => {
+    renderPage();
+    const omni = await screen.findByTestId("global-task-t-omni");
+    expect(within(omni).queryByText("Omni")).toBeTruthy();
+    expect(within(omni).queryByText("Launch")).toBeNull();
+    const late = screen.getByTestId("global-task-t-late");
+    expect(within(late).getByText("Overdue")).toBeTruthy();
+    expect(within(late).getByText("Reviewer")).toBeTruthy();
+    expect(within(late).getByText("Launch")).toBeTruthy();
+    expect(within(omni).queryByText("Overdue")).toBeNull();
+  });
+
+  it("puts the answer beside the question rather than under it", async () => {
+    renderPage();
+    const row = await screen.findByTestId("global-task-t-asked");
+    const answer = within(row).getByTestId("answer-t-asked");
+    expect(answer.parentElement).toBe(row);
+  });
+
+  it("assigns to Omni by default, filing on its board", async () => {
+    renderPage();
+    await screen.findByTestId("global-tasks-needs-you");
+    await userEvent.click(screen.getByTestId("global-tasks-new"));
+    const dialog = await screen.findByTestId("new-task-dialog");
+    expect(within(dialog).getByTestId("new-task-assign").textContent).toContain("Omni");
+    expect(within(dialog).queryByText(/Agents arrive soon/)).toBeNull();
+    await userEvent.type(within(dialog).getByLabelText("Task title"), "Plan the offsite");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Create task" }));
+    await waitFor(() =>
+      expect(
+        fetchMock.mock.calls.some(
+          ([path, init]) => path === "/v1/projects/p-omni/tickets" && init?.method === "POST",
+        ),
+      ).toBe(true),
+    );
+  });
+
+  it("files a new task on a project found by search, with its target date", async () => {
     renderPage();
     await screen.findByTestId("global-tasks-needs-you");
     await userEvent.click(screen.getByTestId("global-tasks-new"));
     const dialog = await screen.findByTestId("new-task-dialog");
     await userEvent.type(within(dialog).getByLabelText("Task title"), "Ship the docs");
+    await userEvent.click(within(dialog).getByTestId("new-task-assign"));
+    const picker = await screen.findByTestId("new-task-assign-options");
+    expect(within(picker).getByText("Agents")).toBeTruthy();
+    expect(within(picker).getByText("Projects")).toBeTruthy();
+    // Omni is offered once, as an agent, not again as a project.
+    expect(within(picker).getAllByText("Omni")).toHaveLength(1);
+    await userEvent.type(screen.getByLabelText("Search agents and projects"), "doc");
+    expect(within(picker).queryByText("Launch")).toBeNull();
+    expect(within(picker).queryByText("Omni")).toBeNull();
+    await userEvent.click(within(picker).getByText("Docs"));
+    expect(within(dialog).getByTestId("new-task-assign").textContent).toContain("Docs");
     fireEvent.change(within(dialog).getByLabelText("Target date (optional)"), {
       target: { value: "2027-01-15" },
     });
