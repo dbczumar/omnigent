@@ -70,13 +70,14 @@ from omnigent.omni_agents.mandate_edits import (
     level_role,
     mandate_size,
     over_target_note,
-    task_mandate_refusal,
+    worker_mandate_refusal,
 )
 from omnigent.omni_agents.memory import PREFERENCES_LEAF, SHARE_REVIEWED_FLAG
 from omnigent.omni_agents.notice import record_first_task_notice
 from omnigent.omni_agents.preferences import SHARE_REVIEW_TOOL_NAME, share_review_pending
 from omnigent.omni_agents.scope import (
     TASK_LABEL_KEY,
+    acting_for,
     agent_project_id,
     front_lead_scope,
     is_team_session,
@@ -474,7 +475,9 @@ def _mandate_refusal(
 
     scope = front_lead_scope(factory, conversation)
     if scope is None:
-        reason = task_mandate_refusal(factory, conversation, project)
+        reason = worker_mandate_refusal(
+            acting_for(factory, project, conversation), proposing=False
+        )
         return None if reason is None else f"Refused: {reason}"
     level = agent_level(factory, project, scope.person) if scope.person else None
     if level is not None and level >= LEVEL_MANAGE:

@@ -36,7 +36,6 @@ from typing import TYPE_CHECKING, Any
 from omnigent.errors import ErrorCode, OmnigentError
 from omnigent.factory.skill_docs import is_revision_conflict, is_store_error, skill_max_bytes
 from omnigent.omni_agents import agent_block
-from omnigent.server.auth import LEVEL_EDIT, LEVEL_MANAGE
 
 if TYPE_CHECKING:
     from omnigent.factory.runtime import FactoryRuntime
@@ -298,9 +297,12 @@ NOT_YOURS_SKILL = (
 def may_replace(current: AgentSkill | None, level: int | None, person: str | None) -> bool:
     """Whether *person*, at *level*, may replace or delete *current* on the shared board.
 
-    As for shared memory: a Manager may change any skill, and anyone else only one they
-    last wrote. A new skill is anyone's to add.
+    As for shared memory: a Manager may change any skill, and anyone else only one a
+    person last wrote. A skill last written by a session (``session:<id>``) is no
+    person's, so only a Manager may change it. A new skill is anyone's to add.
     """
+    from omnigent.server.auth import LEVEL_MANAGE
+
     if current is None or (level or 0) >= LEVEL_MANAGE:
         return True
     return person is not None and current.updated_by == person
@@ -432,6 +434,8 @@ class PendingSave:
     created_at: int
     #: The person is asked to delete the skill rather than save *change*.
     delete: bool = False
+    #: A worker on the person's task asked, so the person's rights gate the approval.
+    from_task: bool = False
 
 
 def ask_person(
@@ -442,11 +446,13 @@ def ask_person(
     person: str,
     session_id: str,
     delete: bool = False,
+    from_task: bool = False,
 ) -> PendingSave:
     """Hold *change*, or the skill's deletion, until *person* says to apply it for everyone.
 
     The change is checked now against the current skill, and applied again when
-    approved, so edits made meanwhile are kept.
+    approved, so edits made meanwhile are kept. *from_task* marks a worker's ask, which
+    :func:`decide_save` holds to the requester's rights.
     """
     current = factory.beta.get_doc(project_id, SKILL_KIND, _key(change.name))
     if delete:
@@ -463,6 +469,8 @@ def ask_person(
     }
     if delete:
         payload["delete"] = True
+    if from_task:
+        payload["from_task"] = True
     _require_fits(payload)
     try:
         factory.beta.put_doc(project_id, SAVE_KIND, save_id, payload)
@@ -472,7 +480,9 @@ def ask_person(
         raise _invalid(
             "The skill is too large to store; move long reference material out or split it"
         ) from error
-    return PendingSave(save_id, person, session_id, change, int(factory.beta.now()), delete)
+    return PendingSave(
+        save_id, person, session_id, change, int(factory.beta.now()), delete, from_task
+    )
 
 
 def save_block(project_id: str, save_id: str) -> str:
@@ -495,6 +505,7 @@ def read_save(factory: FactoryRuntime, project_id: str, save_id: str) -> Pending
             change,
             doc.updated_at,
             bool(doc.payload.get("delete")),
+            bool(doc.payload.get("from_task")),
         )
     except (KeyError, TypeError, OmnigentError):
         return None
@@ -511,10 +522,10 @@ def decide_save(
 ) -> tuple[str, AgentSkill | None]:
     """*person*'s answer: ``"everyone"`` applies the change, ``"discard"`` drops it.
 
-    Sharing needs *person* to be an Editor, and to be allowed to replace the skill
-    (:func:`may_replace`), as for shared memory. The pending save is removed only once
-    the change is applied, so a refused write leaves it for the person to try again or
-    discard.
+    A save a worker asked for on the person's task needs *person* to be an Editor, and
+    allowed to replace the skill (:func:`may_replace`), as for shared memory. A person's
+    own chat applies as it always has. The pending save is removed only once the change
+    is applied, so a refused write leaves it for the person to try again or discard.
 
     :param level: *person*'s level on the agent.
     :returns: ``"saved"`` with the skill, or ``"deleted"`` or ``"discarded"`` with ``None``.
@@ -529,14 +540,17 @@ def decide_save(
     skill: AgentSkill | None = None
     status = "discarded"
     if choice == "everyone":
-        if (level or 0) < LEVEL_EDIT:
-            raise OmnigentError(
-                "Only an Editor of this agent can save a skill for everyone",
-                code=ErrorCode.FORBIDDEN,
-            )
-        current = read_skill(factory, project_id, pending.change.name)
-        if not may_replace(current, level, person):
-            raise OmnigentError(NOT_YOURS_SKILL, code=ErrorCode.FORBIDDEN)
+        if pending.from_task:
+            from omnigent.server.auth import LEVEL_EDIT
+
+            if (level or 0) < LEVEL_EDIT:
+                raise OmnigentError(
+                    "Only an Editor of this agent can save a skill for everyone",
+                    code=ErrorCode.FORBIDDEN,
+                )
+            current = read_skill(factory, project_id, pending.change.name)
+            if not may_replace(current, level, person):
+                raise OmnigentError(NOT_YOURS_SKILL, code=ErrorCode.FORBIDDEN)
         if pending.delete:
             delete_skill(factory, project_id, pending.change.name)
             status = "deleted"

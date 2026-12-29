@@ -23,8 +23,7 @@ from omnigent.errors import ErrorCode, OmnigentError
 from omnigent.planes.project_records import PROJECT_MANDATE_MAX_BYTES, validate_mandate
 
 if TYPE_CHECKING:
-    from omnigent.entities import Conversation, Project
-    from omnigent.factory.runtime import FactoryRuntime
+    from omnigent.omni_agents.scope import ActingFor
 
 #: The mandate's soft size target, in estimated tokens.
 MANDATE_TARGET_TOKENS = 1_500
@@ -412,10 +411,15 @@ TASK_MANDATE_REFUSAL = (
     "stands in the way in your report, and ask one of the agent's Managers to make the "
     "change."
 )
-#: A session on tasks for several people, or none, has no one whose rights it acts with.
+#: A session on tasks for no single person, or with none read, has no one's rights to use.
 TASK_NO_REQUESTER_MANDATE = (
     "this session works on tasks for no single person, so it can't change the agent's "
     "rules (its mandate). Only a Manager can, and only on a task they asked for."
+)
+#: The person a task is for has no access to the agent, so the task can't reach its rules.
+TASK_NO_ACCESS_MANDATE = (
+    "the person this task is for has no access to this agent, so this session can't "
+    "change its rules (its mandate). Say so in your report."
 )
 
 
@@ -427,25 +431,22 @@ def level_role(level: int | None) -> str:
     )
 
 
-def task_mandate_refusal(
-    factory: FactoryRuntime, conversation: Conversation, project: Project
-) -> str | None:
-    """Why a worker on a task may not change the mandate, or ``None`` when it may.
+def worker_mandate_refusal(acting: ActingFor | None, *, proposing: bool) -> str | None:
+    """Why a worker acting with *acting*'s rights may not write the mandate, or ``None``.
 
-    The check reads the task's requester, not the session owner, so a Manager who owns
-    the session doesn't carry the right to every task it works on. Returns the reason
-    without a ``Refused:`` prefix; the caller adds it.
+    A write needs a Manager, so an Editor's worker is refused a write but may propose
+    one: ``proposing`` lets it through, and the caller files a proposal instead. No
+    single requester, or one without access, is refused either way. ``None`` means the
+    session isn't a worker. The reason has no ``Refused:`` prefix; the caller adds it.
     """
-    from omnigent.omni_agents.automations import agent_level
-    from omnigent.omni_agents.scope import is_task_worker, task_requester
     from omnigent.server.auth import LEVEL_MANAGE
 
-    if not is_task_worker(factory, project.id, conversation):
+    if acting is None:
         return None
-    person = task_requester(factory, project.id, conversation)
-    if person is None:
+    if acting.person is None:
         return TASK_NO_REQUESTER_MANDATE
-    level = agent_level(factory, project, person)
-    if level is not None and level >= LEVEL_MANAGE:
-        return None
-    return TASK_MANDATE_REFUSAL.format(role=level_role(level))
+    if acting.level is None:
+        return TASK_NO_ACCESS_MANDATE
+    if not proposing and acting.level < LEVEL_MANAGE:
+        return TASK_MANDATE_REFUSAL.format(role=level_role(acting.level))
+    return None

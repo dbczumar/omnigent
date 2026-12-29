@@ -276,18 +276,23 @@ def _write_own_mandate(call: "BetaToolCall") -> str:
 
 
 def propose_tool(call: "BetaToolCall") -> str:
-    """Suggest a mandate, or on an Omni Agent's project write it. This needs Editor access.
+    """Suggest a mandate; on an Omni Agent's project a Manager's suggestion is written.
 
-    The write needs a Manager's level, which the agent's own sessions hold; an Editor, or
-    a turn capped for forwarded input, still proposes. Elsewhere there is deliberately no
-    tool that accepts a mandate."""
+    On an agent's project a Manager's call writes at once. Anyone else with Editor access
+    files a pending proposal, and so does a worker whose task requester is an Editor. A
+    worker with no single requester, or a requester without access, is refused. Elsewhere
+    there is deliberately no tool that accepts a mandate."""
     if keeps_history(call.project):
-        from omnigent.omni_agents.mandate_edits import task_mandate_refusal
+        from omnigent.omni_agents.mandate_edits import worker_mandate_refusal
+        from omnigent.omni_agents.scope import acting_for
 
-        refusal = task_mandate_refusal(call.runtime, call.conversation, call.project)
+        acting = acting_for(call.runtime, call.project, call.conversation)
+        refusal = worker_mandate_refusal(acting, proposing=True)
         if refusal is not None:
             raise OmnigentError(refusal, code=ErrorCode.FORBIDDEN)
-        if call.level is not None and call.level >= LEVEL_MANAGE:
+        # A worker's write follows the requester's level, not the session owner's.
+        level = call.level if acting is None else acting.level
+        if level is not None and level >= LEVEL_MANAGE:
             return _write_own_mandate(call)
     doc = propose(
         call.runtime,

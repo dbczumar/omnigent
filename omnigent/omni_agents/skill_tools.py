@@ -13,19 +13,18 @@ skills guidance and one line per skill, so a session reads a skill only when it'
 from __future__ import annotations
 
 import json
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
-from pydantic import ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from omnigent.db.db_models import current_workspace_id
 from omnigent.errors import OmnigentError
 from omnigent.factory.background import background_scope
-from omnigent.factory.beta.memory import MemorySource
 from omnigent.factory.instructions import fenced_data
 from omnigent.inner._subprocess_lifecycle import to_thread_joined
 from omnigent.omni_agents import agent_block
-from omnigent.omni_agents.automations import agent_level
-from omnigent.omni_agents.scope import front_lead_scope, is_task_worker, task_requester
+from omnigent.omni_agents.mandate_edits import level_role
+from omnigent.omni_agents.scope import ActingFor, acting_for, front_lead_scope
 from omnigent.omni_agents.skills import (
     DESCRIPTION_MAX_CHARS,
     NOT_YOURS_SKILL,
@@ -42,11 +41,12 @@ from omnigent.omni_agents.skills import (
     skills_index,
     write_skill,
 )
+from omnigent.server.auth import LEVEL_EDIT
 
 if TYPE_CHECKING:
     from fastapi import Request
 
-    from omnigent.entities import Conversation
+    from omnigent.entities import Conversation, Project
     from omnigent.factory.runtime import FactoryRuntime
 
 LIST_TOOL = "omni_skill_list"
@@ -59,6 +59,28 @@ NO_REQUESTER = (
     "Nothing was changed: this session works on no single person's task, so no one can "
     "OK it. A skill can be written here only with a `source` everyone with access can see."
 )
+#: A worker's write acts with its requester's rights, and sharing needs an Editor's.
+NOT_AN_EDITOR_SKILL = (
+    "Nothing was changed: the person this task is for is {role}, and only an Editor or a "
+    "Manager can share a skill for everyone on this agent."
+)
+NO_ACCESS_SKILL = (
+    "Nothing was changed: the person this task is for has no access to this agent, so no "
+    "skill can be shared for them."
+)
+
+
+class SkillSource(BaseModel):
+    """What a worker's skill cites, as a shared memory fact does.
+
+    Mirrors the factory's ``MemorySource``, which the omni side can't import; a test keeps
+    the two in step.
+    """
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+    kind: Literal["file", "ci_run", "doc", "pr", "ticket", "work_result"]
+    ref: str = Field(min_length=1, max_length=500)
+
 
 _NAME = {
     "type": "string",
@@ -115,7 +137,7 @@ _SCHEMAS = [
                     "description": "Relative path, e.g. 'scripts/check.sh', to its text, or null.",
                 },
                 "source": {
-                    **MemorySource.model_json_schema(),
+                    **SkillSource.model_json_schema(),
                     "description": (
                         "On a task: what the skill cites, a file, CI run, doc, PR, ticket or "
                         "work result that everyone with access can see. Cited, it's shared "
@@ -233,9 +255,16 @@ class OmniSkillTools:
                     "reply": shared,
                 }
             )
-        if is_task_worker(self._factory, project_id, conversation):
+        project = self._factory.project(project_id, refresh_gate=False)
+        acting = acting_for(self._factory, project, conversation) if project is not None else None
+        if acting is not None and project is not None:
             return self._task_change(
-                conversation, project_id, change, delete=delete, source=arguments.get("source")
+                conversation,
+                project,
+                change,
+                delete=delete,
+                source=arguments.get("source"),
+                acting=acting,
             )
         if delete:
             if not delete_skill(self._factory, project_id, change.name):
@@ -249,32 +278,35 @@ class OmniSkillTools:
     def _task_change(
         self,
         conversation: Conversation,
-        project_id: str,
+        project: Project,
         change: SkillChange,
         *,
         delete: bool,
         source: Any,
+        acting: ActingFor,
     ) -> dict[str, Any]:
-        """A write by a worker on a task: it acts with the task requester's rights.
+        """A write by a worker on a task: it acts with the requester's rights.
 
-        Cited, it's shared at once, as a role's shared memory is, and replacing a skill
-        takes a Manager or the one who last wrote it. Otherwise it waits for the
-        requester's OK, as a person's own chat does.
+        The requester must be an Editor, or a Manager, as a shared memory write needs. A
+        cited write is shared at once, and replacing a skill takes a Manager or the person
+        who last wrote it. Otherwise it waits for the requester's OK.
         """
         factory = self._factory
-        person = task_requester(factory, project_id, conversation)
+        person = acting.person
+        if person is None:
+            return _error(NO_REQUESTER)
+        if acting.level is None:
+            return _error(NO_ACCESS_SKILL)
+        if acting.level < LEVEL_EDIT:
+            return _error(NOT_AN_EDITOR_SKILL.format(role=level_role(acting.level)))
         if source is not None and not delete:
             try:
-                cited = MemorySource.model_validate(source)
+                cited = SkillSource.model_validate(source)
             except ValidationError as error:
                 return _error(f"Invalid source: {error.errors(include_url=False)}")
-            project = factory.project(project_id, refresh_gate=False)
-            level = agent_level(factory, project, person) if person and project else None
-            if not may_replace(read_skill(factory, project_id, change.name), level, person):
+            if not may_replace(read_skill(factory, project.id, change.name), acting.level, person):
                 return _error(NOT_YOURS_SKILL)
-            skill, created = write_skill(
-                factory, project_id, change, by=person or f"session:{conversation.id}"
-            )
+            skill, created = write_skill(factory, project.id, change, by=person)
             return _result(
                 {
                     "status": "created" if created else "updated",
@@ -282,15 +314,14 @@ class OmniSkillTools:
                     **skill_view(skill),
                 }
             )
-        if person is None:
-            return _error(NO_REQUESTER)
         pending = ask_person(
             factory,
-            project_id,
+            project.id,
             change,
             person=person,
             session_id=conversation.id,
             delete=delete,
+            from_task=True,
         )
         shared = (
             f"The skill `{change.name}` is shared with everyone who uses this agent, "
@@ -304,7 +335,7 @@ class OmniSkillTools:
                 "status": "needs_ok",
                 "save": pending.id,
                 "name": change.name,
-                "ask": save_block(project_id, pending.id),
+                "ask": save_block(project.id, pending.id),
                 "reply": shared,
             }
         )
