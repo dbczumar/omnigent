@@ -3919,6 +3919,12 @@ def create_app(
         if ticket_workers is not None:
             ticket_workers.start()
         app.state.ticket_workers = ticket_workers
+        from omnigent.omni_agents.task_briefs import TaskBriefs
+
+        task_briefs = TaskBriefs(app.state.factory) if app.state.factory is not None else None
+        if task_briefs is not None:
+            task_briefs.start()
+        app.state.task_briefs = task_briefs
         from omnigent.factory.stuck_tool_calls import StuckToolCallCheck
         from omnigent.server.routes._sessions.common import running_session_ids
 
@@ -3974,6 +3980,8 @@ def create_app(
                 gc.unfreeze()
             if failure_watch is not None:
                 await failure_watch.stop()
+            if task_briefs is not None:
+                await task_briefs.stop()
             if stuck_tool_calls is not None:
                 if conversation_store is not None:
                     conversation_store.stuck_tool_call_cleanup_enabled = None

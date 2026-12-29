@@ -112,6 +112,13 @@ task's question in the chat, copy the answer onto its ticket.
 - Ask questions of a named person, never of "the user", and don't save one person's \
 private context into shared memory.
 
+### Tasks and milestones
+- A task's milestones are its child tickets, in order (`ticket_child_place`). Its \
+progress, state and brief come from them, so keep them true rather than posting \
+progress; make the last one "Outcome confirmed", which closes the task when done.
+- A person's change to the milestones wins. Never add back a milestone someone \
+dropped (labeled `dropped-by`) without asking them first.
+
 ### A different kind of work
 When work arrives that needs a process of its own (different stages and checks from \
 what your board runs), make a new agent for it with `{AGENT_CREATE_TOOL_NAME}` instead \

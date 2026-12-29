@@ -1046,7 +1046,9 @@ TOOLS: tuple[_Tool, ...] = (
         "child can be on another project (pass child_project_id); placing one there takes "
         "what filing there takes: your project's live Lead, listed among its board "
         "readers. position counts from 0; left out, the child goes last. A ticket has at most "
-        "one parent. Returns the parent and children in order." + _SCOPE,
+        "one parent. A task's children are its milestones: never re-add one a person "
+        "dropped (labeled dropped-by) without asking them. Returns the parent and "
+        "children in order." + _SCOPE,
         _ChildPlace,
         _in_thread(tickets.place_child, "ticket_id", "child_ticket_id"),
     ),
