@@ -451,13 +451,18 @@ const BRIEF_CLOSING = [
   "The server files the task on your board for you; don't file it yourself.",
   "If what you handled belongs to something that can come up again (an incident, a thread, an issue or a pull request), name it on a line before the OUTCOME or TASK line:",
   "  THREAD: <its id or link>",
-  "A repeat of it is then added to the open task instead of making a new one.",
+  "A repeat of it is then added to the open task instead of making a new one. Without a THREAD line, a task with the same title as this automation's open one is added to that one.",
   "</omni-agent-automation>",
+].join("\n");
+
+const BRIEF_GUARDS = [
+  "Investigating is read-only: post to an outside service as the owner (a note, comment, reply, message, issue or pull request) only if the person asked for that post. Otherwise leave it out, and if a post would help, ask the owner one plain question in your reply.",
+  "Before you conclude that a service has no tools here, search for them with tool search if your harness has it. If its MCP server is still connecting, wait and check again, for up to two minutes in all; only then say the service is unreachable.",
 ].join("\n");
 
 function agentRunBrief(name: string, scope = ""): string {
   const intro = `<omni-agent-automation>\nYou are handling this automation (${name}) as yourself, the agent. Handle what it found. Do not post into anyone's chat with you.\n`;
-  return intro + (scope === "" ? "" : `${scope}\n`) + BRIEF_CLOSING;
+  return intro + `${BRIEF_GUARDS}\n` + (scope === "" ? "" : `${scope}\n`) + BRIEF_CLOSING;
 }
 
 const TRIGGER_SCOPE = [
@@ -493,11 +498,20 @@ describe("stripAgentRunBrief", () => {
     expect(stripAgentRunBrief(stripAutomationContext(text))).toBe("Check the queue.");
   });
 
+  it("hides a brief stored before its read-only and tool-search lines", () => {
+    const older = agentRunBrief("Triage", TRIGGER_SCOPE).replace(`${BRIEF_GUARDS}\n`, "");
+    expect(older).not.toContain("Investigating is read-only");
+    expect(stripAgentRunBrief(`Watch PagerDuty.\n\n${older}`)).toBe("Watch PagerDuty.");
+  });
+
+  it("hides a brief stored before same-titled tasks were added to the open one", () => {
+    const older = agentRunBrief("Triage incidents").replace(/ Without a THREAD line[^\n]*/, "");
+    expect(older).not.toContain("Without a THREAD line");
+    expect(stripAgentRunBrief(`Check the queue.\n\n${older}`)).toBe("Check the queue.");
+  });
+
   it("hides a brief stored before it named a thread", () => {
-    const older = agentRunBrief("Triage incidents").replace(
-      /If what you handled[^]*?instead of making a new one\.\n/,
-      "",
-    );
+    const older = agentRunBrief("Triage incidents").replace(/If what you handled[^]*?one\.\n/, "");
     expect(older).not.toContain("THREAD:");
     expect(stripAgentRunBrief(`Check the queue.\n\n${older}`)).toBe("Check the queue.");
   });
