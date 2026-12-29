@@ -225,20 +225,26 @@ function AgentSettings({ agent }: { agent: OmniAgent }) {
   return (
     <div className="flex flex-col gap-6">
       <div className="flex flex-col gap-2">
-        <Button
-          variant="ghost"
-          size="sm"
-          className="-ml-2 w-fit gap-1 text-muted-foreground"
-          onClick={() => void backToChat()}
-        >
-          <ArrowLeftIcon className="size-4" />
-          Back to chat
-        </Button>
-        <div className="flex items-center gap-2">
-          <AgentIcon agent={agent} />
-          <h1 className="text-2xl font-medium" data-testid="agent-settings-title">
-            {agent.name}
-          </h1>
+        {/* On a phone the back link shares the title's row, so the title starts near the top. */}
+        <div className="flex flex-col gap-2 max-md:flex-row max-md:items-center max-md:gap-1">
+          <Button
+            variant="ghost"
+            size="sm"
+            className="-ml-2 w-fit gap-1 text-muted-foreground"
+            onClick={() => void backToChat()}
+          >
+            <ArrowLeftIcon className="size-4" />
+            <span className="max-md:sr-only">Back to chat</span>
+          </Button>
+          <div className="flex min-w-0 items-center gap-2">
+            <AgentIcon agent={agent} />
+            <h1
+              className="min-w-0 break-words text-2xl font-medium"
+              data-testid="agent-settings-title"
+            >
+              {agent.name}
+            </h1>
+          </div>
         </div>
         {agent.description && <p className="text-sm text-muted-foreground">{agent.description}</p>}
         {!canEdit && (

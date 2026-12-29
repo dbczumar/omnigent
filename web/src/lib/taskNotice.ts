@@ -1,5 +1,5 @@
 // The one-time notice an Omni Agent's thread shows on a person's first task: the
-// agent's Managers can see every task on its board. The server records it as a
+// agent's Managers can see every task it works on. The server records it as a
 // `resource_event` transcript item and publishes it live; this module reads it back.
 
 /** The `event_type` the server stamps on the notice's transcript item. */

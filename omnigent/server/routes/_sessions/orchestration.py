@@ -346,6 +346,7 @@ from omnigent.server.routes._sessions.common import (  # noqa: F401
 # primitives) live in _sessions.helpers.
 from omnigent.server.routes._sessions.helpers import (
     _PER_PROMPT_ELICITATION_ID_RE,
+    MCP_RUNNER_UNREACHABLE_MESSAGE,
     SessionLiveness,
     _antigravity_subagent_labels_from_body,
     _antigravity_subagent_title,
@@ -462,6 +463,7 @@ from omnigent.server.routes._sessions.helpers import (
     _resource_event_item_from_sse,
     _rollback_fresh_managed_host,
     _routing_decision_item_from_sse,
+    _runner_client_for_mcp,
     _runner_supports_side_chat_settings,
     _RunnerForwardResult,
     _scope_muted_label_seed,
@@ -19026,15 +19028,16 @@ async def _handle_mcp_tools_call(
         # The runner owns stdio subprocess spawning (correct machine, cwd,
         # and env). We call its /mcp/execute endpoint through the same WS
         # tunnel the runner already opened to the Omnigent server at startup.
-        runner_client = await _get_runner_client(session_id, runner_router)
+        lookup_started = time.monotonic()
+        runner_client = await _runner_client_for_mcp(
+            session_id, runner_router, conversation_store=conversation_store, request=request
+        )
         if runner_client is None:
-            from omnigent.runtime import get_runner_client
-
-            runner_client = cast("httpx.AsyncClient | None", get_runner_client())
-        if runner_client is None:
-            return _mcp_error_response(
-                rpc_id, -32000, f"No runner bound for session {session_id!r}"
-            )
+            return _mcp_error_response(rpc_id, -32000, MCP_RUNNER_UNREACHABLE_MESSAGE)
+        # Keep the runner's own call timeout ahead of this forward after a reconnect wait.
+        forward_timeout_s = max(
+            MCP_PROXY_FORWARD_TIMEOUT_S - (time.monotonic() - lookup_started), 1.0
+        )
         try:
             exec_params: dict[str, Any] = {"name": namespaced_name, "arguments": arguments}
             if namespaced_name == "sys_watch_set":
@@ -19050,7 +19053,7 @@ async def _handle_mcp_tools_call(
                 ),
                 # ``sys_session_send`` returns a launch handle immediately; this
                 # timeout now protects ordinary runner proxy hangs.
-                timeout=MCP_PROXY_FORWARD_TIMEOUT_S,
+                timeout=forward_timeout_s,
             )
             exec_resp.raise_for_status()
             # With no TOOL_RESULT policy to apply, relay the runner's output string as
