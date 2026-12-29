@@ -19016,11 +19016,16 @@ async def _handle_mcp_tools_call(
         # The runner owns stdio subprocess spawning (correct machine, cwd,
         # and env). We call its /mcp/execute endpoint through the same WS
         # tunnel the runner already opened to the Omnigent server at startup.
+        lookup_started = time.monotonic()
         runner_client = await _runner_client_for_mcp(
-            session_id, runner_router, conversation=conv, request=request
+            session_id, runner_router, conversation_store=conversation_store, request=request
         )
         if runner_client is None:
             return _mcp_error_response(rpc_id, -32000, MCP_RUNNER_UNREACHABLE_MESSAGE)
+        # Keep the runner's own call timeout ahead of this forward after a reconnect wait.
+        forward_timeout_s = max(
+            MCP_PROXY_FORWARD_TIMEOUT_S - (time.monotonic() - lookup_started), 1.0
+        )
         try:
             exec_params: dict[str, Any] = {"name": namespaced_name, "arguments": arguments}
             if namespaced_name == "sys_watch_set":
@@ -19036,7 +19041,7 @@ async def _handle_mcp_tools_call(
                 ),
                 # ``sys_session_send`` returns a launch handle immediately; this
                 # timeout now protects ordinary runner proxy hangs.
-                timeout=MCP_PROXY_FORWARD_TIMEOUT_S,
+                timeout=forward_timeout_s,
             )
             exec_resp.raise_for_status()
             # With no TOOL_RESULT policy to apply, relay the runner's output string as

@@ -14179,7 +14179,7 @@ _MCP_RUNNER_RECONNECT_GRACE_S = 30.0
 # Agents repeat tool errors in their replies, so this stays in plain words.
 MCP_RUNNER_UNREACHABLE_MESSAGE = (
     "This session's computer isn't connected to the app right now, so the tool "
-    "didn't run. It usually reconnects within a minute; try again shortly."
+    "didn't run. Try again in a moment."
 )
 
 
@@ -14187,7 +14187,7 @@ async def _runner_client_for_mcp(
     session_id: str,
     runner_router: RunnerRouter | None,
     *,
-    conversation: Conversation | None,
+    conversation_store: ConversationStore | None,
     request: Request | None,
 ) -> httpx.AsyncClient | None:
     """
@@ -14201,22 +14201,35 @@ async def _runner_client_for_mcp(
 
     :param session_id: Session whose runner to resolve, e.g. ``"conv_abc123"``.
     :param runner_router: Router for the session's bound runner, or ``None``.
-    :param conversation: The session row, for its bound ``runner_id``.
+    :param conversation_store: Store to read the session's current runner binding.
     :param request: The proxy request, for the app's tunnel registry.
     :returns: A runner client, or ``None`` if none connected in time.
     """
+    from omnigent.runner.routing import routing_host_id  # noqa: FlagLocalImports
     from omnigent.runtime import get_runner_client
 
     client = await _get_runner_client(session_id, runner_router)
     if client is None:
         # The in-process runner client (local single-user mode).
         client = cast("httpx.AsyncClient | None", get_runner_client())
-    runner_id = conversation.runner_id if conversation is not None else None
-    if client is not None or runner_id is None or request is None:
+    if client is not None or conversation_store is None or request is None:
         return client
     state = request.app.state
     tunnel_registry = getattr(state, "tunnel_registry", None)
     if tunnel_registry is None:
+        return None
+    # Read the row now: a runner that re-registered may have rebound it.
+    conversation = await asyncio.to_thread(conversation_store.get_conversation, session_id)
+    runner_id = conversation.runner_id if conversation is not None else None
+    if conversation is None or runner_id is None:
+        return None
+    host_id = await asyncio.to_thread(routing_host_id, conversation, conversation_store)
+    if (
+        host_id is not None
+        and runner_router is not None
+        and await asyncio.to_thread(runner_router.host_is_on_another_replica, host_id)
+    ):
+        # The tunnel is live on another replica, so waiting here can't find it.
         return None
     return await _wait_for_runner_client(
         session_id,
@@ -14233,7 +14246,7 @@ async def _handle_mcp_tools_list(
     session_id: str,
     runner_router: RunnerRouter | None,
     *,
-    conversation: Conversation | None = None,
+    conversation_store: ConversationStore | None = None,
     request: Request | None = None,
 ) -> Response:
     """
@@ -14250,13 +14263,14 @@ async def _handle_mcp_tools_list(
         e.g. ``"conv_abc123"``.
     :param runner_router: Router used to get an httpx client pointed
         at the session's runner. ``None`` returns an error.
-    :param conversation: The session row, so a reconnecting runner is awaited.
+    :param conversation_store: Store for the session's runner binding, so a
+        reconnecting runner is awaited.
     :param request: The proxy request, for the app's tunnel registry.
     :returns: A JSON-RPC 2.0 ``tools/list`` result response, or an
         error response when the runner is unavailable.
     """
     runner_client = await _runner_client_for_mcp(
-        session_id, runner_router, conversation=conversation, request=request
+        session_id, runner_router, conversation_store=conversation_store, request=request
     )
     if runner_client is None:
         return _mcp_error_response(rpc_id, -32000, MCP_RUNNER_UNREACHABLE_MESSAGE)

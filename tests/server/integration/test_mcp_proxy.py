@@ -266,6 +266,26 @@ async def test_mcp_tools_list_says_plainly_when_the_runner_never_returns(
     assert session["id"] not in message
 
 
+async def test_mcp_tools_list_skips_the_reconnect_wait_for_another_replica(
+    client: httpx.AsyncClient,
+    app: FastAPI,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A runner whose tunnel is on another replica can't reconnect here, so don't wait."""
+    import omnigent.runner.routing as routing_module
+
+    session = await create_test_session(client, name="mcp-list-elsewhere")
+    assert get_conversation_store().set_runner_id(session["id"], "runner_elsewhere")
+    monkeypatch.setattr(routing_module, "routing_host_id", lambda conv, store, **_: "host_b")
+    monkeypatch.setattr(
+        app.state.runner_router, "host_is_on_another_replica", lambda host_id: host_id == "host_b"
+    )
+    resp = await asyncio.wait_for(
+        _post_mcp(client, session["id"], _jsonrpc("tools/list", rpc_id=8)), timeout=5.0
+    )
+    assert resp.json()["error"]["message"] == MCP_RUNNER_UNREACHABLE_MESSAGE
+
+
 # ── Tests: tools/call validation ──────────────────────────
 
 
