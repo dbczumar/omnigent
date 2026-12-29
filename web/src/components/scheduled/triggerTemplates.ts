@@ -1146,7 +1146,7 @@ function triggerScopeSummary(config: TriggerConfig): string {
   // Older configs omit the operator; several names then meant "in".
   const operator = config.scopeOperator ?? (names.length > 1 ? "in" : "is");
   const quoted = names.map((name) => `“${name}”`).join(", ");
-  return operator === "in" ? `${plural} ${quoted}` : `${label} ${quoted}`;
+  return operator === "in" || names.length > 1 ? `${plural} ${quoted}` : `${label} ${quoted}`;
 }
 
 /** Whether a trigger prompt sends every match to one task session. */
