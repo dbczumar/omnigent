@@ -232,7 +232,31 @@ def blocked_reason(report: ProgramStatus) -> str | None:
         "question": "input needed",
         "auth": "authentication",
     }.get(report.kind or "", "input needed")
-    return "".join(c for c in text if unicodedata.category(c) != "Cf") or "input needed"
+    return plain_blocked_reason("".join(c for c in text if unicodedata.category(c) != "Cf"))
+
+
+# Claude joins a prompt's parts with " · "; a failed non-blocking hook rides along as one part.
+_BLOCKED_PART_SEPARATOR = " · "
+_FAILED_HOOK_PART = re.compile(r"\bhook\b.*\bfail", re.IGNORECASE)
+# A path starts at a word boundary, so "and/or" is left alone.
+_HOST_PATH = re.compile(r"(?<![\w.])(?:~|\.\.?|…)?(?:/[^\s/:·]+)*/([^\s/:·]+)")
+
+
+def plain_blocked_reason(text: str) -> str:
+    """Return a blocked reason a person can read, without host paths or hook failures.
+
+    The reason is shown in the chat and the session list, and a host's file
+    layout or a broken host hook says nothing the person can act on.
+
+    :param text: Raw reason, e.g. ``"PreToolUse hook failed: … · approve Write: /src/a.py"``.
+    :returns: e.g. ``"approve Write: a.py"``; ``"input needed"`` when nothing is left.
+    """
+    parts = [
+        _HOST_PATH.sub(r"\1", part).strip()
+        for part in text.split(_BLOCKED_PART_SEPARATOR)
+        if not _FAILED_HOOK_PART.search(part)
+    ]
+    return _BLOCKED_PART_SEPARATOR.join(part for part in parts if part) or "input needed"
 
 
 def _write_all(fd: int, data: bytes) -> None:

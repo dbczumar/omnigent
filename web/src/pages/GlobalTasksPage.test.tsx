@@ -192,7 +192,8 @@ describe("GlobalTasksPage", () => {
 
     const done = screen.getByTestId("global-tasks-done");
     expect(within(done).getByText("Done this week")).toBeTruthy();
-    expect(within(done).getByText("2")).toBeTruthy();
+    // One done and one canceled: the canceled one is listed but not counted as done.
+    expect(within(done).getByText("1")).toBeTruthy();
     expect(within(done).queryByText("Old cleanup")).toBeNull();
     fireEvent.click(within(done).getByRole("button", { name: /Done this week/ }));
     expect(within(done).getByText("Old cleanup")).toBeTruthy();

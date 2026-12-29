@@ -398,6 +398,7 @@ import {
   SMART_ROUTING_APPROVAL_OPTIONS,
   SMART_ROUTING_MANUAL,
   type SmartRoutingApproval,
+  automaticReviewPermissionMode,
 } from "@/lib/nativeHarnessModes";
 import { profileHarnessId } from "@/lib/harnessAliases";
 import { CODEX_NATIVE_COLLABORATION_MODE_LABEL_KEY } from "@/lib/codexPlanMode";
@@ -526,6 +527,10 @@ import {
   newSessionLocation,
   peekNewSessionHandoff,
 } from "@/lib/newSessionHandoff";
+
+/** How long a new chat keeps refetching hosts for one on the server's build. */
+const SERVER_BUILD_HOST_WAIT_MS = 2 * 60_000;
+const SERVER_BUILD_HOST_REFETCH_MS = 5_000;
 
 // The panel's task detail reaches back into this module, so it loads on demand.
 const AgentTasksPanel = lazy(() =>
@@ -3314,6 +3319,8 @@ function NewChatLandingContent({
   const onboardingHostSettled = useRef(false);
   // The host the default picked on its own, until the user picks one.
   const autoPickedHostRef = useRef<string | null>(null);
+  // When the automatic pick first started waiting for a host on the server's build.
+  const buildWaitStartedAtRef = useRef<number | null>(null);
   const [connectingThisMachine, setConnectingThisMachine] = useState(false);
   const [hostMenuOpen, setHostMenuOpen] = useState(false);
   // Error surfaced when "Run on this machine" fails (sign-in needed, enrollment
@@ -3998,6 +4005,30 @@ function NewChatLandingContent({
     workspaceFromConfigRef.current = false;
     seededHostRef.current = null;
   }, [hosts, selectedHostId, sandboxSelected, floating]);
+
+  // A host's reconnect is pushed only to update streams on the replica that
+  // holds its tunnel, so this page may never hear of it before the slow
+  // fallback poll. While the automatic pick waits for a host on the server's
+  // build, refetch the host list on a short timer for a bounded time.
+  useEffect(() => {
+    const autoPicked = autoPickedHostRef.current;
+    if (autoPicked === null || selectedHostId !== autoPicked || sandboxSelected || floating) return;
+    if ((hosts ?? []).some((h) => h.status === "online" && h.on_server_build === true)) return;
+    buildWaitStartedAtRef.current ??= Date.now();
+    const startedAt = buildWaitStartedAtRef.current;
+    const timer = window.setInterval(() => {
+      if (
+        autoPickedHostRef.current === null ||
+        workspaceFromConfigRef.current ||
+        Date.now() - startedAt > SERVER_BUILD_HOST_WAIT_MS
+      ) {
+        window.clearInterval(timer);
+        return;
+      }
+      void queryClient.invalidateQueries({ queryKey: ["hosts"] });
+    }, SERVER_BUILD_HOST_REFETCH_MS);
+    return () => window.clearInterval(timer);
+  }, [hosts, selectedHostId, sandboxSelected, floating, queryClient]);
 
   // Fall back to the host's home directory when it has no recorded recents, so
   // the working-directory field is pre-filled and the user can send in one
@@ -5638,6 +5669,11 @@ function NewChatLandingContent({
     projectEffortLadder.some((option) => option.value === projectDefaultEffort)
       ? projectDefaultEffort
       : null;
+  // A chat with an Omni Agent starts in the harness's automatic reviewer, not the
+  // last pick or the harness default; a pick made during this visit still wins.
+  const omniAgentAutoMode = resolvedProject?.omni_agent_id
+    ? automaticReviewPermissionMode(selectedNativeHarness)
+    : null;
   // Seed the harness's knobs from the user's last picks when the selected
   // harness changes (including the first mount), so a returning user starts a
   // new session on the options they used last for that harness instead of the
@@ -5661,8 +5697,14 @@ function NewChatLandingContent({
     // harness's mode in place — e.g. codex's "full-access" carried onto
     // OpenCode — and flow into the launch args unchanged. A stale value not in
     // the current list resolves to the default for the same reason.
+    const seededOptions = omniAgentAutoMode !== null ? editedOptions : stored;
+    const seededMode = seededOptions.mode;
     const resolve = (modes: readonly { value: string }[], dflt: string) =>
-      stored.mode != null && modes.some((m) => m.value === stored.mode) ? stored.mode : dflt;
+      seededMode != null && modes.some((m) => m.value === seededMode)
+        ? seededMode
+        : omniAgentAutoMode !== null && modes.some((m) => m.value === omniAgentAutoMode)
+          ? omniAgentAutoMode
+          : dflt;
     // A remembered "route every turn" outranks a remembered concrete model: the
     // two are mutually exclusive, and sending both makes the server treat the
     // session as model-pinned and never route. Read from storage (not state) so
@@ -5716,10 +5758,10 @@ function NewChatLandingContent({
         resolve(CLAUDE_NATIVE_PERMISSION_MODES, CLAUDE_NATIVE_DEFAULT_PERMISSION_MODE),
       );
       setPermissionModeChosen(
-        stored.mode != null &&
-          CLAUDE_NATIVE_PERMISSION_MODES.some((m) => m.value === stored.mode) &&
-          (stored.mode !== CLAUDE_NATIVE_DEFAULT_PERMISSION_MODE ||
-            stored[PERMISSION_MODE_CHOSEN_KEY] === "1"),
+        seededMode != null &&
+          CLAUDE_NATIVE_PERMISSION_MODES.some((m) => m.value === seededMode) &&
+          (seededMode !== CLAUDE_NATIVE_DEFAULT_PERMISSION_MODE ||
+            seededOptions[PERMISSION_MODE_CHOSEN_KEY] === "1"),
       );
       // The model + effort picker remembers its own last pick (same per-harness
       // snapshot the mode knob uses), validated against the current vocab. With
@@ -5744,7 +5786,7 @@ function NewChatLandingContent({
     } else if (supportsApprovalMode) {
       setBypassSandbox(
         selectedNativeHarness === "codex-native" &&
-          stored.mode === CODEX_NATIVE_BYPASS_APPROVAL_VALUE,
+          seededMode === CODEX_NATIVE_BYPASS_APPROVAL_VALUE,
       );
       setApprovalMode(resolve(CODEX_NATIVE_APPROVAL_MODES, CODEX_NATIVE_DEFAULT_APPROVAL_MODE));
       // A remembered routing "on" outranks a remembered concrete model, and
@@ -5806,6 +5848,7 @@ function NewChatLandingContent({
     projectDefaultModel,
     projectDefaultEffort,
     readRememberedHarnessOptions,
+    omniAgentAutoMode,
   ]);
   useEffect(() => {
     if (!sandboxDefaultModelsEnabled || !previewHarness) return;
@@ -7957,7 +8000,21 @@ function NewChatLandingContent({
           costControlMode,
         });
         if (launchedOptions !== null) {
-          writeHarnessOption(permissionHarness, launchedOptions);
+          // An agent chat's own Auto start isn't a pick, so it mustn't become the mode other
+          // chats start in. A mode picked during this visit is remembered as usual.
+          const modePickedThisVisit =
+            pickerEdits?.agentId === effectiveAgentId &&
+            pickerEdits.harness === permissionHarness &&
+            pickerEdits.options.mode != null;
+          const remembered =
+            omniAgentAutoMode !== null && !modePickedThisVisit
+              ? Object.fromEntries(
+                  Object.entries(launchedOptions).filter(
+                    ([key]) => key !== "mode" && key !== PERMISSION_MODE_CHOSEN_KEY,
+                  ),
+                )
+              : launchedOptions;
+          writeHarnessOption(permissionHarness, remembered);
         }
       }
       const launchProjectId = createProjectId;
@@ -9207,6 +9264,12 @@ function NewChatLandingContent({
                             <ComposerHostTrigger
                               appearance={isMobileViewport ? "header" : "composer"}
                               label={hostChipLabel}
+                              text={
+                                // Not while a connect is under way: the label says so then.
+                                noExecutionTargetSelected && hostLabel === "No host selected"
+                                  ? "Choose host"
+                                  : undefined
+                              }
                               status={
                                 sandboxSelected ? undefined : (selectedHost?.status ?? "offline")
                               }
@@ -9434,18 +9497,8 @@ function NewChatLandingContent({
                 it has no permission mode to pick. */}
                     {landingAgentId === null && (
                       <SessionControlPortal sessionId={null} slot="permission">
-                        {noExecutionTargetSelected ? (
-                          <ComposerPermissionPicker
-                            label="Permission mode"
-                            value="No host selected"
-                            harness={permissionHarness}
-                            disabled
-                            iconOnly
-                            options={directModeOptions}
-                            onSelect={selectDirectMode}
-                            testIdPrefix="new-chat-landing"
-                          />
-                        ) : pickerLoading &&
+                        {/* With no host there is no mode to pick yet. */}
+                        {noExecutionTargetSelected ? null : pickerLoading &&
                           !interactiveWhileLoading &&
                           cachedPermission === null ? (
                           <NewChatPickerLoading

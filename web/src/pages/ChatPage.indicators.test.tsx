@@ -1,3 +1,4 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useChatStore } from "@/store/chatStore";
@@ -9,6 +10,7 @@ import {
   type TerminalFirstContextValue,
 } from "@/shell/TerminalFirstContext";
 import type { ElicitationBlock } from "@/lib/blocks";
+import { OMNI_AGENT_THREAD_LABEL, OMNI_AGENTS_QUERY_KEY } from "@/lib/omniAgentsApi";
 import type { Bubble } from "@/lib/renderItems";
 import type { SessionLiveness } from "@/hooks/useSessionLiveness";
 import { BubbleView, WorkingIndicator } from "./ChatPage";
@@ -223,6 +225,42 @@ describe("WorkingIndicatorRow", () => {
 });
 
 describe("WorkingIndicator", () => {
+  it.each([
+    [null, "working-indicator-agent-icon", null],
+    ["starfish", null, "working-indicator-agent-icon"],
+  ] as const)(
+    "shows a block in an agent's chat as steady text under that agent's icon (%s)",
+    (icon, shownIcon, hiddenIcon) => {
+      const queryClient = new QueryClient();
+      queryClient.setQueryData(["session", "conv_agent"], {
+        id: "conv_agent",
+        labels: { [OMNI_AGENT_THREAD_LABEL]: "agent_1" },
+      });
+      queryClient.setQueryData(OMNI_AGENTS_QUERY_KEY, [{ id: "agent_1", icon }]);
+      useChatStore.setState({
+        conversationId: "conv_agent",
+        sessionStatus: "running",
+        status: "idle",
+        blockedOn: "approve Write: notes.py",
+        stopRequested: false,
+      });
+      render(
+        <QueryClientProvider client={queryClient}>
+          <WorkingIndicator />
+        </QueryClientProvider>,
+      );
+      const blocked = screen.getByTestId("working-indicator-blocked");
+      expect(blocked).toHaveTextContent("approve Write: notes.py");
+      expect(
+        screen.getAllByText(/approve Write: notes\.py/, {
+          selector: "[data-testid=working-indicator-blocked]",
+        }),
+      ).toHaveLength(1);
+      if (shownIcon) expect(screen.getByTestId(shownIcon)).toBeInTheDocument();
+      if (hiddenIcon) expect(screen.queryByTestId(hiddenIcon)).toBeNull();
+    },
+  );
+
   it("says the turn is stopping over the background agent it waits on", () => {
     useChatStore.setState({
       sessionStatus: "waiting",

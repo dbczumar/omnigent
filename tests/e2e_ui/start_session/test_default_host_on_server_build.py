@@ -11,6 +11,7 @@ restart, and it reports its commit only once it reconnects.
 from __future__ import annotations
 
 import json
+import re
 import threading
 import time
 import uuid
@@ -156,3 +157,27 @@ def test_new_chat_moves_to_the_host_on_the_server_build_once_it_reports(
             expect(chip).to_have_accessible_name(f"Host: {_BEHIND_HOST}, Online", timeout=30_000)
         with _fake_host(live_server, _CURRENT_HOST, server_commit, current_id):
             expect(chip).to_have_accessible_name(f"Host: {_CURRENT_HOST}, Online", timeout=90_000)
+
+
+def test_new_chat_finds_the_server_build_host_without_a_host_push(
+    page: Page, live_server: str
+) -> None:
+    """The move happens even when this page never hears the host's reconnect.
+
+    A reconnect is pushed only to update streams on the replica holding the
+    host's tunnel. Here the page's update stream gets no frames at all, as on
+    a page whose stream sits on another replica, so only the dialog's own
+    refetch can see the host report the server's commit.
+    """
+    page.route_web_socket(re.compile(r".*/v1/sessions/updates.*"), lambda _ws: None)
+    server_commit = running_build_commit()
+    assert server_commit is not None, "the e2e server runs from a git checkout"
+    current_id = uuid.uuid4().hex
+    with _fake_host(live_server, _BEHIND_HOST, None):
+        chip = page.get_by_test_id("new-chat-landing-host-chip")
+        with _fake_host(live_server, _CURRENT_HOST, None, current_id):
+            page.goto(f"{live_server}/")
+            expect(chip).to_have_accessible_name(f"Host: {_BEHIND_HOST}, Online", timeout=30_000)
+        with _fake_host(live_server, _CURRENT_HOST, server_commit, current_id):
+            # Well under the 60s fallback poll, so the push-free path is what's tested.
+            expect(chip).to_have_accessible_name(f"Host: {_CURRENT_HOST}, Online", timeout=30_000)

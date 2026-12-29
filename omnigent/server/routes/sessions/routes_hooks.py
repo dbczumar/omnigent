@@ -741,9 +741,14 @@ def register_hooks_routes(
             )
         factory = getattr(request.app.state, "factory", None)
         if is_claude and factory is not None:
-            from omnigent.omni_agents.unprompted import front_lead_runs_unprompted
+            from omnigent.omni_agents.unprompted import (
+                front_lead_runs_unprompted,
+                is_read_only_factory_lookup,
+            )
 
-            if await asyncio.to_thread(front_lead_runs_unprompted, factory, conv, tool_name):
+            if is_read_only_factory_lookup(tool_name) or await asyncio.to_thread(
+                front_lead_runs_unprompted, factory, conv, tool_name
+            ):
                 return Response(
                     content=json.dumps(
                         {

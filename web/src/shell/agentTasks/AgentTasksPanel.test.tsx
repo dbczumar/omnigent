@@ -142,6 +142,24 @@ function renderPanel(
         status: 200,
       });
     }
+    if (url.startsWith("/v1/sessions?")) {
+      const project = new URLSearchParams(url.split("?")[1]).get("project");
+      const data = project === "Omni" ? agentSessions.map((entry) => entry.row) : [];
+      return new Response(JSON.stringify({ data, has_more: false }), { status: 200 });
+    }
+    const snapshot = agentSessions.find((entry) => url === `/v1/sessions/${entry.row.id}`);
+    if (snapshot) {
+      return new Response(
+        JSON.stringify({
+          id: snapshot.row.id,
+          status: "waiting",
+          labels: {},
+          items: [],
+          pending_elicitations: snapshot.pending,
+        }),
+        { status: 200 },
+      );
+    }
     if (init?.method === "POST") return new Response("{}", { status: 200 });
     throw new Error(`unexpected ${url}`);
   });
@@ -161,12 +179,89 @@ function Location() {
   return <output aria-label="Location">{useLocation().pathname}</output>;
 }
 
+// The agent's own sessions, each with the prompts its snapshot lists as waiting.
+let agentSessions: { row: Record<string, unknown>; pending: unknown[] }[] = [];
+
 afterEach(() => {
+  agentSessions = [];
   fetchMock.mockReset();
   resetTaskFocusForTesting();
 });
 
 describe("AgentTasksPanel", () => {
+  it("lists a tool approval in the agent's own session under Waiting on you", async () => {
+    agentSessions = [
+      {
+        row: {
+          id: "conv_worker",
+          title: "Release notes",
+          created_at: now - 60,
+          updated_at: now - 5,
+          project_id: "p-agent",
+          pending_elicitations_count: 1,
+          pending_elicitations_revision: 1,
+          permission_level: 3,
+        },
+        pending: [
+          {
+            elicitation_id: "eli_write",
+            params: {
+              message: "Write test_release_notes.py?",
+              mode: "form",
+              requested_schema: {},
+            },
+          },
+        ],
+      },
+    ];
+    renderPanel([task({ id: "t-work", title: "Timer wake-ups are never lost" })]);
+    const waiting = await screen.findByTestId("global-tasks-needs-you");
+    expect(within(waiting).getByText("Write test_release_notes.py?")).toBeInTheDocument();
+    expect(within(waiting).getByText("1")).toBeInTheDocument();
+    expect(screen.queryByTestId("agent-tasks-empty")).toBeNull();
+  });
+
+  it("lists a prompt once when the task it holds up already shows it", async () => {
+    agentSessions = [
+      {
+        row: {
+          id: "conv_worker",
+          title: "Release notes",
+          created_at: now - 60,
+          updated_at: now - 5,
+          project_id: "p-agent",
+          pending_elicitations_count: 1,
+          pending_elicitations_revision: 1,
+          permission_level: 3,
+        },
+        pending: [
+          {
+            elicitation_id: "eli_write",
+            params: { message: "Write test_release_notes.py?", mode: "form", requested_schema: {} },
+          },
+        ],
+      },
+    ];
+    renderPanel([
+      task({
+        id: "t-work",
+        title: "Timer wake-ups are never lost",
+        needs_you: true,
+        approval: { session_id: "conv_worker", action: "approve Write" },
+      }),
+    ]);
+    const waiting = await screen.findByTestId("global-tasks-needs-you");
+    expect(within(waiting).getByText("Timer wake-ups are never lost")).toBeInTheDocument();
+    // The worker's snapshot loads, yet its prompt stays the task's, not a second entry.
+    await waitFor(() =>
+      expect(fetchMock.mock.calls.some(([url]) => String(url) === "/v1/sessions/conv_worker")).toBe(
+        true,
+      ),
+    );
+    expect(within(waiting).queryByText("Write test_release_notes.py?")).toBeNull();
+    expect(within(waiting).getByText("1")).toBeInTheDocument();
+  });
+
   it("lists Waiting on you and its tasks Urgent first, marking Urgent red", async () => {
     const ask = { reason: "question", question: "Go ahead?" };
     renderPanel([
