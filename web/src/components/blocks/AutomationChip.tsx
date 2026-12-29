@@ -64,10 +64,17 @@ export function createdAutomation(output: string | null): CreatedAutomation | nu
 /** One line in an agent's reply for the automation it just made, with an undo. */
 export function AutomationChip({ automation }: { automation: CreatedAutomation }) {
   const remove = useDeleteScheduledTask();
-  // A reloaded chat still shows the chip; an automation already gone counts as undone.
-  const gone =
-    remove.isSuccess ||
-    (remove.error instanceof ScheduledTaskApiError && remove.error.status === 404);
+  const removed = remove.isSuccess;
+  // The server 404s a task the viewer doesn't own as well as one already deleted,
+  // so a 404 never reads as a confirmed removal.
+  const missing = remove.error instanceof ScheduledTaskApiError && remove.error.status === 404;
+  const outcome = removed
+    ? "Removed"
+    : missing
+      ? "Not found, or not yours to remove"
+      : remove.isError
+        ? "Couldn't undo"
+        : "";
   return (
     <div
       className="my-1 flex max-w-full flex-wrap items-center gap-x-2 gap-y-0.5 rounded-2xl border bg-muted/40 px-3 py-1 text-sm sm:inline-flex sm:flex-nowrap sm:rounded-full"
@@ -75,17 +82,13 @@ export function AutomationChip({ automation }: { automation: CreatedAutomation }
     >
       <CalendarClockIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
       <span className="text-muted-foreground">Automation</span>
-      <span className={cn("min-w-0 font-medium sm:truncate", gone && "line-through")}>
+      <span className={cn("min-w-0 font-medium sm:truncate", removed && "line-through")}>
         {automation.name}
       </span>
       {automation.schedule ? (
         <span className="min-w-0 text-muted-foreground sm:truncate">· {automation.schedule}</span>
       ) : null}
-      {gone ? (
-        <span className="shrink-0 text-muted-foreground" role="status">
-          Removed
-        </span>
-      ) : (
+      {removed || missing ? null : (
         <span className="flex shrink-0 items-center gap-2">
           <Link
             to={`/automations/${encodeURIComponent(automation.id)}`}
@@ -97,17 +100,23 @@ export function AutomationChip({ automation }: { automation: CreatedAutomation }
             type="button"
             className="text-primary hover:underline disabled:opacity-50"
             disabled={remove.isPending}
+            aria-label={`Undo automation ${automation.name}`}
             onClick={() => remove.mutate(automation.id)}
           >
             {remove.isPending ? "Undoing…" : "Undo"}
           </button>
-          {remove.isError ? (
-            <span className="text-destructive" role="alert">
-              Couldn't undo
-            </span>
-          ) : null}
         </span>
       )}
+      {/* Mounted from the start so screen readers announce the outcome. */}
+      <span
+        role="status"
+        className={cn(
+          "shrink-0 empty:hidden",
+          remove.isError && !missing ? "text-destructive" : "text-muted-foreground",
+        )}
+      >
+        {outcome}
+      </span>
     </div>
   );
 }

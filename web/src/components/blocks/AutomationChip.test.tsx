@@ -190,31 +190,35 @@ describe("automation chip in a reply", () => {
 
 describe("automation chip undo", () => {
   const chipItem = [tool(1, "sys_scheduled_task_create", JSON.stringify(TASK))];
+  const UNDO = "Undo automation Find work for me";
 
   it("deletes the automation it made and says so", async () => {
     vi.mocked(deleteScheduledTask).mockResolvedValue(undefined);
     render(withProviders(<BlockRenderer items={chipItem} sessionStatus="idle" />));
-    fireEvent.click(screen.getByRole("button", { name: "Undo" }));
-    expect(await screen.findByRole("status")).toHaveTextContent("Removed");
+    fireEvent.click(screen.getByRole("button", { name: UNDO }));
+    expect(await screen.findByText("Removed")).toBeInTheDocument();
+    expect(screen.getByRole("status")).toHaveTextContent("Removed");
     expect(deleteScheduledTask).toHaveBeenCalledWith("task_1");
     expect(screen.queryByRole("link", { name: "Edit" })).toBeNull();
   });
 
-  it("counts an automation already gone as undone", async () => {
+  it("never confirms a removal the server didn't make", async () => {
+    // A 404 is also how the server answers for someone else's automation.
     vi.mocked(deleteScheduledTask).mockRejectedValue(
       new ScheduledTaskApiError("not found", 404, null),
     );
     render(withProviders(<BlockRenderer items={chipItem} sessionStatus="idle" />));
-    fireEvent.click(screen.getByRole("button", { name: "Undo" }));
-    expect(await screen.findByRole("status")).toHaveTextContent("Removed");
+    fireEvent.click(screen.getByRole("button", { name: UNDO }));
+    expect(await screen.findByText("Not found, or not yours to remove")).toBeInTheDocument();
+    expect(screen.getByRole("status")).not.toHaveTextContent("Removed");
   });
 
   it("keeps Undo and Edit when the delete fails", async () => {
     vi.mocked(deleteScheduledTask).mockRejectedValue(new ScheduledTaskApiError("no", 500, null));
     render(withProviders(<BlockRenderer items={chipItem} sessionStatus="idle" />));
-    fireEvent.click(screen.getByRole("button", { name: "Undo" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent("Couldn't undo");
-    expect(screen.getByRole("button", { name: "Undo" })).toBeEnabled();
+    fireEvent.click(screen.getByRole("button", { name: UNDO }));
+    expect(await screen.findByText("Couldn't undo")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: UNDO })).toBeEnabled();
     expect(screen.getByRole("link", { name: "Edit" })).toBeInTheDocument();
   });
 });
