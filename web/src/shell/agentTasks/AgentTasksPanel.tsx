@@ -325,7 +325,9 @@ function AgentTaskList({
           {/* Omni lists all of its tasks, which are its owner's own, so it reads as Mine. */}
           {filter === "mine" || filters.length === 0 ? (
             <>
-              <p className="text-ui font-medium">No tasks yet</p>
+              <p className="text-ui font-medium">
+                {agent?.builtin === "omni" ? "Nothing yet." : "No tasks yet"}
+              </p>
               <p className="max-w-64 text-sm text-muted-foreground">
                 Ask {agentName ?? "the agent"} for something and it shows up here.
               </p>

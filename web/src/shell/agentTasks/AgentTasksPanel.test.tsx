@@ -382,11 +382,12 @@ describe("AgentTasksPanel", () => {
     expect(open).not.toHaveTextContent("To do");
   });
 
-  it("asks the person to give the agent its first task when its board is empty", async () => {
-    renderPanel([]);
+  it("asks the person to give Omni its first task when its board is empty", async () => {
+    renderPanel([], "conv_1", undefined, { builtin: "omni" });
     const empty = await screen.findByTestId("agent-tasks-empty");
-    expect(empty).toHaveTextContent("No tasks yet");
-    await waitFor(() => expect(empty).toHaveTextContent("Ask Omni for something"));
+    await waitFor(() => expect(empty).toHaveTextContent("Nothing yet."));
+    expect(empty).not.toHaveTextContent("No tasks yet");
+    expect(empty).toHaveTextContent("Ask Omni for something and it shows up here.");
     expect(screen.queryByTestId("agent-tasks-open")).toBeNull();
   });
 
