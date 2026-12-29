@@ -16951,10 +16951,14 @@ async def _create_session_from_existing_agent(
             project=launch_project,
             host_id=body.host_id,
             workspace=canonical_workspace,
-            # A team session and a sub-agent run where their own launch put them.
+            # Team sessions, sub-agents, forks and workers another session starts
+            # run where their own launch put them; a worktree needs the repo asked for.
             own_chat=project_identity_id is None
             and body.parent_session_id is None
-            and getattr(body, "sibling_source_id", None) is None,
+            and getattr(body, "sibling_source_id", None) is None
+            and created_by_session_id is None
+            and created_by_project_id is None
+            and body.git is None,
         )
 
     from omnigent.server.routes._session_harness_readiness import (
