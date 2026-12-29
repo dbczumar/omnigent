@@ -7,7 +7,10 @@ import type * as RoutingModule from "@/lib/routing";
 import type { OmniAgent } from "@/lib/omniAgentsApi";
 import { Toaster } from "@/components/ui/sonner";
 import { AgentAvatar } from "@/components/omniAgents/AgentAvatar";
+import { SessionStateBadge } from "@/components/SessionStateBadge";
+import { TooltipProvider } from "@/components/ui/tooltip";
 import { AgentsSection, nestAgents } from "./AgentsSection";
+import { SESSION_STATE_DOT_SLOT_CLASS } from "./sidebarStyles";
 
 const navigate = vi.fn();
 vi.mock("@/lib/routing", async (importOriginal) => {
@@ -567,6 +570,28 @@ it("spins an agent's row while the server says one of its sessions has a turn ru
   expect(working.getAttribute("aria-label")).toBe("Deploys is working");
   expect(within(working).getByTestId("running-dot")).toBeTruthy();
   expect(screen.queryByTestId("sidebar-agent-omni-working")).toBeNull();
+});
+
+it("sets an agent's spinner in a running session row's marker slot, beside the menu", async () => {
+  api.listOmniAgents.mockResolvedValue([omni, agent("deploys")]);
+  api.getOmniAgentsWorking.mockResolvedValue({ agents: ["deploys"], tasks: [] });
+  renderSection();
+
+  const working = await screen.findByTestId("sidebar-agent-deploys-working");
+  // The session row's fixed marker box, so the spinner clears the "…" by one slot.
+  for (const name of SESSION_STATE_DOT_SLOT_CLASS.split(" ")) {
+    expect(working).toHaveClass(name);
+  }
+  expect(working).toHaveClass("h-5");
+
+  // The same spinner size a running session row's badge draws.
+  render(
+    <TooltipProvider>
+      <SessionStateBadge state={{ kind: "running" }} inSidebar />
+    </TooltipProvider>,
+  );
+  const sessionDot = within(screen.getByTestId("session-state-badge")).getByTestId("running-dot");
+  expect(within(working).getByTestId("running-dot").className).toBe(sessionDot.className);
 });
 
 it("spins an agent's row from its loaded chat's turn before the next poll, and stops after", async () => {

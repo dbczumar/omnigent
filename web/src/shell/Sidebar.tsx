@@ -510,6 +510,7 @@ import {
 import { SessionActionMenuItem } from "@/components/SessionActionMenuItem";
 import { useSessionActionRestrictions } from "@/hooks/useSessionActionRestrictions";
 import {
+  SESSION_STATE_DOT_SLOT_CLASS,
   SIDEBAR_ROW,
   SIDEBAR_ROW_MOBILE_INSET,
   SIDEBAR_HOVER_HIGHLIGHT,
@@ -553,12 +554,6 @@ const SESSION_STATE_SLOT_CLASS =
 const SESSION_STATE_SLOT_WIDE_CLASS = "md:group-hover:opacity-0";
 // Sidebar width under which hover actions move into a panel beside the row.
 const NARROW_ACTIONS_WIDTH_PX = 320;
-
-// Every marker (a state dot or count, or the draft pencil) gets a fixed size-6
-// centered box so its glyph lands 16px from the right edge — lining up
-// vertically with the desktop kebab and the size-6 section-header icons above
-// (the marker column) in every viewport.
-const SESSION_STATE_DOT_SLOT_CLASS = "w-6 justify-center";
 
 // Per trailing slot: the title's right reserve, and with the w-6 shared icon,
 // a wider reserve plus the icon offset that sits it just left of the slot.

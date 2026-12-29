@@ -47,6 +47,7 @@ import { copyLinkWithToast } from "./copyLinkWithToast";
 import { DeleteAgentDialog } from "./DeleteAgentDialog";
 import { useArchiveAgent } from "./useArchiveAgent";
 import {
+  SESSION_STATE_DOT_SLOT_CLASS,
   SIDEBAR_ACTIVE_HIGHLIGHT,
   SIDEBAR_HOVER_HIGHLIGHT,
   SIDEBAR_PHONE_MENU,
@@ -347,9 +348,11 @@ function AgentRow({
               data-testid={`${testId}-working`}
               aria-label={`${agent.name} is working`}
               role="status"
-              className="ml-auto flex shrink-0 items-center pl-1"
+              // The same slot and spinner as a running session row's marker, so it
+              // sits one slot left of the "…" menu instead of against it.
+              className={cn("ml-auto flex h-5 shrink-0 items-center", SESSION_STATE_DOT_SLOT_CLASS)}
             >
-              <RunningDot />
+              <RunningDot className="size-3" />
             </span>
           )}
           {(agent.is_new || hidesNewAgent) && (

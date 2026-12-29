@@ -1,6 +1,11 @@
 /** Shared row geometry for the home and Settings sidebars. */
 export const SIDEBAR_ROW =
   "sidebar-row sidebar-compact-text h-auto min-h-0 gap-2 rounded-[var(--radius-otto-button)] px-2 py-1.5 md:py-1";
+// Every marker (a state dot or count, or the draft pencil) gets a fixed size-6
+// centered box so its glyph lands 16px from the right edge — lining up
+// vertically with the desktop kebab and the size-6 section-header icons above
+// (the marker column) in every viewport. Agent rows reuse it for their spinner.
+export const SESSION_STATE_DOT_SLOT_CLASS = "w-6 justify-center";
 // On a list container, gives mobile rows 8px more inset inside their highlight.
 // A transparent border the highlight paints under adds to each row's own padding.
 export const SIDEBAR_ROW_MOBILE_INSET =
