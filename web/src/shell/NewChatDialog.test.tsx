@@ -12317,6 +12317,15 @@ describe("NewChatLandingScreen agent picker (mobile drill-in)", () => {
     expect(surface).not.toHaveClass("new-session-home-surface");
   });
 
+  it("ends the phone heading at the session when no host gives it a folder", () => {
+    mockHosts([]);
+    renderLanding();
+    // With no host the folder chip is hidden, so nothing would follow "in".
+    expect(screen.getByRole("heading", { name: "Start a new session" })).toBeVisible();
+    expect(screen.queryByRole("heading", { name: "Start a new session in" })).toBeNull();
+    expect(screen.queryByTestId("new-chat-landing-workspace-chip")).toBeNull();
+  });
+
   it("keeps harness configuration in one menu on narrow screens", () => {
     renderLanding();
     openPicker();

@@ -8958,7 +8958,10 @@ function NewChatLandingContent({
                 {siblingSourceId
                   ? "Add nested agent"
                   : isMobileViewport
-                    ? "Start a new session in"
+                    ? // The folder chip finishes the sentence; without a host there is none.
+                      noExecutionTargetSelected
+                      ? "Start a new session"
+                      : "Start a new session in"
                     : selectedProject || heading}
               </h1>
             ) : null}
