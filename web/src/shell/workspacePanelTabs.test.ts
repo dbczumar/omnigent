@@ -67,6 +67,16 @@ describe("workspacePanelTabPresentation", () => {
     ]);
   });
 
+  it("leaves Changes out of an agent's chat but keeps Files and Pull Requests", () => {
+    expect(shownTabs({ ...READY, agentChat: true })).toEqual([
+      "content-search",
+      "files",
+      "github",
+      "tasks",
+      "subagents",
+    ]);
+  });
+
   it("draws Tasks only for a session with a Tasks tab", () => {
     expect(shownTabs({ ...READY, showTasksTab: false })).toEqual([
       "content-search",

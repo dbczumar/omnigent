@@ -692,3 +692,127 @@ async def test_viewer_credential_uses_the_viewers_own_unexpired_token_unrefreshe
     # An expired token reads publicly rather than being refreshed here.
     assert await github_pr_status.viewer_credential(on, "bob") == (PUBLIC, None)
     assert await github_pr_status.viewer_credential(on, "carol") == (PUBLIC, None)
+
+
+FILES_PATH = "repos/example/repo/pulls/7/files?per_page=100"
+
+
+def _files(count: int, start: int = 0) -> list[dict[str, Any]]:
+    return [
+        {"filename": f"src/f{index}.py", "status": "modified", "additions": 1, "deletions": 0}
+        for index in range(start, start + count)
+    ]
+
+
+async def test_pr_files_name_each_change_and_are_cached_per_scope() -> None:
+    calls, fetch = _reader(
+        {
+            FILES_PATH + "&page=1": [
+                {"filename": "README.md", "status": "added", "additions": 4, "deletions": 0},
+                {
+                    "filename": "src/new.py",
+                    "previous_filename": "src/old.py",
+                    "status": "renamed",
+                    "additions": 2,
+                    "deletions": 1,
+                },
+                {"filename": "src/gone.py", "status": "removed", "additions": 0, "deletions": 9},
+                {"filename": "src/copy.py", "status": "copied", "additions": True},
+                {"status": "added"},
+            ]
+        }
+    )
+    files = await github_pr_status.pull_request_files(URL, scope="user:a", fetch=fetch)
+    assert files == {
+        "url": URL,
+        "truncated": False,
+        "files": [
+            {
+                "path": "README.md",
+                "status": "added",
+                "additions": 4,
+                "deletions": 0,
+                "previous_path": None,
+            },
+            {
+                "path": "src/new.py",
+                "status": "renamed",
+                "additions": 2,
+                "deletions": 1,
+                "previous_path": "src/old.py",
+            },
+            {
+                "path": "src/gone.py",
+                "status": "removed",
+                "additions": 0,
+                "deletions": 9,
+                "previous_path": None,
+            },
+            # Unknown statuses read as modified, and a count that isn't one is dropped.
+            {
+                "path": "src/copy.py",
+                "status": "modified",
+                "additions": None,
+                "deletions": None,
+                "previous_path": None,
+            },
+        ],
+    }
+    assert await github_pr_status.pull_request_files(URL, scope="user:a", fetch=fetch) == files
+    assert len(calls) == 1
+    # Another account reads for itself.
+    await github_pr_status.pull_request_files(URL, scope="user:b", fetch=fetch)
+    assert len(calls) == 2
+
+
+async def test_pr_files_page_up_to_the_cap_and_say_when_more_may_exist() -> None:
+    pages = {FILES_PATH + f"&page={page}": _files(100, (page - 1) * 100) for page in (1, 2, 3)}
+    calls, fetch = _reader(pages)
+    files = await github_pr_status.pull_request_files(URL, scope=PUBLIC, fetch=fetch)
+    assert len(files["files"]) == github_pr_status.PR_FILES_MAX and files["truncated"] is True
+    assert calls == list(pages)
+
+    github_pr_status.clear_cache()
+    calls, fetch = _reader(
+        {FILES_PATH + "&page=1": _files(100), FILES_PATH + "&page=2": _files(5, 100)}
+    )
+    files = await github_pr_status.pull_request_files(URL, scope=PUBLIC, fetch=fetch)
+    assert len(files["files"]) == 105 and files["truncated"] is False
+    assert len(calls) == 2
+
+
+async def test_pr_files_keep_the_pages_read_when_a_later_page_fails() -> None:
+    calls, fetch = _reader({FILES_PATH + "&page=1": _files(100)})
+    files = await github_pr_status.pull_request_files(URL, scope=PUBLIC, fetch=fetch)
+    assert len(files["files"]) == 100 and files["truncated"] is True
+    # Not cached, so the next open tries every page again.
+    await github_pr_status.pull_request_files(URL, scope=PUBLIC, fetch=fetch)
+    assert len(calls) == 4
+
+
+async def test_unreadable_pr_files_say_why_and_only_inaccessible_is_cached() -> None:
+    calls, fetch = _reader({})
+    assert await github_pr_status.pull_request_files(URL, scope=PUBLIC, fetch=fetch) == {
+        "url": URL,
+        "availability": "unavailable",
+        "reason": "provider_error",
+    }
+    await github_pr_status.pull_request_files(URL, scope=PUBLIC, fetch=fetch)
+    assert len(calls) == 2
+
+    async def hidden(path: str) -> Any:
+        calls.append(path)
+        raise github_pr_status.ProviderReadError(path, reason="inaccessible")
+
+    for _ in range(2):
+        unread = await github_pr_status.pull_request_files(URL, scope="user:a", fetch=hidden)
+        assert unread["reason"] == "inaccessible"
+    assert len(calls) == 3
+
+    async def slow(path: str) -> Any:
+        await asyncio.sleep(1)
+
+    late = await github_pr_status.pull_request_files(
+        URL, scope="user:c", fetch=slow, deadline_s=0.01
+    )
+    assert late == {"url": URL, "availability": "unavailable", "reason": "timeout"}
