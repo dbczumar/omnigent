@@ -70,15 +70,27 @@ function filterLabel(task: GlobalTask, key: FilterKey): string {
   }
 }
 
-/** Each filter's choices with how many listed tasks carry them; Project always offers "No project". */
-export function filterOptions(tasks: GlobalTask[]): Record<FilterKey, FilterOption[]> {
+/** Whether a task sits in the Done section, which folds away. */
+function inDoneSection(task: GlobalTask): boolean {
+  return task.state === "done" && !task.needs_you;
+}
+
+/**
+ * Each filter's choices with how many rows the list shows for them; Project always offers "No
+ * project". While Done is folded its tasks still offer their choices but aren't counted, except
+ * under State, where Done and Canceled name those very tasks.
+ */
+export function filterOptions(
+  tasks: GlobalTask[],
+  { doneOpen }: { doneOpen: boolean },
+): Record<FilterKey, FilterOption[]> {
   const result = {} as Record<FilterKey, FilterOption[]>;
   for (const key of ["project", "agent", "state", "requestedBy"] as FilterKey[]) {
     const seen = new Map<string, FilterOption>();
     for (const task of tasks) {
       const value = filterValue(task, key);
       const option = seen.get(value) ?? { value, label: filterLabel(task, key), count: 0 };
-      option.count += 1;
+      if (doneOpen || key === "state" || !inDoneSection(task)) option.count += 1;
       seen.set(value, option);
     }
     if (key === "project" && !seen.has(NO_PROJECT)) {
@@ -142,9 +154,7 @@ export interface TaskGroups {
 export function groupTasks(tasks: GlobalTask[], groupBy: GroupBy): TaskGroups {
   const needsYou = tasks.filter((task) => task.needs_you).sort(compareTasks);
   const rest = tasks.filter((task) => !task.needs_you);
-  const done = rest
-    .filter((task) => task.state === "done")
-    .sort((a, b) => b.updated_at - a.updated_at);
+  const done = tasks.filter(inDoneSection).sort((a, b) => b.updated_at - a.updated_at);
   const inProgress = rest.filter((task) => task.state !== "done").sort(compareTasks);
   if (groupBy === "state") {
     // A flagged task reads as Stuck wherever it shows, so it isn't listed as not started.

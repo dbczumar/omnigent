@@ -87,6 +87,15 @@ describe("mobile sidebar drawer", () => {
     expect(screen.getByRole("complementary", { name: "Conversations" })).toHaveClass("z-50");
   });
 
+  it("dims the page beside the drawer in light and dark themes", () => {
+    renderSidebar();
+
+    // The page beside the open drawer is dimmed, so it reads as behind the drawer.
+    const scrim = screen.getByTestId("sidebar-scrim");
+    expect(scrim).toHaveClass("bg-black/30", "dark:bg-black/50");
+    expect(scrim).not.toHaveClass("bg-transparent");
+  });
+
   it("stops the drawer short of the right edge so the chat stays reachable", () => {
     renderSidebar();
 
@@ -294,6 +303,42 @@ function stubMobileLayout(mobile: boolean, sideBySide = false): void {
     removeEventListener: () => {},
   }));
 }
+
+describe("mobile drawer surface", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  function glassSurface(container: HTMLElement): HTMLElement | null {
+    return container.querySelector<HTMLElement>(".sidebar-glass-surface");
+  }
+
+  it("backs the drawer over the page with the opaque card color", () => {
+    stubMobileLayout(true);
+    const { container } = renderSidebar();
+
+    // The drawer itself has no fill on a phone; this backing keeps page text from showing through.
+    expect(glassSurface(container)).toHaveClass("[--omni-glass-background:var(--card-solid)]");
+  });
+
+  it("keeps the drawer opaque while it slides closed", () => {
+    stubMobileLayout(true);
+    const { container, setOpen } = renderSidebar();
+
+    // Closing starts a slide-out; the drawer is still over the page until it ends.
+    act(() => setOpen(false));
+    expect(glassSurface(container)).toHaveClass("[--omni-glass-background:var(--card-solid)]");
+  });
+
+  it("keeps the docked sidebar's glass, which has no page behind it", () => {
+    stubMobileLayout(true, true);
+    const { container } = renderSidebar();
+
+    const surface = glassSurface(container);
+    expect(surface).not.toBeNull();
+    expect(surface).not.toHaveClass("[--omni-glass-background:var(--card-solid)]");
+  });
+});
 
 describe("mobile side-by-side sidebar swipe", () => {
   afterEach(() => {

@@ -442,10 +442,17 @@ export const SessionHarnessPicker = memo(function SessionHarnessPicker({
             );
             return {
               ...choice,
+              // The row holds its name to one line, so its tooltip spells the name out.
+              title:
+                typeof choice.label === "string"
+                  ? [choice.label, choice.title].filter(Boolean).join(" · ")
+                  : choice.title,
               hint: choice.checked ? (effortLabel ?? undefined) : undefined,
               submenu: (
                 <HarnessPickerSubContent
-                  className="composer-agent-menu composer-agent-config-menu w-[13.75rem] max-w-[calc(100vw-2rem)] p-2"
+                  // Not the denser config menu: its rows share the height of the
+                  // model row it opens from.
+                  className="composer-agent-menu w-[13.75rem] max-w-[calc(100vw-2rem)] p-2"
                   sideOffset={-4}
                   data-testid="composer-agent-effort-menu"
                 >

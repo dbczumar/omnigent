@@ -718,7 +718,7 @@ def test_model_flyout_stays_inside_the_chat_beside_the_workspace(
     expect(flyout_menu).to_be_visible()
     _settle_menu(flyout_menu)
     chat_pane = box(page.get_by_role("main"))
-    picker = box(page.locator(".composer-agent-menu:not(.composer-agent-config-menu)"))
+    picker = box(page.get_by_test_id("composer-agent-menu"))
     flyout = box(flyout_menu)
     rail_left = box(workspace)["x"]
     # The flyout fits on neither side of the picker inside this pane.
