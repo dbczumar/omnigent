@@ -66,8 +66,8 @@ from omnigent.omni_agents.hand_offs import (
     HAND_OFF_STALL_SECONDS,
     HAND_OFF_THREAD_LABEL,
     OWN_WORK_RETRY_SECONDS,
+    hand_off_progress,
     hand_off_stall_reason,
-    hand_off_started,
     own_work_stall_reason,
     worker_started,
 )
@@ -423,16 +423,14 @@ class FailureWatch:
         ours = stuck is not None and stuck.startswith(flag_prefix)
         if stuck is not None and not ours:
             return
-        started = await asyncio.to_thread(
-            hand_off_started, self._conversations, ticket.id, thread_id
-        )
+        started, _ = await asyncio.to_thread(hand_off_progress, self._conversations, ticket)
         # Once flagged Stuck, the person decides whether to send it again.
         if started is not True and not ours and self._resume_inputs is not None:
             await self._resume_thread(thread_id)
         if waited < HAND_OFF_STALL_SECONDS:
             return
         if started is None:
-            # Unknown, such as a delivery that already failed and says so: never a false flag.
+            # The thread can't be read: never a false flag.
             return
         # Flag a hand-off that hasn't started, clear our flag once it has; else nothing changed.
         if started != ours:

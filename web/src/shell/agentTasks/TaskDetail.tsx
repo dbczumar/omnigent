@@ -97,6 +97,7 @@ export function TaskDetail({
         permissionLevel={level}
         agent={agent}
         listedState={listedTask && listedTaskState(listedTask)}
+        listedHandOff={listedTask?.hand_off}
         onOpenTicket={onOpenTask}
         boardHref={projectHomePath(agent?.name ?? "", projectId)}
         expanded={false}
