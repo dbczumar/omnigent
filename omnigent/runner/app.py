@@ -13,6 +13,7 @@ import contextlib
 import copy
 import dataclasses
 import functools
+import hashlib
 import itertools
 import json
 import logging
@@ -3148,8 +3149,15 @@ def create_runner_app(
                 extra={"session_id": conv_id},
             )
 
-    def _spawn_instructions_preview_notice(conv_id: str) -> None:
+    # The text each session was last told about, hashed, so a retried turn adds no repeat.
+    _instructions_preview_noticed: dict[str, str] = {}
+
+    def _spawn_instructions_preview_notice(conv_id: str, text: str | None) -> None:
         """Tell the chat, without delaying the turn, that Claude got only a preview."""
+        digest = hashlib.sha256((text or "").encode()).hexdigest()
+        if _instructions_preview_noticed.get(conv_id) == digest:
+            return
+        _instructions_preview_noticed[conv_id] = digest
         task = asyncio.create_task(
             _post_instructions_preview_notice(conv_id),
             name=f"instructions-preview-notice:{conv_id}",
@@ -8935,7 +8943,7 @@ def create_runner_app(
                     else:
                         remember_pending_instructions(conv_id, given_instructions)
                         if delivered_inline is False:
-                            _spawn_instructions_preview_notice(conv_id)
+                            _spawn_instructions_preview_notice(conv_id, given_instructions)
             if not _owns_live_turn():
                 return
             _inject_mcp_schemas(event_body, _mcp_schemas)
