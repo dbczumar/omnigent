@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from dataclasses import dataclass, field, replace
 from typing import Any
 
@@ -36,6 +37,8 @@ from omnigent.server.routes.connections_base import ConnectionError
 from omnigent.spec.types import MCPServerConfig
 from omnigent.stores import AgentStore, ConversationStore
 from omnigent.stores.permission_store import PermissionStore
+
+_logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -244,11 +247,14 @@ class McpPolicyAdapter:
             factory = request.app.state.factory
             project = context.factory_project
             if project is None and context.conversation.project_id:
-                # Authorize leaves the project unset when it refused the call; the offer
-                # still has to respect an agent's board.
-                project = await asyncio.to_thread(
-                    factory.project, context.conversation.project_id, refresh_gate=False
-                )
+                # Authorize leaves the project unset when it refused the call. A failed
+                # lookup keeps the full list rather than failing the listing.
+                try:
+                    project = await asyncio.to_thread(
+                        factory.project, context.conversation.project_id, refresh_gate=False
+                    )
+                except Exception:
+                    _logger.warning("Listing Factory tools without the project", exc_info=True)
             return offered_factory_tools(
                 factory.tool_schemas(), project.config if project is not None else None
             )
