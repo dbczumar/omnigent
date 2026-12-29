@@ -16951,6 +16951,51 @@ describe("NewChatLandingScreen new agent", () => {
     expect(JSON.stringify(setPendingInitialPromptMock.mock.calls[0]![1])).toContain(message);
   });
 
+  it("creates the agent with the name and icon picked before the first send", async () => {
+    renderLanding({}, "/?new-agent=1");
+    fireEvent.click(await screen.findByTestId("new-agent-name"));
+    const nameInput = await screen.findByTestId("new-agent-name-input");
+    fireEvent.change(nameInput, { target: { value: "  Pager Pal " } });
+    fireEvent.keyDown(nameInput, { key: "Enter" });
+    expect(await screen.findByTestId("new-agent-name")).toHaveTextContent("Pager Pal");
+
+    fireEvent.click(screen.getByTestId("new-agent-icon"));
+    const palette = await screen.findByTestId("new-agent-icon-palette");
+    fireEvent.click(within(palette).getByRole("button", { name: "ducky" }));
+    await waitFor(() => expect(screen.queryByTestId("new-agent-icon-palette")).toBeNull());
+    expect(screen.getByTestId("new-agent-icon")).toHaveAccessibleName(
+      "Agent icon: ducky. Change it",
+    );
+    // Picking alone saves nothing.
+    expect(agentCreateCalls()).toEqual([]);
+
+    fireEvent.change(screen.getByTestId("new-chat-landing-input"), {
+      target: { value: "Watch the alerts" },
+    });
+    fireEvent.click(screen.getByTestId("new-chat-landing-submit"));
+    await waitFor(() => expect(agentCreateCalls()).toHaveLength(1));
+    expect(JSON.parse(String((agentCreateCalls()[0]![1] as RequestInit).body))).toEqual({
+      chosen_name: "Pager Pal",
+      icon: "ducky",
+    });
+  });
+
+  it("keeps the placeholder when a rename is cancelled or left blank", async () => {
+    renderLanding({}, "/?new-agent=1");
+    fireEvent.click(await screen.findByTestId("new-agent-name"));
+    const typed = await screen.findByTestId("new-agent-name-input");
+    fireEvent.change(typed, { target: { value: "Pager Pal" } });
+    fireEvent.keyDown(typed, { key: "Escape" });
+    expect(await screen.findByTestId("new-agent-name")).toHaveTextContent("New agent");
+
+    fireEvent.click(screen.getByTestId("new-agent-name"));
+    const blank = await screen.findByTestId("new-agent-name-input");
+    fireEvent.change(blank, { target: { value: "   " } });
+    fireEvent.keyDown(blank, { key: "Enter" });
+    expect(await screen.findByTestId("new-agent-name")).toHaveTextContent("New agent");
+    expect(agentCreateCalls()).toEqual([]);
+  });
+
   it("keeps the draft and shows the error when the agent cannot be created", async () => {
     authenticatedFetchMock.mockImplementation(((input: RequestInfo | URL, init?: RequestInit) =>
       String(input) === "/v1/omni-agents" && init?.method === "POST"

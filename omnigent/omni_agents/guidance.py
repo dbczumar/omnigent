@@ -215,6 +215,16 @@ Then reply to the request as that agent, already doing your job, as the rest of 
 guidance says. Don't mention the naming; the person sees your new name at once."""
 
 
+def _chosen_look_note(block: dict[str, object], name: str) -> str:
+    """What the person already picked for a new agent, which its introduction keeps."""
+    notes = []
+    if block.get("name_chosen") is True:
+        notes.append(f'The person already named you "{name}"; pass that as `name`.')
+    if block.get("icon_chosen") is True and isinstance(icon := block.get("icon"), str):
+        notes.append(f"The person already picked your icon; pass `{icon}` as `icon`.")
+    return "".join(f"\n{note}" for note in notes)
+
+
 #: The agent's own fixed text. Only ``{purpose}``, its quoted description, is anyone's
 #: words, and :func:`agent_purpose` defuses it.
 OMNI_GUIDANCE = f"""## Omni Agent
@@ -623,8 +633,9 @@ class OmniGuidanceProvider:
         if (conversation.labels or {}).get(PROJECT_IDENTITY_LABEL_KEY):
             return ROLE_OMNI_GUIDANCE.format(name=name, purpose=purpose)
         guidance = OMNI_GUIDANCE.format(name=name, purpose=purpose)
-        if (agent_block(project.config) or {}).get("unnamed") is True:
-            guidance = f"{NEW_AGENT_GUIDANCE}\n\n{guidance}"
+        block = agent_block(project.config) or {}
+        if block.get("unnamed") is True:
+            guidance = f"{NEW_AGENT_GUIDANCE}{_chosen_look_note(block, name)}\n\n{guidance}"
         if (agent_block(project.config) or {}).get("builtin") == "omni" and self._owners_chat(
             conversation, project.user_id
         ):

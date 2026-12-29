@@ -69,6 +69,10 @@ NAME_MAX_CHARS = 120
 NEW_AGENT_NAME = "New agent"
 #: Its block key, set until the agent names itself in its first turn.
 UNNAMED_KEY = "unnamed"
+#: ``omni_agent`` block keys marking a new agent's name or icon its person picked before the
+#: first message, which its self-introduction keeps.
+NAME_CHOSEN_KEY = "name_chosen"
+ICON_CHOSEN_KEY = "icon_chosen"
 _NEW_AGENT_NAME_ATTEMPTS = 20
 DESCRIPTION_MAX_CHARS = 500
 INSTRUCTIONS_MAX_CHARS = 16_000
@@ -104,6 +108,11 @@ def agent_icon(agent_id: str, builtin: object, stored: object) -> str:
     if builtin == OMNI_BUILTIN:
         return OMNI_ICON
     return stored if isinstance(stored, str) and stored in AGENT_ICONS else pick_icon(agent_id)
+
+
+def _check_icon(icon: str | None) -> None:
+    if icon is not None and icon not in AGENT_ICONS:
+        raise OmnigentError(f"Unknown icon {icon!r}", code=ErrorCode.INVALID_INPUT)
 
 
 def pick_icon(agent_id: str, taken: Collection[str] = ()) -> str:
@@ -465,22 +474,31 @@ class OmniAgentService:
         description: str | None = None,
         instructions: str | None = None,
         created_by: str | None = None,
+        chosen_name: str | None = None,
+        icon: str | None = None,
     ) -> OmniAgent:
         """Create an agent; *created_by* names the caller's agent that made it, if one did.
 
         Without *name* it's a person's new agent from their first message: it gets a free
-        "New agent" name until its first turn names it.
+        "New agent" name until its first turn names it. Its first turn still introduces it,
+        but keeps a *chosen_name* or *icon* the person picked before sending.
         """
+        if name is not None and chosen_name is not None:
+            raise OmnigentError(
+                "Give a name or a chosen name, not both", code=ErrorCode.INVALID_INPUT
+            )
+        _check_icon(icon)
         creator = None
         if created_by is not None:
             creator = self.get(user_id, created_by)
             if creator is None:
                 raise OmnigentError("The creating agent wasn't found", code=ErrorCode.NOT_FOUND)
         unnamed = name is None
+        given_name = name if name is not None else chosen_name
         clean_name = (
             self._free_new_agent_name(user_id)
-            if name is None
-            else _clean(name, field="name", max_chars=NAME_MAX_CHARS, required=True)
+            if given_name is None
+            else _clean(given_name, field="name", max_chars=NAME_MAX_CHARS, required=True)
         )
         config: dict[str, Any] = {
             OMNI_AGENT_CONFIG_KEY: _block(
@@ -500,14 +518,18 @@ class OmniAgentService:
             )
         if unnamed:
             config[OMNI_AGENT_CONFIG_KEY][UNNAMED_KEY] = True
+            if chosen_name is not None:
+                config[OMNI_AGENT_CONFIG_KEY][NAME_CHOSEN_KEY] = True
+            if icon is not None:
+                config[OMNI_AGENT_CONFIG_KEY][ICON_CHOSEN_KEY] = True
         project_id = uuid.uuid4().hex
         # Kept apart from the owner's other agents while the pool lasts.
-        config[OMNI_AGENT_CONFIG_KEY]["icon"] = pick_icon(
+        config[OMNI_AGENT_CONFIG_KEY]["icon"] = icon or pick_icon(
             project_id, {agent.icon for agent in self.owned(user_id) if agent.deleted is None}
         )
         # Its own folder, so files another agent's chat wrote (CLAUDE.md, skills) stay out.
         config["workspace"] = agent_folder(clean_name, project_id)
-        if unnamed:
+        if unnamed and chosen_name is None:
             project = self._create_unnamed(project_id, clean_name, user_id, config)
             created = OmniAgent.from_project(project)
             assert created is not None
@@ -650,14 +672,25 @@ class OmniAgentService:
     ) -> OmniAgent | None:
         """Set the name, icon and description an agent chose for itself, as *user_id*.
 
-        Its first naming also ends its "New agent" placeholder.
+        Its first naming also ends its "New agent" placeholder, keeping a name or icon its
+        person picked before the first message.
         """
-        if icon not in AGENT_ICONS:
-            raise OmnigentError(f"Unknown icon {icon!r}", code=ErrorCode.INVALID_INPUT)
-        agent = self.update(user_id, agent_id, name=name, description=description)
+        _check_icon(icon)
+        current = self.get(user_id, agent_id)
+        if current is None:
+            return None
+        block = agent_block(current.project) or {}
+        keep_name = current.unnamed and block.get(NAME_CHOSEN_KEY) is True
+        keep_icon = current.unnamed and block.get(ICON_CHOSEN_KEY) is True
+        agent = self.update(
+            user_id, agent_id, name=None if keep_name else name, description=description
+        )
         if agent is None:
             return None
-        return self._set_flags(user_id, agent, icon=icon, **{UNNAMED_KEY: None})
+        flags: dict[str, Any] = {UNNAMED_KEY: None, NAME_CHOSEN_KEY: None, ICON_CHOSEN_KEY: None}
+        if not keep_icon:
+            flags["icon"] = icon
+        return self._set_flags(user_id, agent, **flags)
 
     def _name_in_use(self, owner_id: str | None, name: str) -> OmnigentError:
         if any(agent.deleted is None and agent.name == name for agent in self.owned(owner_id)):
@@ -747,12 +780,16 @@ class OmniAgentService:
         name: str | None = None,
         description: str | None = None,
         instructions: str | None = None,
+        icon: str | None = None,
     ) -> OmniAgent | None:
+        _check_icon(icon)
         agent = self.get(user_id, agent_id)
         if agent is None:
             return None
         if name is not None and agent.builtin == OMNI_BUILTIN:
             raise OmnigentError("Omni can't be renamed", code=ErrorCode.INVALID_INPUT)
+        if icon is not None and agent.builtin == OMNI_BUILTIN:
+            raise OmnigentError("Omni keeps its icon", code=ErrorCode.INVALID_INPUT)
         # Keep keys other features store in the block (e.g. the worker harness).
         stored = agent_block(agent.project) or {}
         block = {
@@ -769,6 +806,11 @@ class OmniAgentService:
                 identity=agent.identity,
             ),
         }
+        if icon is not None:
+            block["icon"] = icon
+            if agent.unnamed:
+                # Picked before its first turn ends, so that turn's introduction keeps it.
+                block[ICON_CHOSEN_KEY] = True
         config = {**agent.project.config, OMNI_AGENT_CONFIG_KEY: block}
         clean_name = (
             None

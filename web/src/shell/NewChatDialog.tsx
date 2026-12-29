@@ -16,6 +16,7 @@ import { landingDrafts } from "./landingDrafts";
 import { NewSessionFactory, NewSessionGreeting } from "./newSessionHome/NewSessionHome";
 import { AgentChatTitle } from "./AgentChatTitle";
 import { AgentGreeting, AgentNeedsHost } from "./agentLanding/AgentLanding";
+import { NewAgentIconTile, NewAgentNameHeading } from "./agentLanding/NewAgentIdentity";
 import { agentIntro, agentStarters } from "./agentLanding/agentStarters";
 import { AgentIcon } from "./agentLanding/AgentIcon";
 import {
@@ -2695,6 +2696,14 @@ function NewChatLandingContent({
   // The Agents nav's "+": the chat creates the agent only with its first message.
   const newAgentLanding =
     searchParams.get(NEW_AGENT_PARAM) === "1" && siblingSourceId === null && !projectHomeName;
+  // A name and icon picked before the first message; nothing is saved until it's sent.
+  const [newAgentName, setNewAgentName] = useState<string | null>(null);
+  const [newAgentIcon, setNewAgentIcon] = useState<string | null>(null);
+  useEffect(() => {
+    if (newAgentLanding) return;
+    setNewAgentName(null);
+    setNewAgentIcon(null);
+  }, [newAgentLanding]);
   const linkedPrompt = searchParams.get("prompt");
   // Text to add after the message already here (a space's later Reply); without one, the prompt.
   const linkedAppend = searchParams.get(PROMPT_APPEND_PARAM);
@@ -7547,7 +7556,10 @@ function NewChatLandingContent({
     const createLocation = window.location.href;
     const text = draftRef.current.message;
     try {
-      const agent = await createOmniAgent({});
+      const agent = await createOmniAgent({
+        ...(newAgentName ? { chosen_name: newAgentName } : {}),
+        ...(newAgentIcon ? { icon: newAgentIcon } : {}),
+      });
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: OMNI_AGENTS_QUERY_KEY }),
         // The composer resolves `?project=` from the projects list.
@@ -9139,10 +9151,27 @@ function NewChatLandingContent({
                 />
               ) : (
                 <AgentGreeting
-                  icon={<NewAgentIcon />}
-                  agentName="New agent"
-                  heading="New agent"
-                  intro="Say what it should do. It names itself and gets started."
+                  icon={
+                    <NewAgentIconTile
+                      icon={newAgentIcon}
+                      onPick={setNewAgentIcon}
+                      disabled={creating}
+                    />
+                  }
+                  iconIsControl
+                  agentName={newAgentName ?? "New agent"}
+                  heading={
+                    <NewAgentNameHeading
+                      name={newAgentName}
+                      onChange={setNewAgentName}
+                      disabled={creating}
+                    />
+                  }
+                  intro={
+                    newAgentName
+                      ? "Say what it should do. It gets started."
+                      : "Say what it should do. It names itself and gets started."
+                  }
                   starters={[]}
                   disabled={creating}
                   onSend={() => {}}
