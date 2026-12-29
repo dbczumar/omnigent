@@ -1,4 +1,4 @@
-"""What an agent's entry shows beyond its name: its Managers and its recent activity.
+"""What an agent's entry shows beyond its name: its Managers.
 
 The Agents list, the agent pickers and ``agent_list`` all show these, for agents the
 caller already may see; nothing here widens who sees an agent.
@@ -14,7 +14,6 @@ from typing import TYPE_CHECKING, Any
 from cachetools import TTLCache
 
 from omnigent.db.db_models import current_workspace_id
-from omnigent.factory.agent_activity import ACTIVITY_TTL_SECONDS, agent_activity
 from omnigent.server.auth import LEVEL_MANAGE
 
 if TYPE_CHECKING:
@@ -27,9 +26,10 @@ _logger = logging.getLogger(__name__)
 ENTRY_MANAGERS_MAX = 20
 _GRANTS_PAGE = 100
 _GRANT_PAGES_MAX = 5
+_MANAGERS_TTL_SECONDS = 60
 # The nav reads every visible agent's Managers on each list; reuse them briefly.
 _managers_cache: TTLCache[tuple[int, str], list[str]] = TTLCache(
-    maxsize=1_024, ttl=ACTIVITY_TTL_SECONDS
+    maxsize=1_024, ttl=_MANAGERS_TTL_SECONDS
 )
 _managers_lock = threading.Lock()
 
@@ -69,13 +69,7 @@ def clear_managers_cache() -> None:
 
 
 def entry_details(
-    factory: FactoryRuntime | None, agents: Iterable[OmniAgent], *, now: float | None = None
+    factory: FactoryRuntime | None, agents: Iterable[OmniAgent]
 ) -> dict[str, dict[str, Any]]:
-    """Each agent's ``managers`` and ``activity`` (see :func:`agent_activity`), by id."""
-    return {
-        agent.id: {
-            "managers": entry_managers(factory, agent),
-            "activity": agent_activity(factory, agent.project, now=now),
-        }
-        for agent in agents
-    }
+    """Each agent's ``managers``, by id."""
+    return {agent.id: {"managers": entry_managers(factory, agent)} for agent in agents}

@@ -10,6 +10,8 @@ export interface AssignOption {
   name: string;
   description: string;
   builtin: string | null;
+  /** An agent's pixel-avatar name, when the server sent one. */
+  icon?: string | null;
   /** The nav's entry for an agent, for its owner and activity line. */
   agent?: OmniAgent;
   /** An agent of the caller's whose board isn't on yet; filing turns it on first. */
@@ -55,6 +57,7 @@ export function assignOptions(
       name: agent.name,
       description: agent.description,
       builtin: agent.builtin,
+      icon: agent.icon,
       agent,
       ...(board ? {} : { activateAgentId: agent.id }),
     });
@@ -67,6 +70,7 @@ export function assignOptions(
       name: board.name,
       description: board.description,
       builtin: board.builtin,
+      icon: board.icon,
     });
   }
 

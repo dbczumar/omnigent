@@ -44,12 +44,14 @@ from omnigent.omni_agents.failure_watch import (
     lasting_failure,
     read_cycle,
 )
+from omnigent.omni_agents.guidance import BUDGET_PAUSED_RULE
 from omnigent.omni_agents.hand_offs import (
     HAND_OFF_CHAT_LABEL,
     HAND_OFF_STALL_SECONDS,
     HAND_OFF_THREAD_LABEL,
     _their_number,
     hand_off_item_id,
+    own_work_quiet_reason,
 )
 from omnigent.omni_agents.scope import TASK_LABEL_KEY
 from omnigent.omni_agents.task_outcomes import TASK_OUTCOME_EVENT_TYPE, post_outcome
@@ -1249,8 +1251,11 @@ async def test_own_work_held_by_the_spend_limit_is_paused_not_stuck(
     await watch.check_once()
 
     # No worker may start, so none is started again, nothing says "not started", and the
-    # earlier flag comes off.
-    assert started == [] and delivery.sent == []
+    # earlier flag comes off. The chat that flag prompted hears once that it's paused.
+    assert started == []
+    assert [request.text.split("\n", 1)[0] for _, request in delivery.sent] == [
+        "[System: Task paused]"
+    ]
     stored = tickets.get_ticket(project_id, ticket.id)
     assert stored is not None
     assert STUCK_LABEL not in [label["key"] for label in stored.labels]
@@ -1268,6 +1273,59 @@ async def test_own_work_held_by_the_spend_limit_is_paused_not_stuck(
         if entry["id"] == ticket.id
     )
     assert listed["paused"] == "budget" and listed["stuck_reason"] is None
+
+
+@pytest.mark.asyncio
+async def test_work_that_stopped_at_the_spend_limit_is_paused_not_stuck(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The limit holds a running task's turns, so its work goes quiet: that's the pause.
+    client = client_for("factory")
+    factory = client._transport.app.state.factory
+    project_id = _agent_project(db_uri, name="Auto J")
+    activated = await client.post(f"/v1/omni-agents/{project_id}/activate", headers=HEADERS)
+    assert activated.status_code == 200, activated.text
+    conversations = SqlAlchemyConversationStore(db_uri)
+    chat = conversations.create_conversation(
+        title="Auto J", agent_id=IDENTITY_AGENT_ID, project_id=project_id
+    )
+    tickets = SqlAlchemyProjectTicketStore(db_uri)
+    ticket = tickets.create_ticket(
+        project_id,
+        title="Write a two-line poem",
+        description="",
+        actor=EventActor(user_id=ALICE),
+        requested_by=ALICE,
+        stage_id=_first_stage(db_uri, project_id),
+        labels=[
+            {"key": TASK_LABEL_KEY, "value": ""},
+            {"key": "assignee", "value": identity_assignee(BACK_OFFICE_IDENTITY_UUID)},
+            {"key": HAND_OFF_CHAT_LABEL, "value": chat.id},
+            {"key": STUCK_LABEL, "value": own_work_quiet_reason(900)},
+        ],
+    )
+    await _at_limit(client, project_id, monkeypatch)
+
+    async def reconcile(project_id: str, ticket_id: str) -> None:
+        return None
+
+    clock = float(ticket.created_at + HAND_OFF_STALL_SECONDS + 240)
+    delivery = _RecordingDelivery()
+    watch = FailureWatch(
+        factory, conversations, delivery, reconcile=reconcile, clock=lambda: clock
+    )
+    await watch.check_once()
+    await watch.check_once()
+
+    stored = tickets.get_ticket(project_id, ticket.id)
+    assert stored is not None
+    assert STUCK_LABEL not in [label["key"] for label in stored.labels]
+    assert len(delivery.sent) == 1
+    session, request = delivery.sent[0]
+    assert session == chat.id and request.text.startswith("[System: Task paused]\n")
+    assert BUDGET_PAUSED_RULE in request.text
 
 
 @pytest.mark.asyncio
@@ -1338,6 +1396,17 @@ async def test_a_stuck_line_then_the_limit_leaves_both_lines_naming_the_task(
         "Raise the limit, or it waits until next month."
     )
     assert lines[0].resource_type == lines[1].resource_type == "ticket"
+    # The stall note asked the agent to offer doing the task in the chat; the pause note
+    # that follows takes that back, so the chat never spends past the limit on it.
+    notes = [(session, request.text) for session, request in delivery.sent]
+    assert [session for session, _ in notes] == [chat.id, chat.id]
+    assert notes[0][1].startswith("[System: Task not started")
+    assert "have you do it here" in notes[0][1]
+    paused_note = notes[1][1]
+    assert paused_note.startswith("[System: Task paused]\n")
+    assert f"T-{ticket.number} is no longer stuck" in paused_note
+    assert BUDGET_PAUSED_RULE in paused_note and "take that back" in paused_note
+    assert "Write a two-line poem" in paused_note
 
 
 @pytest.mark.asyncio
@@ -1725,3 +1794,111 @@ async def test_a_failed_sub_task_worker_flags_it_its_task_and_the_hand_off_at_on
         await watch.check_once()
     assert stuck(builder_id, task.id) is None
     assert stuck(omni_id, handed.id) is None
+
+
+def test_a_native_threads_taken_request_reads_as_taken_and_its_reply_as_started(
+    db_uri: str,
+) -> None:
+    """A native thread's transcript takes the saved request under another id; a cancelled
+    one leaves only its receipt and never reads as taken or started."""
+    from omnigent.entities.conversation import StartupInputOptions
+    from omnigent.omni_agents.hand_off_delivery import delivery_state
+    from omnigent.omni_agents.hand_offs import hand_off_started
+    from omnigent.planes.guards import CONVERSATION_READS
+
+    conversations = SqlAlchemyConversationStore(db_uri)
+
+    def save(thread_id: str, ticket_id: str) -> str:
+        [saved] = conversations.append(
+            thread_id,
+            [
+                NewConversationItem(
+                    type="message",
+                    response_id=PENDING_INPUT_RESPONSE_ID,
+                    status="in_progress",
+                    stable_id=hand_off_item_id(ticket_id, thread_id),
+                    data=MessageData(
+                        role="user",
+                        content=[{"type": "input_text", "text": "Do it"}],
+                        startup_options=StartupInputOptions(factory_delivery=True),
+                    ),
+                )
+            ],
+        )
+        return saved.id
+
+    def state(thread_id: str, ticket_id: str) -> tuple[str, bool | None]:
+        return (
+            delivery_state(conversations, ticket_id, thread_id),
+            hand_off_started(conversations, ticket_id, thread_id),
+        )
+
+    thread = conversations.create_conversation(title="Builder", agent_id=IDENTITY_AGENT_ID)
+    ticket_id = "c" * 32
+    assert state(thread.id, ticket_id) == ("the request isn't in its thread", False)
+    pending_id = save(thread.id, ticket_id)
+    # The transcript's echo replaces the saved request under its own id.
+    conversations.append(
+        thread.id,
+        [
+            NewConversationItem(
+                type="message",
+                response_id="turn-1",
+                replaces_pending_id=pending_id,
+                data=MessageData(role="user", content=[{"type": "input_text", "text": "Do it"}]),
+            )
+        ],
+    )
+    assert conversations.get_item(thread.id, pending_id) is None
+    assert state(thread.id, ticket_id) == ("its thread took the request", False)
+    _say(conversations, thread.id, "assistant")
+    assert state(thread.id, ticket_id) == ("its thread took the request", True)
+
+    # Two requests saved together; the thread takes the second, then the first is
+    # cancelled while queued. Its receipt stays, but nothing took it, so the reply to
+    # the other request isn't its start.
+    other = conversations.create_conversation(title="Builder", agent_id=IDENTITY_AGENT_ID)
+    save(other.id, ticket_id)
+    taken_id = save(other.id, "d" * 32)
+    conversations.append(
+        other.id,
+        [
+            NewConversationItem(
+                type="message",
+                response_id="turn-1",
+                replaces_pending_id=taken_id,
+                data=MessageData(role="user", content=[{"type": "input_text", "text": "Do it"}]),
+            )
+        ],
+    )
+    conversations.settle_pending_inputs(other.id, cancel=True)
+    _say(conversations, other.id, "assistant")
+    assert state(other.id, ticket_id) == (
+        "the request was saved, but it's no longer queued in its thread",
+        False,
+    )
+    assert state(other.id, "d" * 32) == ("its thread took the request", True)
+    # The project plane allows the read; a guarded store denies unlisted methods.
+    assert "factory_delivery_echo" in CONVERSATION_READS
+
+
+def test_an_echo_bucket_keeps_its_newest_entries_within_one_label() -> None:
+    """Echo records stay inside the receipt range and one label, so reads stay bounded."""
+    from omnigent.db.db_models import LABEL_VALUE_MAX_LEN
+    from omnigent.stores.factory_delivery import (
+        RECEIPT_LABEL_PREFIX,
+        RECEIPT_LABEL_PREFIX_END,
+        echo_label,
+        find_echo,
+        record_echo,
+    )
+
+    assert RECEIPT_LABEL_PREFIX <= echo_label("x") < RECEIPT_LABEL_PREFIX_END
+    value = None
+    for index in range(10):
+        value = record_echo(value, f"saved-{index}", f"{index:032x}")
+        assert value is not None and len(value) <= LABEL_VALUE_MAX_LEN
+    assert find_echo(value, "saved-9") == f"{9:032x}"
+    assert find_echo(value, "saved-4") == f"{4:032x}"
+    assert find_echo(value, "saved-3") is None
+    assert record_echo(value, "saved-10", "not-an-item-id") is None

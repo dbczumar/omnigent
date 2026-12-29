@@ -239,11 +239,14 @@ export function ProjectFileUpload({
   ticketId,
   folder = "",
   label = "Upload file",
+  variant = "outline",
 }: {
   projectId: string;
   ticketId?: string;
   folder?: string;
   label?: string;
+  /** Ghost when it sits in a section's header with that section's other actions. */
+  variant?: "outline" | "ghost";
 }) {
   const input = useRef<HTMLInputElement>(null);
   const client = useQueryClient();
@@ -260,7 +263,7 @@ export function ProjectFileUpload({
     <div className="flex flex-col items-start gap-2">
       <Button
         size="sm"
-        variant="outline"
+        variant={variant}
         disabled={upload.isPending}
         onClick={() => input.current?.click()}
       >

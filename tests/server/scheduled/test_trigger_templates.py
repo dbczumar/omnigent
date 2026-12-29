@@ -15,6 +15,8 @@ from omnigent.server.scheduled.trigger_templates import (
     encode_trigger_prompt,
     trigger_config_error,
     trigger_fingerprint,
+    trigger_template_config,
+    trigger_template_error,
 )
 
 FIXTURE = Path(__file__).resolve().parents[2] / "fixtures" / "trigger_prompts.json"
@@ -62,11 +64,134 @@ def test_valid_pagerduty_config_passes() -> None:
     assert trigger_config_error(_pagerduty_config(), INSTRUCTIONS_MAX) is None
 
 
-def test_other_sources_are_refused_for_now() -> None:
-    jira = _pagerduty_config(source="jira", event="created")
-    assert trigger_config_error(jira, INSTRUCTIONS_MAX) == (
-        "only pagerduty can be watched from chat for now"
+def _config(source: str, event: str, scope: str, **overrides: Any) -> dict[str, Any]:
+    config: dict[str, Any] = {
+        "source": source,
+        "event": event,
+        "scope": scope,
+        "conditions": [],
+        "instructions": "Summarize the item.",
+        "linkBack": True,
+        "worker": {
+            "placement": "managed",
+            "agentId": None,
+            "model": "",
+            "effort": "",
+            "permissionMode": "",
+        },
+    }
+    config.update(overrides)
+    return config
+
+
+@pytest.mark.parametrize(
+    ("source", "event", "scope", "overrides"),
+    [
+        ("jira", "created", "ES, OPS", {"scopeOperator": "in"}),
+        ("jira", "assigned", "ES", {"scopeOperator": "is"}),
+        ("slack", "posted", "#eng-support, #bugs", {"scopeOperator": "in"}),
+        ("slack", "dm", "alice", {"scopeOperator": "is"}),
+        ("slack", "group_dm", "alice, bob", {"scopeOperator": "in"}),
+        ("github", "issue", "octo/app", {}),
+        ("github", "pr", "octo/app", {}),
+        ("github", "any", "octo/app", {}),
+        ("github", "review", "octo/app", {"target": "me"}),
+        ("linear", "created", "ENG, OPS", {"scopeOperator": "in"}),
+        ("google_calendar", "invited", "primary", {"scopeOperator": "in", "linkBack": False}),
+        ("google_calendar", "ended", "primary, Team events", {"scopeOperator": "in"}),
+    ],
+)
+def test_each_source_accepts_a_valid_config(
+    source: str, event: str, scope: str, overrides: dict[str, Any]
+) -> None:
+    config = _config(source, event, scope, **overrides)
+    assert trigger_config_error(config, INSTRUCTIONS_MAX) is None
+
+
+def test_unknown_source_is_refused_with_the_list() -> None:
+    error = trigger_config_error(_config("trello", "created", "ENG"), INSTRUCTIONS_MAX)
+    assert error == (
+        "source must be one of: jira, slack, github, linear, pagerduty, google_calendar"
     )
+
+
+def test_linear_bad_event_lists_valid_events() -> None:
+    error = trigger_config_error(_config("linear", "updated", "ENG"), INSTRUCTIONS_MAX)
+    assert error is not None and "event must be one of: created for linear" in error
+
+
+def test_jira_bad_operator_names_the_field() -> None:
+    config = _config(
+        "jira",
+        "created",
+        "ES",
+        conditions=[{"field": "label", "operator": "contains", "value": "x"}],
+    )
+    error = trigger_config_error(config, INSTRUCTIONS_MAX)
+    assert error is not None and "label takes operators: is, is_not" in error
+
+
+def test_github_review_without_target_is_refused() -> None:
+    error = trigger_config_error(_config("github", "review", "octo/app"), INSTRUCTIONS_MAX)
+    assert error is not None and "target (Reviewer) is required for review" in error
+
+
+def test_github_review_blank_target_is_refused() -> None:
+    config = _config("github", "review", "octo/app", target="   ")
+    error = trigger_config_error(config, INSTRUCTIONS_MAX)
+    assert error is not None and "target (Reviewer) is required for review" in error
+
+
+def test_github_review_target_must_name_a_reviewer() -> None:
+    config = _config("github", "review", "octo/app", target="not a user")
+    error = trigger_config_error(config, INSTRUCTIONS_MAX)
+    assert error == "target (Reviewer) must be me, a GitHub username, or an org/team"
+
+
+def test_jira_assigned_needs_no_target() -> None:
+    config = _config("jira", "assigned", "ES")
+    assert trigger_config_error(config, INSTRUCTIONS_MAX) is None
+
+
+def test_slack_dm_with_several_senders_is_refused_for_is() -> None:
+    config = _config("slack", "dm", "alice, bob", scopeOperator="is")
+    error = trigger_config_error(config, INSTRUCTIONS_MAX)
+    assert error is not None and "scope lists several senders" in error
+
+
+def test_slack_dm_with_several_senders_is_accepted_for_in() -> None:
+    config = _config("slack", "dm", "alice, bob", scopeOperator="in")
+    assert trigger_config_error(config, INSTRUCTIONS_MAX) is None
+
+
+def test_slack_group_dm_with_one_person_is_refused() -> None:
+    config = _config("slack", "group_dm", "alice", scopeOperator="in")
+    error = trigger_config_error(config, INSTRUCTIONS_MAX)
+    assert error is not None and "at least two people besides you" in error
+
+
+def test_google_calendar_only_takes_the_in_operator() -> None:
+    config = _config("google_calendar", "invited", "primary", scopeOperator="is")
+    error = trigger_config_error(config, INSTRUCTIONS_MAX)
+    assert error == "scopeOperator must be one of: in for google_calendar (got 'is')"
+
+
+def test_google_calendar_empty_scope_is_refused() -> None:
+    config = _config("google_calendar", "ended", " , ", scopeOperator="in")
+    error = trigger_config_error(config, INSTRUCTIONS_MAX)
+    assert error is not None and "scope is empty: name at least one calendar" in error
+
+
+def test_null_target_is_refused() -> None:
+    config = _config("github", "review", "octo/app", target=None)
+    assert trigger_config_error(config, INSTRUCTIONS_MAX) == "target must be a string"
+
+
+def test_worker_without_agent_id_key_is_refused() -> None:
+    config = _config("jira", "created", "ES")
+    del config["worker"]["agentId"]
+    error = trigger_config_error(config, INSTRUCTIONS_MAX)
+    assert error is not None and "worker.agentId" in error
 
 
 def test_factory_target_is_refused() -> None:
@@ -131,3 +256,77 @@ def test_saved_worker_settings_are_checked() -> None:
     config["worker"] = copy.deepcopy(config["worker"])
     config["worker"]["placement"] = "elsewhere"
     assert trigger_config_error(config, INSTRUCTIONS_MAX) is not None
+
+
+def _scope_error(source: str, event: str, scope: str, operator: str | None = None) -> str | None:
+    template: dict[str, Any] = {
+        "source": source,
+        "event": event,
+        "scope": scope,
+        "instructions": "Investigate it.",
+    }
+    if operator is not None:
+        template["scope_operator"] = operator
+    return trigger_template_error(trigger_template_config(template))
+
+
+@pytest.mark.parametrize(
+    ("scope", "operator"),
+    [
+        ("all", "is"),
+        ("All services", "is"),
+        ('"every service"', "in"),
+        ("*", "contains"),
+        ("Checkout API, any", "in"),
+    ],
+)
+def test_an_agents_watch_of_every_service_is_refused_with_how_to_name_them(
+    scope: str, operator: str
+) -> None:
+    """A scope meaning "everything" matches no service by name, so the watch would never fire."""
+    problem = _scope_error("pagerduty", "triggered", scope, operator)
+    assert problem is not None
+    assert "isn't a service name" in problem
+    assert "Use your PagerDuty tools to list the services" in problem
+    assert 'scope_operator "contains"' in problem
+
+
+@pytest.mark.parametrize(
+    ("source", "event", "scope", "noun"),
+    [
+        ("jira", "created", "all projects", "project"),
+        ("slack", "posted", "#*", "channel"),
+        ("slack", "dm", "@all people", "person"),
+        ("slack", "group_dm", "*, @bob", "person"),
+        ("github", "pr", "myorg/*", "repo"),
+        ("google_calendar", "invited", "*", "calendar"),
+    ],
+)
+def test_every_source_refuses_a_wildcard_or_all_of_its_kind(
+    source: str, event: str, scope: str, noun: str
+) -> None:
+    problem = _scope_error(source, event, scope)
+    assert problem is not None
+    assert f"isn't a {noun} name" in problem
+    assert "contains" not in problem
+
+
+@pytest.mark.parametrize(
+    ("source", "event", "scope", "operator"),
+    [
+        ("pagerduty", "triggered", "Omnigent", "contains"),
+        # "contains" matches it inside a name, such as "Install API".
+        ("pagerduty", "triggered", "all", "contains"),
+        ("pagerduty", "triggered", "Allstar", "is"),
+        ("pagerduty", "triggered", "Checkout API, All Hands", "in"),
+        # Real names elsewhere: a Jira key, a channel, a team.
+        ("jira", "created", "ALL", None),
+        ("slack", "posted", "#all", None),
+        ("linear", "created", "Any", None),
+        ("github", "pr", "myorg/app", None),
+    ],
+)
+def test_a_real_name_that_reads_like_all_is_still_watched(
+    source: str, event: str, scope: str, operator: str | None
+) -> None:
+    assert _scope_error(source, event, scope, operator) is None

@@ -1818,7 +1818,7 @@ def _set_background_tasks(
 _BLOCKED_ON_LIST_MAX_CHARS = 128
 
 
-def _set_blocked_on(session_id: str, blocked_on: str | None) -> None:
+def _set_blocked_on(session_id: str, blocked_on: str | None, *, persist: bool = True) -> None:
     """
     Record why a session's agent is parked on a terminal prompt, if it is.
 
@@ -1828,10 +1828,12 @@ def _set_blocked_on(session_id: str, blocked_on: str | None) -> None:
 
     :param session_id: Session/conversation identifier, e.g. ``"conv_abc123"``.
     :param blocked_on: The edge's reason, e.g. ``"permission prompt"``, or ``None``.
+    :param persist: Also write it to the shared row; off for an edge another instance stored.
     """
     reason = plain_blocked_reason(blocked_on)[:_BLOCKED_ON_LIST_MAX_CHARS] if blocked_on else ""
     _session_blocked_on_cache[session_id] = reason
-    session_live_state.persist_blocked_on(session_id, reason or None)
+    if persist:
+        session_live_state.persist_blocked_on(session_id, reason or None)
 
 
 def _blocked_on_for(conversation_id: str, db_value: str | None) -> str | None:
@@ -4285,6 +4287,31 @@ def _settle_input_stored_elsewhere(session_id: str, item: ConversationItem) -> s
     return None
 
 
+def _apply_status_stored_elsewhere(session_id: str, status: str) -> None:
+    """
+    Show a status edge another server instance took on this instance's streams.
+
+    :param session_id: Session/conversation identifier.
+    :param status: The stored status, e.g. ``"running"``.
+    """
+    session_live_state.note_live_status_stored_elsewhere(session_id, status)
+    _publish_status(
+        session_id,
+        status,
+        persist_live_status=False,
+        failure_origin="stored_by_another_instance",
+        stored_elsewhere=True,
+    )
+
+
+def _session_status_sync(store: ConversationStore) -> session_stream_tail.StatusSync:
+    return session_stream_tail.StatusSync(
+        read_stored=store.get_session_live_status,
+        read_local=_session_status_cache.get,
+        apply=_apply_status_stored_elsewhere,
+    )
+
+
 def _publish_item_stored_elsewhere(session_id: str, item: ConversationItem) -> None:
     """
     Broadcast an item another server instance stored, as that instance broadcast it.
@@ -6345,6 +6372,7 @@ def _publish_status(
     reports_turn_end: bool = False,
     status_intake: int | None = None,
     status_at_intake: str | None = None,
+    stored_elsewhere: bool = False,
 ) -> None:
     """
     Publish a typed :class:`SessionStatusEvent` to the live stream and
@@ -6367,6 +6395,11 @@ def _publish_status(
         A superseded terminal edge still completes its scheduled run and notifies
         turn-end listeners without replacing the newer status.
     :param status_at_intake: Cached status before the caller awaited preparation.
+    :param stored_elsewhere: The edge is one another instance took and stored, applied
+        here by the store tail. That instance already persisted it, settled any scheduled
+        run, logged a failure and resolved a sticky ``failed``, so this one only updates
+        its caches and streams. It takes no intake, so an edge this instance is still
+        preparing isn't dropped as stale behind it.
     :param session_id: Session/conversation identifier.
     :param status: New session status value.
     :param error: Failure detail to forward on a ``"failed"``
@@ -6400,9 +6433,11 @@ def _publish_status(
         also marks transcript lulls, PTY quiet, stops and undelivered input, so
         only a caller holding a terminal signal sets it.
     """
-    if status_intake is None:
+    if stored_elsewhere:
+        status_intake = 0
+    elif status_intake is None:
         status_intake = _next_status_intake()
-    if _session_last_applied_intake.get(session_id, 0) > status_intake:
+    if not stored_elsewhere and _session_last_applied_intake.get(session_id, 0) > status_intake:
         # INFO: a dropped edge can leave a chat showing a finished turn as running.
         _logger.info(
             "Dropping stale session status for session=%s: incoming=%s current=%s "
@@ -6468,6 +6503,7 @@ def _publish_status(
     if (
         status == "idle"
         and not turn_completed
+        and not stored_elsewhere
         and _session_status_cache.get(session_id) == "failed"
     ):
         # Session stays ``failed`` (terminal); the turn is over, so drop any
@@ -6496,7 +6532,7 @@ def _publish_status(
         session_live_state.record_child_status(
             session_id, None, status, handoffs=session_live_state.handoff_count(session_id)
         )
-    _set_blocked_on(session_id, blocked_on)
+    _set_blocked_on(session_id, blocked_on, persist=not stored_elsewhere)
     # Only a ``waiting`` edge names background agents; any other edge ends that wait.
     if status != "waiting":
         background_agents = None
@@ -6558,7 +6594,9 @@ def _publish_status(
     # the common case: interactive (non-scheduled) conversations have no
     # running run, and the reverse lookup cheaply returns None. running/waiting
     # edges are skipped entirely so the hot path pays nothing mid-turn.
-    if scheduled_run_outcome == "failed":
+    if stored_elsewhere:
+        pass
+    elif scheduled_run_outcome == "failed":
         session_live_state.persist_scheduled_run_completion(
             session_id,
             "failed",
@@ -8221,11 +8259,13 @@ async def move_agent_legacy_auto_pick(
     from omnigent.omni_agents.launch_defaults import (
         DEFAULTS_APPLIED,
         DEFAULTS_APPLIED_LABEL_KEY,
+        DEFAULTS_DEFAULT_PICKED,
         move_legacy_auto_pick,
     )
 
     if (
-        conv.labels.get(DEFAULTS_APPLIED_LABEL_KEY) in (None, DEFAULTS_APPLIED)
+        conv.labels.get(DEFAULTS_APPLIED_LABEL_KEY)
+        in (None, DEFAULTS_APPLIED, DEFAULTS_DEFAULT_PICKED)
         or conv.id in _LEGACY_AUTO_PICK_TRIED
     ):
         return None
@@ -8251,6 +8291,7 @@ async def move_agent_legacy_auto_pick(
         return None
 
 
+# custom-lint: disable-next=workspace-scoped-cache -- conversation ids are global
 _LEGACY_AUTO_PICK_TRIED: set[str] = set()
 
 
@@ -8360,6 +8401,36 @@ async def repin_budget_exhausted_session(
     )
 
 
+async def repin_retired_agent_pick(
+    conv: Conversation,
+    conversation_store: ConversationStore,
+    host_registry: HostRegistry | None,
+    retired: str,
+) -> str | None:
+    """See :func:`omnigent.omni_agents.launch_defaults.repin_retired_pick`."""
+    from omnigent.omni_agents.launch_defaults import repin_retired_pick
+
+    host_conn = (
+        host_registry.get(conv.host_id)
+        if host_registry is not None and conv.host_id is not None
+        else None
+    )
+    if host_registry is None or host_conn is None:
+        return None
+    try:
+        harness = await asyncio.to_thread(_resolve_harness, conv)
+    except Exception:  # noqa: BLE001
+        _logger.warning("Couldn't read session %s's harness", conv.id, exc_info=True)
+        return None
+    return await repin_retired_pick(
+        conv,
+        conversation_store,
+        harness,
+        _agent_model_options(host_registry, host_conn),
+        retired,
+    )
+
+
 def budget_moved_model(conv: Conversation) -> str | None:
     """The model a sweep moved *conv* to while its pane may still run the old one.
 
@@ -8384,6 +8455,7 @@ async def clear_budget_moved_model(session_id: str, conversation_store: Conversa
 
 
 # Hosts already swept this process: a reconnect doesn't list every session again.
+# custom-lint: disable-next=workspace-scoped-cache -- host UUIDs are global
 _BUDGET_SWEPT_HOSTS: set[str] = set()
 _HOST_SWEEP_PAGE = 500
 
@@ -12658,7 +12730,12 @@ async def _stream_live_events(
     try:
         if item_store is not None:
             await store_tail.enter_async_context(
-                session_stream_tail.tailing(session_id, item_store, _publish_item_stored_elsewhere)
+                session_stream_tail.tailing(
+                    session_id,
+                    item_store,
+                    _publish_item_stored_elsewhere,
+                    status_sync=_session_status_sync(item_store),
+                )
             )
         # ``aclosing`` propagates outer ``aclose`` into ``subscribe``;
         # a bare ``async for`` would leave the subscriber slot until GC.

@@ -8,12 +8,14 @@ Editor and Carol a Manager.
 from __future__ import annotations
 
 import json
+import uuid
 from typing import Any
 
 import pytest
 
 from omnigent.errors import OmnigentError
 from omnigent.factory.beta.kinds import AGENT_SKILL_MAX_BYTES
+from omnigent.factory.project_settings import factory_settings
 from omnigent.factory.share_provider import SqlProjectShareProvider
 from omnigent.omni_agents.skill_routes import MANAGERS_ONLY
 from omnigent.omni_agents.skill_tools import (
@@ -32,8 +34,13 @@ from omnigent.omni_agents.skills import (
     skills_index,
     write_skill,
 )
-from omnigent.runner.identity import ORCHESTRATION_SOURCE_HEADER
+from omnigent.runner.identity import (
+    ORCHESTRATION_SOURCE_HEADER,
+    RUNNER_TUNNEL_TOKEN_HEADER,
+    token_bound_runner_id,
+)
 from omnigent.server.auth import LEVEL_EDIT, LEVEL_MANAGE
+from omnigent.server.omni_agents import THREAD_LABEL_KEY
 from omnigent.server.session_instructions import (
     current_session_instructions,
 )
@@ -42,10 +49,11 @@ from omnigent.stores.project_store.sqlalchemy_store import SqlAlchemyProjectStor
 from tests.server.routes.test_factory_identity_sessions import (
     ALICE,
     HEADERS,
+    NATIVE_AGENT_ID,
     client_for,  # noqa: F401
 )
 from tests.server.routes.test_factory_routes import BOB
-from tests.server.test_factory_tools import _call
+from tests.server.test_factory_tools import _call, _rpc
 from tests.server.test_omni_agent_scope import _session
 from tests.server.test_omni_agent_sessions import _agent_project, _register
 
@@ -425,3 +433,78 @@ def test_a_change_merges_into_the_current_folder() -> None:
     assert applied["description"] == "old" and applied["instructions"] == "steps"
     with pytest.raises(OmnigentError):
         SkillChange.parse({"name": "x"}).applied(None, by=None)
+
+
+async def test_a_new_agents_first_chat_saves_skills_and_rules_with_its_own_tools(
+    app_client: Any, db_uri: str
+) -> None:
+    """Guards that the first chat the composer files into a just-made agent gets the skill
+    and rule tools, so "save this as a skill" lands in the agent, not in a file the harness
+    writes."""
+    client = app_client
+    created = await client.post("/v1/omni-agents", json={"name": "Release desk"}, headers=HEADERS)
+    assert created.status_code == 200, created.text
+    agent_id = created.json()["id"]
+    chat = await client.post(
+        "/v1/sessions",
+        json={
+            "project_id": agent_id,
+            "agent_id": NATIVE_AGENT_ID,
+            "labels": {THREAD_LABEL_KEY: agent_id},
+        },
+        headers=HEADERS,
+    )
+    assert chat.status_code == 201, chat.text
+    token = f"runner-{uuid.uuid4().hex}"
+    SqlAlchemyConversationStore(db_uri).set_runner_id(
+        chat.json()["id"], token_bound_runner_id(token)
+    )
+    session = {
+        "X-Forwarded-Email": ALICE,
+        ORCHESTRATION_SOURCE_HEADER: chat.json()["id"],
+        RUNNER_TUNNEL_TOKEN_HEADER: token,
+    }
+
+    conversation = SqlAlchemyConversationStore(db_uri).get_conversation(chat.json()["id"])
+    assert conversation is not None
+    assert SKILLS_GUIDANCE in (current_session_instructions(conversation) or "")
+
+    listed = await _rpc(client, session, "tools/list")
+    assert listed.status_code == 200, listed.text
+    names = {tool["name"] for tool in listed.json()["result"]["tools"]}
+    assert {"omni_skill_write", "omni_skill_list", "omni_mandate_edit"} <= names, names
+
+    failed, made = await _call(
+        client,
+        session,
+        "omni_skill_write",
+        name="release-notes",
+        description="How to write the weekly release notes",
+        instructions=CHECKLIST,
+    )
+    # A person's chat asks them first, through the agent's own save card.
+    assert not failed and made["status"] == "needs_ok", made
+    saved = await client.post(
+        f"/v1/omni-agents/{agent_id}/skill-saves/{made['save']}",
+        json={"choice": "everyone"},
+        headers=HEADERS,
+    )
+    assert saved.status_code == 200, saved.text
+    assert [
+        skill.name for skill in read_skills(client._transport.app.state.factory, agent_id)
+    ] == ["release-notes"]
+
+    failed, receipt = await _call(
+        client,
+        session,
+        "omni_mandate_edit",
+        operation="add_section",
+        section="Rules",
+        text="- Ship on Fridays only after a dry run.",
+    )
+    assert not failed and receipt["saved"] is True, receipt
+    project = SqlAlchemyProjectStore(db_uri).get(agent_id, user_id=ALICE)
+    assert project is not None
+    assert "- Ship on Fridays only after a dry run." in (
+        factory_settings(project.config).get("mandate") or ""
+    )

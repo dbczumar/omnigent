@@ -28,7 +28,7 @@ import contextvars
 import hashlib
 import logging
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING, Any
 
 from omnigent.db.db_models import current_workspace_id
@@ -60,6 +60,16 @@ _logger = logging.getLogger(__name__)
 TICKET_WORKER_LABEL_KEY = "omnigent.factory_ticket_worker"
 
 _WORKER_LABEL_KEYS = (PROJECT_IDENTITY_LABEL_KEY, TICKET_WORKER_LABEL_KEY)
+
+
+def worker_ticket_id(labels: Mapping[str, str] | None) -> str | None:
+    """The ticket a session works, given its labels: the label's value is the ticket's id.
+
+    ``None`` for every session that isn't a ticket worker.
+    """
+    return (labels or {}).get(TICKET_WORKER_LABEL_KEY) or None
+
+
 _LINK_PAGE = 200
 #: A worker's link involvement while it works its ticket, and once the ticket ended it.
 _WORKING = "Works this ticket: its own session from the role"
@@ -523,6 +533,8 @@ class TicketWorkers:
                 # A review session outlasts the ticket being sent back or reassigned.
                 reviews[role] = (session, involvement)
                 continue
+            if ended and role is not None:
+                await asyncio.to_thread(_drop_working_state, factory, project, ticket.id, role)
             if not session.archived:
                 # Done, unassigned or handed to another role: this session's part is over.
                 await self._archive(project, ticket, session, involvement)
@@ -840,6 +852,18 @@ class TicketWorkers:
             involvement=_REVIEWING if involvement == _REVIEW_ENDED else _WORKING,
         )
         self._refresh_agent_sessions(project)
+
+
+def _drop_working_state(
+    factory: FactoryRuntime, project: Project, ticket_id: str, role: str
+) -> None:
+    """Delete a role's checkpoint for a finished ticket, which no session will load again.
+
+    Each checkpoint counts against the memory kind's document cap, which no TTL clears.
+    """
+    from omnigent.factory.beta.memory import ProjectMemory, working_state_path
+
+    ProjectMemory(factory.beta, project.id).delete(working_state_path(role, ticket_id))
 
 
 def _background_request(app: FastAPI) -> Any:

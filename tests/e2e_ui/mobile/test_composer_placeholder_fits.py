@@ -18,11 +18,17 @@ import subprocess
 import pytest
 from playwright.sync_api import Locator, Page, expect
 
+from tests._helpers.polling import poll_until
 from tests.e2e_ui.start_session.test_agent_first_chat_defaults import (  # noqa: F401
     claude_host,
 )
 
 _PHONE = {"width": 390, "height": 844}
+
+# getAnimations() flushes style first, so a transition the collapse just set off counts.
+_TRANSITIONS_DONE_JS = """el => el.closest("[data-mobile-composer]")
+  .getAnimations({ subtree: true })
+  .every(a => !(a instanceof CSSTransition) || a.playState === "finished")"""
 
 # The collapsed composer draws its hint as one line of text over the input.
 _HINT_JS = """el => {
@@ -53,8 +59,8 @@ def _assert_hint_reads_in_full(input_box: Locator, expected: str, *, may_trim: b
     input_box.page.evaluate("() => document.activeElement?.blur()")
     composer = input_box.locator("xpath=ancestor::*[@data-mobile-composer][1]")
     expect(composer).to_have_attribute("data-mobile-composer", "collapsed")
-    # The input area's padding morphs in as the composer collapses.
-    input_box.page.wait_for_timeout(400)
+    # The input area's padding morphs in as the composer collapses; measure once it lands.
+    poll_until(lambda: input_box.evaluate(_TRANSITIONS_DONE_JS), timeout_s=5, interval_s=0.05)
     hint = input_box.evaluate(_HINT_JS)
     assert hint["composer"] == "collapsed", hint
     assert hint["hint"] == expected, hint

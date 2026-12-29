@@ -463,8 +463,9 @@ def test_new_session_composer_collapses_labels_to_icons_on_mobile(
     seeded_session: tuple[str, str],
 ) -> None:
     """The compact landing composer shows the permission chip with its mode
-    label, empty or focused. The model stays in the mobile header. Both menus remain usable without losing the draft, and the
-    permission button and labels return at desktop width.
+    label, empty or focused. The model stays in the mobile header. Both menus
+    remain usable without losing the draft, and the permission button and labels
+    return at desktop width.
 
     :param seeded_session: ``(base_url, session_id)``; the landing page's
         create POST is stubbed to return this real session id.

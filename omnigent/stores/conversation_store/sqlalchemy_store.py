@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import time
 import uuid
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager, contextmanager, nullcontext, suppress
@@ -165,6 +166,7 @@ from omnigent.stores.conversation_store import (
     ROLE_APPROVAL_REQUIRED_LABEL_KEY,
     ROLE_LAUNCH_WITHDRAWN_LABEL_KEY,
     RUN_INTERRUPTED_AT_LABEL_KEY,
+    RUNNER_LIVENESS_TTL_S,
     SCHEDULED_TASK_ACTIVITY_LABEL_KEY,
     SCHEDULED_TASK_INITIAL_RUN_LABEL_KEY,
     SCHEDULED_TASK_ORIGIN_LABEL_KEY,
@@ -233,8 +235,11 @@ from omnigent.stores.factory_delivery import (
     FactoryDeliveryDeferred,
     delivery_fingerprint,
     delivery_matches,
+    echo_label,
+    find_echo,
     receipt_bucket,
     receipt_exists,
+    record_echo,
     reserve_receipt,
 )
 from omnigent.stores.host_store import (
@@ -6152,6 +6157,43 @@ class SqlAlchemyConversationStore(ConversationStore):
                 delivery_fingerprint(candidate) if candidate is not None else None,
             )
 
+    def factory_delivery_echo(self, conversation_id: str, item_id: str) -> str | None:
+        with self._conv_session("read_factory_delivery_echo") as session:
+            row = session.get(
+                SqlConversationLabel,
+                (current_workspace_id(), conversation_id, echo_label(item_id)),
+            )
+            return find_echo(row.value, item_id) if row is not None else None
+
+    @staticmethod
+    def _record_factory_echo(
+        session: Session, conversation_id: str, saved_id: str, echo_id: str, now: int
+    ) -> None:
+        # Only Factory inputs carry a receipt; other replaced inputs need no record.
+        workspace_id = current_workspace_id()
+        receipts = session.get(
+            SqlConversationLabel, (workspace_id, conversation_id, receipt_bucket(saved_id))
+        )
+        if receipts is None or not receipt_exists(receipts.value, saved_id):
+            return
+        key = echo_label(saved_id)
+        label = session.get(SqlConversationLabel, (workspace_id, conversation_id, key))
+        value = record_echo(label.value if label else None, saved_id, echo_id)
+        if value is None:
+            return
+        if label is None:
+            session.add(
+                SqlConversationLabel(
+                    workspace_id=workspace_id,
+                    conversation_id=conversation_id,
+                    key=key,
+                    value=value,
+                    updated_at=now,
+                )
+            )
+        else:
+            label.value, label.updated_at = value, now
+
     def transcript_boundary_after_item(self, conversation_id: str, item_id: str) -> int | None:
         with self._conv_session("capture_transcript_boundary") as session:
             position = session.scalar(
@@ -6861,6 +6903,9 @@ class SqlAlchemyConversationStore(ConversationStore):
                 ).first()
                 if row is not None:
                     replacements[cast(str, prepared["id"])] = (row.position, row.created_at)
+                    self._record_factory_echo(
+                        session, conversation_id, row.id, cast(str, prepared["id"]), now
+                    )
                     session.execute(
                         delete(SqlConversationItem).where(
                             SqlConversationItem.workspace_id == workspace_id,
@@ -9105,6 +9150,30 @@ class SqlAlchemyConversationStore(ConversationStore):
         if status != "running":
             self._clear_stuck_tool_call_labels(conversation_id)
 
+    def get_session_live_status(self, conversation_id: str) -> str | None:
+        """
+        Read the stored turn status of one session; see the abstract method.
+
+        One column of ``omnigent_conversation_metadata``, so it's cheap to poll.
+
+        :param conversation_id: Session/conversation identifier.
+        :returns: The decoded status, or ``None`` when none is stored or it is unknown.
+        """
+        with self._session("get_session_live_status") as session:
+            encoded = session.execute(
+                select(SqlConversationMetadata.live_status).where(
+                    SqlConversationMetadata.workspace_id == current_workspace_id(),
+                    SqlConversationMetadata.id == conversation_id,
+                )
+            ).scalar_one_or_none()
+        if encoded is None:
+            return None
+        try:
+            return decode_session_live_status(encoded)
+        except ValueError:
+            # A newer replica's status reads as none rather than failing the caller.
+            return None
+
     def settle_intentionally_stopped_session(self, conversation_id: str, runner_id: str) -> bool:
         """Settle stop intent without overwriting a replacement runner or failure."""
 
@@ -9226,6 +9295,33 @@ class SqlAlchemyConversationStore(ConversationStore):
                         SqlConversationMetadata.blocked_on.is_not(None),
                     ),
                 )
+                .limit(limit)
+            ).all()
+        return [row.id for row in rows]
+
+    def list_running_session_ids(self, project_ids: Sequence[str], limit: int = 200) -> list[str]:
+        """
+        Return sessions of the projects whose stored turn status is running.
+
+        See the abstract method. The project index narrows it to the projects' sessions.
+        """
+        wanted = sorted({project_id for project_id in project_ids if project_id})
+        if not wanted or limit <= 0:
+            return []
+        # A row a dead runner left running stays so until it's settled, so only live
+        # runners' rows are read, and the limit can't fill up with stale ones.
+        seen_since = int(time.time()) - RUNNER_LIVENESS_TTL_S
+        with self._session("list_running_session_ids") as session:
+            rows = session.execute(
+                select(SqlConversationMetadata.id)
+                .where(
+                    SqlConversationMetadata.workspace_id == current_workspace_id(),
+                    SqlConversationMetadata.project_id.in_(wanted),
+                    SqlConversationMetadata.live_status == encode_session_live_status("running"),
+                    SqlConversationMetadata.runner_id.is_not(None),
+                    SqlConversationMetadata.runner_last_seen >= seen_since,
+                )
+                .order_by(SqlConversationMetadata.runner_last_seen.desc())
                 .limit(limit)
             ).all()
         return [row.id for row in rows]

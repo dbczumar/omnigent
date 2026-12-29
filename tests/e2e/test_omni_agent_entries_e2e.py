@@ -1,10 +1,9 @@
-"""E2E: an agent's entry counts the PRs its board merged this month, and an agent that
-isn't shared with the caller never appears.
+"""E2E: an agent's entry names its owner and Managers but no results of finished work,
+and an agent that isn't shared with the caller never appears.
 
 Starts a real ``omnigent server`` subprocess with Factory on and header auth, and
-drives it over HTTP only: Alice makes an agent, shares it with Bob as a Manager,
-finishes tickets on its board with linked PRs, and refreshes the board's merged-PR
-snapshot as an Editor would.
+drives it over HTTP only: Alice makes an agent, shares it with Bob as a Manager and
+finishes tickets on its board with linked PRs.
 """
 
 from __future__ import annotations
@@ -16,7 +15,6 @@ from tests.server.routes.test_factory_identity_sessions import ALICE
 from tests.server.routes.test_factory_routes import BOB
 
 STRANGER = "dave@example.com"
-_REFRESH_STEPS = 50
 
 
 def _as(user: str) -> dict[str, str]:
@@ -39,7 +37,7 @@ async def _finish(client: httpx.AsyncClient, project_id: str, title: str, prs: l
     assert done.status_code == 200, done.text
 
 
-async def test_an_entry_reports_merged_prs_and_hides_agents_not_shared(
+async def test_an_entry_reports_no_results_and_hides_agents_not_shared(
     factory_server: tuple[httpx.AsyncClient, str],  # noqa: F811
 ) -> None:
     client, _ = factory_server
@@ -70,21 +68,12 @@ async def test_an_entry_reports_merged_prs_and_hides_agents_not_shared(
         ["https://github.com/acme/app/pull/11", "https://github.com/acme/app/pull/12"],
     )
     await _finish(client, pid, "Fix the flaky test", ["https://github.com/acme/app/pull/13"])
-    refresh = f"/v1/projects/{pid}/factory/beta/merged-prs/refresh"
-    for _ in range(_REFRESH_STEPS):
-        step = await client.post(refresh, headers=_as(ALICE))
-        assert step.status_code == 200, step.text
-        if step.json().get("building") is not True:
-            break
-    else:
-        raise AssertionError("The merged-PR snapshot didn't finish")
 
     rows = (await client.get("/v1/omni-agents", headers=_as(BOB))).json()["data"]
     [entry] = [row for row in rows if row["id"] == shared["id"]]
     assert (entry["name"], entry["description"]) == ("Release desk", "Release desk work")
     assert (entry["owner"], entry["managers"]) == (ALICE, [BOB])
-    assert entry["activity"]["merged_prs"] == 3
-    assert entry["activity"]["summary"] == "3 PRs merged · 2 tasks done this month"
+    assert "activity" not in entry
     # Alice's other agent isn't shared with Bob, so it never appears for him.
     assert private["id"] not in {row["id"] for row in rows}
 

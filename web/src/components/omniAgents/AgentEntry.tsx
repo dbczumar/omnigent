@@ -1,5 +1,4 @@
-// An agent's entry wherever people find or pick agents: who owns and manages it, and
-// what its board shows it did this month.
+// An agent's entry wherever people find or pick agents: who owns and manages it.
 
 import type { ReactNode } from "react";
 import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card";
@@ -11,7 +10,6 @@ import { cn } from "@/lib/utils";
 export interface AgentEntryFields {
   owner?: OmniAgent["owner"];
   managers?: OmniAgent["managers"];
-  activity?: OmniAgent["activity"];
   builtin: OmniAgent["builtin"];
 }
 
@@ -34,9 +32,7 @@ export function agentEntryLine(agent: AgentEntryFields, viewerId: string | null)
   // Omni is everyone's own; naming its owner says nothing.
   const { owner, managers } =
     agent.builtin === "omni" ? { owner: null, managers: null } : agentPeople(agent, viewerId);
-  return [owner, managers && `Managers: ${managers}`, agent.activity?.summary]
-    .filter(Boolean)
-    .join(" · ");
+  return [owner, managers && `Managers: ${managers}`].filter(Boolean).join(" · ");
 }
 
 export function AgentEntryLine({
@@ -98,11 +94,6 @@ export function AgentEntryHoverCard({
                 </>
               )}
             </dl>
-          )}
-          {agent.activity && (
-            <div className="text-xs text-muted-foreground" data-testid={`${testId}-activity`}>
-              {agent.activity.summary}
-            </div>
           )}
         </div>
       </HoverCardContent>

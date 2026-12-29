@@ -102,23 +102,52 @@ _RRULE_DESC = (
 )
 
 
+# A complete minimal template; the server's refusals of a template's shape show the same one.
+TRIGGER_TEMPLATE_EXAMPLE = (
+    '{"source": "pagerduty", "event": "triggered", "scope": "Omnigent", '
+    '"scope_operator": "contains", "conditions": [{"field": "urgency", "operator": "is", '
+    '"value": "high"}], "instructions": "Investigate the incident and post what you find."}'
+)
+
 # Mirrors the template forms under New automation, whose prompt the server writes.
 _TRIGGER_TEMPLATE_PROPERTY: dict[str, Any] = {
     "type": "object",
     "description": (
-        "Watch PagerDuty and start a session for each new incident, in place of prompt, "
-        "rrule and trigger_config: the server writes the same prompt and polling schedule "
-        "as the PagerDuty template under New automation. Each check runs with the MCP "
-        "servers of the host it runs on, which reach PagerDuty. Event: 'triggered'. "
-        "Scope: service names or IDs. Condition fields: urgency, priority, status, "
-        "assignee, title. Anything invalid is refused with what's valid, so retry with that."
+        f"Example, for every PagerDuty incident on a service named like Omnigent: "
+        f"{TRIGGER_TEMPLATE_EXAMPLE}. Use exactly these keys; conditions is optional. "
+        "Watch an outside service and start a session for each new item, in place of "
+        "prompt, rrule and trigger_config, and leave out session_mode and session_id: you "
+        "get the same prompt and polling schedule as that service's template under New "
+        "automation. Each check runs with the "
+        "MCP servers of the host it runs on, which reach the service. Per source, its events "
+        "(scope) and condition fields: "
+        "pagerduty: 'triggered' (services; scope_operator is, in or contains); urgency, "
+        "priority, status, assignee, title. "
+        "jira: 'created', 'assigned' (target: the assignee, 'me' when left out; no "
+        "assignee condition) (projects); label, issuetype, component, priority, assignee, "
+        "custom_field (with name), jql. "
+        "github: 'issue', 'pr', 'any', 'review' (target: the reviewer, 'me' when left out; "
+        "no assignee or reviewer condition) (owner/repo); label, author, assignee, "
+        "reviewer (pr only), qualifiers. "
+        "linear: 'created' (teams); label, status, priority, project, assignee, creator, text. "
+        "slack: 'posted' (#channels; also follows replies in their threads for a day), 'dm' "
+        "(@sender; no author condition), 'group_dm' (@people); text, topic, author. Slack "
+        "sessions always reply in the message's thread. "
+        "google_calendar: 'invited', 'ended' (calendars, e.g. 'primary'; scope_operator 'in' "
+        "only); title, organizer, attendee, external, topic. Its link back goes in the event's "
+        "description, which every guest sees. "
+        "Anything invalid is refused with what's valid, so retry with that, and tell the "
+        "user what changed in plain words."
     ),
     "properties": {
         "source": {
             "type": "string",
-            "enum": ["pagerduty"],
+            "enum": ["pagerduty", "jira", "github", "linear", "slack", "google_calendar"],
         },
-        "event": {"type": "string", "description": "What fires it, e.g. 'triggered'."},
+        "event": {
+            "type": "string",
+            "description": "What fires it, e.g. 'triggered' or 'created'.",
+        },
         "scope": {
             "type": "string",
             "description": "Comma-separated, e.g. 'Checkout API, Payments'.",
@@ -127,8 +156,8 @@ _TRIGGER_TEMPLATE_PROPERTY: dict[str, Any] = {
             "type": "string",
             "enum": ["is", "in", "contains"],
             "description": (
-                "Optional. 'in' for a list, 'is' for one value, 'contains' for every "
-                "service whose name contains the text."
+                "Optional. 'in' for a list, 'is' for one value, 'contains' (PagerDuty) "
+                "for every service whose name contains the text."
             ),
         },
         "conditions": {
@@ -203,7 +232,8 @@ class SysScheduledTaskCreateTool(Tool):
             "Create an automation: a saved prompt that runs an agent session on a "
             "recurring schedule (rrule) or on Omnigent events (trigger_config). "
             "Provide the prompt to send, the agent to run unless it's you, and either an rrule "
-            "or a trigger_config; or, to watch PagerDuty, a trigger_template in place of "
+            "or a trigger_config; or, to watch an outside service such as PagerDuty, Jira, "
+            "GitHub, Linear, Slack or Google Calendar, a trigger_template in place of "
             "all three. The workspace is optional: a connected-host "
             "directory (defaulting to its home), or a repository URL for "
             "managed_sandbox (defaulting to the provider's repository). With "
@@ -235,7 +265,7 @@ class SysScheduledTaskCreateTool(Tool):
                                 "check, what to do, what to report), never just the "
                                 "user's reply such as 'ok'. "
                                 "Required unless workflow_id names a saved workflow to run "
-                                "or trigger_template watches PagerDuty."
+                                "or trigger_template watches an outside service."
                             ),
                         },
                         "rrule": {"type": "string", "description": _RRULE_DESC},
@@ -253,8 +283,8 @@ class SysScheduledTaskCreateTool(Tool):
                                 "session.unarchived, turn.completed, "
                                 "turn.failed, input.requested, input.resolved, comment.created, "
                                 "ticket.created, ticket.updated, ticket.ask, ticket.comment. "
-                                "'omnigent' is the only provider: to watch PagerDuty, "
-                                "use trigger_template."
+                                "'omnigent' is the only provider: to watch an outside "
+                                "service, use trigger_template."
                             ),
                         },
                         "trigger_template": _TRIGGER_TEMPLATE_PROPERTY,

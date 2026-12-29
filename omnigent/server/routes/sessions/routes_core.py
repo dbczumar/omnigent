@@ -310,6 +310,7 @@ from omnigent.server.routes._sessions.orchestration import (
     _factory_parent_harness_match,
     _get_session_snapshot,
     _host_row_offline,
+    _keep_agent_chat_timezone,
     _labels_for_viewer,
     _mark_session_moving,
     _NativeTerminalCheck,
@@ -3204,6 +3205,8 @@ def register_core_routes(
                 **project_resolution.launch_labels,
             }
         _scope_muted_label_seed(parsed_metadata.labels, user_id)
+        if parsed_metadata.labels:
+            _keep_agent_chat_timezone(parsed_metadata.labels, request)
         stamp_provenance_tracking(
             request, parsed_metadata.labels, parent_session_id=parsed_metadata.parent_session_id
         )
@@ -5395,6 +5398,16 @@ def register_core_routes(
             session_id,
             body.expected_model_override,
         )
+        if reset:
+            from omnigent.server.routes._sessions.helpers import repin_retired_agent_pick
+
+            # An agent's session must not stay on whatever its provider defaults to.
+            await repin_retired_agent_pick(
+                conv,
+                conversation_store,
+                getattr(request.app.state, "host_registry", None),
+                body.expected_model_override,
+            )
         return ResetSessionModelOverrideResponse(reset=reset)
 
     @router.patch(
@@ -6507,11 +6520,15 @@ def register_core_routes(
             # an omitted field leaves it unchanged; True/False set or clear it.
             share_workspace_files=(body.share_workspace_files if set_share_workspace else None),
             terminal_launch_args=terminal_launch_args,
-            label_updates=(
-                {EFFORT_RESET_LABEL: "true" if clear_effort else "false"}
-                if defer_side_settings and (clear_effort or effort is not None)
-                else None
-            ),
+            label_updates={
+                **(
+                    {EFFORT_RESET_LABEL: "true" if clear_effort else "false"}
+                    if defer_side_settings and (clear_effort or effort is not None)
+                    else {}
+                ),
+                **_agent_default_pick_label(pre_write_conv, clear_model, silent=body.silent),
+            }
+            or None,
         )
         if update_result is None:
             raise _session_not_found()
@@ -9186,3 +9203,22 @@ def register_core_routes(
         return attachments
 
     return clear_session_into_fresh_session
+
+
+def _agent_default_pick_label(
+    conv: Conversation | None, clear_model: bool, *, silent: bool
+) -> dict[str, str]:
+    """Record a person's "Default" pick on an agent session, so its launch keeps it.
+
+    Silent startup writes aren't a person's pick, so they record nothing.
+    """
+    from omnigent.omni_agents.launch_defaults import (
+        DEFAULTS_APPLIED_LABEL_KEY,
+        DEFAULTS_DEFAULT_PICKED,
+    )
+
+    if not clear_model or silent or conv is None:
+        return {}
+    if DEFAULTS_APPLIED_LABEL_KEY not in conv.labels:
+        return {}
+    return {DEFAULTS_APPLIED_LABEL_KEY: DEFAULTS_DEFAULT_PICKED}

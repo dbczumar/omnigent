@@ -10,7 +10,7 @@ from __future__ import annotations
 import uuid
 from typing import TYPE_CHECKING
 
-from omnigent.omni_agents.hand_offs import hand_off_item_id
+from omnigent.omni_agents.hand_offs import hand_off_echo, hand_off_item_id
 from omnigent.stores.conversation_store import PENDING_INPUT_RESPONSE_ID, runner_seen_is_fresh
 
 if TYPE_CHECKING:
@@ -24,8 +24,13 @@ DELIVERY_NOTE_KIND = "hand_off_delivery"
 
 def delivery_state(store: ConversationStore, ticket_id: str, thread_id: str) -> str:
     """Where a hand-off's request is in *thread_id*, in plain words."""
-    item = store.get_item(thread_id, hand_off_item_id(ticket_id, thread_id))
+    item_id = hand_off_item_id(ticket_id, thread_id)
+    item = store.get_item(thread_id, item_id)
     if item is None:
+        if hand_off_echo(store, ticket_id, thread_id) is not None:
+            return "its thread took the request"
+        if store.factory_delivery_saved(thread_id, item_id):
+            return "the request was saved, but it's no longer queued in its thread"
         return "the request isn't in its thread"
     if item.response_id != PENDING_INPUT_RESPONSE_ID:
         return "its thread took the request"

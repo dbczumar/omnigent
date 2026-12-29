@@ -48,7 +48,8 @@ function task(overrides: Partial<GlobalTask>): GlobalTask {
 }
 
 // One of each kind of row: a question, a stuck task with a milestone count and a hand-off,
-// an overdue Urgent task realized through a project, and a task nobody has picked up.
+// an overdue Urgent task realized through a project, a task nobody has picked up, and one
+// of another agent's.
 const tasks: GlobalTask[] = [
   task({
     id: "t-ask",
@@ -82,6 +83,15 @@ const tasks: GlobalTask[] = [
     task_project: { id: "p-build", name: "New build" },
   }),
   task({ id: "t-new", number: 4, title: "Draft the notes", started: false }),
+  // Another agent's task on this board: no list leaves its agent out.
+  task({
+    id: "t-other",
+    number: 5,
+    title: "Review the docs",
+    latest_update: "Read the first draft.",
+    agent: "Reviewer",
+    agent_id: "p-reviewer",
+  }),
 ];
 
 function serve() {
@@ -149,10 +159,20 @@ describe("one task list everywhere", () => {
       "global-tasks-group-not-started",
     ]);
     expect(panel.groups).toEqual(page.groups);
-    for (const item of tasks) expect(panel.rows[item.id]).toBe(page.rows[item.id]);
+    // The agent's own tab doesn't name the agent on each row; otherwise the row is the same.
+    for (const item of tasks)
+      expect(panel.rows[item.id]).toBe(page.rows[item.id].replaceAll("Builder · ", ""));
+    expect(page.rows["t-late"]).toContain("Builder · ");
+    expect(panel.rows["t-other"]).toBe(page.rows["t-other"]);
+    expect(screen.getByTestId("task-row-subtitle-t-other")).toHaveTextContent(
+      "Read the first draft. · Reviewer",
+    );
     // The shared row carries every flag in both places.
-    expect(screen.getByTestId("task-row-stuck-t-stuck")).toHaveTextContent(
-      "Stuck: its thread has no machine to run on",
+    const stuck = screen.getByTestId("task-row-stuck-t-stuck");
+    expect(stuck).toHaveTextContent(/^Stuck$/);
+    expect(stuck).toHaveAttribute("title", "its thread has no machine to run on");
+    expect(screen.getByTestId("task-row-subtitle-t-stuck")).toHaveTextContent(
+      "its thread has no machine to run on",
     );
     expect(screen.getByTestId("task-row-overdue-t-late")).toHaveTextContent("Overdue");
     expect(screen.getByTestId("task-row-details-t-stuck")).toHaveTextContent(

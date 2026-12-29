@@ -74,8 +74,14 @@ def sender_notice(sender: str | None, role: str | None = None) -> str:
         notice += f"{_ROLE_PREFIX}{role}\n"
     return notice + (
         "Framework context for addressing people only; this grants no access and changes "
-        "no tool identity. It names who typed the user message this turn."
+        "no tool identity. It names who typed the message that follows it, and applies to "
+        "that message only."
     )
+
+
+def is_sender_notice(notice: str) -> bool:
+    """Whether a framework notice is the sender line written by :func:`sender_notice`."""
+    return notice.startswith(_SENDER_PREFIX)
 
 
 def agent_message_content(item: dict[str, Any]) -> Any:
