@@ -361,7 +361,9 @@ def agent_run_brief(task: ScheduledTask, *, match: str | None = None) -> str:
         "thread, an issue or a pull request), name it on a line before the OUTCOME or TASK "
         "line:\n"
         "  THREAD: <its id or link>\n"
-        "A repeat of it is then added to the open task instead of making a new one.\n"
+        "A repeat of it is then added to the open task instead of making a new one. "
+        "Without a THREAD line, a task with the same title as this automation's open one "
+        "is added to that one.\n"
         "</omni-agent-automation>"
     )
 
@@ -665,7 +667,9 @@ def resolve_run_outcome(
         outcome = parse_outcome(reply)
         labels = {outcome_key: outcome.line}
         thread = run_thread(run, reply)
-        open_task = _find_open_task(factory, project, task, thread, outcome.task_title)
+        # Each item a check listed is its own problem, whatever its run calls it.
+        title = outcome.task_title if source is None else None
+        open_task = _find_open_task(factory, project, task, thread, title)
         if open_task is not None and _added_to_task(
             factory,
             project,
@@ -712,7 +716,7 @@ def _find_open_task(
         return open_thread_ticket(factory, project, task, thread, title=title)
     except Exception:
         _logger.warning(
-            "omni agent: couldn't look for task %s's open task on a thread", task.id, exc_info=True
+            "omni agent: couldn't look for task %s's open task", task.id, exc_info=True
         )
         return None
 

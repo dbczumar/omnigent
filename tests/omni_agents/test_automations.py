@@ -15,6 +15,7 @@ import pytest
 from omnigent.entities import MessageData, NewConversationItem, ScheduledTask, ScheduledTaskRun
 from omnigent.factory.identity_store import LEAD_IDENTITY_UUID
 from omnigent.omni_agents.automations import (
+    MATCH_TRIGGER_PREFIX,
     RESOLVING_CLAIM_STALE_S,
     agent_run_brief,
     event_thread,
@@ -631,12 +632,20 @@ def test_an_omnigent_event_belongs_to_its_session_or_ticket() -> None:
 
 
 def _resolve(
-    db_uri: str, factory_app: Any, project: Any, reply: str, *, task: ScheduledTask | None = None
+    db_uri: str,
+    factory_app: Any,
+    project: Any,
+    reply: str,
+    *,
+    task: ScheduledTask | None = None,
+    trigger_key: str | None = None,
 ) -> dict[str, Any]:
     """Record one run of *task* whose reply is *reply*; returns its outcome fields."""
     store = SqlAlchemyConversationStore(db_uri)
     run = _run(
-        _conversation_with_reply(db_uri, reply, project_id=project.id), run_id=uuid.uuid4().hex
+        _conversation_with_reply(db_uri, reply, project_id=project.id),
+        run_id=uuid.uuid4().hex,
+        trigger_key=trigger_key,
     )
     assert resolve_run_outcome(
         task=task or _task(user_id=ALICE),
@@ -836,3 +845,18 @@ def test_a_task_without_a_thread_adds_to_the_open_task_with_its_title(
     assert other["agent_ticket"]["added"] is False
     assert elsewhere["agent_ticket"]["added"] is False
     assert len(factory.tickets.list_tickets(agent_project.id).items) == 3
+
+
+def test_each_item_a_check_listed_keeps_its_own_task_whatever_its_title(
+    db_uri: str, factory_app: Any, agent_project: Any
+) -> None:
+    for index in range(2):
+        item = _resolve(
+            db_uri,
+            factory_app,
+            agent_project,
+            "TASK: Investigate the new incident",
+            trigger_key=f"{MATCH_TRIGGER_PREFIX}{'c' * 32}:{'d' * 32}:{index}",
+        )
+        assert item["agent_ticket"]["added"] is False
+    assert len(factory_app.state.factory.tickets.list_tickets(agent_project.id).items) == 2
