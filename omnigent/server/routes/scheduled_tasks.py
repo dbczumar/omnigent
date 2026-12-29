@@ -1455,7 +1455,9 @@ def create_scheduled_tasks_router(
         with request.app.state.factory_owner_scope(task.user_id):
             return project_automation_read_allowed(request, task)
 
-    async def _acting_owner(request: Request, scheduled_task_id: str) -> str:
+    async def _acting_owner(
+        request: Request, scheduled_task_id: str
+    ) -> tuple[str, ScheduledTask | None]:
         """Who a change to the task acts as: the caller, or for the agent's Manager its owner.
 
         An agent's Managers manage every automation aimed at it, whoever made it. Their
@@ -1465,10 +1467,10 @@ def create_scheduled_tasks_router(
         caller_id = None if owner == RESERVED_USER_LOCAL else owner
         task = await asyncio.to_thread(store.get, scheduled_task_id)
         if not await _agent_manager_of(request, task, caller_id):
-            return owner
+            return owner, task
         assert task is not None and task.user_id is not None
         request.state.omni_agent_acting_for = task.user_id
-        return task.user_id
+        return task.user_id, task
 
     def _refuse_owner_only_fields(request: Request, body: UpdateScheduledTaskRequest) -> None:
         """Keep what an automation runs, and where, its owner's to change."""
@@ -1635,13 +1637,17 @@ def create_scheduled_tasks_router(
             agent_for_user, agent_store, artifact_store, agent, owner_id
         )
 
-    def _require_owned(scheduled_task_id: str, owner: str | None) -> ScheduledTask:
+    def _require_owned(
+        scheduled_task_id: str, owner: str | None, *, loaded: ScheduledTask | None = None
+    ) -> ScheduledTask:
         """Load a task the caller owns, or raise 404.
 
         A task owned by someone else 404s (not 403) so tasks aren't
         enumerable across users.
+
+        :param loaded: This request's earlier read of the task, reused instead of a new one.
         """
-        task = store.get(scheduled_task_id)
+        task = loaded if loaded is not None else store.get(scheduled_task_id)
         # Proactive tasks are framework-owned and never shown to their owner.
         if task is None or is_proactive_task(task) or not owns_scheduled_task(task, owner):
             raise OmnigentError("Scheduled task not found", code=ErrorCode.NOT_FOUND)
@@ -3465,9 +3471,9 @@ def create_scheduled_tasks_router(
         ``503`` when the scheduler subsystem is not running.
         The database scheduler also returns ``run_id`` to identify the queued run.
         """
-        owner = await _acting_owner(request, scheduled_task_id)
+        owner, loaded = await _acting_owner(request, scheduled_task_id)
         owner_id = None if owner == RESERVED_USER_LOCAL else owner
-        task = await asyncio.to_thread(_require_owned, scheduled_task_id, owner_id)
+        task = await asyncio.to_thread(_require_owned, scheduled_task_id, owner_id, loaded=loaded)
         _refuse_timer(task)
         await _require_agent_task_manager(request, task, _project_owner(_owner(request)), "run")
         restricted = await require_automation_scope(request, task.session_id, task.project_id)
@@ -3533,7 +3539,7 @@ def create_scheduled_tasks_router(
         *,
         guarded: bool,
     ) -> dict[str, Any]:
-        owner = await _acting_owner(request, scheduled_task_id)
+        owner, loaded = await _acting_owner(request, scheduled_task_id)
         _refuse_owner_only_fields(request, body)
         agent_source_id = await asyncio.to_thread(
             require_agent_origin,
@@ -3547,7 +3553,9 @@ def create_scheduled_tasks_router(
             required=guarded,
         )
         owner_id = None if owner == RESERVED_USER_LOCAL else owner
-        stored = await asyncio.to_thread(_require_owned, scheduled_task_id, owner_id)
+        stored = await asyncio.to_thread(
+            _require_owned, scheduled_task_id, owner_id, loaded=loaded
+        )
         automation_scope_cache: dict[str, Any] = {}
         target_session_id = (
             body.session_id if "session_id" in body.model_fields_set else stored.session_id
@@ -4261,9 +4269,9 @@ def create_scheduled_tasks_router(
 
         Remove the timer after deletion.
         """
-        owner = await _acting_owner(request, scheduled_task_id)
+        owner, loaded = await _acting_owner(request, scheduled_task_id)
         owner_id = None if owner == RESERVED_USER_LOCAL else owner
-        task = await asyncio.to_thread(_require_owned, scheduled_task_id, owner_id)
+        task = await asyncio.to_thread(_require_owned, scheduled_task_id, owner_id, loaded=loaded)
         automation_project = await asyncio.to_thread(
             request.app.state.agent_session_scope.automation_project, request
         )
