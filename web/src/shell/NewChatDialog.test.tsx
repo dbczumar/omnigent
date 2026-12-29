@@ -16934,6 +16934,23 @@ describe("NewChatLandingScreen new agent", () => {
     expect(agentCreateCalls()).toEqual([]);
   });
 
+  it("keeps an unsent request with the new-agent chat, out of the plain composer", async () => {
+    const request = "Watch Omnigent PagerDuty alerts and investigate each one";
+    const first = renderLanding({}, "/?new-agent=1");
+    fireEvent.change(await screen.findByTestId("new-chat-landing-input"), {
+      target: { value: request },
+    });
+    first.unmount();
+
+    const home = renderLanding({}, "/");
+    expect(await screen.findByTestId("new-chat-landing-input")).toHaveValue("");
+    home.unmount();
+
+    renderLanding({}, "/?new-agent=1");
+    expect(await screen.findByTestId("new-chat-landing-input")).toHaveValue(request);
+    expect(agentCreateCalls()).toEqual([]);
+  });
+
   it("creates the agent once on the first send, then sends the message into its chat", async () => {
     renderLanding({}, "/?new-agent=1");
     const message = "Watch Omnigent PagerDuty alerts and investigate each one";
@@ -16994,6 +17011,19 @@ describe("NewChatLandingScreen new agent", () => {
     fireEvent.keyDown(blank, { key: "Enter" });
     expect(await screen.findByTestId("new-agent-name")).toHaveTextContent("New agent");
     expect(agentCreateCalls()).toEqual([]);
+  });
+
+  it("opens the next new-agent chat empty once the first one's request was sent", async () => {
+    const first = renderLanding({}, "/?new-agent=1");
+    fireEvent.change(await screen.findByTestId("new-chat-landing-input"), {
+      target: { value: "Watch Omnigent PagerDuty alerts and investigate each one" },
+    });
+    fireEvent.click(screen.getByTestId("new-chat-landing-submit"));
+    await waitFor(() => expect(setPendingInitialPromptMock).toHaveBeenCalled());
+    first.unmount();
+
+    renderLanding({}, "/?new-agent=1");
+    expect(await screen.findByTestId("new-chat-landing-input")).toHaveValue("");
   });
 
   it("keeps the draft and shows the error when the agent cannot be created", async () => {
