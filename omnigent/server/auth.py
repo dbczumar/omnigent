@@ -496,6 +496,15 @@ class AuthProvider(ABC):
         """
         return None
 
+    @property
+    def keys_accounts_by_email(self) -> bool:
+        """Whether every account's id is its owner's email, vouched for upstream.
+
+        So another system's verified email (a Slack profile's, say) names the
+        account. ``False`` unless the provider says so.
+        """
+        return False
+
 
 _CONNECTION_IDENTITY_KEY = "omnigent.account_identity"
 
@@ -608,6 +617,11 @@ class UnifiedAuthProvider(AuthProvider):
         ]
         for key in stale:
             del self._cookie_cache[key]
+
+    @property
+    def keys_accounts_by_email(self) -> bool:
+        # The proxy's header is the email; a single-user server's lone owner isn't one.
+        return self._source == "header" and not self._local_single_user
 
     @property
     def login_url(self) -> str | None:
