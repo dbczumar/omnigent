@@ -685,7 +685,7 @@ class TicketWorkers:
                     )
                     if ticket is not None:
                         chat = await asyncio.to_thread(_recording_chat, factory, project, ticket)
-                if live:
+                if live and session is not None:
                     archive = getattr(self._app.state, "session_archive", None)
                     if (
                         archive is None
