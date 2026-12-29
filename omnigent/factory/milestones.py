@@ -273,6 +273,19 @@ def progress(
     )
 
 
+def _milestones(count: int) -> str:
+    return f"{count} milestone" if count == 1 else f"{count} milestones"
+
+
+def done_brief(done: int, total: int) -> str:
+    """A done task's brief; a task closed with milestones open says how many finished."""
+    if done < total:
+        return f"Done with {done} of {_milestones(total)} finished."
+    return (
+        "Done: 1 milestone finished." if total == 1 else f"Done: all {total} milestones finished."
+    )
+
+
 def brief(progress: TaskProgress) -> str:
     """The task's one-line brief for *progress*."""
 
@@ -284,9 +297,9 @@ def brief(progress: TaskProgress) -> str:
             return "a milestone on another board"
         return f"“{milestone.ticket.title}”"
 
-    count = f"{progress.done} of {progress.total} milestones done"
+    count = f"{progress.done} of {_milestones(progress.total)} done"
     if progress.state == "done":
-        return f"Done: all {progress.total} milestones finished."
+        return done_brief(progress.done, progress.total)
     if progress.state == "waiting" and progress.question is not None:
         # Everyone reading the task sees its brief, so it names the question, not who.
         where = f"Question on {title(progress.waiting_on)}" if progress.waiting_on else "Question"
