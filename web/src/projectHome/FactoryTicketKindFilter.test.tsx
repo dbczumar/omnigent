@@ -278,9 +278,7 @@ async function expectStages(expected: number) {
         expect(lane.queryAllByTestId("factory-ticket-card")).toHaveLength(expected);
         if (expected === 0) {
           expect(
-            lane.getByText(
-              stage.id === "open" ? "Nothing new right now." : "Nothing in Done right now.",
-            ),
+            lane.getByText(stage.id === "open" ? "Nothing new right now." : "No tickets"),
           ).toBeVisible();
         }
         expect(

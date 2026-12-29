@@ -510,6 +510,9 @@ describe("AgentSettingsPage", () => {
     renderPage();
 
     expect(await screen.findByTestId("agent-settings-spend")).toHaveTextContent("$312 this month");
+    // The value says "this month", so the row's label doesn't repeat it.
+    expect(screen.getByText("Spend")).toBeInTheDocument();
+    expect(screen.queryByText("This month")).not.toBeInTheDocument();
     expect(screen.getByLabelText("Monthly limit in dollars")).toHaveValue("");
     expect(screen.queryByTestId("agent-settings-limit-remove")).not.toBeInTheDocument();
   });

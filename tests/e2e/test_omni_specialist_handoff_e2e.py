@@ -127,7 +127,7 @@ async def test_work_no_agent_fits_stays_with_omnis_workers(
     assert not failed, task
     assert "handed_to" not in task
     assert task["reply"] == (
-        f"I've started on {task['reference']}: Book the offsite venue. Follow along in the tray."
+        f"I've recorded {task['reference']}: Book the offsite venue. Follow along in the tray."
     )
     own = await _ticket(client, omni_id, task["id"])
     assert _via(own) == []

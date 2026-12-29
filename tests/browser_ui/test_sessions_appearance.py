@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 import time
 from collections.abc import Iterator
@@ -789,3 +790,87 @@ def test_collapsing_the_rail_sticks_across_reload_and_new_sessions(
     page.get_by_role("button", name="Expand right panel").click()
     expect(page.get_by_role("complementary", name="Workspace")).to_be_visible()
     assert _stored_default(page) == "open", "reopening the rail did not record the open state"
+
+
+_PHONE = pytest.mark.browser_context_args(
+    viewport={"width": 390, "height": 844}, has_touch=True, is_mobile=True
+)
+
+
+@pytest.mark.parametrize(
+    "phone", [False, pytest.param(True, marks=_PHONE)], ids=["desktop", "phone"]
+)
+def test_a_waiting_session_row_lines_up_with_projects_and_keeps_its_title(
+    page: Page,
+    appearance_url: str,
+    browser_contract: BrowserContract,
+    phone: bool,
+) -> None:
+    """Session titles start where project names do, and a waiting marker stays compact."""
+    project = "Example project"
+    title = "UX Test PagerDuty Status Sweep for the release train"
+    row = {
+        "id": f"{7:032x}",
+        "object": "conversation",
+        "title": title,
+        "created_at": 100,
+        "updated_at": 100,
+        "status": "idle",
+        "project_id": None,
+        "labels": {},
+        "permission_level": None,
+        "pending_elicitations_count": 1,
+    }
+
+    def session_list(request: Request) -> dict:
+        params = parse_qs(urlparse(request.url).query)
+        listed = [] if "pinned" in params or "project" in params else [row]
+        return {
+            "object": "list",
+            "data": listed,
+            "has_more": False,
+            "first_id": listed[0]["id"] if listed else None,
+            "last_id": listed[-1]["id"] if listed else None,
+        }
+
+    browser_contract.json("/v1/sessions", session_list)
+    browser_contract.json("/v1/sessions/projects", [{"id": "example-project", "name": project}])
+    page.goto(appearance_url)
+    if phone:
+        page.get_by_role("button", name="Open sidebar").tap()
+        page.wait_for_function(
+            "document.querySelector('aside[aria-label=\"Conversations\"]')"
+            ".getBoundingClientRect().x > -1"
+        )
+
+    session_row = page.locator(f"li[data-sidebar-session-id='{row['id']}']")
+    link = session_row.get_by_role("link")
+    badge = session_row.locator('[data-testid="session-state-badge"][data-state="awaiting"]')
+    expect(badge).to_be_visible()
+    page.mouse.move(0, 0)
+
+    def box(locator: Locator) -> dict[str, float]:
+        found = locator.bounding_box()
+        assert found, locator
+        return found
+
+    title_box = box(session_row.get_by_text(title, exact=True))
+    project_name = page.get_by_role("button", name=re.compile(rf"^{project}")).get_by_text(
+        project, exact=True
+    )
+    assert abs(title_box["x"] - box(project_name)["x"]) <= 1, (
+        f"session title starts at x={title_box['x']}, project name at x={box(project_name)['x']}"
+    )
+    assert session_row.get_by_test_id("session-row-harness").is_visible()
+
+    link_box = box(link)
+    badge_box = box(badge)
+    assert badge_box["width"] <= 24, f"waiting marker is {badge_box['width']}px wide"
+    assert title_box["width"] >= 0.6 * link_box["width"], (
+        f"title gets {title_box['width']}px of a {link_box['width']}px row"
+    )
+    assert title_box["x"] + title_box["width"] <= badge_box["x"], "title runs under the marker"
+    expect(badge).to_have_attribute("aria-label", re.compile("approval"))
+
+    if shots := os.environ.get("SIDEBAR_SCREENSHOT_DIR"):
+        page.screenshot(path=f"{shots}/sidebar-waiting-row-{'phone' if phone else 'desktop'}.png")

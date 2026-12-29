@@ -16,6 +16,7 @@ function view(todos: NativeTask[], extra: Partial<SessionTasksView> = {}): Sessi
     loading: false,
     sessionWorking: true,
     paused: null,
+    finishedEarlier: false,
     ...extra,
   };
 }
@@ -39,6 +40,14 @@ describe("ChatTasksPreview", () => {
     );
     expect(container.firstChild).toBeNull();
     rerender(<ChatTasksPreview conversationId="c" tasks={view(TODOS, { loading: true })} />);
+    expect(container.firstChild).toBeNull();
+  });
+
+  it("leaves out a list that had finished before the person's latest message", () => {
+    const done = TODOS.map((todo) => ({ ...todo, status: "completed" as const }));
+    const { container } = render(
+      <ChatTasksPreview conversationId="c" tasks={view(done, { finishedEarlier: true })} />,
+    );
     expect(container.firstChild).toBeNull();
   });
 

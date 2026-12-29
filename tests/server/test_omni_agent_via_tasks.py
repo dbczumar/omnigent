@@ -67,11 +67,15 @@ async def test_a_created_agents_tasks_show_on_its_creators_board_via_it(
 
     own = await _file(client, omni_id, "Answer the release question")
     handed = await _file(client, made["id"], "Deploy the spring release")
-    await _file(client, unrelated_id, "Someone else's work")
+    unrelated = await _file(client, unrelated_id, "Research the vendor options")
 
     body = await _tasks(client, omni_id, HEADERS)
     via = {row["id"]: row["via"] for row in body["data"]}
-    assert via == {own: None, handed: "Deploys"}
+    icons = {row["id"]: row["agent_icon"] for row in body["data"]}
+    stored = OmniAgentService(SqlAlchemyProjectStore(db_uri)).get(ALICE, unrelated_id)
+    assert stored is not None and icons[unrelated] == stored.icon != "starfish"
+    # Research is Alice's own agent, so its work is hers and in her central list too.
+    assert via == {own: None, handed: "Deploys", unrelated: "Research"}
     # Filing from the panel stays on the creator's own board.
     assert [entry["id"] for entry in body["projects"]] == [omni_id]
 
@@ -154,14 +158,18 @@ async def test_global_tasks_name_the_agent_or_role_doing_each_task(
     body = listed.json()
     rows = {row["id"]: row for row in body["data"]}
     omni_row = rows[for_omni]
-    assert (omni_row["agent"], omni_row["agent_id"], omni_row["agent_builtin"]) == (
-        "Omni",
-        omni_id,
-        "omni",
-    )
+    assert (
+        omni_row["agent"],
+        omni_row["agent_id"],
+        omni_row["agent_builtin"],
+        omni_row["agent_icon"],
+    ) == ("Omni", omni_id, "omni", "starfish")
     role_row = rows[for_role.json()["id"]]
     assert (role_row["agent"], role_row["agent_id"]) == ("Reviewer", None)
-    assert [(entry["id"], entry["builtin"]) for entry in body["agents"]] == [(omni_id, "omni")]
+    assert [(entry["id"], entry["builtin"], entry["icon"]) for entry in body["agents"]] == [
+        (omni_id, "omni", "starfish")
+    ]
+    assert role_row["agent_icon"] is None
     assert {entry["id"] for entry in body["projects"]} >= {omni_id, board}
 
 

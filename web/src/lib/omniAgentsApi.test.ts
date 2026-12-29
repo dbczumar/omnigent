@@ -62,6 +62,16 @@ describe("omniAgentsApi", () => {
     expect(JSON.parse(init.body)).toEqual({ conversation_id: "c9" });
   });
 
+  it("sends the person's time zone when it opens or claims the thread", async () => {
+    const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    fetchMock.mockResolvedValue(mockResponse({ agent_id: "a1", conversation_id: "c0" }));
+    await getOmniAgentThread("a1");
+    await claimOmniAgentThread("a1", "c9");
+    for (const [, init] of fetchMock.mock.calls) {
+      expect(new Headers(init.headers).get("X-Omnigent-Timezone")).toBe(zone);
+    }
+  });
+
   it("surfaces server errors", async () => {
     fetchMock.mockResolvedValueOnce(mockResponse({ error: { message: "nope" } }, 404));
     await expect(getOmniAgentThread("missing")).rejects.toThrow();

@@ -1,6 +1,13 @@
 import { describe, expect, it } from "vitest";
 
-import { briefForViewer, questionForViewer } from "./factoryTicketLabels";
+import {
+  SLACK_THREAD_LABEL,
+  VIA_SLACK_LABEL,
+  briefForViewer,
+  questionForViewer,
+  slackSource,
+  splitAskContext,
+} from "./factoryTicketLabels";
 
 describe("questionForViewer", () => {
   const me = "ada.l@example.com";
@@ -69,5 +76,59 @@ describe("briefForViewer", () => {
     expect(briefForViewer("Question: @bob@example.com Which?", me)).toBe(
       "Question: @bob@example.com Which?",
     );
+  });
+});
+
+describe("slackSource", () => {
+  const via = { key: VIA_SLACK_LABEL, value: "slack" };
+  it("is null for a task not filed from Slack", () => {
+    expect(slackSource([{ key: SLACK_THREAD_LABEL, value: "https://x.test/p1" }])).toBeNull();
+    expect(slackSource([{ ...via, removed: true }])).toBeNull();
+  });
+  it("links only a thread that's an https link", () => {
+    expect(slackSource([via])).toEqual({ threadUrl: null });
+    expect(slackSource([via, { key: SLACK_THREAD_LABEL, value: " https://x.test/p1 " }])).toEqual({
+      threadUrl: "https://x.test/p1",
+    });
+    for (const value of ["javascript:alert(1)", "http://x.test/p1", ""]) {
+      expect(slackSource([via, { key: SLACK_THREAD_LABEL, value }])).toEqual({ threadUrl: null });
+    }
+  });
+});
+
+describe("splitAskContext", () => {
+  it("keeps the question and moves Waiting and Meanwhile to the context", () => {
+    expect(
+      splitAskContext(
+        "Which day trip: Sintra, Cascais or Evora? Waiting: the final plan. Meanwhile: writing the tests.",
+      ),
+    ).toEqual({
+      question: "Which day trip: Sintra, Cascais or Evora?",
+      context: "Waiting: the final plan. Meanwhile: writing the tests.",
+    });
+    expect(splitAskContext("OK to merge?\nMeanwhile: drafting the notes.")).toEqual({
+      question: "OK to merge?",
+      context: "Meanwhile: drafting the notes.",
+    });
+  });
+
+  it("leaves an ask without context, or with nothing but context, whole", () => {
+    expect(splitAskContext("Which color?")).toEqual({ question: "Which color?", context: null });
+    expect(splitAskContext("Waiting: your call.")).toEqual({
+      question: "Waiting: your call.",
+      context: null,
+    });
+    // Only the labels followed by a colon and a space start the context.
+    expect(splitAskContext("Is Waiting:x a valid key?")).toEqual({
+      question: "Is Waiting:x a valid key?",
+      context: null,
+    });
+  });
+
+  it("leaves a label inside code in the question", () => {
+    expect(splitAskContext("Why does `x Waiting: y` fail? Waiting: the fix.")).toEqual({
+      question: "Why does `x Waiting: y` fail?",
+      context: "Waiting: the fix.",
+    });
   });
 });

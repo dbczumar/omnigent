@@ -45,6 +45,7 @@ from omnigent_slack.streaming import (
     SlackClientProtocol,
     _AnswerReply,
 )
+from omnigent_slack.tags import AgentTags
 from omnigent_slack.text import GENERIC_FAILURE_TEXT, strip_bot_mention
 
 # Immediate acknowledgement shown while the session spins up and while the agent
@@ -201,8 +202,12 @@ class SlackOmnigentService:
         server_url: str,
         bot_user_id: str | None = None,
         elicitations: ElicitationCoordinator | None = None,
+        tags: AgentTags | None = None,
     ) -> None:
         self._store = store
+        # Set when this app speaks for an Omni Agent: messages file tasks for it
+        # instead of driving chat sessions.
+        self._tags = tags
         self._pool = pool
         self._setup = setup
         # The one operator-configured Omnigent server. Always the routing
@@ -295,6 +300,17 @@ class SlackOmnigentService:
             self._logger.info(
                 "Accepted Slack app_mention thread=%s chars=%s", key.display(), len(text)
             )
+            if self._tags is not None:
+                await self._tags.handle(
+                    key=key,
+                    event=event,
+                    text=strip_bot_mention(
+                        str(event.get("text") or ""), bot_user_id, keep_lines=True
+                    ),
+                    client=client,
+                    in_channel=not event_is_dm(event),
+                )
+                return
             await self._route_turn(
                 key=key,
                 event=event,
@@ -362,6 +378,17 @@ class SlackOmnigentService:
                 key.display(),
                 len(text),
             )
+            if self._tags is not None:
+                await self._tags.handle(
+                    key=key,
+                    event=event,
+                    text=strip_bot_mention(
+                        str(event.get("text") or ""), bot_user_id, keep_lines=True
+                    ),
+                    client=client,
+                    in_channel=False,
+                )
+                return
             await self._route_turn(
                 key=key,
                 event=event,

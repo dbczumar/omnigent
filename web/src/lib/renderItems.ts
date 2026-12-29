@@ -44,6 +44,7 @@ import {
   stripAutomationContext,
 } from "./systemMessage";
 import { readTaskActivity, repeatsTaskMarker } from "./taskActivity";
+import { resolveStuckNotices } from "./taskNotice";
 import type { AgyPermission, CodexPersistMode, FileEditRequest, RememberScope } from "./types";
 import type { ActiveResponse, UploadFailure } from "@/store/types";
 
@@ -297,7 +298,15 @@ export type Bubble =
   | { kind: "compaction_loading"; itemId: string; createdAtS?: number }
   | { kind: "compaction"; itemId: string }
   | { kind: "harness_switch"; itemId: string; from: string; to: string; carried: boolean }
-  | { kind: "task_notice"; itemId: string; text: string }
+  | {
+      kind: "task_notice";
+      itemId: string;
+      text: string;
+      outcome?: string;
+      ticketId?: string;
+      /** Set when a later line settles this one, e.g. a stuck task found paused. */
+      resolved?: string;
+    }
   | { kind: "subagent_activity"; itemId: string; data: Record<string, unknown> }
   | {
       kind: "routing_decision";
@@ -455,17 +464,19 @@ export function buildBubbles(
   const liveTurnId = sessionRunning ? newestAssistantTurnId(blocks) : null;
   if (cache === undefined) {
     return markContinuedTurns(
-      hideAgentRunTrailers(
-        walkBubbles(
-          blocks,
-          activeResponse,
-          interruptedResponses,
-          0,
-          [],
-          new Map(),
-          supersededRoutingChips(blocks),
-          liveTurnId,
-        ).bubbles,
+      resolveStuckNotices(
+        hideAgentRunTrailers(
+          walkBubbles(
+            blocks,
+            activeResponse,
+            interruptedResponses,
+            0,
+            [],
+            new Map(),
+            supersededRoutingChips(blocks),
+            liveTurnId,
+          ).bubbles,
+        ),
       ),
       activeResponse,
     );
@@ -520,7 +531,10 @@ export function buildBubbles(
     cache.activeResponse = activeResponse;
     cache.interruptedResponseIds = interruptedResponseIds;
     cache.liveTurnId = liveTurnId;
-    cache.bubbles = markContinuedTurns(hideAgentRunTrailers(rest.bubbles), activeResponse);
+    cache.bubbles = markContinuedTurns(
+      resolveStuckNotices(hideAgentRunTrailers(rest.bubbles)),
+      activeResponse,
+    );
     cache.lastBubbleStart = rest.lastBubbleStart;
     cache.lastBubbleCount = rest.lastBubbleCount;
     cache.supersededChips = superseded;
@@ -542,7 +556,10 @@ export function buildBubbles(
   cache.activeResponse = activeResponse;
   cache.interruptedResponseIds = interruptedResponseIds;
   cache.liveTurnId = liveTurnId;
-  cache.bubbles = markContinuedTurns(hideAgentRunTrailers(full.bubbles), activeResponse);
+  cache.bubbles = markContinuedTurns(
+    resolveStuckNotices(hideAgentRunTrailers(full.bubbles)),
+    activeResponse,
+  );
   cache.lastBubbleStart = full.lastBubbleStart;
   cache.lastBubbleCount = full.lastBubbleCount;
   cache.supersededChips = superseded;
@@ -1114,6 +1131,8 @@ function walkBubbles(
         kind: "task_notice",
         itemId: b.ctx.itemId ?? `task_notice_${i}`,
         text: b.text,
+        outcome: b.outcome,
+        ticketId: b.ticketId,
       });
       i += 1;
       continue;
@@ -1236,6 +1255,8 @@ function walkBubbles(
           kind: "task_notice",
           itemId: nb.ctx.itemId ?? `task_notice_${n}`,
           text: nb.text,
+          outcome: nb.outcome,
+          ticketId: nb.ticketId,
         });
       }
     }
@@ -2296,7 +2317,7 @@ export function bubblesEqual(a: Bubble, b: Bubble): boolean {
     return a.itemId === b.itemId && a.from === b.from && a.to === b.to && a.carried === b.carried;
   }
   if (a.kind === "task_notice" && b.kind === "task_notice") {
-    return a.itemId === b.itemId && a.text === b.text;
+    return a.itemId === b.itemId && a.text === b.text && a.resolved === b.resolved;
   }
   if (a.kind === "routing_decision" && b.kind === "routing_decision") {
     // Verdict fields are immutable per item, so the id alone identifies it.

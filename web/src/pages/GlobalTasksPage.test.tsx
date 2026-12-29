@@ -3,10 +3,11 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { toast, Toaster } from "sonner";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { ProjectSummary } from "@/hooks/useConversations";
 import { authenticatedFetch } from "@/lib/identity";
+import * as sessionsApi from "@/lib/sessionsApi";
 import type { GlobalTask, GlobalTaskList } from "@/lib/globalTasksApi";
 import type { OmniAgent } from "@/lib/omniAgentsApi";
 import { GlobalTasksPage } from "@/pages/GlobalTasksPage";
@@ -20,6 +21,29 @@ vi.mock("@/lib/identity", () => ({
   resolveIdentity: async () => undefined,
   subscribeIdentity: () => () => undefined,
 }));
+
+// The waiting session's prompt is read and answered through these; the rest stay real.
+vi.mock("@/lib/sessionsApi", async (importActual) => ({
+  ...(await importActual<typeof sessionsApi>()),
+  getSession: vi.fn(),
+  approve: vi.fn(),
+}));
+
+type SessionSnapshot = Awaited<ReturnType<typeof sessionsApi.getSession>>;
+
+function snapshot(
+  pendingElicitations: Record<string, unknown>[],
+  permissionLevel: number | null = 4,
+): SessionSnapshot {
+  return { pendingElicitations, permissionLevel } as unknown as SessionSnapshot;
+}
+
+function gitCheckoutPrompt(extra: Record<string, unknown> = {}, id = "elicit_1") {
+  return {
+    elicitation_id: id,
+    params: { message: "Claude wants to call **Bash**", mode: "form", ...extra },
+  };
+}
 
 const fetchMock = vi.mocked(authenticatedFetch);
 const now = Math.floor(Date.now() / 1000);
@@ -170,6 +194,11 @@ function renderPage({
     </QueryClientProvider>,
   );
 }
+
+beforeEach(() => {
+  vi.mocked(sessionsApi.getSession).mockReset().mockResolvedValue(snapshot([]));
+  vi.mocked(sessionsApi.approve).mockReset().mockResolvedValue({ queued: true });
+});
 
 afterEach(() => {
   fetchMock.mockReset();
@@ -418,7 +447,7 @@ describe("GlobalTasksPage", () => {
     }
   });
 
-  it("puts a Stuck flag under a desktop row's title, not beside it", async () => {
+  it("puts a Stuck flag under a row's title, not beside it, at any width", async () => {
     renderPage({
       list: {
         ...listing,
@@ -444,10 +473,7 @@ describe("GlobalTasksPage", () => {
     const flags = await screen.findByTestId("task-row-flags-t-stalled");
     // A line of its own after the columns, holding every flag the row has.
     for (const id of ["t-stalled", "t-stuck"]) {
-      expect(screen.getByTestId(`task-row-flags-${id}`)).toHaveClass(
-        "@2xl:order-last",
-        "@2xl:basis-full",
-      );
+      expect(screen.getByTestId(`task-row-flags-${id}`)).toHaveClass("order-last", "basis-full");
     }
     for (const flag of ["stuck", "overdue"]) {
       expect(flags).toContainElement(screen.getByTestId(`task-row-${flag}-t-stalled`));
@@ -455,17 +481,16 @@ describe("GlobalTasksPage", () => {
     // Who it went to is a detail of the task, not a flag.
     expect(flags).not.toContainElement(screen.getByTestId("task-row-hand-off-t-stalled"));
     // A long reason wraps within that line instead of running off the row.
-    expect(flags).toHaveClass("@2xl:min-w-0");
-    expect(screen.getByTestId("task-row-stuck-t-stalled")).toHaveClass(
-      "@2xl:shrink",
-      "@2xl:break-words",
-    );
-    // A narrow list ignores the wrapper, so a phone row lays its flags out as before.
-    expect(flags).toHaveClass("contents");
+    expect(flags).toHaveClass("min-w-0");
+    expect(screen.getByTestId("task-row-stuck-t-stalled")).toHaveClass("shrink", "break-words");
+    // A long agent name shortens the hand-off status; its tooltip has the whole of it.
+    const handOff = screen.getByTestId("task-row-hand-off-t-stalled");
+    expect(handOff).toHaveClass("truncate");
+    expect(handOff).toHaveAttribute("title", "Handed to Builder · waiting to start");
     // A short flag alone stays beside the title.
     const late = screen.getByTestId("task-row-flags-t-late");
     expect(late).toHaveClass("contents");
-    expect(late).not.toHaveClass("@2xl:basis-full");
+    expect(late).not.toHaveClass("basis-full");
   });
 
   it("gives the list a page wide enough for its titles", async () => {
@@ -508,6 +533,35 @@ describe("GlobalTasksPage", () => {
     expect(late).toHaveClass("text-red-700");
   });
 
+  it("counts in the filter menus the rows the list shows, as Done folds and unfolds", async () => {
+    renderPage();
+    const user = userEvent.setup();
+    const done = await screen.findByTestId("global-tasks-done");
+    const unassigned = async () => {
+      await user.click(screen.getByTestId("global-tasks-filter"));
+      await user.click(await screen.findByTestId("global-tasks-filter-agent"));
+      const item = await screen.findByRole("menuitemcheckbox", { name: /Unassigned/ });
+      const text = item.textContent;
+      await user.keyboard("{Escape}{Escape}");
+      return text;
+    };
+    expect(await unassigned()).toBe("Unassigned2");
+    await user.click(within(done).getByRole("button", { name: /Done this week/ }));
+    expect(await unassigned()).toBe("Unassigned4");
+    await user.click(within(done).getByRole("button", { name: /Done this week/ }));
+    expect(await unassigned()).toBe("Unassigned2");
+  });
+
+  it("opens New task with a tall brief box and one calendar icon", async () => {
+    renderPage();
+    await userEvent.click(screen.getByTestId("global-tasks-new"));
+    expect(await screen.findByTestId("new-task-description")).toHaveClass("min-h-30");
+    const date = screen.getByTestId("new-task-target-date");
+    // The browser's button is see-through and covers our icon.
+    expect(date).toHaveClass("[&::-webkit-calendar-picker-indicator]:bg-none");
+    expect(date.closest("label")!.querySelectorAll("svg")).toHaveLength(1);
+  });
+
   it("makes the toolbar's controls full tap targets on a phone", async () => {
     renderPage();
     await screen.findByTestId("global-tasks-list");
@@ -534,27 +588,97 @@ describe("GlobalTasksPage", () => {
     );
   });
 
-  it("names the permission prompt a task waits on and opens its session to review it", async () => {
-    renderPage({
-      list: {
-        ...listing,
-        data: [
-          task({
-            id: "t-gated",
-            title: "Move the buttons",
-            needs_you: true,
-            approval: { session_id: "c-worker", action: "approve git checkout" },
-          }),
-        ],
+  function gatedTask(overrides: Partial<GlobalTask> = {}): GlobalTask {
+    return task({
+      id: "t-gated",
+      title: "Move the buttons",
+      needs_you: true,
+      approval: {
+        session_id: "c-worker",
+        action: "approve git checkout",
+        elicitation_id: "elicit_1",
       },
+      ...overrides,
     });
+  }
+
+  it("approves a task's permission prompt from its row, and the row leaves Needs you", async () => {
+    vi.mocked(sessionsApi.getSession)
+      .mockResolvedValueOnce(snapshot([gitCheckoutPrompt()]))
+      .mockResolvedValue(snapshot([]));
+    let answered = false;
+    vi.mocked(sessionsApi.approve).mockImplementation(async () => {
+      answered = true;
+      return { queued: true };
+    });
+    renderPage({ list: () => ({ ...listing, data: answered ? [] : [gatedTask()] }) });
     const needs = await screen.findByTestId("global-tasks-needs-you");
     expect(within(needs).getByText("Waiting on you · approve git checkout")).toBeInTheDocument();
-    // Nothing on the ticket to approve or reply to: the prompt is answered in its session.
+    await userEvent.click(await within(needs).findByRole("button", { name: "Approve" }));
+    expect(sessionsApi.approve).toHaveBeenCalledWith("c-worker", "elicit_1", { action: "accept" });
+    await waitFor(() => expect(screen.queryByTestId("global-task-t-gated")).toBeNull());
+  });
+
+  it("denies a native harness's prompt with the delivery attempt its card would send", async () => {
+    vi.mocked(sessionsApi.getSession).mockResolvedValue(
+      snapshot([gitCheckoutPrompt({ native_delivery: { state: "ready", attempt: "att-1" } })]),
+    );
+    renderPage({ list: { ...listing, data: [gatedTask()] } });
+    const row = await screen.findByTestId("global-task-t-gated");
+    await userEvent.click(await within(row).findByRole("button", { name: "Deny" }));
+    expect(sessionsApi.approve).toHaveBeenCalledWith("c-worker", "elicit_1", {
+      action: "decline",
+      _meta: { native_delivery_attempt: "att-1" },
+    });
+    // Until the harness takes it, the row says so instead of offering the buttons again.
+    expect(await within(row).findByText("Denying…")).toBeInTheDocument();
+    expect(within(row).queryByRole("button", { name: "Approve" })).toBeNull();
+  });
+
+  it("opens the session to answer a prompt that asks more than yes or no", async () => {
+    vi.mocked(sessionsApi.getSession).mockResolvedValue(
+      snapshot([
+        gitCheckoutPrompt({
+          ask_user_question: {
+            questions: [
+              {
+                question: "Which branch?",
+                header: "Branch",
+                multiSelect: false,
+                options: [
+                  { label: "main", description: "" },
+                  { label: "dev", description: "" },
+                ],
+              },
+            ],
+          },
+        }),
+      ]),
+    );
+    renderPage({ list: { ...listing, data: [gatedTask()] } });
+    const needs = await screen.findByTestId("global-tasks-needs-you");
+    await waitFor(() =>
+      expect(screen.getByTestId("answer-t-gated")).toHaveAttribute("data-prompt-read"),
+    );
+    // Nothing on the ticket to approve or reply to, and the question needs its own card.
     expect(within(needs).queryByRole("button", { name: "Approve" })).toBeNull();
     expect(within(needs).queryByRole("button", { name: "Reply" })).toBeNull();
     await userEvent.click(within(needs).getByRole("button", { name: "Review" }));
     expect(screen.getByTestId("location")).toHaveTextContent("/c/c-worker");
+  });
+
+  it.each([
+    ["a newer prompt than the one the row names", snapshot([gitCheckoutPrompt({}, "elicit_2")])],
+    ["a session the viewer can only read", snapshot([gitCheckoutPrompt()], 1)],
+  ])("only opens the session for %s", async (_case, waiting) => {
+    vi.mocked(sessionsApi.getSession).mockResolvedValue(waiting);
+    renderPage({ list: { ...listing, data: [gatedTask()] } });
+    const answer = await screen.findByTestId("answer-t-gated");
+    await waitFor(() => expect(answer).toHaveAttribute("data-prompt-read"));
+    expect(within(answer).queryByRole("button", { name: "Approve" })).toBeNull();
+    expect(within(answer).queryByRole("button", { name: "Deny" })).toBeNull();
+    expect(within(answer).getByRole("button", { name: "Review" })).toBeInTheDocument();
+    expect(sessionsApi.approve).not.toHaveBeenCalled();
   });
 
   it("shows an agent's own task with no project, and flags a passed target date", async () => {

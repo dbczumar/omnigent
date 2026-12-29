@@ -960,13 +960,12 @@ describe("Sidebar session list", () => {
       expect(within(runningRow).getByTestId("session-state-badge").parentElement).toHaveClass(
         "right-1",
       );
-      // The natural-width "Needs response" pill reserves pr-29, so the icon sits
-      // at that edge and the title reserve grows to cover both.
+      // The compact awaiting count fits the same slot as the dot markers.
       const awaitingRow = screen.getByText("owned_shared_awaiting").closest("li")!;
       expect(within(awaitingRow).getByRole("img", { name: "Shared with others" })).toHaveClass(
-        "right-29",
+        "right-8",
       );
-      expect(awaitingRow.querySelector("a")).toHaveClass("pr-36");
+      expect(awaitingRow.querySelector("a")).toHaveClass("pr-14");
       const privateRow = screen.getByText("owned_private").closest("li")!;
       expect(within(privateRow).queryByRole("img", { name: "Shared with others" })).toBeNull();
       const legacyRow = screen.getByText("owned_legacy").closest("li")!;
@@ -1257,9 +1256,7 @@ describe("Sidebar session list", () => {
     expect(slot).toHaveClass("right-1", "w-6", "justify-center");
   });
 
-  it("does not constrain a row's awaiting pill to the dot slot", () => {
-    // The "Needs response" pill is wider than the dot markers; the size-6 box
-    // would clip its label, so the pill keeps its natural width.
+  it("fits a row's awaiting count in the dot slot so the title keeps its width", () => {
     mockConversations([
       conv("conv_awaiting", "Claude Code", {
         title: "Awaiting row",
@@ -1269,8 +1266,9 @@ describe("Sidebar session list", () => {
     renderSidebar();
 
     const slot = screen.getByTestId("session-state-badge").parentElement!;
-    expect(slot).toHaveClass("right-1");
-    expect(slot).not.toHaveClass("w-6");
+    expect(slot).toHaveClass("right-1", "w-6");
+    expect(screen.getByText("Awaiting row").closest("a")).toHaveClass("pr-8");
+    expect(screen.getByTestId("session-state-badge")).toHaveTextContent("1");
   });
 
   it.each([false, true])(
@@ -2245,8 +2243,9 @@ describe("Sidebar session list", () => {
     const plainRow = screen.getByText("Plain session").closest("a")!;
     const worktreeRow = screen.getByText("Worktree session").closest("a")!;
 
-    expect(plainRow).toHaveClass("sidebar-row", "h-auto", "min-h-0", "justify-center");
-    expect(worktreeRow).toHaveClass("sidebar-row", "h-auto", "min-h-0", "justify-center");
+    // Each row leads with its harness icon, centered beside the title.
+    expect(plainRow).toHaveClass("sidebar-row", "h-auto", "min-h-0", "items-center");
+    expect(worktreeRow).toHaveClass("sidebar-row", "h-auto", "min-h-0", "items-center");
     expect(within(worktreeRow).queryByText("fix/sidebar-row-height")).toBeNull();
   });
 
@@ -5427,7 +5426,7 @@ describe("Sidebar collapsed project marker", () => {
   // The "awaiting" pill is wider than the dot markers; constraining it to the
   // size-6 box would clip its "Needs response" label, so it keeps its natural
   // width.
-  it("does not constrain the collapsed-project awaiting pill to the dot slot", () => {
+  it("fits the collapsed-project awaiting count in the dot slot", () => {
     projectsMock.push("Customer X");
     mockConversations([
       conv("conv_awaiting", "Claude Code", {
@@ -5439,7 +5438,7 @@ describe("Sidebar collapsed project marker", () => {
     renderSidebar();
 
     const slot = screen.getByTestId("session-state-badge").parentElement!;
-    expect(slot).not.toHaveClass("w-6");
+    expect(slot).toHaveClass("w-6");
   });
 });
 
@@ -6364,7 +6363,7 @@ describe("Sidebar view options", () => {
       expect(screen.queryByRole("menu")).toBeNull();
       expect(JSON.parse(localStorage.getItem("omnigent:sidebar-view")!)).toMatchObject({
         ordering: "created",
-        show: ["branch"],
+        show: ["harness", "branch"],
       });
       // Reopening starts from the main list, not the last submenu.
       const reopened = openMenu();
@@ -6448,6 +6447,7 @@ describe("Sidebar view options", () => {
     expect(within(bare).getByTestId("session-row-meta")).toHaveTextContent(/^Local machine$/);
     expect(within(bare).getByText("Local machine")).toHaveClass("sr-only");
     expect(JSON.parse(localStorage.getItem("omnigent:sidebar-view")!).show).toEqual([
+      "harness",
       "updated",
       "environment",
       "branch",
@@ -6496,7 +6496,7 @@ describe("Sidebar view options", () => {
     expect(JSON.parse(localStorage.getItem("omnigent:sidebar-view")!).show).toEqual([]);
   });
 
-  it("leads each row with its harness icon when Harness is shown", () => {
+  it("leads each row with its harness icon by default, until Harness is hidden", () => {
     mockConversations([
       conv("conv_claude", "claude-native-ui", {
         labels: { "omnigent.wrapper": "claude-code-native-ui" },
@@ -6504,10 +6504,6 @@ describe("Sidebar view options", () => {
       conv("conv_custom", "custom_acp", { harness: "acp:private" }),
     ]);
     renderGroupingSidebar();
-    expect(screen.queryByTestId("session-row-harness")).toBeNull();
-
-    openViewSubmenu("session-property-visibility-menu");
-    fireEvent.click(screen.getByTestId("session-show-harness"));
 
     const claude = within(screen.getByText("conv_claude").closest("li")!);
     expect(claude.getByTestId("session-row-harness")).toHaveAccessibleName("Claude Code harness");
@@ -6518,7 +6514,11 @@ describe("Sidebar view options", () => {
     const link = claude.getByTestId("session-row-harness").closest("a");
     expect(link).toHaveClass("items-center");
     expect(link).not.toHaveClass("flex-col");
-    expect(JSON.parse(localStorage.getItem("omnigent:sidebar-view")!).show).toEqual(["harness"]);
+
+    openViewSubmenu("session-property-visibility-menu");
+    fireEvent.click(screen.getByTestId("session-show-harness"));
+    expect(screen.queryByTestId("session-row-harness")).toBeNull();
+    expect(JSON.parse(localStorage.getItem("omnigent:sidebar-view")!).show).toEqual([]);
   });
 
   it("resolves an unrecorded branch only when Branch is shown, without a GitHub lookup", () => {

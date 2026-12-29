@@ -34,7 +34,11 @@ import {
   STUCK_GROUP,
   type TaskGroups,
 } from "@/pages/globalTasks/taskGrouping";
-import { briefForViewer, questionForViewer } from "@/projectHome/factoryTicketLabels";
+import {
+  briefForViewer,
+  questionForViewer,
+  splitAskContext,
+} from "@/projectHome/factoryTicketLabels";
 import { projectHomePath } from "@/projectHome/projectHomeNavigation";
 import { currentBriefWording } from "@/shell/agentTasks/taskBriefWording";
 import { listedTaskState } from "@/shell/agentTasks/taskState";
@@ -96,6 +100,7 @@ export function TaskList({
   needsYouLead = null,
   onOpen,
   context = NO_ROW_CONTEXT,
+  doneFold,
 }: {
   groups: TaskGroups;
   grouping: GroupBy;
@@ -106,8 +111,14 @@ export function TaskList({
   lit?: string | null;
   onOpen: (task: GlobalTask) => void;
   context?: TaskRowContext;
+  /** Whether Done is unfolded, for a host that needs to know; the list keeps it otherwise. */
+  doneFold?: { open: boolean; onOpenChange: (open: boolean) => void };
 }) {
-  const [doneOpen, setDoneOpen] = useState(false);
+  const [ownDoneOpen, setOwnDoneOpen] = useState(false);
+  const { open: doneOpen, onOpenChange: setDoneOpen } = doneFold ?? {
+    open: ownDoneOpen,
+    onOpenChange: setOwnDoneOpen,
+  };
   // Canceled tasks fold in with Done but weren't done, so the count leaves them out.
   const doneCount = groups.done.filter((task) => !task.canceled).length;
   return (
@@ -155,7 +166,7 @@ export function TaskList({
             className="flex items-center gap-2 px-3 py-2 text-sm text-muted-foreground hover:text-foreground"
             aria-expanded={doneOpen}
             aria-label={`${doneHeading(doneDays)}, ${doneCount}`}
-            onClick={() => setDoneOpen((value) => !value)}
+            onClick={() => setDoneOpen(!doneOpen)}
           >
             <CircleCheckIcon className="size-4 text-violet-600" />
             {doneHeading(doneDays)}
@@ -288,11 +299,18 @@ export function TaskRow({
   // A question on one of the task's milestones is answered on that milestone.
   const milestone = task.ask == null ? (task.waiting_on ?? null) : null;
   const asked = milestone ? waitingMilestoneTask(task) : task;
-  const subtitle = task.needs_you
-    ? questionForViewer(
-        asked.ask?.question ?? approvalWait(asked) ?? asked.needs_human ?? "Waiting on you",
-        viewerId,
+  // An ask's "Waiting: … Meanwhile: …" is context: muted under the question it follows.
+  const asking = task.needs_you
+    ? splitAskContext(
+        questionForViewer(
+          asked.ask?.question ?? approvalWait(asked) ?? asked.needs_human ?? "Waiting on you",
+          viewerId,
+        ),
       )
+    : null;
+  const askContext = asking?.context ?? null;
+  const subtitle = asking
+    ? asking.question
     : task.latest_update &&
       briefForViewer(currentBriefWording(task.latest_update), viewerId, {
         address: task.ask != null,
@@ -361,11 +379,21 @@ export function TaskRow({
           <div
             className={cn(
               "line-clamp-2 text-xs break-words @2xl:line-clamp-none @2xl:truncate",
-              task.needs_you ? "text-pink-700 dark:text-pink-300" : "text-muted-foreground",
+              task.needs_you
+                ? "font-semibold text-pink-700 dark:text-pink-300"
+                : "text-muted-foreground",
             )}
             data-testid={`task-row-subtitle-${task.id}`}
           >
             {subtitle}
+          </div>
+        )}
+        {askContext && (
+          <div
+            className="line-clamp-2 text-xs break-words text-muted-foreground @2xl:line-clamp-1"
+            data-testid={`task-row-ask-context-${task.id}`}
+          >
+            {askContext}
           </div>
         )}
         {hasDetails && (
@@ -376,7 +404,11 @@ export function TaskRow({
             {details.length > 0 && <span className="min-w-0 truncate">{details.join(" · ")}</span>}
             {handOff && details.length > 0 && <span aria-hidden="true">·</span>}
             {handOff && (
-              <span className="min-w-0 truncate" data-testid={`task-row-hand-off-${task.id}`}>
+              <span
+                className="min-w-0 truncate"
+                title={handOff}
+                data-testid={`task-row-hand-off-${task.id}`}
+              >
                 {handOff}
               </span>
             )}
@@ -408,13 +440,12 @@ export function TaskRow({
         </div>
       </div>
       {task.needs_you && <AnswerInPlace task={asked} inline />}
-      {/* In a wide list, long flags take a line under the text, so they never squeeze the
-          title or move the columns. A narrow list lays each flag out in the row itself. */}
+      {/* Long flags take a line under the text, so they never squeeze the title or, in a
+          wide list, move the columns. Short ones sit in the row itself. */}
       <div
         className={cn(
           "contents",
-          flagsBelow &&
-            "@2xl:order-last @2xl:flex @2xl:min-w-0 @2xl:basis-full @2xl:flex-wrap @2xl:gap-2 @2xl:pl-7",
+          flagsBelow && "order-last flex min-w-0 basis-full flex-wrap gap-2 pl-7",
         )}
         data-testid={`task-row-flags-${task.id}`}
       >
@@ -433,7 +464,7 @@ export function TaskRow({
           <span
             className={cn(
               FLAG_CLASS,
-              "whitespace-normal @2xl:min-w-0 @2xl:shrink @2xl:break-words",
+              "min-w-0 shrink whitespace-normal break-words",
               RED_FLAG_CLASS,
             )}
             title={task.stuck_reason ?? undefined}

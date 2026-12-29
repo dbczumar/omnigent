@@ -45,6 +45,26 @@ export function selectedModelForPicker(
   return requestedModel ?? (kind === "configured" ? reportedModel : null);
 }
 
+const EXTENDED_CONTEXT_SUFFIX = "[1m]";
+const isExtendedContext = (value: string | null | undefined) =>
+  (value ?? "").toLowerCase().endsWith(EXTENDED_CONTEXT_SUFFIX);
+
+/**
+ * The plain row a `[1m]` model runs on when the catalog has no 1M rows to tell it
+ * apart, so the session's model keeps its row and that row's Effort flyout. A
+ * catalog that does list 1M rows keeps them distinct from the plain ones.
+ */
+export function extendedContextBaseRow(
+  options: readonly NativeModelOption[],
+  model: string | null,
+): string | null {
+  if (!model || !isExtendedContext(model)) return null;
+  if (options.some((option) => option.id === model)) return null;
+  if (options.some((option) => isExtendedContext(option.model ?? option.id))) return null;
+  const base = model.trim().slice(0, -EXTENDED_CONTEXT_SUFFIX.length);
+  return findModelLabelOption(options, base)?.id ?? null;
+}
+
 const NO_ACP_HARNESS_IDS: ReadonlySet<string> = new Set<string>();
 
 /** Resolve unlabeled native sessions from their harness; children keep their own capabilities. */

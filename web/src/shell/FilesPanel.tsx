@@ -279,6 +279,11 @@ export const FilesPanel = memo(function FilesPanel({
   const runnerWentOffline = useChatStore(
     (s) => s.conversationId === conversationId && s.sessionStatus === "failed",
   );
+  // A runner that idled away is never "failed", but once the session has a turn its unreadable
+  // changes may be real, so an empty list would mislead; before the first send there are none.
+  const runnerAsleep = useChatStore(
+    (s) => runnerWentOffline || (s.conversationId === conversationId && s.blocks.length > 0),
+  );
   const sandboxAsleep = useWorkspaceAsleep(conversationId);
   // The runner is offline but the host still holds the workspace on disk,
   // so the server serves the panel by reading the workspace over the host
@@ -696,7 +701,7 @@ export const FilesPanel = memo(function FilesPanel({
             searchQuery={changedSearch}
             sort={changedSort}
             conversationId={conversationId}
-            runnerWentOffline={runnerWentOffline}
+            runnerWentOffline={runnerAsleep}
             scrollParentRef={scrollRef}
           />
         )}
@@ -710,7 +715,7 @@ export const FilesPanel = memo(function FilesPanel({
             onShowHidden={() => onShowHiddenChange(true)}
             changedFiles={changedQuery.data?.data}
             sort={changedSort}
-            runnerWentOffline={runnerWentOffline}
+            runnerWentOffline={runnerAsleep}
             searchQuery={debouncedTreeSearch}
             // Suppress keep-previous placeholder data: while a new query is in
             // flight React Query returns the PRIOR term's results (isPlaceholderData),

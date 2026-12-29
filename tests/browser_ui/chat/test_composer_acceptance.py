@@ -166,7 +166,7 @@ def test_pr_context_and_background_tasks_share_workspace_bar(
         pill = page.get_by_test_id("mobile-header-controls-slot").get_by_test_id(
             "background-task-pill"
         )
-        expect(pill).to_have_accessible_name("1 background task still running")
+        expect(pill).to_have_accessible_name("1 background command still running")
         pill.click()
         expect(page.get_by_text(_MONITOR_TASK["command"], exact=True)).to_be_visible()
         page.keyboard.press("Escape")
@@ -412,11 +412,21 @@ def test_long_model_and_permission_remain_single_row(
     page.get_by_test_id("composer-agent-menu").screenshot(
         path=tmp_path / f"harness-row-{width}.png", animations="disabled"
     )
+    # Lines of text only: a desktop row also holds its check and Effort chevron icons,
+    # which sit at their own tops. Desktop rows truncate, so the full name is in the DOM.
     summary_dimensions = summary.evaluate("""element => {
-      const range = document.createRange(); range.selectNodeContents(element);
-      const rects = [...range.getClientRects()].filter(rect => rect.width > 0);
-      return {lines: [...new Set(rects.map(rect => Math.round(rect.top)))],
-        width: element.clientWidth, scrollWidth: element.scrollWidth};
+      const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+      const rects = [];
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        const range = document.createRange(); range.selectNodeContents(node);
+        rects.push(...[...range.getClientRects()].filter(rect => rect.width > 0));
+      }
+      // Smaller text centered on a line (an effort hint) starts a few pixels lower.
+      const lines = [];
+      for (const top of rects.map(rect => rect.top).sort((a, b) => a - b)) {
+        if (!lines.length || top - lines[lines.length - 1] > 6) lines.push(Math.round(top));
+      }
+      return {lines, width: element.clientWidth, scrollWidth: element.scrollWidth};
     }""")
     results = {
         "toolbar_single_row": abs(permission_bounds["y"] - send_bounds["y"]) < 10,

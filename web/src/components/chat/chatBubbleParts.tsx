@@ -1275,7 +1275,8 @@ export const BubbleView = memo(
     if (bubble.kind === "harness_switch") {
       return <HarnessSwitchMarker from={bubble.from} to={bubble.to} carried={bubble.carried} />;
     }
-    if (bubble.kind === "task_notice") return <TaskNotice text={bubble.text} />;
+    if (bubble.kind === "task_notice")
+      return <TaskNotice text={bubble.text} resolved={bubble.resolved} />;
     if (bubble.kind === "subagent_activity") {
       return <ActivityNotice data={bubble.data} />;
     }
@@ -2167,14 +2168,9 @@ function AssistantBubble({
     containsMermaidDiagram(items);
   // An error banner's dashed rule spans the full chat column.
   const hasError = items.some((it) => it.kind === "error");
-  // A bubble carrying an error but no prose stands alone as a thread-level
-  // element — the hover footer belongs to assistant text, not to the error.
-  const errorOnly = hasError && !markdownText;
-  // Mid-turn, a bubble with no prose yet would show a row of actions and a time with nothing
-  // to act on. Background work alone doesn't count: its turn is over.
-  const liveWithoutProse =
-    !markdownText &&
-    (bubble.lifecycle === "streaming" || (isLastAssistant && sessionStatus === "running"));
+  // Without prose the row is a menu and a time with nothing to act on. Its liveness can't
+  // decide it: a page on another instance may never hear that the turn is running.
+  const withoutProse = !markdownText;
   // A bubble whose items are all errors (e.g. an undelivered-message notice) is a
   // thread-level card, not an assistant reply, so it takes the "error" role; a
   // failed turn that still produced tool or reasoning output keeps the assistant role.
@@ -2275,8 +2271,8 @@ function AssistantBubble({
             <span>Interrupted</span>
           </p>
         )}
-        {/* Skip fold-only, error-only and live prose-less bubbles. Order: actions, then timestamp. */}
-        {!foldOnly && !errorOnly && !liveWithoutProse && (
+        {/* Skip fold-only, error-only and prose-less bubbles. Order: actions, then timestamp. */}
+        {!foldOnly && !withoutProse && (
           <>
             {visibilityToggle}
             <div
@@ -2345,9 +2341,11 @@ function AssistantBubble({
             <SideChatAnchorLink links={sideChatLinks} />
           </>
         )}
-        {/* Fold-only, error-only and live prose-less bubbles have no action row; their
+        {/* Side chats already started from a prose-less response keep their way in. */}
+        {!foldOnly && withoutProse && <SideChatAnchorLink links={sideChatLinks} />}
+        {/* Fold-only, error-only and prose-less bubbles have no action row; their
             model and effort still need a home once the receipts leave the body. */}
-        {(foldOnly || errorOnly || liveWithoutProse) && turnSettings && (
+        {(foldOnly || withoutProse) && turnSettings && (
           <div className="flex items-center" data-testid="message-info-row">
             <TurnSettingsInfo settings={turnSettings} />
           </div>

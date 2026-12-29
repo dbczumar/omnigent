@@ -33,6 +33,7 @@
 //   3. rolls back to "pending" on network error.
 
 import type { ApprovalSendFailure } from "@/lib/approvalSendFailure";
+import type { ElicitationRequest } from "@/lib/events";
 import type { NativePermissionDelivery } from "@/lib/nativePermissionDelivery";
 import { isClaudeMcpUrlConsent } from "@/lib/claudeMcpUrl";
 import {
@@ -209,6 +210,29 @@ function extractOptionLabels(schema: Record<string, unknown>, phase: string): st
   if (!Array.isArray(enumValues)) return [];
   if (enumValues.some((value) => typeof value !== "string" || value.length === 0)) return [];
   return enumValues.filter((v): v is string => typeof v === "string" && v.length > 0);
+}
+
+/**
+ * Whether the card answers this prompt with plain Approve and Reject: not a question, plan,
+ * form, option list or external page, which need the card's own controls.
+ */
+export function isBinaryApprovalPrompt(elicitation: ElicitationRequest): boolean {
+  if (askUserQuestionPayloadOf(elicitation) !== null) return false;
+  if (exitPlanModePlan(elicitation.exitPlanMode) !== null) return false;
+  const { url } = elicitation;
+  if (typeof url === "string" && url.length > 0 && !url.startsWith("/approve/")) return false;
+  const schema = elicitation.requestedSchema;
+  return (
+    extractOptionLabels(schema, elicitation.phase).length === 0 && !schemaFields(schema).length
+  );
+}
+
+/** A verdict's `_meta` for a native harness names the delivery attempt it answers. */
+export function withNativeDeliveryAttempt(
+  nativeDelivery: NativePermissionDelivery | undefined,
+  meta?: Record<string, unknown>,
+): Record<string, unknown> | undefined {
+  return nativeDelivery ? { ...meta, native_delivery_attempt: nativeDelivery.attempt } : meta;
 }
 
 /**
@@ -602,10 +626,7 @@ export function ApprovalCard({
   const submit: SubmitApprovalFn = (...args) => {
     if (!nativeDelivery) return submitVerdict(...args);
     const [id, action, content, meta] = args;
-    submitVerdict(id, action, content, {
-      ...meta,
-      native_delivery_attempt: nativeDelivery.attempt,
-    });
+    submitVerdict(id, action, content, withNativeDeliveryAttempt(nativeDelivery, meta));
   };
   const submitBinary = (action: "accept" | "decline") => {
     submit(elicitationId, action);

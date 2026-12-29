@@ -61,6 +61,7 @@ from omnigent.runner.environment_filesystem import (
 )
 from omnigent.runtime.filesystem_registry import (
     FilesystemRegistry,
+    GitRunnerRequired,
     GitStatusUnavailable,
     create_filesystem_registry,
 )
@@ -276,6 +277,13 @@ class WorkspaceReaderError(Exception):
         self.status = status
         self.code = code
         self.message = message
+
+
+def _git_status_error(exc: GitStatusUnavailable) -> WorkspaceReaderError:
+    """Answer as the runner's routes would; with no runner to ask, as a runner that is away."""
+    if isinstance(exc, GitRunnerRequired):
+        return WorkspaceReaderError(503, "runner_unavailable", exc.reason)
+    return WorkspaceReaderError(500, "git_status_failed", exc.reason)
 
 
 @dataclass(frozen=True)
@@ -837,7 +845,7 @@ class WorkspaceReader:
         try:
             raw_changes = self._registry.list_changed_files(session_id, limit=10_000)
         except GitStatusUnavailable as exc:
-            raise WorkspaceReaderError(500, "git_status_failed", exc.reason) from exc
+            raise _git_status_error(exc) from exc
         data = [
             {
                 "object": "session.environment.filesystem.entry",
@@ -873,7 +881,7 @@ class WorkspaceReader:
         try:
             record = self._registry.get_changed_file(session_id, relative_path)
         except GitStatusUnavailable as exc:
-            raise WorkspaceReaderError(500, "git_status_failed", exc.reason) from exc
+            raise _git_status_error(exc) from exc
         if record is None:
             raise WorkspaceReaderError(
                 404,
@@ -885,7 +893,7 @@ class WorkspaceReader:
         try:
             before: str | None = self._registry.get_baseline(relative_path)
         except GitStatusUnavailable as exc:
-            raise WorkspaceReaderError(500, "git_status_failed", exc.reason) from exc
+            raise _git_status_error(exc) from exc
         after: str | None = None
         if not is_deleted:
             resolved = self._resolve(relative_path)

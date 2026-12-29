@@ -55,6 +55,7 @@ from omnigent.factory.stall import (
 )
 from omnigent.factory.ticket_card_status import _agent_state
 from omnigent.factory.ticket_workers import (
+    STRANDED_AFTER_SECONDS,
     open_ticket_worker,
     ticket_worker_id,
     ticket_workers_on,
@@ -66,10 +67,14 @@ from omnigent.omni_agents.hand_offs import (
     HAND_OFF_CHAT_LABEL,
     HAND_OFF_STALL_SECONDS,
     HAND_OFF_THREAD_LABEL,
+    OWN_WORK_NO_HOST_REASON,
+    OWN_WORK_QUIET_SECONDS,
     OWN_WORK_RETRY_SECONDS,
     hand_off_progress,
     hand_off_stall_reason,
+    own_work_quiet_reason,
     own_work_stall_reason,
+    worker_last_active,
     worker_started,
 )
 from omnigent.omni_agents.scope import TASK_LABEL_KEY
@@ -529,9 +534,12 @@ class FailureWatch:
         waited = self._clock() - ticket.created_at
         if waited < OWN_WORK_RETRY_SECONDS:
             return
-        flag_prefix = own_work_stall_reason(0).rsplit(" after ", 1)[0]
+        unstarted_prefix = own_work_stall_reason(0).rsplit(" after ", 1)[0]
+        quiet_prefix = own_work_quiet_reason(0).rsplit(" ", 3)[0]
         stuck = label_value(ticket, STUCK_LABEL)
-        ours = stuck is not None and stuck.startswith(flag_prefix)
+        ours = stuck is not None and stuck.startswith(
+            (unstarted_prefix, quiet_prefix, OWN_WORK_NO_HOST_REASON)
+        )
         if stuck is not None and not ours:
             return
         if budget is not None and omni_budget.paused_reason(
@@ -543,10 +551,18 @@ class FailureWatch:
                 ticket,
                 agent=project,
                 budget=budget,
-                flag_prefix=flag_prefix,
+                flag_prefix=(
+                    OWN_WORK_NO_HOST_REASON
+                    if stuck is not None and stuck.startswith(OWN_WORK_NO_HOST_REASON)
+                    else unstarted_prefix
+                ),
                 applies=lambda locked: locked.stage_id in open_stages and _own_work(locked),
             )
             return
+        # Seconds since a worker that started last wrote, while the task hasn't moved.
+        quiet: float | None = None
+        # A worker that never got a host can't run, so the wait for it to start is over.
+        hostless = False
         if ticket.stage_id != initial:
             # The back office moved it on: it's under way.
             started: bool | None = True
@@ -567,6 +583,16 @@ class FailureWatch:
                 started = False
             else:
                 started = await asyncio.to_thread(worker_started, self._conversations, worker.id)
+                if started and await self._may_go_quiet(project, ticket, worker):
+                    # A worker that died mid-call writes nothing more, and the task sits.
+                    last = await asyncio.to_thread(
+                        worker_last_active, self._conversations, worker.id
+                    )
+                    if last is None:
+                        # Unreadable: leave the task as it is until a pass can read it.
+                        return
+                    if self._clock() - last >= OWN_WORK_QUIET_SECONDS:
+                        quiet = self._clock() - last
             if started is False:
                 # No worker, or one with no output yet: a failed start is only logged, so
                 # try again. A live worker is kept; one that never got a host is replaced.
@@ -577,31 +603,82 @@ class FailureWatch:
                         _logger.warning(
                             "Failure watch could not start a task's worker", exc_info=True
                         )
-        if started is None or (not started and waited < HAND_OFF_STALL_SECONDS):
+                # Read after the reconcile: a stranded worker it replaced starts afresh.
+                current = await asyncio.to_thread(
+                    open_ticket_worker, self._factory, project, ticket.id, role
+                )
+                hostless = (
+                    current is not None
+                    and current.host_id is None
+                    and current.runner_id is None
+                    and self._clock() - current.created_at >= STRANDED_AFTER_SECONDS
+                )
+        if started is None or (not started and not hostless and waited < HAND_OFF_STALL_SECONDS):
             return
-        if started != ours:
+        moving = started and quiet is None
+        if moving != ours:
             return
+        unstarted_flag = stuck is not None and stuck.startswith(
+            (unstarted_prefix, OWN_WORK_NO_HOST_REASON)
+        )
         reference = _reference(ticket)
+        if quiet is not None:
+            header = watch_notice_header("Task stopped")
+            reason = own_work_quiet_reason(quiet)
+            what = (
+                f"Work on {reference} stopped {_minutes(quiet)} min ago and the task hasn't moved"
+            )
+        elif hostless:
+            header = watch_notice_header("Task not started", waited)
+            reason = OWN_WORK_NO_HOST_REASON
+            what = f"Work on {reference} can't start: no host is available to run it"
+        else:
+            header = watch_notice_header("Task not started", waited)
+            reason = own_work_stall_reason(waited)
+            what = (
+                f"Work on {reference} hasn't started {_minutes(waited)} min after you "
+                "recorded it here"
+            )
         await self._start_flag(
             workspace,
             project,
             ticket,
-            started=started,
-            flag_prefix=flag_prefix,
-            reason=own_work_stall_reason(waited),
+            started=moving,
+            flag_prefix=(
+                OWN_WORK_NO_HOST_REASON
+                if stuck is not None and stuck.startswith(OWN_WORK_NO_HOST_REASON)
+                else unstarted_prefix
+                if unstarted_flag
+                else quiet_prefix
+            ),
+            reason=reason,
             applies=lambda locked: locked.stage_id in open_stages and _own_work(locked),
-            started_text="Work on it has started.",
+            started_text="Work on it has started."
+            if unstarted_flag
+            else "Work on it is moving again.",
             marker=("own_work_started", "own_work_stalled"),
             notice=(
-                f"{watch_notice_header('Task not started', waited)}\n"
-                f"Work on {reference} hasn't started {_minutes(waited)} min after you recorded "
-                "it here, so the task is marked Stuck.\n\n{details}\n\nTell the person now, "
+                f"{header}\n"
+                f"{what}, so the task is marked Stuck.\n\n{{details}}\n\nTell the person now, "
                 "warmly and in a line or two, and ask whether to try the task again or have you "
                 "do it here instead. "
                 "Call it a task; don't mention workers, sessions or the back office."
             ),
             seed="omni-own-work-stalled",
         )
+
+    async def _may_go_quiet(self, project: Project, ticket: Ticket, worker: Any) -> bool:
+        """Whether a quiet worker means its task stopped, not that it's busy or waiting.
+
+        A long tool call writes nothing until it returns, but its runner stays fresh; a
+        worker that filed the work as children waits on them.
+        """
+        if _waits_on_someone(ticket):
+            return False
+        if _agent_state(worker, int(self._clock())) in ("running", "waiting for approval"):
+            return False
+        family = await asyncio.to_thread(self._factory.tickets.get_family, project.id, ticket.id)
+        return family is None or not family.children
 
     def _held_by_limit(
         self, ticket: Ticket, agent_name: str, thread_id: str, acknowledged: str | None
@@ -1017,6 +1094,11 @@ class FailureWatch:
 
 def _tries(count: int) -> str:
     return f"{count} restart{'s' if count != 1 else ''}"
+
+
+def _waits_on_someone(ticket: Ticket) -> bool:
+    """A task waiting on an answer or another task, so its worker is quiet by design."""
+    return has_label(ticket, NEEDS_HUMAN_LABEL) or has_label(ticket, WAITING_LABEL)
 
 
 def _own_work(ticket: Ticket) -> bool:

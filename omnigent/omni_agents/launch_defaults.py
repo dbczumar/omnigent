@@ -8,8 +8,11 @@ that host's harness offers, at Medium effort. Both land on the session itself,
 so the composer shows them, and a person can still pick anything else.
 
 The strongest model comes from the host's own model list, ranked by what the
-rows say about capability (family and version), never by a fixed id, so a
-newer model wins as soon as the host offers it.
+rows say about capability (family and version), never by a fixed id. Claude
+Code only picks among the models it names as a default (a family alias such as
+``opus``, or the row it marks as its own default): a picker can also list newer
+models the organization hasn't made a default, and those may bill somewhere a
+session can't run.
 """
 
 from __future__ import annotations
@@ -29,6 +32,11 @@ _logger = logging.getLogger(__name__)
 DEFAULT_AGENT_EFFORT = "medium"
 #: Marks a session whose defaults were applied, so they're applied only once.
 DEFAULTS_APPLIED_LABEL_KEY = "omni_agent.launch_defaults"
+#: The label's value: applied under the current pick rule.
+DEFAULTS_APPLIED = "2"
+#: Applied under the earlier rule, which took a Claude host's newest listed
+#: model even when nothing named it a default. Such a pick is moved once.
+_LEGACY_DEFAULTS_APPLIED = "1"
 
 
 class _LaunchDefaultUpdates(TypedDict, total=False):
@@ -142,11 +150,28 @@ def default_effort(harness: str) -> str | None:
     )
 
 
-async def default_model(harness: str, model_options: Callable[[str], Any]) -> str | None:
-    """The strongest launchable model the host lists for *harness*, or ``None``.
+def _names_a_default(row: Mapping[str, Any]) -> bool:
+    from omnigent.models.claude_model_vocabulary import CLAUDE_MODEL_ALIASES
 
-    :param model_options: Awaitable factory returning the host's rows for a harness.
+    return row.get("isDefault") is True or str(row.get("id") or "").lower() in (
+        CLAUDE_MODEL_ALIASES
+    )
+
+
+def pick_default_model(harness: str, rows: Iterable[Any]) -> str | None:
+    """The model an agent's session of *harness* starts on, from the host's rows.
+
+    :param harness: E.g. ``"claude-native"``.
+    :param rows: The host's model-options rows for *harness*.
+    :returns: The row id, or ``None`` to leave the harness on its own default.
     """
+    usable = [row for row in rows if isinstance(row, Mapping)]
+    if harness.startswith("claude"):
+        usable = [row for row in usable if _names_a_default(row)]
+    return strongest_model(usable)
+
+
+async def _usable_rows(harness: str, model_options: Callable[[str], Any]) -> list[Any]:
     from omnigent.models.model_override import validate_model_override
 
     def usable(row: Any) -> bool:
@@ -156,8 +181,16 @@ async def default_model(harness: str, model_options: Callable[[str], Any]) -> st
             return False
         return True
 
+    return [row for row in await model_options(harness) or () if usable(row)]
+
+
+async def default_model(harness: str, model_options: Callable[[str], Any]) -> str | None:
+    """The strongest launchable model the host lists for *harness*, or ``None``.
+
+    :param model_options: Awaitable factory returning the host's rows for a harness.
+    """
     try:
-        return strongest_model(filter(usable, await model_options(harness) or ()))
+        return pick_default_model(harness, await _usable_rows(harness, model_options))
     except Exception:
         _logger.debug("model options unavailable for %s", harness, exc_info=True)
         return None
@@ -200,7 +233,10 @@ async def _apply(
 ) -> None:
     import asyncio
 
-    if harness is None or (not after_harness_switch and DEFAULTS_APPLIED_LABEL_KEY in conv.labels):
+    if harness is None:
+        return
+    if not after_harness_switch and DEFAULTS_APPLIED_LABEL_KEY in conv.labels:
+        await _move_legacy_pick(conv, conversation_store, harness, model_options)
         return
     if not await asyncio.to_thread(_is_agent_session, conv):
         return
@@ -225,7 +261,7 @@ async def _apply(
         conversation_store.update_conversation_with_changes(
             conv.id,
             **updates,
-            label_updates={DEFAULTS_APPLIED_LABEL_KEY: "1"} if settled else None,
+            label_updates={DEFAULTS_APPLIED_LABEL_KEY: DEFAULTS_APPLIED} if settled else None,
         )
         return updates
 
@@ -235,3 +271,78 @@ async def _apply(
             "Agent session starts on its default model and effort",
             extra={"session_id": conv.id, **updates},
         )
+
+
+async def move_legacy_auto_pick(
+    conv: Conversation,
+    conversation_store: ConversationStore,
+    harness: str | None,
+    model_options: Callable[[str], Any],
+) -> str | None:
+    """Move a session the earlier rule pinned onto the model the current rule picks.
+
+    Only a pick that still equals what the earlier rule chose from the host's
+    list moves; a session on any other model, or on Default, keeps it. Runs
+    once per session, and never raises.
+
+    :param conv: The session, e.g. one about to take a message.
+    :param harness: The harness it runs, e.g. ``"claude-native"``.
+    :param model_options: Awaitable factory returning the host's rows for a harness.
+    :returns: The model the session moved to, or ``None`` when it didn't move.
+    """
+    if harness is None:
+        return None
+    try:
+        return await _move_legacy_pick(conv, conversation_store, harness, model_options)
+    except Exception:
+        _logger.warning("Couldn't move an agent session's earlier default", exc_info=True)
+        return None
+
+
+async def _move_legacy_pick(
+    conv: Conversation,
+    conversation_store: ConversationStore,
+    harness: str,
+    model_options: Callable[[str], Any],
+) -> str | None:
+    import asyncio
+
+    if conv.labels.get(DEFAULTS_APPLIED_LABEL_KEY) != _LEGACY_DEFAULTS_APPLIED:
+        return None
+    target: str | None = None
+    if conv.model_override is not None and harness.startswith("claude"):
+        try:
+            rows = await _usable_rows(harness, model_options)
+        except Exception:
+            _logger.debug("model options unavailable for %s", harness, exc_info=True)
+            return None
+        if not rows:
+            return None  # Ask again once the host lists its models.
+        earlier, current = strongest_model(rows), pick_default_model(harness, rows)
+        if conv.model_override == earlier and current not in (None, earlier):
+            target = current
+
+    def write() -> str | None:
+        fresh = conversation_store.get_conversation(conv.id)
+        if fresh is None or fresh.labels.get(DEFAULTS_APPLIED_LABEL_KEY) != (
+            _LEGACY_DEFAULTS_APPLIED
+        ):
+            return None
+        # Re-read: a pick made while the host listed its models wins.
+        moved = (
+            target if target is not None and fresh.model_override == conv.model_override else None
+        )
+        conversation_store.update_conversation_with_changes(
+            conv.id,
+            **({"model_override": moved} if moved is not None else {}),
+            label_updates={DEFAULTS_APPLIED_LABEL_KEY: DEFAULTS_APPLIED},
+        )
+        return moved
+
+    moved = await asyncio.to_thread(write)
+    if moved is not None:
+        _logger.info(
+            "Agent session moved off a model its host names no default",
+            extra={"session_id": conv.id, "model_override": moved},
+        )
+    return moved
