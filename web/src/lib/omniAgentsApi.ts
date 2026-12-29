@@ -301,12 +301,14 @@ export interface OmniAgentSpend {
   remaining_micros: number | null;
   over_limit: boolean;
   tasks: {
-    /** `not_calculated` until the first cost snapshot is built. */
-    status: "ready" | "not_calculated" | "untracked";
-    /** How many days back task costs reach. */
+    status: "ready" | "untracked";
+    /** Days of this month the costs cover, counting today. */
     days: number;
-    as_of: number | null;
+    /** This month's cost of the sessions linked to each task and the tickets working on it. */
     by_task: Record<string, number>;
+    /** The rest of the month, which no task's sessions spent; with the tasks it adds up to
+     * `spent_micros`. */
+    coordination_micros?: number;
     /** By task: what other agents paid for its milestones on their boards. */
     via?: Record<string, PaidByAgent[]>;
     refreshing?: boolean;

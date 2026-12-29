@@ -103,7 +103,12 @@ function spendBody(overrides: Record<string, unknown> = {}) {
     limit_micros: 500_000_000,
     remaining_micros: 188_000_000,
     over_limit: false,
-    tasks: { status: "ready", days: 90, as_of: now, by_task: { "t-own": 4_500_000 } },
+    tasks: {
+      status: "ready",
+      days: 29,
+      by_task: { "t-own": 4_500_000 },
+      coordination_micros: 307_500_000,
+    },
     ...overrides,
   };
 }
@@ -306,20 +311,22 @@ describe("AgentTasksPanel", () => {
     );
     expect(await screen.findByTestId("agent-spend")).toHaveTextContent("$312 of $500 this month");
     expect(screen.getByTestId("task-row-extra-t-own")).toHaveTextContent("$4.50");
+    // What no task's sessions spent is listed apart, so it and the tasks add up to the month.
+    expect(screen.getByTestId("agent-spend-coordination")).toHaveTextContent("Coordination: $308");
     // A ticket with no cost of its own, like one working on another task, shows none.
     expect(screen.queryByTestId("task-row-extra-t-new")).not.toBeInTheDocument();
     // A task handed to another agent is that agent's cost, not this one's.
     expect(screen.queryByTestId("task-row-extra-t-handed")).not.toBeInTheDocument();
   });
 
-  it("shows spend with no limit, and no task costs before they're calculated", async () => {
+  it("shows spend with no limit, and no cost on a task nothing has charged yet", async () => {
     renderPanel(
       [task({ id: "t-own", title: "Answer the release question" })],
       "conv_1",
       spendBody({
         limit_micros: null,
         remaining_micros: null,
-        tasks: { status: "not_calculated", days: 90, as_of: null, by_task: {} },
+        tasks: { status: "ready", days: 29, by_task: {} },
       }),
     );
     expect(await screen.findByTestId("agent-spend")).toHaveTextContent("$312 this month");
@@ -336,8 +343,7 @@ describe("AgentTasksPanel", () => {
       spendBody({
         tasks: {
           status: "ready",
-          days: 90,
-          as_of: now,
+          days: 29,
           by_task: { "t-own": 4_500_000 },
           via: {
             "t-own": [{ agent_id: "p-prs", agent_name: "Authoring PRs", micros: 2_500_000 }],

@@ -262,6 +262,15 @@ function AgentTaskList({
               {spendSummary(spend)}
             </p>
           )}
+          {spend && showSpend && spend.tasks.status === "ready" && (
+            <p
+              className="text-xs text-muted-foreground"
+              data-testid="agent-spend-coordination"
+              title="Approximate: what sessions linked to no task spent this month, such as planning and chat. With the tasks' costs it adds up to the month."
+            >
+              Coordination: {formatUsd(spend.tasks.coordination_micros ?? 0)}
+            </p>
+          )}
         </section>
       )}
       {rows.length === 0 && approvals.items.length === 0 ? (
