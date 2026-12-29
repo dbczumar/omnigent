@@ -9,6 +9,8 @@ export interface FinishedFold {
   expanded: boolean;
   /** The end stages show as one Finished control. */
   folded: boolean;
+  /** The end stages fold at all; a drag still reveals them, as strips. */
+  foldable: boolean;
   /** Opens Finished, then focuses the control that folds it again. */
   open: () => void;
   /**
@@ -28,10 +30,13 @@ export function useFinishedFold({
   ends,
   searching,
   holdOpen = false,
+  foldSingle = false,
 }: {
   ends: readonly FactoryStage[];
   searching: boolean;
   holdOpen?: boolean;
+  /** Folds a lone end stage too, so the active lanes get its width. */
+  foldSingle?: boolean;
 }): FinishedFold {
   const [expanded, setExpanded] = useState(false);
   const scope = useRef<HTMLDivElement>(null);
@@ -43,7 +48,7 @@ export function useFinishedFold({
     const control = expanded ? "[data-fold-finished]" : "[data-open-finished]";
     scope.current?.querySelector<HTMLElement>(control)?.focus();
   }, [expanded]);
-  const foldable = ends.length > 1 && !searching;
+  const foldable = (ends.length > 1 || (foldSingle && ends.length === 1)) && !searching;
   const toggle = (next: boolean) => {
     refocus.current = true;
     setExpanded(next);
@@ -52,6 +57,7 @@ export function useFinishedFold({
   return {
     expanded,
     folded: foldable && !expanded && !holdOpen,
+    foldable,
     open: () => toggle(true),
     foldControlFor: (stage) => (foldable && stage === ends[0] ? close : undefined),
     scope,

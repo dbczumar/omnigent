@@ -97,6 +97,7 @@ export function ProjectLinkCreate({
           type="button"
           size="sm"
           variant={compact ? "ghost" : "outline"}
+          className="mobile-touch-target"
           disabled={disabled || !available}
           onClick={() => setDialogInstance({})}
         >
