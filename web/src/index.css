@@ -1295,6 +1295,24 @@ html:not(.dark) .conversations-sidebar:not(.is-peek) {
   }
 }
 
+/* An agent's round orb sits wholly below the header: the thread and its navigation start under it. */
+.chat-header:has(> [data-factory-lead-avatar="round"])
+  ~ main[data-session-id]
+  .chat-conversation-content[data-clears-header] {
+  @variant md {
+    padding-top: 9.5rem;
+  }
+}
+
+.chat-header:has(> [data-factory-lead-avatar="round"])
+  ~ main[data-session-id]
+  .chat-jump-to-top
+  > button {
+  @variant md {
+    translate: 0 96px;
+  }
+}
+
 .session-chat-transcript > [role="log"] {
   @variant max-md {
     --chat-edge-fade: linear-gradient(
