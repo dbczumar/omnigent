@@ -1299,13 +1299,16 @@ def create_hosts_router(
         before the session exists. Both are ``None`` outside an agent's project.
 
         :param project_id: The project the chat is filed in.
-        :raises HTTPException: as ``model-options``.
+        :raises HTTPException: as ``model-options``, and 404 when the caller
+            can't read the project, the same as for an unknown id.
         """
+        from omnigent.omni_agents.automations import is_agent_project
         from omnigent.omni_agents.launch_defaults import (
             default_effort,
             default_model,
-            is_agent_project_id,
+            read_project,
         )
+        from omnigent.server.omni_agents import shared_agent_projects
 
         user_id = require_user(request, auth_provider)
         host = await asyncio.to_thread(host_store.get_host, host_id)
@@ -1317,7 +1320,22 @@ def create_hosts_router(
         if conn is None:
             raise _host_absent_error(host)
         canonical = canonicalize_harness(harness) or harness
-        if not await asyncio.to_thread(is_agent_project_id, project_id):
+        project = await asyncio.to_thread(read_project, project_id)
+        readable = project is not None and (
+            user_id is None
+            or project.user_id == user_id
+            or bool(
+                await asyncio.to_thread(
+                    shared_agent_projects,
+                    getattr(request.app.state, "factory", None),
+                    user_id,
+                    [project_id],
+                )
+            )
+        )
+        if not readable:
+            raise HTTPException(status_code=404, detail="project not found")
+        if not is_agent_project(project):
             return {"model": None, "effort": None}
         _require_harness_setup_support(conn, "pre-launch model listing")
 
