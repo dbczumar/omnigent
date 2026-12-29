@@ -41,18 +41,20 @@ PROJECT_INSTRUCTIONS_REST_NOTICE = (
     "Omnigent: more of this session's guidance changed after it launched. The sections "
     "below replace the matching guidance Omnigent supplied earlier "
     + _PRESERVED_CONTEXT_NOTICE
-    + "Follow them from now on. "
-    + _SAVED_OUTPUT_PREVIEW_SUFFIX
+    + "If anything here conflicts with the mandate or role in the other payload, that payload "
+    "wins. Follow them from now on. " + _SAVED_OUTPUT_PREVIEW_SUFFIX
 )
-#: Opens a payload that is still too long to show whole. Claude Code saves the full payload
-#: and shows only a preview, so this line tells the model to read the rest before replying.
+#: Claude Code saves hook context longer than this and shows the model only a preview.
+HOOK_CONTEXT_CAP_CHARS = 10_000
+#: Opens a payload the cap would cut. The full payload is saved, so this line tells the model
+#: to read it before replying.
 SAVED_FULL_TEXT_NOTICE = (
     "Omnigent: the full instructions for this session are longer than this message shows. "
     "They are in the saved output file. Read that whole file before replying.\n\n"
 )
 
-#: Claude Code shows the model only a short preview of hook context over 10,000
-#: characters and saves the rest to a file, so a larger update is cut to what changed.
+#: The most an update carries in one payload. It sits under the cap so a small change to a
+#: whole update still arrives inline, and a larger one is split or sent as its changed sections.
 INLINE_UPDATE_BUDGET_CHARS = 9_000
 
 #: An Omni Agent's mandate heading. Its rules come first among the agent's layers.
@@ -114,8 +116,12 @@ def split_binding_sections(text: str) -> tuple[str, str]:
 
 
 def _inline(payload: str) -> str:
-    """The payload, led by a line that points to the saved file when it is too long to show."""
-    if len(payload) <= INLINE_UPDATE_BUDGET_CHARS:
+    """The payload, led by a line that points to the saved file when the cap would cut it.
+
+    A payload under the cap is shown whole, so it gets no line. One over the cap is saved in
+    full, and the line is what tells the model to read that file.
+    """
+    if len(payload) <= HOOK_CONTEXT_CAP_CHARS:
         return payload
     return SAVED_FULL_TEXT_NOTICE + payload
 
@@ -123,17 +129,29 @@ def _inline(payload: str) -> str:
 def startup_context_parts(update: str, launch: str) -> tuple[str, str]:
     """The SessionStart context as its binding part and its rest, each for its own hook.
 
-    Claude Code saves a hook's context over its cap and shows only a preview, so each part
-    is a separate payload and the binding part is never behind the launch text. An update
-    replaces the launch text's binding sections, so only the update's are kept.
+    An update replaces the launch text's binding sections, and a section it resends replaces
+    the launch copy under the same heading. Text that fits in one payload stays whole, in its
+    original order. Otherwise each part is its own payload, so the binding part is never
+    behind the launch text in a preview.
 
     :param update: The session's saved update notice and text, or ``""``.
     :param launch: The launch text, or ``""``.
     """
-    update_binding, update_rest = split_binding_sections(update)
-    launch_binding, launch_rest = split_binding_sections(launch)
-    rest = "\n\n".join(part for part in (update_rest, launch_rest) if part)
-    return _inline(update_binding or launch_binding), _inline(rest)
+    update_sections = _sections(update)
+    update_headings = {h for h in map(_heading, update_sections) if h}
+    update_binding = [s for s in update_sections if _is_binding(s)]
+    kept_launch = [
+        s
+        for s in _sections(launch)
+        if not (update_binding and _is_binding(s)) and _heading(s) not in update_headings
+    ]
+    whole = "\n\n".join([*update_sections, *kept_launch])
+    if len(whole) <= INLINE_UPDATE_BUDGET_CHARS:
+        return whole, ""
+    binding = [*update_binding, *(s for s in kept_launch if _is_binding(s))]
+    rest = [s for s in update_sections if not _is_binding(s)]
+    rest += [s for s in kept_launch if not _is_binding(s)]
+    return _inline("\n\n".join(binding)), _inline("\n\n".join(rest))
 
 
 def _changed_sections(text: str, earlier: Sequence[str | None]) -> tuple[list[str], str] | None:
@@ -225,14 +243,14 @@ def deliver_claude_instructions_update(
     :param earlier: As for :func:`compose_project_instructions_parts`.
     """
     from omnigent.harnesses.claude_native.bridge import (
-        write_instructions_rest_update,
         write_instructions_update,
         write_startup_instructions_update,
     )
 
     binding, rest = compose_project_instructions_parts(text, earlier=earlier)
-    write_instructions_rest_update(bridge_dir, rest)
-    write_instructions_update(bridge_dir, binding)
+    # One atomic write for both parts, so a prompt never reads a binding and a rest from
+    # different updates.
+    write_instructions_update(bridge_dir, binding, rest)
     startup = (
         PROJECT_INSTRUCTIONS_SESSION_START_NOTICE + text
         if text

@@ -73,7 +73,7 @@ def test_an_unknown_process_text_gets_the_whole_text_with_the_mandate_first() ->
     assert "Be brief." not in binding and len(binding) <= INLINE_UPDATE_BUDGET_CHARS
     # The guidance is itself over the cap, so the rest leads with the saved-output line.
     assert rest.startswith(SAVED_FULL_TEXT_NOTICE) and PROJECT_INSTRUCTIONS_REST_NOTICE in rest
-    assert "Be brief." in rest
+    assert "Be brief." in rest and "that payload wins" in rest
 
 
 def test_a_mandate_over_the_cap_leads_with_the_saved_line() -> None:
@@ -117,3 +117,13 @@ def test_a_reordering_alone_gets_the_whole_text() -> None:
 
     assert binding.startswith(PROJECT_INSTRUCTIONS_UPDATED_NOTICE) and "Sign as Ada." in binding
     assert "Be brief." in rest
+
+
+def test_a_binding_under_the_cap_gets_no_saved_line() -> None:
+    new = _guidance("Keep a log. " * 620)
+
+    binding, _ = compose_project_instructions_parts(new, earlier=None)
+
+    # Claude Code shows a payload under its cap whole, so no line is needed.
+    assert not binding.startswith(SAVED_FULL_TEXT_NOTICE)
+    assert AGENT_MANDATE_HEADING in binding and len(binding) < 10_000

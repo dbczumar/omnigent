@@ -135,24 +135,44 @@ CLAUDE_FRAMEWORK_CONTEXT_FILE = "pending_framework_context.txt"
 CLAUDE_FRAMEWORK_CONTEXT_PROMPT_FILE = "pending_framework_context.prompt"
 CLAUDE_STARTUP_CONTEXT_FILE = "startup_context.txt"
 CLAUDE_STARTUP_PROMPT_FILE = "startup_prompt.txt"
+# The binding and rest parts of one update, as one JSON file so no prompt reads parts from
+# two writes. Each part is delivered once per generation; see ``read_instructions_update``.
 CLAUDE_INSTRUCTIONS_UPDATE_FILE = "instructions_update.txt"
-# The sections that don't bind most, sent by a second hook so each payload fits its cap.
-CLAUDE_INSTRUCTIONS_UPDATE_REST_FILE = "instructions_update_rest.txt"
+_INSTRUCTIONS_UPDATE_DELIVERED_PREFIX = "instructions_update_delivered."
 CLAUDE_STARTUP_INSTRUCTIONS_UPDATE_FILE = "startup_instructions_update.txt"
 
 
-def write_instructions_update(bridge_dir: Path, text: str) -> None:
-    """Transport composed project guidance to the next prompt hook."""
-    _write_private_file(bridge_dir / CLAUDE_INSTRUCTIONS_UPDATE_FILE, text)
+def write_instructions_update(bridge_dir: Path, binding: str, rest: str = "") -> None:
+    """Publish one update's binding and rest parts together, in one atomic file."""
+    payload = {"generation": secrets.token_hex(16), "binding": binding, "rest": rest}
+    _write_private_file(bridge_dir / CLAUDE_INSTRUCTIONS_UPDATE_FILE, json.dumps(payload))
 
 
-def write_instructions_rest_update(bridge_dir: Path, text: str) -> None:
-    """Transport the rest of composed project guidance; empty text clears a stale one."""
-    path = bridge_dir / CLAUDE_INSTRUCTIONS_UPDATE_REST_FILE
-    if text:
-        _write_private_file(path, text)
+def read_instructions_update(bridge_dir: Path, part: str | None) -> str:
+    """Return the update's *part* ("binding", "rest", or ``None`` for both) once per generation.
+
+    The hooks for the two parts run in parallel and read the same file, so neither can take it
+    away from the other. Each part's marker records the generation it delivered.
+    """
+    try:
+        payload = json.loads((bridge_dir / CLAUDE_INSTRUCTIONS_UPDATE_FILE).read_text("utf-8"))
+        generation = str(payload["generation"])
+        parts = {"binding": str(payload["binding"]), "rest": str(payload["rest"])}
+    except (OSError, ValueError, KeyError, TypeError):
+        return ""
+    kind = part or "all"
+    if kind == "all":
+        text = "\n\n".join(value for value in parts.values() if value)
     else:
-        path.unlink(missing_ok=True)
+        text = parts.get(kind, "")
+    marker = bridge_dir / f"{_INSTRUCTIONS_UPDATE_DELIVERED_PREFIX}{kind}"
+    with contextlib.suppress(OSError):
+        if marker.read_text("utf-8") == generation:
+            return ""
+    if not text:
+        return ""
+    _write_private_file(marker, generation)
+    return text
 
 
 def write_startup_instructions_update(bridge_dir: Path, text: str) -> None:
@@ -2154,7 +2174,6 @@ def prepare_bridge_dir(
         # rewrites it on cold launch.
         for filename in (
             CLAUDE_INSTRUCTIONS_UPDATE_FILE,
-            CLAUDE_INSTRUCTIONS_UPDATE_REST_FILE,
             CLAUDE_STARTUP_INSTRUCTIONS_UPDATE_FILE,
             _SERVER_FILE,
             _STATE_FILE,
@@ -3016,7 +3035,7 @@ def build_hook_settings(
         (
             "instructions-update-rest",
             "instructions-update",
-            CLAUDE_INSTRUCTIONS_UPDATE_REST_FILE,
+            CLAUDE_INSTRUCTIONS_UPDATE_FILE,
             ("--part", "rest"),
         ),
     ):

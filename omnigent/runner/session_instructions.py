@@ -130,10 +130,18 @@ def transfer_session_instructions(source_session_id: str, target_session_id: str
 
 
 def session_instructions_update(session_id: str) -> str | None:
-    """Return changed text only for a process this runner knows has the hidden hook."""
-    if session_id not in _given:
-        return None
+    """Return the current text when a turn's process may hold other guidance, else ``None``.
+
+    A session with no launch record here was launched by an earlier runner process, such as
+    one reattached after a restart. Its text is unknown, so the update restates the whole
+    guidance and holds it as unknown until the write returns.
+    """
     current = latest_session_instructions(session_id)
+    if session_id not in _given:
+        if not current:
+            return None
+        remember_given_instructions(session_id, None)
+        mark_delivery_unresolved(session_id)
     # A cancelled turn may have consumed an edit that has since been reverted.
     if current == _given[session_id] and current == _pending.get(session_id, current):
         return None

@@ -22,8 +22,6 @@ from omnigent.harnesses.claude_native.bridge import (
     BRIDGE_ID_LABEL_KEY,
     CLAUDE_FRAMEWORK_CONTEXT_FILE,
     CLAUDE_FRAMEWORK_CONTEXT_PROMPT_FILE,
-    CLAUDE_INSTRUCTIONS_UPDATE_FILE,
-    CLAUDE_INSTRUCTIONS_UPDATE_REST_FILE,
     CLAUDE_STARTUP_CONTEXT_FILE,
     CLAUDE_STARTUP_INSTRUCTIONS_UPDATE_FILE,
     _offset_after_last_main_reply,
@@ -34,6 +32,7 @@ from omnigent.harnesses.claude_native.bridge import (
     read_bridge_id,
     read_claude_session_id,
     read_claude_status_model,
+    read_instructions_update,
     read_permission_hook_config,
     read_seen_claude_session_ids,
     record_hook_event,
@@ -1495,21 +1494,15 @@ def _main_framework_context(
     """Return persistent startup context or consume one pending prompt notice."""
     args = _parse_evaluate_policy_args(argv)
     payload = sys.stdin.read()
-    filename = CLAUDE_STARTUP_CONTEXT_FILE if startup else CLAUDE_FRAMEWORK_CONTEXT_FILE
     if instructions_update:
-        filename = (
-            CLAUDE_INSTRUCTIONS_UPDATE_REST_FILE
-            if args.part == "rest"
-            else CLAUDE_INSTRUCTIONS_UPDATE_FILE
+        return _emit_additional_context(
+            "UserPromptSubmit",
+            read_instructions_update(Path(args.bridge_dir), args.part),
         )
+    filename = CLAUDE_STARTUP_CONTEXT_FILE if startup else CLAUDE_FRAMEWORK_CONTEXT_FILE
     path = Path(args.bridge_dir) / filename
     prompt_path = Path(args.bridge_dir) / CLAUDE_FRAMEWORK_CONTEXT_PROMPT_FILE
-    claimed_path = None
     try:
-        if instructions_update:
-            claimed = path.with_name(f"{path.name}.{secrets.token_hex(16)}.claimed")
-            os.rename(path, claimed)
-            claimed_path = path = claimed
         if startup:
             launch = ""
             with contextlib.suppress(FileNotFoundError):
@@ -1527,27 +1520,21 @@ def _main_framework_context(
         else:
             text = path.read_text(encoding="utf-8")
         if not startup:
-            if not instructions_update and not _context_matches_prompt(prompt_path, payload):
+            if not _context_matches_prompt(prompt_path, payload):
                 # Another prompt's context, e.g. one written after Claude queued this prompt.
                 return 0
-            if not instructions_update:
-                path.unlink(missing_ok=True)
-                prompt_path.unlink(missing_ok=True)
+            path.unlink(missing_ok=True)
+            prompt_path.unlink(missing_ok=True)
     except OSError:
         return 0
-    finally:
-        if claimed_path is not None:
-            with contextlib.suppress(OSError):
-                claimed_path.unlink(missing_ok=True)
+    return _emit_additional_context("SessionStart" if startup else "UserPromptSubmit", text)
+
+
+def _emit_additional_context(event_name: str, text: str) -> int:
     if text:
         sys.stdout.write(
             json.dumps(
-                {
-                    "hookSpecificOutput": {
-                        "hookEventName": "SessionStart" if startup else "UserPromptSubmit",
-                        "additionalContext": text,
-                    }
-                }
+                {"hookSpecificOutput": {"hookEventName": event_name, "additionalContext": text}}
             )
         )
     return 0
