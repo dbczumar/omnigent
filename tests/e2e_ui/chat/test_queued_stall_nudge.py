@@ -3,12 +3,13 @@
 A session with no runner bound is offline, so the server saves the app's note to the
 session's queue instead of delivering it. Chats show that queued copy beside the
 person's own queued messages, and only the origin the server stamps tells the two apart.
-The browser must render the note as the same quiet status line it shows once delivered,
-and must not show its raw prompt as a bubble.
+The browser must treat the note as it treats the delivered one: left out while the
+hand-off's stuck line covers it, and never shown as a bubble with its raw prompt.
 """
 
 from __future__ import annotations
 
+import os
 import uuid
 from pathlib import Path
 
@@ -23,7 +24,6 @@ from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConver
 from tests._helpers.session import post_session_bundle
 from tests.e2e_ui.conftest import _build_hello_world_bundle, _server_state, seed_committed_items
 
-_SCREENSHOTS = Path("/ephemeral/omni-agents/context-layer-engineer/scratch-t450/shots")
 _NOTE = (
     "[System: Hand-off not started after 237 min]\n"
     "The agent hasn't started it 237 min after this chat handed it over, so it's "
@@ -94,10 +94,11 @@ def test_queued_stall_nudge_for_an_offline_session_is_not_the_persons_bubble(
         expect(page.get_by_text("HANDED_OFF_TASK")).to_have_count(0)
         expect(page.get_by_text("Tell the person now")).to_have_count(0)
 
-        name = "desktop" if viewport["width"] >= 768 else "phone"
-        _SCREENSHOTS.mkdir(parents=True, exist_ok=True)
-        page.screenshot(
-            path=_SCREENSHOTS / f"queued-stall-nudge-{name}.png", animations="disabled"
-        )
+        folder = os.environ.get("OMNIGENT_E2E_SCREENSHOT_DIR")
+        if folder:
+            name = "desktop" if viewport["width"] >= 768 else "phone"
+            page.screenshot(
+                path=str(Path(folder) / f"queued-stall-nudge-{name}.png"), animations="disabled"
+            )
     finally:
         httpx.delete(f"{live_server}/v1/sessions/{session_id}", timeout=10.0)
