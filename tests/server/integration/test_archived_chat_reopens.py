@@ -3,7 +3,8 @@
 Covers ``POST /v1/sessions/{id}/events`` on an archived session: the message goes
 through the Undo unarchive before its turn is admitted, so the turn's tool routes
 see a live chat. No runner is bound in these tests, so the assertions stop before
-turn dispatch and check the stored archive flag.
+turn dispatch and check the stored archive flag. A post refused before its turn
+leaves the chat archived.
 """
 
 from __future__ import annotations
@@ -13,6 +14,7 @@ import uuid
 import httpx
 import pytest
 
+from omnigent.entities.conversation import FAILURE_WATCH_ORIGIN
 from omnigent.runner.identity import (
     ORCHESTRATION_SOURCE_HEADER,
     RUNNER_TUNNEL_TOKEN_HEADER,
@@ -42,6 +44,7 @@ async def test_person_message_unarchives_the_chat(client: httpx.AsyncClient) -> 
 
     response = await client.post(f"/v1/sessions/{session_id}/events", json=_MESSAGE)
 
+    assert response.status_code != 403, response.text
     assert "archived" not in response.text
     session = await client.get(f"/v1/sessions/{session_id}")
     assert session.json()["archived"] is False
@@ -60,6 +63,19 @@ async def test_agent_message_also_reopens_the_chat(client: httpx.AsyncClient, db
         f"/v1/sessions/{session_id}/events", json=_MESSAGE, headers=headers
     )
 
+    assert response.status_code != 403, response.text
     assert "archived" not in response.text
     session = await client.get(f"/v1/sessions/{session_id}")
     assert session.json()["archived"] is False
+
+
+async def test_refused_message_leaves_the_chat_archived(client: httpx.AsyncClient) -> None:
+    """A message refused before its turn starts doesn't reopen the chat."""
+    session_id = await _archived_chat(client)
+    reserved = {**_MESSAGE, "data": {**_MESSAGE["data"], "origin": FAILURE_WATCH_ORIGIN}}
+
+    response = await client.post(f"/v1/sessions/{session_id}/events", json=reserved)
+
+    assert response.status_code == 403, response.text
+    session = await client.get(f"/v1/sessions/{session_id}")
+    assert session.json()["archived"] is True
