@@ -2,15 +2,22 @@
 
 from __future__ import annotations
 
+import shutil
+import uuid
+
 from omnigent.runtime.project_instructions_notice import (
     AGENT_MANDATE_HEADING,
     INLINE_UPDATE_BUDGET_CHARS,
     PROJECT_INSTRUCTIONS_CHANGED_SECTIONS_NOTICE,
     PROJECT_INSTRUCTIONS_REST_NOTICE,
+    PROJECT_INSTRUCTIONS_SESSION_START_CHANGED_NOTICE,
+    PROJECT_INSTRUCTIONS_SESSION_START_NOTICE,
     PROJECT_INSTRUCTIONS_UPDATED_NOTICE,
     SAVED_FULL_TEXT_NOTICE,
     compose_project_instructions_parts,
     compose_project_instructions_update,
+    compose_session_start_update,
+    deliver_claude_instructions_update,
 )
 
 _GUIDANCE = "## Omni Agent\nYou are Omni.\n\n### How you talk\n" + "Be brief. " * 1200
@@ -127,3 +134,48 @@ def test_a_binding_under_the_cap_gets_no_saved_line() -> None:
     # Claude Code shows a payload under its cap whole, so no line is needed.
     assert not binding.startswith(SAVED_FULL_TEXT_NOTICE)
     assert AGENT_MANDATE_HEADING in binding and len(binding) < 10_000
+
+
+def test_a_session_start_after_a_large_edit_carries_only_what_changed_since_launch() -> None:
+    launched = _guidance("Sign as Ada.")
+    # A later delivered edit isn't in the launch prompt, so /clear must still carry it.
+    current = _guidance("Sign as Grace.", skills="## Preferences\nShort replies.")
+
+    update = compose_session_start_update(current, launched=(launched,))
+
+    assert update.startswith(PROJECT_INSTRUCTIONS_SESSION_START_CHANGED_NOTICE)
+    assert len(update) <= INLINE_UPDATE_BUDGET_CHARS
+    assert "Sign as Grace." in update and "Short replies." in update
+    assert "Be brief." not in update
+
+
+def test_a_session_start_adds_nothing_when_the_text_is_the_launch_text() -> None:
+    launched = _guidance("Sign as Ada.")
+    assert compose_session_start_update(launched, launched=(launched,)) == ""
+
+
+def test_a_session_start_without_the_launch_text_carries_the_whole_text() -> None:
+    small = compose_session_start_update("Sign as Grace.", launched=None)
+    assert small == PROJECT_INSTRUCTIONS_SESSION_START_NOTICE + "Sign as Grace."
+    large = compose_session_start_update(_guidance("Sign as Grace."), launched=None)
+    assert large.startswith(PROJECT_INSTRUCTIONS_SESSION_START_NOTICE) and "Be brief." in large
+
+
+def test_delivery_says_whether_the_model_sees_the_whole_update() -> None:
+    from omnigent.harnesses.claude_native.bridge import bridge_dir_for_bridge_id
+
+    bridge = bridge_dir_for_bridge_id(f"size-test-{uuid.uuid4().hex}")
+    bridge.mkdir(parents=True, mode=0o700)
+    old = _guidance("Sign as Ada.")
+    # A change to the long Omni guidance itself can't be cut below the cap.
+    over_cap = _guidance("Sign as Ada.").replace("Be brief. ", "Be kind. ")
+
+    try:
+        assert deliver_claude_instructions_update(
+            bridge, _guidance("Sign as Grace."), earlier=(old,), launched=(old,)
+        )
+        assert not deliver_claude_instructions_update(
+            bridge, over_cap, earlier=(old,), launched=(old,)
+        )
+    finally:
+        shutil.rmtree(bridge, ignore_errors=True)

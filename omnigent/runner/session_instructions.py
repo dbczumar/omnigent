@@ -32,6 +32,8 @@ _latest: dict[str, str] = {}
 _latest_sdk: dict[str, str] = {}
 _latest_skills: dict[str, frozenset[str]] = {}
 _given: dict[str, str | None] = {}
+# The text each process launched with, which its launch prompt keeps after /clear or compaction.
+_launched: dict[str, str | None] = {}
 # Marks a session whose last delivery attempt failed, so the next turn always retries.
 _UNRESOLVED = object()
 _pending: dict[str, object] = {}
@@ -84,6 +86,7 @@ def forget_session_instructions(session_id: str) -> None:
     _latest_sdk.pop(session_id, None)
     _latest_skills.pop(session_id, None)
     _given.pop(session_id, None)
+    _launched.pop(session_id, None)
     _pending.pop(session_id, None)
 
 
@@ -108,10 +111,19 @@ def latest_session_skills(session_id: str) -> frozenset[str]:
     return _latest_skills.get(session_id, frozenset())
 
 
-def remember_given_instructions(session_id: str, text: str | None) -> None:
+def remember_given_instructions(
+    session_id: str, text: str | None, *, launch: bool = False
+) -> None:
     """Record launch or completed delivery text, kept until the session is deleted."""
     _given[session_id] = text
+    if launch:
+        _launched[session_id] = text
     _pending.pop(session_id, None)
+
+
+def launched_instructions(session_id: str) -> tuple[str | None] | None:
+    """``(text,)`` with the text the session's process launched with, or ``None`` if unknown."""
+    return (_launched[session_id],) if session_id in _launched else None
 
 
 def transfer_session_instructions(source_session_id: str, target_session_id: str) -> None:
@@ -122,10 +134,15 @@ def transfer_session_instructions(source_session_id: str, target_session_id: str
         pending_known = source_session_id in _pending
         pending = _pending.get(source_session_id)
         remember_given_instructions(target_session_id, _given[source_session_id])
+        if source_session_id in _launched:
+            _launched[target_session_id] = _launched[source_session_id]
+        else:
+            _launched.pop(target_session_id, None)
         if pending_known:
             _pending[target_session_id] = pending
     else:
         _given.pop(target_session_id, None)
+        _launched.pop(target_session_id, None)
         _pending.pop(target_session_id, None)
 
 
@@ -194,17 +211,22 @@ def deliver_in_claim_order(
     *,
     publication: int,
     earlier: tuple[str | None, ...] | None = None,
-) -> None:
+    launched: tuple[str | None] | None = None,
+) -> bool | None:
     """Write *text* to *bridge_dir* unless a later-claimed publication was accepted there.
 
     :param earlier: The texts the process may hold, from :func:`held_instructions`.
+    :param launched: The process's launch text, from :func:`launched_instructions`.
+    :returns: Whether the update fits inline, or ``None`` when it was skipped.
     """
     with _write_lock:
         if _written.get(bridge_dir, 0) > publication:
-            return
+            return None
         # Accepted before the writes, so a failed write still fences older publications.
         _written[bridge_dir] = publication
-        deliver_claude_instructions_update(bridge_dir, text, earlier=earlier)
+        return deliver_claude_instructions_update(
+            bridge_dir, text, earlier=earlier, launched=launched
+        )
 
 
 def advance_publication_barrier(bridge_dir: Path, *, publication: int) -> None:

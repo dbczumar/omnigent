@@ -196,6 +196,32 @@ def is_budget_exhausted(host_id: str | None, harness: str | None, model: str | N
     return bool(model) and model.lower() in budget_exhausted_models(host_id, harness)
 
 
+#: How long a model that never answered a run is passed over on its host. Much
+#: shorter than the budget skip, so one bad minute doesn't drop a model for good.
+UNRESPONSIVE_SKIP_S = 30 * 60
+# (host id, harness, lowercased model) -> monotonic time it was seen unresponsive.
+_unresponsive: dict[tuple[str, str, str], float] = {}
+
+
+def note_model_unresponsive(host_id: str | None, harness: str | None, model: str | None) -> None:
+    """Remember that *model* never answered on *host_id*, so launches there pass it over."""
+    if host_id and harness and model:
+        _unresponsive[(host_id, harness, model.lower())] = time.monotonic()
+
+
+def _skipped_models(host_id: str | None, harness: str | None) -> frozenset[str]:
+    """The models a launch on *host_id* passes over: out of budget, or recently unresponsive."""
+    if not host_id or not harness:
+        return frozenset()
+    cutoff = time.monotonic() - UNRESPONSIVE_SKIP_S
+    for key in [key for key, seen in _unresponsive.items() if seen < cutoff]:
+        del _unresponsive[key]
+    unresponsive = frozenset(
+        model for host, kind, model in _unresponsive if host == host_id and kind == harness
+    )
+    return budget_exhausted_models(host_id, harness) | unresponsive
+
+
 #: How long the model an agent last answered on is preferred for its new sessions.
 ANSWERED_MODEL_TTL_S = 24 * 60 * 60
 # Agent project id -> (concrete model a session there last answered on, monotonic time).
@@ -315,7 +341,7 @@ async def default_model(
     """
     try:
         rows = await _usable_rows(harness, model_options)
-        skip = budget_exhausted_models(host_id, harness)
+        skip = _skipped_models(host_id, harness)
         return _answered_row(rows, proven, skip) or pick_default_model(harness, rows, skip=skip)
     except Exception:
         _logger.debug("model options unavailable for %s", harness, exc_info=True)
@@ -538,7 +564,7 @@ async def _repin_retired(
 
     if harness is None or not await asyncio.to_thread(_is_agent_session, conv):
         return None
-    skip = budget_exhausted_models(conv.host_id, harness) | {retired.lower()}
+    skip = _skipped_models(conv.host_id, harness) | {retired.lower()}
     target = pick_default_model(harness, await _usable_rows(harness, model_options), skip=skip)
     if target is None:
         return None

@@ -14026,6 +14026,9 @@ async def _relay_runner_stream_once(
 
                     # Plain deltas need no item conversion after observation. An
                     # attached item can still introduce a tool boundary.
+                    if evt_type in _RELAY_DELTA_TYPES:
+                        # A scheduled run's watch counts streamed thinking as output.
+                        session_live_state.note_scheduled_run_output(session_id)
                     if evt_type in _RELAY_DELTA_TYPES and "item" not in event:
                         session_stream.publish(session_id, event)
                         continue

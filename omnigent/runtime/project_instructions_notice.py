@@ -4,6 +4,9 @@ import re
 from collections.abc import Sequence
 from pathlib import Path
 
+#: Chat notice code: a running Claude got only a preview of an instructions update.
+INSTRUCTIONS_PREVIEW_ONLY_CODE = "instructions_update_preview_only"
+
 #: Runner hello capability: the runner saves project-instruction updates for its sessions.
 CAP_PROJECT_INSTRUCTION_REFRESH = "project_instruction_refresh"
 
@@ -33,6 +36,14 @@ PROJECT_INSTRUCTIONS_SESSION_START_NOTICE = (
 PROJECT_INSTRUCTIONS_CHANGED_SECTIONS_NOTICE = (
     "Omnigent: this session's guidance changed after it launched. Each section below "
     "replaces the section with the same heading that Omnigent supplied earlier "
+    + _PRESERVED_CONTEXT_NOTICE
+    + "A replaced section keeps its place and rank. Follow them from now on. "
+    + _SAVED_OUTPUT_PREVIEW_SUFFIX
+)
+PROJECT_INSTRUCTIONS_SESSION_START_CHANGED_NOTICE = (
+    "Omnigent: this session's project instructions changed after it launched. Each section "
+    "below replaces the section with the same heading in the guidance Omnigent supplied at "
+    "launch "
     + _PRESERVED_CONTEXT_NOTICE
     + "A replaced section keeps its place and rank. Follow them from now on. "
     + _SAVED_OUTPUT_PREVIEW_SUFFIX
@@ -235,12 +246,52 @@ def compose_project_instructions_update(
     return compose_project_instructions_parts(text, earlier=earlier)[0]
 
 
+def compose_session_start_update(text: str | None, *, launched: tuple[str | None] | None) -> str:
+    """What a SessionStart (after /clear, compaction or resume) adds to the launch prompt.
+
+    The launch prompt keeps its text, so only what changed since launch is added once the
+    whole text would be over :data:`INLINE_UPDATE_BUDGET_CHARS`. The hook splits the result
+    into binding and rest parts, see :func:`startup_context_parts`.
+
+    :param launched: ``(text,)`` with the text the process launched with, or ``None``
+        when it isn't known.
+    :returns: The update, or ``""`` when the text is the one it launched with.
+    """
+    if launched is not None and text == launched[0]:
+        return ""
+    if not text:
+        return PROJECT_INSTRUCTIONS_REMOVED_NOTICE
+    whole = PROJECT_INSTRUCTIONS_SESSION_START_NOTICE + text
+    if len(whole) <= INLINE_UPDATE_BUDGET_CHARS:
+        return whole
+    changed = _changed_sections(text, launched) if launched is not None else None
+    if changed is not None:
+        sections, tail = changed
+        body = "\n\n".join([*sections, tail] if tail else sections)
+        return PROJECT_INSTRUCTIONS_SESSION_START_CHANGED_NOTICE + body
+    return PROJECT_INSTRUCTIONS_SESSION_START_NOTICE + "\n\n".join(_binding_first(_sections(text)))
+
+
+def update_fits_inline(*parts: str) -> bool:
+    """Whether Claude Code shows the model every payload of an update in full.
+
+    A payload over the cap reaches the model only as a saved-file preview.
+    """
+    return all(len(part) <= HOOK_CONTEXT_CAP_CHARS for part in parts)
+
+
 def deliver_claude_instructions_update(
-    bridge_dir: Path, text: str | None, *, earlier: Sequence[str | None] | None = None
-) -> None:
+    bridge_dir: Path,
+    text: str | None,
+    *,
+    earlier: Sequence[str | None] | None = None,
+    launched: tuple[str | None] | None = None,
+) -> bool:
     """Reconcile hidden prompt guidance and retain the current version for SessionStart.
 
     :param earlier: As for :func:`compose_project_instructions_parts`.
+    :param launched: As for :func:`compose_session_start_update`.
+    :returns: Whether both payloads of the prompt update fit inline, so the model sees all of it.
     """
     from omnigent.harnesses.claude_native.bridge import (
         write_instructions_update,
@@ -251,10 +302,8 @@ def deliver_claude_instructions_update(
     # One atomic write for both parts, so a prompt never reads a binding and a rest from
     # different updates.
     write_instructions_update(bridge_dir, binding, rest)
-    startup = (
-        PROJECT_INSTRUCTIONS_SESSION_START_NOTICE + text
-        if text
-        else PROJECT_INSTRUCTIONS_REMOVED_NOTICE
-    )
     # A failure here propagates, so delivery stays pending and the next turn retries.
-    write_startup_instructions_update(bridge_dir, startup)
+    write_startup_instructions_update(
+        bridge_dir, compose_session_start_update(text, launched=launched)
+    )
+    return update_fits_inline(binding, rest)
