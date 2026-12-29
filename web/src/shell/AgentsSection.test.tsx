@@ -174,6 +174,31 @@ it("highlights the agent whose thread is open", async () => {
   expect(screen.getByTestId("sidebar-agent-omni").getAttribute("aria-current")).toBeNull();
 });
 
+it("asks for the new agent's owner, which is you until service principals are supported", async () => {
+  api.listOmniAgents.mockResolvedValue([omni]);
+  api.createOmniAgent.mockResolvedValue(agent("deploys"));
+  renderSection();
+
+  fireEvent.click(await screen.findByTestId("sidebar-agents-new"));
+  fireEvent.change(await screen.findByLabelText("Name"), { target: { value: "Deploys" } });
+  expect(screen.getByRole("radiogroup", { name: "Owner" })).toBeTruthy();
+  expect(screen.getByTestId("new-agent-owner-me").getAttribute("aria-checked")).toBe("true");
+  const servicePrincipal = screen.getByTestId("new-agent-owner-service-principal");
+  expect(servicePrincipal.hasAttribute("disabled")).toBe(true);
+  fireEvent.click(servicePrincipal);
+  expect(screen.getByTestId("new-agent-owner-me").getAttribute("aria-checked")).toBe("true");
+
+  fireEvent.click(screen.getByRole("button", { name: "Create" }));
+  await waitFor(() =>
+    expect(api.createOmniAgent).toHaveBeenCalledWith({
+      name: "Deploys",
+      description: "",
+      instructions: "",
+    }),
+  );
+  await waitFor(() => expect(navigate).toHaveBeenCalledWith("/?project=Deploys"));
+});
+
 it("gives Omni no menu, since it can only be reset", async () => {
   api.listOmniAgents.mockResolvedValue([omni, agent("authoring")]);
   renderSection();
