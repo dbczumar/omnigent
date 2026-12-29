@@ -144,6 +144,7 @@ function serveProject({
   boardTickets = false,
   factoryProject = true,
   sessions = [],
+  ownerId,
 }: {
   renameError?: boolean;
   leadSession?: string | null;
@@ -152,6 +153,8 @@ function serveProject({
   boardTickets?: boolean;
   factoryProject?: boolean;
   sessions?: Conversation[];
+  /** The owner a shared project's read names. */
+  ownerId?: string;
 } = {}) {
   const state = {
     name: "Payments",
@@ -193,7 +196,12 @@ function serveProject({
         return Response.json({ id: "project-1", name: state.name });
       }
       if (url.pathname === "/v1/projects/project-1" && init?.method !== "PATCH")
-        return Response.json({ id: "project-1", name: state.name, config: { icon: "💸" } });
+        return Response.json({
+          id: "project-1",
+          name: state.name,
+          config: ownerId === undefined ? { icon: "💸" } : {},
+          ...(ownerId !== undefined && { shared: true, owner_id: ownerId }),
+        });
       if (url.pathname === "/v1/projects/project-1" && init?.method === "PATCH") {
         if (state.renameGate) await state.renameGate;
         if (state.renameError)
@@ -1477,6 +1485,16 @@ describe("ProjectHomeTitle", () => {
       expect(screen.queryByRole("button", { name: "New ticket" })).toBeNull();
     },
   );
+
+  it("names a shared project's owner as its lead for a viewer who doesn't list it", async () => {
+    serveProject({ ownerId: "sam.lee@example.com" });
+    mocks.factoryFeature = true;
+    mocks.factoryProjectId = "project-1";
+    mocks.owner = false;
+    mocks.projects = [];
+    renderTitle({ factoryAvailable: true });
+    expect(await screen.findByLabelText("Project lead: Sam Lee")).toHaveTextContent("Sam leads");
+  });
 
   it("offers the desktop Chat beside the primary New ticket, with or without a Lead session", async () => {
     const state = serveProject({ leadSession: "session-lead" });

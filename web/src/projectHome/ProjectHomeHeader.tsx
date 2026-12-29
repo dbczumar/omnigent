@@ -139,7 +139,6 @@ export function useProjectHomeConfig(projectName: string, enabled = true) {
     : undefined;
   const projectId = project?.id ?? null;
   const { data: config } = useProjectConfig(projectId);
-  const ownerId = useProjectOwnerId(projectId);
   return {
     projects,
     projectsFetching,
@@ -148,7 +147,6 @@ export function useProjectHomeConfig(projectName: string, enabled = true) {
     projectId,
     projectName: project?.name ?? projectName,
     config,
-    ownerId,
     projectsLoading,
     projectsLoaded,
   };
@@ -165,7 +163,6 @@ export function ProjectHomeTitle({ projectName: routeName }: { projectName: stri
     projectId,
     projectName,
     config,
-    ownerId,
     projectsLoading,
     projectsLoaded,
   } = useProjectHomeConfig(routeName);
@@ -174,6 +171,8 @@ export function ProjectHomeTitle({ projectName: routeName }: { projectName: stri
   const factoryFeature = useFactoryFeature();
   const serverInfo = useServerInfo();
   const { owner, projectId: factoryProjectId, betaAvailable } = useFactoryProject(projectName);
+  // Keyed on the Factory id, which a shared project has too: its viewer doesn't list it.
+  const ownerId = useProjectOwnerId(factoryProjectId);
   const location = useLocation();
   const navigate = useNavigate();
   const restoreTitleFocus = useRef(false);

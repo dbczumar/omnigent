@@ -1,7 +1,7 @@
 // A project's lead: the person accountable for it, its owner unless the owner names another.
 
 import { useQuery } from "@tanstack/react-query";
-import { getProject, type ProjectConfig } from "@/lib/projectsApi";
+import { getProject, projectByIdKey, type ProjectConfig } from "@/lib/projectsApi";
 
 /** The lead stored in *config*, or `null` when it names none and the owner leads. */
 export function storedProjectLead(config: Pick<ProjectConfig, "lead"> | undefined): string | null {
@@ -18,18 +18,17 @@ export function projectLeadId(
   return storedProjectLead(config) ?? ownerId ?? null;
 }
 
-/** The project owner's user id; `null` in single-user mode, where nobody else could lead. */
+/**
+ * The project owner's user id, from the project read navigation shares; `null` in single-user
+ * mode, where nobody else could lead. A shared project names its owner apart from the viewer.
+ */
 export function useProjectOwnerId(projectId: string | null): string | null {
   const { data } = useQuery({
-    queryKey: ["project-owner", projectId],
-    queryFn: async ({ signal }) => {
-      const project = await getProject(projectId as string, signal);
-      // A shared project names its owner apart from the caller.
-      return project.owner_id ?? project.user_id ?? null;
-    },
+    queryKey: projectByIdKey(projectId),
+    queryFn: ({ signal }) => getProject(projectId as string, signal),
     enabled: projectId !== null,
-    // A project never changes owner.
-    staleTime: Infinity,
+    staleTime: 30_000,
+    retry: false,
   });
-  return data ?? null;
+  return data?.owner_id ?? data?.user_id ?? null;
 }

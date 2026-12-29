@@ -837,7 +837,10 @@ export function ProjectSettingsDialog({
             >
               <input
                 id="project-settings-lead"
-                type="email"
+                // Text, not email: a user id needn't be an email, and an email input that
+                // fails validation would block saving every other setting.
+                type="text"
+                inputMode="email"
                 autoComplete="off"
                 maxLength={254}
                 data-testid="project-settings-lead"
