@@ -10154,11 +10154,16 @@ async def _forward_native_terminal_message(
     if factory_capped_input:
         event["factory_capped_input"] = True
     if name_sender and isinstance(event.get("content"), list):
-        from omnigent.server.message_sender import claude_native_content_with_sender, sender_role
+        from omnigent.server.message_sender import (
+            claude_native_content_with_sender,
+            sender_role,
+            sender_today,
+        )
 
         # Claude Code types the content as sent; the sender rides beside it for one turn.
         role = await sender_role(factory, conv, sender) if user_authored else None
-        event["content"] = claude_native_content_with_sender(event["content"], sender, role)
+        today = await asyncio.to_thread(sender_today, factory, conv)
+        event["content"] = claude_native_content_with_sender(event["content"], sender, role, today)
     if connection_delivery is not None and isinstance(event.get("content"), list):
         from omnigent.server.message_sender import runner_delivery_content
 
@@ -11418,11 +11423,16 @@ async def _forward_event_to_runner(
         if sender_context or role_backlog is not None:
             context_harness = _effective_harness or await asyncio.to_thread(_resolve_harness, conv)
             if sender_context:
-                from omnigent.server.message_sender import runner_message_content, sender_role
+                from omnigent.server.message_sender import (
+                    runner_message_content,
+                    sender_role,
+                    sender_today,
+                )
 
                 role = await sender_role(factory, conv, created_by) if user_authored else None
+                today = await asyncio.to_thread(sender_today, factory, conv)
                 runner_body["content"] = runner_message_content(
-                    runner_body["content"], created_by, context_harness, role
+                    runner_body["content"], created_by, context_harness, role, today
                 )
             if role_backlog is not None:
                 runner_body["content"] = await role_backlog.content(
