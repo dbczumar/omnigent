@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { ComponentProps } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -21,6 +21,7 @@ import { fetchAgentCatalog } from "@/hooks/useAvailableAgents";
 import { switchSessionHarness } from "@/lib/harnessSwitch";
 import type * as AvailableAgentsModule from "@/hooks/useAvailableAgents";
 import type * as HarnessSwitchModule from "@/lib/harnessSwitch";
+import type { Host } from "@/hooks/useHosts";
 
 // The Harness submenu reads the built-in catalog and posts the switch; both are the network edge.
 vi.mock("@/hooks/useAvailableAgents", async (importOriginal) => ({
@@ -231,26 +232,37 @@ it("shows and changes the given session, not the active conversation", async () 
   await waitFor(() => expect(setEffort).toHaveBeenCalledWith("high", "cell"));
 });
 
-function renderDesktopPicker() {
+function renderDesktopPicker({
+  hostId = null,
+  hosts,
+  harnessLabel = "Claude Code",
+  modelPickerKind = "claude",
+}: {
+  hostId?: string | null;
+  hosts?: Host[];
+  harnessLabel?: string;
+  modelPickerKind?: "claude" | null;
+} = {}) {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  // The shared host list every useHosts consumer reads.
+  if (hosts) client.setQueryData(["hosts", { includeSandbox: true }], hosts);
   return render(
-    <QueryClientProvider
-      client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
-    >
+    <QueryClientProvider client={client}>
       <TooltipProvider>
         <SessionHarnessPicker
           busy={false}
           busyRef={{ current: false }}
           setBusy={() => {}}
           agentName={null}
-          harnessLabel="Claude Code"
+          harnessLabel={harnessLabel}
           showModels
           showEffort
           effortLevels={["low", "medium", "high", "xhigh", "max"]}
-          modelPickerKind="claude"
+          modelPickerKind={modelPickerKind}
           supportsModelReset={false}
           codexModelOptions={OPTIONS}
           modelLabelOptions={OPTIONS}
-          modelLabelHostId={null}
+          modelLabelHostId={hostId}
           costRoutingEligible={false}
           modelPickWakesSession={false}
           disabled={false}
@@ -531,4 +543,113 @@ it("picks a model with Enter on its row, as the plain rows do", async () => {
   );
   expect(setEffort).not.toHaveBeenCalled();
   expect(screen.queryByTestId("composer-agent-effort-menu")).toBeNull();
+});
+
+const HOST: Host = {
+  host_id: "host_1",
+  name: "laptop",
+  owner: "me",
+  status: "online",
+  configured_harnesses: {
+    "claude-native": true,
+    "codex-native": "needs-auth",
+    "pi-native": "binary-missing",
+    "goose-native": true,
+  },
+};
+
+it("offers only the harnesses set up on the session's host", async () => {
+  vi.mocked(fetchAgentCatalog).mockResolvedValue(BUILTIN_CATALOG);
+  useChatStore.setState({
+    conversationId: "active",
+    sessionHarness: "claude-native",
+    llmModel: "opus",
+  });
+  renderDesktopPicker({ hostId: "host_1", hosts: [HOST] });
+  const harnesses = await openHarnessMenu();
+  await waitFor(() =>
+    expect(screen.getByTestId("composer-harness-other")).not.toHaveAttribute("data-disabled"),
+  );
+  expect(
+    Array.from(harnesses.querySelectorAll('[role^="menuitem"]')).map((row) => row.textContent),
+  ).toEqual(["Claude Code", "Other…"]);
+  fireEvent.keyDown(screen.getByTestId("composer-harness-other"), { key: "ArrowRight" });
+  const other = await screen.findByTestId("composer-harness-other-menu");
+  expect(
+    Array.from(other.querySelectorAll('[role="menuitemcheckbox"]')).map((row) => row.textContent),
+  ).toEqual(["Goose"]);
+});
+
+it("does not gate harnesses whose readiness the host never reported", async () => {
+  vi.mocked(fetchAgentCatalog).mockResolvedValue({
+    ...BUILTIN_CATALOG,
+    agents: [
+      ...BUILTIN_CATALOG.agents,
+      { id: "agent_opencode", name: "opencode-native-ui", builtin: true },
+    ],
+  } as typeof BUILTIN_CATALOG);
+  useChatStore.setState({
+    conversationId: "active",
+    sessionHarness: "claude-native",
+    llmModel: "opus",
+  });
+  renderDesktopPicker({
+    hostId: "host_1",
+    hosts: [{ ...HOST, configured_harnesses: { "claude-native": true } }],
+  });
+  await openHarnessMenu();
+  await waitFor(() =>
+    expect(screen.getByTestId("composer-harness-codex")).not.toHaveAttribute("data-disabled"),
+  );
+  expect(screen.getByTestId("composer-harness-pi")).toBeInTheDocument();
+  fireEvent.keyDown(screen.getByTestId("composer-harness-other"), { key: "ArrowRight" });
+  const other = await screen.findByTestId("composer-harness-other-menu");
+  expect(
+    Array.from(other.querySelectorAll('[role="menuitemcheckbox"]')).map((row) => row.textContent),
+  ).toEqual(["OpenCode", "Goose"]);
+});
+
+it("gates by an offline host's last readiness report", async () => {
+  vi.mocked(fetchAgentCatalog).mockResolvedValue(BUILTIN_CATALOG);
+  useChatStore.setState({
+    conversationId: "active",
+    sessionHarness: "claude-native",
+    llmModel: "opus",
+  });
+  renderDesktopPicker({
+    hostId: "host_1",
+    hosts: [{ ...HOST, status: "offline", configured_harnesses: { "pi-native": "needs-auth" } }],
+  });
+  await openHarnessMenu();
+  await waitFor(() =>
+    expect(screen.getByTestId("composer-harness-codex")).not.toHaveAttribute("data-disabled"),
+  );
+  expect(screen.queryByTestId("composer-harness-pi")).toBeNull();
+});
+
+it("names a Claude model id by its family next to the effort", () => {
+  useChatStore.setState({
+    conversationId: "active",
+    sessionHarness: "claude-native",
+    llmModel: "claude-opus-4-5",
+    sessionReasoningEffort: "high",
+  });
+  renderDesktopPicker();
+  expect(screen.getByTestId("composer-config-gear")).toHaveTextContent("Opus·High");
+});
+
+it("truncates a long current harness label instead of running under the check", async () => {
+  vi.mocked(fetchAgentCatalog).mockResolvedValue(BUILTIN_CATALOG);
+  useChatStore.setState({ conversationId: "active", sessionHarness: "claude-sdk" });
+  renderDesktopPicker({
+    harnessLabel: "A very long custom agent name (Claude SDK)",
+    modelPickerKind: null,
+  });
+  const harnesses = await openHarnessMenu();
+  const label = within(harnesses).getByText("A very long custom agent name (Claude SDK)");
+  expect(label).toHaveClass("truncate", "min-w-0");
+  expect(label.closest('[role="menuitemcheckbox"]')).toHaveAttribute(
+    "title",
+    "A very long custom agent name (Claude SDK)",
+  );
 });
