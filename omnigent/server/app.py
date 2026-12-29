@@ -93,6 +93,9 @@ from omnigent.harness_plugins import (
 )
 from omnigent.host.launch_audit import request_client_audit_attributes
 from omnigent.inner._subprocess_lifecycle import to_thread_joined
+from omnigent.omni_agents.guidance import OmniGuidanceProvider
+from omnigent.omni_agents.routes import create_omni_activation_router
+from omnigent.omni_agents.tools import OmniTaskTools
 from omnigent.planes.home_spaces import HomeSpaceReads
 from omnigent.planes.routes import iter_effective_routes
 from omnigent.resources import examples as _examples_resources
@@ -3791,6 +3794,12 @@ def create_app(
         unregister_fork_environment_instructions = register_session_instructions_provider(
             ForkEnvironmentInstructionsProvider(conversation_store)
         )
+        # An Omni Agent's guidance comes before Factory's notice and mandate.
+        unregister_omni_guidance = (
+            register_session_instructions_provider(OmniGuidanceProvider(app.state.factory))
+            if app.state.factory is not None
+            else None
+        )
         # Gated per project inside the provider; it reads nothing with the flag off.
         unregister_factory_instructions = (
             register_session_instructions_provider(
@@ -3804,6 +3813,11 @@ def create_app(
         # Offered only to Factory sessions; the gateway asks the gate on every call.
         unregister_factory_tools = (
             app.state.factory.register_tool_provider(FactoryTools(app.state.factory))
+            if app.state.factory is not None
+            else None
+        )
+        unregister_omni_tools = (
+            app.state.factory.register_tool_provider(OmniTaskTools(app.state.factory))
             if app.state.factory is not None
             else None
         )
@@ -3859,6 +3873,10 @@ def create_app(
             unregister_fork_environment_instructions()
             if unregister_factory_tools is not None:
                 unregister_factory_tools()
+            if unregister_omni_tools is not None:
+                unregister_omni_tools()
+            if unregister_omni_guidance is not None:
+                unregister_omni_guidance()
             install_background_title_coordinator(None)
             session_pull_requests.install_refresher(None)
             # Record the events the trigger worker still holds, briefly; then another app
@@ -6376,6 +6394,10 @@ def create_app(
     # Each beta route answers 404 while Factory is off for the caller or the project.
     if app.state.factory is not None:
         app.state.factory.mount_beta(app, auth_provider=auth_provider)
+    # Omni Agents' sessions need their project's Factory on before they launch.
+    app.include_router(
+        create_omni_activation_router(auth_provider), prefix="/v1", tags=["omni-agents"]
+    )
     # Beta retention (the purge and the deleted-project sweep) has no caller to scope a
     # flag read to, so it asks this zero-argument gate instead. It defaults to the
     # deployment-wide factory setting; deployments can replace it.

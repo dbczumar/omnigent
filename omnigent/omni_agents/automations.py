@@ -149,12 +149,14 @@ def require_agent_manager(
 def ensure_agent_active(
     factory: FactoryRuntime | None, agent_project_id: str, owner_user_id: str | None
 ) -> None:
-    """Turn the agent's project on for runs, once the activation module exists.
+    """Turn the agent's project on for runs; blocking. A server without Factory has no agents.
 
-    Until it lands, an agent project is used as it is.
+    Uses the activation module when this build has it; otherwise the project is used as is.
     """
+    if factory is None:
+        return
     try:
-        from omnigent.omni_agents import activation  # type: ignore[attr-defined]
+        from omnigent.omni_agents import activation
     except ImportError:
         return
     activation.ensure_agent_active(factory, agent_project_id, owner_user_id)
