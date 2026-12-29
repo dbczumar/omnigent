@@ -39,6 +39,10 @@ import { Toaster } from "@/components/ui/sonner";
 import { useRecentSessionSwitchStore } from "@/hooks/useRecentSessionSwitch";
 import { Sidebar } from "./Sidebar";
 import { resetArchiveNavigationForTests } from "./sessionCommands/archiveNavigation";
+import { showWholeSidebarForTests } from "@/test/sidebarNavDefaults";
+
+// Every nav row shown and every section open; see sidebarNavDefaults.ts.
+beforeEach(showWholeSidebarForTests);
 
 const useConvMock = vi.mocked(useConversations);
 
@@ -95,6 +99,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   localStorage.clear();
+  showWholeSidebarForTests();
 });
 
 describe("archive flow", () => {
