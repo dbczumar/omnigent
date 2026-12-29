@@ -37,6 +37,7 @@ import { useDocumentTitle } from "@/lib/documentTitle";
 import {
   type GlobalTask,
   globalTaskKeys,
+  approvalWait,
   handOffStatus,
   listGlobalTasks,
   PAUSED_BUDGET_LABEL,
@@ -541,7 +542,7 @@ function TaskRow({
   onOpen: (task: GlobalTask) => void;
 }) {
   const subtitle = task.needs_you
-    ? (task.ask?.question ?? "Waiting on you")
+    ? (task.ask?.question ?? approvalWait(task) ?? "Waiting on you")
     : task.latest_update && currentBriefWording(task.latest_update);
   const overdue = isOverdue(task);
   // The row's icon carries its state, whatever the grouping, so only Canceled (which

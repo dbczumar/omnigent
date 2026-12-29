@@ -58,6 +58,21 @@ export interface GlobalTask {
   progress?: TaskProgress | null;
   /** The milestone whose question is waiting on the viewer, when one is. */
   waiting_on?: WaitingMilestone | null;
+  /** A permission prompt a session working it is stopped on; older servers omit it. */
+  approval?: TaskApproval | null;
+}
+
+/** The session stopped on a permission prompt for a task, and what the prompt asks. */
+export interface TaskApproval {
+  session_id: string;
+  /** e.g. "approve git checkout". */
+  action: string;
+}
+
+/** "Waiting on you · approve git checkout" for a task only a permission prompt holds up. */
+export function approvalWait(task: Pick<GlobalTask, "ask" | "approval">): string | null {
+  if (task.ask != null || !task.approval) return null;
+  return `Waiting on you · ${task.approval.action}`;
 }
 
 /** Where a handed-off task stands; `started` is null when the server can't tell. */

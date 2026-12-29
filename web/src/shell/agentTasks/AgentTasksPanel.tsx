@@ -7,6 +7,7 @@ import {
   type AgentTaskFilter,
   agentTaskKeys,
   type GlobalTask,
+  approvalWait,
   handOffStatus,
   listAgentTasks,
   PAUSED_BUDGET_LABEL,
@@ -404,7 +405,10 @@ function WaitingCard({
     >
       <div className="flex items-start gap-2 text-sm font-semibold">
         <span className="min-w-0 flex-1">
-          {questionForViewer(asked.ask?.question ?? asked.needs_human ?? task.title, viewerId)}
+          {questionForViewer(
+            asked.ask?.question ?? approvalWait(asked) ?? asked.needs_human ?? task.title,
+            viewerId,
+          )}
         </span>
         <UrgentMark priority={task.priority} />
       </div>
