@@ -645,14 +645,14 @@ describe("AgentTasksPanel", () => {
     ]);
     // The hand-off status leads each row's hover.
     expect((await screen.findByTestId("global-task-t-waiting")).getAttribute("title")).toMatch(
-      /^Handed to Builder · waiting to start/,
+      /^Handed to Builder, not started yet/,
     );
     expect(screen.getByTestId("global-task-t-started").getAttribute("title")).toMatch(
-      /^Handed to Builder · started/,
+      /^Handed to Builder, working on it/,
     );
     expect(screen.queryByTestId("task-row-stuck-t-stalled")).toBeNull();
     const stalled = screen.getByTestId("global-task-t-stalled");
-    expect(stalled.getAttribute("title")).toMatch(/^Handed to Builder · waiting to start/);
+    expect(stalled.getAttribute("title")).toMatch(/^Handed to Builder, not started yet/);
     expect(stalled.getAttribute("title")).not.toContain("hasn't started it after 6 min");
   });
 
@@ -674,7 +674,7 @@ describe("AgentTasksPanel", () => {
       }),
     ]);
     expect((await screen.findByTestId("global-task-t-acked")).getAttribute("title")).toMatch(
-      /^Handed to Builder · its Build step/,
+      /^Handed to Builder, working on it/,
     );
   });
 
@@ -718,9 +718,12 @@ describe("AgentTasksPanel", () => {
     // An older server doesn't say whether a task has started, so it reads as in progress.
     const open = within(progress).getByTestId("global-task-t-open");
     expect(open).not.toHaveTextContent("To do");
-    // A task nobody has picked up folds into In progress, with no Not started group.
-    expect(screen.queryByTestId("global-tasks-group-not-started")).toBeNull();
-    expect(within(progress).getByTestId("global-task-t-waiting")).toBeInTheDocument();
+    // A task nobody has picked up waits under To do, with the board's To do icon.
+    const waiting = within(screen.getByTestId("global-tasks-group-to-do")).getByTestId(
+      "global-task-t-waiting",
+    );
+    expect(within(waiting).getByRole("img", { name: "To do" })).toBeInTheDocument();
+    expect(within(work).getByRole("img", { name: "In progress" })).toBeInTheDocument();
     // Done folds away, as on the Tasks page.
     const done = screen.getByTestId("global-tasks-done");
     await userEvent.click(within(done).getByTestId("task-group-toggle-done"));
@@ -1140,5 +1143,26 @@ describe("AgentTasksPanel", () => {
     expect(other.getAttribute("title")).toMatch(/^Waiting on the build\./);
     expect(screen.getByTestId("task-row-agent-t-other")).toHaveAttribute("title", "Deploys");
     expect(screen.getByTestId("task-row-agent-t-own")).not.toHaveAttribute("title");
+  });
+
+  it("shows the agent its own task was handed to in the agent cell", async () => {
+    renderPanel([
+      task({
+        id: "t-handed",
+        title: "Draft the release notes",
+        agent: "Omni",
+        hand_off: {
+          agent: "Builder",
+          session_id: "s-1",
+          since: 0,
+          stalled: false,
+          started: false,
+          agent_icon: "pogo",
+        },
+      }),
+    ]);
+    const cell = await screen.findByTestId("task-row-agent-t-handed");
+    expect(cell).toHaveAttribute("title", "Builder");
+    expect(cell.firstElementChild).not.toBeNull();
   });
 });
