@@ -1162,6 +1162,14 @@ export function HarnessSwitchMarker({
 // Read by isolated renders with no QueryClientProvider; it never fetches.
 const NOTICE_QUERY_CLIENT = new QueryClient();
 
+const DONE_LINE_PREVIEW_SEPARATOR = " is done: ";
+
+/** A done line without its preview, which the expanded result repeats in full. */
+function withoutDonePreview(text: string): string {
+  const at = text.indexOf(DONE_LINE_PREVIEW_SEPARATOR);
+  return at < 0 ? text : text.slice(0, at + " is done".length);
+}
+
 /**
  * One-time note in an Omni Agent's thread, shown on a person's first task: what
  * they put in tasks is visible to the agent's Managers.
@@ -1211,8 +1219,8 @@ export function TaskNotice({
       <EyeIcon aria-hidden="true" className="mt-0.5 size-3.5 shrink-0" />
       <span className="min-w-0 break-words">
         <span className={resolved ? "opacity-60" : undefined}>
-          {splitTaskReferences(text).map((part) =>
-            typeof part === "string" ? part : link(part.reference, part.at),
+          {splitTaskReferences(detail && showDetail ? withoutDonePreview(text) : text).map(
+            (part) => (typeof part === "string" ? part : link(part.reference, part.at)),
           )}
         </span>
         {resolved && (
