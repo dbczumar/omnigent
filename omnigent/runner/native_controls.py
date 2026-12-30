@@ -1086,8 +1086,11 @@ def build_native_controls(
             if spec is None:
                 return
             launch = await asyncio.to_thread(resolve_native_codex_launch, model=None, spec=spec)
-            fingerprint = codex_catalog_fingerprint(launch)
-            stored = model_catalog_store.read_catalog("codex-native", fingerprint)
+            # Keying reads the Codex config and binary; keep that disk I/O off the loop.
+            fingerprint = await asyncio.to_thread(codex_catalog_fingerprint, launch)
+            stored = await asyncio.to_thread(
+                model_catalog_store.read_catalog, "codex-native", fingerprint
+            )
             stored_row = next((row for row in stored or [] if row.get("isDefault") is True), None)
             stored_default = stored_row.get("id") if stored_row is not None else None
             configured = stored_row is not None and stored_row.get(CONFIGURED_DEFAULT_KEY) is True

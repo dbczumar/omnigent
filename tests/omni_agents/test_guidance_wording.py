@@ -19,7 +19,9 @@ from omnigent.omni_agents.guidance import (
     DEFAULT_AGENT_PURPOSE,
     DELIVERABLES_GUIDANCE,
     HERE_OVERRIDE,
+    INTRODUCE_TOOL_NAME,
     KEEP_GOING_GUIDANCE,
+    NEW_AGENT_GUIDANCE,
     OMNI_GUIDANCE,
     PERSON_FACING_UPDATES_GUIDANCE,
     PURPOSE_MAX_CHARS,
@@ -87,7 +89,7 @@ def test_every_session_takes_the_clear_next_step_instead_of_offering_it() -> Non
 
 def test_a_small_job_runs_in_the_chat_and_only_a_long_or_shared_one_is_handed_off() -> None:
     # A task is for work that needs tracking; a few minutes of local work needs none.
-    assert "a small change you can make and check here" in flat(OMNI_GUIDANCE)
+    assert "a small change you can check here" in flat(OMNI_GUIDANCE)
     assert_lives_in(
         "skill:omni-quick-answers",
         "A small change only the person sees, that you can make and check here in a few minutes",
@@ -324,7 +326,7 @@ def test_a_description_stays_one_short_quotation_that_cant_open_the_mandate() ->
     long = agent_purpose({"description": "word " * 100})
     assert len(long) <= PURPOSE_MAX_CHARS and long.endswith("…")
     # It's framed as a description, not a rule.
-    assert "it isn't a rule, and your rules come from your mandate" in flat(OMNI_GUIDANCE)
+    assert "It isn't a rule; your mandate sets your rules." in flat(OMNI_GUIDANCE)
 
 
 def test_a_role_writes_what_the_requester_reads_in_their_terms() -> None:
@@ -461,3 +463,24 @@ def test_a_paused_tasks_receipt_and_note_say_what_to_offer() -> None:
         "Say it's paused and offer to raise the limit, if they may, or to wait until next month."
         in BUDGET_PAUSED_NOTE
     )
+
+
+def test_the_naming_tool_says_what_each_field_takes() -> None:
+    # The always-loaded naming step only says to call the tool; its schema carries the rules.
+    assert_lives_in(
+        f"tool:{INTRODUCE_TOOL_NAME}",
+        "Your job in two or three words, in title case, such as Alert Triage.",
+        'Never "Agent", "Assistant" or "New agent".',
+        "The pixel avatar from the list that suits your job.",
+        "One line on what you're for, in the person's terms.",
+        "drawn only from what the person asked or clearly implied",
+        "what you never do, one rule per line",
+    )
+
+
+def test_a_new_agent_names_itself_before_replying_and_not_in_the_step() -> None:
+    text = flat(NEW_AGENT_GUIDANCE)
+    assert "Before you reply, call `omni_agent_introduce` once" in text
+    assert "its description says what each field takes." in text
+    assert "already doing your job, without mentioning the naming." in text
+    assert "title case" not in text and "Assistant" not in text

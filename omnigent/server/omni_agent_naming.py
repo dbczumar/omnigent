@@ -20,6 +20,7 @@ from omnigent.factory.background import background_scope
 from omnigent.omni_agents import agent_block
 from omnigent.omni_agents.automations import agent_level
 from omnigent.omni_agents.budget import team_session
+from omnigent.omni_agents.guidance import GENERIC_AGENT_NAMES
 from omnigent.server.auth import LEVEL_MANAGE
 from omnigent.server.background_session_titles import (
     BackgroundTitleRequest,
@@ -42,7 +43,6 @@ _RUNNER_POLL_S = 0.5
 #: The same limits the agent's introduction tool holds its own naming to.
 NAME_MAX_CHARS = 40
 DESCRIPTION_MAX_CHARS = 200
-_GENERIC_NAMES = frozenset({"agent", "assistant", "new agent"})
 
 NAMING_INSTRUCTIONS = (
     "Instead of a title, name a new agent whose job is the request in the user's message. "
@@ -71,7 +71,7 @@ def parse_naming(text: str | None) -> tuple[str, str, str] | None:
         return None
     name, icon, description = parts
     icon = icon.lower()
-    if not 0 < len(name) <= NAME_MAX_CHARS or name.lower() in _GENERIC_NAMES:
+    if not 0 < len(name) <= NAME_MAX_CHARS or name.lower() in GENERIC_AGENT_NAMES:
         return None
     if icon not in AGENT_ICONS or not 0 < len(description) <= DESCRIPTION_MAX_CHARS:
         return None

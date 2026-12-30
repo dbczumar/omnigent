@@ -141,6 +141,19 @@ def is_team_session(factory: FactoryRuntime, conversation: Conversation) -> bool
     return root is not None and _is_role(root)
 
 
+def serves_scaled_up_skills(factory: FactoryRuntime, conversation: Conversation) -> bool:
+    """Whether *conversation* on a project scaled up from a task uses the agent's skills.
+
+    Role sessions, their helpers and the task's workers do; a person's chat there doesn't,
+    since the people the project is shared with can open it.
+    """
+    if conversation.project_id is None:
+        return False
+    return is_team_session(factory, conversation) or is_task_worker(
+        factory, conversation.project_id, conversation
+    )
+
+
 def front_lead_scope(factory: FactoryRuntime, conversation: Conversation) -> PersonScope | None:
     """The person scope *conversation* reads under, or ``None`` when it isn't scoped.
 

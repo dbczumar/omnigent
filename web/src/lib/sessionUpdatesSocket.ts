@@ -558,7 +558,12 @@ export class SessionUpdatesSocket implements UpdatesTransport {
           type: "watch",
           session_ids: this.watched,
           ...(this.path === FACTORY_UPDATES_PATH && this.ticketsEnabled
-            ? { tickets: this.tickets }
+            ? {
+                tickets: this.tickets.map(({ project_id, ticket_id }) => ({
+                  project_id,
+                  ticket_id,
+                })),
+              }
             : {}),
           ...(this.changes.length > 0 && this.routedProjectId !== null
             ? { changes: this.changes }
@@ -684,6 +689,11 @@ export const factoryUpdatesSocket = new SharedSessionUpdates(
  * tab-shared: each tab that shows the owner's board opens one, with no ticket watches.
  */
 export const factorySettingsSocket = new SessionUpdatesSocket(FACTORY_UPDATES_PATH, ["settings"]);
+
+/** The project the Factory transport is routed to, or `null` on the root route. */
+export function factoryUpdatesRoute(): string | null {
+  return factoryProjectId;
+}
 
 /** Move both the transport and its tab-sharing group to the displayed project. */
 export function setFactoryUpdatesProject(projectId: string | null): void {

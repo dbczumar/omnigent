@@ -621,6 +621,14 @@ async def _project(call: _Call, _arguments: BaseModel) -> dict[str, Any]:
         ),
     }
 
+    if call.factory.may_be_enabled():
+        from omnigent.factory.beta.mandates import open_proposals_for_agent
+
+        result["open_mandate_proposals"] = await to_thread_joined(
+            open_proposals_for_agent, call.factory, project.id, call.conversation.id
+        )
+    else:
+        result["open_mandate_proposals"] = []
     rules = project_work_rules(settings)
     result["work_rules"] = rules.api_document()
     if rules.error:
@@ -1035,9 +1043,9 @@ async def _file_comments(call: _Call, arguments: BaseModel) -> _ToolText:
 TOOLS: tuple[_Tool, ...] = (
     _Tool(
         "project_ticket_file",
-        "As the active Lead, file a request on another Factory board for the turn's person. "
-        "Needs Editor on both projects, and the target owner must list this project in "
-        "board_readers. Only title and description may be set. "
+        "As the active Lead or an agent's back office, file a request on another Factory "
+        "board for the turn's person. Needs Editor on both projects, and the target owner "
+        "must list this project in board_readers. Only title and description may be set. "
         "Returns a receipt, without opening that board or its sessions. "
         "Up to 10 requests per source and target pair in a rolling hour.",
         FileTicket,
@@ -1057,14 +1065,18 @@ TOOLS: tuple[_Tool, ...] = (
         "project_get",
         "Read this project's mandate, its ordered stages with the end stages (done or "
         "cancelled) last, its max_concurrent_helpers limit, and the identity this session "
-        "works as with its project-specific instructions. Re-read it when they may have "
+        "works as with its project-specific instructions. open_mandate_proposals lists "
+        "waiting proposal ids and proposed_at times, newest first; yours says whether "
+        "this session proposed each one. null means the proposals couldn't be read. "
+        "Re-read it when they may have "
         "changed: the newest text wins over what you were started with." + _SCOPE,
         _NoArguments,
         _project,
     ),
     _Tool(
         "stages_set",
-        "Replace this project's ordered stages when a Manager or the owner asks (Editor). "
+        "Replace this project's ordered stages when a Manager or the owner asks, or the "
+        "owner agrees to your proposal (Editor). "
         "Read project_get first and "
         "send the full list, keeping existing ids where possible. For each removed stage "
         "that holds tickets, pass moves from its id to a remaining stage's id. "
@@ -1106,9 +1118,19 @@ TOOLS: tuple[_Tool, ...] = (
         _in_thread(tickets.ticket_summary),
     ),
     _Tool(
+        "ticket_get_url",
+        "Get a ticket's browser link on demand. ticket_url is null when this client "
+        "or deployment has no trusted browser base or stable ticket number. "
+        "Use the returned URL in connection replies; never construct a host yourself." + _SCOPE,
+        _TicketRef,
+        _in_thread(tickets.get_ticket_url, "ticket_id"),
+    ),
+    _Tool(
         "ticket_get",
         "Read one ticket, with its open ask and completed_at: when it entered the end "
-        "stages it's in now, or null." + _SCOPE,
+        "stages it's in now, or null. On a task handed to another agent, receiving_ticket "
+        "is that agent's ticket: its stage, latest_update and waiting, the question it "
+        "waits on." + _SCOPE,
         _TicketRef,
         _get_ticket(),
     ),
@@ -1510,6 +1532,10 @@ class FactoryTools:
         *,
         request: Request | None = None,
     ) -> dict[str, Any]:
+        add_audit_attrs(
+            factory_tool=name if name in _BY_NAME else "unknown",
+            project_id=conversation.project_id,
+        )
         tool = _BY_NAME.get(name)
         if tool is None:
             return _error(f"Unknown Factory tool {name!r}")

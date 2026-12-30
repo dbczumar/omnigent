@@ -439,6 +439,20 @@ def task_progress(
     return derived, sub_tasks
 
 
+def readable_level(factory: FactoryRuntime, caller: FactoryCaller, project_id: str) -> int | None:
+    """The caller's level on another board a task links to, or ``None`` when they can't read it.
+
+    This is the predicate the task panel reads a linked board with: the board's own gates and
+    the caller's reach there, through its authority principal.
+    """
+    try:
+        there = tickets.caller_on(factory, caller, project_id)
+        require_level(there, LEVEL_READ)
+    except OmnigentError:
+        return None
+    return there.level
+
+
 def task_sub_tasks(factory: FactoryRuntime, caller: FactoryCaller, task_id: str) -> dict[str, Any]:
     """A task's sub-tasks in order, with its progress and derived state."""
     require_level(caller, LEVEL_READ)
@@ -447,12 +461,7 @@ def task_sub_tasks(factory: FactoryRuntime, caller: FactoryCaller, task_id: str)
 
     def level_on(project_id: str) -> int | None:
         if project_id not in levels:
-            try:
-                there = tickets.caller_on(factory, caller, project_id)
-                require_level(there, LEVEL_READ)
-                levels[project_id] = there.level
-            except OmnigentError:
-                levels[project_id] = None
+            levels[project_id] = readable_level(factory, caller, project_id)
         return levels[project_id]
 
     derived, sub_tasks = task_progress(

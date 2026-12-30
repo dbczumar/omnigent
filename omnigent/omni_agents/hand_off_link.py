@@ -28,7 +28,8 @@ import logging
 from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING, Any
 
-from omnigent.factory.access import FactoryCaller
+from omnigent.errors import OmnigentError
+from omnigent.factory.access import FactoryCaller, project_access
 from omnigent.factory.asks import answers, needs_human
 from omnigent.factory.stages import CANCELLED, DONE, project_stages
 from omnigent.factory.stall import (
@@ -37,7 +38,7 @@ from omnigent.factory.stall import (
     system_event,
     without_wait,
 )
-from omnigent.factory.sub_tasks import STUCK_LABEL, task_ask
+from omnigent.factory.sub_tasks import STUCK_LABEL, readable_level, task_ask
 from omnigent.omni_agents.hand_offs import (
     ASKED_BY_LABEL,
     HAND_OFF_CHAT_LABEL,
@@ -45,6 +46,7 @@ from omnigent.omni_agents.hand_offs import (
     HAND_OFF_REF_LABEL,
     HAND_OFF_THREAD_LABEL,
     hand_off_failure_reason,
+    hand_off_item_id,
     hand_off_named_item_id,
     hand_off_sent,
     hand_off_stall_reason,
@@ -52,7 +54,12 @@ from omnigent.omni_agents.hand_offs import (
     sent_hand_offs,
 )
 from omnigent.omni_agents.wakes import is_agent_board
-from omnigent.planes.project_records import EventActor, TicketChange, factory_settings
+from omnigent.planes.project_records import (
+    EventActor,
+    TicketChange,
+    factory_enabled,
+    factory_settings,
+)
 
 if TYPE_CHECKING:
     from omnigent.entities import Project
@@ -419,6 +426,24 @@ def linked_receiver(factory: FactoryRuntime, sender: Ticket) -> Ticket | None:
     return _linked(factory, sender)
 
 
+def linked_item_refs(sender: Ticket) -> list[tuple[str, str]]:
+    """The chat items :func:`linked_receiver` reads for *sender*, as (conversation, item) ids.
+
+    The Tasks list reads them for every row at once rather than one row at a time.
+    """
+    ref = link_of(sender)
+    if ref is None:
+        return []
+    refs = []
+    chat_id = _value(sender, HAND_OFF_CHAT_LABEL)
+    if chat_id is not None:
+        refs.append((chat_id, hand_off_named_item_id(sender.id, ref[1])))
+    thread_id = _value(sender, HAND_OFF_THREAD_LABEL)
+    if thread_id is not None:
+        refs.append((thread_id, hand_off_item_id(sender.id, thread_id)))
+    return refs
+
+
 #: Sub-tasks of a receiving ticket read for an open question; a few hold any real one.
 _ASKING_SUB_TASKS = 20
 
@@ -521,6 +546,86 @@ def hand_off_question(
         _logger.warning("Could not read a hand-off's asking board (%s)", type(exc).__name__)
         return None
     return {**waiting, "project_name": board.name} if board else None
+
+
+def _level_on(
+    factory: FactoryRuntime, caller: FactoryCaller, project_id: str, own_chat: bool
+) -> int | None:
+    """The caller's level on a board :func:`receiving_view` reads, or ``None`` when unreadable.
+
+    The hand-off's own chat isn't a board reader of the receiving board, so it reads the
+    board as its principal's own access there, with the board's gates. Any other caller
+    reads it as the task's panel does.
+    """
+    if not own_chat:
+        return readable_level(factory, caller, project_id)
+    board = factory.project(project_id, refresh_gate=False)
+    if board is None or not factory_enabled(board.config):
+        return None
+    try:
+        return project_access(factory, project_id, caller.principal_id, project=board).level
+    except OmnigentError:
+        return None
+
+
+def receiving_view(
+    factory: FactoryRuntime, caller: FactoryCaller, sender: Ticket
+) -> dict[str, Any] | None:
+    """The state, latest update and question of the agent's ticket a chat's ticket was handed
+    to, as the chat's own ticket reads it; ``None`` when it isn't linked or is finished.
+
+    Only that one ticket is read, never the rest of its board. The hand-off's own chat reads
+    it as its principal's access; any other caller reads it only where the task's panel
+    shows its receiver. Its question is shown only where the caller's principal answers it,
+    as the Tasks list shows it.
+    """
+    if link_of(sender) is None:
+        return None
+    current = project_stages(factory_settings(caller.project.config)).get(sender.stage_id)
+    if current is None or current.is_complete:
+        return None
+    own_chat = caller.source_session_id is not None and caller.source_session_id == _value(
+        sender, HAND_OFF_CHAT_LABEL
+    )
+    levels: dict[str, int | None] = {}
+
+    def level_on(project_id: str) -> int | None:
+        if project_id not in levels:
+            levels[project_id] = _level_on(factory, caller, project_id, own_chat)
+        return levels[project_id]
+
+    try:
+        receiver = linked_receiver(factory, sender)
+        if receiver is None or level_on(receiver.project_id) is None:
+            return None
+        board = factory.project(receiver.project_id, refresh_gate=False)
+        if board is None:
+            return None
+        stage = project_stages(factory_settings(board.config)).get(receiver.stage_id)
+        asking = asking_of(factory, receiver)
+        waiting = None
+        if asking is not None:
+            asking_board = factory.project(asking["project_id"], refresh_gate=False)
+            level = level_on(asking["project_id"])
+            if level is not None and asking_board is not None:
+                found = hand_off_waiting(
+                    factory, asking, caller.principal_id, {asking["project_id"]: level}
+                )
+                waiting = None if found is None else {**found, "project_name": asking_board.name}
+    except Exception as exc:  # noqa: BLE001 -- Wrappers can carry private cipher diagnostics.
+        _logger.warning("Could not read a hand-off's receiving ticket (%s)", type(exc).__name__)
+        return None
+    return {
+        "agent": _value(sender, HANDED_OFF_LABEL),
+        "project_id": receiver.project_id,
+        "ticket_id": receiver.id,
+        "number": receiver.number,
+        "title": receiver.title,
+        "stage": stage.name if stage is not None else receiver.stage_id,
+        "is_complete": stage.is_complete if stage is not None else False,
+        "latest_update": receiver.latest_update,
+        "waiting": waiting,
+    }
 
 
 def _closing_stage(sender_project: Project, receiver_board: Project, stage_id: str) -> str | None:

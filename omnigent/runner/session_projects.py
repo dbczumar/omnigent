@@ -20,6 +20,7 @@ from omnigent.tools.builtins.session_projects import (
     MAX_PROJECT_NAME_LENGTH,
     MAX_SEARCH_LENGTH,
 )
+from omnigent.util.http_retry import wait_out_rate_limits
 from omnigent.util.session_lifecycle import (
     CLOSED_LABEL_KEY,
     CLOSED_LABEL_VALUE,
@@ -81,7 +82,8 @@ async def resolve_project_id(
     if _BARE_ID.fullmatch(trimmed):
         # Not on the caller's own pages, so it may be an agent's project shared with
         # them; never create a project named after an id.
-        read = await client.get(f"/v1/projects/{trimmed.replace('-', '').lower()}", timeout=30.0)
+        project_path = f"/v1/projects/{trimmed.replace('-', '').lower()}"
+        read = await wait_out_rate_limits(lambda: client.get(project_path, timeout=30.0))
         if read.status_code >= 400 and read.status_code != 404:
             raise ValueError(f"could not read project {trimmed!r}: {read.text[:200]}")
         project = read.json() if read.status_code < 400 else None

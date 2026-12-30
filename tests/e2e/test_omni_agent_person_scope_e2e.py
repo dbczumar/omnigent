@@ -79,6 +79,8 @@ async def factory_server() -> AsyncIterator[tuple[httpx.AsyncClient, str]]:
         "TMPDIR": str(root / "tmp"),
         "OMNIGENT_FEATURES": "factory,memory",
         "OPENAI_API_KEY": "stub-not-used",
+        # Each read is answered as the server settles it, not from the busy cache.
+        "OMNIGENT_BUSY_CACHE_SECONDS": "0",
     }
     log = open(root / "server.log", "w")  # noqa: SIM115 — the subprocess holds the FD
     proc = subprocess.Popen(

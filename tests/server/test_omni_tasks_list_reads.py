@@ -99,6 +99,41 @@ async def test_hand_offs_sharing_a_chat_read_it_once(
         assert many - few <= 10 * _PER_ROW_STATEMENTS, (scope, few, many)
 
 
+@pytest.mark.asyncio
+async def test_hand_off_rows_read_their_chat_items_in_one_batch(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client = client_for("factory")
+    factory = client._transport.app.state.factory
+    omni_id, builder_id = await _boards(client, db_uri)
+    conversations = SqlAlchemyConversationStore(db_uri)
+    chat = conversations.create_conversation(
+        title="Omni", agent_id=IDENTITY_AGENT_ID, project_id=omni_id
+    )
+    thread = conversations.create_conversation(
+        title="Builder", agent_id=IDENTITY_AGENT_ID, project_id=builder_id
+    )
+    point_reads = []
+    for _ in range(2):
+        senders = _hand_offs(db_uri, omni_id, builder_id, chat, thread, 6)
+        await _watch(factory, db_uri, senders[-1].created_at + 60).check_once()
+        with recorded_statements(db_uri) as statements:
+            list_tasks(factory, ALICE, show="mine", done_days=365)
+        # A whole item looked up by its id: the named and delivery records each row checks.
+        point_reads.append(
+            len(
+                [
+                    s
+                    for s in statements
+                    if s.startswith("SELECT conversation_items.workspace_id")
+                    and "conversation_items.id = " in s
+                ]
+            )
+        )
+    assert point_reads[0] == point_reads[1], point_reads
+
+
 #: Statements a board's own reads can take: its first-stage and worker link batches.
 _PER_BOARD_STATEMENTS = 2
 

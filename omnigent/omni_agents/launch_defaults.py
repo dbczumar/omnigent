@@ -840,6 +840,16 @@ def note_budget_refusal(
             conversation_store.set_labels(conv.id, {BUDGET_SPENT_MODEL_LABEL_KEY: blamed})
         elif conversation_store is not None and BUDGET_SPENT_MODEL_LABEL_KEY in conv.labels:
             conversation_store.delete_label(conv.id, BUDGET_SPENT_MODEL_LABEL_KEY)
+        pending = conv.labels.get(BUDGET_MOVED_MODEL_LABEL_KEY)
+        if (
+            conversation_store is not None
+            and not certain
+            and BUDGET_MOVED_FROM_LABEL_KEY in conv.labels
+            and not (pending and pending == failed)
+        ):
+            # Its pane runs the model it moved to, so this refusal came from there: the
+            # model it moved off no longer explains the error, and a restart must move it.
+            conversation_store.delete_label(conv.id, BUDGET_MOVED_FROM_LABEL_KEY)
     except Exception:
         _logger.warning("Couldn't record session %s's budget refusal", conv.id, exc_info=True)
     return not certain or blamed == failed
@@ -1161,30 +1171,48 @@ def undo_budget_fallback(conversation_store: ConversationStore, session_id: str)
 
     For a person's retry once that model's budget is back: its next message runs there, and a
     refusal on it may fall back once again, so a fallback that ran out too doesn't hold it. A
-    session on a model picked since the fallback keeps it.
+    fallback recorded before its target was moves back when the session's last refusal named
+    the model it's on. A session on a model picked since the fallback keeps it.
 
     :returns: The model the session is back on, or ``None`` when it didn't move.
     """
     keys = (BUDGET_FALLBACK_LABEL_KEY, BUDGET_FALLBACK_TARGET_LABEL_KEY)
-    conv = conversation_store.get_conversation(session_id, label_keys=keys)
+    conv = conversation_store.get_conversation(
+        session_id, label_keys=(*keys, BUDGET_SPENT_MODEL_LABEL_KEY)
+    )
     if conv is None or BUDGET_FALLBACK_LABEL_KEY not in conv.labels:
         return None
     original = conv.labels[BUDGET_FALLBACK_LABEL_KEY]
-    target = conv.labels.get(BUDGET_FALLBACK_TARGET_LABEL_KEY)
+    # Where the fallback went, or, before that was recorded, the model last refused.
+    on = conv.labels.get(BUDGET_FALLBACK_TARGET_LABEL_KEY) or conv.labels.get(
+        BUDGET_SPENT_MODEL_LABEL_KEY
+    )
     current = conv.model_override
-    moved = bool(original and target and current and current.lower() == target.lower())
+    moved = bool(
+        original
+        and on
+        and current
+        and current.lower() == on.lower()
+        and current.lower() != original.lower()
+    )
     if moved:
+        assert current is not None
         conversation_store.update_conversation_with_changes(
             session_id,
             model_override=original,
-            # The pane runs the spent model until its next message switches it.
-            label_updates={BUDGET_MOVED_MODEL_LABEL_KEY: original},
+            label_updates={
+                # The pane runs the spent model until its next message switches it.
+                BUDGET_MOVED_MODEL_LABEL_KEY: original,
+                # The error still shown is the model it left's, not the one it's back on.
+                BUDGET_SPENT_MODEL_LABEL_KEY: current,
+            },
         )
         # The refusal it records was the original model's, whose budget is back.
         conversation_store.delete_label(session_id, BUDGET_MOVED_FROM_LABEL_KEY)
         clear_budget_exhausted(conv.host_id, [original])
     for key in keys:
-        conversation_store.delete_label(session_id, key)
+        if key in conv.labels:
+            conversation_store.delete_label(session_id, key)
     return original if moved else None
 
 
