@@ -90,8 +90,14 @@ async def resolve_project_id(
 
 
 async def _find_project(client: httpx.AsyncClient, name: str) -> dict[str, Any] | None:
-    """Return the caller's project named exactly *name*, or ``None``, reading bounded pages."""
+    """Return the caller's project named exactly *name*, or ``None``, reading bounded pages.
+
+    A name match wins; otherwise a project whose id is *name* is returned. Agents pass
+    an agent's id where a name belongs, and creating a project named after that id would
+    put a stray hex-named folder in the sidebar.
+    """
     after: str | None = None
+    id_match: dict[str, Any] | None = None
     for _ in range(_MAX_LOOKUP_PAGES):
         params: dict[str, str | int] = {"limit": MAX_LISTED_SESSIONS}
         if after:
@@ -100,14 +106,15 @@ async def _find_project(client: httpx.AsyncClient, name: str) -> dict[str, Any] 
         if resp.status_code >= 400:
             raise ValueError(f"could not list projects: {resp.text[:200]}")
         page = resp.json()
-        match = next(
-            (p for p in page.get("data", []) if p.get("name") == name and p.get("id")), None
-        )
+        rows = page.get("data", [])
+        match = next((p for p in rows if p.get("name") == name and p.get("id")), None)
         if match is not None:
             return match
+        if id_match is None:
+            id_match = next((p for p in rows if p.get("id") == name), None)
         after = page.get("last_id")
         if not page.get("has_more") or not after:
-            return None
+            return id_match
     raise ValueError("could not list projects: too many to search")
 
 
