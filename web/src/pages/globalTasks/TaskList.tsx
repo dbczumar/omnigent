@@ -6,6 +6,7 @@ import { FilePathAwareMessageResponse } from "@/components/blocks/ChatMarkdown";
 import { RunningDot } from "@/components/RunningDot";
 import { UrgentMark } from "@/components/TicketPriority";
 import { Button } from "@/components/ui/button";
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { useWorkingTasks } from "@/hooks/useOmniAgentsWorking";
 import { useTaskWorkerUpdates } from "@/hooks/useTaskWorkerUpdates";
 import {
@@ -504,6 +505,30 @@ function rowHover(
     .join(" · ");
 }
 
+/**
+ * A running task's state icon: the app's spinner in the In progress blue. Its step is the hover
+ * and the name; with no step it reads as the board's own "Working".
+ */
+function RunningTaskIcon({ id, step }: { id: string; step: string | null }) {
+  return (
+    <TooltipProvider>
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <span
+            role="img"
+            aria-label={step ? `Working now: ${step}` : "Working now"}
+            className="flex size-[15px] shrink-0 items-center justify-center"
+            data-testid={`task-row-working-${id}`}
+          >
+            <RunningDot className="size-[15px] text-status-blue" />
+          </span>
+        </TooltipTrigger>
+        <TooltipContent>{step ?? "Working"}</TooltipContent>
+      </Tooltip>
+    </TooltipProvider>
+  );
+}
+
 /** A small gray chip, for the category cell and the title's flags. */
 const CHIP_CLASS =
   "max-w-full truncate rounded-full border border-border px-[7px] text-sm leading-[18px] text-muted-foreground";
@@ -535,7 +560,10 @@ export function TaskRow({
   const asks = task.needs_you && !recovery ? taskAsks(task) : [];
   const needsYou = recovery != null || asks.length > 0;
   // A done task's leftover turn isn't work anyone waits on, and a prompt is waiting on you.
-  const working = task.state !== "done" && !needsYou && (workingOf?.(task) ?? false);
+  // A worker's running turn, from the row's own field or the live working set the list reads.
+  const working =
+    task.state !== "done" && !needsYou && (task.running === true || (workingOf?.(task) ?? false));
+  const step = task.step?.trim() || null;
   const [open, setOpen] = useState(false);
   // Close once the asks clear, so a later ask on this row doesn't open by itself.
   if (!needsYou && open) setOpen(false);
@@ -585,7 +613,7 @@ export function TaskRow({
             {leading}
           </span>
         )}
-        <TaskStateIcon state={state} />
+        {working ? <RunningTaskIcon id={task.id} step={step} /> : <TaskStateIcon state={state} />}
         <span
           className="flex min-w-0 items-center gap-1.5 @max-[640px]:items-baseline"
           data-testid={`task-row-title-${task.id}`}
@@ -607,17 +635,6 @@ export function TaskRow({
           </span>
           {titleAfter != null && <span className="flex shrink-0 items-center">{titleAfter}</span>}
           {task.task_project && <ProjectLink task={task} project={task.task_project} />}
-          {working && (
-            <span
-              role="img"
-              aria-label="Working now"
-              title="Working now"
-              className="flex shrink-0 items-center"
-              data-testid={`task-row-working-${task.id}`}
-            >
-              <RunningDot className="size-3" />
-            </span>
-          )}
           <UrgentMark priority={task.priority} />
           {task.paused === "budget" && (
             <span className={cn(CHIP_CLASS, "shrink-0")} data-testid={`task-row-paused-${task.id}`}>
