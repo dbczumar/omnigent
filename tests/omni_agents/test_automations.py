@@ -18,6 +18,7 @@ from omnigent.omni_agents.automations import (
     AGENT_RUN_BRIEF_MARKER,
     MATCH_TRIGGER_PREFIX,
     RESOLVING_CLAIM_STALE_S,
+    OutcomeSweep,
     agent_run_brief,
     event_thread,
     has_outcome_line,
@@ -1085,3 +1086,95 @@ def test_a_check_that_finds_many_items_starts_only_a_few_on_their_own() -> None:
         match_label_key("run", index) for index in range(3)
     ]
     assert len(requested) == 1
+
+
+def test_a_failed_recording_is_retried_by_the_repeat_sweep_once_its_reply_ends(
+    db_uri: str, factory_app: Any, agent_project: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A recording that raised leaves no outcome; the timer's next sweep records it once.
+
+    While the server runs, the sweep only takes replies ending in the brief's line, so a
+    turn still writing its intermediate messages isn't closed early.
+    """
+    from omnigent.omni_agents import automations
+
+    tasks = SqlAlchemyScheduledTaskStore(db_uri)
+    task = tasks.create(
+        uuid.uuid4().hex,
+        "Watch the queue",
+        "Check the queue.",
+        "FREQ=DAILY",
+        ALICE,
+        uuid.uuid4().hex,
+        "UTC",
+        project_id=agent_project.id,
+    )
+    now = time.time()
+    store = SqlAlchemyConversationStore(db_uri)
+    factory = factory_app.state.factory
+
+    def run_with_reply(reply: str) -> ScheduledTaskRun:
+        conversation_id = _conversation_with_reply(db_uri, reply)
+        run_id = uuid.uuid4().hex
+        tasks.create_run(
+            run_id,
+            task.id,
+            "succeeded",
+            scheduled_at=int(now) - 120,
+            conversation_id=conversation_id,
+            finished_at=int(now) - 60,
+        )
+        run = tasks.get_run(run_id)
+        assert run is not None
+        return run
+
+    failed = run_with_reply("I couldn't reach the queue.\nTASK: Connect the incident queue")
+    still_writing = run_with_reply("Reading the queue now.")
+
+    real_file_task = automations._file_task
+    calls: list[str] = []
+
+    def file_task_once_broken(*args: Any, **kwargs: Any) -> str:
+        calls.append("file")
+        if len(calls) == 1:
+            raise RuntimeError("the tickets database was busy")
+        return real_file_task(*args, **kwargs)
+
+    monkeypatch.setattr(automations, "_file_task", file_task_once_broken)
+    assert not resolve_run_outcome(
+        task=task, run=failed, conversation_store=store, factory=factory, project=agent_project
+    )
+    assert run_outcome_fields(store, factory, failed, agent_project.id)["agent_outcome"] is None
+
+    sweep = {"task_store": tasks, "conversation_store": store, "factory": factory, "now": now}
+    assert sweep_unrecorded_outcomes(**sweep, require_outcome_line=True) == 1
+    fields = run_outcome_fields(store, factory, failed, agent_project.id)
+    assert fields["agent_outcome"] == "Made a task: Connect the incident queue"
+    assert [ticket.title for ticket in factory.tickets.list_tickets(agent_project.id).items] == [
+        "Connect the incident queue"
+    ]
+    key = outcome_label_keys(still_writing.id)[0]
+    assert still_writing.conversation_id is not None
+    assert store.get_labels(still_writing.conversation_id, (key,)) == {}
+    # Nothing left that ended the way the brief asks.
+    assert sweep_unrecorded_outcomes(**sweep, require_outcome_line=True) == 0
+
+
+def test_the_outcome_sweep_runs_after_startup_then_on_its_timer_until_cancelled() -> None:
+    sweeps: list[bool] = []
+    third = threading.Event()
+
+    def sweep(require_outcome_line: bool) -> None:
+        sweeps.append(require_outcome_line)
+        if len(sweeps) == 3:
+            third.set()
+
+    outcome_sweep = OutcomeSweep(sweep, first_s=0.01, every_s=0.01)
+    outcome_sweep.start()
+    assert third.wait(5)
+    outcome_sweep.cancel()
+    # The startup sweep takes any reply; the repeats wait for a finished one.
+    assert sweeps[:3] == [False, True, True]
+    count = len(sweeps)
+    time.sleep(0.1)
+    assert len(sweeps) <= count + 1
