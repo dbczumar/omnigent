@@ -22,6 +22,7 @@ import {
   useIsMutating,
   useMutation,
   useMutationState,
+  useQueries,
   useQuery,
   useQueryClient,
   type MutationKey,
@@ -55,6 +56,10 @@ import { isImeCompositionKeyEvent } from "@/lib/ime";
 import {
   commentOnTicket,
   approveTicketSignOff,
+  canEditBoard,
+  getFactorySettings,
+  listTicketEvents,
+  type TicketAsk,
   reassignTicketOwner,
   canManageShares,
   type TicketOwnerChange,
@@ -94,14 +99,21 @@ import { useInitialUnreadPosition } from "./FactoryTicketUnreadDivider";
 import { FactoryTicketAttachments } from "./FactoryTicketAttachments";
 import { FactoryTaskCost } from "./FactoryTaskCost";
 import { FactoryAvatar, PHONE_AVATAR_CLASS } from "./FactoryAvatar";
-import { FactoryTicketDecision } from "./FactoryTicketDecisionPanel";
+import { FactoryTicketDecision, STORED_QUESTION_LIMIT } from "./FactoryTicketDecisionPanel";
+import { askNeedsViewer } from "./factoryTicketDecision";
 import { FactoryTicketWaitCard } from "./FactoryTicketWaitCard";
 import { askCommentText } from "./factoryTicketEvents";
 import { useLoadedTicketEvents } from "./useFactoryTicketActivity";
 import { TaskSubtasks } from "@/shell/agentTasks/TaskSubtasks";
 import { AgentMark } from "@/pages/globalTasks/AgentMark";
 import type { OmniAgent } from "@/lib/omniAgentsApi";
-import { globalTaskKeys, type Subtask, type TaskHandOff } from "@/lib/globalTasksApi";
+import {
+  getTaskSubtasks,
+  globalTaskKeys,
+  type Subtask,
+  type TaskHandOff,
+  taskSubtaskKeys,
+} from "@/lib/globalTasksApi";
 import type { FocusedTaskRef } from "@/lib/taskFocusHint";
 import { factoryTicketPath } from "@/lib/factoryTicketReferences";
 import { FactoryTicketSignOffs } from "./FactoryTicketSignOffs";
@@ -970,6 +982,15 @@ function FactoryTicketPanelBody({
           )}
           <div className="flex w-full flex-col gap-2 empty:hidden">
             {ticket.ask?.reason === "question" && renderAsk()}
+            {!ticket.ask && (
+              <SubtaskAskDecision
+                projectId={projectId}
+                ticketId={ticketId}
+                viewerId={viewerId}
+                onOpen={openSubtask}
+                canOpen={canOpenSubtask}
+              />
+            )}
             <FactoryTicketSignOffs
               key={`${projectId}:${ticketId}:${viewerId}`}
               projectId={projectId}
@@ -1139,6 +1160,124 @@ function AgentTaskSessionsLink({
     >
       Sessions <span className="text-xs">(Managers)</span>
     </Link>
+  );
+}
+
+/**
+ * A sub-task's open question for the viewer, shown in its parent's panel while the parent
+ * asks nothing itself, so it isn't left in a cut-off row preview where a Reply would answer
+ * the parent. With several, the first in the task's order shows, as in the Tasks list.
+ */
+function SubtaskAskDecision({
+  projectId,
+  ticketId,
+  viewerId,
+  ...rest
+}: {
+  projectId: string;
+  ticketId: string;
+  viewerId: string | null;
+  onOpen: (subtask: Subtask) => void;
+  canOpen: (subtask: Subtask) => boolean;
+}) {
+  const client = useQueryClient();
+  // The Sub-tasks section reads the same list, so this adds no request.
+  const subtasks = useQuery({
+    queryKey: taskSubtaskKeys.task(projectId, ticketId),
+    queryFn: ({ signal }) => getTaskSubtasks(projectId, ticketId, signal),
+  });
+  // `needs_you` also covers sign-offs and asks the viewer may act on for others, so each
+  // candidate's own ask decides, in order.
+  const candidates = (subtasks.data?.data ?? []).filter(
+    (subtask) => subtask.needs_you && !subtask.hidden,
+  );
+  const tickets = useQueries({
+    queries: candidates.map((subtask) =>
+      factoryTicketQuery(client, subtask.project_id, subtask.ticket_id),
+    ),
+  });
+  const index = tickets.findIndex(({ data }) => {
+    const ask = data?.ask;
+    return ask?.reason === "question" && askNeedsViewer(ask, viewerId);
+  });
+  const asking = candidates[index];
+  const ask = tickets[index]?.data?.ask;
+  if (!asking || !ask) return null;
+  return (
+    <SubtaskAsk
+      key={`${asking.project_id}:${asking.ticket_id}`}
+      subtask={asking}
+      ask={ask}
+      viewerId={viewerId}
+      {...rest}
+    />
+  );
+}
+
+function SubtaskAsk({
+  subtask,
+  ask,
+  viewerId,
+  onOpen,
+  canOpen,
+}: {
+  subtask: Subtask;
+  ask: TicketAsk;
+  viewerId: string | null;
+  onOpen: (subtask: Subtask) => void;
+  canOpen: (subtask: Subtask) => boolean;
+}) {
+  const { project_id: subProjectId, ticket_id: subTicketId } = subtask;
+  // Answering is a comment on the sub-task's board, which needs Editor there.
+  const settings = useQuery({
+    queryKey: factoryKeys.settings(subProjectId),
+    queryFn: () => getFactorySettings(subProjectId),
+  });
+  const identities = useFactoryIdentities(subProjectId);
+  const loadedEvents = useLoadedTicketEvents(subProjectId, subTicketId);
+  const position = typeof ask.position === "number" ? ask.position : null;
+  const loadedText = position !== null ? askCommentText(loadedEvents, position) : null;
+  // A question at the stored limit may be cut; its raising comment, just before the ask, has
+  // the rest, and the sub-task's timeline isn't loaded here.
+  const cut = Array.from(ask.question ?? "").length >= STORED_QUESTION_LIMIT;
+  const askComment = useQuery({
+    queryKey: [...factoryKeys.ticket(subProjectId, subTicketId), "ask-comment", position],
+    queryFn: () =>
+      listTicketEvents(
+        subProjectId,
+        subTicketId,
+        null,
+        false,
+        Math.max(0, (position ?? 0) - 2),
+        (position ?? 0) + 1,
+      ),
+    enabled: cut && position !== null && loadedText === null,
+  });
+  const answer = useTicketWrite(subProjectId, subTicketId, (text: string) =>
+    commentOnTicket(subProjectId, subTicketId, text),
+  );
+  // Until the access is known, its answer controls would flash the wrong way.
+  if (!settings.data) return null;
+  const reference = subtask.number ? `T-${subtask.number}` : null;
+  const open = canOpen(subtask) ? () => onOpen(subtask) : undefined;
+  return (
+    <FactoryTicketDecision
+      ask={ask}
+      viewerId={viewerId}
+      identities={identities.data}
+      canAnswer={canEditBoard(settings.data.permission_level ?? 0)}
+      answer={answer}
+      // A reply in the viewer's own words belongs on the sub-task, in its comment box.
+      onReply={open}
+      askText={
+        loadedText ??
+        (position !== null && askComment.data
+          ? askCommentText(askComment.data.data, position)
+          : null)
+      }
+      onShowAsk={open && (() => open())}
+      askedOn={`On sub-task ${reference ? `${reference} ` : ""}${subtask.title ?? ""}`}
+    />
   );
 }
 

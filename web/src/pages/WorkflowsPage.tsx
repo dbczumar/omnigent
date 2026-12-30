@@ -11,6 +11,12 @@ import { useDocumentTitle } from "@/lib/documentTitle";
 import { useMemo, useState } from "react";
 import { Loader2Icon, SearchIcon, TriangleAlertIcon, WorkflowIcon } from "lucide-react";
 
+import {
+  PAGE_COLUMN_MAX_WIDTH,
+  PAGE_COLUMN_PADDING,
+  PageHeader,
+  PageHeaderNewButton,
+} from "@/components/PageHeader";
 import { PageScroll } from "@/components/PageScroll";
 import { CreateScheduledTaskDialog } from "@/components/scheduled/CreateScheduledTaskDialog";
 import { Button } from "@/components/ui/button";
@@ -73,23 +79,24 @@ export function WorkflowsPage() {
   const takenNames = useMemo(() => workflows.map((workflow) => workflow.name), [workflows]);
 
   return (
-    <PageScroll className="[scrollbar-gutter:stable]" contentClassName="px-4 md:px-6">
-      <div className="mb-6 flex items-start justify-between gap-4">
-        <div className="flex flex-col gap-1">
-          <h1 className="text-2xl font-semibold">Workflows</h1>
-          <p className="text-ui text-muted-foreground">
-            Reusable step-by-step routines that agents can run for you.
-          </p>
-        </div>
-        <Button
-          data-testid="new-workflow-button"
-          className="shrink-0"
-          componentId="workflows.new"
-          onClick={() => setCreating(true)}
-        >
-          New workflow
-        </Button>
-      </div>
+    <PageScroll
+      maxWidthClassName={PAGE_COLUMN_MAX_WIDTH}
+      className="[scrollbar-gutter:stable]"
+      contentClassName={PAGE_COLUMN_PADDING}
+    >
+      <PageHeader
+        title="Workflows"
+        subtitle="Reusable step-by-step routines that agents can run for you."
+        action={
+          <PageHeaderNewButton
+            data-testid="new-workflow-button"
+            componentId="workflows.new"
+            onClick={() => setCreating(true)}
+          >
+            New workflow
+          </PageHeaderNewButton>
+        }
+      />
 
       {hasAnyWorkflows && (
         <div className="relative mb-4">

@@ -176,22 +176,59 @@ export function isOverdue(task: GlobalTask, today: string = localToday()): boole
   return task.state !== "done" && !!task.target_date && task.target_date < today;
 }
 
+/** How rows are ordered within each group; the Sort menu's choices. */
+export type TaskSort = "default" | "priority" | "updated" | "created" | "target";
+
+export const DEFAULT_TASK_SORT: TaskSort = "default";
+
+export const TASK_SORT_OPTIONS: { value: TaskSort; label: string; detail?: string }[] = [
+  {
+    value: "default",
+    label: "Default",
+    detail: "Needs you first, then priority, then latest change",
+  },
+  { value: "priority", label: "Priority" },
+  { value: "updated", label: "Last updated" },
+  { value: "created", label: "Date created" },
+  { value: "target", label: "Target date" },
+];
+
+export function isTaskSort(value: unknown): value is TaskSort {
+  return TASK_SORT_OPTIONS.some((option) => option.value === value);
+}
+
+/** A task with no target date sorts after every dated one. */
+const NO_TARGET_DATE = "9999-12-31";
+
 /**
- * Within a group: what waits on you first, then Urgent, High, Medium, Low and none, then
- * the nearest target date, then the oldest.
+ * Within a group. By default: Urgent, High, Medium, Low and none, then the most recently
+ * moved. By priority: the same. By last updated or date created: newest first. By target
+ * date: the nearest first, undated last, then by priority.
  */
 export function compareTasks(
   a: GlobalTask,
   b: GlobalTask,
-  waitsOnYou: (task: GlobalTask) => boolean = (task) => task.needs_you,
+  sort: TaskSort = DEFAULT_TASK_SORT,
 ): number {
-  if (waitsOnYou(a) !== waitsOnYou(b)) return waitsOnYou(a) ? -1 : 1;
   const byPriority = priorityRank(a.priority) - priorityRank(b.priority);
-  if (byPriority !== 0) return byPriority;
-  const aDate = a.target_date ?? "9999-12-31";
-  const bDate = b.target_date ?? "9999-12-31";
-  if (aDate !== bDate) return aDate < bDate ? -1 : 1;
-  return a.created_at - b.created_at;
+  const byUpdated = b.updated_at - a.updated_at;
+  // Ties fall to the oldest task, so the order holds from one load to the next.
+  const byOldest = a.created_at - b.created_at;
+  switch (sort) {
+    case "updated":
+      return byUpdated || byPriority || byOldest;
+    case "created":
+      return b.created_at - a.created_at || byUpdated || byOldest;
+    case "target": {
+      const aDate = a.target_date ?? NO_TARGET_DATE;
+      const bDate = b.target_date ?? NO_TARGET_DATE;
+      if (aDate !== bDate) return aDate < bDate ? -1 : 1;
+      return byPriority || byUpdated || byOldest;
+    }
+    case "default":
+    case "priority":
+      return byPriority || byUpdated || byOldest;
+  }
 }
 
 /** The server's cause for an agent whose router is down with tasks it hasn't started. */
@@ -306,28 +343,32 @@ export function needsYouItemCount(tasks: GlobalTask[], asks: readonly RecoveryAs
 }
 
 /**
- * Needs you always comes first, whatever the grouping: what's asked of you, stalls included,
- * the answers that hold up the most tasks first.
- * Then in-progress tasks grouped by state, project or agent; done tasks fold away at the
- * bottom, most recent first.
+ * Needs you always comes first, whatever the grouping: what's asked of you, stalls included.
+ * By default the answers that hold up the most tasks lead it.
+ * Then in-progress tasks grouped by state, project or agent, each in *sort* order; done
+ * tasks fold away at the bottom, most recent first.
  */
 export function groupTasks(
   tasks: GlobalTask[],
   groupBy: GroupBy,
   recoveryAsks: readonly RecoveryAsk[] = [],
+  sort: TaskSort = DEFAULT_TASK_SORT,
 ): TaskGroups {
   const recoveries = recoveryAsksByTask(tasks, recoveryAsks);
   const waitsOnYou = (task: GlobalTask) => inNeedsYou(task, recoveries);
   const coveredByAsk = tasksPerAsk(tasksCoveredByAsks(tasks, recoveryAsks));
   const holds = (task: GlobalTask) => tasksHeldUp(task, recoveries, coveredByAsk);
+  // The answers that hold up the most tasks lead, but only under the default order: any
+  // other sort orders Needs you by its own key.
   const needsYou = tasks
     .filter(waitsOnYou)
-    .sort((a, b) => holds(b) - holds(a) || compareTasks(a, b, waitsOnYou));
+    .sort((a, b) => (sort === "default" ? holds(b) - holds(a) : 0) || compareTasks(a, b, sort));
   const rest = tasks.filter((task) => !inNeedsYou(task, recoveries));
+  // A done task last moved when it finished, whatever the sort.
   const done = tasks.filter(inDoneSection).sort((a, b) => b.updated_at - a.updated_at);
   const inProgress = rest
     .filter((task) => task.state !== "done")
-    .sort((a, b) => compareTasks(a, b));
+    .sort((a, b) => compareTasks(a, b, sort));
   if (groupBy === "state") {
     // Work nobody has picked up waits under To do, after what's being worked on.
     const toDo = inProgress.filter(isNotStarted);

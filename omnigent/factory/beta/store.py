@@ -2863,8 +2863,10 @@ class SqlAlchemyBetaFactoryStore:
                 reason = "state is not an object"
             held = found is not None and found.lease_until is not None and found.lease_until > now
             if held and (reason is not None or lease is None or lease["holder"] != holder):
-                if refused is not None:
-                    refused["holder"] = None if reason is not None else lease["holder"]
+                # ``held`` implies a row; a ``None`` reason implies a readable lease.
+                if refused is not None and found is not None:
+                    unreadable = reason is not None or lease is None
+                    refused["holder"] = None if unreadable else lease["holder"]
                     refused["lease_until"] = found.lease_until
                 return None
             if found is not None and reason is not None:

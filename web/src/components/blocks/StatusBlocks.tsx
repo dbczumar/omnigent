@@ -155,7 +155,14 @@ const FAILURE_CODE_DESCRIPTIONS: Record<string, string> = {
 
 const COMPACTION_MODEL_FAILED_CODE = "codex_compaction_model_failed";
 // A spent budget, and the compaction it blocks, is an account limit rather than a failure.
-const NEUTRAL_TONE_CODES = new Set(["budget_exhausted", COMPACTION_MODEL_FAILED_CODE]);
+// The server writes a model switch the terminal didn't take as one plain next step, so the
+// message is the card's whole line rather than a body behind a generic "Notice".
+const MODEL_CHANGE_NOT_APPLIED_CODE = "model_change_not_applied";
+const NEUTRAL_TONE_CODES = new Set([
+  "budget_exhausted",
+  COMPACTION_MODEL_FAILED_CODE,
+  MODEL_CHANGE_NOT_APPLIED_CODE,
+]);
 
 const RETRYABLE_ERROR_CODES = new Set([
   "required_terminal_exited",
@@ -213,6 +220,9 @@ const UNAVAILABLE_OUTPUT =
 const EMPTY_RELATED_ERRORS: RelatedRenderError[] = [];
 
 function errorHeadline(error: RenderErrorDetails): string {
+  if (!error.title && error.code === MODEL_CHANGE_NOT_APPLIED_CODE && error.message.trim()) {
+    return error.message.trim();
+  }
   return (
     error.title ||
     FAILURE_CODE_DESCRIPTIONS[error.code] ||
@@ -428,7 +438,9 @@ export function ErrorBanner({
   // The hint already shows this card's error and cause, so its Message section would repeat them.
   // A budget refusal is its one-line headline; the gateway's raw text is never shown.
   const inlineMessage =
-    (code === COMPACTION_MODEL_FAILED_CODE && Boolean(cause)) || code === "budget_exhausted";
+    (code === COMPACTION_MODEL_FAILED_CODE && Boolean(cause)) ||
+    code === "budget_exhausted" ||
+    (code === MODEL_CHANGE_NOT_APPLIED_CODE && !title);
   const expandable = !inlineMessage || relatedDetails.length > 0 || diagnostics.length > 0;
   const [expanded, setExpanded] = useState(false);
   const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);

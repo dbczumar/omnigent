@@ -15,11 +15,14 @@ import { retryTransientErrors } from "@/lib/queryRetry";
 import { cn } from "@/lib/utils";
 import { TOOL_SURFACE_WIDTH_CLASS } from "./toolSurface";
 
-const DONE_LABEL = {
-  saved: "Saved for everyone",
-  deleted: "Deleted for everyone",
-  discarded: "Discarded",
+// Once answered, the heading says what happened instead of asking.
+const DONE_HEADING = {
+  saved: "Skill saved for everyone",
+  deleted: "Skill deleted for everyone",
+  discarded: "Skill not saved",
 } as const;
+const KEPT_HEADING = "Skill kept";
+const GONE_HEADING = "No longer waiting";
 
 // The size="sm" buttons are 28px tall; phones get the app's 44px tap height.
 const TOUCH_TARGET_CLASS = "max-md:h-11 max-md:px-4";
@@ -43,6 +46,15 @@ export function SkillSaveCard({ fence }: { fence: SkillSaveFence }) {
     answer.error instanceof ApiError && answer.error.status === 403 ? answer.error.message : null;
   // Answered meanwhile, e.g. in another tab.
   const gone = answer.error instanceof ApiError && answer.error.status === 404;
+  const heading = done
+    ? done === "discarded" && removing
+      ? KEPT_HEADING
+      : DONE_HEADING[done]
+    : save.isError || gone
+      ? GONE_HEADING
+      : removing
+        ? "Delete this skill for everyone on the agent?"
+        : "Save this skill for everyone on the agent?";
   const files = save.data
     ? [...save.data.files, ...save.data.removed_files.map((path) => `${path} (removed)`)]
     : [];
@@ -57,10 +69,11 @@ export function SkillSaveCard({ fence }: { fence: SkillSaveFence }) {
     >
       <div className="flex items-start gap-1.5">
         <WandSparklesIcon className="mt-0.5 size-3.5 shrink-0 text-brand-accent" aria-hidden />
-        <span className="min-w-0 font-medium">
-          {removing
-            ? "Delete this skill for everyone on the agent?"
-            : "Save this skill for everyone on the agent?"}
+        <span
+          className="min-w-0 font-medium"
+          role={done || save.isError || gone ? "status" : undefined}
+        >
+          {heading}
         </span>
       </div>
       {save.data && (
@@ -79,34 +92,26 @@ export function SkillSaveCard({ fence }: { fence: SkillSaveFence }) {
           )}
         </div>
       )}
-      {done ? (
-        <p className="m-0 pl-5 text-muted-foreground" role="status">
-          {DONE_LABEL[done]}
-        </p>
-      ) : save.isError || gone ? (
-        <p className="m-0 pl-5 text-muted-foreground">No longer waiting.</p>
-      ) : (
-        save.data && (
-          <div className="flex flex-wrap gap-2 pl-5">
-            <Button
-              size="sm"
-              className={TOUCH_TARGET_CLASS}
-              disabled={answer.isPending}
-              onClick={() => answer.mutate("everyone")}
-            >
-              {removing ? "Delete for everyone" : "Save for everyone"}
-            </Button>
-            <Button
-              size="sm"
-              variant="outline"
-              className={TOUCH_TARGET_CLASS}
-              disabled={answer.isPending}
-              onClick={() => answer.mutate("discard")}
-            >
-              {removing ? "Keep it" : "Discard"}
-            </Button>
-          </div>
-        )
+      {!done && !save.isError && !gone && save.data && (
+        <div className="flex flex-wrap gap-2 pl-5">
+          <Button
+            size="sm"
+            className={TOUCH_TARGET_CLASS}
+            disabled={answer.isPending}
+            onClick={() => answer.mutate("everyone")}
+          >
+            {removing ? "Delete for everyone" : "Save for everyone"}
+          </Button>
+          <Button
+            size="sm"
+            variant="outline"
+            className={TOUCH_TARGET_CLASS}
+            disabled={answer.isPending}
+            onClick={() => answer.mutate("discard")}
+          >
+            {removing ? "Keep it" : "Discard"}
+          </Button>
+        </div>
       )}
       {answer.isError && !gone && (
         <p className="m-0 pl-5 text-destructive" role="alert">

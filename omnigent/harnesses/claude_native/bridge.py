@@ -339,6 +339,10 @@ APPROVAL_WAIT_MARKER_REFRESH_S = 60.0
 APPROVAL_WAIT_MARKER_TTL_S = 420.0
 _CONFIG_FILE = "bridge.json"
 _SERVER_FILE = "server.json"
+# Written by ``serve-mcp`` once it has answered Claude's first tools/list, i.e. once
+# Claude has connected to it. Claude Code connects MCP servers in the background and
+# takes a first prompt before they finish, so a turn can wait for this instead.
+_TOOLS_LISTED_FILE = "tools_listed.json"
 # Control socket of one ``serve-mcp`` process under the harness socket root,
 # named by owner pid so a socket left behind by a dead process can be reaped.
 _MCP_SOCKET_PREFIX = "mcp-"
@@ -423,8 +427,17 @@ TOOLS_CHANGED_READY_TIMEOUT_S = 30.0
 _RELAY_SESSION_SETTLE_TIMEOUT_S = TOOLS_CHANGED_READY_TIMEOUT_S
 _RELAY_SESSION_SETTLE_POLL_S = 0.1
 _TOOLS_CHANGED_POST_TIMEOUT_S = 10.0
-# The control POST carries an empty JSON object; anything larger is not ours.
+# The control POST carries a small JSON object; anything larger is not ours.
 _TOOLS_CHANGED_BODY_MAX_BYTES = 4096
+# Longest a tools-changed POST may wait for Claude to list the tools again.
+TOOLS_RELIST_MAX_WAIT_S = 10.0
+# Numbers the tools/list requests this serve-mcp process has begun, and keeps the
+# newest number answered, so a tools-changed POST waits only for a list built after
+# it arrived: an answer begun earlier may still carry the old relay's tools.
+_TOOLS_LISTED = threading.Condition()
+_claude_connected_marker_written = threading.Event()
+_tools_lists_begun = 0
+_newest_tools_list_served = 0
 # Active dispatch budget; each call excludes its own bounded approval waits.
 _TOOL_CALL_TIMEOUT_S = 300.0
 # A tool's own longer timeout raises its budget, plus time for the result to
@@ -2218,6 +2231,7 @@ def prepare_bridge_dir(
             CLAUDE_INSTRUCTIONS_UPDATE_FILE,
             CLAUDE_STARTUP_INSTRUCTIONS_UPDATE_FILE,
             _SERVER_FILE,
+            _TOOLS_LISTED_FILE,
             _STATE_FILE,
             _HOOKS_FILE,
             OBSERVER_HOOK_STDERR_FILE,
@@ -9042,7 +9056,8 @@ def post_tools_changed(
     *,
     timeout_s: float = TOOLS_CHANGED_READY_TIMEOUT_S,
     cancelled: threading.Event | None = None,
-) -> None:
+    await_relist_s: float = 0.0,
+) -> bool:
     """
     Notify Claude Code that the MCP tool list changed.
 
@@ -9055,7 +9070,9 @@ def post_tools_changed(
     :param timeout_s: Seconds to wait for the bridge control endpoint
         to publish itself, e.g. ``30.0``; ``0`` probes once without waiting.
     :param cancelled: Stops waiting when the notifying task is cancelled.
-    :returns: None.
+    :param await_relist_s: Also wait up to this many seconds, at most
+        ``TOOLS_RELIST_MAX_WAIT_S``, for Claude to list the tools again.
+    :returns: Whether Claude listed the tools again within *await_relist_s*.
     :raises RuntimeError: If the bridge server is not ready, cannot
         be reached, or rejects the notification.
     """
@@ -9070,24 +9087,35 @@ def post_tools_changed(
     if not isinstance(token, str):
         raise RuntimeError("Claude native bridge server file is missing token")
     try:
+        wait_s = min(max(await_relist_s, 0.0), TOOLS_RELIST_MAX_WAIT_S)
         connection = _control_connection(server)
+        if wait_s:
+            # The server holds its answer while Claude lists the tools again.
+            connection.timeout = _TOOLS_CHANGED_POST_TIMEOUT_S + wait_s
         try:
             connection.request(
                 "POST",
                 "/tools-changed",
-                body=b"{}",
+                body=json.dumps({"await_relist_s": wait_s}).encode() if wait_s else b"{}",
                 headers={
                     "Authorization": f"Bearer {token}",
                     "Content-Type": "application/json",
                 },
             )
-            status = connection.getresponse().status
+            response = connection.getresponse()
+            status = response.status
+            answer = response.read() if wait_s else b"{}"
         finally:
             connection.close()
     except (OSError, HTTPException) as exc:
         raise RuntimeError(f"failed to notify Claude tool list change: {exc}") from exc
     if status >= 400:
         raise RuntimeError(f"tools-changed POST failed with HTTP {status}")
+    try:
+        decoded = json.loads(answer or b"{}")
+    except ValueError:
+        return False
+    return isinstance(decoded, dict) and decoded.get("relisted") is True
 
 
 def _control_connection(server: _JsonObject) -> HTTPConnection:
@@ -9526,8 +9554,9 @@ def _user_prompt_visible(pane: str) -> bool:
     lines = [line for line in pane.splitlines() if line.strip()]
     rules = [i for i, line in enumerate(lines) if _is_box_rule(line)]
     region = "\n".join(lines[rules[-2] + 1 :] if len(rules) >= 2 else lines)
-    # Narrow panes can wrap inside the decision footer's words.
-    footer = "".join(region.split())
+    # The footer is the dialog's last rows, so transcript text above can't pass for it. Narrow
+    # panes can wrap inside its words, and 2.1.358 lowercases them.
+    footer = "".join("".join(region.splitlines()[-3:]).split()).lower()
     # A short pane can clip the plan decision's footer entirely.
     plan_region = "\n".join(lines[rules[-1] + 1 :]) if rules else ""
     plan_exit = re.search(
@@ -9543,8 +9572,8 @@ def _user_prompt_visible(pane: str) -> bool:
         or "Do you want to " in region
         or "Yes, and don't ask again" in region
         or (
-            any(hint in footer for hint in ("Entertoselect", "Entertosubmit"))
-            and "Esctocancel" in footer
+            any(hint in footer for hint in ("entertoselect", "entertosubmit"))
+            and "esctocancel" in footer
         )
     )
 
@@ -10127,7 +10156,7 @@ def _dialog_controls_below_composer(pane: str) -> bool:
     # A status line or sub-agent row can quote the footer under a live box, so it counts only
     # with a selected option between the dialog's top rule (or the pane top) and the box.
     tail_compact = "".join("".join(tail).split())
-    if "Esctocancel" in tail_compact:
+    if "esctocancel" in tail_compact.lower():
         dialog_top = rules[-3] + 1 if len(rules) >= 3 else 0
         above_box = lines[dialog_top : rules[-2]]
         if any(_SELECTED_DIALOG_OPTION_RE.match(line) for line in above_box):
@@ -11584,7 +11613,19 @@ def _handler_factory(
             # Drain the body before answering: the client writes it after the
             # headers, and closing first turns that write into EPIPE on a Unix
             # socket (TCP only surfaced it as a reset after the response).
-            self.rfile.read(length)
+            raw_body = self.rfile.read(length)
+            try:
+                body = json.loads(raw_body or b"{}")
+            except ValueError:
+                body = {}
+            wait = body.get("await_relist_s") if isinstance(body, dict) else None
+            wait_s = (
+                min(max(float(wait), 0.0), TOOLS_RELIST_MAX_WAIT_S)
+                if isinstance(wait, (int, float)) and not isinstance(wait, bool)
+                else 0.0
+            )
+            with _TOOLS_LISTED:
+                begun_before = _tools_lists_begun
             notification_queue.put(
                 {
                     "jsonrpc": "2.0",
@@ -11592,7 +11633,13 @@ def _handler_factory(
                     "params": {},
                 }
             )
-            self._send_json({"ok": True})
+            relisted = False
+            if wait_s > 0:
+                with _TOOLS_LISTED:
+                    relisted = _TOOLS_LISTED.wait_for(
+                        lambda: _newest_tools_list_served > begun_before, timeout=wait_s
+                    )
+            self._send_json({"ok": True, "relisted": relisted})
 
         def _send_json(self, payload: _JsonObject) -> None:
             """
@@ -12634,6 +12681,7 @@ def _handle_and_write_mcp_request(
     heartbeat = _McpProgressHeartbeat(progress_token, stdout_lock, framed=framed)
     if method == "initialize":
         _startup_trace.record("initialize_received")
+    list_number = _begin_tools_list() if method == "tools/list" else 0
     try:
         with heartbeat:
             result = _handle_mcp_request(method, params, bridge_dir)
@@ -12657,8 +12705,91 @@ def _handle_and_write_mcp_request(
                 _startup_trace.record("initialize_answered")
             elif method == "tools/list":
                 _startup_trace.record("tools_list_served")
+                _record_tools_listed(list_number)
+                _mark_claude_connected(bridge_dir)
     finally:
         request_slots.release()
+
+
+def _begin_tools_list() -> int:
+    """
+    Number one tools/list request before it reads the relay.
+
+    :returns: The request's number, e.g. ``3``.
+    """
+    global _tools_lists_begun
+    with _TOOLS_LISTED:
+        _tools_lists_begun += 1
+        return _tools_lists_begun
+
+
+def _mark_claude_connected(bridge_dir: Path) -> None:
+    """
+    Record that Claude has listed this ``serve-mcp`` process's tools.
+
+    :param bridge_dir: Bridge directory ``server.json`` lives in.
+    :returns: None; a write failure only costs a turn its wait.
+    """
+    if _claude_connected_marker_written.is_set():
+        return
+    with contextlib.suppress(OSError):
+        _write_json_file(bridge_dir / _TOOLS_LISTED_FILE, {"pid": os.getpid()})
+        _claude_connected_marker_written.set()
+
+
+def claude_bridge_configured(bridge_dir: Path) -> bool:
+    """
+    Whether *bridge_dir* holds the connection file a launched Claude's ``serve-mcp`` reads.
+
+    :param bridge_dir: Bridge directory of a Claude-native session.
+    :returns: ``True`` once ``bridge.json`` exists.
+    """
+    return (bridge_dir / _CONFIG_FILE).is_file()
+
+
+def serve_mcp_started_ns(bridge_dir: Path) -> int | None:
+    """
+    When the ``serve-mcp`` process now serving *bridge_dir* advertised itself.
+
+    :param bridge_dir: Bridge directory of a Claude-native session.
+    :returns: ``server.json``'s mtime in nanoseconds, or ``None`` before one starts.
+    """
+    try:
+        return (bridge_dir / _SERVER_FILE).stat().st_mtime_ns
+    except OSError:
+        return None
+
+
+def claude_connected_to_bridge(bridge_dir: Path) -> bool:
+    """
+    Whether Claude has connected to the ``serve-mcp`` process now serving *bridge_dir*.
+
+    :param bridge_dir: Bridge directory of a Claude-native session.
+    :returns: True once that process has answered a tools/list. A marker another
+        ``serve-mcp`` wrote (a different pid, or older than ``server.json``) does not count.
+    """
+    started = serve_mcp_started_ns(bridge_dir)
+    try:
+        listed = (bridge_dir / _TOOLS_LISTED_FILE).stat().st_mtime_ns
+    except OSError:
+        return False
+    if started is None or listed < started:
+        return False
+    server_pid = _read_json_file(bridge_dir / _SERVER_FILE).get("pid")
+    marker_pid = _read_json_file(bridge_dir / _TOOLS_LISTED_FILE).get("pid")
+    return server_pid is not None and server_pid == marker_pid
+
+
+def _record_tools_listed(list_number: int) -> None:
+    """
+    Mark a tools/list answer sent and wake any tools-changed POST waiting for it.
+
+    :param list_number: The number ``_begin_tools_list`` gave the request.
+    """
+    global _newest_tools_list_served
+    with _TOOLS_LISTED:
+        _newest_tools_list_served = max(_newest_tools_list_served, list_number)
+        _TOOLS_LISTED.notify_all()
 
 
 def _handle_mcp_request(

@@ -92,12 +92,16 @@ from omnigent.omni_agents.hand_offs import (
 )
 from omnigent.omni_agents.mandate_edits import (
     MANDATE_TARGET_TOKENS,
+    SKILL_IN_MANDATE_REFUSAL,
     MandateEdit,
     access_role,
     apply_mandate_edit,
     level_role,
     mandate_size,
+    mentions_skills,
+    names_a_skill,
     over_target_note,
+    seeded_mandate,
     worker_description_refusal,
     worker_mandate_refusal,
 )
@@ -303,8 +307,10 @@ _SCHEMA = {
 _MANDATE_SCHEMA = {
     "name": MANDATE_TOOL_NAME,
     "description": (
-        "Change one section (by its heading) or one bullet (by its text) of this Omni "
-        "Agent's mandate, leaving the rest as it is. The mandate holds standing rules "
+        "Change one section (by its heading), one bullet (by its text), or the unheaded "
+        "paragraph it opens with, of this Omni Agent's mandate, leaving the rest as it is. "
+        "When a new rule contradicts an old one, change the old one rather than adding "
+        "beside it. The mandate holds standing rules "
         f"only, in about {MANDATE_TARGET_TOKENS:,} tokens. Returns its new size, and a "
         "`note` when it's over that target, and `saved`: false when it was proposed for "
         "a person to accept instead. Never rewrite the whole text. Over the target, tidy "
@@ -346,8 +352,9 @@ class AgentIntroduce(BaseModel):
         max_length=4000,
         description=(
             "Your starting instructions, only on your first naming: what you do, how, and "
-            "what you never do, from what the person asked. Later changes go through "
-            f"{MANDATE_TOOL_NAME}."
+            "what you never do, from what the person asked, one rule per line. They're "
+            "saved as bullets under a heading, unless you give headings of your own. Later "
+            f"changes go through {MANDATE_TOOL_NAME}."
         ),
     )
 
@@ -1606,7 +1613,7 @@ class OmniTaskTools:
             return _error("This agent wasn't found")
         if agent.builtin is not None:
             return _error("Omni keeps its own name")
-        instructions = spec.instructions.strip()
+        instructions = seeded_mandate(spec.instructions)
         if instructions and not agent.unnamed:
             return _error(f"Your instructions are set; change them with {MANDATE_TOOL_NAME}")
         try:
@@ -2055,6 +2062,17 @@ class OmniTaskTools:
         refusal = await to_thread_joined(_mandate_refusal, self._factory, conversation, project)
         if refusal is not None:
             return _error(refusal)
+        # Only what the edit writes: a new heading, or new text. Removals stay allowed.
+        heading = edit.section if edit.operation == "add_section" else None
+        written_text = "\n".join(part for part in (heading, edit.text) if part)
+        if mentions_skills(written_text):
+            from omnigent.omni_agents.skills import skill_names
+
+            def _names_a_skill() -> bool:
+                return names_a_skill(written_text, skill_names(self._factory, project_id))
+
+            if await to_thread_joined(_names_a_skill):
+                return _error(SKILL_IN_MANDATE_REFUSAL)
         for _attempt in range(_MANDATE_WRITE_ATTEMPTS):
             current = _mandate_of(project)
             try:
