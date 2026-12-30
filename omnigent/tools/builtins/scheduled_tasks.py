@@ -10,6 +10,7 @@ in-process store.
 * ``sys_scheduled_task_list`` — list the caller's tasks.
 * ``sys_scheduled_task_update`` — update a task's mutable fields.
 * ``sys_scheduled_task_delete`` — delete a task.
+* ``sys_scheduled_task_run`` — start one run of a task now.
 * ``sys_reminder_set`` — send a message into the calling session once, at a
   given time. It is a scheduled task with a one-time ``COUNT=1`` rule that
   continues the session, so it survives runner exits, unlike ``sys_timer_set``.
@@ -862,6 +863,48 @@ def reminder_name(message: str, title: str | None = None) -> str:
     if len(first_line) > REMINDER_NAME_CHARS:
         first_line = first_line[: REMINDER_NAME_CHARS - 3] + "..."
     return f"Reminder: {first_line}"
+
+
+class SysScheduledTaskRunTool(Tool):
+    """Run a scheduled task now. Dispatched to ``POST /v1/scheduled-tasks/{id}/run``."""
+
+    @classmethod
+    def name(cls) -> str:
+        """:returns: ``"sys_scheduled_task_run"``."""
+        return "sys_scheduled_task_run"
+
+    @classmethod
+    def description(cls) -> str:
+        """:returns: Human-readable description of the tool."""
+        return (
+            "Run a scheduled task (an automation) now, the same as its Run now button. Use it "
+            "for an automation's first pass and whenever a person asks to run or check an "
+            "automation now, instead of doing the automation's work in this chat. The run's "
+            "results land through the run as usual. Returns the started run."
+        )
+
+    def get_schema(self) -> dict[str, Any]:
+        """:returns: The OpenAI-format tool schema."""
+        return {
+            "type": "function",
+            "function": {
+                "name": self.name(),
+                "description": self.description(),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "scheduled_task_id": {
+                            "type": "string",
+                            "description": (
+                                "The automation to run now (from sys_scheduled_task_list)."
+                            ),
+                        },
+                    },
+                    "required": ["scheduled_task_id"],
+                    "additionalProperties": False,
+                },
+            },
+        }
 
 
 class SysReminderSetTool(Tool):

@@ -104,6 +104,7 @@ import {
   worktreePathTail,
   NewChatLandingScreen,
   resetLandingDraft,
+  SLOW_START_REASON_MS,
 } from "./NewChatDialog";
 import { MobileHeaderActionsSlot, MobileHeaderControlsProvider } from "./MobileHeaderControlsSlot";
 import { landingDrafts, newSessionHoldsSpaceDraft } from "./landingDrafts";
@@ -6645,6 +6646,33 @@ describe("NewChatLandingScreen", () => {
       git?: { branch_name: string };
     };
     expect(body.git?.branch_name).toMatch(/^worktree-[0-9a-f]{8}$/);
+  });
+
+  it("says why Start stays off when session configuration keeps loading", () => {
+    localStorage.setItem("omnigent:always-use-worktree", "true");
+    useHostWorktreesMock.mockImplementation((_host, path) => {
+      if (path === null) return DISABLED_QUERY_RESULT as ReturnType<typeof useHostWorktrees>;
+      return { ...PENDING_QUERY_STATE, data: undefined } as ReturnType<typeof useHostWorktrees>;
+    });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    renderLanding();
+    fireEvent.change(screen.getByTestId("new-chat-landing-input"), {
+      target: { value: "set up the project" },
+    });
+    expect(screen.getByTestId("new-chat-landing-submit")).toBeDisabled();
+    // A short load stays quiet; only one that hangs gets a note.
+    expect(screen.queryByTestId("new-chat-landing-submit-reason")).not.toBeInTheDocument();
+
+    act(() => {
+      vi.advanceTimersByTime(SLOW_START_REASON_MS);
+    });
+
+    expect(screen.getByTestId("new-chat-landing-submit-reason")).toHaveTextContent(
+      "Loading session configuration. This is taking longer than usual; reload the page if Start stays off.",
+    );
   });
 
   it("keeps the disabled reason tooltip on the new-chat submit button", async () => {

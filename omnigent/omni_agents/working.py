@@ -53,12 +53,26 @@ _IDLE = _BoardRead(busy=False, needs_you=(), asks=())
 _busy_lock = threading.Lock()
 #: Each (board, caller)'s answer, with the monotonic time it goes stale.
 _busy: dict[tuple[str, str | None], tuple[float, _BoardRead]] = {}
+#: Counts every :func:`forget_board_busy`, on any board. A scan that began under an earlier
+#: count doesn't write its answer back over a forget. One process-wide count, not one per
+#: board, so it stays a single integer however many boards there are, and a missing entry
+#: can never match an earlier count.
+_forgets = 0
 
 
 def clear_busy_cache() -> None:
     """Forget every shared answer, so the next read scans the boards again."""
     with _busy_lock:
         _busy.clear()
+
+
+def forget_board_busy(project_id: str) -> None:
+    """Forget the shared answers for one board, so its next read scans it again."""
+    global _forgets
+    with _busy_lock:
+        _forgets += 1
+        for key in [key for key in _busy if key[0] == project_id]:
+            del _busy[key]
 
 
 def _turn_running(session: Conversation, now: int) -> bool:
@@ -143,6 +157,7 @@ def _board_read(
     current = time.monotonic()
     with _busy_lock:
         cached = _busy.get(key)
+        forgets = _forgets
     if cached is not None and cached[0] > current:
         return cached[1]
     try:
@@ -171,7 +186,7 @@ def _board_read(
         (
             row
             for row in rows
-            if row["state"] != "done" and (row["needs_you"] or row["id"] in asked)
+            if row.get("state") != "done" and (row.get("needs_you") or row["id"] in asked)
         ),
         key=lambda row: (row["created_at"], row["number"]),
     )
@@ -181,6 +196,9 @@ def _board_read(
         asks=tuple(dict.fromkeys(key for row in waiting for key in _ask_keys(row))),
     )
     with _busy_lock:
+        # The board changed while this scan ran, so its answer may predate the change.
+        if _forgets != forgets:
+            return read
         for stale in [k for k, (until, _) in _busy.items() if until <= current]:
             del _busy[stale]
         _busy[key] = (current + BUSY_CACHE_SECONDS, read)

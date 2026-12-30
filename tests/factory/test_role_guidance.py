@@ -220,6 +220,7 @@ def test_every_role_asks_one_question_per_decision(text: str) -> None:
     )
     assert "If someone already asked about the same decision, don't ask it again" in flat
     assert "wait for that answer, or use it if it's already given" in flat
+    assert "The server refuses it while another rule-conflict question is open" in flat
 
 
 @ROLE_TEXTS
