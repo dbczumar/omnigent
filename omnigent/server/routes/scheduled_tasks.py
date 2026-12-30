@@ -913,6 +913,10 @@ async def _encoded_task_list(build: Callable[[], dict[str, Any]]) -> JSONRespons
     return await asyncio.to_thread(lambda: JSONResponse(jsonable_encoder(build())))
 
 
+# The run statuses in which a trigger automation's check is still under way.
+_CHECKING_RUN_STATUSES = frozenset(("starting", "running"))
+
+
 def _to_response(
     task: ScheduledTask,
     *,
@@ -942,8 +946,14 @@ def _to_response(
     :param viewer_role: ``"owner"``, or ``"viewer"`` for someone it is shared with,
         who may only read it.
     :param owner_display_name: The owner's name for a viewer; ``None`` for the owner.
+
+    A trigger automation (its watched source, such as a Slack channel or Gmail) also
+    reports ``last_checked_at`` and ``checking``. A check is the task's fire, so the
+    check time is ``last_run_at``, and a check is running while its latest run is
+    ``starting`` or ``running``; ``last_run_status`` supplies that, so no extra read.
     """
     workflow_id, workflow_details = _task_workflow(task)
+    watched = is_trigger_automation(task)
     return {
         "managed_by": managed_by,
         "id": task.id,
@@ -990,6 +1000,9 @@ def _to_response(
         "last_run_status": last_run_status,
         "last_run_conversation_id": task.last_run_conversation_id,
         "next_run_at": next_run_at,
+        # Only a trigger automation watches a source; both are null or false otherwise.
+        "last_checked_at": task.last_run_at if watched else None,
+        "checking": watched and last_run_status in _CHECKING_RUN_STATUSES,
         "updated_at": task.updated_at,
         "viewer_role": viewer_role,
         "owner_display_name": owner_display_name,
