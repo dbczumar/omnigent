@@ -31,6 +31,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
+import { isImeCompositionKeyEvent } from "@/lib/ime";
 import { formatStatusModelLabel, normalizeEffortLabel } from "@/lib/composerModelLabel";
 import { factoryKeys, updateMandate } from "@/lib/factoryApi";
 import { SANDBOX_HOST_CHOICE } from "@/lib/hostPreferences";
@@ -390,7 +391,14 @@ function AgentSettings({ agent }: { agent: OmniAgent }) {
               value={description}
               maxLength={500}
               disabled={!canEdit}
-              onChange={(event) => setDescription(event.target.value)}
+              // One line, as the agent's own describe tool requires: it wraps to read in full,
+              // and Enter saves as it did in a single-line field.
+              onChange={(event) => setDescription(event.target.value.replace(/\s*\n\s*/g, " "))}
+              onKeyDown={(event) => {
+                if (event.key !== "Enter" || isImeCompositionKeyEvent(event)) return;
+                event.preventDefault();
+                if (!event.repeat) event.currentTarget.form?.requestSubmit();
+              }}
             />
           </label>
           {canEdit && (

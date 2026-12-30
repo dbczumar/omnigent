@@ -581,6 +581,22 @@ describe("AgentSettingsPage", () => {
     expect(screen.getAllByText("ships releases")).toEqual([field]);
   });
 
+  it("keeps the description to one line, and Enter saves it", async () => {
+    api.getOmniAgent.mockResolvedValue(agent());
+    api.updateOmniAgent.mockResolvedValue(agent({ description: "ships releases weekly" }));
+    renderPage();
+
+    const field = await screen.findByLabelText("Description");
+    fireEvent.change(field, { target: { value: "ships releases\nweekly" } });
+    expect(field).toHaveValue("ships releases weekly");
+    fireEvent.keyDown(field, { key: "Enter" });
+    await waitFor(() =>
+      expect(api.updateOmniAgent).toHaveBeenCalledWith("a1", {
+        description: "ships releases weekly",
+      }),
+    );
+  });
+
   it("saves Omni's description without renaming it", async () => {
     const omni = agent({ id: "o1", project_id: "o1", name: "Omni", builtin: "omni" });
     api.getOmniAgent.mockResolvedValue(omni);
