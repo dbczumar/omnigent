@@ -1,5 +1,6 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
@@ -1494,6 +1495,48 @@ describe("WorkflowDetailPage", () => {
         "Finds flaky tests and fixes the clear ones.",
       );
       expect(patches).toHaveLength(2);
+    } finally {
+      confirm.mockRestore();
+    }
+  });
+
+  it("hands focus back to Edit description when the editor is canceled", async () => {
+    const actual = await vi.importActual<typeof WorkflowHooks>("@/hooks/useWorkflow");
+    vi.mocked(useWorkflow).mockImplementation(actual.useWorkflow);
+    mockRuns([]);
+    const patches: unknown[] = [];
+    vi.mocked(authenticatedFetch).mockImplementation(async (_path, options) => {
+      if (options?.method === "PATCH") patches.push(JSON.parse(String(options.body)));
+      return new Response(JSON.stringify(WORKFLOW));
+    });
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
+    try {
+      const user = userEvent.setup();
+      renderPage();
+      await screen.findByTestId("workflow-detail-description");
+      const editButton = () => screen.getByRole("button", { name: "Edit description" });
+      const editorName = { name: "Workflow description" };
+
+      // Escape on an unchanged description closes the editor and returns focus to its opener.
+      act(() => editButton().focus());
+      await user.keyboard("{Enter}");
+      expect(screen.getByRole("textbox", editorName)).toHaveFocus();
+      await user.keyboard("{Escape}");
+      expect(screen.queryByRole("textbox", editorName)).toBeNull();
+      expect(editButton()).toHaveFocus();
+      // Keyboard order carries on from the button, not from the top of the page.
+      await user.tab({ shift: true });
+      expect(screen.getByRole("button", { name: "Run" })).toHaveFocus();
+
+      // The Cancel button, after a discarded edit, does the same.
+      act(() => editButton().focus());
+      await user.keyboard("{Enter}");
+      await user.type(screen.getByRole("textbox", editorName), " More.");
+      await user.click(screen.getByRole("button", { name: "Cancel" }));
+      expect(confirm).toHaveBeenCalledOnce();
+      expect(screen.queryByRole("textbox", editorName)).toBeNull();
+      expect(editButton()).toHaveFocus();
+      expect(patches).toEqual([]);
     } finally {
       confirm.mockRestore();
     }

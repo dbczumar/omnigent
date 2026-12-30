@@ -606,6 +606,9 @@ function WorkflowDescription({
   const reviewing = proposed !== null;
   const bodyRef = useRef<HTMLParagraphElement>(null);
   const editorRef = useRef<HTMLFormElement>(null);
+  const editButtonRef = useRef<HTMLButtonElement>(null);
+  // Set by a cancel, so the Edit description button takes focus back once it returns.
+  const refocusEditRef = useRef(false);
   const headingId = useId();
   const errorId = useId();
   const update = useSaveWorkflowDescription(workflowId);
@@ -628,6 +631,13 @@ function WorkflowDescription({
     if (!editing || !input) return;
     input.focus();
     input.setSelectionRange(input.value.length, input.value.length);
+  }, [editing]);
+
+  // Canceling removes the focused editor; hand focus back to the button that opened it.
+  useEffect(() => {
+    if (editing || !refocusEditRef.current) return;
+    refocusEditRef.current = false;
+    editButtonRef.current?.focus();
   }, [editing]);
 
   // Saving disables the editor, which drops its focus; a failed save hands it back.
@@ -655,6 +665,7 @@ function WorkflowDescription({
   const cancel = () => {
     const changed = draft !== null && draft.trim() !== draftStart.trim();
     if (changed && !window.confirm("Discard your description changes?")) return;
+    refocusEditRef.current = true;
     close();
   };
   // The editor starts from the chosen description.
@@ -689,6 +700,7 @@ function WorkflowDescription({
         {!editing && !readOnly && (
           <KeyboardShortcutTooltip label="Edit description">
             <Button
+              ref={editButtonRef}
               variant="ghost"
               size="icon-xs"
               aria-label="Edit description"
