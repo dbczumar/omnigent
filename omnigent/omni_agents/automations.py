@@ -28,6 +28,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from omnigent.entities.scheduled_task import AGENT_REPORTED_ERROR_CODES
 from omnigent.errors import ErrorCode, OmnigentError
 from omnigent.factory.priority import priority_level, priority_name
 from omnigent.omni_agents import agent_block, agent_name
@@ -809,7 +810,7 @@ def _fail_unchecked_run(
 
     Its status was ``succeeded`` once its turn ended, so the flip starts from there. It
     runs before the outcome label is set, so a flip that raises is retried; the owner
-    hears only of a run this call failed.
+    hears only of a run this call failed, or one its agent already reported it couldn't do.
     """
     if task_store is None:
         return
@@ -822,7 +823,9 @@ def _fail_unchecked_run(
         from_status="succeeded",
     )
     if flipped is None:
-        return
+        current = task_store.get_run(run.id)
+        if current is None or current.error_code not in AGENT_REPORTED_ERROR_CODES.values():
+            return
     from omnigent.omni_agents.notice import record_budget_stop_notice, unchecked_notice_text
     from omnigent.server.omni_agents import OmniAgent, OmniAgentThreads
 

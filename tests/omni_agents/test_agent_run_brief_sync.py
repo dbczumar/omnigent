@@ -64,8 +64,7 @@ CLOSING = [
     "- If you couldn't do the check at all (its service or tools were still unreachable "
     "after the wait), one line instead, and no task:\n",
     "  NOT CHECKED: <which service, and what failed>\n",
-    "In journal notes and these lines, say what you did or found, not that a session "
-    "started.\n",
+    "In journal notes and these lines, say what you did or found, not that a session started.\n",
     "If what you handled belongs to something that can come up again (an incident, a "
     "thread, an issue or a pull request), name it on a line before the OUTCOME or TASK "
     "line:\n",
