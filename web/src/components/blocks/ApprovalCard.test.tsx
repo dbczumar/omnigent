@@ -3786,6 +3786,23 @@ describe("ApprovalCard — native Claude Code verdict line", () => {
     expect(screen.queryByRole("button")).toBeNull();
   });
 
+  it("keeps a collapsed command's spacing exact and its height capped", () => {
+    const command = "sed -i 's/  / /g' f.txt\npython - <<'EOF'\n    print('x')\nEOF";
+    renderCard(
+      streamedCard(
+        {
+          content_preview: `Bash(${JSON.stringify({ command })})`,
+          tool_name: "Bash",
+          tool_input: { command },
+        },
+        "accept",
+      ),
+    );
+
+    const subject = screen.getByText((_, element) => element?.textContent === command);
+    expect(subject).toHaveClass("whitespace-pre-wrap", "max-h-64", "overflow-y-auto");
+  });
+
   it("collapses a declined Bash prompt to its command on one line", () => {
     const command = "rm -rf build";
     renderCard(

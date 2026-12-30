@@ -1186,7 +1186,11 @@ export function ApprovalCard({
           ) : subject.isToolName ? (
             <strong className="wrap-anywhere font-semibold">{subject.text}</strong>
           ) : (
-            <span className="wrap-anywhere whitespace-pre-line">{subject.text}</span>
+            // pre-wrap keeps the command verbatim (runs of spaces, indentation); the cap keeps
+            // a huge command from flooding the transcript, as on the pending card.
+            <span className="inline-block max-h-64 overflow-y-auto align-top wrap-anywhere whitespace-pre-wrap">
+              {subject.text}
+            </span>
           )}
           {policyLabel && <span> · {policyLabel}</span>}
         </div>
