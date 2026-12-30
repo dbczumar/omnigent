@@ -1,7 +1,7 @@
 """add load_sample to hosts
 
 Revision ID: m2c3d4e5f6a7
-Revises: 5175b41f2261
+Revises: 7c3e9a1d4b20
 Create Date: 2026-12-30 00:00:00.000000
 
 Adds ``hosts.load_sample`` and ``hosts.load_sample_at``: the host's latest load
@@ -19,7 +19,7 @@ from alembic import op
 
 # revision identifiers, used by Alembic.
 revision: str = "m2c3d4e5f6a7"
-down_revision: str | None = "5175b41f2261"
+down_revision: str | None = "7c3e9a1d4b20"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

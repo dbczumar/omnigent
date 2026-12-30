@@ -821,21 +821,25 @@ class DiskStatus(BaseModel):
     volumes: list[DiskVolumeStatus]
 
 
-def _build_fields(conn: HostConnection | None, server_commit: str | None) -> dict[str, Any]:
+def _build_fields(
+    host: Host, conn: HostConnection | None, server_commit: str | None
+) -> dict[str, Any]:
     """Return a host item's ``build_commit`` and ``on_server_build`` fields.
 
-    Both come from the connect handshake held on this replica, so a host whose
-    tunnel another replica holds reads as unknown (``None``), like an older host,
-    and replicas mid-rollout compare against their own commits. Clients use
-    ``on_server_build`` only to rank a default, so either case costs at most a
-    different first pick.
+    The replica holding the host's tunnel reads the commit from its live hello.
+    Any other replica reads the commit the host persisted at its latest connect,
+    so every replica reports the same build. A host that never reported one
+    reads as unknown (``None``), like an older host, and clients use
+    ``on_server_build`` only to rank a default, so an unknown value costs at
+    most a different first pick.
 
+    :param host: The host's persisted row, which carries the stored commit.
     :param conn: The host's live connection on this replica, if any.
     :param server_commit: The commit this server runs, or ``None`` when unknown.
     :returns: ``{"build_commit": ..., "on_server_build": ...}``, where
         ``on_server_build`` is ``None`` unless both commits are known.
     """
-    host_commit = conn.hello.build_commit if conn is not None else None
+    host_commit = conn.hello.build_commit if conn is not None else host.build_commit
     on_server_build = (
         host_commit == server_commit
         if host_commit is not None and server_commit is not None
@@ -1156,7 +1160,7 @@ def create_hosts_router(
                 "gateway_inference": host_registry.gateway_inference(host.host_id),
                 "interactive_shells": host_registry.interactive_shells(host.host_id),
                 "workspace_file_mentions": conn.hello.workspace_file_mentions if conn else None,
-                **_build_fields(conn, server_commit),
+                **_build_fields(host, conn, server_commit),
                 # False also when another replica holds the tunnel: unverified.
                 "long_session_messages_supported": bool(
                     conn is not None and CAP_LONG_SESSION_MESSAGES in conn.hello.capabilities
@@ -1230,7 +1234,7 @@ def create_hosts_router(
             "gateway_inference": host_registry.gateway_inference(host.host_id),
             "interactive_shells": host_registry.interactive_shells(host.host_id),
             "workspace_file_mentions": conn.hello.workspace_file_mentions if conn else None,
-            **_build_fields(conn, server_commit),
+            **_build_fields(host, conn, server_commit),
             "long_session_messages_supported": bool(
                 conn is not None and CAP_LONG_SESSION_MESSAGES in conn.hello.capabilities
             ),

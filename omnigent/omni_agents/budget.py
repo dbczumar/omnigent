@@ -57,6 +57,7 @@ from omnigent.factory.background import background_scope
 from omnigent.factory.priority import priority_rank
 from omnigent.factory.signoffs import NEEDS_HUMAN_LABEL, label_values
 from omnigent.factory.stages import CANCELLED, project_stages
+from omnigent.factory.stall import held_for_go
 from omnigent.factory.system_actors import BUDGET_AGENT_ID
 from omnigent.omni_agents import agent_block, agent_name
 from omnigent.omni_agents.hand_offs import hand_off_held
@@ -802,6 +803,9 @@ class BudgetWatch:
         workers = getattr(self._app.state, "ticket_workers", None)
         held: list[Ticket] = []
         for ticket in order:
+            if held_for_go(ticket.labels):
+                # The person said not to start it yet; the limit lifting doesn't change that.
+                continue
             if hand_off_held(ticket):
                 # Another agent does it, so it starts when its request is sent.
                 await self.release_hand_off(project, ticket.id)

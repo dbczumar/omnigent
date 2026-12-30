@@ -67,6 +67,7 @@ from omnigent.factory.stall import (
     WAITING_LABEL,
     assignee_role,
     genuine_activity,
+    held_for_go,
     parse_wait,
     stall_rules,
     system_event,
@@ -76,6 +77,7 @@ from omnigent.factory.stall import (
 from omnigent.factory.ticket_card_status import _agent_state
 from omnigent.factory.ticket_workers import (
     STRANDED_AFTER_SECONDS,
+    first_worker_at,
     open_ticket_worker,
     ticket_worker_id,
     ticket_workers_on,
@@ -471,8 +473,10 @@ def _event_id(ticket: Ticket, cycle: Cycle, what: str) -> str:
     ).hex
 
 
-def _stable_id(ticket: Ticket, cycle: Cycle, attempt: int) -> str:
+def _stable_id(ticket: Ticket, cycle: Cycle, attempt: int, what: str = "") -> str:
     seed = f"failure-watch-v1:{ticket.project_id}:{ticket.id}:{cycle.key}:{attempt}"
+    if what:
+        seed = f"{seed}:{what}"
     return hashlib.sha256(seed.encode()).hexdigest()[:32]
 
 
@@ -1331,7 +1335,8 @@ class FailureWatch:
     ) -> None:
         """Start, flag or clear a task the chat kept for this agent's own workers."""
         waited = self._clock() - ticket.created_at
-        if waited < OWN_WORK_RETRY_SECONDS:
+        # Not started because the person said not to start it yet.
+        if waited < OWN_WORK_RETRY_SECONDS or held_for_go(ticket.labels):
             return
         unstarted_prefix = own_work_stall_reason(0).rsplit(" after ", 1)[0]
         quiet_prefix = own_work_quiet_reason(0).rsplit(" ", 3)[0]
@@ -1410,6 +1415,11 @@ class FailureWatch:
                     and current.runner_id is None
                     and self._clock() - current.created_at >= STRANDED_AFTER_SECONDS
                 )
+        if started is False and waited >= HAND_OFF_STALL_SECONDS:
+            # A task held until the person's go is timed from its first worker, made then.
+            first = await asyncio.to_thread(first_worker_at, self._factory, project, ticket.id)
+            if first is not None:
+                waited = min(waited, self._clock() - first)
         if started is None or (not started and not hostless and waited < HAND_OFF_STALL_SECONDS):
             return
         moving = started and quiet is None
@@ -1960,6 +1970,8 @@ class FailureWatch:
             and role != roles.router
             and await self._move_worker(project, ticket, role, worker, found, cycle, attempt)
         ):
+            if worker.git_branch is not None:
+                await self._work_lost(workspace, project, roles, ticket, worker, cycle, attempt)
             return
         coordinator = await self._coordinator(project, roles, worker)
         reference = _reference(ticket)
@@ -2052,6 +2064,60 @@ class FailureWatch:
             },
         )
         return True
+
+    async def _work_lost(
+        self,
+        workspace: int,
+        project: Project,
+        roles: Roles,
+        ticket: Ticket,
+        worker: Conversation,
+        cycle: Cycle,
+        attempt: int,
+    ) -> None:
+        """Say the moved worker's branch stayed on its old host, out of the new worker's reach.
+
+        The new worker starts on a fresh branch and can't reach the old host's worktree, so
+        this is posted on the ticket and to the coordinator, not left to be found later.
+        """
+        branch = worker.git_branch
+        assert branch is not None
+        old_host = worker.host_id or "unknown"
+        actor = EventActor(user_id=project.user_id, agent_id=FAILURE_WATCH_AGENT_ID)
+        await self._record(
+            ticket,
+            cycle,
+            f"lost:{attempt}",
+            f"Work may be lost: branch `{branch}` stayed on host {old_host}. Commits on it "
+            "that were never pushed can't be reached from the new worker, which starts over.",
+            actor,
+        )
+        coordinator = await self._coordinator(project, roles, worker)
+        if coordinator is None:
+            return
+        text = (
+            f"{watch_notice_header('Work may be lost')}\n"
+            f"The worker on {_reference(ticket)} was moved off host {old_host}. Its branch "
+            f"`{branch}` stayed there, so commits on it that were never pushed can't be reached. "
+            "A fresh worker starts over on the ticket."
+        )
+        try:
+            await self._delivery.deliver(
+                coordinator,
+                TurnDeliveryRequest(
+                    workspace_id=workspace,
+                    project_id=project.id,
+                    user_id=project.user_id,
+                    stable_id=_stable_id(ticket, cycle, attempt, "lost"),
+                    text=text,
+                    automatic=FAILURE_WATCH_ORIGIN,
+                    label_keys=(PROJECT_IDENTITY_LABEL_KEY, CLOSED_LABEL_KEY),
+                ),
+            )
+        except Exception:
+            _logger.warning(
+                "Failure watch could not tell the coordinator of lost work", exc_info=True
+            )
 
     async def _keep_board_roles(
         self,
@@ -2432,7 +2498,9 @@ class FailureWatch:
                 self._factory.tickets.card_session_totals, project.id, waiting
             )
             unstarted = {ticket_id for ticket_id in waiting if not totals.get(ticket_id)}
-        waiting_on_it = [t for t in open_tickets if t.id not in unstarted]
+        waiting_on_it = [
+            t for t in open_tickets if t.id not in unstarted and not held_for_go(t.labels)
+        ]
         candidates = [
             t
             for t in waiting_on_it

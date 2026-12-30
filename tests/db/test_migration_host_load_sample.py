@@ -23,7 +23,7 @@ from omnigent.db.utils import (
 )
 
 _REVISION = "m2c3d4e5f6a7"
-_PREVIOUS = "5175b41f2261"
+_PREVIOUS = "7c3e9a1d4b20"
 
 
 @pytest.fixture

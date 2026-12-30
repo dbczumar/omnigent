@@ -394,6 +394,8 @@ describe("ErrorBanner", () => {
     expect(pill.style.background).toContain("color-mix");
     expect(pill.style.border).toContain("color-mix");
     expect(pill.parentElement).toHaveClass("items-center", "px-[16px]", "mb-[24px]");
+    // A phone drops the side inset so the headline gets the column's full width.
+    expect(pill.parentElement).toHaveClass("max-md:px-0");
     const dashedRule = pill.parentElement!.querySelector('[aria-hidden="true"]');
     expect(dashedRule).toHaveClass("pointer-events-none", "top-[20px]", "h-px");
     expect((dashedRule as HTMLElement).style.background).toContain("repeating-linear-gradient");
