@@ -256,6 +256,9 @@ class McpPolicyAdapter:
                     )
                 except Exception:
                     _logger.warning("Listing Factory tools without the project", exc_info=True)
+                    # An unknown board isn't a plain one: filtering by board here would
+                    # hide tools the session's real board offers.
+                    return preloaded_factory_tools(factory.tool_schemas(), None)
             config = project.config if project is not None else None
             return preloaded_factory_tools(
                 offered_factory_tools(factory.tool_schemas(), config), config
