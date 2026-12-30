@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import functools
+import itertools
 import json
 import logging
 import math
@@ -34,9 +35,10 @@ from omnigent.factory.background import (
 )
 from omnigent.factory.priority import PRIORITY_URGENT, URGENT_STALL_MINUTES
 from omnigent.factory.project_settings import factory_enabled, factory_settings
-from omnigent.factory.runtime import FactoryRuntime
-from omnigent.factory.stages import project_stages
+from omnigent.factory.runtime import FactoryRuntime, TicketActivityChange
+from omnigent.factory.stages import Stages, project_stages
 from omnigent.factory.stall import (
+    WAITING_LABEL,
     BranchWait,
     agent_label,
     assignee_person,
@@ -50,6 +52,7 @@ from omnigent.factory.stall import (
     stall_watched,
     system_event,
     untimed_wait_watched,
+    wait_branch,
     without_holds,
 )
 from omnigent.factory.ticket_outputs import linked_pull_requests
@@ -87,6 +90,8 @@ ACTIVE_BOARDS_PER_TICK = 4
 BOARD_KEYS_PER_TICK = 24
 #: Boards a tick scans out of turn because a timed wait the scan already read is due.
 DUE_BOARDS_PER_TICK = 4
+#: Boards a tick rechecks out of turn for a branch wait, so a push ends it within a tick.
+BRANCH_BOARDS_PER_TICK = 16
 SYSTEM_ACTOR = uuid.uuid5(uuid.NAMESPACE_URL, "omnigent:board-stall-scanner").hex
 #: The most linked pull requests whose state one tick reads per project.
 MERGE_CHECKS_PER_TICK = 10
@@ -314,6 +319,13 @@ class BoardScan:
         # Each timed wait the scan has read, by board and ticket: when it's due. A due one
         # sends its board ahead of the rotation, so the wake isn't a whole rotation late.
         self._timed_waits: dict[tuple[int, str, str], float] = {}
+        # Each board with a branch wait this server set or read, rechecked every tick so a
+        # push ends a wait within a tick. The value changes on each note, so a recheck that
+        # read no waits doesn't forget a board whose wait was set meanwhile.
+        self._branch_boards: dict[tuple[int, str], int] = {}
+        self._branch_notes = itertools.count()
+        self._tick_branch_checked: set[tuple[int, str]] = set()
+        runtime.on_ticket_events(self._note_branch_wait_set)
         self._github_transport = github_transport
         self._github_credential = github_credential or _public_credential
         # Merged links this process already reminded about; the event id is the durable dedupe.
@@ -404,8 +416,15 @@ class BoardScan:
         self._scan_tick += 1
         deadline = self._monotonic() + 90
         # One line per tick, so a scan that never reaches a board shows why on a deployment.
-        tick: dict[str, Any] = {"outcome": "scanned", "keys": 0, "visited": 0, "due": 0}
+        tick: dict[str, Any] = {
+            "outcome": "scanned",
+            "keys": 0,
+            "visited": 0,
+            "due": 0,
+            "branch": 0,
+        }
         self._tick_counts = {"active": 0, "checked": 0, "ended": 0}
+        self._tick_branch_checked = set()
         self._tick_inactive = Counter()
         try:
             await self._scan_tick_body(leased, renew, resolve, deadline, tick)
@@ -415,13 +434,14 @@ class BoardScan:
         finally:
             inactive = ", ".join(f"{n} {why}" for why, n in sorted(self._tick_inactive.items()))
             _logger.info(
-                "Board scan tick %s: %s; %s board keys, %s visited%s, %s active%s; "
+                "Board scan tick %s: %s; %s board keys, %s visited%s%s, %s active%s; "
                 "branch waits %s checked, %s ended; rotation after %s",
                 self._scan_tick,
                 tick["outcome"],
                 tick["keys"],
                 tick["visited"],
                 f", {tick['due']} due" if tick["due"] else "",
+                f", {tick['branch']} for branch waits" if tick["branch"] else "",
                 self._tick_counts["active"],
                 f" (inactive: {inactive})" if inactive else "",
                 self._tick_counts["checked"],
@@ -481,6 +501,9 @@ class BoardScan:
                         f"lease held by {refused.get('holder') or 'an unreadable holder'}"
                         f" until {expiry} (this server is {self._holder})"
                     )
+                    # A wait set through this server is known only here, so it is still
+                    # rechecked; ending one is idempotent under the ticket's lock.
+                    await self._scan_branch_boards(None, deadline, tick)
                     return
             elif renew is not None and not await asyncio.to_thread(renew):
                 tick["outcome"] = "lost the outbox lease"
@@ -491,6 +514,7 @@ class BoardScan:
             try:
                 done = await self._scan_due_boards(resolve, deadline, tick)
                 await self._scan_boards(resolve, deadline, tick, skip=done)
+                await self._scan_branch_boards(resolve, deadline, tick)
             finally:
                 # A tick that didn't move the rotation has nothing to save.
                 if rotation_saved and self._project_after != saved_after:
@@ -644,6 +668,111 @@ class BoardScan:
             else:
                 self._timed_waits[(workspace, project_id, ticket.id)] = wait[1]
 
+    def _note_branch_wait_set(self, change: TicketActivityChange) -> None:
+        """Note a board whose write set a branch wait, so the next tick checks it.
+
+        Runs on the writer's thread, so a wait already met when it was set ends within a
+        tick on the server it was set through, whichever server holds the scan lease.
+        """
+        for event in change.events:
+            payload = event.payload if isinstance(event.payload, dict) else {}
+            changes = payload.get("changes")
+            labels = changes.get("labels") if isinstance(changes, dict) else payload.get("labels")
+            if isinstance(labels, list) and any(
+                isinstance(label, dict)
+                and label.get("key") == WAITING_LABEL
+                and wait_branch(str(label.get("value", ""))) is not None
+                for label in labels
+            ):
+                self._branch_boards[(change.workspace_id, change.project_id)] = next(
+                    self._branch_notes
+                )
+                return
+
+    async def _wait_stages(self, project: Project) -> Stages | None:
+        """The board's stages for ending its waits, or ``None`` when its reminders are off."""
+        raw = project.config.get("reliability")
+        if isinstance(raw, dict) and raw.get("enabled") is False:
+            return None
+        configured = await asyncio.to_thread(factory_settings, project.config)
+        return project_stages(configured)
+
+    async def _end_waits(self, workspace: int, project: Project, stages: Stages) -> None:
+        """End the board's waits that have ended, reading each branch they name once."""
+        key = (workspace, project.id)
+        self._tick_branch_checked.add(key)
+        noted = self._branch_boards.get(key)
+        on_branches: list[tuple[Ticket, BranchWait]] = []
+        await asyncio.to_thread(release_waits, self._runtime, project, stages, on_branches)
+        if on_branches:
+            self._branch_boards.setdefault(key, next(self._branch_notes))
+        elif self._branch_boards.get(key) == noted:
+            self._branch_boards.pop(key, None)
+        self._tick_counts["checked"] += len(on_branches)
+        try:
+            self._tick_counts["ended"] += len(
+                await release_branch_waits(
+                    self._runtime,
+                    project,
+                    on_branches,
+                    lambda keys, fresh: self._branch_heads(project.user_id, keys, fresh=fresh),
+                )
+            )
+        except Exception:
+            _logger.warning("Board scan could not check branch waits", exc_info=True)
+
+    async def _scan_branch_boards(
+        self, resolve: ResolveProjects | None, deadline: float, tick: dict[str, Any]
+    ) -> None:
+        """Recheck the waits on each board with a branch wait that this tick hasn't read.
+
+        Only waits: the rest of the board waits for its turn in the rotation.
+        """
+        boards = [key for key in list(self._branch_boards) if key not in self._tick_branch_checked]
+        boards = boards[:BRANCH_BOARDS_PER_TICK]
+        if not boards or not await asyncio.to_thread(self._open):
+            return
+        owned = None
+        if resolve is not None:
+            owned = (await resolve([project_id for _, project_id in boards])).owned
+        for key in boards:
+            workspace, project_id = key
+            if self._monotonic() >= deadline or not await asyncio.to_thread(self._open):
+                return
+            # To the back, so a pass capped by many boards reaches the rest next tick.
+            note = self._branch_boards.pop(key, None)
+            if note is None:
+                continue
+            self._branch_boards[key] = note
+            if owned is not None and project_id not in owned:
+                # Its owning pod reaches it in its own rotation.
+                self._branch_boards.pop(key, None)
+                continue
+            tick["branch"] += 1
+            try:
+                with background_scope(workspace):
+                    project = await asyncio.to_thread(self._runtime.project, project_id)
+                    if project is None or not await asyncio.to_thread(
+                        self._runtime.enabled_for, project.user_id
+                    ):
+                        self._branch_boards.pop(key, None)
+                        continue
+                    scope = await project_owner_scope(self._runtime, project, self._owner_scope)
+                    with scope:
+                        stages = await self._wait_stages(project)
+                        if stages is None:
+                            self._branch_boards.pop(key, None)
+                            continue
+                        await self._end_waits(workspace, project, stages)
+            except Exception as exc:
+                _logger.warning(
+                    "Board scan could not recheck branch waits on project %s (%s)",
+                    project_id,
+                    type(exc).__name__,
+                    exc_info=self._delivery is None,
+                    extra=debug_event("factory_branch_wait_recheck_failed", project_id=project_id),
+                )
+
     async def _project(
         self, workspace: int, project_id: str, deadline: float, budget: _ReminderBudget
     ) -> None:
@@ -659,30 +788,23 @@ class BoardScan:
         with scope:
             if not await asyncio.to_thread(self._runtime.project_active, project):
                 self._forget_waits(workspace, project_id)
-                self._tick_inactive[await asyncio.to_thread(self._inactive_reason, project)] += 1
+                reason = await asyncio.to_thread(self._inactive_reason, project)
+                self._tick_inactive[reason] += 1
+                # A board with its factory off or no Lead still ends its waits, so a worker that
+                # comes back isn't held by a stale one; an owner without Factory gets no writes.
+                if reason != "owner off":
+                    inactive_stages = await self._wait_stages(project)
+                    if inactive_stages is not None:
+                        await self._end_waits(workspace, project, inactive_stages)
                 return
             self._tick_counts["active"] += 1
             raw = project.config.get("reliability")
             settings = raw if isinstance(raw, dict) else {}
-            if settings.get("enabled") is False:
+            stage_list = await self._wait_stages(project)
+            if stage_list is None:
                 return  # Before opening the sealed settings, as reminders are off.
-            configured = await asyncio.to_thread(factory_settings, project.config)
-            stage_list = project_stages(configured)
             # Waits on other tickets end on every board the scan reminds on, watched or not.
-            on_branches: list[tuple[Ticket, BranchWait]] = []
-            await asyncio.to_thread(release_waits, self._runtime, project, stage_list, on_branches)
-            self._tick_counts["checked"] += len(on_branches)
-            try:
-                self._tick_counts["ended"] += len(
-                    await release_branch_waits(
-                        self._runtime,
-                        project,
-                        on_branches,
-                        lambda keys, fresh: self._branch_heads(project.user_id, keys, fresh=fresh),
-                    )
-                )
-            except Exception:
-                _logger.warning("Board scan could not check branch waits", exc_info=True)
+            await self._end_waits(workspace, project, stage_list)
             board = stage_list.stages
             rules = stall_rules(project.config, board)
             if not rules.enabled:
