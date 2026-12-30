@@ -26,6 +26,14 @@ CREDENTIALS_HEADLINE = (
     " then retry."
 )
 MODEL_HEADLINE = model_unavailable_message("Opus 5.6", "Opus 5.5")
+#: A retryable failure, so its banner shows Retry: beside the headline on a desktop, below it
+#: on a phone.
+RETRY_HEADLINE = (
+    "The model provider didn't accept the agent's request in time. Wait a moment, then retry."
+)
+HEADLINES = (CREDENTIALS_HEADLINE, MODEL_HEADLINE, RETRY_HEADLINE)
+#: The headline's line height (``leading-6``), in CSS pixels.
+LINE_HEIGHT = 24
 
 
 def _failed_chat(db_uri: str) -> str:
@@ -44,6 +52,15 @@ def _failed_chat(db_uri: str) -> str:
                 code="model_unavailable",
                 message="404 model not found",
                 title=MODEL_HEADLINE,
+            ),
+        ),
+        (
+            "three",
+            ErrorData(
+                source="llm",
+                code="connection_error",
+                message="Connection reset by peer",
+                title=RETRY_HEADLINE,
             ),
         ),
     ):
@@ -78,8 +95,8 @@ def test_a_failed_turns_headline_reads_in_full_on_a_phone_and_a_desktop(
                 page = context.new_page()
                 page.goto(f"/c/{chat}", wait_until="domcontentloaded")
                 headlines = page.get_by_test_id("error-headline")
-                expect(headlines).to_have_count(2, timeout=30_000)
-                for index, text in enumerate((CREDENTIALS_HEADLINE, MODEL_HEADLINE)):
+                expect(headlines).to_have_count(len(HEADLINES), timeout=30_000)
+                for index, text in enumerate(HEADLINES):
                     headline = headlines.nth(index)
                     expect(headline).to_have_text(text)
                     # Nothing is cut off: the text fits its box rather than overflowing it.
@@ -89,9 +106,23 @@ def test_a_failed_turns_headline_reads_in_full_on_a_phone_and_a_desktop(
                     )
                     assert not clipped, (viewport, text)
                 if viewport["width"] == 390:
-                    # A phone wraps the sentence onto more lines rather than cutting it.
-                    box = headlines.nth(0).bounding_box()
-                    assert box is not None and box["height"] > 30, box
+                    # A phone wraps each sentence onto two or three lines: not cut to one,
+                    # and not squeezed into a narrow column four or more lines tall.
+                    pills = page.get_by_test_id("error-pill")
+                    expect(
+                        pills.nth(2).get_by_role("button", name="Retry", exact=True)
+                    ).to_be_visible()
+                    for index, text in enumerate(HEADLINES):
+                        box = headlines.nth(index).bounding_box()
+                        assert box is not None, text
+                        lines = round(box["height"] / LINE_HEIGHT)
+                        assert 2 <= lines <= 3, (text, box)
+                else:
+                    # On a desktop Retry shares the headline's row and still leaves it room.
+                    for index, text in enumerate(HEADLINES):
+                        box = headlines.nth(index).bounding_box()
+                        assert box is not None, text
+                        assert round(box["height"] / LINE_HEIGHT) <= 2, (text, box)
                 context.close()
         finally:
             browser.close()
