@@ -633,6 +633,8 @@ export interface TaskNoticeBlock {
   outcome?: string;
   /** The task an outcome line names. */
   ticketId?: string;
+  /** The task's full result, in markdown. */
+  detail?: string;
 }
 
 /** A file artifact produced by the agent. */
