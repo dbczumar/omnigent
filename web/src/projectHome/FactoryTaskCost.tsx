@@ -12,6 +12,16 @@ import {
 import { retryTransientErrors } from "@/lib/queryRetry";
 import { BUDGET_LABEL } from "./factoryTicketLabels";
 
+// A refusal means the viewer may not see spend, which asking again won't change.
+function useAgentSpendRead(projectId: string, enabled: boolean) {
+  return useQuery({
+    queryKey: omniAgentSpendQueryKey(projectId),
+    queryFn: ({ signal }) => getOmniAgentSpend(projectId, signal),
+    enabled,
+    retry: retryTransientErrors,
+  });
+}
+
 export function FactoryTaskCost({
   projectId,
   ticketId,
@@ -25,12 +35,7 @@ export function FactoryTaskCost({
   const isTask =
     labels.some((label) => label.key === OMNI_TASK_LABEL) &&
     !labels.some((label) => label.key === BUDGET_LABEL);
-  const spend = useQuery({
-    queryKey: omniAgentSpendQueryKey(projectId),
-    queryFn: ({ signal }) => getOmniAgentSpend(projectId, signal),
-    enabled: isTask,
-    retry: retryTransientErrors,
-  });
+  const spend = useAgentSpendRead(projectId, isTask);
   const tasks = spend.data?.tasks;
   const paidBy = tasks?.via?.[ticketId] ?? [];
   if (!isTask || !tasks || (tasks.status !== "ready" && paidBy.length === 0)) return null;
@@ -67,12 +72,7 @@ export function BudgetAskSpend({
   labels: { key: string }[];
 }) {
   const isBudget = labels.some((label) => label.key === BUDGET_LABEL);
-  const spend = useQuery({
-    queryKey: omniAgentSpendQueryKey(projectId),
-    queryFn: ({ signal }) => getOmniAgentSpend(projectId, signal),
-    enabled: isBudget,
-    retry: retryTransientErrors,
-  });
+  const spend = useAgentSpendRead(projectId, isBudget);
   const data = spend.data;
   if (!isBudget || !data?.tracked || data.limit_micros == null) return null;
   return (
