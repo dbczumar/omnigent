@@ -76,7 +76,12 @@ from omnigent.factory.assignees import (
     stored_assignee,
 )
 from omnigent.factory.board_scan import SYSTEM_ACTOR
-from omnigent.factory.decisions import RULE_CONFLICT_LABEL, record_rule_conflict_decision
+from omnigent.factory.decisions import (
+    RULE_CONFLICT_LABEL,
+    open_rule_conflicts,
+    record_rule_conflict_decision,
+    repeat_conflict_refusal,
+)
 from omnigent.factory.identity_store import (
     IDENTITY_PAGE_MAX,
     effective_router,
@@ -158,6 +163,7 @@ from omnigent.factory.ticket_store import (
     ticket_cursor,
     ticket_filter,
 )
+from omnigent.factory.waits import release_waits_on_ticket
 from omnigent.factory.work_rules import InvalidWorkRules, WorkRules, project_work_rules
 from omnigent.omni_agents import escalation, is_agent_config
 from omnigent.server.auth import LEVEL_EDIT, LEVEL_MANAGE, LEVEL_READ
@@ -1186,7 +1192,8 @@ def _keep_decision(
     ask: Ask,
     events: Sequence[TicketEvent],
 ) -> None:
-    """Keep the stored answer that settled a rule-conflict ask as a project decision."""
+    """Keep the stored answer that settled a rule-conflict ask as a project decision, then
+    end the waits on that ticket so the workers waiting on it act on the answer."""
     answer = next((event for event in events if event.kind == "comment"), None)
     text = answer.payload.get("text") if answer is not None else None
     if answer is None or not isinstance(text, str) or caller.user_id is None:
@@ -1200,6 +1207,33 @@ def _keep_decision(
         answered_by=caller.user_id,
         answered_at=answer.created_at,
     )
+    release_waits_on_ticket(
+        factory,
+        caller.project,
+        _stages(caller.project),
+        ticket.number,
+        f"the rule-conflict question on T-{ticket.number} was answered",
+    )
+
+
+def _refuse_repeat_rule_conflict(
+    factory: FactoryRuntime,
+    caller: FactoryCaller,
+    labels: Sequence[Mapping[str, Any]],
+    ticket_id: str | None,
+) -> None:
+    """Refuse an agent's rule-conflict ask while another one stands on the project.
+
+    The refusal names the open asks; the agent decides whether its conflict is one of them.
+    """
+    keys = {label["key"] for label in labels}
+    if caller.source_session_id is None or not {NEEDS_HUMAN_LABEL, RULE_CONFLICT_LABEL} <= keys:
+        return
+    open_asks = open_rule_conflicts(
+        factory, caller.project, _stages(caller.project), except_ticket_id=ticket_id
+    )
+    if open_asks:
+        raise _invalid(repeat_conflict_refusal(open_asks))
 
 
 def _ask_events(
@@ -1272,6 +1306,7 @@ def create_ticket(
         labels = escalation.with_defaults(caller.project, labels)
     validated_labels = _labels(factory, caller.project, labels)
     stored = _scanned_labels(caller, validated_labels, found)
+    _refuse_repeat_rule_conflict(factory, caller, stored, None)
     created: dict[str, Any] = {"title": title, "description": description, "labels": stored}
     if level:
         created["priority"] = level
@@ -1485,6 +1520,7 @@ def update_ticket(
         escalation.check_edit(factory, caller, add_labels, {key.strip() for key in remove_labels})
     validated_labels = _labels(factory, caller.project, add_labels, ticket_id=ticket_key)
     added = _scanned_labels(caller, validated_labels, found)
+    _refuse_repeat_rule_conflict(factory, caller, added, ticket_key)
     removed = {key.strip() for key in remove_labels}
     if removed & {label["key"] for label in added}:
         raise _invalid("A label key can't be both added and removed")

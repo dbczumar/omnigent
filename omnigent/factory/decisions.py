@@ -18,16 +18,25 @@ from typing import TYPE_CHECKING, Any
 
 from omnigent.factory.instructions import fenced_data
 from omnigent.factory.memory_layout import PROJECT_DECISIONS_PREFIX
+from omnigent.factory.signoffs import NEEDS_HUMAN_LABEL, label_values
+from omnigent.factory.waits import open_project_tickets
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
     from omnigent.entities import Project
     from omnigent.factory.asks import Ask
     from omnigent.factory.beta.store import SqlAlchemyBetaFactoryStore
+    from omnigent.factory.runtime import FactoryRuntime
+    from omnigent.factory.stages import Stages
+    from omnigent.planes.project_records import Ticket
 
 _logger = logging.getLogger(__name__)
 
 #: The label that marks an ask as a standing-rule conflict. Set on the write that raises it.
 RULE_CONFLICT_LABEL = "rule-conflict"
+#: Most open rule-conflict asks a refused worker is shown; the rest are counted.
+OPEN_CONFLICTS_SHOWN = 5
 #: Most decisions one session's startup text carries, read in key order.
 DECISIONS_MAX = 20
 #: Bytes of decision text one session's startup text carries; the rest are read with memory_list.
@@ -86,6 +95,47 @@ def record_rule_conflict_decision(
         )
         return False
     return True
+
+
+def open_rule_conflicts(
+    factory: FactoryRuntime,
+    project: Project,
+    stages: Stages,
+    *,
+    except_ticket_id: str | None,
+) -> list[Ticket]:
+    """The project's open rule-conflict asks, other than *except_ticket_id*'s.
+
+    An answer removes ``needs-human`` and keeps the marker, so an ask is open while its
+    ticket carries both labels.
+    """
+    return [
+        ticket
+        for ticket in open_project_tickets(factory, project, stages)
+        if ticket.id != except_ticket_id
+        and {NEEDS_HUMAN_LABEL, RULE_CONFLICT_LABEL} <= set(label_values(ticket.labels))
+    ]
+
+
+def repeat_conflict_refusal(open_asks: Sequence[Ticket]) -> str:
+    """Why a rule-conflict ask is refused while *open_asks* stand, and what to do instead.
+
+    Whether a new conflict is the same as one listed is the worker's call; the refusal
+    only names the open asks so the worker can make it.
+    """
+    shown = [
+        f"T-{ticket.number} ({label_values(ticket.labels).get(NEEDS_HUMAN_LABEL) or ticket.title})"
+        for ticket in open_asks[:OPEN_CONFLICTS_SHOWN]
+    ]
+    more = len(open_asks) - len(shown)
+    listed = ", ".join(shown) + (f", and {more} more" if more else "")
+    return (
+        f"A rule-conflict question is already open on this project: {listed}. Don't ask it "
+        "again. If your conflict is one of these, set `waiting` to `on T-<number>` for that "
+        "ticket, with no needs-human, and keep working on what doesn't depend on it; its "
+        "answer releases you. If it's a different conflict, add needs-human without the "
+        "rule-conflict label."
+    )
 
 
 def decisions_guidance(entries: list[dict[str, Any]]) -> str | None:
