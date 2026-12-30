@@ -7459,7 +7459,11 @@ def create_app(
         waiting = [conv for conv in affected if not runner_seen_is_fresh(conv.runner_last_seen)]
         if not waiting:
             return
-        host = await asyncio.to_thread(host_store.get_host, waiting[0].host_id or "")
+        host = (
+            await asyncio.to_thread(host_store.get_host, waiting[0].host_id or "")
+            if host_store is not None
+            else None
+        )
         host_name = host.name if host is not None else "its host"
         minutes = int(RUNNER_CONNECT_BOUND_S // 60)
         await _mark_runner_sessions_offline(

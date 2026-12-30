@@ -8,9 +8,10 @@ const HOST_NAME_COLLATOR = new Intl.Collator(undefined, { numeric: true, sensiti
  * plain `true` counts. With no harness known, or when no online host can run it, every
  * online host stays eligible, as before.
  */
-export function hostsThatCanRun<
-  T extends Pick<Host, "status" | "configured_harnesses">,
->(hosts: readonly T[], harness: string | null): T[] {
+export function hostsThatCanRun<T extends Pick<Host, "status" | "configured_harnesses">>(
+  hosts: readonly T[],
+  harness: string | null,
+): T[] {
   const online = hosts.filter((h) => h.status === "online");
   if (harness === null) return online;
   const capable = online.filter((h) => h.configured_harnesses?.[harness] === true);
