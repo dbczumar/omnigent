@@ -7,7 +7,6 @@ import re
 from omnigent.runtime.project_instructions_notice import (
     AGENT_MANDATE_HEADING,
     HOOK_CONTEXT_CAP_CHARS,
-    INLINE_UPDATE_BUDGET_CHARS,
     PROJECT_INSTRUCTIONS_SESSION_START_CHANGED_NOTICE,
     PROJECT_INSTRUCTIONS_SESSION_START_NOTICE,
     SAVED_FULL_TEXT_NOTICE,
@@ -78,12 +77,12 @@ def test_a_small_session_start_update_stays_one_payload_with_the_launch_rest_dro
     binding, rest = startup_context_parts(update, launch)
 
     assert rest == "" and "Sign as Grace." in binding and "Sign as Ada." not in binding
-    assert "Use short sentences." not in binding + rest
+    assert "Use short sentences." in binding
 
 
 def test_a_resent_rest_section_replaces_the_launch_copy() -> None:
     update = (
-        PROJECT_INSTRUCTIONS_SESSION_START_CHANGED_NOTICE
+        PROJECT_INSTRUCTIONS_SESSION_START_NOTICE
         + "## Omni Agent\nYou are Omni.\n"
         + "New guidance. " * 800
         + "\n\n"
@@ -137,7 +136,7 @@ def test_a_bare_intro_heading_in_an_update_removes_the_launch_intro() -> None:
 
 def test_a_changed_intro_keeps_the_unchanged_subsections_under_it() -> None:
     launch = "## A\nintro\n\n### x\nKEEP"
-    update = PROJECT_INSTRUCTIONS_SESSION_START_CHANGED_NOTICE + "## A\nnew intro"
+    update = PROJECT_INSTRUCTIONS_SESSION_START_NOTICE + "## A\nnew intro"
 
     binding, rest = startup_context_parts(update, launch)
     text = binding + rest
@@ -149,7 +148,7 @@ def test_a_changed_intro_keeps_the_unchanged_subsections_under_it() -> None:
 def test_a_changed_subsection_keeps_its_place_and_the_intro_appears_once() -> None:
     launch = "## A\nintro\n\n### x\nX1\n\n### y\nY1"
     # A changed "###" travels with its "##" intro, as the composed update sends it.
-    update = PROJECT_INSTRUCTIONS_SESSION_START_CHANGED_NOTICE + "## A\nintro\n\n### y\nY2"
+    update = PROJECT_INSTRUCTIONS_SESSION_START_NOTICE + "## A\nintro\n\n### y\nY2"
 
     binding, rest = startup_context_parts(update, launch)
     text = binding + rest
@@ -175,7 +174,7 @@ def test_an_indented_fence_keeps_its_heading_like_lines_inside_one_section() -> 
 
 def test_a_new_subsection_goes_after_the_last_subsection_of_its_parent() -> None:
     launch = "## A\nintro A\n\n### x\nX\n\n## B\nintro B"
-    update = PROJECT_INSTRUCTIONS_SESSION_START_CHANGED_NOTICE + "## A\nintro A\n\n### z\nZ"
+    update = PROJECT_INSTRUCTIONS_SESSION_START_NOTICE + "## A\nintro A\n\n### z\nZ"
 
     text = "".join(startup_context_parts(update, launch))
 
@@ -184,7 +183,7 @@ def test_a_new_subsection_goes_after_the_last_subsection_of_its_parent() -> None
 
 def test_a_new_subsection_under_a_new_parent_follows_that_parent() -> None:
     launch = "## A\nintro A\n\n### x\nX"
-    update = PROJECT_INSTRUCTIONS_SESSION_START_CHANGED_NOTICE + "## C\nintro C\n\n### z\nZ"
+    update = PROJECT_INSTRUCTIONS_SESSION_START_NOTICE + "## C\nintro C\n\n### z\nZ"
 
     text = "".join(startup_context_parts(update, launch))
 
@@ -227,28 +226,6 @@ def test_a_resent_bare_parent_heading_removes_the_launch_intro_under_it() -> Non
     assert "intro" not in text and "X2" in text and "X1" not in text
 
 
-def test_an_under_budget_update_drops_a_removed_subsection() -> None:
-    launch = "## A\nintro A\n\n### gone\nGONE_SUB\n\n## B\nB body"
-    current = "## A\nintro A\n\n## B\nB body"
-    update = compose_session_start_update(current, launched=(launch,))
-    assert len(update) <= INLINE_UPDATE_BUDGET_CHARS
-
-    text = "".join(startup_context_parts(update, launch))
-
-    assert "GONE_SUB" not in text and "B body" in text
-
-
-def test_an_under_budget_update_drops_a_removed_parent_section() -> None:
-    launch = "## A\nintro A\n\n## Gone\nGONE_HEAD\n\n## B\nB body"
-    current = "## A\nintro A\n\n## B\nB body"
-    update = compose_session_start_update(current, launched=(launch,))
-    assert len(update) <= INLINE_UPDATE_BUDGET_CHARS
-
-    text = "".join(startup_context_parts(update, launch))
-
-    assert "GONE_HEAD" not in text and "B body" in text
-
-
 def test_a_guidance_line_that_only_looks_like_the_removed_line_stays_text() -> None:
     lead = "These sections Omnigent supplied earlier no longer apply: "
     launch = "## A\nintro\n\n### x\nX1"
@@ -260,3 +237,16 @@ def test_a_guidance_line_that_only_looks_like_the_removed_line_stays_text() -> N
         text = "".join(startup_context_parts(update, launch))
 
         assert lead + quoted in text and "X1" in text
+
+
+def test_a_one_line_guidance_edit_keeps_the_memory_and_spawn_sections_of_the_launch() -> None:
+    launch = (
+        "## Project guidance\nold line\n\n## Memory guidance\nMEM_SECTION\n\n"
+        "## Routed spawn\nSPAWN_SECTION"
+    )
+    update = compose_session_start_update("## Project guidance\nnew line", launched=(launch,))
+
+    text = "".join(startup_context_parts(update, launch))
+
+    assert "new line" in text
+    assert "MEM_SECTION" in text and "SPAWN_SECTION" in text
