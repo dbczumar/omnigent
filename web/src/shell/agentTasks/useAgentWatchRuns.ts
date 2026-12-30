@@ -46,8 +46,14 @@ export function useAgentWatchRuns(boardId: string | null): {
   // `combine` keeps the same array while no watch's runs change, so callers can memoize on it.
   const runsByWatch = useQueries({
     queries: watches.map((watch) => ({
-      // A check that finished since the last read changes when it was last checked, which re-reads the runs.
-      queryKey: ["agent-activity-runs", watch.id, watchCheckedAt(watch)],
+      // A check that finished since the last read changes when it was last checked, or a
+      // scheduled run's status, which re-reads the runs.
+      queryKey: [
+        "agent-activity-runs",
+        watch.id,
+        watchCheckedAt(watch),
+        watch.lastRunStatus ?? null,
+      ],
       queryFn: () => listScheduledTaskRuns(watch.id),
     })),
     combine: runsOf,
@@ -98,7 +104,13 @@ export function useAgentFiledTasks(
   const watches = useAgentWatches(boardId);
   const runsByWatch = useQueries({
     queries: watches.map((watch) => ({
-      queryKey: ["agent-filed-runs", watch.id, watchCheckedAt(watch), sinceS],
+      queryKey: [
+        "agent-filed-runs",
+        watch.id,
+        watchCheckedAt(watch),
+        watch.lastRunStatus ?? null,
+        sinceS,
+      ],
       queryFn: () =>
         readWatchRunsSince(
           (after) => listScheduledTaskRunsPage(watch.id, { after, limit: FILED_RUN_PAGE_SIZE }),

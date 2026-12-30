@@ -101,23 +101,32 @@ describe("scheduled watches", () => {
     name: "Weekday Slack watch: what needs me",
     prompt: "Check my messages for work I need to do.",
     rrule: WEEKDAYS,
+    nextRunAt: "2026-12-31T17:00:00Z",
     omniAgentId: "b",
   });
+  const scheduled = (overrides: Partial<ScheduledTask>) =>
+    task({ rrule: WEEKDAYS, nextRunAt: "2026-12-31T17:00:00Z", ...overrides });
 
   it("counts a recurring automation that names a source as watching it", () => {
     expect(scheduledWatchSource(slack)).toBe("slack");
+    expect(scheduledWatchSource(scheduled({ prompt: "Look through my gmail inbox." }))).toBe(
+      "gmail",
+    );
     expect(
-      scheduledWatchSource(task({ prompt: "Look through my gmail inbox.", rrule: WEEKDAYS })),
-    ).toBe("gmail");
-    expect(
-      scheduledWatchSource(task({ prompt: "Read new Google  Calendar invites.", rrule: WEEKDAYS })),
+      scheduledWatchSource(scheduled({ prompt: "Check new invites on Google  Calendar." })),
     ).toBe("google_calendar");
+    expect(scheduledWatchSource(scheduled({ prompt: "Monitor my linear tickets." }))).toBe(
+      "linear",
+    );
     expect(watchSourceOf(slack)?.source).toBe("slack");
   });
 
   it("takes the source the name names before the prompt's, and the first one named", () => {
-    const both = task({ name: "Jira and Slack check", prompt: "Check Gmail.", rrule: WEEKDAYS });
+    const both = scheduled({ name: "Check Jira and Slack", prompt: "Check Gmail." });
     expect(scheduledWatchSource(both)).toBe("jira");
+    expect(scheduledWatchSource(scheduled({ name: "Daily", prompt: "Check Gmail." }))).toBe(
+      "gmail",
+    );
   });
 
   it("leaves out one-time runs, unscheduled automations and ones that name no source", () => {
@@ -135,7 +144,12 @@ describe("scheduled watches", () => {
   it("keeps the scheduled watches filed on the agent's board", () => {
     const filed = task({ ...slack, id: "filed", omniAgentId: null, projectId: "b" });
     const other = task({ ...slack, id: "other", omniAgentId: "x", projectId: "x" });
-    expect(watchesOfAgent("b", [slack, filed, other]).map((t) => t.id)).toEqual(["slack", "filed"]);
+    // Another agent's automation filed on this board is that agent's watch.
+    const onBoard = task({ ...slack, id: "on-board", omniAgentId: "x", projectId: "b" });
+    expect(watchesOfAgent("b", [slack, filed, other, onBoard]).map((t) => t.id)).toEqual([
+      "slack",
+      "filed",
+    ]);
   });
 
   it("checks its source each time it runs", () => {

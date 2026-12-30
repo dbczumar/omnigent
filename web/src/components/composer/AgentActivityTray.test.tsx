@@ -823,6 +823,7 @@ describe("AgentActivityTray", () => {
         rrule: "FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR;BYHOUR=9,13,17;BYMINUTE=0",
         lastCheckedAt: null,
         lastRunAt: NOW_S - 120,
+        nextRunAt: "2026-12-31T17:00:00Z",
       }),
     ]);
     renderTray();

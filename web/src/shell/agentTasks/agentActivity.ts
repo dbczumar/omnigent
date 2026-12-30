@@ -5,6 +5,7 @@ import type { GlobalTask } from "@/lib/globalTasksApi";
 import type { Bubble } from "@/lib/renderItems";
 import { OMNI_AGENT_THREAD_LABEL } from "@/lib/omniAgentsApi";
 import { relativeTime } from "@/lib/relativeTime";
+import { normalizeRuleText } from "@/lib/scheduleBuilder";
 import type { ScheduledTask, ScheduledTaskRun } from "@/lib/scheduledTasksApi";
 import {
   decodeTriggerPrompt,
@@ -45,31 +46,49 @@ export function isWatchAutomation(task: ScheduledTask): boolean {
   return task.sessionMode === "continue" && isTriggerPrompt(task.prompt);
 }
 
-/** Each source as a scheduled automation's name or prompt names it, e.g. "Slack". */
-const SOURCE_MENTIONS: readonly [TriggerSource, RegExp][] = (
+/** Words that say an automation reads a source, rather than posts to it. */
+const READ_VERBS =
+  "check|checks|checking|watch|watches|watching|monitor|monitors|monitoring|scan|scans|" +
+  "triage|triages|read|reads|review|reviews|sweep|look (?:through|at|over)|go through";
+/** Words that follow a source in a watch's name, as in "Slack watch". */
+const WATCH_NOUNS = "watch|watcher|monitor|check|triage|sweep|scan";
+
+/**
+ * Each source, with what finds where a text reads it: "check my Slack", or "Slack watch". A
+ * text that only posts to a service, as in "post the summary to Slack", doesn't read it.
+ */
+const SOURCE_READS: readonly [TriggerSource, RegExp][] = (
   Object.keys(TRIGGER_TEMPLATES) as TriggerSource[]
 ).map((source) => {
   const name = triggerServiceName(source).replace(" ", "\\s+");
-  // "linear" is also an everyday word, so only the capitalized name counts.
-  return [source, new RegExp(`\\b${name}\\b`, source === "linear" ? "" : "i")];
+  return [
+    source,
+    new RegExp(
+      `\\b(?:${READ_VERBS})\\b[^.\\n]{0,40}?\\b${name}\\b|\\b${name}\\s+(?:${WATCH_NOUNS})\\b`,
+      "i",
+    ),
+  ];
 });
 
 /** Whether a rule repeats, unlike a one-time COUNT=1 run. */
 function isRecurringRule(rrule: string | null | undefined): boolean {
-  return rrule != null && !/(^|;)COUNT=1(;|$)/i.test(rrule.replace(/^RRULE:/i, ""));
+  if (rrule == null) return false;
+  return !/(^|;)COUNT=1(;|$)/.test(normalizeRuleText(rrule));
 }
 
 /**
- * The source a scheduled watch checks: a recurring automation that isn't a trigger and names a
- * source service, by its name first and then its prompt. Checking Slack on a schedule is
- * watching it, as a trigger is. Null for any other automation.
+ * The source a scheduled watch checks: a recurring automation that isn't a trigger, is armed or
+ * running, and reads a source service, by its name first and then its prompt. Checking Slack on
+ * a schedule is watching it, as a trigger is. Null for any other automation.
  */
 export function scheduledWatchSource(task: ScheduledTask): TriggerSource | null {
   if (isTriggerPrompt(task.prompt) || !isRecurringRule(task.rrule)) return null;
+  // A paused or finished schedule checks nothing any more.
+  if (task.nextRunAt == null && !isScheduledRunRunning(task)) return null;
   for (const text of [task.name, task.prompt]) {
     let first: { source: TriggerSource; at: number } | null = null;
-    for (const [source, mention] of SOURCE_MENTIONS) {
-      const at = text.search(mention);
+    for (const [source, reads] of SOURCE_READS) {
+      const at = text.search(reads);
       if (at >= 0 && (first === null || at < first.at)) first = { source, at };
     }
     if (first !== null) return first.source;
@@ -77,15 +96,19 @@ export function scheduledWatchSource(task: ScheduledTask): TriggerSource | null 
   return null;
 }
 
+function isScheduledRunRunning(task: ScheduledTask): boolean {
+  return task.lastRunStatus === "running" || task.lastRunStatus === "starting";
+}
+
 /**
  * The watches an agent's board files, from automations that may be the agent's or not: its
- * trigger automations, and the scheduled automations filed on its board that check a source.
+ * trigger automations, and the scheduled automations on its board that check a source.
  */
 export function watchesOfAgent(boardId: string, automations: readonly ScheduledTask[]) {
   return automations.filter((task) =>
     isWatchAutomation(task)
       ? task.omniAgentId === boardId
-      : (task.omniAgentId === boardId || task.projectId === boardId) &&
+      : (task.omniAgentId == null ? task.projectId === boardId : task.omniAgentId === boardId) &&
         scheduledWatchSource(task) !== null,
   );
 }
@@ -105,10 +128,7 @@ export function watchCheckedAt(task: ScheduledTask): number | null {
 /** Whether a watch is checking its source now: a scheduled watch is while its run runs. */
 export function isWatchChecking(task: ScheduledTask): boolean {
   if (task.checking === true) return true;
-  return (
-    !isWatchAutomation(task) &&
-    (task.lastRunStatus === "running" || task.lastRunStatus === "starting")
-  );
+  return !isWatchAutomation(task) && isScheduledRunRunning(task);
 }
 
 /** Most code points a watch chip's label shows, before it is cut short with an ellipsis. */
