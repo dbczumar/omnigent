@@ -29,6 +29,7 @@ import { AgentMark } from "@/pages/globalTasks/AgentMark";
 import { AnswerInPlace } from "@/pages/globalTasks/AnswerInPlace";
 import { currentAgentOf } from "@/pages/globalTasks/taskAgent";
 import { RecoveryAnswers, recoveryAskKey } from "@/pages/globalTasks/RecoveryAnswers";
+import { SubTaskCount, SubTaskToggle, subTaskCount } from "@/pages/globalTasks/SubTaskParts";
 import {
   type GroupBy,
   hasProject,
@@ -201,7 +202,7 @@ export function TaskList({
         >
           {needsYouLead?.content}
           {groups.needsYou.map((task) => (
-            <TaskRow
+            <TaskRowWithSubTasks
               key={`${task.project_id}:${task.id}`}
               task={task}
               lit={task.id === lit}
@@ -228,7 +229,7 @@ export function TaskList({
           count={group.tasks.length}
         >
           {group.tasks.map((task) => (
-            <TaskRow
+            <TaskRowWithSubTasks
               key={`${task.project_id}:${task.id}`}
               task={task}
               lit={task.id === lit}
@@ -250,7 +251,7 @@ export function TaskList({
           onOpenChange={setDoneOpen}
         >
           {groups.done.map((task) => (
-            <TaskRow
+            <TaskRowWithSubTasks
               key={`${task.project_id}:${task.id}`}
               task={task}
               onOpen={onOpen}
@@ -315,6 +316,59 @@ function TaskGroup({
       </h2>
       {open && <div className="flex flex-col">{children}</div>}
     </section>
+  );
+}
+
+/**
+ * A task row with its sub-tasks under it while the arrow has them open. Each sub-task is a row
+ * of its own one step in, so it takes the same columns and opens the same way.
+ */
+function TaskRowWithSubTasks({
+  task,
+  lit = false,
+  onOpen,
+  context,
+}: {
+  task: GlobalTask;
+  lit?: boolean;
+  onOpen: (task: GlobalTask) => void;
+  context: TaskRowContext;
+}) {
+  const [subTasksOpen, setSubTasksOpen] = useState(false);
+  const count = subTaskCount(task);
+  // Close when the last live sub-task goes, so a later one doesn't reopen the list by itself.
+  if (count == null && subTasksOpen) setSubTasksOpen(false);
+  return (
+    <>
+      <TaskRow
+        task={task}
+        lit={lit}
+        onOpen={onOpen}
+        context={context}
+        leading={
+          count != null ? (
+            <SubTaskToggle task={task} open={subTasksOpen} onOpenChange={setSubTasksOpen} />
+          ) : null
+        }
+        titleAfter={
+          count != null ? <SubTaskCount task={task} done={count.done} total={count.total} /> : null
+        }
+      />
+      {count != null &&
+        subTasksOpen &&
+        (task.sub_tasks ?? [])
+          // Same rows the count covers, so "1/3" never opens onto four.
+          .filter((subTask) => !subTask.canceled)
+          .map((subTask) => (
+            <TaskRow
+              key={`${subTask.project_id}:${subTask.id}`}
+              task={subTask}
+              onOpen={onOpen}
+              context={context}
+              depth={1}
+            />
+          ))}
+    </>
   );
 }
 
