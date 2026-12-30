@@ -682,12 +682,13 @@ def _stranded_placement(
     session: Conversation,
     placement: tuple[str, str | None] | None,
     *,
-    min_age: float = STRANDED_AFTER_SECONDS,
+    min_age: float | None = None,
 ) -> bool:
     """Whether *session* never got a host and *placement*'s host can take its place.
 
     Such a session can't run, so it's replaced by one there: only on a board that saves
-    no host, once the session has had *min_age* seconds to place itself.
+    no host, once the session has had *min_age* seconds (by default
+    ``STRANDED_AFTER_SECONDS``) to place itself.
     """
     import time
 
@@ -698,7 +699,8 @@ def _stranded_placement(
         and not session.archived
         and session.host_id is None
         and session.runner_id is None
-        and time.time() - session.created_at >= min_age
+        and time.time() - session.created_at
+        >= (STRANDED_AFTER_SECONDS if min_age is None else min_age)
         and not project.config.get("host_id")
         and not uses_sandbox_placement({}, project.config)
     )
@@ -1200,7 +1202,7 @@ class TicketWorkers:
                             project,
                             session,
                             placement,
-                            min_age=0.0 if replace_hostless else STRANDED_AFTER_SECONDS,
+                            min_age=0.0 if replace_hostless else None,
                         )
                     ):
                         if brief is not None:
