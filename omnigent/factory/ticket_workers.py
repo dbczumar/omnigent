@@ -612,58 +612,6 @@ def _no_usable_host_reason(app: Any, project: Project, harness: str | None) -> s
     )
 
 
-#: The start of the Stuck reason for a task no owned host can run the worker's harness on.
-NO_HARNESS_HOST_REASON_PREFIX = "No online host of yours has "
-
-
-def _is_placement_stuck_reason(value: object) -> bool:
-    """Whether a Stuck flag's value is one a task's placement sets, so placement may clear it."""
-    from omnigent.omni_agents.hand_offs import OWN_WORK_NO_HOST_REASON
-
-    return value == OWN_WORK_NO_HOST_REASON or (
-        isinstance(value, str) and value.startswith(NO_HARNESS_HOST_REASON_PREFIX)
-    )
-
-
-def _runs_on_owned_hosts(project: Project) -> bool:
-    """Whether a project's workers are placed on the owner's own hosts."""
-    from omnigent.factory.session_overlay import SANDBOX_HOST_CHOICE
-    from omnigent.omni_agents import agent_block
-
-    config = project.config
-    return (
-        agent_block(config) is not None
-        and config.get("host_type") != "managed"
-        and config.get("host_id") != SANDBOX_HOST_CHOICE
-    )
-
-
-def _no_usable_host_reason(app: Any, project: Project, harness: str | None) -> str | None:
-    """Why no owned host can run *harness*, in the person's words, or ``None`` when one can.
-
-    ``None`` too when the owner has no live host at all: that case keeps the usual start path.
-    """
-    from omnigent.native.native_coding_agents import native_coding_agent_for_harness
-    from omnigent.stores.host_store import host_is_live
-
-    hosts = getattr(app.state, "host_store", None)
-    if hosts is None or harness is None or not project.user_id:
-        return None
-    live = [
-        host
-        for host in hosts.list_hosts(project.user_id)
-        if host.sandbox_provider is None and host_is_live(host)
-    ]
-    if not live or any(_host_runs_harness(host, harness) for host in live):
-        return None
-    native = native_coding_agent_for_harness(harness)
-    name = native.display_name if native is not None else harness
-    return (
-        f"{NO_HARNESS_HOST_REASON_PREFIX}{name} set up. "
-        "Set it up on a host, then restart the task."
-    )
-
-
 class NoConnectedHostForRole(RuntimeError):
     """A board role's start was refused: no connected host can run its harness.
 
