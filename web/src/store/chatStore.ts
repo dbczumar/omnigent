@@ -5723,6 +5723,18 @@ const serverOutageSince = new Map<string, number>();
 const serverOutageRetryTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
 /**
+ * Whether a transcript block is the waiting line for a send held by a server outage. The
+ * line is the outage's one status: the working indicator and the restart toast stand down.
+ */
+export function isServerOutageNotice(block: AnyBlock): boolean {
+  return (
+    block.type === "error" &&
+    block.code === SERVER_OUTAGE_CODE &&
+    block.title === SERVER_OUTAGE_NOTICE_TITLE
+  );
+}
+
+/**
  * Resend a conversation's server-held sends on a short timer, and fail them for Retry once the
  * outage outlasts its budget. A resend that fails again holds the message anew (and re-arms).
  */

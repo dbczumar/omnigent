@@ -104,6 +104,7 @@ import {
   SESSION_READ_TIMEOUT_MS,
   setPendingInitialPrompt,
   SSE_MAX_STREAM_AGE_MS,
+  isServerOutageNotice,
   SSE_STALE_RECYCLE_MS,
   startStreamPump,
   takeFailedSendDraft,
@@ -19394,6 +19395,7 @@ describe("chatStore — a send across a server outage", () => {
     expect(useChatStore.getState().blocks.filter((b) => b.type === "error")).toMatchObject([
       { code: "server_unreachable", level: "info", title: "Reconnecting to the server" },
     ]);
+    expect(useChatStore.getState().blocks.some(isServerOutageNotice)).toBe(true);
 
     await vi.advanceTimersByTimeAsync(3_000);
     await vi.waitFor(() => expect(posts).toBe(2));
@@ -19403,6 +19405,7 @@ describe("chatStore — a send across a server outage", () => {
     expect(new Set(stableIdsPosted("conv_outage")).size).toBe(1);
     expect(useChatStore.getState().queuedMessages).toEqual([]);
     expect(useChatStore.getState().blocks.filter((b) => b.type === "error")).toEqual([]);
+    expect(useChatStore.getState().blocks.some(isServerOutageNotice)).toBe(false);
     expect(useChatStore.getState().failedSendDraft).toBeNull();
   });
 
