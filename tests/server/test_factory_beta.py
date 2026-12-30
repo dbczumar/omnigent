@@ -742,11 +742,13 @@ async def test_working_state_guidance_limits_and_gates(make: Any, db_uri: str, c
             assert refused.get("isError")
     reads = [sql for sql in statements if "beta_factory_docs" in sql]
     # One index page, then the checkpoint by its key when the page lacks it; none when gated.
-    expected_reads = {"missing": 2, "deleted": 2, "utf8": 1, "past-page": 2}.get(case, 0)
+    # Project decisions add one more listing of the project's memory on each launch.
+    expected_reads = {"missing": 3, "deleted": 3, "utf8": 2, "past-page": 4}.get(case, 0)
+    # Listings: the index page, then the project decisions, which read a second page when the
+    # project has more entries than one page.
+    expected_listings = {"missing": 2, "deleted": 2, "utf8": 2, "past-page": 3}.get(case, 0)
     assert len(reads) == expected_reads
-    assert sum("ORDER BY beta_factory_docs.doc_key" in sql for sql in reads) == min(
-        expected_reads, 1
-    )
+    assert sum("ORDER BY beta_factory_docs.doc_key" in sql for sql in reads) == expected_listings
     if case == "flag-off":
         assert statements == []
     project = factory.project(project_id)

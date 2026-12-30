@@ -34,6 +34,7 @@ from omnigent.factory.beta.memory import (
     validate_path,
 )
 from omnigent.factory.beta.store import BetaStoreError
+from omnigent.factory.memory_layout import PROJECT_DECISIONS_PREFIX
 from omnigent.omni_agents.mandate_edits import estimate_tokens
 from omnigent.omni_agents.memory import (
     MEMORY_SAVE_FENCE,
@@ -137,6 +138,9 @@ def _ask(call: BetaToolCall, person: str, path: str, text: str) -> str:
     personal_path(call.project.id, path)
     if len(text.encode("utf-8")) > MAX_CONTENT_BYTES:
         raise BetaStoreError(f"text exceeds {MAX_CONTENT_BYTES} bytes")
+    if in_prefix(path, PROJECT_DECISIONS_PREFIX):
+        # Decisions come only from a person's answer; a pending save there could never land.
+        raise BetaStoreError("Project decisions come only from a person's answer on a ticket")
     entry = ProjectMemory(call.runtime.beta, call.project.id).read(path)
     _check_may_change(entry, call.level, person)
     save_id = uuid.uuid4().hex
