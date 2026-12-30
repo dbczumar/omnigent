@@ -595,6 +595,27 @@ def _comment(
     return payload
 
 
+def _only_the_wait(
+    after: Sequence[Mapping[str, Any]] | None, before: Sequence[Mapping[str, Any]]
+) -> bool:
+    """Whether *after* differs from *before* only in the ``waiting`` label.
+
+    A wait shows on its own line, so setting or ending one leaves the summary as it was;
+    a task held off Done would otherwise lose where it stands to "Updated the ticket".
+    """
+    if after is None:
+        return False
+
+    def others(labels: Sequence[Mapping[str, Any]]) -> list[tuple[Any, Any]]:
+        return [
+            (label.get("key"), label.get("value"))
+            for label in labels
+            if label.get("key") != WAITING_LABEL
+        ]
+
+    return others(after) == others(before)
+
+
 def _summary(comment: dict[str, Any] | None, original: str | None) -> str | None:
     if comment is None or comment["audience"] != "human":
         return None
@@ -1592,7 +1613,7 @@ def update_ticket(
                 summary = f"Moved to {moved_to.name}"
             elif set(changes) == {"priority"}:
                 summary = f"Priority: {priority_title(new_priority or 0) or 'none'}"
-            else:
+            elif not (set(changes) == {"labels"} and _only_the_wait(labels, ticket.labels)):
                 summary = "Updated the ticket"
         if summary is None and linked:
             summary = "Linked a pull request" if len(linked) == 1 else "Linked pull requests"

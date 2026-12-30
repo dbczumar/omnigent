@@ -181,6 +181,7 @@ import {
 import { interrupt } from "@/lib/sessionsApi";
 import { ConversationScopeContext } from "@/components/chat/conversationScope";
 import { useIsFactoryLeadSession } from "@/projectHome/useFactorySessionRole";
+import { isFinishedBackgroundWakeBubble } from "@/components/chat/finishedBackgroundWake";
 
 /** The block field that marks it as copied into a side chat. */
 interface CopiedBlock {
@@ -571,7 +572,7 @@ export function SideChatPane({
         ),
       ),
       subagentRoutingOverride,
-    );
+    ).filter((bubble) => !isFinishedBackgroundWakeBubble(bubble));
     // A session opened in a grid shows its undelivered startup messages too.
     // Inherited items stay as invisible anchors even when their bubbles are hidden.
     const author = getCurrentAuthorId();

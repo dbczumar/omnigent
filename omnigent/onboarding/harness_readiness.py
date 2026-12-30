@@ -638,6 +638,28 @@ def _claude_token_env_configured() -> bool:
     )
 
 
+def _claude_credential_configured() -> bool:
+    """Whether a Claude credential Claude Code applies at launch is visible locally.
+
+    Covers the token env vars the host forwards to runners, an ambient
+    ``ANTHROPIC_API_KEY``, and a user-level ``apiKeyHelper``. The helper is
+    checked for presence only; its value (a command) is never read into logs
+    or results. Never raises.
+
+    :returns: ``True`` when any of these credentials is present.
+    """
+    if _claude_token_env_configured() or _ambient_family_env_key_configured(ANTHROPIC_FAMILY):
+        return True
+    try:
+        from omnigent.onboarding.ambient import read_claude_user_settings
+
+        settings = read_claude_user_settings()
+    except Exception:
+        _logger.debug("readiness: claude user settings check failed", exc_info=True)
+        return False
+    return bool(settings and settings.get("apiKeyHelper"))
+
+
 def _claude_code_login_configured() -> bool:
     """Whether Claude Code's own subscription login is present on this machine.
 
@@ -1012,7 +1034,10 @@ def _cli_family_availability(canonical: str, install_key: str) -> HarnessAvailab
     # the same probe the setup wizard uses; runs off the event loop on the
     # throttled readiness refresh). Checking the config first avoids the
     # subprocess on the common key-configured path.
-    from omnigent.onboarding.harness_install import harness_cli_logged_in
+    from omnigent.onboarding.harness_install import (
+        harness_cli_logged_in,
+        harness_cli_sign_in_state,
+    )
 
     if _family_provider_configured(canonical):
         return True
@@ -1024,10 +1049,23 @@ def _cli_family_availability(canonical: str, install_key: str) -> HarnessAvailab
     # without depending on the probe resolving the CLI on PATH.
     if install_key == ANTHROPIC_FAMILY and _claude_managed_gateway_configured():
         return True
+    if install_key == ANTHROPIC_FAMILY and _claude_credential_configured():
+        # Claude Code applies these at launch without its subscription login, so a
+        # signed-out CLI status does not mean a turn will fail.
+        return True
+    if install_key == ANTHROPIC_FAMILY:
+        # Claude turns fail on a signed-out CLI, so a definite "not signed in" must
+        # read as unavailable to placement. A probe that gave no verdict (timeout,
+        # unexpected output) fails open: it must not unready a host that may be fine.
+        state = harness_cli_sign_in_state(install_key, timeout=READINESS_CLI_PROBE_TIMEOUT_S)
+        if state is None:
+            _logger.warning("readiness: claude sign-in probe gave no verdict; reporting ready")
+            return True
+        return True if state else HARNESS_NEEDS_AUTH
     return (
         True
         if harness_cli_logged_in(install_key, timeout=READINESS_CLI_PROBE_TIMEOUT_S)
-        else "needs-auth"
+        else HARNESS_NEEDS_AUTH
     )
 
 

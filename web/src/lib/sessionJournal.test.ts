@@ -586,11 +586,14 @@ describe("taskPreviewText", () => {
     const entries = [plan(0, ["build"], ["test", ["build"]]), status(1, "build", "done")];
     const progress = stepProgress(planSteps(entries[0]!), entries, false);
     expect(pausedLabel(progress, entries, false)).toBe("Stopped");
-    expect(pausedLabel(progress, entries, false, undefined, true)).toBe("Waiting on you");
+    expect(pausedLabel(progress, entries, false, undefined, "question")).toBe("Waiting on you");
+    // A reply ends the turn with the next step left to the person, not a stop.
+    expect(pausedLabel(progress, entries, false, undefined, "reply")).toBeNull();
     // Working, or an automation run's end, still win.
-    expect(pausedLabel(progress, entries, true, undefined, true)).toBeNull();
+    expect(pausedLabel(progress, entries, true, undefined, "question")).toBeNull();
     const scheduled = [entries[0]!, { ...entries[1]!, scheduled_task_run_id: RUN }];
-    expect(pausedLabel(progress, scheduled, false, undefined, true)).toBe("Run ended");
+    expect(pausedLabel(progress, scheduled, false, undefined, "question")).toBe("Run ended");
+    expect(pausedLabel(progress, scheduled, false, undefined, "reply")).toBe("Run ended");
   });
 
   it("names the task in progress, else the next one, else how the list ended", () => {

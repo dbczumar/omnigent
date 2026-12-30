@@ -72,47 +72,55 @@ export function HarnessMenuRowContent({
             ? "group-focus-within/agent:opacity-100"
             : "group-hover/agent:opacity-100",
         );
+  const labelElement = (
+    <span className={cn("flex min-w-0 items-center gap-1 text-left", active && "font-medium")}>
+      <span data-harness-menu-choice-label="" className="min-w-0 whitespace-normal break-words">
+        {label}
+      </span>
+      {warning}
+    </span>
+  );
   return (
     <>
       <span className="composer-agent-choice flex min-w-0 flex-1 items-center gap-2 py-1 pr-1 pl-2 text-ui leading-5">
         {icon}
-        <span className={cn("flex min-w-0 items-center gap-1 text-left", active && "font-medium")}>
-          <span data-harness-menu-choice-label="" className="truncate">
-            {label}
-          </span>
-          {warning}
-        </span>
         {description ? (
-          <span className="relative min-w-0 flex-1 text-xs leading-5 text-muted-foreground">
+          <>
+            {labelElement}
+            <span className="relative min-w-0 flex-1 text-xs leading-5 text-muted-foreground">
+              <span
+                className={cn(
+                  "block truncate",
+                  showDetails || active
+                    ? "invisible"
+                    : keyboardNavigation
+                      ? "group-focus-within/agent:invisible"
+                      : "group-hover/agent:invisible",
+                )}
+              >
+                {description}
+              </span>
+              <span className={cn("absolute inset-0 truncate text-right", summaryVisibility)}>
+                {summary}
+              </span>
+            </span>
+          </>
+        ) : (
+          // The harness name is the row's identity, so it never gives way: the active row's
+          // model and effort drop to a second line when both don't fit, and wrap there.
+          <span className={cn("flex min-w-0 flex-1 items-baseline gap-x-2", active && "flex-wrap")}>
+            {labelElement}
             <span
+              data-testid={summaryTestId}
+              title={summary}
               className={cn(
-                "block truncate",
-                showDetails || active
-                  ? "invisible"
-                  : keyboardNavigation
-                    ? "group-focus-within/agent:invisible"
-                    : "group-hover/agent:invisible",
+                "ml-auto min-w-0 text-right text-xs leading-4 text-muted-foreground",
+                active ? "whitespace-normal break-words" : "flex-1 truncate",
+                summaryVisibility,
               )}
             >
-              {description}
-            </span>
-            <span className={cn("absolute inset-0 truncate text-right", summaryVisibility)}>
               {summary}
             </span>
-          </span>
-        ) : (
-          <span
-            data-testid={summaryTestId}
-            title={summary}
-            className={cn(
-              "ml-auto text-right text-xs leading-4 text-muted-foreground",
-              // The active row's summary names its model, so the harness label gives way
-              // first; the summary truncates only once the label is gone, never under "Edit".
-              active ? "min-w-0 max-w-full shrink-0 truncate" : "min-w-0 flex-1 truncate",
-              summaryVisibility,
-            )}
-          >
-            {summary}
           </span>
         )}
       </span>

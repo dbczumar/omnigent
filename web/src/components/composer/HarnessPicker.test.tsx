@@ -419,20 +419,36 @@ describe("HarnessPicker", () => {
   });
 
   it.each(["Claude Opus 5.5", "Claude Opus 5.6"])(
-    "keeps an active row's whole model name %s and lets the harness label truncate",
+    "keeps an active row's whole harness label and wraps its model name %s",
     (summary) => {
       render(<PickerFixture summary={summary} />);
       fireEvent.pointerDown(screen.getByRole("button", { name: "Harness" }), { button: 0 });
       const row = screen.getByTestId("entry");
       const label = row.querySelector("[data-harness-menu-choice-label]");
       expect(label).toHaveTextContent("Claude Code");
-      expect(label).toHaveClass("truncate");
-      expect(screen.getByTestId("model")).toHaveTextContent(summary);
-      expect(screen.getByTestId("model")).toHaveClass("shrink-0", "max-w-full", "truncate");
-      // It doesn't take the row's spare width, so the harness label is what shrinks first.
-      expect(screen.getByTestId("model")).not.toHaveClass("flex-1");
+      expect(label).not.toHaveClass("truncate");
+      const model = screen.getByTestId("model");
+      expect(model).toHaveTextContent(summary);
+      expect(model).toHaveClass("whitespace-normal", "break-words", "text-muted-foreground");
+      expect(model).not.toHaveClass("truncate");
+      // Label and summary share a wrapping line, so the summary drops below when both don't fit.
+      expect(model.parentElement).toHaveClass("flex-wrap");
+      expect(model.parentElement).toContainElement(label as HTMLElement);
+      expect(screen.getByTestId("edit")).toHaveTextContent("Edit");
+      expect(model.parentElement).not.toContainElement(screen.getByTestId("edit"));
     },
   );
+
+  it("keeps an inactive row's whole harness label beside its one-line hover summary", () => {
+    render(<PickerFixture active={false} />);
+    fireEvent.pointerDown(screen.getByRole("button", { name: "Harness" }), { button: 0 });
+    const label = screen.getByTestId("entry").querySelector("[data-harness-menu-choice-label]");
+    expect(label).toHaveTextContent("Claude Code");
+    expect(label).not.toHaveClass("truncate");
+    // Only the hover summary gives way, so the row keeps its height when it appears.
+    expect(screen.getByTestId("model")).toHaveClass("flex-1", "truncate");
+    expect(screen.getByTestId("model").parentElement).not.toHaveClass("flex-wrap");
+  });
 
   it.each([false, true])("shares row geometry and config navigation on mobile=%s", (mobile) => {
     render(<PickerFixture mobile={mobile} />);

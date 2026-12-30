@@ -468,6 +468,7 @@ def _agent_chat_host(
             and PROJECT_IDENTITY_LABEL_KEY not in labels
             and not is_agent_created(labels)
             and not any(key in labels for key in _SCHEDULED_SESSION_LABEL_KEYS)
+            and session.host_id is not None
             and session.host_id in usable
         ):
             return session.host_id, session.workspace
@@ -1144,8 +1145,12 @@ class TicketWorkers:
             return None
         # A worker with no harness override runs the agent's own harness, which
         # any host can take here; the launch refuses a host that can't run it.
-        owned = await asyncio.to_thread(
-            _owner_placement_hosts, self._app, project.user_id, worker.harness_override
+        owned = (
+            await asyncio.to_thread(
+                _owner_placement_hosts, self._app, project.user_id, worker.harness_override
+            )
+            if project.user_id is not None
+            else []
         )
         target = await asyncio.to_thread(
             _least_busy_owned_host,

@@ -262,3 +262,118 @@ async def test_a_deploy_wait_without_its_pull_request_clears_by_its_commit(
         for event in board.factory.tickets.list_events(project.id, ticket["id"]).items
     ]
     assert f"No longer waiting: the deploy with {MERGE[:12]} is live" in texts
+
+
+def _summary(board, project, ticket) -> str:
+    stored = board.factory.tickets.get_ticket(project.id, ticket["id"])
+    assert stored is not None
+    return stored.latest_update
+
+
+EARLIER = (
+    "Shipped the retry fix and checked it on the deployed app on desktop. Payments that "
+    "failed on a timeout now retry once; the receipts page change still needs a look."
+)
+CLOSING = (
+    "Shipped the retry fix and checked it on the deployed app on desktop and on a phone. "
+    "Payments that failed on a timeout now retry once, and the receipts page lists them."
+)
+
+
+@pytest.mark.asyncio
+async def test_a_held_or_refused_done_keeps_the_summary_and_names_the_stage(
+    scan_board, github, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    board, clock = scan_board
+    project = board.project()
+    role = board.role(project, "Engineer")
+    ticket = _ticket(board, project, role)
+    worker_session = board.conversations.get_conversation(role.active_session_id)
+    assert worker_session is not None
+    tickets.update_ticket(
+        board.factory,
+        board.agent(project, role.active_session_id),
+        ticket["id"],
+        stage_id="in_progress",
+        outputs=[{"type": "pull_request", "url": PR}],
+    )
+    tickets.comment_on_ticket(
+        board.factory,
+        board.agent(project, role.active_session_id),
+        ticket["id"],
+        text="Working on the retry fix.",
+        audience="human",
+    )
+    before = _summary(board, project, ticket)
+    assert before == "Working on the retry fix."
+    in_progress = deploy_hold.stage_name(project, "in_progress")
+    transport = httpx.MockTransport(_GitHub())
+    running = [RUNNING]
+    monkeypatch.setattr(deploy_hold, "running_build_commit", lambda: running[0])
+    monkeypatch.setattr(test_board_scan.board_scan, "running_build_commit", lambda: running[0])
+    app = SimpleNamespace(state=SimpleNamespace(factory_github_transport=transport))
+    request = Request({"type": "http", "app": app, "headers": []})
+    tools = FactoryTools(board.factory)
+
+    async def done(comment: str | None) -> dict[str, Any]:
+        closing = {"comment": comment, "final": True} if comment is not None else {}
+        return await tools.call(
+            worker_session,
+            "ticket_update",
+            {"ticket_id": ticket["id"], "stage_id": "done", **closing},
+            None,
+            request=request,
+        )
+
+    # Held twice: each closing note waits in the activity for agents, and the summary stays.
+    for closing in (EARLIER, CLOSING):
+        called = await done(closing)
+        assert not called["isError"], called
+        held = json.loads(called["result"]["output"])["held"]
+        assert f"still in {in_progress}" in held
+        assert "kept in its activity" in held
+        assert _stage(board, project, ticket) == "in_progress"
+        assert _summary(board, project, ticket) == before
+        kept = [
+            event.payload
+            for event in board.factory.tickets.list_events(project.id, ticket["id"]).items
+            if event.kind == "comment" and str(event.payload.get("text")).endswith(closing)
+        ]
+        assert [(payload["audience"], payload.get("final")) for payload in kept] == [
+            ("agents", None)
+        ]
+    # A later note for agents, with a label edit, isn't the one a held move kept.
+    tickets.update_ticket(
+        board.factory,
+        board.agent(project, role.active_session_id),
+        ticket["id"],
+        add_labels=[{"key": "area", "value": "payments"}],
+        comment=(
+            "Rebased on the new head and reran the checks, all green. Nothing else changed in "
+            "the retry fix; this is a progress note for the other agents, not a closing one."
+        ),
+        audience="agents",
+    )
+    before = _summary(board, project, ticket)
+
+    # Refused: a closing note too short for a final update changes nothing, and says so.
+    running[0] = MERGE
+    called = await done("Done.")
+    assert called["isError"]
+    refused = str(called["result"]["output"])
+    assert f"Not moved: the ticket is still in {in_progress}." in refused
+    assert _stage(board, project, ticket) == "in_progress"
+    assert _summary(board, project, ticket) == before
+
+    # The move that goes through, with no note of its own, posts the kept one as its final.
+    called = await done(None)
+    assert not called["isError"], called
+    assert "held" not in json.loads(called["result"]["output"])
+    assert _stage(board, project, ticket) == "done"
+    assert CLOSING.startswith(_summary(board, project, ticket))
+    finals = [
+        event.payload["text"]
+        for event in board.factory.tickets.list_events(project.id, ticket["id"]).items
+        if event.kind == "comment" and event.payload.get("final") is True
+    ]
+    assert finals == [CLOSING]

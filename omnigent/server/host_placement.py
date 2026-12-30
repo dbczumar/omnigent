@@ -101,7 +101,8 @@ def host_runs_harness(
     """Whether a host can take a session on *harness*.
 
     Mirrors the launch check: a host that reports the harness unavailable is out, while
-    an unreported harness, or one that only needs sign-in, stays eligible.
+    an unreported harness, or one that only needs sign-in, stays eligible. Claude is the
+    exception: a signed-out Claude CLI fails every turn, so that host is out too.
 
     :param configured_harnesses: The host's readiness map, or ``None`` when unreported.
     :param harness: The harness a session needs, e.g. ``"claude-native"``; ``None`` or

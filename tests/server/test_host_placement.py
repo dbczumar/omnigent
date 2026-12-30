@@ -365,9 +365,23 @@ def test_an_unattended_session_skips_a_host_that_needs_sign_in() -> None:
         harness="claude-native",
         unattended=True,
     )
-    # A person can sign in on the idle host; a worker can't, so it takes the busier one.
-    assert attended == "host_auth"
+    # A signed-out Claude CLI fails every turn, so even an attended session skips it.
+    assert attended == "host_ready"
     assert unattended == "host_ready"
+
+
+def test_an_attended_session_still_takes_a_host_that_needs_sign_in_for_other_harnesses() -> None:
+    registry = HostRegistry()
+    _register(registry, "host_auth", configured={"codex-native": "needs-auth"})
+    _register(registry, "host_ready", configured={"codex-native": True})
+    # Other harnesses' sign-in state is only advisory: the person can sign in on that host.
+    attended = pick_placement_host(
+        registry=registry,
+        conversations=_Counts({"host_ready": 3}),
+        owner="alice",
+        harness="codex-native",
+    )
+    assert attended == "host_auth"
 
 
 def _stored(host_id: str, *, load1: float | None, updated_at: float, load_at: float | None) -> Any:
