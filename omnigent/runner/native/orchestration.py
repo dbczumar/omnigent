@@ -12195,12 +12195,12 @@ async def _auto_create_claude_terminal(
     # Crash recovery for a blocked-but-never-replayed prompt is not wired here:
     # the pending record on disk is the seam if it ever is, and the recovery's
     # default readiness probe waits on a codex bridge thread.
+    from omnigent.harnesses.claude_native.bridge import CLAUDE_PASTE_DELIVERY_NOTE
+
     # Only an auto-harness session's spawns can be re-routed across harness
     # families, so only it needs the routed-spawn note and the pre-approval for
     # the three Omnigent tools that carry out the re-route. A pinned session's
     # argv must stay byte-identical.
-    from omnigent.harnesses.claude_native.bridge import CLAUDE_PASTE_DELIVERY_NOTE
-
     routed_spawn_note, routed_spawn_tools = _routed_spawn_launch_args(
         launch_metadata.auto_harness,
         router_started=subagent_router_dir is not None,
