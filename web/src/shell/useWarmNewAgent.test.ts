@@ -84,6 +84,7 @@ describe("useWarmNewAgent", () => {
     await settle();
 
     await expect(result.current.take({ ...LAUNCH, model: "other" })).resolves.toBeNull();
+    await settle();
     expect(api.discardWarmOmniAgent).toHaveBeenCalledWith("agent-1", {});
   });
 
@@ -106,9 +107,32 @@ describe("useWarmNewAgent", () => {
     await settle();
 
     act(() => vi.advanceTimersByTime(WARM_START_MAX_AGE_MS));
+    await settle();
 
     expect(api.discardWarmOmniAgent).toHaveBeenCalledWith("agent-1", {});
     await expect(result.current.take(LAUNCH)).resolves.toBeNull();
+  });
+
+  it("waits for a session still being created before discarding its agent", async () => {
+    let finishCreate: (response: Response) => void = () => {};
+    api.authenticatedFetch.mockImplementationOnce(
+      () =>
+        new Promise<Response>((resolve) => {
+          finishCreate = resolve;
+        }),
+    );
+    const { result, unmount } = renderHook(() => useWarmNewAgent());
+    act(() => result.current.warm(LAUNCH));
+    await settle();
+
+    act(() => result.current.warm({ ...LAUNCH, model: "other" }));
+    await settle();
+    expect(api.discardWarmOmniAgent).not.toHaveBeenCalledWith("agent-1", {});
+
+    finishCreate(new Response(JSON.stringify({ id: "session-1" }), { status: 200 }));
+    await settle();
+    expect(api.discardWarmOmniAgent).toHaveBeenCalledWith("agent-1", {});
+    unmount();
   });
 
   it("discards it, outliving the page, when the page is left", async () => {

@@ -18,6 +18,7 @@ import collections
 import datetime
 import json
 import logging
+import threading
 import time
 from dataclasses import replace
 from typing import Annotated, Any, Literal
@@ -63,7 +64,6 @@ from omnigent.server.omni_agents import (
     OmniAgentService,
     OmniAgentThreads,
     creation_announcement,
-    WARM_KEY,
     shared_agent,
     shared_agent_projects,
 )
@@ -676,6 +676,9 @@ def create_omni_agents_router(
 
     # Agents a purge is deleting, which neither restore nor a second purge may touch.
     purging: set[str] = set()
+    # A warm start's claim and its discard each check, then change, the agent; holding this
+    # through both means a discard never takes an agent whose first message is going out.
+    warm_handoff = threading.Lock()
 
     @router.post("/omni-agents/{agent_id}/purge")
     async def purge_omni_agent(request: Request, agent_id: str) -> dict[str, Any]:
@@ -694,8 +697,11 @@ def create_omni_agents_router(
         user_id = require_user(request, auth_provider)
 
         def claim() -> OmniAgent:
-            agent = managed_agent(request, user_id, agent_id, include_deleted=False)
-            return service.claim_warm(user_id, agent)
+            with warm_handoff:
+                if agent_id in purging:
+                    raise OmnigentError("This agent is being deleted", code=ErrorCode.CONFLICT)
+                agent = managed_agent(request, user_id, agent_id, include_deleted=False)
+                return service.claim_warm(user_id, agent)
 
         agent = await asyncio.to_thread(claim)
         announce_projects_changed(user_id)
@@ -715,7 +721,7 @@ def create_omni_agents_router(
         return {"id": agent_id, "object": "omni_agent.discard_warm", "discarded": discarded}
 
     def unused(deleting: AgentDeletion, agent: OmniAgent) -> bool:
-        """Whether *agent* is a warm start nobody has used: unnamed, unclaimed, no person's message."""
+        """Whether *agent* is an unclaimed, unnamed warm start with no person's message."""
         if not agent.unnamed or agent.warm_at is None:
             return False
         for session_id in deleting.all_session_ids(agent):
@@ -736,14 +742,20 @@ def create_omni_agents_router(
             )
 
         def archive() -> list[OmniAgent] | None:
-            agent = managed_agent(request, user_id, agent_id, include_deleted=not only_if_unused)
-            if agent.project.user_id != user_id:
-                raise OmnigentError("Only its owner can delete an agent", code=ErrorCode.FORBIDDEN)
-            if only_if_unused and not unused(deleting, agent):
-                return None
-            if agent.deleted is None:
-                agent = deleting.delete(user_id, agent, now=int(time.time()))
-            # Archiving stops new turns, so a message that got in before it shows up now.
+            with warm_handoff:
+                agent = managed_agent(
+                    request, user_id, agent_id, include_deleted=not only_if_unused
+                )
+                if agent.project.user_id != user_id:
+                    raise OmnigentError(
+                        "Only its owner can delete an agent", code=ErrorCode.FORBIDDEN
+                    )
+                if only_if_unused and not unused(deleting, agent):
+                    return None
+                if agent.deleted is None:
+                    agent = deleting.delete(user_id, agent, now=int(time.time()))
+            # The page sends only into a claimed agent, which a claim can no longer make this
+            # one; this catches a message posted to its session some other way meanwhile.
             if only_if_unused and not unused(deleting, agent):
                 deleting.restore(agent)
                 return None

@@ -781,7 +781,9 @@ class OmniAgentService:
 
     def claim_warm(self, user_id: str | None, agent: OmniAgent) -> OmniAgent:
         """End *agent*'s warm start: its first message is on the way, so it's listed."""
-        return agent if agent.warm_at is None else self._set_flags(user_id, agent, **{WARM_KEY: None})
+        return (
+            agent if agent.warm_at is None else self._set_flags(user_id, agent, **{WARM_KEY: None})
+        )
 
     def _set_flags(self, user_id: str | None, agent: OmniAgent, **flags: Any) -> OmniAgent:
         # Reread so writes since *agent* was loaded (e.g. turning its board on) survive.

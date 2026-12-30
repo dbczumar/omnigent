@@ -7667,8 +7667,10 @@ function NewChatLandingContent({
   const warmLaunchNow = warmWanted ? warmLaunch() : null;
   const warmLaunchKey = warmLaunchNow === null ? null : JSON.stringify(warmLaunchNow);
   useEffect(() => {
-    if (warmLaunchKey !== null) warmNewAgent.warm(JSON.parse(warmLaunchKey) as WarmLaunch);
-  }, [warmLaunchKey, warmNewAgent]);
+    // Not while a send is under way: it takes or replaces the warm start itself.
+    if (warmLaunchKey === null || creatingSession || submittedRef.current) return;
+    warmNewAgent.warm(JSON.parse(warmLaunchKey) as WarmLaunch);
+  }, [warmLaunchKey, warmNewAgent, creatingSession]);
 
   /** What Create project saves as the project's placement and session defaults. */
   const homeProjectRequest = (): HomeProjectRequest => {
@@ -7696,7 +7698,12 @@ function NewChatLandingContent({
    * A first send into the session started while the person typed: it already runs, so the
    * message goes straight to its chat, which delivers it as any first message.
    */
-  async function sendToWarmAgent(warmed: WarmStart, createLocation: string) {
+  async function sendToWarmAgent(
+    warmed: WarmStart,
+    createLocation: string,
+  ): Promise<"sent" | "left" | "cold"> {
+    const left = () => !onScreenRef.current || window.location.href !== createLocation;
+    const giveBack = () => void discardWarmOmniAgent(warmed.agentId).catch(() => {});
     try {
       // Picked before sending, so the agent's introduction keeps them.
       if (newAgentName || newAgentIcon) {
@@ -7705,15 +7712,18 @@ function NewChatLandingContent({
           ...(newAgentIcon ? { icon: newAgentIcon } : {}),
         });
       }
-    } catch (err) {
-      void discardWarmOmniAgent(warmed.agentId).catch(() => {});
-      throw err;
+      if (left()) {
+        giveBack();
+        return "left";
+      }
+      // The message goes only into a claimed agent: the server refuses the claim once
+      // a discard has begun, and a discard leaves a claimed agent alone.
+      await claimWarmOmniAgent(warmed.agentId);
+    } catch {
+      giveBack();
+      return "cold";
     }
-    void claimWarmOmniAgent(warmed.agentId)
-      .catch(() => {
-        /* its first turn ends the warm start too, when it names itself */
-      })
-      .finally(() => void queryClient.invalidateQueries({ queryKey: OMNI_AGENTS_QUERY_KEY }));
+    void queryClient.invalidateQueries({ queryKey: OMNI_AGENTS_QUERY_KEY });
     void queryClient.invalidateQueries({ queryKey: ["projects"] });
     void queryClient.refetchQueries({ queryKey: ["conversations"] });
     const prompt = outgoingPrompt();
@@ -7724,8 +7734,9 @@ function NewChatLandingContent({
     storeLandingDraft(draftSlot, draftViewerRef.current, null);
     keptLinkedRef.current = null;
     forgetKeptLinkedPrompt(draftSlot, null);
-    if (!onScreenRef.current || window.location.href !== createLocation) return;
+    if (left()) return "sent";
     navigate(`/c/${warmed.sessionId}`, { replace: true });
+    return "sent";
   }
 
   /**
@@ -7743,10 +7754,7 @@ function NewChatLandingContent({
     try {
       const launch = warmLaunch();
       const warmed = launch === null ? null : await warmNewAgent.take(launch);
-      if (warmed !== null) {
-        await sendToWarmAgent(warmed, createLocation);
-        return;
-      }
+      if (warmed !== null && (await sendToWarmAgent(warmed, createLocation)) !== "cold") return;
       const agent = await createOmniAgent({
         ...(newAgentName ? { chosen_name: newAgentName } : {}),
         ...(newAgentIcon ? { icon: newAgentIcon } : {}),

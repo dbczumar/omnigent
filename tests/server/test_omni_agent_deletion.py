@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import time
 import uuid
 from typing import Any
@@ -11,10 +12,10 @@ import pytest
 
 from omnigent.entities import MessageData, NewConversationItem
 from omnigent.factory.project_settings import factory_enabled
-from omnigent.omni_agents.deletion import AgentDeletion
-from omnigent.server.omni_agents import OmniAgentService
 from omnigent.factory.share_provider import SqlProjectShareProvider
+from omnigent.omni_agents.deletion import AgentDeletion
 from omnigent.server.auth import LEVEL_EDIT, LEVEL_MANAGE, LEVEL_OWNER
+from omnigent.server.omni_agents import OmniAgentService
 from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConversationStore
 from omnigent.stores.permission_store.sqlalchemy_store import SqlAlchemyPermissionStore
 from omnigent.stores.project_store.sqlalchemy_store import SqlAlchemyProjectStore
@@ -488,7 +489,9 @@ async def test_discard_warm_purges_an_agent_nobody_has_messaged(
     # The agent's own replies don't count as use.
     _say(db_uri, session_id, role="assistant")
 
-    discarded = _ok(await client.post(f"/v1/omni-agents/{agent_id}/discard-warm", headers=AS_ALICE))
+    discarded = _ok(
+        await client.post(f"/v1/omni-agents/{agent_id}/discard-warm", headers=AS_ALICE)
+    )
 
     assert discarded == {"id": agent_id, "object": "omni_agent.discard_warm", "discarded": True}
     assert SqlAlchemyProjectStore(db_uri).get(agent_id, user_id=ALICE) is None
@@ -509,7 +512,9 @@ async def test_discard_warm_keeps_an_agent_once_it_is_used(
         agent = _ok(await client.post("/v1/omni-agents", json={}, headers=AS_ALICE))
         agent_id, session_id = agent["id"], _session(db_uri, agent["id"])
     elif used_by == "claim":
-        claimed = _ok(await client.post(f"/v1/omni-agents/{agent_id}/claim-warm", headers=AS_ALICE))
+        claimed = _ok(
+            await client.post(f"/v1/omni-agents/{agent_id}/claim-warm", headers=AS_ALICE)
+        )
         assert claimed["warm"] is False and claimed["unnamed"] is True
     elif used_by == "message":
         _say(db_uri, session_id)
@@ -548,6 +553,35 @@ async def test_discard_warm_restores_an_agent_messaged_while_it_was_archived(
     assert SqlAlchemyConversationStore(db_uri).get_conversation(session_id) is not None
 
 
+async def test_a_claim_racing_a_discard_is_refused_so_the_send_starts_over(
+    client: httpx.AsyncClient,  # noqa: F811
+    db_uri: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Once a discard has begun, the page's claim fails, so no message goes into the agent."""
+    agent_id, _ = await _warm_agent(client, db_uri)
+    archive = AgentDeletion.delete
+
+    def slow_archive(self: AgentDeletion, *args: Any, **kwargs: Any) -> Any:
+        time.sleep(0.3)  # long enough for the claim below to arrive mid-discard
+        return archive(self, *args, **kwargs)
+
+    monkeypatch.setattr(AgentDeletion, "delete", slow_archive)
+
+    async def claim_shortly() -> httpx.Response:
+        await asyncio.sleep(0.1)
+        return await client.post(f"/v1/omni-agents/{agent_id}/claim-warm", headers=AS_ALICE)
+
+    discard, claim = await asyncio.gather(
+        client.post(f"/v1/omni-agents/{agent_id}/discard-warm", headers=AS_ALICE),
+        claim_shortly(),
+    )
+
+    assert _ok(discard)["discarded"] is True
+    assert claim.status_code in (404, 409), claim.text
+    assert agent_id not in _listed(_ok(await client.get("/v1/omni-agents", headers=AS_ALICE)))
+
+
 async def test_discard_warm_is_only_for_the_owner(
     client: httpx.AsyncClient,  # noqa: F811
     db_uri: str,
@@ -581,7 +615,8 @@ async def test_listing_agents_cleans_up_warm_starts_a_page_left_behind(
     _ok(await client.get("/v1/omni-agents", headers=AS_ALICE))
 
     listed = {
-        agent["id"]: agent for agent in _ok(await client.get("/v1/omni-agents", headers=AS_ALICE))["data"]
+        agent["id"]: agent
+        for agent in _ok(await client.get("/v1/omni-agents", headers=AS_ALICE))["data"]
     }
     assert abandoned not in listed
     assert SqlAlchemyProjectStore(db_uri).get(abandoned, user_id=ALICE) is None

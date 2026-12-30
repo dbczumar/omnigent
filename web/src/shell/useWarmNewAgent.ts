@@ -47,12 +47,14 @@ interface Pending {
   key: string;
   startedAt: number;
   started: Promise<WarmStart | null>;
-  /** Known once the agent is made, so leaving mid-create still discards it. */
+  /** Known once the agent is made, so a page unloading mid-create still discards it. */
   agentId: string | null;
 }
 
 function launchKey(launch: WarmLaunch): string {
-  return JSON.stringify(launch, Object.keys(launch).sort());
+  return JSON.stringify(
+    Object.fromEntries(Object.entries(launch).sort(([a], [b]) => a.localeCompare(b))),
+  );
 }
 
 async function startWarm(launch: WarmLaunch, onAgent: (agentId: string) => void) {
@@ -108,7 +110,9 @@ export function useWarmNewAgent() {
       void discardWarmOmniAgent(agentId, options).catch(() => {
         /* the server sweeps one left behind */
       });
-    if (pending.agentId !== null) drop(pending.agentId);
+    // Discarding under a session create still in flight would strand that session, so
+    // wait for it, unless the page is unloading and can't.
+    if (options.keepalive && pending.agentId !== null) drop(pending.agentId);
     else void pending.started.then((started) => started && drop(started.agentId));
   }, []);
 
@@ -170,7 +174,7 @@ export function useWarmNewAgent() {
     window.addEventListener("pagehide", onPageHide);
     return () => {
       window.removeEventListener("pagehide", onPageHide);
-      discard({ keepalive: true });
+      discard();
     };
   }, [discard]);
 
