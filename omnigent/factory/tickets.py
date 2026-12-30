@@ -151,6 +151,7 @@ from omnigent.factory.ticket_store import (
 )
 from omnigent.factory.work_rules import InvalidWorkRules, WorkRules, project_work_rules
 from omnigent.omni_agents import escalation, is_agent_config
+from omnigent.omni_agents.budget import BUDGET_AGENT_ID
 from omnigent.server.auth import LEVEL_EDIT, LEVEL_MANAGE, LEVEL_READ
 
 logger = logging.getLogger(__name__)
@@ -685,7 +686,7 @@ def event_view(
         "created_at": event.created_at,
     }
     # The reserved system writers' user id is the owner's; only the display uses this.
-    if event.actor.agent_id in (SYSTEM_ACTOR, TASK_PROGRESS_AGENT_ID):
+    if event.actor.agent_id in (SYSTEM_ACTOR, TASK_PROGRESS_AGENT_ID, BUDGET_AGENT_ID):
         view["system"] = True
     return view
 

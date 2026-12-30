@@ -9393,11 +9393,7 @@ function NewChatLandingContent({
               icon={<ListTodoIcon className="size-3.5 shrink-0" aria-hidden="true" />}
             >
               <span className="flex min-w-0 items-baseline gap-1">
-                <span className="shrink-0 whitespace-nowrap">
-                  {taskChatTask.number
-                    ? `Chatting about T-${taskChatTask.number} ·`
-                    : "Chatting about task"}
-                </span>
+                <span className="shrink-0 whitespace-nowrap">Chatting about</span>
                 <span className="min-w-0 truncate font-semibold" title={taskChatTask.title}>
                   {taskChatTask.title}
                 </span>

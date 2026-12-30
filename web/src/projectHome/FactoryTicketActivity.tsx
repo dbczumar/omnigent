@@ -123,7 +123,7 @@ function useEntryActor(
     const moved =
       event.kind === "updated" &&
       typeof (event.payload.stage as { name?: unknown } | null)?.name === "string";
-    return { name: moved ? "Automatically" : "System", avatar: neutralAvatar };
+    return { name: moved ? "Automatically" : "Omnigent", avatar: neutralAvatar };
   }
   if (event.session_id) {
     if (agent) return { name: agent.name, title: agent.name, avatar: agent.avatar };
