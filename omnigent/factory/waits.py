@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
 from omnigent.factory.stages import CANCELLED, Stages
@@ -115,6 +115,22 @@ def _clear_wait(
     return written
 
 
+def open_project_tickets(
+    factory: FactoryRuntime, project: Project, stages: Stages
+) -> Iterator[Ticket]:
+    """Each ticket in an open stage of *project*, read a bounded number of pages at a time."""
+    open_ids = [stage.id for stage in stages.stages if not stage.is_complete]
+    if not open_ids:
+        return
+    after = None
+    for _ in range(_PAGES_PER_RELEASE):
+        page = factory.tickets.scan_ticket_page(project.id, open_ids, after=after)
+        yield from page.items
+        after = page.next_cursor
+        if after is None:
+            break
+
+
 def release_waits(
     factory: FactoryRuntime,
     project: Project,
@@ -128,29 +144,39 @@ def release_waits(
     finds them in this same read and ends them once it has read the branches; waits on
     the app's deploy go to *deploy_waits* the same way.
     """
-    open_ids = [stage.id for stage in stages.stages if not stage.is_complete]
-    if not open_ids:
-        return []
     cleared: list[tuple[Ticket, list[TicketEvent]]] = []
-    after = None
-    for _ in range(_PAGES_PER_RELEASE):
-        page = factory.tickets.scan_ticket_page(project.id, open_ids, after=after)
-        for ticket in page.items:
-            raw = _waiting_value(ticket.labels)
-            if raw is None:
-                continue
-            if branch_waits is not None and (wait := wait_branch(raw)) is not None:
-                branch_waits.append((ticket, wait))
-                continue
-            if deploy_waits is not None and (deploy := wait_deploy(raw)) is not None:
-                deploy_waits.append((ticket, deploy))
-                continue
-            written = clear_wait_if_ended(factory, project, ticket, stages)
-            if written is not None:
-                cleared.append(written)
-        after = page.next_cursor
-        if after is None:
-            break
+    for ticket in open_project_tickets(factory, project, stages):
+        raw = _waiting_value(ticket.labels)
+        if raw is None:
+            continue
+        if branch_waits is not None and (wait := wait_branch(raw)) is not None:
+            branch_waits.append((ticket, wait))
+            continue
+        if deploy_waits is not None and (deploy := wait_deploy(raw)) is not None:
+            deploy_waits.append((ticket, deploy))
+            continue
+        written = clear_wait_if_ended(factory, project, ticket, stages)
+        if written is not None:
+            cleared.append(written)
+    return cleared
+
+
+def release_waits_on_ticket(
+    factory: FactoryRuntime, project: Project, stages: Stages, number: int, reason: str
+) -> list[tuple[Ticket, list[TicketEvent]]]:
+    """End every wait in *project* on T-*number* now, each with *reason*.
+
+    For a question on that ticket a person has answered: the workers waiting on it act on
+    the answer at once, not when the ticket is done.
+    """
+    cleared: list[tuple[Ticket, list[TicketEvent]]] = []
+    for ticket in open_project_tickets(factory, project, stages):
+        raw = _waiting_value(ticket.labels)
+        if raw is None or wait_ticket_number(raw) != number:
+            continue
+        written = _clear_wait(factory, project, ticket, reason)
+        if written is not None:
+            cleared.append(written)
     return cleared
 
 

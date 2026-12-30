@@ -42,6 +42,7 @@ from omnigent.tools.builtins import (
     SysScheduledTaskCreateTool,
     SysScheduledTaskDeleteTool,
     SysScheduledTaskListTool,
+    SysScheduledTaskRunTool,
     SysScheduledTaskUpdateTool,
     SysSessionAnswerQuestionTool,
     SysSessionCloseTool,
@@ -60,6 +61,7 @@ from omnigent.tools.builtins import (
     SysTriggerSubscriptionUpdateTool,
     SysUserInboxListTool,
     SysUserInboxPostTool,
+    SysUserInboxWithdrawTool,
     SysWatchCancelTool,
     SysWatchSetTool,
     UpdateCommentTool,
@@ -246,6 +248,7 @@ class ToolManager:
             SysScheduledTaskListTool(),
             SysScheduledTaskUpdateTool(),
             SysScheduledTaskDeleteTool(),
+            SysScheduledTaskRunTool(),
             SysReminderSetTool(),
             SysTriggerSubscriptionUpdateTool(),
         ):
@@ -279,7 +282,7 @@ class ToolManager:
         """Register the owner-Inbox tools for agents that opt in."""
         if not self._spec.tool_groups.user_inbox:
             return
-        for tool in (SysUserInboxPostTool(), SysUserInboxListTool()):
+        for tool in (SysUserInboxPostTool(), SysUserInboxListTool(), SysUserInboxWithdrawTool()):
             self._tools[tool.name()] = tool
 
     def _register_memory_tools(self) -> None:

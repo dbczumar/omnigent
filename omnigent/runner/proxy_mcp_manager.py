@@ -541,6 +541,9 @@ class ProxyMcpManager:
             headers["X-Omnigent-Session-Id"] = self._session_id
 
         def request_headers() -> dict[str, str]:
+            if not managed and tool_name == "sys_scheduled_task_run":
+                # The run route checks the bound origin, as an update does.
+                return {**headers, ORCHESTRATION_SOURCE_HEADER: self._session_id}
             if not managed and tool_name in (
                 "sys_scheduled_task_create",
                 "sys_scheduled_task_update",

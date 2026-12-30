@@ -56,6 +56,9 @@ TICKET_LABEL_PREFIX = "omni_agent.ticket:"
 # file the task twice.
 RESOLVING_LABEL_PREFIX = "omni_agent.resolving:"
 SOURCE_TICKET_LABEL_KEY = "source"
+# The web link of the item a task came from, such as a message or a pull request, so the
+# task row can open it.
+SOURCE_LINK_TICKET_LABEL_KEY = "source_link"
 # The thread or incident a task an automation made belongs to; a repeat of it from the same
 # automation adds to that task while it's open.
 THREAD_TICKET_LABEL_KEY = "thread"
@@ -65,6 +68,11 @@ ADDED_TO_PREFIX = "Added to "
 BUDGET_ERROR_CODE = "budget_exhausted"
 BUDGET_OUTCOME_LINE = "Stopped: this model's budget is used up."
 BUDGET_NOTICE_LABEL_PREFIX = "omni_agent.budget_notice:"
+# A run that couldn't do its check: the agent said so, or its journal ended a step failed.
+# The run fails with one of these codes, and the owner hears once per automation a day.
+SOURCE_UNREACHABLE_ERROR_CODE = "source_unreachable"
+CHECK_STEP_FAILED_ERROR_CODE = "check_step_failed"
+UNCHECKED_NOTICE_LABEL_PREFIX = "omni_agent.unchecked_notice:"
 # Open tasks one owner's automations made on an agent's board stay few; the scan for a
 # repeat's task reads at most this many.
 _THREAD_SCAN_MAX = 500
@@ -111,11 +119,13 @@ def install_match_run_requester(requester: MatchRunRequester | None) -> None:
     _match_run_requester = requester
 
 
-def note_agent_run(project: Project | None, task: ScheduledTask) -> None:
+def note_agent_run(
+    project: Project | None, task: ScheduledTask, *, can_report: bool = True
+) -> None:
     """Have this fire's prompt carry the agent brief when *project* is an agent's."""
     slot = AGENT_RUN_BRIEF.get()
     if slot is not None and not slot and is_agent_project(project):
-        slot.append(agent_run_brief(task, match=AGENT_RUN_MATCH.get()))
+        slot.append(agent_run_brief(task, match=AGENT_RUN_MATCH.get(), can_report=can_report))
 
 
 def current_agent_brief() -> str | None:
@@ -149,11 +159,13 @@ def is_agent_run_turn(conversation_store: ConversationStore, conversation_id: st
     return False
 
 
+_ITEM_LINK = re.compile(r"https?://[^\s<>`'\"|*\[\]]+")
 _OUTCOME_LINE = re.compile(r"^\s*OUTCOME:\s*(?P<text>.+?)\s*$", re.IGNORECASE)
 _TASK_LINE = re.compile(r"^\s*TASK:\s*(?P<text>.+?)\s*$", re.IGNORECASE)
 _PRIORITY_LINE = re.compile(r"^\s*PRIORITY:\s*(?P<level>\w+)\W*$", re.IGNORECASE)
 _MATCH_LINE = re.compile(r"^\s*MATCH:\s*(?P<text>.+?)\s*$", re.IGNORECASE)
 _THREAD_LINE = re.compile(r"^\s*THREAD:\s*(?P<text>.+?)\s*$", re.IGNORECASE)
+_NOT_CHECKED_LINE = re.compile(r"^\s*NOT\s+CHECKED:\s*(?P<text>.+?)\s*$", re.IGNORECASE)
 
 
 def match_trigger_key(conversation_id: str, run_id: str, index: int) -> str:
@@ -321,11 +333,15 @@ def source_label(task: ScheduledTask) -> str:
     return f"via {service} · {task.name}"[:_LABEL_VALUE_MAX_CHARS]
 
 
-def agent_run_brief(task: ScheduledTask, *, match: str | None = None) -> str:
+def agent_run_brief(
+    task: ScheduledTask, *, match: str | None = None, can_report: bool = True
+) -> str:
     """How an agent run reports what it did, appended to the automation's prompt.
 
     A trigger check may instead list the items it found, so each runs on its own; the
-    run for one of them, *match*, is told to handle only it.
+    run for one of them, *match*, is told to handle only it. Without *can_report* (a run
+    that continues a session, saved once its prompt is in), it isn't told to report a
+    job it couldn't do.
     """
     if match is not None:
         scope = (
@@ -342,6 +358,15 @@ def agent_run_brief(task: ScheduledTask, *, match: str | None = None) -> str:
         )
     else:
         scope = ""
+    # Without a report, a run that couldn't do its job is saved as succeeded.
+    could_not = (
+        "If you couldn't do what this automation asks (something it needs is missing, "
+        "unreadable or unreachable), first report the run with sys_scheduled_run_report, "
+        "blocked or failed with a one-line reason, then end with an OUTCOME line saying what "
+        "stopped you.\n"
+        if can_report
+        else ""
+    )
     return (
         f"{AGENT_RUN_BRIEF_MARKER}\n"
         f"You are handling this automation ({task.name!r}) as yourself, the agent. "
@@ -355,6 +380,7 @@ def agent_run_brief(task: ScheduledTask, *, match: str | None = None) -> str:
         "Before you conclude that a service has no tools here, search for them with tool search "
         "if your harness has it. If its MCP server is still connecting, wait and check again, for "
         "up to two minutes in all; only then say the service is unreachable.\n"
+        + could_not
         + scope
         + "Finish your final reply with exactly one of these:\n"
         "- If it was quick and nothing needs tracking (a question answered, an alert "
@@ -367,6 +393,11 @@ def agent_run_brief(task: ScheduledTask, *, match: str | None = None) -> str:
         "makes the level obvious, such as an outage\n"
         "  <what needs doing and where it stands>\n"
         "The server files the task on your board for you; don't file it yourself.\n"
+        "- If you couldn't do the check at all (its service or tools were still unreachable "
+        "after the wait), one line instead, and no task:\n"
+        "  NOT CHECKED: <which service, and what failed>\n"
+        "In journal notes and these lines, say what you did or found, not that a session "
+        "started.\n"
         "If what you handled belongs to something that can come up again (an incident, a "
         "thread, an issue or a pull request), name it on a line before the OUTCOME or TASK "
         "line:\n"
@@ -386,16 +417,24 @@ class AgentOutcome:
     task_title: str | None = None
     task_description: str = ""
     task_priority: int = 0
+    #: Why the run couldn't do its check, when the agent said it couldn't.
+    unchecked: str | None = None
 
 
 def parse_outcome(text: str | None) -> AgentOutcome:
     """Read the outcome the brief asks for from the run's final reply.
 
-    The last ``OUTCOME:`` or ``TASK:`` line wins. A reply with neither is a quick
-    run whose line is the reply's first line.
+    The last ``OUTCOME:``, ``TASK:`` or ``NOT CHECKED:`` line wins. A reply with none
+    is a quick run whose line is the reply's first line.
     """
     lines = [line for line in (text or "").splitlines() if not _THREAD_LINE.match(line)]
     for index in range(len(lines) - 1, -1, -1):
+        unchecked = _NOT_CHECKED_LINE.match(lines[index])
+        if unchecked is not None:
+            reason = unchecked.group("text")
+            return AgentOutcome(
+                line=f"Couldn't check: {reason}"[:_LABEL_VALUE_MAX_CHARS], unchecked=reason
+            )
         task = _TASK_LINE.match(lines[index])
         if task is not None:
             title = task.group("text")[:_TITLE_MAX_CHARS]
@@ -424,10 +463,39 @@ def parse_outcome(text: str | None) -> AgentOutcome:
 
 
 def has_outcome_line(text: str | None) -> bool:
-    """Whether *text* carries an ``OUTCOME:``, ``TASK:`` or ``MATCH:`` line the brief asks for."""
+    """Whether *text* carries an outcome line the brief asks for."""
     return any(
-        _TASK_LINE.match(line) or _OUTCOME_LINE.match(line) or _MATCH_LINE.match(line)
+        _TASK_LINE.match(line)
+        or _OUTCOME_LINE.match(line)
+        or _MATCH_LINE.match(line)
+        or _NOT_CHECKED_LINE.match(line)
         for line in (text or "").splitlines()
+    )
+
+
+def item_link(item: str | None) -> str | None:
+    """The first web link an item names, such as its message or pull request, or ``None``."""
+    found = _ITEM_LINK.search(item or "")
+    if found is None:
+        return None
+    link = found.group(0).rstrip(".,;:)")
+    # A link cut to fit the label would point somewhere else, so it's left out.
+    return link if 0 < len(link) <= _LABEL_VALUE_MAX_CHARS else None
+
+
+def finding_outcome(outcome: AgentOutcome, item: str | None) -> AgentOutcome:
+    """Make an item the automation found a task, even when the run answered it quickly.
+
+    Without this, an item handled in one line leaves its only record in the run's chat.
+    The one line becomes the task's title, and the item's own text its description.
+    """
+    if outcome.task_title is not None:
+        return outcome
+    title = outcome.line.removesuffix(" No task").strip()[:_TITLE_MAX_CHARS] or "Handled an item"
+    return AgentOutcome(
+        line=f"Made a task: {title}",
+        task_title=title,
+        task_description=(item or "").strip()[:_DESCRIPTION_MAX_CHARS],
     )
 
 
@@ -577,6 +645,13 @@ def outcome_label_keys(run_id: str) -> tuple[str, str, str]:
     )
 
 
+def _item_text(conversation_store: ConversationStore, source: MatchSource) -> str | None:
+    """The item a check listed for this match run, as the check recorded it."""
+    return conversation_store.get_labels(source.conversation_id, (source.label_key,)).get(
+        source.label_key
+    )
+
+
 def _final_reply(conversation_store: ConversationStore, conversation_id: str) -> str | None:
     from omnigent.server.routes._sessions.helpers import _latest_assistant_text_from_store
 
@@ -592,8 +667,10 @@ def _file_task(
     outcome: AgentOutcome,
     conversation_id: str,
     thread: str | None = None,
+    link: str | None = None,
 ) -> str:
-    """File the run's task on the agent's board, noting its *thread*; returns the ticket id."""
+    """File the run's task on the agent's board, noting its *thread* and *link*; returns the
+    ticket id."""
     from omnigent.factory.stages import project_stages
     from omnigent.omni_agents.escalation import labels_for_new_ticket
     from omnigent.planes.project_records import EventActor, factory_settings
@@ -603,6 +680,8 @@ def _file_task(
     labels = [{"key": SOURCE_TICKET_LABEL_KEY, "value": source_label(task)}]
     if thread is not None:
         labels.append({"key": THREAD_TICKET_LABEL_KEY, "value": thread})
+    if link is not None:
+        labels.append({"key": SOURCE_LINK_TICKET_LABEL_KEY, "value": link})
     ticket = factory.tickets.create_ticket(
         project.id,
         title=outcome.task_title,
@@ -683,6 +762,83 @@ def _notify_owner_of_budget_stop(
         thread_id,
         label_key,
         budget_stop_notice_text(task.name, model),
+    )
+
+
+def failed_journal_step(
+    conversation_store: ConversationStore, run: ScheduledTaskRun
+) -> str | None:
+    """The text of a step the run's latest journal plan ended failed, if one did.
+
+    The agent marks a step it couldn't do ``failed`` even when its reply reads like a
+    finished run, so this is what says the run didn't do its work.
+    """
+    from omnigent.server.session_journal import open_store
+
+    journal = open_store(conversation_store)
+    if journal is None or run.conversation_id is None:
+        return None
+    try:
+        (start,) = journal.run_start_plans([(run.id, run.conversation_id)])
+        if start is None:
+            return None
+        (latest,) = journal.run_latest_plans([start])
+        (statuses,) = journal.plan_step_statuses([latest])
+    except Exception:
+        _logger.warning("omni agent: couldn't read run %s's journal", run.id, exc_info=True)
+        return None
+    for step, entry in statuses.items():
+        if entry.content.get("status") == "failed":
+            text = str(entry.content.get("text") or "").strip()
+            return text or f"Step {step} failed."
+    return None
+
+
+def _fail_unchecked_run(
+    *,
+    task: ScheduledTask,
+    run: ScheduledTaskRun,
+    conversation_store: ConversationStore,
+    task_store: ScheduledTaskStore | None,
+    factory: FactoryRuntime | None,
+    project: Project,
+    error_code: str,
+    reason: str,
+) -> None:
+    """Fail a run that couldn't do its check, and tell the agent's owner once a day.
+
+    Its status was ``succeeded`` once its turn ended, so the flip starts from there. It
+    runs before the outcome label is set, so a flip that raises is retried; the owner
+    hears only of a run this call failed.
+    """
+    if task_store is None:
+        return
+    flipped = task_store.update_run(
+        run.id,
+        status="failed",
+        finished_at=int(time.time()),
+        error=reason[:_DESCRIPTION_MAX_CHARS],
+        error_code=error_code,
+        from_status="succeeded",
+    )
+    if flipped is None:
+        return
+    from omnigent.omni_agents.notice import record_budget_stop_notice, unchecked_notice_text
+    from omnigent.server.omni_agents import OmniAgent, OmniAgentThreads
+
+    agent = OmniAgent.from_project(project)
+    if factory is None or agent is None or not project.user_id:
+        return
+    thread_id = OmniAgentThreads(conversation_store, factory.permission_store).current(
+        project.user_id, agent
+    )
+    if thread_id is None:
+        return
+    day = time.strftime("%Y-%m-%d", time.gmtime())
+    key_source = f"{task.id}:{day}".encode()
+    label_key = UNCHECKED_NOTICE_LABEL_PREFIX + hashlib.sha256(key_source).hexdigest()[:32]
+    record_budget_stop_notice(
+        conversation_store, thread_id, label_key, unchecked_notice_text(task.name, reason)
     )
 
 
@@ -777,9 +933,30 @@ def resolve_run_outcome(
                 {outcome_key: f"Found {len(matches)} items; they couldn't run on their own."},
             )
             return True
+        item = _item_text(conversation_store, source) if source is not None else None
         outcome = parse_outcome(reply)
+        if outcome.unchecked is not None:
+            _fail_unchecked_run(
+                task=task,
+                run=run,
+                conversation_store=conversation_store,
+                task_store=task_store,
+                factory=factory,
+                project=project,
+                error_code=SOURCE_UNREACHABLE_ERROR_CODE,
+                reason=outcome.unchecked,
+            )
+            conversation_store.set_labels(conversation_id, {outcome_key: outcome.line})
+            return True
+        link = item_link(item)
+        # A run on an item a check listed leaves a task row, however quickly it ends.
+        if source is not None:
+            outcome = finding_outcome(outcome, item)
+        failed_step = failed_journal_step(conversation_store, run)
         labels = {outcome_key: outcome.line}
-        thread = run_thread(run, reply)
+        # An item with no thread line repeats under its own link, so a check that keeps
+        # listing it adds to one task instead of filing one per run.
+        thread = run_thread(run, reply) or (normalize_thread(link) if source is not None else None)
         # Each item a check listed is its own problem, whatever its run calls it.
         title = outcome.task_title if source is None else None
         # A ticket named by an attempt that failed before recording its outcome.
@@ -806,10 +983,21 @@ def resolve_run_outcome(
                 )[:_LABEL_VALUE_MAX_CHARS]
             else:
                 labels[ticket_key] = _file_task(
-                    factory, project, task, outcome, conversation_id, thread
+                    factory, project, task, outcome, conversation_id, thread, link
                 )
                 # Named at once, so a retry after a failed write below doesn't file it again.
                 conversation_store.set_labels(conversation_id, {ticket_key: labels[ticket_key]})
+        if failed_step is not None:
+            _fail_unchecked_run(
+                task=task,
+                run=run,
+                conversation_store=conversation_store,
+                task_store=task_store,
+                factory=factory,
+                project=project,
+                error_code=CHECK_STEP_FAILED_ERROR_CODE,
+                reason=failed_step,
+            )
         conversation_store.set_labels(conversation_id, labels)
         if source is not None and requester is not None:
             _request_next_match(task, source, conversation_store, requester)

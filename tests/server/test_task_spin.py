@@ -18,6 +18,7 @@ from omnigent.factory.sub_tasks import STUCK_LABEL
 from omnigent.factory.task_spin import assigned_to_agent
 from omnigent.factory.ticket_store import EventActor, TicketRef
 from omnigent.factory.ticket_workers import TICKET_WORKER_LABEL_KEY
+from omnigent.omni_agents.task_projects import TASK_PROJECT_CONFIG_KEY, TASK_PROJECT_LABEL
 from omnigent.omni_agents.working import clear_busy_cache
 from omnigent.server.auth import LEVEL_EDIT, LEVEL_OWNER
 from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConversationStore
@@ -324,3 +325,80 @@ async def test_a_sub_task_with_a_missing_role_on_another_board_does_not_spin_its
     )
 
     assert _row(factory, parent.id)["spinning"] is False
+
+
+def _task_project(factory: Any, db_uri: str, board: str, parent_id: str) -> str:
+    """A task project as scale_up leaves it: its config names the task, and the task carries
+    its label. Built with the store calls scale_up makes, minus the lead it also starts."""
+    project = SqlAlchemyProjectStore(db_uri).create(
+        uuid.uuid4().hex,
+        name="Project",
+        user_id=ALICE,
+        config={TASK_PROJECT_CONFIG_KEY: {"board": board, "ticket_id": parent_id}},
+    )
+    # Enabled as scale_up enables it, or the list doesn't read the project's sub-tasks.
+    factory.settings.update(project.id, actor_user_id=ALICE, changes={"enabled": True})
+    factory.refresh_project_gate(project.id, project)
+    factory.tickets.update_ticket(
+        board,
+        parent_id,
+        actor=EventActor(user_id=ALICE),
+        labels=[{"key": TASK_PROJECT_LABEL, "value": project.id}],
+    )
+    return project.id
+
+
+def _project_role(factory: Any, project_id: str) -> dict[str, str]:
+    """A label assigning a task to a live role of the project's own board, as its lead does."""
+    role = factory.identities.create_identity(project_id, actor_user_id=ALICE, name="Builder")
+    return {"key": ASSIGNEE_LABEL, "value": identity_assignee(role.id)}
+
+
+@pytest.mark.asyncio
+async def test_parent_spins_through_its_projects_in_progress_sub_task(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client = client_for("factory")
+    factory = client._transport.app.state.factory
+    _omni_id, builder_id = await _boards(client, db_uri)
+    # Not started itself, so only its project's sub-task can make it spin.
+    parent = _task(factory, db_uri, builder_id, 0)
+    project_id = _task_project(factory, db_uri, builder_id, parent.id)
+    child = _task(factory, db_uri, project_id, _IN_PROGRESS, [_project_role(factory, project_id)])
+    factory.tickets.place_child(
+        TicketRef(builder_id, parent.id),
+        TicketRef(project_id, child.id),
+        position=None,
+        actor=EventActor(),
+    )
+
+    assert await _spins_and_busy(client, factory, builder_id, parent.id) is True
+    assert builder_id in await _busy_agents(client)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sub_task_stage", [-1, None], ids=["done", "no_sub_task"])
+async def test_parent_does_not_spin_through_a_project_without_an_in_progress_sub_task(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    sub_task_stage: int | None,
+) -> None:
+    client = client_for("factory")
+    factory = client._transport.app.state.factory
+    _omni_id, builder_id = await _boards(client, db_uri)
+    parent = _task(factory, db_uri, builder_id, 0)
+    project_id = _task_project(factory, db_uri, builder_id, parent.id)
+    if sub_task_stage is not None:
+        child = _task(
+            factory, db_uri, project_id, sub_task_stage, [_project_role(factory, project_id)]
+        )
+        factory.tickets.place_child(
+            TicketRef(builder_id, parent.id),
+            TicketRef(project_id, child.id),
+            position=None,
+            actor=EventActor(),
+        )
+
+    assert await _spins_and_busy(client, factory, builder_id, parent.id) is False
+    assert builder_id not in await _busy_agents(client)

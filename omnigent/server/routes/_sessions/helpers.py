@@ -905,6 +905,25 @@ def announce_projects_changed(user_id: str | None) -> None:
     user_session_stream.publish(_discovery_key(user_id), {"type": "projects_changed"})
 
 
+def announce_tasks_changed(user_id: str | None, project_id: str, ticket_id: str) -> None:
+    """
+    Push a ``tasks_changed`` event to one reader's session-updates streams.
+
+    Called once per reader of a board when a task is filed or moves stage, so an open
+    Tasks list, tray or sidebar re-reads its busy state without waiting for its poll. It
+    carries ids only; the reader's own read decides what they see. A no-op when the
+    reader has no stream connected.
+
+    :param user_id: The reader, or ``None`` in single-user mode.
+    :param project_id: The board the task is on.
+    :param ticket_id: The task that was filed or moved.
+    """
+    user_session_stream.publish(
+        _discovery_key(user_id),
+        {"type": "tasks_changed", "project_id": project_id, "ticket_id": ticket_id},
+    )
+
+
 def _native_ask_gate_lock(conversation_id: str, deciding_policy: str) -> asyncio.Lock:
     """
     Return the lock serializing native ASK gates for one (session, policy).

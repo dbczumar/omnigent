@@ -559,6 +559,7 @@ from omnigent.server.routes._sessions.helpers import (
     announce_automations_changed as announce_automations_changed,
     announce_hosts_changed as announce_hosts_changed,
     announce_projects_changed as announce_projects_changed,
+    announce_tasks_changed as announce_tasks_changed,
     cancel_managed_launch_tasks as cancel_managed_launch_tasks,
     prefetch_session_routing_catalogs as prefetch_session_routing_catalogs,
 )
