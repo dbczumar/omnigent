@@ -77,6 +77,36 @@ def test_reads_nothing_while_the_input_box_is_replaced() -> None:
     assert bridge._user_prompt_visible(dialog)
 
 
+def test_a_question_with_the_lowercase_footer_holds_the_last_known_mode() -> None:
+    # Claude Code 2.1.358 draws AskUserQuestion with a lowercase footer and one rule.
+    question = "\n".join(
+        [
+            "❯ Ask me one multiple-choice question: red or blue?",
+            "─" * 110,
+            "  Ask · Color",
+            "  Do you prefer red or blue?",
+            "  ❯ 1. Red",
+            "       You prefer red.",
+            "    2. Blue",
+            "       You prefer blue.",
+            "    3. Type something else",
+            "  ↑/↓ to navigate · enter to select · esc to cancel",
+        ]
+    )
+    assert _permission_mode_from_pane(question) is None
+    assert bridge._user_prompt_visible(question)
+    # The same words quoted in the transcript, with no dialog under them, are not one.
+    quoted = "\n".join(
+        [
+            "  ↑/↓ to navigate · enter to select · esc to cancel",
+            "  is the footer the question dialog draws.",
+            "  Ask me if you want the details.",
+            "  That's all.",
+        ]
+    )
+    assert not bridge._user_prompt_visible(quoted)
+
+
 def test_reads_the_footer_below_a_clipped_tall_draft() -> None:
     pane = "\n".join(
         [

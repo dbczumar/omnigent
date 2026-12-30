@@ -653,6 +653,9 @@ def list_tasks(
     if agent_filter is not None and project_id is None:
         raise OmnigentError("A task filter needs a project", code=ErrorCode.INVALID_INPUT)
     visible = factory.task_projects(user_id)
+    if project_id is not None and all(project.id != project_id for project, _level in visible):
+        # A board shared past the first shared page is still the one the caller asked for.
+        visible.extend(factory.visible_projects(user_id, [project_id]).values())
     projects = {
         project.id: (project, level)
         for project, level in visible
