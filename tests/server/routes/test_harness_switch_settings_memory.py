@@ -9,6 +9,7 @@ import pytest
 from omnigent.entities import Agent, Conversation
 from omnigent.server.routes.sessions.routes_harness_switch import (
     HARNESS_SETTINGS_LABEL_PREFIX,
+    _carried_launch_args,
     _settings_left_behind,
     _settings_to_restore,
     _stale_settings_memory,
@@ -148,3 +149,47 @@ def test_clearing_everything_drops_the_older_memory() -> None:
     kept = _settings_left_behind(_conv(["--permission-mode", "auto"]), _CLAUDE)
     assert _stale_settings_memory(_CLAUDE, kept) == frozenset()
     assert _stale_settings_memory(None, {}) == frozenset()
+
+
+@pytest.mark.parametrize(
+    ("args", "carried"),
+    [
+        (
+            ["--permission-mode", "auto"],
+            [
+                "--sandbox",
+                "workspace-write",
+                "--ask-for-approval",
+                "on-request",
+                "-c",
+                'approvals_reviewer="auto_review"',
+            ],
+        ),
+        (["--permission-mode", "default"], None),
+        (["--permission-mode", "plan"], None),
+        (["--permission-mode", "bypassPermissions"], None),
+        (["--permission-mode", "acceptEdits"], None),
+    ],
+    ids=["auto", "manual", "read-only", "skips-approval", "no-codex-equivalent"],
+)
+def test_a_first_switch_to_codex_keeps_the_kind_of_mode_the_chat_ran_in(
+    args: list[str], carried: list[str] | None
+) -> None:
+    assert _carried_launch_args(_conv(args), _CLAUDE, _CODEX) == carried
+
+
+def test_a_first_switch_back_to_claude_code_keeps_codex_approve_for_me_automatic() -> None:
+    approve_for_me = [
+        "--sandbox",
+        "workspace-write",
+        "--ask-for-approval",
+        "on-request",
+        "-c",
+        'approvals_reviewer="auto_review"',
+    ]
+
+    assert _carried_launch_args(_conv(approve_for_me), _CODEX, _CLAUDE) == [
+        "--permission-mode",
+        "auto",
+    ]
+    assert _carried_launch_args(_conv(None), None, _CODEX) is None
