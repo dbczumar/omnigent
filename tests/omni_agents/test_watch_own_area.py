@@ -88,3 +88,13 @@ def test_watch_runs_get_a_default_cost_cap_the_person_can_raise() -> None:
         "A sweep run that finds nothing ends in one short turn",
     )
     assert_lives_in("skill:omni-automations", "Pass `max_cost_usd` 1, the default per run")
+
+
+def test_an_automation_run_now_goes_through_the_run_tool_not_the_chat() -> None:
+    assert_lives_in(
+        "skill:omni-automations",
+        "When the person asks to run an existing automation now",
+        "Find its `scheduled_task_id` with `sys_scheduled_task_list`",
+        "call `sys_scheduled_task_run` with that id",
+        "don't do its work inline in the chat",
+    )
