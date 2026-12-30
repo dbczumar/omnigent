@@ -382,6 +382,24 @@ it("lists models first, each with its own Effort flyout, and one Harness row las
   ]);
 });
 
+it.each([
+  ["desktop", false],
+  ["phone", true],
+])("heads the model list Model on %s", async (_, mobile) => {
+  viewport.mobile = mobile;
+  useChatStore.setState({
+    conversationId: "active",
+    sessionHarness: "claude-native",
+    llmModel: "opus",
+    sessionReasoningEffort: "high",
+  });
+  renderDesktopPicker();
+  fireEvent.keyDown(screen.getByTestId("composer-config-gear"), { key: "ArrowDown" });
+  await screen.findByTestId("composer-agent-menu");
+  const section = screen.getByTestId("composer-agent-models");
+  expect(section.querySelector("[data-harness-menu-section-label]")).toHaveTextContent(/^Model$/);
+});
+
 it("picks a model in one click and an effort from the model's flyout", async () => {
   useChatStore.setState({
     conversationId: "active",
