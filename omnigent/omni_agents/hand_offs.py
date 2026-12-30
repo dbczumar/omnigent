@@ -12,6 +12,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import re
+import time
 from collections.abc import Iterator
 from typing import TYPE_CHECKING, Any
 
@@ -250,6 +251,53 @@ def _chat_messages(store: ConversationStore, chat_id: str) -> Iterator[Any]:
         older_than = page.data[-1].id
 
 
+#: How soon after a chat records a task its request reaches the agent's thread, at most.
+_REQUEST_SENT_WITHIN_SECONDS = 10 * 60
+#: Settled answers, by (thread, chat, number, since): once the window has passed, the
+#: thread's messages from then don't change, so each pass needn't read them again.
+_requested_settled: dict[tuple[str, str, int, int], bool] = {}
+_REQUESTED_SETTLED_MAX = 4096
+
+
+def hand_off_requested(
+    store: ConversationStore, thread_id: str, chat_id: str, number: int | None, since: int
+) -> bool:
+    """Whether *chat_id* sent the thread the request for its task *number*, recorded at *since*.
+
+    The proof for a hand-off sent before the server kept a record of each delivery: the
+    server-written message from that chat that hands this task over, soon after it was
+    recorded. ``False`` when none is found or the thread can't be read.
+    """
+    if number is None:
+        return False
+    key = (thread_id, chat_id, number, since)
+    if key in _requested_settled:
+        return _requested_settled[key]
+    header = f"{_PEER_MESSAGE_PREFIX}{chat_id}]"
+    found = False
+    try:
+        for item in _chat_messages(store, thread_id):
+            if item.created_at < since:
+                break
+            if item.created_at > since + _REQUEST_SENT_WITHIN_SECONDS:
+                continue
+            text = _message_text(item)
+            if getattr(item.data, "role", None) != "user" or not text.startswith(header):
+                continue
+            match = _REQUEST_NUMBER.search(text[len(header) :])
+            if match is not None and int(match.group(1)) == number:
+                found = True
+                break
+    except Exception:
+        _logger.warning("Couldn't read hand-off thread %s", thread_id, exc_info=True)
+        return False
+    if time.time() > since + _REQUEST_SENT_WITHIN_SECONDS:
+        if len(_requested_settled) >= _REQUESTED_SETTLED_MAX:
+            _requested_settled.clear()
+        _requested_settled[key] = found
+    return found
+
+
 def hand_off_acknowledgement(
     store: ConversationStore,
     chat_id: str,
@@ -396,6 +444,19 @@ def hand_off_delivered(factory: Any, ticket_id: str, thread_id: str) -> bool:
     )
 
 
+def hand_off_sent(factory: Any, ticket: Ticket, chat_id: str, thread_id: str) -> bool:
+    """Whether the server sent *chat_id*'s request for *ticket* into the agent's *thread_id*.
+
+    Its delivery record is the proof; a request sent before those records were kept is
+    proved by its message instead.
+    """
+    store = factory.conversation_store
+    return hand_off_delivered(factory, ticket.id, thread_id) or (
+        store is not None
+        and hand_off_requested(store, thread_id, chat_id, ticket.number, ticket.created_at)
+    )
+
+
 #: Pages of the requesting board's open tickets read to find a hand-off; each holds 100.
 _HAND_OFF_PAGES = 5
 
@@ -449,7 +510,7 @@ def _hand_offs(
                 threads[thread_id] = thread is not None and thread.project_id == agent_project_id
             # Labels are writable from the board; the request the server put in the agent's
             # thread is what proves this chat handed the task to that agent.
-            if threads[thread_id] and hand_off_delivered(factory, ticket.id, thread_id):
+            if threads[thread_id] and hand_off_sent(factory, ticket, chat.id, thread_id):
                 yield ticket
         after = page.next_cursor
         if after is None:
