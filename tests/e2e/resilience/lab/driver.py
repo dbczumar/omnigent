@@ -94,14 +94,37 @@ class SessionDriver:
         self._script(turn, [{"text": turn.reply}])
         return turn
 
-    def start_tool_turn(self, seconds: float) -> Turn:
+    def start_tool_turn(self, seconds: float, *, earlier_steps: int = 0) -> Turn:
         """Start a turn whose shell tool runs for *seconds*; return once it is running.
 
         Any approval prompt for the tool is accepted, as a user would.
+
+        :param earlier_steps: Claude only: short shell calls the turn finishes first.
         """
-        turn = self._tool_turn(seconds)
+        assert earlier_steps == 0 or self.harness == "claude"
+        turn = self._tool_turn(seconds, earlier_steps=earlier_steps)
         self.send(turn)
         self.approve_until(turn, lambda: turn.started is not None and turn.started.exists())
+        return turn
+
+    def background_command_round_trip(self, seconds: float = 3.0) -> Turn:
+        """Claude only: run a turn that starts a background shell command and ends.
+
+        The command's completion wakes the agent for a turn of its own, with no
+        user prompt; this returns once that turn has replied.
+        """
+        assert self.harness == "claude"
+        turn = self._turn()
+        call = self._shell_call(turn.marker, 0, f"sleep {seconds:g} && echo {turn.marker}")
+        arguments = json.loads(call["arguments"])
+        arguments["run_in_background"] = True
+        call["arguments"] = json.dumps(arguments)
+        self._script(
+            turn,
+            [{"tool_calls": [call]}, {"text": "It runs in the background."}, {"text": turn.reply}],
+        )
+        self.send(turn)
+        self.wait_done(turn)
         return turn
 
     def start_approval_turn(self) -> tuple[Turn, str]:
@@ -236,12 +259,13 @@ class SessionDriver:
 
     # ── scripting ────────────────────────────────────────────────
 
-    def _tool_turn(self, seconds: float) -> Turn:
+    def _tool_turn(self, seconds: float, *, earlier_steps: int = 0) -> Turn:
         marker = self._marker()
         started = self.lab.workspace / f"started-{marker}"
         done = self.lab.workspace / f"done-{marker}"
         if self.harness == "claude":
-            commands = [f"touch {started.name} && sleep {seconds:g} && touch {done.name}"]
+            commands = [f"echo step {index}" for index in range(earlier_steps)]
+            commands.append(f"touch {started.name} && sleep {seconds:g} && touch {done.name}")
         else:
             steps = max(1, math.ceil(seconds / _CODEX_STEP_S))
             step_s = seconds / steps
