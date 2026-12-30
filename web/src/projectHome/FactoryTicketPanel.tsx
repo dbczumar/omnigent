@@ -80,7 +80,9 @@ import { isLastingRefusal } from "@/lib/queryRetry";
 import { ApiError } from "@/lib/sessionsApi";
 import { factoryUpdatesSocket } from "@/lib/sessionUpdatesSocket";
 import { Link, useNavigate, useSearchParams } from "@/lib/routing";
-import { projectTicketPanelSearch } from "./projectHomeNavigation";
+import { getProject, projectByIdKey } from "@/lib/projectsApi";
+import { projectHomePath, projectTicketPanelSearch } from "./projectHomeNavigation";
+import { useTicketDetailLive } from "./useTicketDetailLive";
 import { cn } from "@/lib/utils";
 import { formatTargetDate } from "@/shell/agentTasks/taskDates";
 import { type TaskState, taskState } from "@/shell/agentTasks/taskState";
@@ -134,6 +136,7 @@ import {
   ESCALATES_TO_LABEL,
   HANDED_TO_LABEL,
   TARGET_DATE_LABEL,
+  TASK_PROJECT_LABEL,
   WAITING_LABEL,
   assigneeIsRole,
   briefForViewer,
@@ -438,6 +441,12 @@ function FactoryTicketPanelBody({
   const loadsOlder = info !== "loading" && info.factory_ticket_events_newest_first === true;
   const incremental = info !== "loading" && info.ticket_activity_push === true;
   const activityReady = info !== "loading" && !activityPaused && activityTarget === null;
+  useTicketDetailLive(
+    projectId,
+    ticketId,
+    ticketQuery.data?.last_position,
+    incremental && !unavailable,
+  );
   useEffect(() => {
     if (!ticketId || !ticketQuery.isPending || unavailable || !activityReady) return;
     void client.prefetchInfiniteQuery(
@@ -588,6 +597,13 @@ function FactoryTicketPanelBody({
         label.key === WAITING_LABEL && label.value.trim() === `on ${handedTo}, which does it`,
     ),
   );
+  // A task realized through a project names it by its id; the Project row shows its name.
+  const taskProjectId = ticket.labels
+    .find((label) => label.key === TASK_PROJECT_LABEL)
+    ?.value?.trim()
+    .toLowerCase();
+  const taskProjectRef =
+    taskProjectId && /^[0-9a-f]{32}$/.test(taskProjectId) ? taskProjectId : null;
   // These show as their own rows, and an agent's bookkeeping isn't the person's to read, as on
   // the cards; the recorded-wait line says what a wait is for. The label editor still edits them.
   const rowLabels = ticket.labels
@@ -597,7 +613,8 @@ function FactoryTicketPanelBody({
         !(label.key === TARGET_DATE_LABEL && targetDate) &&
         !(ticket.escalation && label.key === ESCALATES_TO_LABEL) &&
         !AGENT_BOOKKEEPING_LABELS.has(label.key) &&
-        label.key !== WAITING_LABEL,
+        label.key !== WAITING_LABEL &&
+        !(taskProjectRef && label.key === TASK_PROJECT_LABEL),
     )
     .map((label) => labelWithKindName(label, kinds));
   const attachments = (
@@ -788,6 +805,9 @@ function FactoryTicketPanelBody({
                 )}
               </dd>
             </div>
+          )}
+          {taskProjectRef && (
+            <TaskProjectRow projectId={taskProjectRef} boardId={projectId} ticketId={ticketId} />
           )}
           {ticket.escalation && escalationPerson && !isViewerOnTask(escalationPerson) && (
             <div className="flex min-w-0 items-center gap-2 group-data-[columns=2]/ticket:contents">
@@ -1860,6 +1880,42 @@ function TicketComment({
       )}
       {comment.isError && <WriteError error={comment.error} />}
     </form>
+  );
+}
+
+/** A task's label names its project by id; the row shows the project's name, linking to it. */
+function TaskProjectRow({
+  projectId,
+  boardId,
+  ticketId,
+}: {
+  projectId: string;
+  boardId: string;
+  ticketId: string;
+}) {
+  const project = useQuery({
+    queryKey: projectByIdKey(projectId),
+    queryFn: ({ signal }) => getProject(projectId, signal),
+    retry: false,
+  });
+  // A project the viewer can't open has no name to show, and its id says nothing. As on the
+  // Tasks list, the project must name this task back, so a label pointed elsewhere links nowhere.
+  const linked = (project.data?.config as Record<string, unknown> | undefined)?.omni_task as
+    { board?: unknown; ticket_id?: unknown } | undefined;
+  if (!project.data || linked?.board !== boardId || linked?.ticket_id !== ticketId) return null;
+  return (
+    <div className="flex min-w-0 items-center gap-2 group-data-[columns=2]/ticket:contents">
+      <dt className="text-muted-foreground">Project</dt>
+      <dd className="min-w-0 break-words">
+        <Link
+          data-testid="factory-ticket-task-project"
+          to={projectHomePath(project.data.name, project.data.id)}
+          className="text-sm text-muted-foreground underline-offset-4 hover:text-foreground hover:underline"
+        >
+          {project.data.name}
+        </Link>
+      </dd>
+    </div>
   );
 }
 

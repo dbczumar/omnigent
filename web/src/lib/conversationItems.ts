@@ -207,6 +207,20 @@ export interface RoutingDecisionItem extends BaseItem {
   agent?: string;
 }
 
+/**
+ * A person's answer to an approval card. Display-only (server-side
+ * NON_CONTENT_ITEM_TYPES); the card rode an elicitation that is never
+ * persisted, so this is what rebuilds it on reload.
+ */
+export interface ApprovalVerdictItem extends BaseItem {
+  type: "approval_verdict";
+  elicitation_id: string;
+  action: "accept" | "decline";
+  /** The `response.elicitation_request` event the card was built from. */
+  request: Record<string, unknown>;
+  content?: Record<string, unknown> | null;
+}
+
 export type ConversationItem =
   | MessageItem
   | FunctionCallItem
@@ -218,6 +232,7 @@ export type ConversationItem =
   | SlashCommandItem
   | RoutingDecisionItem
   | TerminalCommandItem
+  | ApprovalVerdictItem
   | (BaseItem & Record<string, unknown>);
 
 export function isMessageItem(item: ConversationItem): item is MessageItem {
@@ -254,6 +269,10 @@ export function isSlashCommandItem(item: ConversationItem): item is SlashCommand
 
 export function isRoutingDecisionItem(item: ConversationItem): item is RoutingDecisionItem {
   return item.type === "routing_decision";
+}
+
+export function isApprovalVerdictItem(item: ConversationItem): item is ApprovalVerdictItem {
+  return item.type === "approval_verdict";
 }
 
 export function isTerminalCommandItem(item: ConversationItem): item is TerminalCommandItem {

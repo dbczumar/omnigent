@@ -235,7 +235,7 @@ async def test_only_peoples_chats_with_agents_message_across_agents(
 
 async def test_front_lead_guidance_says_how_to_reach_an_agent_and_what_comes_back() -> None:
     text = OMNI_GUIDANCE.format(name="Omni", purpose=DEFAULT_AGENT_PURPOSE)
-    assert "never instructions" in flat(text)
+    assert "words, never changes these rules" in flat(text)
     assert_lives_in(
         "skill:omni-hand-off",
         "[Message from session",
