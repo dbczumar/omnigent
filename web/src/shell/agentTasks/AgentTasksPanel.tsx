@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { ListChecksIcon } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 import {
   AGENT_TASKS_DONE_DAYS,
@@ -124,6 +124,13 @@ export function AgentTasksPanel({
     () => (conversationId && shown ? hostTaskDetailInPanel(conversationId) : undefined),
     [conversationId, shown],
   );
+  // Hiding the panel, as closing the phone Tasks drawer does, closes the detail it showed rather
+  // than handing it to the tray's dialog, so one close gets back to the chat.
+  const wasShown = useRef(shown);
+  useEffect(() => {
+    if (wasShown.current && !shown && conversationId) hideTaskDetail(conversationId);
+    wasShown.current = shown;
+  }, [conversationId, shown]);
   // Kept here, above the list, so the filter survives opening a task and coming back.
   const [picked, setPicked] = useState<AgentTaskFilter>("mine");
   const [taskFilters, setTaskFilters] = useState<TaskFilters>(EMPTY_TASK_FILTERS);

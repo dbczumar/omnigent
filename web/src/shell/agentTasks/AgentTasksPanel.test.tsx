@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -8,8 +8,11 @@ import type { GlobalTask } from "@/lib/globalTasksApi";
 import { authenticatedFetch } from "@/lib/identity";
 import {
   getFocusedTask,
+  openTask,
   resetTaskFocusForTesting,
+  showTaskDetail,
   useTaskDetailHostedByPanel,
+  useTaskDetailShown,
 } from "@/store/taskFocus";
 import { AgentTasksPanel, agentTaskFilters } from "./AgentTasksPanel";
 
@@ -177,22 +180,29 @@ function renderPanel(
     if (init?.method === "POST") return new Response("{}", { status: 200 });
     throw new Error(`unexpected ${url}`);
   });
-  render(
-    <QueryClientProvider
-      client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
-    >
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const tree = (visible: boolean) => (
+    <QueryClientProvider client={client}>
       <MemoryRouter>
-        <AgentTasksPanel projectId="p-agent" conversationId={conversationId} shown={shown} />
+        <AgentTasksPanel projectId="p-agent" conversationId={conversationId} shown={visible} />
         <DetailHost conversationId={conversationId} />
         <Location />
       </MemoryRouter>
-    </QueryClientProvider>,
+    </QueryClientProvider>
   );
+  const view = render(tree(shown));
+  return { setShown: (visible: boolean) => view.rerender(tree(visible)) };
 }
 
 function DetailHost({ conversationId }: { conversationId: string | null }) {
   const hosted = useTaskDetailHostedByPanel(conversationId);
-  return <output aria-label="Detail host">{hosted ? "panel" : "dialog"}</output>;
+  const shown = useTaskDetailShown(conversationId);
+  return (
+    <>
+      <output aria-label="Detail host">{hosted ? "panel" : "dialog"}</output>
+      <output aria-label="Detail shown">{shown ? "yes" : "no"}</output>
+    </>
+  );
 }
 
 function Location() {
@@ -1178,5 +1188,17 @@ describe("AgentTasksPanel", () => {
   it("hosts the task detail for its chat while shown", async () => {
     renderPanel();
     expect(screen.getByLabelText("Detail host")).toHaveTextContent("panel");
+  });
+
+  it("closes the task detail when the panel is hidden, not handing it to the tray", async () => {
+    const view = renderPanel();
+    act(() => {
+      openTask("conv_1", { projectId: "p-agent", ticketId: "t-1", number: 1, title: "A task" });
+      showTaskDetail("conv_1");
+    });
+    expect(screen.getByLabelText("Detail shown")).toHaveTextContent("yes");
+    view.setShown(false);
+    expect(screen.getByLabelText("Detail host")).toHaveTextContent("dialog");
+    expect(screen.getByLabelText("Detail shown")).toHaveTextContent("no");
   });
 });
