@@ -71,7 +71,13 @@ async def _agent_asks(
         client,
         board,
         task,
-        {"add_labels": [{"key": "needs-human", "value": question}]},
+        # Each sub-task's question is its own, not one another ticket already asks.
+        {
+            "add_labels": [
+                {"key": "needs-human", "value": question},
+                {"key": "separate-question", "value": ""},
+            ]
+        },
         headers=_from_agent(db_uri, ALICE),
     )
 

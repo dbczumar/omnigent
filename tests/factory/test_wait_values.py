@@ -17,6 +17,7 @@ from omnigent.factory.stall import (
     parse_wait,
     stall_watched,
     untimed_wait_watched,
+    wait_question_number,
     wait_ticket_number,
 )
 from omnigent.factory.waits import release_waits
@@ -260,3 +261,9 @@ def test_a_wait_ends_when_its_blocker_is_cancelled_or_deleted(board: _Board) -> 
     assert f"No longer waiting: T-{deleted_number} was deleted" in [
         event.payload.get("text") for event in released[deleted_waiting]
     ]
+
+
+def test_a_wait_on_another_tickets_question_is_accepted() -> None:
+    assert check_wait_value("on T-12's question") == "on T-12's question"
+    assert wait_question_number("on T-12's question") == 12
+    assert wait_question_number("on T-12") is None

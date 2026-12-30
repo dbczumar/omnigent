@@ -28,11 +28,13 @@ WAIT_FORMS = (
     "budget, while the spend budget holds it",
     "go, until the person who asked says to start it",
     "on T-12, while another ticket in this project is not done",
+    "on T-12's question, while another ticket in this project has an open question",
     "on owner/repo@branch past 1a2b3c4, until that GitHub branch's head moves past the commit",
     "on a deployed check of owner/repo@1a2b3c4, optionally followed by its pull request as "
     "(#12), until the app runs a build with that merge",
 )
 _WAIT_ON_TICKET = re.compile(r"on T-(\d+)")
+_WAIT_ON_QUESTION = re.compile(r"on T-(\d+)'s question")
 _WAIT_ON_BRANCH = re.compile(
     r"on ([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)@(\S+) past ([0-9a-fA-F]{7,40})"
 )
@@ -186,6 +188,12 @@ def wait_ticket_number(value: str) -> int | None:
     return int(match.group(1)) if match else None
 
 
+def wait_question_number(value: str) -> int | None:
+    """The ticket whose open question a wait names, or ``None`` for any other wait."""
+    match = _WAIT_ON_QUESTION.fullmatch(value.strip())
+    return int(match.group(1)) if match else None
+
+
 @dataclass(frozen=True)
 class BranchWait:
     """A wait for a GitHub branch's head to move past *sha*, a commit prefix in lower case."""
@@ -266,6 +274,7 @@ def check_wait_value(value: str) -> str:
     if (
         text in ("question", "budget", WAIT_FOR_GO)
         or wait_ticket_number(text) is not None
+        or wait_question_number(text) is not None
         or wait_branch(text) is not None
         or wait_deploy(text) is not None
     ):

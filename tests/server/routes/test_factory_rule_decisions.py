@@ -90,6 +90,8 @@ async def _raise_conflict(
             "add_labels": [
                 {"key": "needs-human", "value": CONFLICT_LABEL},
                 {"key": "rule-conflict", "value": ""},
+                # Each scenario asks on its own ticket while earlier asks may stay open.
+                {"key": "separate-question", "value": ""},
             ],
             "comment": CONFLICT_QUESTION.format(bob=bob),
         },

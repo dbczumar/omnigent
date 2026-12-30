@@ -3622,7 +3622,10 @@ async def test_question_options_round_trip_and_require_a_new_question(
         "PATCH",
         review_path,
         user=agent,
-        add_labels=[{"key": "needs-human", "value": "Choose review wording"}],
+        add_labels=[
+            {"key": "needs-human", "value": "Choose review wording"},
+            {"key": "separate-question", "value": ""},
+        ],
         comment=f"@{BOB} which wording should we use?",
         ask_options=["First", "Second"],
     )

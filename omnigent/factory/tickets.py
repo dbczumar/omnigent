@@ -1373,6 +1373,45 @@ def _outcome_change(events: Sequence[TicketEvent]) -> str | None:
     return None if after == before else after or "reopened"
 
 
+#: Added beside ``needs-human`` by an agent whose question isn't any already open; never stored.
+SEPARATE_QUESTION_LABEL = "separate-question"
+
+
+def _check_duplicate_ask(
+    factory: FactoryRuntime,
+    caller: FactoryCaller,
+    ticket_id: str,
+    add_labels: Sequence[Mapping[str, Any]],
+) -> list[Mapping[str, Any]]:
+    """*add_labels* without the override, refusing an agent's new ask while others are open.
+
+    Workers under different parents reach the same decision at different times, and each
+    asking it again puts the same question to a person several times.
+    """
+    keys = {str(label.get("key", "")).strip() for label in add_labels}
+    kept = [label for label in add_labels if label.get("key") != SEPARATE_QUESTION_LABEL]
+    if (
+        caller.source_session_id is None
+        or NEEDS_HUMAN_LABEL not in keys
+        or SEPARATE_QUESTION_LABEL in keys
+    ):
+        return kept
+    from omnigent.factory.waits import open_questions
+
+    asked = open_questions(factory, caller.project.id, _stages(caller.project), besides=ticket_id)
+    if not asked:
+        return kept
+    listed = "; ".join(f"T-{number}: {question or 'a question'}" for number, question in asked)
+    first = asked[0][0]
+    raise _invalid(
+        f"Other tickets already wait on a person's answer ({listed}). If one asks the same "
+        f"decision, don't ask again: set `waiting` to `on T-{first}'s question` (with its "
+        "number) and you'll be woken when it's answered; if a project decision covers it, "
+        f"follow that. If yours is a different question, add `{SEPARATE_QUESTION_LABEL}` "
+        "beside `needs-human`."
+    )
+
+
 def update_ticket(
     factory: FactoryRuntime,
     caller: FactoryCaller,
@@ -1428,6 +1467,7 @@ def update_ticket(
         if description is not None
         else None
     )
+    add_labels = _check_duplicate_ask(factory, caller, ticket_key, add_labels)
     if escalation.applies(caller.project):
         escalation.check_edit(factory, caller, add_labels, {key.strip() for key in remove_labels})
     validated_labels = _labels(factory, caller.project, add_labels, ticket_id=ticket_key)

@@ -949,14 +949,19 @@ class FactoryNotifications:
     async def _release_waits(
         self, project: Project, group: Sequence[TicketActivityChange]
     ) -> list[TicketActivityChange]:
-        """End the waits on tickets that *group*'s writes finished, so their workers hear now.
+        """End the waits that *group*'s writes ended, so their workers hear now: on a ticket
+        they finished, or on a question they answered.
 
         Each ended wait is a ticket write of its own, returned for delivery like the rest. The
         failure watch's pass ends the same waits on a timer, which covers a push that never ran.
         """
         from omnigent.factory.runtime import TicketActivityChange
 
-        if not any(_finished_stage(written) for change in group for written in change.events):
+        if not any(
+            _finished_stage(written) or written.payload.get("cleared_needs_human") is True
+            for change in group
+            for written in change.events
+        ):
             return []
         settings = await asyncio.to_thread(factory_settings, project.config)
         cleared = await asyncio.to_thread(

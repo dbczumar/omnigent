@@ -11456,3 +11456,103 @@ async def test_expired_update_opens_sealed_settings_only_to_post(
     finally:
         set_envelope_cipher(None, domain=FACTORY_ENVELOPE_DOMAIN)
         clear_opened_settings_cache()
+
+
+def _labels(board: _Board, project: Project, ticket: str) -> dict[str, str]:
+    stored = board.factory.tickets.get_ticket(project.id, ticket)
+    assert stored is not None
+    return {label["key"]: label.get("value", "") for label in stored.labels}
+
+
+def _number(board: _Board, project: Project, ticket: str) -> int:
+    stored = board.factory.tickets.get_ticket(project.id, ticket)
+    assert stored is not None and stored.number is not None
+    return stored.number
+
+
+@pytest.mark.asyncio
+async def test_later_workers_wait_on_an_open_question_and_one_answer_releases_them(
+    board: _Board,
+) -> None:
+    """Workers under different parents reach a question already asked: they wait, not ask."""
+    project = board.project()
+    first, second, third = (board.session(project) for _ in range(3))
+    asked, later, latest = (board.ticket(project, session) for session in (first, second, third))
+    tickets.update_ticket(
+        board.factory,
+        board.agent(project, first),
+        asked,
+        add_labels=[{"key": "needs-human", "value": "Which attribution do commits use?"}],
+        comment="Which attribution should commits use?",
+    )
+    number = _number(board, project, asked)
+    with pytest.raises(OmnigentError) as refused:
+        tickets.update_ticket(
+            board.factory,
+            board.agent(project, second),
+            later,
+            add_labels=[{"key": "needs-human", "value": "Commit attribution?"}],
+        )
+    assert f"T-{number}: Which attribution do commits use?" in refused.value.message
+    assert f"on T-{number}'s question" in refused.value.message
+    assert "needs-human" not in _labels(board, project, later)
+
+    for session, ticket in ((second, later), (third, latest)):
+        tickets.update_ticket(
+            board.factory,
+            board.agent(project, session),
+            ticket,
+            add_labels=[{"key": "waiting", "value": f"on T-{number}'s question"}],
+        )
+    await board.worker.run_pass()
+    assert _labels(board, project, later)["waiting"] == f"on T-{number}'s question"
+
+    answered = _written(
+        lambda: tickets.update_ticket(
+            board.factory, board.person(project), asked, comment="Use the noreply identity."
+        )
+    )
+    assert "needs-human" not in _labels(board, project, asked)
+    # The answer's own push wakes them; the board scan's timer is only the backstop.
+    await board.worker.after_write(answered)
+    for ticket in (later, latest):
+        assert "waiting" not in _labels(board, project, ticket)
+        [woken] = [
+            event
+            for event in board.factory.tickets.list_events(project.id, ticket).items
+            if "wait_cleared" in event.payload
+        ]
+        assert woken.payload["wait_cleared"] == (
+            f"T-{number}'s question was answered; read the answer there"
+        )
+
+
+def test_an_agent_marks_a_different_question_and_a_person_is_never_refused(board: _Board) -> None:
+    project = board.project()
+    first, second = board.session(project), board.session(project)
+    asked, other, own = (board.ticket(project, first) for _ in range(3))
+    tickets.update_ticket(
+        board.factory,
+        board.agent(project, first),
+        asked,
+        add_labels=[{"key": "needs-human", "value": "Which attribution?"}],
+    )
+    tickets.update_ticket(
+        board.factory,
+        board.agent(project, second),
+        other,
+        add_labels=[
+            {"key": "needs-human", "value": "Which region?"},
+            {"key": "separate-question", "value": ""},
+        ],
+    )
+    labels = _labels(board, project, other)
+    assert labels["needs-human"] == "Which region?"
+    assert "separate-question" not in labels
+    tickets.update_ticket(
+        board.factory,
+        board.person(project),
+        own,
+        add_labels=[{"key": "needs-human", "value": "Which budget?"}],
+    )
+    assert _labels(board, project, own)["needs-human"] == "Which budget?"

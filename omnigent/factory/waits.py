@@ -1,4 +1,5 @@
-"""A ``waiting`` label on another ticket ends by itself when that ticket finishes.
+"""A ``waiting`` label on another ticket ends by itself when that ticket finishes, or for
+a wait on its question, when that question is answered.
 
 A wait on a GitHub branch's head ends once the board scan reads the branch at a commit
 descending from the wait's, so a worker blocked by a broken branch wakes for any fix that
@@ -19,6 +20,7 @@ import uuid
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
+from omnigent.factory.asks import needs_human
 from omnigent.factory.stages import CANCELLED, Stages
 from omnigent.factory.stall import (
     WAITING_LABEL,
@@ -26,6 +28,7 @@ from omnigent.factory.stall import (
     DeployWait,
     wait_branch,
     wait_deploy,
+    wait_question_number,
     wait_ticket_number,
 )
 from omnigent.planes.project_records import EventActor, Ticket, TicketChange, TicketEvent
@@ -50,6 +53,31 @@ def _waiting_value(labels: Sequence[dict[str, Any]]) -> str | None:
     )
 
 
+def open_questions(
+    factory: FactoryRuntime, project_id: str, stages: Stages, *, besides: str, limit: int = 5
+) -> list[tuple[int, str]]:
+    """Up to *limit* ``(number, question)`` pairs for open tickets in *project_id*, other
+    than *besides*, that wait on a person's answer."""
+    open_ids = [stage.id for stage in stages.stages if not stage.is_complete]
+    if not open_ids or not factory.tickets.ticket_numbers_ready():
+        return []
+    asked: list[tuple[int, str]] = []
+    after = None
+    for _ in range(_PAGES_PER_RELEASE):
+        page = factory.tickets.scan_ticket_page(project_id, open_ids, after=after)
+        for ticket in page.items:
+            question = needs_human(ticket.labels)
+            if question is None or ticket.id == besides or ticket.number is None:
+                continue
+            asked.append((ticket.number, question))
+            if len(asked) >= limit:
+                return asked
+        after = page.next_cursor
+        if after is None:
+            break
+    return asked
+
+
 def wait_cleared_reason(
     factory: FactoryRuntime, project_id: str, ticket: Ticket, stages: Stages
 ) -> str | None:
@@ -58,12 +86,18 @@ def wait_cleared_reason(
     Numbers that aren't ready yet can't name a deleted ticket, so nothing ends then.
     """
     raw = _waiting_value(ticket.labels)
-    number = wait_ticket_number(raw) if raw is not None else None
-    if number is None or not factory.tickets.ticket_numbers_ready():
+    if raw is None or not factory.tickets.ticket_numbers_ready():
+        return None
+    asking = wait_question_number(raw)
+    number = asking if asking is not None else wait_ticket_number(raw)
+    if number is None:
         return None
     blocker = factory.tickets.get_ticket_by_number(project_id, number)
     if blocker is None:
         return f"T-{number} was deleted"
+    if asking is not None and needs_human(blocker.labels) is None:
+        # Its answer is on that ticket; a rule-conflict answer is also a project decision.
+        return f"T-{number}'s question was answered; read the answer there"
     stage = stages.get(blocker.stage_id)
     if stage is None or not stage.is_complete:
         return None
