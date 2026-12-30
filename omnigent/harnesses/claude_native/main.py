@@ -8200,6 +8200,66 @@ def _wrapped_launch_env(
     return env
 
 
+def _host_pinned_alias_launch_args(
+    claude_args: tuple[str, ...],
+    *,
+    config_env: Mapping[str, str],
+    catalog_rows: Sequence[Mapping[str, object]] | None,
+) -> tuple[str, ...]:
+    """
+    Launch a tier alias as the concrete id its picker row resolved to.
+
+    A tier pin that exists only in the host process env is not carried to the
+    runner, so the terminal's ``--model <alias>`` would resolve without it and
+    run a different model than the row named. The probe resolved that row
+    under the host env, so its id is the one to launch. A pin the launch config
+    supplies is left alone: the terminal already resolves it. With no host pin
+    the alias passes through, so managed settings still resolve it.
+
+    :param claude_args: Claude CLI args, e.g. ``("--model", "opus")``.
+    :param config_env: The launch config's env, or ``{}`` for none.
+    :param catalog_rows: The stored picker rows, or ``None`` on a store miss.
+    :returns: The args with host-pinned tier aliases replaced by their ids.
+    """
+    tier_envs = {
+        "fable": _ANTHROPIC_DEFAULT_FABLE_MODEL_ENV,
+        "opus": _ANTHROPIC_DEFAULT_OPUS_MODEL_ENV,
+        "sonnet": _ANTHROPIC_DEFAULT_SONNET_MODEL_ENV,
+        "haiku": _ANTHROPIC_DEFAULT_HAIKU_MODEL_ENV,
+    }
+
+    def _concrete(alias: str) -> str | None:
+        env_var = tier_envs.get(alias)
+        if env_var is None or config_env.get(env_var):
+            return None
+        host_pin = os.environ.get(env_var, "").strip()
+        if not host_pin:
+            return None
+        for row in catalog_rows or ():
+            model = row.get("model")
+            if row.get("id") == alias and isinstance(model, str) and model:
+                return model
+        return host_pin
+
+    resolved: list[str] = []
+    index = 0
+    while index < len(claude_args):
+        arg = claude_args[index]
+        if arg == "--model" and index + 1 < len(claude_args):
+            concrete = _concrete(claude_args[index + 1])
+            resolved.extend((arg, concrete or claude_args[index + 1]))
+            index += 2
+            continue
+        if arg.startswith("--model="):
+            concrete = _concrete(arg.partition("=")[2])
+            resolved.append(f"--model={concrete}" if concrete else arg)
+            index += 1
+            continue
+        resolved.append(arg)
+        index += 1
+    return tuple(resolved)
+
+
 def _claude_terminal_request(
     claude_args: tuple[str, ...],
     *,
@@ -8231,6 +8291,11 @@ def _claude_terminal_request(
         for this native session.
     :returns: JSON body for ``POST /resources/terminals``.
     """
+    claude_args = _host_pinned_alias_launch_args(
+        claude_args,
+        config_env=claude_config.env if claude_config is not None else {},
+        catalog_rows=stored_claude_catalog_rows(claude_config),
+    )
     claude_args = _merge_default_model_arg(
         claude_args,
         model=claude_config.model if claude_config is not None else None,
