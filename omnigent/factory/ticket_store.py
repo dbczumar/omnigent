@@ -125,6 +125,10 @@ ACTOR_LEVEL_CAP_PAYLOAD_KEY = "actor_level_cap"
 #: Set by the store alone on a label edit that leaves needs-human and the assignee unchanged.
 #: An event written without it, such as by an older server, is not treated as routine.
 LABEL_ROUTINE_PAYLOAD_KEY = "label_routine"
+#: Set by the store alone on a label edit that raises needs-human (see
+#: :func:`~omnigent.factory.asks.raises_ask`). Editing an already-waiting ticket's assignee
+#: leaves it unset, so such an edit is not a new question for a person.
+NEEDS_HUMAN_RAISED_PAYLOAD_KEY = "needs_human_raised"
 #: Informational owner snapshot in the public event payload, independent of its author.
 TICKET_OWNER_PAYLOAD_KEY = "ticket_owner_id"
 # Readers must hide this key before digest workers begin writing frozen manifests.
@@ -234,6 +238,10 @@ class TicketNumberCorruptionError(TicketStoreError):
 
 class TicketProjectNotFoundError(TicketStoreError):
     """The parent project disappeared before the ticket write."""
+
+
+class TicketParentNotFoundError(TicketStoreError):
+    """The ticket a new ticket was to be filed under isn't on the project."""
 
 
 class TicketNumberExhaustedError(TicketStoreError):
@@ -426,6 +434,9 @@ class TicketEvent:
     #: Whether the write recorded this label edit as routine
     #: (see :data:`LABEL_ROUTINE_PAYLOAD_KEY`).
     label_routine: bool = False
+    #: Whether the write raised needs-human (see :data:`NEEDS_HUMAN_RAISED_PAYLOAD_KEY`), or
+    #: ``None`` for an event written before the store recorded it.
+    needs_human_raised: bool | None = None
 
 
 def public_event_payload(event: TicketEvent) -> dict[str, Any]:
@@ -857,6 +868,88 @@ def _note_link(
     return [_append(session, row, "updated", payload, actor, session_ids=session_ids)]
 
 
+def _link_child_rows(
+    session: Session,
+    parent: TicketRef,
+    child: TicketRef,
+    parent_row: SqlProjectTicket,
+    child_row: SqlProjectTicket,
+    *,
+    position: int | None,
+    actor: EventActor,
+    session_ids: SessionIdCodec,
+) -> FamilyWrite:
+    """Insert *child* into *parent*'s children at *position*, or move it there, in *session*.
+
+    The caller has locked both rows, in one order for every writer, and commits the link
+    with whatever else its transaction writes, so a link is never half made. Checks and
+    events are :meth:`SqlAlchemyProjectTicketStore.place_child`'s.
+    """
+    current = _unpack_ref(child_row.parent_ref)
+    if current is not None and current != parent and _claims_child(session, current, child):
+        raise TicketStoreError(
+            "That ticket already has a parent; remove it from that parent first"
+        )
+    ancestor = _unpack_ref(parent_row.parent_ref)
+    for _depth in range(FAMILY_DEPTH_MAX):
+        if ancestor is None:
+            break
+        if ancestor == child:
+            raise TicketStoreError("A ticket can't be a child of its own descendant")
+        ancestor = _parent_of(session, ancestor)
+    else:
+        if ancestor is not None:
+            raise TicketStoreError(f"Tickets nest at most {FAMILY_DEPTH_MAX} levels deep")
+    children = _unpack_refs(parent_row.child_refs)
+    existing = child in children
+    if not existing and len(children) >= CHILDREN_MAX:
+        raise TicketStoreError(f"A ticket can have at most {CHILDREN_MAX} children")
+    before = children.index(child) if existing else None
+    if existing:
+        children.remove(child)
+    index = len(children) if position is None else min(position, len(children))
+    children.insert(index, child)
+    if before == index:
+        return FamilyWrite(_family(parent_row), _ticket(parent_row), [], _ticket(child_row), [])
+    parent_row.child_refs = _pack_refs(children)
+    parent_events = [
+        _append(
+            session,
+            parent_row,
+            "updated",
+            {
+                "changes": {
+                    "children": {
+                        "action": "moved" if existing else "added",
+                        **child.view(),
+                        "position": index,
+                    }
+                }
+            },
+            actor,
+            session_ids=session_ids,
+        )
+    ]
+    child_events = []
+    if not existing:
+        child_row.parent_ref = _pack_refs([parent])
+        child_events = _note_link(
+            session,
+            child_row,
+            {"changes": {"parent": parent.view()}},
+            actor,
+            session_ids=session_ids,
+        )
+    flush_envelope_rows(session)
+    return FamilyWrite(
+        _family(parent_row),
+        _ticket(parent_row),
+        [_event(event, session_ids) for event in parent_events],
+        _ticket(child_row),
+        [_event(event, session_ids) for event in child_events],
+    )
+
+
 def _family(row: SqlProjectTicket) -> TicketFamily:
     return TicketFamily(_unpack_ref(row.parent_ref), _unpack_refs(row.child_refs))
 
@@ -951,6 +1044,8 @@ def _event(row: SqlProjectTicketEvent, session_ids: SessionIdCodec) -> TicketEve
     payload = dict(row.payload)
     written_cap = payload.pop(ACTOR_LEVEL_CAP_PAYLOAD_KEY, None)
     label_routine = payload.pop(LABEL_ROUTINE_PAYLOAD_KEY, None) is True
+    raised = payload.pop(NEEDS_HUMAN_RAISED_PAYLOAD_KEY, None)
+    needs_human_raised = raised if isinstance(raised, bool) else None
     return TicketEvent(
         workspace_id=row.workspace_id,
         project_id=row.project_id,
@@ -971,6 +1066,7 @@ def _event(row: SqlProjectTicketEvent, session_ids: SessionIdCodec) -> TicketEve
         created_at=row.created_at,
         notification_state=row.notification_state,
         label_routine=label_routine,
+        needs_human_raised=needs_human_raised,
     )
 
 
@@ -1108,7 +1204,7 @@ class SqlAlchemyProjectTicketStore:
 
     def create_ticket(self, project_id: str, **fields: Any) -> Ticket:
         """Create a ticket; see :meth:`create_ticket_recording`, which also returns its events."""
-        ticket, _ = self.create_ticket_recording(project_id, **fields)
+        ticket, _, _ = self.create_ticket_recording(project_id, **fields)
         return ticket
 
     def create_ticket_recording(
@@ -1131,11 +1227,17 @@ class SqlAlchemyProjectTicketStore:
         payload: dict[str, Any] | None = None,
         events: Sequence[tuple[str, dict[str, Any]]] = (),
         priority: int = 0,
-    ) -> tuple[Ticket, list[TicketEvent]]:
+        parent: TicketRef | None = None,
+    ) -> tuple[Ticket, list[TicketEvent], FamilyWrite | None]:
         """Create a ticket with its ``created`` event at position 0, in one transaction.
 
-        Returns the ticket and the events it recorded, read from the committed rows so no
-        later read is needed to know them.
+        Returns the ticket, the events it recorded, and with *parent* what linking it
+        wrote: the parent's events and the child's link events, which the child's own
+        list doesn't hold. Everything is read from the committed rows, so no later read
+        is needed to know it.
+
+        *parent* makes the new ticket its parent's last child in the same transaction, with
+        :meth:`place_child`'s checks. A missing parent refuses the whole create.
 
         Give its stage as *stage_id*, or *choose_stage* to pick it with the project row
         locked first, the order a stage edit locks in, so the stage can't be removed
@@ -1148,6 +1250,11 @@ class SqlAlchemyProjectTicketStore:
         project_id = _require_id(project_id, "project")
         if (stage_id is None) == (choose_stage is None):
             raise TicketStoreError("give stage_id or choose_stage")
+        parent_ref = None
+        if parent is not None:
+            parent_ref = self._ref(parent.project_id, parent.ticket_id)
+            if parent_ref is None:
+                raise TicketParentNotFoundError("parent ticket not found")
         ticket_id = uuid.uuid4().hex
         checked_labels = _labels(labels)
         packed_related = _pack_related(related_ids)
@@ -1155,7 +1262,7 @@ class SqlAlchemyProjectTicketStore:
         numbers_ready = self._ticket_numbers_ready()
 
         # Rows are built per attempt: a retried transaction must add fresh objects.
-        def write(session: Session) -> tuple[Ticket, list[TicketEvent]]:
+        def write(session: Session) -> tuple[Ticket, list[TicketEvent], FamilyWrite | None]:
             project = _lock_project(session, project_id)
             if project is None:
                 raise TicketProjectNotFoundError("project not found")
@@ -1196,6 +1303,9 @@ class SqlAlchemyProjectTicketStore:
                 created_at=now,
                 updated_at=now,
                 priority=priority,
+                # Deferred link columns raise when read unset, and a new ticket has no links yet.
+                child_refs=None,
+                parent_ref=None,
             )
             _keep_filter_columns(session, row)
             if numbers_ready:
@@ -1209,31 +1319,56 @@ class SqlAlchemyProjectTicketStore:
                         session, row, kind, event_payload, actor, session_ids=self._session_ids
                     )
                 )
+            family = None
+            if parent_ref is not None:
+                parent_row = _family_row(
+                    session, parent_ref, include_number=numbers_ready, lock=True
+                )
+                if parent_row is None:
+                    raise TicketParentNotFoundError("parent ticket not found")
+                family = _link_child_rows(
+                    session,
+                    parent_ref,
+                    TicketRef(project_id, ticket_id),
+                    parent_row,
+                    row,
+                    position=None,
+                    actor=actor,
+                    session_ids=self._session_ids,
+                )
             if not numbers_ready:
+                values = {
+                    "workspace_id": current_workspace_id(),
+                    "project_id": row.project_id,
+                    "id": row.id,
+                    "title": row.title,
+                    "description": row.description,
+                    "stage_id": row.stage_id,
+                    "tags": row.labels,
+                    "related_ids": row.related_ids,
+                    "latest_update": row.latest_update,
+                    "requested_by": row.requested_by,
+                    "comment_count": row.comment_count,
+                    "next_event_position": row.next_event_position,
+                    "created_at": row.created_at,
+                    "updated_at": row.updated_at,
+                    "owner_id": row.owner_id,
+                    "assignee_id": row.assignee_id,
+                    "kind": row.kind,
+                }
+                # Only a filed-under-parent write has link columns to store; leaving them
+                # out keeps the plain insert valid on schemas that predate those columns.
+                if family is not None:
+                    values["parent_ref"] = row.parent_ref
+                    values["child_refs"] = row.child_refs
                 with session.no_autoflush:
-                    session.execute(
-                        insert(SqlProjectTicket).values(
-                            workspace_id=current_workspace_id(),
-                            project_id=row.project_id,
-                            id=row.id,
-                            title=row.title,
-                            description=row.description,
-                            stage_id=row.stage_id,
-                            tags=row.labels,
-                            related_ids=row.related_ids,
-                            latest_update=row.latest_update,
-                            requested_by=row.requested_by,
-                            comment_count=row.comment_count,
-                            next_event_position=row.next_event_position,
-                            created_at=row.created_at,
-                            updated_at=row.updated_at,
-                            owner_id=row.owner_id,
-                            assignee_id=row.assignee_id,
-                            kind=row.kind,
-                        )
-                    )
+                    session.execute(insert(SqlProjectTicket).values(**values))
             flush_envelope_rows(session)
-            return _ticket(row), [_event(event, self._session_ids) for event in event_rows]
+            return (
+                _ticket(row),
+                [_event(event, self._session_ids) for event in event_rows],
+                family,
+            )
 
         try:
             return _sized(
@@ -2259,6 +2394,7 @@ class SqlAlchemyProjectTicketStore:
                 return None
             moves = set(changes) == {"stage_id"} and stage_id != row.stage_id
             routine = "labels" in changes and _label_edit_routine(row.labels, changes["labels"])
+            raised = "labels" in changes and _raises_needs_human(row.labels, changes["labels"])
             for name, value in changes.items():
                 setattr(row, name, value)
             _keep_filter_columns(session, row)
@@ -2271,6 +2407,7 @@ class SqlAlchemyProjectTicketStore:
                 stage_move=moves,
                 session_ids=self._session_ids,
                 label_routine=routine,
+                needs_human_raised=raised,
             )
             flush_envelope_rows(session)
             return _ticket(row)
@@ -2344,75 +2481,15 @@ class SqlAlchemyProjectTicketStore:
                 if row is None:
                     return None
                 rows[ref] = row
-            parent_row, child_row = rows[parent], rows[child]
-            current = _unpack_ref(child_row.parent_ref)
-            if (
-                current is not None
-                and current != parent
-                and _claims_child(session, current, child)
-            ):
-                raise TicketStoreError(
-                    "That ticket already has a parent; remove it from that parent first"
-                )
-            ancestor = _unpack_ref(parent_row.parent_ref)
-            for _depth in range(FAMILY_DEPTH_MAX):
-                if ancestor is None:
-                    break
-                if ancestor == child:
-                    raise TicketStoreError("A ticket can't be a child of its own descendant")
-                ancestor = _parent_of(session, ancestor)
-            else:
-                if ancestor is not None:
-                    raise TicketStoreError(f"Tickets nest at most {FAMILY_DEPTH_MAX} levels deep")
-            children = _unpack_refs(parent_row.child_refs)
-            existing = child in children
-            if not existing and len(children) >= CHILDREN_MAX:
-                raise TicketStoreError(f"A ticket can have at most {CHILDREN_MAX} children")
-            before = children.index(child) if existing else None
-            if existing:
-                children.remove(child)
-            index = len(children) if position is None else min(position, len(children))
-            children.insert(index, child)
-            if before == index:
-                return FamilyWrite(
-                    _family(parent_row), _ticket(parent_row), [], _ticket(child_row), []
-                )
-            parent_row.child_refs = _pack_refs(children)
-            parent_events = [
-                _append(
-                    session,
-                    parent_row,
-                    "updated",
-                    {
-                        "changes": {
-                            "children": {
-                                "action": "moved" if existing else "added",
-                                **child.view(),
-                                "position": index,
-                            }
-                        }
-                    },
-                    actor,
-                    session_ids=self._session_ids,
-                )
-            ]
-            child_events = []
-            if not existing:
-                child_row.parent_ref = _pack_refs([parent])
-                child_events = _note_link(
-                    session,
-                    child_row,
-                    {"changes": {"parent": parent.view()}},
-                    actor,
-                    session_ids=self._session_ids,
-                )
-            flush_envelope_rows(session)
-            return FamilyWrite(
-                _family(parent_row),
-                _ticket(parent_row),
-                [_event(event, self._session_ids) for event in parent_events],
-                _ticket(child_row),
-                [_event(event, self._session_ids) for event in child_events],
+            return _link_child_rows(
+                session,
+                parent,
+                child,
+                rows[parent],
+                rows[child],
+                position=position,
+                actor=actor,
+                session_ids=self._session_ids,
             )
 
         return _sized(lambda: run_write_transaction(self._session_immediate, "place_child", write))
@@ -2550,6 +2627,7 @@ class SqlAlchemyProjectTicketStore:
                 routine = "labels" in changed and _label_edit_routine(
                     row.labels, changed["labels"]
                 )
+                raised = "labels" in changed and _raises_needs_human(row.labels, changed["labels"])
                 for name, value in changed.items():
                     setattr(row, name, value)
                 events.append(
@@ -2562,6 +2640,7 @@ class SqlAlchemyProjectTicketStore:
                         stage_move=stage_move,
                         session_ids=self._session_ids,
                         label_routine=routine,
+                        needs_human_raised=raised,
                     )
                 )
             if change.comment is not None:
@@ -4536,6 +4615,16 @@ def _lock_project(session: Session, project_id: str) -> Project | None:
     return project_entity(row) if row is not None else None
 
 
+def _raises_needs_human(
+    before: Sequence[Mapping[str, Any]], after: Sequence[Mapping[str, Any]]
+) -> bool:
+    """Whether a label edit raises needs-human, as the ask it opens: a new or changed value."""
+    # Imported here: these modules import this store.
+    from omnigent.factory.asks import raises_ask
+
+    return raises_ask(before, after)
+
+
 def _label_edit_routine(
     before: Sequence[Mapping[str, Any]], after: Sequence[Mapping[str, Any]]
 ) -> bool:
@@ -4787,6 +4876,7 @@ def _event_row(
     notification_state: int = NOTIFICATION_PENDING,
     *,
     label_routine: bool = False,
+    needs_human_raised: bool = False,
     event_id: str | None = None,
 ) -> SqlProjectTicketEvent:
     stored_session = (
@@ -4798,13 +4888,21 @@ def _event_row(
     stored_payload = {
         key: value
         for key, value in payload.items()
-        if key not in (ACTOR_LEVEL_CAP_PAYLOAD_KEY, LABEL_ROUTINE_PAYLOAD_KEY)
+        if key
+        not in (
+            ACTOR_LEVEL_CAP_PAYLOAD_KEY,
+            LABEL_ROUTINE_PAYLOAD_KEY,
+            NEEDS_HUMAN_RAISED_PAYLOAD_KEY,
+        )
     }
     stored_payload[TICKET_OWNER_PAYLOAD_KEY] = ticket.owner_id
     if actor.level_cap is not None:
         stored_payload[ACTOR_LEVEL_CAP_PAYLOAD_KEY] = actor.level_cap
     if label_routine:
         stored_payload[LABEL_ROUTINE_PAYLOAD_KEY] = True
+    if kind == "updated" and "labels" in (payload.get("changes") or {}):
+        # Written either way, so an event without it reads as one from an older writer.
+        stored_payload[NEEDS_HUMAN_RAISED_PAYLOAD_KEY] = needs_human_raised
     return SqlProjectTicketEvent(
         project_id=ticket.project_id,
         ticket_id=ticket.id,
@@ -4836,6 +4934,7 @@ def _append(
     stage_move: bool = False,
     session_ids: SessionIdCodec,
     label_routine: bool = False,
+    needs_human_raised: bool = False,
     event_id: str | None = None,
 ) -> SqlProjectTicketEvent:
     """Add an event at the locked ticket's next position and advance its counters."""
@@ -4857,6 +4956,7 @@ def _append(
         session_ids,
         notification_state,
         label_routine=label_routine,
+        needs_human_raised=needs_human_raised,
         event_id=event_id,
     )
     session.add(event)

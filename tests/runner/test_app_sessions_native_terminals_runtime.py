@@ -2570,6 +2570,7 @@ async def test_claude_native_first_turn_not_blocked_by_cold_bridge_notify(
     post_tools_changed = claude_native_bridge.post_tools_changed
     connection = Mock()
     connection.getresponse.return_value.status = 503 if outcome == "rejected" else 200
+    connection.getresponse.return_value.read.return_value = b'{"ok": true, "relisted": true}'
     monkeypatch.setattr(claude_native_bridge, "_control_connection", lambda _: connection)
 
     def _observe_read(path: Path) -> dict[str, Any]:
@@ -2583,11 +2584,14 @@ async def test_claude_native_first_turn_not_blocked_by_cold_bridge_notify(
         *,
         cancelled: threading.Event,
         timeout_s: float = 30.0,
-    ) -> None:
+        await_relist_s: float = 0.0,
+    ) -> bool:
         nonlocal cancellation_event
         cancellation_event = cancelled
         try:
-            post_tools_changed(target, cancelled=cancelled, timeout_s=timeout_s)
+            return post_tools_changed(
+                target, cancelled=cancelled, timeout_s=timeout_s, await_relist_s=await_relist_s
+            )
         finally:
             worker_finished.set()
 
@@ -2689,7 +2693,9 @@ async def test_claude_native_first_turn_not_blocked_by_cold_bridge_notify(
                 connection.request.assert_called_once_with(
                     "POST",
                     "/tools-changed",
-                    body=b"{}",
+                    body=json.dumps(
+                        {"await_relist_s": runner_app_mod.RELAY_TOOLS_LISTED_WAIT_S}
+                    ).encode(),
                     headers={
                         "Authorization": "Bearer notification-token",
                         "Content-Type": "application/json",

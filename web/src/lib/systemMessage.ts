@@ -59,6 +59,7 @@ export type SystemMessageKind =
   | "interrupted"
   | "reminder"
   | "watch_notice"
+  | "host_note"
   | "generic";
 
 export interface ParsedSystemMessage {
@@ -107,6 +108,15 @@ const WATCH_NOTICE_RE =
 const BACKGROUND_TASK_RE = /^background task (\S+) (completed|failed|cancelled|finished)$/;
 const TASK_NOTIFICATION_MARKERS = ["<task-notification>", "<task-id>", "</task-notification>"];
 
+// The host's record of a turn it stopped or other host event. It is posted as role=user with no
+// origin, so the header is its only provenance, and the match stays exact like the reminders'.
+const HOST_NOTE_RE = /^\[Host note: (.+)\]$/;
+const HOST_NOTE_CUT_RE = /^cut by a restart\b/;
+
+// What a Claude peer wake leaves in the chat; must match PEER_MESSAGE_WAKE_TEXT in
+// omnigent/harnesses/claude_native/__init__.py. Agent chats hide it (see Transcript).
+export const PEER_MESSAGE_WAKE_TEXT = "[System: Message from another session]";
+
 const TASK_KIND_LABEL: Record<string, string> = {
   tool: "Tool",
   sub_agent: "Sub-agent",
@@ -131,6 +141,9 @@ export function parseSystemMessage(
 
   const reminder = parseReminderHeader(text);
   if (reminder) return reminder;
+
+  const hostNote = HOST_NOTE_RE.exec(firstLine);
+  if (hostNote) return parseHostNote(hostNote[1]!, body);
 
   const headerMatch = HEADER_RE.exec(firstLine);
   if (!headerMatch) return null;
@@ -210,6 +223,12 @@ export function parseSystemMessage(
   // Known prefix, unknown pattern — still treat as a system marker so new
   // producers get the muted styling without an web change.
   return { kind: "generic", label: inner, body };
+}
+
+/** A host note's text is its header's inner text plus any lines after it. */
+function parseHostNote(note: string, rest: string): ParsedSystemMessage {
+  const label = HOST_NOTE_CUT_RE.test(note) ? "Interrupted by an update" : "Host note";
+  return { kind: "host_note", label, body: rest ? `${note}\n${rest}` : note };
 }
 
 /** Whole-minute UTC stamp in a reminder header, as epoch seconds. */

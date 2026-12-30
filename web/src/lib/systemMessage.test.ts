@@ -281,6 +281,31 @@ describe("parseSystemMessage", () => {
     expect(parseSystemMessage("[Reminder: no time here]")).toBeNull();
     expect(parseSystemMessage("[Reminder set for 2026-11-12 23:00 PST]")).toBeNull();
   });
+
+  it("parses a cut host note as one quiet interruption line", () => {
+    const note =
+      "cut by a restart. A host update restarted this session's host at 03:07Z and stopped what was running here.";
+    expect(parseSystemMessage(`[Host note: ${note}]`)).toEqual({
+      kind: "host_note",
+      label: "Interrupted by an update",
+      body: note,
+    });
+  });
+
+  it("parses another host note as a generic line with its text as the body", () => {
+    expect(parseSystemMessage("[Host note: the host is back]\nmore detail\nline two")).toEqual({
+      kind: "host_note",
+      label: "Host note",
+      body: "the host is back\nmore detail\nline two",
+    });
+  });
+
+  it("does not misclassify a person's bracketed text as a host note", () => {
+    expect(parseSystemMessage("what does [Host note: cut by a restart] mean?")).toBeNull();
+    expect(parseSystemMessage("[Host note: unclosed")).toBeNull();
+    expect(parseSystemMessage("[host note: lower case]")).toBeNull();
+    expect(parseSystemMessage("[Host note: ]")).toBeNull();
+  });
 });
 
 describe("isSystemUserContent", () => {
@@ -296,6 +321,12 @@ describe("isSystemUserContent", () => {
         text("[Reminder: Check CI — set for 2026-11-12 23:00 UTC]\nCheck whether CI passed."),
       ),
     ).toBe(true);
+  });
+
+  it("flags a host note as a system (non-turn) message", () => {
+    expect(isSystemUserContent(text("[Host note: cut by a restart. A host update ran.]"))).toBe(
+      true,
+    );
   });
 
   it("treats a plain user message as a real turn", () => {

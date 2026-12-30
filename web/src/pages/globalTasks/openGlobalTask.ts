@@ -8,6 +8,7 @@ import {
   openTask as focusTask,
   showTaskDetail,
 } from "@/store/taskFocus";
+import { markTaskOpened } from "@/store/taskOpened";
 
 /**
  * Open the viewer's thread with an agent focused on one of its tasks, with the task's detail
@@ -23,6 +24,7 @@ export async function openAgentTask(
   navigate: (to: string) => void,
   from?: string | null,
 ): Promise<void> {
+  markTaskOpened(task.ticketId);
   const { conversation_id: threadId } = await getOmniAgentThread(agent.id);
   if (!threadId) {
     focusNextAgentThread(agent.id, task);
@@ -46,7 +48,9 @@ export async function openAgentTask(
 export async function openGlobalTask(
   task: GlobalTask,
   navigate: (to: string) => void,
+  from?: string | null,
 ): Promise<void> {
+  markTaskOpened(task.id);
   const onItsBoard = () => {
     if (task.number != null) navigate(`/projects/${task.project_id}/T-${task.number}`);
   };
@@ -65,6 +69,7 @@ export async function openGlobalTask(
         title: task.title,
       },
       navigate,
+      from,
     );
   } catch {
     // An agent the viewer can't chat with, such as one shared only through its board, keeps

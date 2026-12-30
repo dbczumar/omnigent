@@ -8,6 +8,7 @@ worker is) by the agent's owner, Alice.
 from __future__ import annotations
 
 import logging
+import uuid
 from typing import Any
 
 import pytest
@@ -219,6 +220,67 @@ async def test_the_back_office_is_told_its_filed_work_starts_on_its_own(
             client, worker, "identity_session", parse_json=False, identity_id=role["id"]
         )
         assert text != BACK_OFFICE_STARTS_NO_SESSIONS
+    finally:
+        for stop in unregister:
+            stop()
+
+
+async def test_the_back_office_files_its_work_under_its_task_in_the_same_call(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client = client_for("factory")
+    unregister = _register(client)
+    try:
+        project_id = await _shared_agent(client, db_uri)
+        bob = _session(db_uri, project_id, BOB)
+        task = await _task(client, bob, "Book the offsite venue")
+        office = worker_for(db_uri, project_id, task, role=BACK_OFFICE_IDENTITY_UUID)
+        tickets = SqlAlchemyProjectTicketStore(db_uri)
+
+        # The work ticket is the task's child the moment it exists; no placing call follows.
+        failed, filed = await _call(client, office, "ticket_create", title="Shortlist venues")
+        assert not failed, filed
+        family = tickets.get_family(project_id, filed["id"])
+        assert family is not None and family.parent is not None
+        assert family.parent.ticket_id == task
+        task_family = tickets.get_family(project_id, task)
+        assert task_family is not None
+        assert [child.ticket_id for child in task_family.children] == [filed["id"]]
+
+        # Naming another parent is honored, and an unknown one refuses the whole filing.
+        other = await _task(client, bob, "Book the band")
+        failed, moved = await _call(
+            client, office, "ticket_create", title="Book a DJ", parent_ticket_id=other
+        )
+        assert not failed, moved
+        family = tickets.get_family(project_id, moved["id"])
+        assert family is not None and family.parent is not None
+        assert family.parent.ticket_id == other
+        failed, _problem = await _call(
+            client, office, "ticket_create", title="Ghost", parent_ticket_id=uuid.uuid4().hex
+        )
+        assert failed
+    finally:
+        for stop in unregister:
+            stop()
+
+
+async def test_a_task_worker_that_is_not_the_back_office_files_no_child_by_default(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client = client_for("factory")
+    unregister = _register(client)
+    try:
+        project_id = await _shared_agent(client, db_uri)
+        bob = _session(db_uri, project_id, BOB)
+        task = await _task(client, bob, "Book the offsite venue")
+        worker = worker_for(db_uri, project_id, task)
+        failed, filed = await _call(client, worker, "ticket_create", title="Stray follow-up")
+        assert not failed, filed
+        family = SqlAlchemyProjectTicketStore(db_uri).get_family(project_id, filed["id"])
+        assert family is not None and family.parent is None
     finally:
         for stop in unregister:
             stop()

@@ -156,6 +156,15 @@ def test_setup_skill_continues_the_brief_and_gates_home_on_guidance_and_agreemen
 
 
 @ROLE_TEXTS
+def test_every_role_asks_one_question_per_decision(text: str) -> None:
+    """Guards that a worker doesn't re-ask a decision the chat or another worker already asked."""
+    flat = _flat(text)
+    assert "Before you add `needs-human`, read the ticket's open `ask` and its recent comments" in flat
+    assert "If someone already asked about the same decision, don't ask it again" in flat
+    assert "wait for that answer, or use it if it's already given" in flat
+
+
+@ROLE_TEXTS
 def test_every_role_asks_a_person_right_away_when_blocked(text: str) -> None:
     """Guards that a blocked agent raises needs-human at once instead of stopping quietly."""
     flat = _flat(text)
@@ -740,8 +749,9 @@ def test_the_back_office_decides_and_files_and_the_coordinator_bounces_misfiled_
     assert WORKER_CONFLICTS_SECTION not in text
     assert COORDINATOR_SECTION not in text
     flat = _flat(text)
-    for step in ("identity_create", "ticket_child_place", "project_ticket_file", "needs-human"):
+    for step in ("identity_create", "project_ticket_file", "needs-human"):
         assert step in flat
+    assert "filed under this task in that same call" in flat
     assert "Never do the work yourself" in flat
     plain = for_session(back_office, router_id=LEAD_IDENTITY_UUID)
     assert BACK_OFFICE_SECTION not in plain

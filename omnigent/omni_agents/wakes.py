@@ -5,12 +5,13 @@ The agent's coordinator (the router) is long-lived but light, so only what needs
 wakes it at once, and everything else it hears comes in the router's digest, at most
 once every ten minutes:
 
-- **urgent**, delivered at once: a new ticket, even one an agent filed; a question for
-  the coordinator (an ask, or a comment that ``@``-mentions it); a ``needs-human`` raise;
-  a ticket moved into an end stage, or its final update, because the coordinator is
-  often waiting on that worker to answer the person or start the next step; and anything
-  on an Urgent ticket (see :func:`is_urgent_ticket`);
-- everything else waits for the digest, which also backstops a wake that was missed.
+- **urgent**, delivered at once: a new ticket, even one an agent filed; a question for the
+  coordinator (an ask, or a comment that ``@``-mentions it); a ``needs-human`` raise; a
+  final update, because the coordinator is often waiting on that worker to answer the
+  person; and anything on an Urgent ticket (see :func:`is_urgent_ticket`);
+- everything else waits for the digest, which also backstops a wake that was missed. That
+  includes label and stage moves, one into an end stage too, so several of them on
+  different tickets arrive as one turn.
 
 Another session's comment on a ticket wakes the ticket's worker at once (see
 ``FactoryNotifications._plan``); workers are always woken at once.
@@ -23,7 +24,6 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from omnigent.factory.priority import PRIORITY_NONE, PRIORITY_URGENT
 from omnigent.factory.signoffs import label_values
-from omnigent.factory.stages import project_stages
 from omnigent.factory.stall import NEEDS_HUMAN_LABEL
 from omnigent.omni_agents import agent_block
 
@@ -58,7 +58,6 @@ def is_urgent_ticket(labels: Iterable[Mapping[str, Any]], priority: int = PRIORI
 def coordinator_wake(
     project: Project,
     event: TicketEvent | PendingNotification,
-    settings: Mapping[str, Any],
     *,
     ticket_labels: Iterable[Mapping[str, Any]] | None = None,
     ticket_priority: int | None = None,
@@ -67,7 +66,7 @@ def coordinator_wake(
     """How urgently an agent's *event* on an agent's board wakes the coordinator, or
     ``None`` when it waits for the digest as it does on other boards.
 
-    *settings* are the project's Factory settings, for its stages. *ticket_labels* are
+    *ticket_labels* are
     the ticket's current labels and *ticket_priority* its stored priority level, and
     *mentions_coordinator* whether a comment ``@``-mentions the coordinator; without them
     only the event itself is read.
@@ -90,18 +89,18 @@ def coordinator_wake(
     changes = payload.get("changes")
     if not isinstance(changes, dict):
         return None
-    labels = changes.get("labels")
-    if (
-        isinstance(labels, list)
-        and not getattr(event, "label_routine", False)
-        and NEEDS_HUMAN_LABEL in label_values(labels)
-    ):
-        return "urgent"
-    stage_id = changes.get("stage_id")
-    if not isinstance(stage_id, str):
-        return None
-    stage = project_stages(settings).get(stage_id)
-    return "urgent" if stage is not None and stage.is_complete else None
+    # Only the raise itself is urgent: a label edit on a ticket already waiting on a person,
+    # such as a reassignment, leaves the question as it was.
+    raised = getattr(event, "needs_human_raised", None)
+    if raised is None:
+        # Written before raises were recorded: any edit that leaves the label counts.
+        labels = changes.get("labels")
+        raised = (
+            isinstance(labels, list)
+            and not getattr(event, "label_routine", False)
+            and NEEDS_HUMAN_LABEL in label_values(labels)
+        )
+    return "urgent" if raised else None
 
 
 def wakes_now(urgency: WakeUrgency | None) -> bool:

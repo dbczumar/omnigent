@@ -80,6 +80,7 @@ from omnigent.omni_agents import agent_block
 from omnigent.omni_agents.categories import board_categories, category_ask, ticket_category
 from omnigent.omni_agents.scope import (
     agent_project_id,
+    filing_task,
     front_lead_scope_in,
     is_task,
     worker_create_fields,
@@ -88,6 +89,7 @@ from omnigent.omni_agents.scope import (
 )
 from omnigent.omni_agents.scope import filter_result as filter_scoped_result
 from omnigent.omni_agents.scope import refusal as scope_refusal
+from omnigent.omni_agents.unasked_close import unasked_close_refusal
 from omnigent.omni_agents.wakes import is_agent_board
 from omnigent.planes.api import (
     SessionPromptAnswer,
@@ -1109,7 +1111,9 @@ TOOLS: tuple[_Tool, ...] = (
         "ticket_create",
         "File a ticket; only title is needed. It starts in the first stage; labels, "
         "related tickets or a later stage need Editor. Tickets outlive sessions and "
-        "can't be deleted. Optional external_ref is an HTTP or HTTPS URL saved as a ticket link. "
+        "can't be deleted. Optional parent_ticket_id files it as the last child of a ticket "
+        "on this board, in the same write. Optional external_ref is an HTTP or HTTPS URL "
+        "saved as a ticket link. "
         "Optional source_ticket_id files a follow-up of a same-project ticket you can edit: "
         "the source is linked as related. For automatic follow-ups, both requester and owner "
         "use the source owner when you independently decide to extend that ticket; "
@@ -1473,6 +1477,14 @@ class FactoryTools:
                 refused = await to_thread_joined(
                     scope_refusal, self._factory, scope, name, parsed.model_dump()
                 )
+                if refused is None and name == "ticket_update":
+                    refused = await to_thread_joined(
+                        unasked_close_refusal,
+                        self._factory,
+                        conversation,
+                        agent_project,
+                        parsed.model_dump(),
+                    )
                 if refused is not None:
                     return _error(refused)
             else:
@@ -1491,9 +1503,13 @@ class FactoryTools:
                     if refused is not None:
                         return _error(refused)
                     if name == "ticket_create":
-                        parsed = parsed.model_copy(
-                            update=worker_create_fields(worker, parsed.model_dump())
+                        update = worker_create_fields(worker, parsed.model_dump())
+                        task_id = await to_thread_joined(
+                            filing_task, self._factory, worker, conversation
                         )
+                        if task_id is not None and not parsed.model_dump().get("parent_ticket_id"):
+                            update["parent_ticket_id"] = task_id
+                        parsed = parsed.model_copy(update=update)
         except OmnigentError as exc:
             return _error(exc.message)
         except Exception:

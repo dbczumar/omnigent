@@ -205,6 +205,37 @@ async def test_a_due_timed_wait_wakes_on_the_next_tick_not_the_boards_next_turn(
 
 
 @pytest.mark.asyncio
+async def test_a_timed_wait_set_after_its_boards_read_wakes_on_the_next_tick(scan_board):
+    # The rotation has just read the board, so its next read is a whole rotation away. A
+    # wait set after that read must still wake within a tick of its time.
+    board, clock = scan_board
+    projects = [board.project(f"{index:x}" * 32) for index in range(1, 13)]
+    roles = {project.id: board.role(project, "Engineer") for project in projects}
+    for project in projects:
+        _ticket(board, project, roles[project.id])
+    waiting_board = projects[4]
+    role = roles[waiting_board.id]
+    ticket = _ticket(board, waiting_board, role)
+    scan = board.worker._board_scan
+    for _ in range(2):  # The second tick reads the waiting board, with no wait on it yet.
+        await scan.maybe_scan(leased=False)
+        clock.now += 61
+    until = datetime.fromtimestamp(clock() + 50, UTC).isoformat() + " Re-check the tip"
+    tickets.update_ticket(
+        board.factory,
+        board.agent(waiting_board, role.active_session_id),
+        ticket["id"],
+        add_labels=[{"key": "waiting", "value": until}],
+    )
+    await scan.maybe_scan(leased=False)
+    assert _reminders(board, waiting_board, ticket) == []
+    clock.now += 61
+    # Due now; the rotation reads other boards this tick.
+    await scan.maybe_scan(leased=False)
+    assert len(_reminders(board, waiting_board, ticket)) == 1
+
+
+@pytest.mark.asyncio
 async def test_an_undeliverable_due_wait_is_left_to_the_rotation_after_one_early_scan(
     scan_board, monkeypatch
 ):
@@ -1645,6 +1676,34 @@ async def test_two_replicas_have_one_scanner_and_sixty_second_pacing(scan_board,
         else:
             await second._board_scan.maybe_scan(leased=True)
     assert repeated == []
+    assert len(_reminders(board, project, ticket)) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_server_without_the_lease_keeps_no_timed_wait_notes(scan_board):
+    # Every server sees the writes it serves, but only the lease holder wakes waits: the
+    # others drop their notes rather than keep one for every wait set through them.
+    board, clock = scan_board
+    project = board.project()
+    role = board.role(project, "Engineer")
+    ticket = _ticket(board, project, role)
+    first = board.worker
+    second = _worker(board, clock)
+    await _flush_usage(board)
+    await first._board_scan.maybe_scan(leased=True)
+    until = datetime.fromtimestamp(clock() + 50, UTC).isoformat() + " Re-check the tip"
+    tickets.update_ticket(
+        board.factory,
+        board.agent(project, role.active_session_id),
+        ticket["id"],
+        add_labels=[{"key": "waiting", "value": until}],
+    )
+    assert second._board_scan._timed_waits
+    await second._board_scan.maybe_scan(leased=True)
+    assert second._board_scan._timed_waits == {}
+    clock.now += 61
+    await first._board_scan.maybe_scan(leased=True)
+    await second._board_scan.maybe_scan(leased=True)
     assert len(_reminders(board, project, ticket)) == 1
 
 

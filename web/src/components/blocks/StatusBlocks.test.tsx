@@ -171,6 +171,25 @@ describe("ErrorBanner", () => {
     );
   });
 
+  it("shows a refused model switch as its one plain line, with no body to open", () => {
+    render(
+      <ErrorBanner
+        message="Answer the question first, then switch models."
+        source="execution"
+        code="model_change_not_applied"
+        level="info"
+      />,
+    );
+    expect(screen.getByTestId("error-headline")).toHaveTextContent(
+      "Answer the question first, then switch models.",
+    );
+    expect(screen.queryByText("Notice")).toBeNull();
+    expect(screen.queryByTestId("error-disclosure-icon")).toBeNull();
+    fireEvent.click(screen.getByTestId("error-headline"));
+    expect(screen.queryByText("Message")).toBeNull();
+    expect(screen.queryByRole("button", { name: /copy/i })).toBeNull();
+  });
+
   it("offers Retry on a turn whose model ran out of budget", () => {
     render(
       <ErrorBanner
