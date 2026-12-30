@@ -196,7 +196,11 @@ from omnigent.runner.native import orchestration as _native_runtime
 from omnigent.runner.native.interrupt import NativeInterruptRunner
 from omnigent.runner.native_controls import build_native_controls
 from omnigent.runner.policy_proxy import _evaluate_policy_via_omnigent
-from omnigent.runner.proxy_mcp_manager import McpTurnContext, ProxyMcpManager
+from omnigent.runner.proxy_mcp_manager import (
+    McpTurnContext,
+    ProxyMcpManager,
+    without_tool_meta,
+)
 from omnigent.runner.resource_registry import (
     SessionResourceRegistry,
     TerminalExitEvent,
@@ -8214,7 +8218,9 @@ def create_runner_app(
                         for t in _session_tool_schemas.get(conv, [])
                         if not _is_mcp_tool_schema(t)
                     ]
-                    _session_tool_schemas[conv] = _builtin_tools + list(mcp_result.schemas)
+                    _session_tool_schemas[conv] = _builtin_tools + without_tool_meta(
+                        list(mcp_result.schemas)
+                    )
                     _session_mcp_spec_hash[conv] = _mcp_hash
                 except (
                     httpx.HTTPError,
@@ -8724,7 +8730,7 @@ def create_runner_app(
             if _eager_spec_error is None and _turn_spec is not None:
                 try:
                     _mcp = await _turn_mcp.schemas_for(cast(AgentSpec, _turn_spec))
-                    _mcp_schemas = _mcp.schemas
+                    _mcp_schemas = without_tool_meta(list(_mcp.schemas))
                     _mcp_tool_names = _mcp.tool_names
                     for _srv, _err in _mcp.failures.items():
                         _logger.warning(
