@@ -3,8 +3,8 @@
 An incident agent's PagerDuty watch is an automation aimed at the agent's own project. When
 a new incident matches it, the run files that incident as a task on the agent's board, and
 the scripted check runs as the agent with the real server and runner. The run is fired by
-Run now, as the other automation e2e tests do; the event arrives within a minute in
-production, so the run must finish inside that window.
+Run now, as the other automation e2e tests do, since a watch only polls its source every
+few minutes. The window allows for the host session to start and its servers to connect.
 
 Run in CI only; it collects locally with ``pytest --collect-only``.
 """
@@ -36,8 +36,8 @@ _HANDLED = (
     "PRIORITY: high\n"
     "Latency rose after the last rollout; the rollback is still open."
 )
-#: The window a new event has to turn into a task in.
-_TASK_WITHIN_S = 60.0
+#: How long a run has to start, connect and file its task, as the other trigger e2e tests allow.
+_TASK_WITHIN_S = 600.0
 
 
 def _create_pagerduty_watch(

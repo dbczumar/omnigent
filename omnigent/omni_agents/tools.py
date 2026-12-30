@@ -391,8 +391,9 @@ def _introduce_schema() -> dict[str, Any]:
             "Set your own name, pixel-avatar icon and one-line description, which the "
             "person's header and Agents list show at once; on your first naming, also seed "
             "your instructions. Only in a person's chat with you, for its owner or a "
-            "Manager. Returns your new name and icon. If your purpose is ongoing and you have "
-            "no watches yet, set them up in this turn too (load the `omni-new-agent` skill). "
+            "Manager. Returns your new name and icon. On your first naming, if your purpose is "
+            "ongoing and you have no watches yet, set them up in this turn too (load the "
+            "`omni-new-agent` skill). "
             "Only works in an Omni Agent's sessions."
         ),
         "inputSchema": schema,

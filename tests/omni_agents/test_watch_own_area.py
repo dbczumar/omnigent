@@ -8,7 +8,7 @@ are what the model reads to make them. The flow that follows from those words is
 from __future__ import annotations
 
 from omnigent.omni_agents.guidance import INTRODUCE_TOOL_NAME, OMNI_GUIDANCE
-from tests._helpers.omni_guidance import assert_lives_in, flat, tool_description
+from tests._helpers.omni_guidance import assert_lives_in, flat, home_text, tool_description
 
 
 def test_a_new_agent_with_an_ongoing_purpose_sets_up_its_watches_in_the_same_turn() -> None:
@@ -17,7 +17,7 @@ def test_a_new_agent_with_an_ongoing_purpose_sets_up_its_watches_in_the_same_tur
         "An agent with an ongoing purpose",
         "Set this up in the same turn it's made",
         "Event automations** on each source where its work shows up",
-        "with `trigger_template` and `project_id` set to the agent's id",
+        "with `trigger_template`",
         "Find work from connected sources",
         "`FREQ=MINUTELY;INTERVAL=15`",
         "Reply in one line naming them",
@@ -38,7 +38,32 @@ def test_the_naming_tool_tells_an_ongoing_agent_to_set_up_its_watches() -> None:
 
 def test_a_new_agent_does_not_duplicate_watches_it_already_has() -> None:
     assert_lives_in(
-        "skill:omni-new-agent", "`sys_scheduled_task_list`", "make only the missing ones"
+        "skill:omni-new-agent",
+        "`sys_scheduled_task_list`",
+        "whose `omni_agent_id` is the agent's",
+        "make only the sources and sweep that are missing",
+    )
+
+
+def test_an_agent_aims_its_watches_from_its_own_chat_without_naming_itself() -> None:
+    assert_lives_in(
+        "skill:omni-new-agent",
+        "In the agent's own chat, leave `project_id` out",
+        "runs on the chat's host",
+    )
+
+
+def test_the_sweep_lets_the_server_file_its_tasks() -> None:
+    assert_lives_in(
+        "skill:omni-new-agent",
+        "check the agent's sources that have no event automation",
+        "end with a `TASK:` line for each new item",
+    )
+
+
+def test_a_request_with_its_own_schedule_gets_only_that_automation() -> None:
+    assert_lives_in(
+        "skill:omni-new-agent", "make only that automation and none of these"
     )
 
 
@@ -46,13 +71,15 @@ def test_a_live_incident_gets_its_own_watch_that_ends_with_the_situation() -> No
     assert_lives_in(
         "skill:omni-automations",
         "An incident, rollout or ramp the agent is working on gets its own watch while it lasts",
-        "`project_id` set to the agent's id",
-        "each finding becomes a task on the agent's board with `omni_task_record`",
+        "In the agent's own chat leave `project_id` out",
+        "a `TASK:` line and a `THREAD:` line naming the situation",
         "watching and investigating need no approval",
-        "anything beyond them waits on the agent's mandate",
+        "anything beyond them waits for the person's OK",
+        "the run deletes this automation with `sys_scheduled_task_delete`",
+        "an `UNTIL` 7 days out",
         "delete its watch with `sys_scheduled_task_delete` in that same turn",
-        "say so on the task in one line",
     )
+    assert "omni_task_record" not in home_text("skill:omni-automations")
 
 
 def test_the_always_loaded_automation_mode_names_the_live_watch() -> None:
