@@ -1,4 +1,4 @@
-import { memo } from "react";
+import { memo, useEffect, useRef } from "react";
 import { RenderErrorBoundary } from "@/components/RenderErrorBoundary";
 import { isOwnerLevel } from "@/lib/permissionsApi";
 import { hideTaskDetail } from "@/store/taskFocus";
@@ -105,6 +105,19 @@ export const AppShellWorkspacePanels = memo(function AppShellWorkspacePanels({
   tasksSheetShowsPlan = false,
 }: AppShellWorkspacePanelsProps) {
   const sheetBoardId = tasksSheetShowsPlan ? null : agentBoardId;
+  // However the phone Tasks sheet closes (its ×, a link inside it, another drawer, leaving the
+  // chat), it closes the task detail it showed, so the chat's tray dialog doesn't reopen it.
+  const tasksSheetChat = useRef<string | null>(null);
+  useEffect(() => {
+    if (tasksPanelOpen) {
+      if (mobileViewport) tasksSheetChat.current = conversationId ?? null;
+      return;
+    }
+    if (tasksSheetChat.current !== null) {
+      hideTaskDetail(tasksSheetChat.current);
+      tasksSheetChat.current = null;
+    }
+  }, [tasksPanelOpen, mobileViewport, conversationId]);
   return (
     <>
       {/* Push panels — flex siblings to main, animate width. Only one is open at a time.
@@ -190,12 +203,7 @@ export const AppShellWorkspacePanels = memo(function AppShellWorkspacePanels({
         <MobilePanelDrawer
           open={tasksPanelOpen}
           title={sheetBoardId !== null ? "Tasks" : PLAN_TAB_LABEL}
-          onClose={() => {
-            setTasksPanelOpen(false);
-            // Closing the sheet closes the task detail it showed too, so the chat's tray
-            // dialog doesn't open the same detail again.
-            hideTaskDetail(conversationId);
-          }}
+          onClose={() => setTasksPanelOpen(false)}
           testId="tasks-panel-drawer"
         >
           {sheetBoardId !== null ? (

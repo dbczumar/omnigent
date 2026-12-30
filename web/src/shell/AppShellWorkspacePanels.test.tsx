@@ -61,11 +61,16 @@ function renderPanels(overrides: Partial<Props>) {
     ...overrides,
   };
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  return render(
+  const tree = (next: Props) => (
     <QueryClientProvider client={queryClient}>
-      <AppShellWorkspacePanels {...props} />
-    </QueryClientProvider>,
+      <AppShellWorkspacePanels {...next} />
+    </QueryClientProvider>
   );
+  const view = render(tree(props));
+  return {
+    ...view,
+    update: (changes: Partial<Props>) => view.rerender(tree({ ...props, ...changes })),
+  };
 }
 
 function DetailShown({ conversationId }: { conversationId: string }) {
@@ -90,7 +95,7 @@ describe("AppShellWorkspacePanels — phone Tasks sheet", () => {
     expect(setTasksPanelOpen).toHaveBeenCalledWith(false);
   });
 
-  it("closes the task detail the sheet showed when the sheet closes", () => {
+  it("closes the task detail however the sheet closes, as when a link inside it opens a file", () => {
     openTask("conv_agent", {
       projectId: "proj_agent",
       ticketId: "t-1",
@@ -98,13 +103,24 @@ describe("AppShellWorkspacePanels — phone Tasks sheet", () => {
       title: "A task",
     });
     showTaskDetail("conv_agent");
-    renderPanels({ agentBoardId: "proj_agent" });
+    const view = renderPanels({ agentBoardId: "proj_agent" });
     render(<DetailShown conversationId="conv_agent" />);
-    expect(screen.getByLabelText("Detail shown")).toHaveTextContent("yes");
-    fireEvent.click(
-      within(screen.getByTestId("tasks-panel-drawer")).getByRole("button", { name: "Close" }),
-    );
+    view.update({ agentBoardId: "proj_agent", tasksPanelOpen: false });
     expect(screen.getByLabelText("Detail shown")).toHaveTextContent("no");
+  });
+
+  it("leaves a detail alone when no sheet showed it", () => {
+    openTask("conv_agent", {
+      projectId: "proj_agent",
+      ticketId: "t-1",
+      number: 1,
+      title: "A task",
+    });
+    showTaskDetail("conv_agent");
+    const view = renderPanels({ agentBoardId: "proj_agent", tasksPanelOpen: false });
+    render(<DetailShown conversationId="conv_agent" />);
+    view.update({ agentBoardId: "proj_agent", tasksPanelOpen: false, mobileViewport: false });
+    expect(screen.getByLabelText("Detail shown")).toHaveTextContent("yes");
   });
 
   it("shows an agent chat's own plan in the sheet when its Plan is opened", () => {
