@@ -118,6 +118,10 @@ jobs:
         with:
           harness: claude
 
+      - name: Check model attribution
+        run: |
+          uv run --no-sync python -c "from omnigent.databricks_ai_gateway import ci_request_tags; ci_request_tags(strict=True)"
+
       - name: Run ${{ matrix.suite }} suite
         shell: bash
         env:
@@ -135,6 +139,21 @@ jobs:
             --basetemp="$E2E_TMP_BASE" \
             --junitxml="$E2E_TMP_BASE/junit.xml" \
             -v --tb=long -r a
+
+      - name: Fail if no case ran
+        # The harness skips when a CLI or a private /etc is missing, and an all-skipped
+        # run exits 0.
+        env:
+          JUNIT: /tmp/omnigent-real-agent-${{ github.run_id }}-${{ matrix.suite }}/junit.xml
+        run: |
+          python3 - <<'PY'
+          import os, sys, xml.etree.ElementTree as ET
+          root = ET.parse(os.environ["JUNIT"]).getroot()
+          suites = [root] if root.tag == "testsuite" else list(root)
+          ran = sum(int(s.get("tests", 0)) - int(s.get("skipped", 0)) for s in suites)
+          if ran == 0:
+              sys.exit("No real-agent case ran: every case was skipped.")
+          PY
 
       - name: Upload results
         if: ${{ always() }}
