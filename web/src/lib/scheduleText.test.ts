@@ -8,6 +8,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   describeRunFailure,
+  CUSTOM_SCHEDULE,
   describeSchedule,
   formatClockTime,
   isHostDropRunFailure,
@@ -226,13 +227,17 @@ describe("describeSchedule", () => {
     ]) {
       expect(describeSchedule(rule)).toBe("Once: Every day at 9:00 AM");
     }
-    // These name no single literal moment, so they keep the recurrence wording.
-    for (const rule of [
-      "FREQ=YEARLY;BYMONTH=11;BYMONTHDAY=-1;BYHOUR=9;BYMINUTE=0;COUNT=1",
-      "FREQ=YEARLY;BYMONTH=11;BYMONTHDAY=12;BYHOUR=9,17;BYMINUTE=0;COUNT=1",
+    // These name no single literal moment, so they keep the recurrence wording, or the
+    // plain fallback when that has no phrase.
+    for (const [rule, summary] of [
+      ["FREQ=YEARLY;BYMONTH=11;BYMONTHDAY=-1;BYHOUR=9;BYMINUTE=0;COUNT=1", CUSTOM_SCHEDULE],
+      [
+        "FREQ=YEARLY;BYMONTH=11;BYMONTHDAY=12;BYHOUR=9,17;BYMINUTE=0;COUNT=1",
+        "Once: Yearly in November on the 12th at 9:00 AM and 5:00 PM",
+      ],
     ]) {
       const text = describeSchedule(rule);
-      expect(text.startsWith("Once: ")).toBe(true);
+      expect(text).toBe(summary);
       expect(text).not.toMatch(/^Once on /);
       expect(text).not.toContain("November -1");
     }
@@ -246,19 +251,67 @@ describe("describeSchedule", () => {
   });
 
   it.each([
-    "FREQ=MINUTELY;INTERVAL=10;BYDAY=MO",
-    "FREQ=MINUTELY;INTERVAL=10;BYMONTH=3",
-    "FREQ=MINUTELY;INTERVAL=60;BYDAY=MO",
-    "FREQ=MINUTELY;INTERVAL=60;BYMONTH=3",
-    "FREQ=MINUTELY;INTERVAL=10;BYSECOND=30",
-  ])("preserves filters the library omits from minute summaries: %s", (rule) => {
-    expect(describeSchedule(rule)).toBe(rule);
+    [
+      "FREQ=MINUTELY;INTERVAL=15;BYDAY=MO,TU,WE,TH,FR;BYHOUR=8,9,10,11,12,13,14,15,16,17,18",
+      "Every 15 minutes, weekdays 8:00 AM–7:00 PM",
+    ],
+    ["FREQ=MINUTELY;INTERVAL=10;BYDAY=MO", "Every 10 minutes, on Monday"],
+    ["FREQ=MINUTELY;INTERVAL=30;BYHOUR=22,23", "Every 30 minutes, 10:00 PM–12:00 AM"],
+    ["FREQ=MINUTELY;BYDAY=SA,SU", "Every minute, weekends"],
+    [
+      "FREQ=HOURLY;BYDAY=MO,TU,WE,TH,FR;BYHOUR=9,10,11,12,13,14,15,16,17;BYMINUTE=0",
+      "Hourly, weekdays 9:00 AM–6:00 PM",
+    ],
+    [
+      "FREQ=HOURLY;INTERVAL=2;BYHOUR=8,9,10,11,12;BYMINUTE=30",
+      "Every 2 hours at :30, 8:00 AM–1:00 PM",
+    ],
+    ["FREQ=HOURLY;BYDAY=MO,FR", "Hourly, on Monday and Friday"],
+    [
+      "FREQ=MINUTELY;INTERVAL=5;BYHOUR=0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23",
+      "Every 5 minutes",
+    ],
+    ["FREQ=SECONDLY;INTERVAL=30", "Every 30 seconds"],
+  ])("puts a minute or hour interval's days and hours into words: %s", (rule, summary) => {
+    expect(describeSchedule(rule)).toBe(summary);
   });
 
   it.each([
-    "FREQ=HOURLY;BYDAY=MO,TU,WE,TH,FR;BYHOUR=9,10,11,12,13,14,15,16,17;BYMINUTE=0",
-    "FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR;BYHOUR=9,10,11,12,13,14,15,16,17;BYMINUTE=0",
-    "FREQ=DAILY;BYHOUR=9;BYMINUTE=0,30",
+    "FREQ=MINUTELY;INTERVAL=10;BYMONTH=3",
+    "FREQ=MINUTELY;INTERVAL=60;BYMONTH=3",
+    "FREQ=MINUTELY;INTERVAL=10;BYSECOND=30",
+    "FREQ=MINUTELY;INTERVAL=10;BYMINUTE=0,30",
+    "FREQ=MINUTELY;INTERVAL=15;BYHOUR=8,9,13,14",
+    "FREQ=HOURLY;BYHOUR=8,12,17",
+    "FREQ=HOURLY;BYMONTHDAY=1",
+    "FREQ=HOURLY;BYHOUR=9",
+    "FREQ=HOURLY;INTERVAL=3;BYHOUR=9,10",
+  ])("shows the plain fallback for a minute or hour rule it can't state: %s", (rule) => {
+    expect(describeSchedule(rule)).toBe(CUSTOM_SCHEDULE);
+  });
+
+  it.each([
+    [
+      "FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR;BYHOUR=9,13,17;BYMINUTE=0",
+      "Weekdays at 9:00 AM, 1:00 PM, and 5:00 PM",
+    ],
+    ["FREQ=DAILY;BYHOUR=9;BYMINUTE=0,30", "Every day at 9:00 AM and 9:30 AM"],
+    [
+      "FREQ=WEEKLY;BYDAY=MO,WE,FR;BYHOUR=17,8;BYMINUTE=15",
+      "Weekly on Monday, Wednesday, and Friday at 8:15 AM and 5:15 PM",
+    ],
+    [
+      "FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR;BYHOUR=9,10,11,12,13,14,15,16,17;BYMINUTE=0",
+      "Weekdays, hourly from 9:00 AM to 5:00 PM",
+    ],
+  ])("puts several times a day into words: %s", (rule, summary) => {
+    expect(describeSchedule(rule)).toBe(summary);
+  });
+
+  it.each([
+    "FREQ=HOURLY;BYMINUTE=0,30",
+    "FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR;BYHOUR=9,11,13,15,17;BYMINUTE=0",
+    "FREQ=DAILY;BYHOUR=9,10;BYMINUTE=0,20,40",
     "FREQ=DAILY;BYDAY=MO;BYHOUR=9;BYMINUTE=0",
     "FREQ=MONTHLY;BYDAY=1MO;BYHOUR=9;BYMINUTE=0",
     "FREQ=MONTHLY;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=-1;BYHOUR=9;BYMINUTE=0",
@@ -270,8 +323,11 @@ describe("describeSchedule", () => {
     "FREQ=YEARLY;BYEASTER=0;BYHOUR=9;BYMINUTE=0",
     "FREQ=DAILY;BYHOUR=9;BYMINUTE=0;BYSECOND=30",
     "FREQ=WEEKLY;INTERVAL=2;WKST=SU;BYDAY=SU,MO;BYHOUR=9;BYMINUTE=0",
-  ])("shows a rule its phrases can't state exactly as written: %s", (rule) => {
-    expect(describeSchedule(rule)).toBe(rule);
+    "not a rule",
+  ])("shows a plain fallback, never the rule, when no phrase states it exactly: %s", (rule) => {
+    const text = describeSchedule(rule);
+    expect(text).toBe(CUSTOM_SCHEDULE);
+    expect(text).not.toMatch(/FREQ|BY[A-Z]+=/);
   });
 
   it("collapses the Mon–Fri set to Weekdays", () => {
@@ -333,8 +389,8 @@ describe("describeSchedule", () => {
     ).toBe("Every 2 years in December on the 25th at 9:00 AM");
   });
 
-  it("falls back to the raw rule for an unparseable string", () => {
-    expect(describeSchedule("not a rule")).toBe("not a rule");
+  it("shows the plain fallback for an unparseable string", () => {
+    expect(describeSchedule("not a rule")).toBe(CUSTOM_SCHEDULE);
   });
 
   it("round-trips every builder output to non-empty readable text", () => {

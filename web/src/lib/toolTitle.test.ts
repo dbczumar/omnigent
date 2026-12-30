@@ -560,7 +560,7 @@ describe("automation titles", () => {
   });
 
   it("leaves out a schedule it can't put in words", () => {
-    for (const rrule of ["FREQ=DAILY;BYHOUR=9,17;BYMINUTE=0", "FREQ=NOPE"]) {
+    for (const rrule of ["FREQ=DAILY;BYHOUR=9,10,11,13,15;BYMINUTE=0", "FREQ=NOPE"]) {
       expect(formatToolTitle("sys_scheduled_task_create", { name: "Check", rrule }).body).toBe(
         "Check",
       );
