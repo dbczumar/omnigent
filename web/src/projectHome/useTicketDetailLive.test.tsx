@@ -4,6 +4,7 @@ import type { ReactNode } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import { type Subtask, taskSubtaskKeys } from "@/lib/globalTasksApi";
+import type * as SessionUpdatesSocketModule from "@/lib/sessionUpdatesSocket";
 import type { SessionUpdatesFrame } from "@/lib/sessionUpdatesSocket";
 import type { TicketWatch } from "@/lib/sharedSessionUpdates";
 
@@ -45,7 +46,7 @@ vi.mock("@/lib/ticketActivityUpdates", () => ({
 // Whether the tab's updates socket is up; the hook only asks.
 let socketUp = true;
 vi.mock("@/lib/sessionUpdatesSocket", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@/lib/sessionUpdatesSocket")>()),
+  ...(await importOriginal<typeof SessionUpdatesSocketModule>()),
   factoryUpdatesSocket: { isConnected: () => socketUp },
 }));
 
