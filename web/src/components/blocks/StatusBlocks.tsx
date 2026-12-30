@@ -187,8 +187,6 @@ const RETRYABLE_ERROR_CODES = new Set([
   // The server moves a session off a model out of budget once, so a retry runs on the new
   // one; when no move is left the card offers the model picker instead (needsModelChoice).
   "budget_exhausted",
-  // Claude could not be relaunched on its new instructions; Resume tries that again.
-  "instructions_relaunch_failed",
 ]);
 
 // The server's budget line when no automatic move is left (see budget_exhausted_message);

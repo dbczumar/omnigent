@@ -10709,67 +10709,6 @@ class SqlAlchemyConversationStore(ConversationStore):
             raise ConversationNotFoundError(f"conversation {conversation_id!r} does not exist")
         return conv
 
-    def relaunch_conversation_harness(self, conversation_id: str) -> Conversation:
-        """
-        Forget the native session a same-harness relaunch resumes.
-
-        See :meth:`ConversationStore.relaunch_conversation_harness`. Unlike a
-        harness switch, the agent, overrides, reported model and labels are kept.
-
-        :raises ConversationNotFoundError: If *conversation_id* does not exist.
-        """
-        now = now_epoch()
-
-        def update_metadata(session: Session) -> None:
-            meta_query = select(SqlConversationMetadata).where(
-                SqlConversationMetadata.workspace_id == current_workspace_id(),
-                SqlConversationMetadata.id == conversation_id,
-            )
-            if self._meta_supports_for_update:
-                meta_query = meta_query.with_for_update()
-            meta = session.scalar(meta_query)
-            if meta is not None:
-                meta.external_session_id = None
-
-        def update_labels(ap_sess: Session) -> None:
-            row = ap_sess.scalar(
-                select(SqlConversation).where(
-                    SqlConversation.workspace_id == current_workspace_id(),
-                    SqlConversation.id == conversation_id,
-                )
-            )
-            if row is None:
-                raise ConversationNotFoundError(
-                    f"conversation {conversation_id!r} does not exist",
-                )
-            # A fork's source directives would make the next launch clone the source session
-            # and drop this session's own history, as a harness switch also drops them.
-            ap_sess.execute(
-                delete(SqlConversationLabel).where(
-                    SqlConversationLabel.workspace_id == current_workspace_id(),
-                    SqlConversationLabel.conversation_id == conversation_id,
-                    SqlConversationLabel.key.in_(
-                        [FORK_SOURCE_LABEL_KEY, FORK_SOURCE_EXTERNAL_SESSION_LABEL_KEY]
-                    ),
-                )
-            )
-            _upsert_labels(ap_sess, conversation_id, {FORK_CARRY_HISTORY_LABEL_KEY: "1"}, now)
-
-        run_write_transaction(
-            self._session_immediate,
-            "relaunch_conversation_harness_metadata",
-            update_metadata,
-        )
-        run_write_transaction(
-            self._conv_session_immediate,
-            "relaunch_conversation_harness_conversation",
-            update_labels,
-        )
-        conv = self.get_conversation(conversation_id)
-        if conv is None:
-            raise ConversationNotFoundError(f"conversation {conversation_id!r} does not exist")
-        return conv
-
     def create_session_with_agent(
         self,
         *,

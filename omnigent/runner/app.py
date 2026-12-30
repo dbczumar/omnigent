@@ -73,7 +73,6 @@ from omnigent.harness_aliases import (
     canonicalize_harness,
     hosts_repl_terminal,
     is_native_harness,
-    native_terminal_name,
 )
 from omnigent.harness_availability import CODEX_CANONICAL_HARNESSES
 from omnigent.harness_capabilities import InstructionDelivery
@@ -290,7 +289,7 @@ from omnigent.runtime import (
 )
 from omnigent.runtime.harnesses.process_manager import HarnessProcessManager, NoLiveHarnessError
 from omnigent.runtime.host_restart import HostRestartNotices, runner_boot_id
-from omnigent.runtime.project_instructions_notice import INSTRUCTIONS_RELAUNCH_FAILED_CODE
+from omnigent.runtime.project_instructions_notice import INSTRUCTIONS_PREVIEW_ONLY_CODE
 from omnigent.runtime.prompt import (
     GATED_COMPOSED_INSTRUCTION_HARNESSES,
     build_instructions,
@@ -3145,7 +3144,7 @@ def create_runner_app(
         task.add_done_callback(_background_tasks.discard)
         _background_tasks.add(task)
 
-    async def _post_instructions_relaunch_failed_notice(conv_id: str) -> None:
+    async def _post_instructions_preview_notice(conv_id: str) -> None:
         try:
             resp = await wait_out_rate_limits(
                 lambda: server_client.post(
@@ -3157,10 +3156,13 @@ def create_runner_app(
                             "item_data": {
                                 "source": "harness",
                                 "level": "info",
-                                "code": INSTRUCTIONS_RELAUNCH_FAILED_CODE,
-                                "title": "This chat is still on its old instructions",
+                                "code": INSTRUCTIONS_PREVIEW_ONLY_CODE,
+                                "title": "Claude may not see all of the updated instructions",
                                 "message": (
-                                    "Resume the session to give Claude the new instructions."
+                                    "This session's instructions changed, and the change is too "
+                                    "long to give the running Claude in full. It sees the start "
+                                    "and a saved copy it has to choose to read. Start a new chat "
+                                    "to give Claude the whole new instructions from the start."
                                 ),
                             },
                         },
@@ -3171,77 +3173,27 @@ def create_runner_app(
             resp.raise_for_status()
         except (httpx.HTTPError, RuntimeError):
             _logger.warning(
-                "Failed to post the instructions relaunch notice for %s",
+                "Failed to post the instructions preview notice for %s",
                 conv_id,
                 exc_info=True,
                 extra={"session_id": conv_id},
             )
 
     # The text each session was last told about, hashed, so a retried turn adds no repeat.
-    _instructions_relaunch_failed_noticed: dict[str, str] = {}
+    _instructions_preview_noticed: dict[str, str] = {}
 
-    def _spawn_instructions_relaunch_failed_notice(conv_id: str, text: str | None) -> None:
-        """Tell the chat, without delaying the turn, that the relaunch did not take."""
+    def _spawn_instructions_preview_notice(conv_id: str, text: str | None) -> None:
+        """Tell the chat, without delaying the turn, that Claude got only a preview."""
         digest = hashlib.sha256((text or "").encode()).hexdigest()
-        if _instructions_relaunch_failed_noticed.get(conv_id) == digest:
+        if _instructions_preview_noticed.get(conv_id) == digest:
             return
-        _instructions_relaunch_failed_noticed[conv_id] = digest
+        _instructions_preview_noticed[conv_id] = digest
         task = asyncio.create_task(
-            _post_instructions_relaunch_failed_notice(conv_id),
-            name=f"instructions-relaunch-failed-notice:{conv_id}",
+            _post_instructions_preview_notice(conv_id),
+            name=f"instructions-preview-notice:{conv_id}",
         )
         task.add_done_callback(_background_tasks.discard)
         _background_tasks.add(task)
-
-    # The digest of the instructions text each session's Claude was last relaunched for. A
-    # relaunch runs at most once per text, so a launch that doesn't read back exactly that
-    # text can't make every later turn relaunch again.
-    _instructions_relaunched: dict[str, str] = {}
-    _instructions_relaunch_locks: dict[str, asyncio.Lock] = {}
-    # Sessions whose latest message arrived while an earlier reply was still being written.
-    _replies_running_at_intake: set[str] = set()
-
-    async def _relaunch_claude_on_instructions(conv_id: str, text: str | None) -> bool:
-        """Relaunch the session's Claude on *text*, carrying the thread over.
-
-        An update too long for Claude's hook would reach it only as a preview, so the turn
-        would run on the old guidance. The server forgets the Claude session it resumes, as
-        a harness switch does, then the terminal is torn down and launched again. The new
-        launch rebuilds the transcript from the session's items and reads the newest launch
-        text, so the turn that asked runs on the new Claude.
-
-        :returns: Whether a Claude terminal is running again.
-        """
-        digest = hashlib.sha256((text or "").encode()).hexdigest()
-        if _instructions_relaunched.get(conv_id) == digest:
-            return False
-        _instructions_relaunched[conv_id] = digest
-        terminal_registry = resource_registry.terminal_registry
-        terminal_name = native_terminal_name("claude-native")
-        # Held across the server call and the teardown and launch, so a second relaunch of
-        # the session waits for this one.
-        async with _instructions_relaunch_locks.setdefault(conv_id, asyncio.Lock()):
-            try:
-                resp = await server_client.post(
-                    f"/v1/sessions/{conv_id}/relaunch-harness", timeout=15.0
-                )
-                resp.raise_for_status()
-                await _reset_session_state(conv_id)
-                await _ensure_native_terminal_for_turn(conv_id, "claude-native")
-            except Exception:
-                # The chat is told so, rather than the turn failing.
-                _logger.warning(
-                    "Relaunching the Claude session for new instructions failed: session=%s",
-                    conv_id,
-                    exc_info=True,
-                    extra={"session_id": conv_id},
-                )
-                return False
-        return (
-            terminal_registry is not None
-            and terminal_name is not None
-            and terminal_registry.get(conv_id, terminal_name, "main") is not None
-        )
 
     def _publish_terminal_exit(event: TerminalExitEvent) -> None:
         _publish_event(
@@ -9017,7 +8969,6 @@ def create_runner_app(
             return None, None
 
         async def proxy_stream() -> AsyncIterator[bytes]:
-            nonlocal client
             import asyncio as _asyncio
             import json as _json
 
@@ -9155,9 +9106,6 @@ def create_runner_app(
                     held = held_instructions(conv_id)
                     # Unresolved until the write returns, so a cancelled or failed write retries.
                     mark_delivery_unresolved(conv_id)
-                    # A reply still being written can't be relaunched under, and an oversized
-                    # update must not reach its hook as a preview, so such an update is held.
-                    reply_running = conv_id in _replies_running_at_intake
                     try:
                         # Joined, so a cancelled turn keeps its slot until the write lands.
                         delivered_inline = await to_thread_joined(
@@ -9167,7 +9115,6 @@ def create_runner_app(
                             publication=publication,
                             earlier=held,
                             launched=launched_instructions(conv_id),
-                            allow_preview=not reply_running,
                         )
                     except asyncio.CancelledError:
                         # Nothing reached the harness, so no finalizer will settle this turn.
@@ -9185,33 +9132,9 @@ def create_runner_app(
                         )
                         instructions_update = None
                     else:
-                        if delivered_inline is None and reply_running:
-                            # Nothing was written, so the update stays pending and is not
-                            # recorded as given: the next turn that finds no reply running
-                            # relaunches Claude on it.
-                            instructions_update = None
-                        else:
-                            remember_pending_instructions(conv_id, given_instructions)
-                            if delivered_inline is False:
-                                if not await _relaunch_claude_on_instructions(
-                                    conv_id, given_instructions
-                                ):
-                                    _spawn_instructions_relaunch_failed_notice(
-                                        conv_id, given_instructions
-                                    )
-                                # The relaunch tore down the client this turn was given, so the
-                                # turn streams on the client of the new launch.
-                                try:
-                                    client = await manager.get_client(
-                                        conv_id, harness_name, env=spawn_env
-                                    )
-                                except RuntimeError:
-                                    _logger.warning(
-                                        "Could not reach the relaunched Claude for session=%s",
-                                        conv_id,
-                                        exc_info=True,
-                                        extra={"session_id": conv_id},
-                                    )
+                        remember_pending_instructions(conv_id, given_instructions)
+                        if delivered_inline is False:
+                            _spawn_instructions_preview_notice(conv_id, given_instructions)
             if not _owns_live_turn():
                 return
             _inject_mcp_schemas(event_body, _mcp_schemas)
@@ -10483,13 +10406,6 @@ def create_runner_app(
             message_body = _TurnMessage(body, current_scheduled_run())
             message_body["conversation_id"] = conversation_id
 
-            # Read before this turn marks the session busy, so its own update can tell a reply
-            # that was already running apart from this turn. Not gated on the harness: a
-            # session's first turn doesn't know its harness yet at intake.
-            if resource_registry.session_turn_is_active(conversation_id):
-                _replies_running_at_intake.add(conversation_id)
-            else:
-                _replies_running_at_intake.discard(conversation_id)
             if _is_native_harness(conversation_id):
                 resource_registry.note_session_turn_started(conversation_id)
 
@@ -12094,21 +12010,12 @@ def create_runner_app(
             },
         )
 
-    def _forget_idle_ensure_lock(locks: dict[str, asyncio.Lock], session_id: str) -> None:
-        """Drop a session's launch lock unless a launch holds it.
-
-        A waiter on a held lock must keep that same lock, or two launches could run at once.
-        """
-        lock = locks.get(session_id)
-        if lock is None or not lock.locked():
-            locks.pop(session_id, None)
-
-    async def _reset_session_state(session_id: str) -> None:
-        """Stop the session's harness and terminals, so its next launch starts afresh."""
+    @app.post("/v1/sessions/{session_id}/reset-state")
+    async def reset_session_state(session_id: str) -> JSONResponse:
         _required_terminal_exit_errors.pop(session_id, None)
         _clean_terminal_exit_responses.pop(session_id, None)
-        _forget_idle_ensure_lock(_codex_terminal_ensure_locks, session_id)
-        _forget_idle_ensure_lock(_claude_terminal_ensure_locks, session_id)
+        _codex_terminal_ensure_locks.pop(session_id, None)
+        _claude_terminal_ensure_locks.pop(session_id, None)
         _pi_terminal_ensure_locks.pop(session_id, None)
         _cursor_terminal_ensure_locks.pop(session_id, None)
         _kiro_terminal_ensure_locks.pop(session_id, None)
@@ -12123,10 +12030,6 @@ def create_runner_app(
             await process_manager.release(session_id)
         await resource_registry.cleanup_session(session_id)
         _clear_session_agent_caches(session_id)
-
-    @app.post("/v1/sessions/{session_id}/reset-state")
-    async def reset_session_state(session_id: str) -> JSONResponse:
-        await _reset_session_state(session_id)
         return JSONResponse(
             status_code=200,
             content={

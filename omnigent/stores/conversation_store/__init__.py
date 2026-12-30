@@ -3493,22 +3493,6 @@ class ConversationStore(ABC):
         raise NotImplementedError
 
     @abstractmethod
-    def relaunch_conversation_harness(self, conversation_id: str) -> Conversation:
-        """
-        Forget the native session a same-harness relaunch resumes.
-
-        Clears the runtime session id and stamps the carry-history label, so the
-        next launch rebuilds the transcript from the session's items. Fork-source
-        labels go, as on a harness switch, so the session isn't cloned from its source.
-        Overrides, reported model and other labels stay, since the same harness keeps running.
-
-        :param conversation_id: Session to relaunch, e.g. ``"conv_abc123"``.
-        :returns: The updated :class:`Conversation`.
-        :raises ConversationNotFoundError: If the session does not exist.
-        """
-        raise NotImplementedError
-
-    @abstractmethod
     def set_external_session_id(
         self,
         conversation_id: str,

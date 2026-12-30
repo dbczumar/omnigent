@@ -1708,25 +1708,23 @@ describe("ErrorBanner — info level", () => {
     expect(screen.getByRole("button", { name: "Dismiss notice" })).toBeInTheDocument();
   });
 
-  it("shows a failed instructions relaunch as one plain line with a restart button", () => {
-    const onRetry = vi.fn();
+  it("shows the instructions-preview notice as information with no action button", () => {
     render(
       <ErrorBanner
-        message="Resume the session to give Claude the new instructions."
-        title="This chat is still on its old instructions"
+        message="Start a new chat to give Claude the whole new instructions from the start."
+        title="Claude may not see all of the updated instructions"
         source="harness"
-        code="instructions_relaunch_failed"
+        code="instructions_update_preview_only"
         level="info"
-        onRetry={onRetry}
+        onRetry={vi.fn()}
       />,
     );
     expect(screen.getByTestId("error-pill")).toHaveAttribute("data-level", "info");
     expect(screen.getByTestId("error-headline")).toHaveTextContent(
-      "This chat is still on its old instructions",
+      "Claude may not see all of the updated instructions",
     );
-    expect(screen.queryByText(/may not see/)).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Resume session" }));
-    expect(onRetry).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("button", { name: "Resume session" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
   });
 
   it("keeps the destructive pill as the default level", () => {

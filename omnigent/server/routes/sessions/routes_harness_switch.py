@@ -30,7 +30,6 @@ from omnigent.entities.conversation import NewConversationItem, parse_item_data
 from omnigent.errors import ErrorCode, OmnigentError
 from omnigent.native.native_coding_agents import native_coding_agent_for_agent_name
 from omnigent.native.permission_modes import PERMISSION_LAUNCH_ARGS, inherited_permission_mode
-from omnigent.runner.identity import RUNNER_TUNNEL_TOKEN_HEADER, token_bound_runner_id
 from omnigent.server.auth import LEVEL_MANAGE, LEVEL_OWNER, AuthProvider
 from omnigent.server.routes._auth_helpers import get_user_id as _get_user_id
 from omnigent.server.routes._auth_helpers import (
@@ -328,12 +327,6 @@ def _settings_to_restore(
     return restored if restored != RestoredHarnessSettings() else None
 
 
-def _is_bound_runner_request(request: Request, conv: Conversation) -> bool:
-    """Whether the request comes from the runner the session is bound to, by its tunnel token."""
-    token = (request.headers.get(RUNNER_TUNNEL_TOKEN_HEADER) or "").strip()
-    return bool(token) and token_bound_runner_id(token) == conv.runner_id
-
-
 def register_harness_switch_routes(
     router: APIRouter,
     *,
@@ -448,56 +441,6 @@ def register_harness_switch_routes(
             },
         )
         return item_id
-
-    @router.post("/sessions/{session_id}/relaunch-harness")
-    async def relaunch_session_harness(request: Request, session_id: str) -> dict[str, Any]:
-        """
-        Forget the Claude session a running harness resumes, so its next launch starts fresh.
-
-        Only the resume id is cleared and the carry-history label set, so the same
-        harness, its overrides and its labels are kept. The next launch rebuilds the
-        transcript from the session's items and so reads the newest launch text, which
-        a resumed Claude would not. The runner tears down its terminal and launches it
-        again.
-
-        The server does not refuse a running turn here. The runner calls this from the
-        turn that asked, which is itself running, so a status check would refuse every
-        relaunch. The runner only calls it when no turn is still writing a reply.
-
-        :raises OmnigentError: 403 unless the runner bound to the session, or a caller who
-            owns it, asks; 404 for an unknown session; 400 unless it runs the Claude Code harness.
-        """
-        conv = await asyncio.to_thread(conversation_store.get_conversation, session_id)
-        if conv is None:
-            raise OmnigentError(f"Session not found: {session_id!r}", code=ErrorCode.NOT_FOUND)
-        # The runner serving the session calls this as itself, as it does for the events
-        # route. Its chat's owner is not the runner's owner, so the owner check would refuse it.
-        if not _is_bound_runner_request(request, conv):
-            await _require_access_and_level(
-                _get_user_id(request, auth_provider),
-                session_id,
-                LEVEL_OWNER,
-                permission_store,
-                conversation_store,
-            )
-        async with switch_locks.setdefault(session_id, asyncio.Lock()):
-            conv = await asyncio.to_thread(conversation_store.get_conversation, session_id)
-            if conv is None:
-                raise OmnigentError(f"Session not found: {session_id!r}", code=ErrorCode.NOT_FOUND)
-            agent = (
-                await asyncio.to_thread(agent_store.get, conv.agent_id) if conv.agent_id else None
-            )
-            if agent is None or _restorable_harness(agent) != "claude-native":
-                raise OmnigentError(
-                    "Only a Claude Code session can be relaunched on new instructions.",
-                    code=ErrorCode.INVALID_INPUT,
-                )
-            await asyncio.to_thread(conversation_store.relaunch_conversation_harness, session_id)
-        return {
-            "session_id": session_id,
-            "object": "session.harness.relaunched",
-            "relaunched": True,
-        }
 
     @router.post("/sessions/{session_id}/switch-harness")
     async def switch_session_harness(
