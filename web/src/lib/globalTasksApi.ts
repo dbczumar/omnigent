@@ -169,14 +169,28 @@ export interface TaskHandOff {
   stalled: boolean;
 }
 
-/** "Handed to <agent> · waiting to start" for an open handed-off task, else null. */
+/**
+ * Where an open handed-off task stands, in plain words, else null. The receiver's own task
+ * number isn't named: it's on a board the person can't open.
+ */
 export function handOffStatus(task: GlobalTask): string | null {
   const handOff = task.hand_off;
   if (!handOff || task.state === "done") return null;
-  if (handOff.their_task) return `Handed to ${handOff.agent} · its ${handOff.their_task}`;
-  if (handOff.started === true) return `Handed to ${handOff.agent} · started`;
-  if (handOff.started === false) return `Handed to ${handOff.agent} · waiting to start`;
+  if (handOff.their_task || handOff.started === true) {
+    return `Handed to ${handOff.agent}, working on it`;
+  }
+  if (handOff.started === false) return `Handed to ${handOff.agent}, not started yet`;
   return `Handed to ${handOff.agent}`;
+}
+
+// The board's own bookkeeping, which the server records as a ticket's latest update. It says
+// nothing about the work, and names stages people never see.
+const BOARD_BOOKKEEPING =
+  /^(Moved to [^,.;:!?]{1,40}|Priority: \S+|Updated the ticket|Linked a pull request|Linked pull requests|(Gave|Withdrew) \S+ sign-off)$/;
+
+/** Whether a latest update is board bookkeeping rather than news about the work. */
+export function isBoardBookkeeping(update: string): boolean {
+  return BOARD_BOOKKEEPING.test(update.trim());
 }
 
 /** A task's state, read from its sub-tasks' stages and asks; never stored. */

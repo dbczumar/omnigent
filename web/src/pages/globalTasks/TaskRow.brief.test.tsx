@@ -56,3 +56,35 @@ it.each([
   expect(hover).not.toContain(ME);
   expect(hover).not.toContain("you Which");
 });
+
+it.each(["Moved to Build", "Priority: high", "Updated the ticket", "Gave Design sign-off"])(
+  "a row's hover leaves out board bookkeeping like %s",
+  (update) => {
+    render(
+      <MemoryRouter>
+        <TaskRow
+          task={task({ latest_update: update })}
+          onOpen={() => undefined}
+          context={{ viewerId: ME }}
+        />
+      </MemoryRouter>,
+    );
+    const hover = screen.getByTestId("global-task-t-1").getAttribute("title") ?? "";
+    expect(hover).not.toContain(update);
+  },
+);
+
+it("a row's hover keeps a real update that starts like bookkeeping", () => {
+  render(
+    <MemoryRouter>
+      <TaskRow
+        task={task({ latest_update: "Moved to Build after the plan was approved, starting now" })}
+        onOpen={() => undefined}
+        context={{ viewerId: ME }}
+      />
+    </MemoryRouter>,
+  );
+  expect(screen.getByTestId("global-task-t-1").getAttribute("title")).toContain(
+    "Moved to Build after the plan",
+  );
+});
