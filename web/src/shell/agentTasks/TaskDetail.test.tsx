@@ -871,7 +871,7 @@ it("on a phone, the tray opens an agent chat's task over the chat", async () => 
   expect(await within(dialog).findByTestId("factory-ticket-agent-assignee")).toHaveTextContent(
     "Omni",
   );
-  expect(screen.getByLabelText("Detail shown")).toHaveTextContent("false");
+  expect(screen.getByLabelText("Detail shown")).toHaveTextContent("true");
 });
 
 function LinkedChat() {

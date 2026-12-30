@@ -3167,7 +3167,12 @@ function WorkspacePanelImpl({
               </RenderErrorBoundary>
             ) : scopeView === "tasks" && agentBoardId !== null ? (
               <RenderErrorBoundary name="agent tasks" resetKey={agentBoardId}>
-                <AgentTasksPanel projectId={agentBoardId} conversationId={conversationId || null} />
+                <AgentTasksPanel
+                  projectId={agentBoardId}
+                  conversationId={conversationId || null}
+                  // CSS hides the rail below md, where the Tasks drawer shows the panel instead.
+                  shown={open && !inert && !mobileViewport}
+                />
               </RenderErrorBoundary>
             ) : (scopeView === "tasks" || scopeView === "plan") && conversationId ? (
               <RenderErrorBoundary name="tasks" resetKey={conversationId}>
