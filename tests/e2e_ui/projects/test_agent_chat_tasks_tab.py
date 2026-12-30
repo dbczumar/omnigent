@@ -305,7 +305,7 @@ def test_a_long_hand_off_chip_leaves_the_task_title_its_width(
     assert row_box is not None and title_box is not None and chip_box is not None
     # The title has the row's text column, not the sliver left beside the chip.
     assert title_box["width"] >= 0.6 * row_box["width"], (title_box, row_box)
-    # At most two lines.
+    # Clamped to two lines in a narrow list, the same as a row without a hand-off.
     line_height = title.evaluate("el => parseFloat(getComputedStyle(el).lineHeight)")
     assert title_box["height"] <= 2 * line_height + 1, (title_box, line_height)
     # The line sits under the title and stays inside the row, shortened, with the whole
