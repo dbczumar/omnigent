@@ -11,6 +11,7 @@ from omnigent.factory import tickets
 from omnigent.factory.stall import WAITING_LABEL, check_wait_value, wait_branch
 from omnigent.factory.ticket_store import NOTIFICATION_QUEUED
 from omnigent.server import github_pr_status
+from omnigent.stores.project_store.sqlalchemy_store import SqlAlchemyProjectStore
 from tests.factory import test_board_scan
 from tests.factory.test_board_scan import _owner_account, _ticket, _worker
 
@@ -150,6 +151,31 @@ async def test_a_merge_on_the_branch_ends_the_wait_and_wakes_the_worker(scan_boa
         for turn in board.sent.turns
         if turn.session_id == role.active_session_id
     )
+
+
+@pytest.mark.asyncio
+async def test_boards_behind_many_chat_projects_end_their_waits_in_one_tick(scan_board, github):
+    board, clock = scan_board
+    # Projects without a board sort first, as most of a deployment's projects do.
+    chats = SqlAlchemyProjectStore(board.db_uri)
+    for index in range(50):
+        chats.create(f"{index + 1:08x}" + "0" * 24, f"Chat {index}", "owner@example.com")
+    boards = [board.project(prefix * 32) for prefix in ("e", "f")]
+    fake = _Branches()
+    worker = _scanner(board, clock, fake)
+    value = "on dbczumar/omnigent@omni-agents past 7d5c73d"
+    waiting = [
+        (project, _waiting(board, project, board.role(project, "Engineer"), value))
+        for project in boards
+    ]
+
+    assert board.factory.tickets.scan_project_keys(None) == [(0, p.id) for p in boards]
+    fake.heads["omni-agents"] = NEW
+    clock.now += 61
+    await worker._board_scan.maybe_scan(leased=False)
+    # Neither board waits behind the chats, or behind the other board.
+    for project, ticket in waiting:
+        assert _wait_of(board, project, ticket) is None
 
 
 @pytest.mark.asyncio
