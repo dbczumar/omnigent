@@ -29,9 +29,7 @@ export function NewSessionGreeting({
       <BrandLogo variant="eyes" className="h-[52px] w-auto shrink-0" />
       {/* An explicitly empty deployment heading hides only the text, never the logo. */}
       {heading ? (
-        <h1 className="text-3xl font-normal">
-          {newSessionHeadingText(heading, showGreeting)}
-        </h1>
+        <h1 className="text-3xl font-normal">{newSessionHeadingText(heading, showGreeting)}</h1>
       ) : null}
     </header>
   );

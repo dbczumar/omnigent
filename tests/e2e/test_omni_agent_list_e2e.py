@@ -73,10 +73,11 @@ async def test_omni_lists_an_agent_messages_its_thread_and_hears_back(
     failed, listed = await _call(client, omni_chat, "agent_list")
     assert not failed, listed
     row = next(row for row in listed["data"] if row["id"] == deploys)
-    assert row["session_id"] is None and row["intake"].startswith("Ships releases.")
+    assert isinstance(row["session_id"], str) and row["intake"].startswith("Ships releases.")
     failed, picked = await _call(client, omni_chat, "agent_list", agent_id=deploys)
     assert not failed, picked
     thread_id = picked["data"][0]["session_id"]
+    assert thread_id == row["session_id"]
     shown = await client.get(f"/v1/omni-agents/{deploys}/thread", headers=HEADERS)
     assert shown.status_code == 200 and shown.json()["conversation_id"] == thread_id
     thread = await client.get(f"/v1/sessions/{thread_id}", headers=HEADERS)

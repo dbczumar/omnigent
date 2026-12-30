@@ -57,7 +57,9 @@ NAMING_INSTRUCTIONS = (
 )
 
 # Agents with an attempt under way in this process, so a second message doesn't start another.
+# custom-lint: disable-next=workspace-scoped-cache -- keyed by globally unique project id
 _in_flight: set[str] = set()
+# custom-lint: disable-next=workspace-scoped-cache -- holds task objects
 _tasks: set[asyncio.Task[None]] = set()
 
 

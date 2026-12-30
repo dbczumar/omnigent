@@ -7742,6 +7742,55 @@ async def test_a_host_less_role_session_is_replaced_once_its_role_has_a_host(
     assert lead is not None and lead.active_session_id == session.id
 
 
+@pytest.mark.parametrize(("unbound", "replaced"), [(True, True), (False, False)])
+async def test_a_role_session_whose_failed_bind_cleared_its_host_starts_fresh(
+    client_for: Any, monkeypatch: pytest.MonkeyPatch, unbound: bool, replaced: bool
+) -> None:
+    from omnigent.entities import NewConversationItem
+
+    client = client_for("factory")
+    app = client._transport.app
+    created = await client.post("/v1/projects", json={"name": "Lost host"}, headers=HEADERS)
+    assert created.status_code == 200, created.text
+    pid = created.json()["id"]
+    app.state.factory.settings.update(pid, actor_user_id=ALICE, changes={"enabled": True})
+    host_id = _online_host(app, monkeypatch)
+    await _save_host(client, pid, host_id)
+    first = await _start(client, pid, "orchestrator")
+    assert first.status_code == 200, first.text
+    session_id = first.json()["session_id"]
+    conversations = app.state.factory.conversation_store
+    assert conversations.get_conversation(session_id).host_id == host_id
+    conversations.append(
+        session_id,
+        [
+            NewConversationItem(
+                type="message",
+                response_id="resp_worked",
+                data=MessageData(
+                    role="assistant",
+                    content=[{"type": "output_text", "text": "Worked a while"}],
+                    agent="assistant",
+                ),
+            )
+        ],
+    )
+    conversations.set_session_live_status(session_id, "failed")
+    if unbound:
+        # A relaunch whose bind failed rolls the session back to no host and no runner.
+        conversations.clear_host_binding(session_id)
+    again = await _start(client, pid, "orchestrator")
+    assert again.status_code == 200, again.text
+    assert again.json()["created"] is replaced, again.text
+    assert (again.json()["session_id"] != session_id) is replaced
+    if replaced:
+        assert again.json()["previous_session_id"] == session_id
+        new = conversations.get_conversation(again.json()["session_id"])
+        assert new is not None and new.host_id == host_id
+        lead = app.state.factory.identities.get_identity(pid, LEAD_IDENTITY_UUID)
+        assert lead is not None and lead.active_session_id == new.id
+
+
 @pytest.mark.parametrize(
     ("placement_source", "codex_available"),
     [
