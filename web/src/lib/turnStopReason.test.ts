@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { AnyBlock } from "./blocks";
 import type { RenderItem } from "./renderItems";
 import {
+  newTurnStillStarting,
   TURN_STOP_REASONS,
   turnEndedWithoutReply,
   turnEndedWithReply,
@@ -124,6 +125,34 @@ describe("turnEndedWithReply", () => {
     expect(
       turnReplyStillSettling([reply(live)], { ...run, interruptedResponseIds: ["turn"] }),
     ).toBe(false);
+  });
+
+  it("says a newer message waiting for its turn is still starting, and a stop is not", () => {
+    const said = { type: "user_message", ctx, content: [] } as unknown as AnyBlock;
+    const run = {
+      sessionStatus: "idle",
+      activeResponse: { state: "completed" },
+      interruptedResponseIds: [],
+      stopRequested: false,
+      pendingUserMessages: [],
+      failedInputs: [],
+    };
+    const queued = { ...run, pendingUserMessages: [{ tempId: "p1", pendingId: "pending-1" }] };
+    expect(newTurnStillStarting([reply(), end("completed")], queued)).toBe(true);
+    expect(newTurnStillStarting([reply(), end("completed"), said, reasoning], run)).toBe(true);
+    expect(newTurnStillStarting([reply(), end("completed")], run)).toBe(false);
+    expect(newTurnStillStarting([said, reply()], run)).toBe(false);
+    expect(newTurnStillStarting([said, end("failed")], run)).toBe(false);
+    expect(newTurnStillStarting([said], { ...run, sessionStatus: "failed" })).toBe(false);
+    expect(newTurnStillStarting([said], { ...run, stopRequested: true })).toBe(false);
+    expect(newTurnStillStarting([], { ...queued, activeResponse: { state: "cancelled" } })).toBe(
+      false,
+    );
+    expect(
+      newTurnStillStarting([], { ...queued, failedInputs: [{ pendingId: "pending-1" }] }),
+    ).toBe(false);
+    const draft = { tempId: "p2", initialDraft: { text: "hi", files: [] } };
+    expect(newTurnStillStarting([], { ...run, pendingUserMessages: [draft] })).toBe(false);
   });
 
   it("is false while a native harness's reply is still a live preview", () => {

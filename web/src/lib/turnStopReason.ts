@@ -123,6 +123,49 @@ export function turnReplyStillSettling(blocks: readonly AnyBlock[], run: ReplyRu
   return false;
 }
 
+/** A message the user sent that the agent may not have taken yet. */
+interface UnstartedMessage {
+  initialDraft?: unknown;
+  uploadFailure?: unknown;
+  pendingId?: string;
+  tempId: string;
+}
+
+/** The run state a newer message's turn depends on. */
+export interface NewTurnRunState extends ReplyRunState {
+  stopRequested: boolean;
+  pendingUserMessages: readonly UnstartedMessage[];
+  failedInputs: readonly { pendingId: string }[];
+}
+
+/**
+ * Whether the user sent a newer message whose turn hasn't rendered yet. A
+ * message sent instead of answering a question resolves the question and can
+ * leave the session idle for a beat before the new turn runs: the old turn
+ * was replaced, not stopped. A Stop, a failed session or a failed send still
+ * counts as a stop.
+ */
+export function newTurnStillStarting(blocks: readonly AnyBlock[], run: NewTurnRunState): boolean {
+  if (run.sessionStatus === "failed" || run.stopRequested) return false;
+  if (run.activeResponse?.state === "cancelled" || run.activeResponse?.state === "failed") {
+    return false;
+  }
+  const failed = new Set(run.failedInputs.map((input) => input.pendingId));
+  const awaitingSend = run.pendingUserMessages.some(
+    (message) =>
+      message.initialDraft === undefined &&
+      message.uploadFailure === undefined &&
+      !failed.has(message.pendingId ?? message.tempId),
+  );
+  if (awaitingSend) return true;
+  for (let i = blocks.length - 1; i >= 0; i -= 1) {
+    const block = blocks[i]!;
+    if (AFTER_REPLY_BLOCK_TYPES.has(block.type)) continue;
+    return block.type === "user_message";
+  }
+  return false;
+}
+
 /**
  * Whether the latest turn finished on a reply, leaving the next move to the
  * user, rather than being stopped, failing or ending on unfinished work.

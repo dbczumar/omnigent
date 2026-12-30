@@ -10,7 +10,11 @@ import { isFeatureEnabled } from "@/lib/capabilities";
 import { hasPendingOwnElicitation } from "@/lib/blocks";
 import { parentIdFromLabels } from "@/lib/sessionHost";
 import { messagedSinceLastTaskMarker } from "@/lib/taskActivity";
-import { turnEndedWithReply, turnReplyStillSettling } from "@/lib/turnStopReason";
+import {
+  newTurnStillStarting,
+  turnEndedWithReply,
+  turnReplyStillSettling,
+} from "@/lib/turnStopReason";
 import {
   isPlanComplete,
   pausedLabel,
@@ -90,10 +94,12 @@ export function useSessionTasks(
   const questionPending = useConversationEntryValue(conversationId ?? null, (state) =>
     hasPendingOwnElicitation(state.blocks, conversationId ?? null),
   );
-  // A reply still streaming as a live preview at the idle edge: the persisted text
-  // replaces it, so the turn isn't stopped yet.
-  const replySettling = useConversationEntryValue(conversationId ?? null, (state) =>
-    turnReplyStillSettling(state.blocks, state),
+  // A reply still streaming as a live preview at the idle edge, or a newer message
+  // whose turn hasn't started: either way the turn isn't stopped yet.
+  const replySettling = useConversationEntryValue(
+    conversationId ?? null,
+    (state) =>
+      turnReplyStillSettling(state.blocks, state) || newTurnStillStarting(state.blocks, state),
   );
   const messagedSinceMarker = useConversationEntryValue(conversationId ?? null, (state) =>
     messagedSinceLastTaskMarker(state.blocks),
